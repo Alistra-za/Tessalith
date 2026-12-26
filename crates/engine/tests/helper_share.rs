@@ -535,6 +535,41 @@ fn a_failed_recipe_with_a_shared_first_source_is_attributed_to_its_own_set() {
         .collect();
     assert_eq!(sets, [Some(want)]);
 }
+/// A file with a hand-set role and no raw name, first source of a recipe another set's sizes refuse: its own set counts
+/// it as a helper all the same, and not as a map its shader doesn't read.
+#[test]
+fn a_hand_set_helper_of_a_refused_recipe_is_no_extra_map_of_its_set() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/lamp.png", 32, 32);
+    put(d.path(), "textures/a/lamp_mask.png", 32, 32);
+    put(d.path(), "textures/pbr/b/stone.png", 32, 32);
+    put(d.path(), "textures/pbr/b/stone_ao.png", 48, 32);
+    let sets = [
+        "set:textures/a/lamp.shader=glow",
+        "file:textures/a/lamp_mask.png.helper.role=roughness",
+    ];
+    let edit = share("textures/a/lamp_mask.png", "textures/pbr/b/stone");
+    let (p, ev) = plan_req(request(&d, vec![edit], &sets));
+    let refused = |j: &ResolvedJob| {
+        let sizes = |w: &engine::codes::Warning| w.code == Code::PackSizeMismatch;
+        j.input.ends_with("lamp_mask.png") && j.warnings.iter().any(sizes)
+    };
+    assert!(p.jobs.iter().any(refused), "premise: {:#?}", outputs(&p));
+    let lamp = key(&p, "textures/a/lamp");
+    let extra: Vec<_> = (ev.iter())
+        .filter(|e| e.set.as_deref() == Some(&lamp))
+        .filter_map(|e| match &e.kind {
+            EventKind::SetResolved { warnings, .. } => Some(warnings),
+            _ => None,
+        })
+        .flatten()
+        .filter(|w| w.code == Code::ShaderExtraMap)
+        .map(|w| &w.data["member"])
+        .collect();
+    // Its own two, and not the other set's `stone_rmaos.dds`.
+    assert_eq!(extra, ["lamp.dds", "lamp_rmaos.dds"]);
+}
+
 #[test]
 fn a_no_set_file_still_writes_nothing_of_its_own() {
     let d = fixture(&["textures/a/rock_roughness.png"]);

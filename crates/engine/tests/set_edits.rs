@@ -3,9 +3,12 @@ use engine::api::*;
 use engine::codes::Code;
 use engine::config::Target;
 use engine::events::*;
+use engine::overrides::parse_set;
+use engine::policy::AcceptSuggestions;
 use engine::sets::*;
 use image::{ImageBuffer, Luma, Rgb};
 use std::path::Path;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 fn rgb(dir: &Path, rel: &str, c: [u8; 3]) {
@@ -351,9 +354,40 @@ fn an_output_path_is_for_the_file_of_that_exact_name() {
         assert!(o.iter().any(|x| x.ends_with(tail)), "{tail}: {o:?}");
     }
     r.output_paths = to("landscape/rock02_n");
-    let (p, _) = plan_events(r);
+    let (p, _) = plan_events(r.clone());
     let o = outputs(&p);
     assert!(!o.iter().any(|x| x.ends_with("/rock02_n.dds")), "{o:?}");
+    let moved = "textures/pbr/landscape/rock01_n.dds";
+    assert_eq!(written(r.clone(), "landscape/rock02_n.png"), [moved]);
+    r.output_paths = to("landscape/Rock01_n.png");
+    assert_eq!(written(r.clone(), "landscape/rock01_n.png"), [moved]);
+    let other = "landscape/rock01_n.png.png";
+    r.overrides = vec![parse_set(&format!("file:**/{other}.subtype=normal")).unwrap()];
+    assert_eq!(written(r, other), ["landscape/rock01_n.png.dds"]);
+}
+
+/// Exports `r` and gives the files that its records say were written from `source`, each of which is there with the bytes
+/// recorded.
+fn written(mut r: BatchRequest, source: &str) -> Vec<String> {
+    r.accept = AcceptSuggestions::High;
+    r.on_existing = OnExisting::Overwrite;
+    let out = r.output_root.clone();
+    std::fs::remove_dir_all(&out).ok();
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    let plan = engine.plan(r, &rep, &cancel).unwrap();
+    engine.run(plan, &rep, &cancel).unwrap();
+    let records = engine::manifest::Manifest::at(&out).read().unwrap();
+    let from = |e: &&engine::manifest::ManifestEntry| {
+        (e.raw["source"].as_str()).is_some_and(|s| s.ends_with(source))
+    };
+    let mine = records.values().filter(from).map(|e| {
+        let bytes = std::fs::read(out.join(&e.output)).unwrap();
+        let sha = engine::publish::sha256_hex(&bytes);
+        assert_eq!(e.output_sha256, Some(sha), "{}", e.output);
+        e.output.clone()
+    });
+    mine.collect()
 }
 
 /// Audit 2026-10-14 finding 4: a packed output path equal to another job's output is a duplicate, not two jobs
@@ -616,5 +650,57 @@ fn two_recipes_on_one_default_packed_path_are_duplicates() {
         1,
         "{:?}",
         p.skipped
+    );
+}
+
+/// An export folder that is a drive or the root itself, whose path ends in a separator, and one typed with `.` parts: the
+/// sets of the files at its top and below have the ids and take the edits and the packed paths that they do in any folder.
+#[test]
+fn the_sets_at_the_top_of_a_drive_take_edits_and_packed_paths() {
+    let drive = if cfg!(windows) { "Q:\\" } else { "/" };
+    for root in [drive, "out/.", "./out//./of/"] {
+        a_set_takes_edits_and_packed_paths(Path::new(root));
+    }
+}
+
+fn a_set_takes_edits_and_packed_paths(root: &Path) {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    rgb(&input, "rock.png", [90, 60, 30]);
+    rgb(&input, "rock_n.png", [128, 128, 255]);
+    gray(&input, "stone_roughness.png", 120);
+    rgb(&input, "arch/door.png", [90, 60, 30]);
+    let mut r = BatchRequest::new(vec![input], root.into(), Target::Cs);
+    r.recursive = true;
+    r.set_edits = vec![
+        SetEdit::Create { set: "rock".into() },
+        SetEdit::Move {
+            file: "stone_roughness.png".into(),
+            to: "rock".into(),
+        },
+        SetEdit::Remove {
+            file: "rock_n.png".into(),
+        },
+    ];
+    r.output_paths = BTreeMap::from([(
+        OutputKey::Packed {
+            set: "rock".into(),
+            suffix: "rmaos".into(),
+        },
+        PathBuf::from("textures/pbr/rock_rmaos.dds"),
+    )]);
+    let (p, events) = plan_events(r);
+    let ids = |tail| set_id(root, &set_of(&p, tail));
+    assert_eq!(ids("in/rock.png"), "rock", "{root:?}");
+    assert_eq!(ids("in/arch/door.png"), "arch/door", "{root:?}");
+    assert_eq!(ids("in/rock_n.png"), "rock_n");
+    assert_eq!(ids("in/stone_roughness.png"), "rock");
+    let stale =
+        |e: &EngineEvent| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::SetEditStale);
+    assert!(!events.iter().any(stale), "{events:?}");
+    let packed = packed_outputs_of(&p);
+    assert!(
+        packed.len() == 1 && packed[0].ends_with("/textures/pbr/rock_rmaos.dds"),
+        "{packed:?}"
     );
 }

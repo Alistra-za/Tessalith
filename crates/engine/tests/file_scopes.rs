@@ -134,6 +134,48 @@ fn a_key_is_not_called_a_pattern_when_a_recipe_failed() {
     }
 }
 
+/// `source.png` is read as `iron.png`, so its derived `_m` takes the entry `iron_m`. One under the name on disk sets
+/// nothing, and the summary lists it.
+#[test]
+fn an_entry_with_the_name_on_disk_of_an_aliased_m_is_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("in");
+    for f in ["source", "iron_n", "iron_rmaos"] {
+        png(&root, &format!("textures/pbr/a/{f}.png"), 8);
+    }
+    let listed = |name: &str| {
+        let toml = format!(
+            "[export]\nalso = [\"cm\"]\n[inputs.\"textures/pbr/a/source.png\"]\nas = \"textures/pbr/a/iron.png\"\n[files.\"textures/pbr/a/{name}\"]\nalpha.threshold = 150\n"
+        );
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let mut req = BatchRequest::new(vec![root.clone()], d.path().join("out"), Target::Cs);
+        req.recursive = true;
+        req.dry_run = true;
+        req.accept = engine::policy::AcceptSuggestions::High;
+        let e = Engine::new().unwrap();
+        let spec = engine::also::AlsoSpec {
+            cfg: e.check(req.clone()).unwrap().export(),
+            location: d.path().join("out"),
+            scanned: false,
+            pbr_only: Default::default(),
+        };
+        let cache = engine::session::AnalysisCache::default();
+        let sink = std::sync::Arc::new(engine::events::NullSink);
+        let cancel = CancelToken::default();
+        let s = engine::also::run_also(&e, &cache, req, &spec, sink, &cancel).unwrap();
+        assert!(s.error.is_none() && s.phases.len() == 3, "{:?}", s.error);
+        s.helper_lines
+    };
+    assert_eq!(
+        listed("iron_m"),
+        [""; 0],
+        "control: the entry the `_m` takes"
+    );
+    let lines = listed("source_m");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("'textures/pbr/a/source_m'"), "{lines:?}");
+}
+
 /// Note PT: a set left out of an Also export costs its plans nothing while every entry has matched, and one name a plan
 /// otherwise, however many maps it has.
 #[test]

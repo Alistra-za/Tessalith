@@ -4,6 +4,7 @@ pub mod plan;
 pub mod recipe;
 
 use crate::config::{GraySource, Subtype};
+use crate::manifest::slash;
 use crate::pack::ChannelSource;
 use crate::policy::SourceStamp;
 use crate::shader::Shader;
@@ -100,27 +101,26 @@ fn pbr_depth(game_path: &str) -> Option<usize> {
     .then(|| tail.len() - 1)
 }
 
-/// TA12: `rel` (or any path that ends with the game path's tail, such as an output) without the `pbr` component
-/// that sits directly below the game path's `textures/`. Unchanged when the game path has no such folder, or the
-/// component at that position is not `pbr` (ASCII case-insensitive).
+/// TA12: `rel` without the `pbr` folder directly below its own leading `textures/`. One that starts elsewhere (it ends with
+/// the game path's tail, such as an output) loses the `pbr` that sits below the game path's `textures/`. Else unchanged: a
+/// deeper `pbr` is part of the name (Note RL4). ASCII case-insensitive.
 pub fn vanilla_rel(rel: &Path, game_path: &str) -> PathBuf {
     let comps: Vec<Component> = rel.components().collect();
-    match pbr_depth(game_path) {
-        Some(n)
-            if comps.len() >= n
-                && comps[comps.len() - n]
-                    .as_os_str()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("pbr") =>
-        {
-            let cut = comps.len() - n;
-            comps
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != cut)
-                .map(|(_, c)| c.as_os_str())
-                .collect()
-        }
+    let is = |i: usize, name: &str| {
+        let part = comps.get(i).map(|c| c.as_os_str().to_string_lossy());
+        part.is_some_and(|p| p.eq_ignore_ascii_case(name))
+    };
+    let at = match is(0, "textures") {
+        true => (comps.len() > 2).then_some(1),
+        false => pbr_depth(game_path).and_then(|n| comps.len().checked_sub(n)),
+    };
+    match at.filter(|&i| is(i, "pbr")) {
+        Some(cut) => comps
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != cut)
+            .map(|(_, c)| c.as_os_str())
+            .collect(),
         _ => rel.to_path_buf(),
     }
 }
@@ -133,6 +133,17 @@ pub fn vanilla_game_path(game_path: &str) -> String {
             format!("{head}{}", &rest["pbr/".len()..])
         }
         None => game_path.to_string(),
+    }
+}
+
+/// The game path a mesh names the Vanilla folder's file at `rel` by, a path below the export folder after [`vanilla_rel`]:
+/// `rel` itself where it starts at `textures`, else the source's `game_path`, folded.
+pub fn vanilla_file_path(rel: &Path, game_path: &str) -> String {
+    let own = slash(rel);
+    let head = own.get(.."textures/".len());
+    match head.is_some_and(|h| h.eq_ignore_ascii_case("textures/")) {
+        true => own,
+        false => vanilla_game_path(game_path),
     }
 }
 

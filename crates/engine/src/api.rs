@@ -1407,6 +1407,8 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             + 6 * (face * face * 16 * 3
                 + blur_chain
                 + bc6h_reference_bytes(p, face as u32, face as u32))
+            // The faces are encoded one after another.
+            + bc6h_scratch_bytes(p, (face as u32, face as u32), search_workers)
     });
     own.map_or(0, |d| bytes_at(&job.input, d))
         .max(dims.map_or(0, |(w, h)| input_bytes(w, h)))
@@ -1528,30 +1530,27 @@ pub(crate) fn unresolved_code(job: &ResolvedJob) -> Code {
         .unwrap_or(Code::SugLowConfidence)
 }
 
-/// Whether `e` records the source `source_sha256` and the list `now` (`manifest::recorded_sources`, in record order),
-/// each source by its hash and its bake, derive and fill identity.
-pub(crate) fn same_sources(e: &ManifestEntry, source_sha256: &str, now: &[SourceRef]) -> bool {
-    fn key(r: &SourceRef) -> [Option<&str>; 4] {
-        [
-            Some(&r.sha256),
-            r.bake.as_deref(),
-            r.derive.as_deref(),
-            r.fill.as_deref(),
-        ]
-    }
-    source_sha256 == e.source_sha256 && now.iter().map(key).eq(e.sources.iter().map(key))
+/// What a listed source (`manifest::recorded_sources`) is compared by: its hash and its bake, derive and fill identity.
+pub(crate) fn source_identity(r: &SourceRef) -> [Option<&str>; 4] {
+    [
+        Some(&r.sha256),
+        r.bake.as_deref(),
+        r.derive.as_deref(),
+        r.fill.as_deref(),
+    ]
 }
 
-/// [`same_sources`] of `job`'s files as they are now; the listed ones are hashed only when the input matches. False
-/// when one cannot be hashed.
+/// Whether `e` records `job`'s files as they are now, the listed ones in record order; those are hashed only when the
+/// input matches. False when one cannot be hashed.
 fn sources_unchanged(e: &ManifestEntry, job: &ResolvedJob) -> bool {
     let input = {
         let _span = profile::span(Timing::CurrencyHash);
         sha256_file(&job.input)
     };
-    input.is_ok_and(|h| {
-        h == e.source_sha256 && recorded_sources(job, &h).is_ok_and(|now| same_sources(e, &h, &now))
-    })
+    let same = |now: Vec<SourceRef>| {
+        (now.iter().map(source_identity)).eq(e.sources.iter().map(source_identity))
+    };
+    input.is_ok_and(|h| h == e.source_sha256 && recorded_sources(job, &h).is_ok_and(same))
 }
 
 /// A packed job's sources fill the same roles, inverted the same way, as the record's (DECISIONS N7). A schema-1
@@ -2229,8 +2228,8 @@ struct ProfileTargets {
 /// `sha256` is `p`'s hash where the caller has it.
 fn profile_targets(e: &ManifestEntry, p: &Profile, sha256: Option<&str>) -> Option<ProfileTargets> {
     let now = match sha256 {
-        Some(known) => known.to_owned(),
-        None => profile_sha256(p).ok()?,
+        Some(known) => std::borrow::Cow::Borrowed(known),
+        None => std::borrow::Cow::Owned(profile_sha256(p).ok()?),
     };
     let f = p.format;
     let new = &p.encoder;
@@ -2344,7 +2343,7 @@ const MAX_WAS_SLOWEST_THROUGH: [u32; 3] = [3, 0, 0];
 
 /// Where a record's `engine_version` places it against a last version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RecordAge {
+pub(crate) enum RecordAge {
     // At most the last version.
     Old,
     // Above it.
@@ -2354,7 +2353,7 @@ enum RecordAge {
 }
 
 /// The age of engine version `v` (`X.Y.Z`, a `-pre` or `+build` suffix ignored) against `last`.
-fn record_age(v: &str, last: [u32; 3]) -> RecordAge {
+pub(crate) fn record_age(v: &str, last: [u32; 3]) -> RecordAge {
     let core = v.split(['-', '+']).next().unwrap_or_default();
     let mut parts = core.split('.');
     match (parts.next(), parts.next(), parts.next(), parts.next()) {
@@ -3775,12 +3774,18 @@ impl Engine {
                             hit
                         }
                         None => {
-                            // shortcut: the type is not resolved yet, so the statistics and thumbnail of a packed EXR
-                            // (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export reads it as
-                            // stored. Reload it as stored if packed EXR sources turn up.
+                            // shortcut: a type that a rule gives is not known yet, so the statistics and thumbnail of its
+                            // packed EXR (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export
+                            // reads it as stored. Load it again under other hints if such rules turn up.
                             let (img, info, meta) = {
                                 let _span = profile::span(Timing::PlanLoad);
-                                load_image_meta(&f.path)?
+                                // Only an EXR is divided by its alpha, and only a DDS has more to say than its pixels.
+                                if hints.exr_straight && f.kind != InputKind::Dds {
+                                    let (img, info) = crate::load::load_image_as(&f.path, true)?;
+                                    (img, info, Default::default())
+                                } else {
+                                    load_image_meta(&f.path)?
+                                }
                             };
                             cache.count_loads(1);
                             enter(Stage::Analyse);
@@ -4006,7 +4011,11 @@ impl Engine {
             ..base_ctx
         };
         // Note GW1: a Landscape picked now (from a mesh) makes its set a detail host too, so two detail maps in it
-        // are IN-DUPLICATE like any other host's. `prepare` could not see the pick; its groups are not repeated.
+        // are IN-DUPLICATE like any other host's. `prepare` could not see the pick; its groups are not repeated. A file
+        // that failed or was cancelled in pass 1 has its end already.
+        let ended: BTreeSet<&Path> = (failed.iter().map(|f| f.path.as_path()))
+            .chain(cancelled.iter().map(PathBuf::as_path))
+            .collect();
         let late: Vec<usize> = crate::group::duplicate_details(
             &sets,
             files,
@@ -4020,7 +4029,7 @@ impl Engine {
         )
         .into_iter()
         .flatten()
-        .filter(|i| !dup_idx.contains(i))
+        .filter(|&i| !dup_idx.contains(&i) && !ended.contains(files[i].path.as_path()))
         .collect();
         skipped.extend(late.iter().map(|&i| SkippedFile {
             path: files[i].path.clone(),
@@ -4105,29 +4114,24 @@ impl Engine {
                     crate::shader::pbr_grass_albedo_note(p, j.profile.subtype, a.corner_err)
                 })
             };
-            // An explicit set shader also re-resolves a GRAS diffuse: it suppresses the auto-detect (`suggest_grass`).
-            let is_gras = gras.contains(&crate::shader::gras_key(
-                &work[wi].1.game_path,
-                &work[wi].1.output,
-            ));
             let (set, f) = work[wi];
             if late_paths.contains(f.path.as_path()) {
                 continue;
             }
+            // Built on first use, as the next two: only some shaders ask, and this runs for every file.
+            let own_split = std::cell::LazyCell::new(|| split_for((set, f)));
+            // An explicit set shader also re-resolves a GRAS diffuse: it suppresses the auto-detect (`suggest_grass`).
+            let is_gras = || gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
             // Notes GI (R5), GW1, NR3a: a PBR Landscape detail map, `_noise` or `_n` is typed again. It keys on the top
             // suggestion because `resolve_file_with` does.
-            let landscape_retype = split_for((set, f))
-                .suffix
-                .as_deref()
-                .is_some_and(crate::group::is_detail_suffix)
-                || old
-                    .suggestions
-                    .first()
-                    .is_some_and(|s| s.subtype == Subtype::ProjectedNoise)
-                || old.suggestions.first().is_some_and(|s| {
-                    crate::shader::member_subtype(crate::shader::Shader::PbrLandscape, s.subtype)
-                        .is_some()
-                });
+            let landscape_retype = || {
+                (own_split.suffix.as_deref()).is_some_and(crate::group::is_detail_suffix)
+                    || old.suggestions.first().is_some_and(|s| {
+                        let landscape = crate::shader::Shader::PbrLandscape;
+                        s.subtype == Subtype::ProjectedNoise
+                            || crate::shader::member_subtype(landscape, s.subtype).is_some()
+                    })
+            };
             // Fuzz-2, Fuzz-3: a fuzz map is read again with the pick (`fuzz_reading`). A typed or hand-set one needs no
             // test of its own here: `resolve_file_with` asks `fuzz_reading` for neither.
             let fuzz_map = ctx.target == Target::Cs && crate::group::is_fuzz_map_image(f);
@@ -4148,19 +4152,18 @@ impl Engine {
             // (not while its diffuse is pinned, Note DW1).
             if !picks.get(&old.set_key).is_some_and(|p| {
                 p.shader.has_member_defaults()
-                    || (p.provenance == crate::shader::ShaderOrigin::Set && is_gras)
-                    || (p.shader == crate::shader::Shader::PbrLandscape && landscape_retype)
+                    || (p.provenance == crate::shader::ShaderOrigin::Set && is_gras())
+                    || (p.shader == crate::shader::Shader::PbrLandscape && landscape_retype())
             }) && !pack::plan::chosen_skin(&ctx, set)
                 && !fuzz_map
                 && !with_f
                 && !bc5_depends_on_picks
             {
                 if read_elsewhere || crate::policy::may_retype(&ctx, &old) {
-                    let split = split_for((set, f));
                     let facts = FileFacts {
                         input: f,
-                        suffix: split.suffix.as_deref(),
-                        alias: split.alias.as_deref(),
+                        suffix: own_split.suffix.as_deref(),
+                        alias: own_split.alias.as_deref(),
                         set,
                         analysis: &a,
                         info: &info,
@@ -4176,7 +4179,9 @@ impl Engine {
             }
             let set: &TextureSet = &read;
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let split = split_for((set, f));
+                // The set's suffixes decide some splits, and the copy has one more.
+                let split_with_f = with_f.then(|| split_for((set, f)));
+                let split = split_with_f.as_ref().unwrap_or_else(|| &*own_split);
                 let facts = FileFacts {
                     input: f,
                     suffix: split.suffix.as_deref(),
@@ -4215,8 +4220,9 @@ impl Engine {
         // Spec §6.4 (M2.5): channel packing. Pass 1 decides the recipes; pass 2 assembles, analyses and resolves
         // each under the same memory admission and panic isolation as the files above.
         let failed_paths: Vec<PathBuf> = failed.iter().map(|f| f.path.clone()).collect();
-        // Note CN26 (O6): the raw heights whose landscape `_p` a Vanilla derive keeps.
-        let derive_heights: BTreeSet<PathBuf> = req
+        // Note CN26 (O6): the raw heights whose landscape `_p` a Vanilla derive keeps, each with its set's key (a height can
+        // be lent to a set that is left out).
+        let derive_heights: BTreeSet<(String, PathBuf)> = req
             .derive
             .iter()
             .filter(|d| d.mode == crate::derive::DeriveMode::Vanilla)
@@ -4227,7 +4233,7 @@ impl Engine {
                     path,
                     role: crate::config::RawMap::Height,
                     ..
-                }) => Some(path.clone()),
+                }) => Some((crate::sets::set_key(&req.output_root, &s.id), path.clone())),
                 _ => None,
             })
             .collect();
@@ -4480,7 +4486,7 @@ impl Engine {
                 // flip back and forth, as a wrap edge can lift a stray low column to constant 255); loop until stable
                 // if a real set needs it. At the limit the fill is analysed once more under the final job's profile
                 // and paired with that job: the kept analysis always comes from the edges the job exports with.
-                let hints = crate::checks::hints_for(split.suffix.as_deref(), cache.checks);
+                let hints = hints_of(&ctx, f, &split);
                 let hair_flow = c.fill.two_channel();
                 let filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
@@ -4639,15 +4645,7 @@ impl Engine {
         let mut left_out: Vec<InputFile> = vec![];
         let mut lost_sets = vec![];
         let derived = req.derive.as_ref().map(|d| {
-            crate::derive::plan::plan_derived(
-                &ctx,
-                d,
-                &req.mesh_shaders,
-                files,
-                &mut jobs,
-                &mut skipped,
-                &failed,
-            )
+            crate::derive::plan::plan_derived(&ctx, d, req, files, &mut jobs, &mut skipped, &failed)
         });
         if let Some(dp) = derived {
             // The derived jobs resolve under their derived pick.
@@ -4970,6 +4968,11 @@ impl Engine {
             }));
         }
         let mut rels: Vec<String> = vec![];
+        // A derived `_m` under the name on disk of its albedo, which policy reads under the alias alone (`key_stem`):
+        // enough for the event, not for the list below.
+        let mut disk_names: Vec<String> = vec![];
+        let derived_m =
+            |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
         // No key to check (the usual plan, and every partial one): no match forms are built.
         if let (Some(root), false) = (&file_scopes.root, keys.is_empty()) {
             let rel_of_path = |p: &Path| -> Option<String> {
@@ -4998,7 +5001,11 @@ impl Engine {
                             // The output's file name too, in the first source's extension (`virtual_input_as`).
                             let ext = Path::new(&r).extension().and_then(|e| e.to_str());
                             // `KeyForms` takes the extension off: the bare stem would lose what follows a dot in it.
-                            rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
+                            let names = match derived_m(j) {
+                                true => &mut disk_names,
+                                false => &mut rels,
+                            };
+                            names.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
                         }
                     }
                     None => rels.extend(rel_of_path(&j.input)),
@@ -5032,17 +5039,23 @@ impl Engine {
             rels.extend(cancelled.iter().filter_map(|p| rel_of_path(p)));
         }
         // Every form a key can match, so each key is one lookup (DECISIONS AV3).
-        let matched: std::collections::HashSet<String> = rels
-            .iter()
-            .flat_map(|r| {
-                let KeyForms { full, stem } = KeyForms::of(r);
-                std::iter::once(full).chain(stem)
-            })
-            .collect();
+        let forms = |rels: Vec<String>| -> std::collections::HashSet<String> {
+            rels.iter()
+                .flat_map(|r| {
+                    let KeyForms { full, stem } = KeyForms::of(r);
+                    std::iter::once(full).chain(stem)
+                })
+                .collect()
+        };
+        let (matched, disk_names) = (forms(rels), forms(disk_names));
         let mut unmatched_keys: Vec<String> = vec![];
         for key in keys {
-            if !matched.contains(&key.to_lowercase()) {
-                unmatched_keys.push(key.clone());
+            let low = key.to_lowercase();
+            if matched.contains(&low) {
+                continue;
+            }
+            unmatched_keys.push(key.clone());
+            if !disk_names.contains(&low) {
                 rep.emit(
                     None,
                     None,
@@ -5062,8 +5075,6 @@ impl Engine {
         if !unmatched_keys.is_empty() {
             // A refused recipe's job has the output's name in `game_path` alone, and so has an `_m` of an aliased albedo,
             // so the check above misses them.
-            let derived_m =
-                |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
             left_out.extend(
                 jobs.iter()
                     .filter_map(|j| {
@@ -6444,7 +6455,7 @@ fn map_members(
             continue;
         }
         // A refused output can have this file as its first source, also in another set, and is not its own job.
-        let own = |j: &&ResolvedJob| j.pack.is_none() && !pack::plan::key_refused(j);
+        let own = |j: &&ResolvedJob| j.pack.is_none() && pack::plan::refused_name(j).is_none();
         if let Some(j) = jobs.by_input(&f.path).find(own) {
             // Note DR: a skin `_f` packing input has no file-name role, so its job status leaves it out.
             if matches!(j.status, JobStatus::PackingInput { .. }) {
@@ -6549,12 +6560,12 @@ pub fn progress_written() {
     PROGRESS_LINES.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Call it after a change of what the lines say, with no lock held that writing one takes. Under `SDC_TEST_PROGRESS_MS`
-/// it returns once a line says the change, however the threads are scheduled; without it, it does nothing
-/// (`test-hooks` feature only).
+/// Call it after a change of what the lines say, with no lock held that writing one takes. With `SDC_TEST_PROGRESS_MS` 0 it
+/// returns once a line says the change, however the threads are scheduled; else it does nothing (`test-hooks` feature
+/// only): at another interval the lines can take longer than the wait below.
 pub fn progress_point() {
     #[cfg(feature = "test-hooks")]
-    if std::env::var_os("SDC_TEST_PROGRESS_MS").is_some() {
+    if std::env::var_os("SDC_TEST_PROGRESS_MS").is_some_and(|ms| ms == "0") {
         // The next line can be one that was put together before the change.
         let said = PROGRESS_LINES.load(Ordering::SeqCst) + 2;
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -7617,12 +7628,15 @@ mod tests {
         assert_eq!(scratch(&small), 0);
         j.profile.format = Format::Bc7;
         assert_eq!(scratch(&j), 0);
-        j.profile.format = Format::Bc6hUf16;
-        j.cube = Some(crate::cube::CubeJob {
+        // Hand value: a cube is refined face by face, each 1024 wide here: 256 blocks a row x 640 bytes x 16 workers.
+        let mut cube = png_job(d.path(), "cube.png", (6144, 1024), Subtype::Diffuse);
+        cube.profile = small.profile.clone();
+        cube.profile.encoder.effort = Effort::Max;
+        cube.cube = Some(crate::cube::CubeJob {
             layout: CubeLayout::Hstrip,
             sources: vec![],
         });
-        assert_eq!(scratch(&j), 0);
+        assert_eq!(scratch(&cube), 2_621_440);
     }
 
     /// Generic admission (kept from the Note BB layered tests): a job larger than the whole budget is admitted alone,
