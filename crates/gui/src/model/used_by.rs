@@ -78,6 +78,8 @@ pub struct UsedBy {
     pub item: String,
     /// The scan-database path asked for (`<mesh_key>.dds`).
     pub tex: String,
+    /// The texture's alpha meaning came from the meshes when it was asked, so the copies that decided it are marked.
+    pub alpha: bool,
     pub rows: Vec<MeshUser>,
     /// Distinct matching copies, before the cap.
     pub total_copies: usize,
@@ -107,8 +109,8 @@ pub struct UsedByState {
     pub generation: u64,
     /// The item key of the read in flight.
     pub pending: Option<String>,
-    /// The scan database the read in flight reads, so a read that panics labels its error with it.
-    pub pending_db: Option<std::path::PathBuf>,
+    /// What the read in flight reads (its answer without rows), so a read that panics labels its error with it.
+    pub pending_read: Option<UsedBy>,
     /// The texture asked for last and since when: its read starts once it has stayed [`USED_BY_SETTLE`] (AG128).
     pub wanted: Option<(String, Instant)>,
     /// When a draw last asked (`used_by_for`): the wait above keeps frames coming only while something still asks.
@@ -127,6 +129,7 @@ pub fn read_users(db: &Path, item: &str, tex: &str, alpha: bool) -> UsedBy {
     let mut out = UsedBy {
         item: item.into(),
         tex: tex.into(),
+        alpha,
         store: db.to_path_buf(),
         ..UsedBy::default()
     };
@@ -298,7 +301,8 @@ impl AppModel {
         if self.scan_store_unsettled {
             return have.map(Some);
         }
-        let fresh = have.is_some() && !st.stale;
+        // A plan can give the texture another path or alpha meaning; the old list stays until the new one lands.
+        let fresh = !st.stale && (have.as_ref()).is_some_and(|c| c.tex == tex && c.alpha == alpha);
         if !fresh && st.pending.as_deref() != Some(key) {
             let now = Instant::now();
             let st = &mut self.used_by;
@@ -317,7 +321,13 @@ impl AppModel {
                 return Some(have);
             }
             self.used_by.pending = Some(key.to_string());
-            self.used_by.pending_db = Some(db.clone());
+            self.used_by.pending_read = Some(UsedBy {
+                item: key.to_string(),
+                tex: tex.clone(),
+                alpha,
+                store: db.clone(),
+                ..UsedBy::default()
+            });
             let (generation, item) = (self.used_by.generation, key.to_string());
             spawn_guarded(self.tx.clone(), "used-by", move |tx| {
                 let u = read_users(&db, &item, &tex, alpha);
@@ -336,7 +346,7 @@ impl AppModel {
             return;
         }
         self.used_by.pending = None;
-        self.used_by.pending_db = None;
+        self.used_by.pending_read = None;
         self.used_by.stale = false;
         self.used_by.current = Some(Arc::new(result));
     }
@@ -364,9 +374,8 @@ impl AppModel {
         st.stale = false;
         st.current = Some(Arc::new(UsedBy {
             item,
-            store: st.pending_db.take().unwrap_or_default(),
             error: Some(format!("Reading the scan database failed: {message}")),
-            ..UsedBy::default()
+            ..st.pending_read.take().unwrap_or_default()
         }));
     }
 

@@ -592,6 +592,46 @@ fn a_new_database_is_read_again_not_answered_from_the_old_one() {
     assert_eq!(order(&u), vec![("meshes/new.nif", "New", 3)]);
 }
 
+/// A plan gave the selected texture another output name, or took the mesh evidence off its alpha: the list is read again
+/// for what the plan says now. Catches an answer kept by texture and database alone.
+#[test]
+fn a_plan_that_changes_the_path_or_the_alpha_reads_the_list_again() {
+    let key = "landscape/leaf.png";
+    let settled = |h: &mut Harness<'static, AppModel>| {
+        h.state_mut().used_by_for(key);
+        let t = Instant::now();
+        while h.state().used_by.pending.is_some() {
+            h.state_mut().poll();
+            assert!(
+                t.elapsed() < Duration::from_secs(30),
+                "the read never landed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h.state().used_by.current.clone().unwrap()
+    };
+    let (_d, _db, mut h) = panel(&[("meshes/tree.nif", "Trees", 1, 7, Some(1), None)]);
+    let job = |h: &mut Harness<'static, AppModel>,
+               edit: &dyn Fn(&mut engine::policy::ResolvedJob)| {
+        let items = &mut h.state_mut().items;
+        let item = items.iter_mut().find(|i| i.key == key).unwrap();
+        edit(item.job.as_mut().unwrap());
+    };
+    assert!(!settled(&mut h).rows[0].decided_alpha);
+    job(&mut h, &|j| {
+        j.provenance.insert(
+            "alpha.policy".to_string(),
+            engine::policy::Provenance::MeshAlpha,
+        );
+    });
+    assert!(settled(&mut h).rows[0].decided_alpha, "the alpha mark");
+    job(&mut h, &|j| j.output.set_file_name("gate.dds"));
+    let tex = tex_of(h.state(), key);
+    assert!(tex.ends_with("gate.dds"), "{tex}");
+    let u = settled(&mut h);
+    assert_eq!((u.tex.as_str(), u.total_copies), (tex.as_str(), 0));
+}
+
 /// A panicked read shows its error, and no link waits on a read that is over.
 #[test]
 fn a_panicked_read_draws_without_a_reading_link() {
@@ -601,7 +641,11 @@ fn a_panicked_read_draws_without_a_reading_link() {
     let key = "landscape/leaf.png";
     // The read in flight, as `used_by_for` leaves it.
     h.state_mut().used_by.pending = Some(key.to_string());
-    h.state_mut().used_by.pending_db = h.state().scan_db.clone();
+    h.state_mut().used_by.pending_read = Some(UsedBy {
+        tex: tex_of(h.state(), key),
+        store: h.state().scan_db.clone().unwrap(),
+        ..UsedBy::default()
+    });
     h.state()
         .sender()
         .send(WorkerMsg::Panicked {
@@ -692,7 +736,10 @@ fn a_panicked_read_keeps_the_database_it_read() {
     let key = "landscape/leaf.png";
     let a = h.state().scan_db.clone().unwrap();
     h.state_mut().used_by.pending = Some(key.to_string());
-    h.state_mut().used_by.pending_db = Some(a.clone());
+    h.state_mut().used_by.pending_read = Some(UsedBy {
+        store: a.clone(),
+        ..UsedBy::default()
+    });
     h.state_mut().scan_db = Some(a.with_file_name("other.db"));
     h.state()
         .sender()
