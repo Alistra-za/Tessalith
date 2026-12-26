@@ -348,6 +348,52 @@ fn the_plan_knows_the_folder_of_a_vanilla_profile() {
     assert_eq!(phases, [(Phase::Pbr, &MADE), (Phase::Vanilla, &MADE)]);
 }
 
+/// Note RL: a PBR set without a diffuse, whose files and entry are under `textures\pbr`, and in the Vanilla folder where the
+/// sources are. Its normal has a neighbour of nearly the same name (RL12), which keeps its own path. Catches a plan at the
+/// sources' paths, or with both files at one.
+#[test]
+fn the_plan_has_the_pbr_paths_of_a_set_without_a_diffuse() {
+    use crate::pbr_folder::{gate, GATE, NEW as PBR, OLD};
+    use engine::config::{GreenConvention, Subtype};
+    use sdc_gui::model::Answer;
+    for also in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        support::flat(&d.path().join(format!("{GATE}_n.png.png")));
+        let mut m = gate(d.path(), "");
+        let other = format!("{GATE}_n.png.png");
+        m.decide(&other, Answer::Subtype(Subtype::Normal));
+        m.decide(&other, Answer::Green(GreenConvention::Directx));
+        m.set_also_tick(AlsoTarget::Vanilla, also);
+        let root = saved(m);
+        let req = ExportRequest {
+            out: Some(d.path().join("export")),
+            accept_questions: true,
+            ..request(&root)
+        };
+        let entries = dry(&req).entries;
+        let (plan, _) = foretold(d.path(), &req);
+        let other = format!("{GATE}_n.png.dds");
+        let dds = |phase: Phase| {
+            let of = plan.iter().filter(|(p, _)| phase_of(p) == phase);
+            let of = of.filter(|(p, s)| p.extension().unwrap() == "dds" && **s == MADE);
+            let paths = of.map(|(p, _)| p.to_string_lossy().replace('\\', "/"));
+            let at = |p: String| p[p.find("textures/").unwrap()..].to_string();
+            paths.map(at).collect::<BTreeSet<_>>()
+        };
+        let want = |own: [&str; 2]| BTreeSet::from([own[0].into(), own[1].into(), other.clone()]);
+        assert_eq!(dds(Phase::Pbr), want(PBR), "{plan:#?}");
+        if also {
+            let made = dds(Phase::Vanilla);
+            assert!(made.contains(OLD[0]) && !made.contains(PBR[0]), "{made:?}");
+        }
+        let [entry] = &entries[..] else {
+            panic!("{entries:#?}");
+        };
+        let slot2 = entry.entry.as_ref().unwrap()["slot2"].as_str().unwrap();
+        assert_eq!(slot2.replace('\\', "/"), PBR[0]);
+    }
+}
+
 /// A texture that isn't made, or is kept as someone else's, takes the JSON along that needs it. Catches a JSON judged by the
 /// file on disk alone, and one that a failed texture elsewhere holds back and the plan promises.
 #[test]
