@@ -3078,7 +3078,7 @@ fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
 }
 
 /// The comments in `text`, which stands between two values, each on its own line.
-pub(crate) fn comment_lines(text: &str, out: &mut String) {
+fn comment_lines(text: &str, out: &mut String) {
     for line in text.lines().filter(|l| l.contains('#')) {
         out.push_str(line.trim());
         out.push('\n');

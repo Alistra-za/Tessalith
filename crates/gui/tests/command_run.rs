@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use support::idle_long;
 
-fn request(root: &Path) -> ExportRequest {
+pub(crate) fn request(root: &Path) -> ExportRequest {
     ExportRequest {
         folder: root.to_path_buf(),
         out: None,
@@ -52,7 +52,7 @@ fn told(req: &ExportRequest, on: &mut dyn FnMut(&FromProgram)) -> ExportResult {
     })
 }
 
-fn run(req: &ExportRequest) -> ExportResult {
+pub(crate) fn run(req: &ExportRequest) -> ExportResult {
     told(req, &mut |_| {})
 }
 
@@ -102,7 +102,7 @@ fn listed(r: &ExportResult, states: &[FileState]) -> BTreeSet<PathBuf> {
 const NEW: &[FileState] = &[FileState::Written, FileState::Created];
 
 /// One PBR set with its PGPatcher JSON, a plain and a complex material set: nothing to answer.
-fn clean(d: &Path) -> PathBuf {
+pub(crate) fn clean(d: &Path) -> PathBuf {
     saved(crate::also_export::project(d))
 }
 
