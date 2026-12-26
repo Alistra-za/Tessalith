@@ -1171,6 +1171,8 @@ pub(crate) struct InheritedRdo {
 
 pub struct AppModel {
     pub recent: recent::RecentFolders,
+    /// The looks at the Archives page's recent archives.
+    pub recent_archives: recent::RecentFolders,
     /// The file pickers (Task 6); one dialog at a time, shared with the sub-models.
     pub picker: picker::Picker,
     pub settings: GuiSettings,
@@ -1836,6 +1838,7 @@ impl AppModel {
         let preview = preview::PreviewModel::new(settings.live_encode);
         AppModel {
             recent: Default::default(),
+            recent_archives: recent::RecentFolders::archives(),
             picker: picker::Picker::default(),
             settings,
             settings_path: None,

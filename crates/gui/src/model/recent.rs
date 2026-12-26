@@ -1,6 +1,7 @@
 //! Note RJ6: the Recent folders that can't be opened. A folder is looked into on a thread of its own, because an
 //! unplugged network drive can take half a minute to answer: once when a list with it is first shown, on a click, and
-//! after the answer to the unsaved question. The window's thread never looks.
+//! after the answer to the unsaved question. The window's thread never looks. The recent archives (Note IN14) are looked
+//! at the same way, once each when the Archives page shows; one that is gone leaves the list.
 use super::{AppModel, Dialog};
 use eframe::egui;
 use std::collections::HashMap;
@@ -74,6 +75,17 @@ impl Default for RecentFolders {
 }
 
 impl RecentFolders {
+    /// For the recent archives: a look at a file.
+    pub(super) fn archives() -> Self {
+        RecentFolders {
+            look: |p| match p.is_file() {
+                true => Ok(()),
+                false => Err(std::io::ErrorKind::NotFound.into()),
+            },
+            ..Default::default()
+        }
+    }
+
     pub fn fault(&self, p: &Path) -> Option<&Fault> {
         self.faults.get(p)
     }
@@ -110,7 +122,7 @@ impl RecentFolders {
     }
 
     /// `root` opens now: a click still out is not wanted any more, and a mark on `root` is out of date.
-    pub(super) fn opened(&mut self, root: &Path) {
+    pub(crate) fn opened(&mut self, root: &Path) {
         self.opening = None;
         self.asked.remove(root);
         self.faults.remove(root);
@@ -128,6 +140,29 @@ impl AppModel {
         for p in &self.settings.recent {
             if !self.recent.asked.contains_key(p) {
                 self.recent.look_into(ctx, p);
+            }
+        }
+    }
+
+    /// Take the archives that are gone off the recent list; called in each frame of the Archives page. Nothing is saved
+    /// for it.
+    pub fn drop_gone_archives(&mut self, ctx: &egui::Context) {
+        for p in &self.settings.archives.recent {
+            if !self.recent_archives.asked.contains_key(p) {
+                self.recent_archives.look_into(ctx, p);
+            }
+        }
+        while let Ok((n, p, fault)) = self.recent_archives.rx.try_recv() {
+            let last = self.recent_archives.asked.get(&p) == Some(&n);
+            if !last || fault != Some(Fault::Gone) {
+                continue;
+            }
+            // A save that merges another window's list can bring it back: it is looked at again then.
+            self.recent_archives.asked.remove(&p);
+            self.settings.archives.recent.retain(|r| *r != p);
+            // From the merge base too: the user removed nothing.
+            if let Some((base, _)) = &mut self.settings_base {
+                base.archives.recent.retain(|r| *r != p);
             }
         }
     }

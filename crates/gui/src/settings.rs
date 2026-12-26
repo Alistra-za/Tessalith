@@ -157,9 +157,9 @@ impl GuiSettings {
                     Ok(mut s) => {
                         // Here and not in `parse`, which the merge's read of the file shares.
                         s.recent.truncate(RECENT_FOLDERS);
-                        s.archives.dedupe_recent();
-                        s.archives.recent.retain(|p| p.is_file());
-                        s.archives.recent.truncate(RECENT_ARCHIVES);
+                        // No look at the archives: a load comes before the first frame, and an offline share takes
+                        // minutes to answer (`AppModel::drop_gone_archives`, Note IN14).
+                        s.archives.normalize_recent();
                         (s, None, Some(engine::publish::sha256_hex(&bytes)))
                     }
                     Err(e) => failed(&e),

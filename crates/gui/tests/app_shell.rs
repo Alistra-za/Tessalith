@@ -1022,6 +1022,92 @@ fn copying_from_a_dialogs_number_box_reached_in_the_same_frame_copies_the_number
     assert_eq!(copied_texts(&h), [red]);
 }
 
+/// The app on Archives' Browse tab, its recent archives `recent` looked at by `look`.
+fn recent_archives_app(
+    recent: &[std::path::PathBuf],
+    look: fn(&std::path::Path) -> std::io::Result<()>,
+) -> app_harness::H {
+    let mut m = model();
+    m.settings.archives.recent = recent.to_vec();
+    m.recent_archives.set_look(look);
+    let mut h = app_harness::plain_harness(m);
+    h.run_steps(3);
+    assert_eq!(h.state().model.recent_archives.looks, 0, "not in Textures");
+    enter_archives(&mut h);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Browse);
+    h.run_steps(20);
+    h
+}
+
+/// Note IN14: a recent archive on a share that takes long to answer holds up no frame, and each is looked at once. Its
+/// link stands until the answer. Catches a look on the window's thread, and one in each frame.
+#[test]
+fn a_slow_recent_archive_holds_no_frame() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ANSWER: AtomicBool = AtomicBool::new(false);
+    fn slow(_: &std::path::Path) -> std::io::Result<()> {
+        assert_eq!(std::thread::current().name(), Some("recent folder"));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ANSWER.load(Ordering::SeqCst) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Err(std::io::ErrorKind::NotFound.into())
+    }
+    let gone = ["one.bsa", "two.bsa"].map(|n| std::path::Path::new("Z:\\share").join(n));
+    let mut h = recent_archives_app(&gone, slow);
+    assert_eq!(h.state().model.recent_archives.looks, 2, "each once");
+    for name in ["one.bsa", "two.bsa"] {
+        h.get_by_label(name);
+    }
+    ANSWER.store(true, Ordering::SeqCst);
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.query_by_label("one.bsa").is_some() || h.query_by_label("two.bsa").is_some() {
+        assert!(Instant::now() < end, "the missing archives stay listed");
+        app_harness::settle(&mut h, 1);
+    }
+}
+
+/// An archive that opens while an older look at it is still out stays listed, whatever that look says. Catches an answer
+/// matched by its path alone.
+#[test]
+fn an_older_look_does_not_drop_an_archive_that_has_opened() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    /// Looks started, looks answered; the first waits for the second.
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    static ANSWERED: AtomicU32 = AtomicU32::new(0);
+    fn first_says_gone(_: &std::path::Path) -> std::io::Result<()> {
+        let first = STARTED.fetch_add(1, Ordering::SeqCst) == 0;
+        let end = Instant::now() + Duration::from_secs(20);
+        while first && ANSWERED.load(Ordering::SeqCst) == 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ANSWERED.fetch_add(1, Ordering::SeqCst);
+        match first {
+            true => Err(std::io::ErrorKind::NotFound.into()),
+            false => Ok(()),
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let bsa = small_archive(d.path());
+    let mut h = recent_archives_app(std::slice::from_ref(&bsa), first_says_gone);
+    h.state_mut().archives.open(bsa.clone());
+    step_until(&mut h, "the archive", |a| {
+        matches!(
+            &a.archives.browse,
+            sdc_gui::model::archives::Browse::Open(_)
+        )
+    });
+    let end = Instant::now() + Duration::from_secs(30);
+    while ANSWERED.load(Ordering::SeqCst) < 2 {
+        assert!(Instant::now() < end, "premise: both looks answer");
+        app_harness::settle(&mut h, 1);
+    }
+    app_harness::settle(&mut h, 5);
+    assert_eq!(h.state().model.settings.archives.recent, [bsa]);
+}
+
 /// The project's edited document, as a test reads it.
 fn project_text(m: &AppModel) -> String {
     std::fs::read_to_string(m.root.as_ref().unwrap().join("sdc.toml")).unwrap_or_default()

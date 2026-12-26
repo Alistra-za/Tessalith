@@ -783,6 +783,11 @@ impl eframe::App for SdcApp {
         {
             self.model.settings.archives.push_recent(opened.clone());
             self.model.save_settings_promoting(Some(&opened));
+            // An older look's answer no longer counts.
+            self.model.recent_archives.opened(&opened);
+        }
+        if crate::ui::header::archives_view_active(&ctx) {
+            self.model.drop_gone_archives(&ctx);
         }
         self.archives
             .set_recent(&self.model.settings.archives.recent);

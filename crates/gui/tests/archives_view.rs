@@ -8943,8 +8943,9 @@ fn an_older_settings_file_loads_no_recent_archives() {
     assert_eq!(s.archives.exclude, ["*.psd"], "the rules are kept");
 }
 
+/// The load looks at no archive (an offline share would hold the start); the page drops a missing one.
 #[test]
-fn a_missing_recent_archive_is_dropped_at_load() {
+fn a_missing_recent_archive_is_dropped_by_the_page_not_the_load() {
     let fx = Fx::new();
     let kept = small_archives(fx.dir.path(), &["kept"]).remove(0);
     let gone = fx.dir.path().join("gone.bsa");
@@ -8952,10 +8953,10 @@ fn a_missing_recent_archive_is_dropped_at_load() {
     let mut s = GuiSettings::default();
     s.archives.recent = vec![gone, kept.clone()];
     s.save(&path).unwrap();
-    assert_eq!(saved(&path).archives.recent, std::slice::from_ref(&kept));
+    assert_eq!(saved(&path).archives.recent, s.archives.recent);
     let mut h = app_on(&path);
     h.state_mut().archives.set_tab(PageTab::Browse);
-    h.run_steps(3);
+    wait(&mut h, "the drop", |m| m.recent.len() == 1);
     h.get_by_role_and_label(Role::Link, "kept.bsa");
     assert!(h.query_by_label("gone.bsa").is_none());
 }
@@ -9047,8 +9048,8 @@ fn no_extract_row_until_an_archive_is_open() {
 
 // ---- Note IN14, review fixes ----
 
-/// The `[archives].recent` array as the file holds it, not as `GuiSettings::load` reads it (which drops missing files
-/// and cuts to five).
+/// The `[archives].recent` array as the file holds it, not as `GuiSettings::load` reads it (which cuts to
+/// five).
 fn raw_recent(path: &Path) -> Vec<String> {
     raw_table(path)["archives"]["recent"]
         .as_array()
@@ -9317,9 +9318,9 @@ fn recent_archives_are_reached_by_tab_with_their_folder_beside() {
     assert_eq!(open_of(&h).archive.path(), second.as_path());
 }
 
-/// An archive that disappears after both windows loaded stays in the file while a merge reads it; only a load drops it.
+/// An archive that disappears after both windows loaded stays in the file while a merge reads it; only the page drops it.
 #[test]
-fn a_merge_read_keeps_a_vanished_archive_and_a_load_drops_it() {
+fn a_merge_read_keeps_a_vanished_archive_and_the_page_drops_it() {
     let fx = Fx::new();
     let f = small_archives(fx.dir.path(), &["stay", "vanish"]);
     let start = [f[0].clone(), f[1].clone()];
@@ -9328,7 +9329,14 @@ fn a_merge_read_keeps_a_vanished_archive_and_a_load_drops_it() {
     wa.state_mut().model.set_analysis_cache_mb(700);
     wb.state_mut().model.set_analysis_cache_mb(800);
     assert_eq!(raw_recent(&path), strs(&[&f[0], &f[1]]));
-    assert_eq!(saved(&path).archives.recent, [f[0].clone()]);
+    let mut h = app_on(&path);
+    wait(&mut h, "the drop", |m| m.recent.len() == 1);
+    let model = &mut h.state_mut().model;
+    assert_eq!(model.settings.archives.recent, [f[0].clone()]);
+    // A save that merges the file's list brings it back, and the page drops it again.
+    model.set_analysis_cache_mb(900);
+    assert_eq!(model.settings.archives.recent.len(), 2, "premise");
+    wait(&mut h, "the second drop", |m| m.recent.len() == 1);
 }
 
 #[test]
