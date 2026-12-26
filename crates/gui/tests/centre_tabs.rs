@@ -783,3 +783,95 @@ fn copying_in_a_popped_out_window_copies_the_boxes_text() {
     h.run_steps(2);
     assert_eq!(w.copied.take(), [TYPED]);
 }
+
+const TYPED_MATCH: &str = "landscape\\typed_rock";
+
+/// A project ready to export and the rock set's Match path being typed, in the popped-out JSON editor or a docked one.
+fn typing_a_match_path(d: &std::path::Path, review: bool, popped: bool) -> H {
+    let mut m = pbr_opened_chosen_decided(d);
+    // Its size is a warning, which no mark takes away, and the header's Export then opens Review.
+    std::fs::remove_file(m.root.as_ref().unwrap().join("landscape/odd.png")).unwrap();
+    m.replan();
+    idle(&mut m);
+    m.set_json_name("old");
+    m.set_export_without_review(!review);
+    let rows: Vec<_> = sdc_gui::model::bottom::problems(&m)
+        .iter()
+        .filter_map(|p| p.mark.clone())
+        .collect();
+    m.mark_intended_many(&rows);
+    m.save().unwrap();
+    m.json_editor_popped = popped;
+    m.open_json_editor();
+    if review {
+        m.open_review();
+    }
+    idle(&mut m);
+    let (mut h, all) = two_windows(m);
+    let text = egui::Event::Text(TYPED_MATCH.into());
+    if popped {
+        let w = window(&all, WINDOW_TITLE);
+        w.click(Role::TextInput, "Match path");
+        h.run_steps(5);
+        w.key(egui::Modifiers::COMMAND, egui::Key::A);
+        w.send(text);
+        h.run_steps(4);
+        assert!(w.node(Role::TextInput, "Match path", |n| n.is_focused()));
+    } else {
+        h.get_by_label("Match path").click();
+        h.run_steps(5);
+        command(&h, egui::Key::A);
+        h.event(text);
+        h.run_steps(4);
+        assert!(h.get_by_label("Match path").is_focused());
+    }
+    assert!(!h.state().unsaved(), "premise: still being typed");
+    h
+}
+
+/// The exported PGPatcher JSON, when there is one.
+fn exported_json(d: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(d.join("export/PBRNIFPatcher/old.json")).ok()
+}
+
+/// Note FC8 across windows: the header's Export writes the Match path being typed in a popped-out editor. Catches an
+/// export that starts before that box has committed, or before the plan the path starts.
+#[test]
+fn the_headers_export_writes_a_match_path_typed_in_a_popped_out_view() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = typing_a_match_path(d.path(), false, true);
+    let label = header_export_label(&h);
+    assert!(label.ends_with(" now"), "premise: no Review: {label}");
+    h.get_by_label(&label).click();
+    h.run_steps(6);
+    idle(h.state_mut());
+    h.run_steps(3);
+    idle(h.state_mut());
+    let json = exported_json(d.path()).expect("the export ran");
+    assert!(json.contains("typed_rock"), "{json}");
+}
+
+/// Notes FC8, NW8: a press on Review's Export commits the Match path typed in a popped-out editor, as in a docked one.
+/// The path starts a plan, during which the button is off, so that press writes nothing; the next one writes the path.
+#[test]
+fn reviews_export_writes_a_match_path_typed_in_a_popped_out_view() {
+    let press = |h: &mut H| {
+        let text = h.state().review_button_text();
+        h.get_by_label(&text).click();
+        h.run_steps(6);
+        idle(h.state_mut());
+        h.run_steps(3);
+        idle(h.state_mut());
+    };
+    for popped in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = typing_a_match_path(d.path(), true, popped);
+        press(&mut h);
+        assert!(h.state().unsaved(), "popped {popped}: the press commits");
+        let first = exported_json(d.path());
+        assert_eq!(first, None, "popped {popped}: rows never shown");
+        press(&mut h);
+        let json = exported_json(d.path()).expect("the second press exports");
+        assert!(json.contains("typed_rock"), "popped {popped}: {json}");
+    }
+}
