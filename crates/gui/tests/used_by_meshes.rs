@@ -2,8 +2,9 @@
 use crate::support;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
-use sdc_gui::model::used_by::{read_users, MeshPick, UsedBy, USED_BY_CAP};
+use sdc_gui::model::used_by::{read_users, MeshPick, UsedBy, USED_BY_CAP, USED_BY_SETTLE};
 use sdc_gui::model::AppModel;
+use sdc_gui::worker::WorkerMsg;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use support::*;
@@ -292,6 +293,17 @@ fn wait_used_by(m: &mut AppModel, key: &str) -> std::sync::Arc<UsedBy> {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Asks for `key` as if its selection had settled long ago; what the read that started asks for, or `None` with a fresh
+/// answer.
+fn ask_settled(m: &mut AppModel, key: &str) -> Option<UsedBy> {
+    m.used_by_for(key);
+    if let Some((_, since)) = &mut m.used_by.wanted {
+        *since -= USED_BY_SETTLE;
+    }
+    m.used_by_for(key);
+    m.used_by.pending_read.clone()
 }
 
 /// The scan key of an item, as the plan names its output (the key the read asks for).
@@ -598,17 +610,13 @@ fn a_new_database_is_read_again_not_answered_from_the_old_one() {
 fn a_plan_that_changes_the_path_or_the_alpha_reads_the_list_again() {
     let key = "landscape/leaf.png";
     let settled = |h: &mut Harness<'static, AppModel>| {
-        h.state_mut().used_by_for(key);
-        let t = Instant::now();
-        while h.state().used_by.pending.is_some() {
-            h.state_mut().poll();
-            assert!(
-                t.elapsed() < Duration::from_secs(30),
-                "the read never landed"
-            );
-            std::thread::sleep(Duration::from_millis(10));
+        let m = h.state_mut();
+        // The answer comes from here, not from the worker, so nothing waits.
+        if let Some(q) = ask_settled(m, key) {
+            let answer = read_users(&q.store, &q.item, &q.tex, q.alpha);
+            m.used_by_landed(m.used_by.generation, answer);
         }
-        h.state().used_by.current.clone().unwrap()
+        m.used_by.current.clone().unwrap()
     };
     let (_d, _db, mut h) = panel(&[("meshes/tree.nif", "Trees", 1, 7, Some(1), None)]);
     let job = |h: &mut Harness<'static, AppModel>,
@@ -643,16 +651,11 @@ fn an_answer_that_lands_after_a_scan_started_is_dropped() {
     let dbdir = tempfile::tempdir().unwrap();
     let db = dbdir.path().join("scan.db");
     db_with(&db, &tex, &[("meshes/tree.nif", "Trees", 1, 7, None, None)]);
-    m.scan_db = Some(db.clone());
-    m.used_by_for(key);
+    m.scan_db = Some(db);
+    // What the read under way sees between `begin_scan` and the first origin: its question, with no rows.
+    let empty = ask_settled(&mut m, key).expect("a read is under way");
     m.scan_started();
-    // What the read saw between `begin_scan` and the first origin.
-    let empty = UsedBy {
-        item: key.into(),
-        tex,
-        store: db,
-        ..UsedBy::default()
-    };
+    assert!(m.used_by.pending.is_some(), "guard: it is still out");
     m.used_by_landed(m.used_by.generation, empty);
     m.scan_finished(false, false);
     assert!(m.used_by.current.is_none(), "no false \"no mesh\"");
@@ -676,22 +679,22 @@ fn a_locked_slot_list_that_lands_after_a_scan_started_is_dropped() {
     m.ask_original_textures(SET, 2);
     assert!(m.used_by_pending(), "guard: a read is under way");
     m.scan_started();
-    let t = Instant::now();
-    while m.used_by_pending() {
-        m.poll();
-        assert!(
-            t.elapsed() < Duration::from_secs(30),
-            "the read never landed"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let asked = m.original.pending.first().unwrap().clone();
+    m.sender()
+        .send(WorkerMsg::OriginalTextures {
+            generation: m.original.generation,
+            key: asked,
+            result: Ok(vec![]),
+        })
+        .unwrap();
+    m.poll();
+    assert!(!m.used_by_pending(), "it landed");
     assert_eq!(m.original_textures(SET, 2), Some(None), "nothing kept");
 }
 
 /// A panicked read shows its error, and no link waits on a read that is over.
 #[test]
 fn a_panicked_read_draws_without_a_reading_link() {
-    use sdc_gui::worker::WorkerMsg;
     let (_d, _db, mut h) = panel(&[("meshes/tree.nif", "Trees", 1, 7, None, None)]);
     open_header(&mut h, "Used by 1 mesh");
     let key = "landscape/leaf.png";
