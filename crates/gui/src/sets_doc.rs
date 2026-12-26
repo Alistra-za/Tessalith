@@ -1284,7 +1284,7 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LIST_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LIST_WRITES: std::cell::Cell<[usize; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 
 /// Tests (Note PB5): how many times this thread has read one of the whole lists of what Tessalith wrote (`auto_pbr`,
@@ -1299,17 +1299,31 @@ fn list_read() {
     LIST_READS.with(|c| c.set(c.get() + 1));
 }
 
-/// Tests (Note PB5): how many times this thread has written one of those lists into a document.
+/// Tests (Note PB5): how many times this thread has written `auto_pbr`, `auto_skin`, `auto_type`, `auto_normal` and
+/// `auto_data` into a document, in this order.
 #[cfg(feature = "test-hooks")]
-pub fn list_writes() -> usize {
+pub fn list_writes() -> [usize; 5] {
     LIST_WRITES.with(std::cell::Cell::get)
 }
 
 /// Counts a write of `[project] key` where that is one of the lists.
 fn list_write(_key: &str) {
     #[cfg(feature = "test-hooks")]
-    if _key.starts_with("auto_") {
-        LIST_WRITES.with(|c| c.set(c.get() + 1));
+    {
+        let lists = [
+            "auto_pbr",
+            "auto_skin",
+            "auto_type",
+            "auto_normal",
+            "auto_data",
+        ];
+        if let Some(i) = lists.iter().position(|l| *l == _key) {
+            LIST_WRITES.with(|c| {
+                let mut n = c.get();
+                n[i] += 1;
+                c.set(n);
+            });
+        }
     }
 }
 
