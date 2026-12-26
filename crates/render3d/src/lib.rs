@@ -50,7 +50,8 @@ use cs_settings::{CsSettings, FeatureCache, FeatureValues};
 use device::{Gpu, Target};
 use draw::{cbuffers, create_program, FrameInputs, Program, ShapeDraw};
 use material::{
-    perm_material, pipe, projected_eligible, shadow_receiver, write_material, write_skin_flags,
+    perm_material, pipe, projected_eligible, shadow_receiver, write_bones, write_material,
+    write_skin_flags,
 };
 use nif::material::{MaterialState, SkinPreview};
 use permutation::{defines, Defines, Stage};
@@ -171,7 +172,7 @@ pub struct FrameTiming {
 pub enum ShapeStatus {
     /// The current material is on screen.
     Drawing,
-    /// `MaterialState::hidden` (PGPatcher `delete`) or heat haze (Note KP): not drawn.
+    /// `MaterialState::hidden` (PGPatcher `delete`, or the file's own flag) or heat haze (Note KP): not drawn.
     Hidden,
     /// Its shader program is compiling in the background. `showing_previous`: the draw of an earlier material
     /// is still on screen, with its old constants, until the program lands.
@@ -1518,8 +1519,7 @@ impl Renderer {
     }
 
     /// Bounding sphere (centre, radius) of every shape drawn at load: `positions × world` (the parent NiNode
-    /// chain × the shape's own transform; skinned shapes: positions as-is, since the skinned VS ignores World and
-    /// P0 bones are identity). Material edits do not move it.
+    /// chain × the shape's own transform, or the place of a skin). Material edits do not move it.
     pub fn bounds(&self) -> Option<([f32; 3], f32)> {
         self.bounds
     }
@@ -1798,6 +1798,7 @@ impl Renderer {
                     .map(|l| (l, world, self.projected_srgb)),
                 receives,
             );
+            write_bones(&mut cb.writer, world);
             scene::write_static(&mut cb.writer, &fv);
             write_skin_flags(&mut cb.writer, m, &bound);
         }
@@ -2118,6 +2119,7 @@ impl Renderer {
             cb.writer.zero();
             scene::write_static(&mut cb.writer, &fv);
             effect::write(&mut cb.writer, e, ll);
+            write_bones(&mut cb.writer, &e.world);
             cb.dirty = true;
         }
         d.stale = true;
@@ -2365,7 +2367,7 @@ impl Renderer {
             }
         }
         for e in &parsed.effects {
-            let Some(sphere) = effect::sphere(&e.mesh, &e.world, e.state.skinned) else {
+            let Some(sphere) = effect::sphere(&e.mesh, &e.world) else {
                 rep.warnings.push(format!(
                     "{}: not drawn, its transform puts it too far away",
                     nif::text::label(&e.name)
@@ -2392,12 +2394,12 @@ impl Renderer {
         }
         if !self.effects.is_empty() {
             let lit = parsed.shapes.iter();
-            let lit = lit.map(|s| (s.id, &s.mesh, &s.world, s.material.skinned));
+            let lit = lit.map(|s| (s.id, &s.mesh, &s.world));
             let fx = parsed.effects.iter();
-            let fx = fx.map(|e| (e.id, &e.mesh, &e.world, e.state.skinned));
+            let fx = fx.map(|e| (e.id, &e.mesh, &e.world));
             self.centres = lit
                 .chain(fx)
-                .filter_map(|(id, m, w, skinned)| Some((id, effect::sort_centre(m, w, skinned)?)))
+                .filter_map(|(id, m, w)| Some((id, effect::sort_centre(m, w)?)))
                 .collect();
         }
         self.begin_effects();
@@ -3140,15 +3142,8 @@ impl Renderer {
                 })
                 .filter(|s| keep(s))
                 .flat_map(|s| {
-                    let t = &s.world;
-                    s.mesh.positions.iter().map(move |p| {
-                        if s.material.skinned {
-                            *p
-                        } else {
-                            [0, 1, 2]
-                                .map(|r| t[r][0] * p[0] + t[r][1] * p[1] + t[r][2] * p[2] + t[r][3])
-                        }
-                    })
+                    let at = |p: &[f32; 3]| effect::placed(p, &s.world);
+                    s.mesh.positions.iter().map(at)
                 })
         };
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -3417,7 +3412,7 @@ impl Renderer {
                 mesh::refill(&self.gpu, &mut d.mesh, &quads, &m.inputs)?;
                 m.drawn = Some(now);
                 // They wander: the camera's range and the draw order follow.
-                if let Some(s) = effect::sphere(&quads, &e.parsed.world, false) {
+                if let Some(s) = effect::sphere(&quads, &e.parsed.world) {
                     e.sphere = s;
                     self.centres.insert(e.parsed.id, s.0);
                 }

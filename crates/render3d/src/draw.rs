@@ -7,8 +7,8 @@ use crate::compile::{Compiled, Reflection, SrvKind};
 use crate::cs_settings::FeatureCache;
 use crate::device::Gpu;
 use crate::material::{
-    pipe, receives_shadows, shadow_receiver, write_material, write_skin_flags, Bound, Pipe,
-    ProjectedLayer,
+    pipe, receives_shadows, shadow_receiver, write_bones, write_material, write_skin_flags, Bound,
+    Pipe, ProjectedLayer,
 };
 use crate::mesh::GpuMesh;
 use crate::permutation;
@@ -263,6 +263,7 @@ impl ShapeDraw {
                 projected.map(|(l, srgb)| (l, &self.model, srgb)),
                 receives,
             );
+            write_bones(&mut cb.writer, &self.model);
             write_static(&mut cb.writer, feature_values);
             write_skin_flags(&mut cb.writer, m, &self.bound);
             cb.dirty = true;

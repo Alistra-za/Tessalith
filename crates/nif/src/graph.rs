@@ -3,7 +3,7 @@
 //! valid for every type in [`NODE_TYPES`]. Nothing here fails a file: problems are strings, a bad link is
 //! skipped.
 use crate::cursor::Cursor;
-use crate::geom::av::read_av_head;
+use crate::geom::av::{read_av_head, AvHead};
 use crate::geom::skin_partition::block_cursor;
 use crate::header::Header;
 use crate::shape_head::ShapeKind;
@@ -61,6 +61,8 @@ pub struct NodeGraph {
     pub parent: HashMap<u32, u32>,
     /// Node block -> local transform (`Mesh.transform` convention).
     pub local: HashMap<u32, Mat3x4>,
+    /// The nodes the file hides.
+    pub hidden: HashSet<u32>,
     /// Out-of-range child refs, extra parents, cycles, unreadable nodes, depth over 256; one line each.
     pub problems: Vec<String>,
 }
@@ -77,7 +79,7 @@ fn mul(a: &Mat3x4, b: &Mat3x4) -> Mat3x4 {
     r
 }
 
-fn children(h: &Header, b: &[u8], block: usize) -> Result<(Mat3x4, Vec<i32>), NifError> {
+fn children(h: &Header, b: &[u8], block: usize) -> Result<(AvHead, Vec<i32>), NifError> {
     let mut c = block_cursor(h, b, block)?;
     let av = read_av_head(&mut c)?;
     let n = c.u32()? as usize;
@@ -88,7 +90,22 @@ fn children(h: &Header, b: &[u8], block: usize) -> Result<(Mat3x4, Vec<i32>), Ni
         });
     }
     let kids = (0..n).map(|_| c.i32()).collect::<Result<Vec<_>, _>>()?;
-    Ok((av.transform, kids))
+    Ok((av, kids))
+}
+
+/// Whether this is the damage stage a thing starts with. The game shows the stage that fits the damage, so the flag of
+/// the file says nothing about it.
+fn undamaged(h: &Header, b: &[u8], block: usize) -> bool {
+    let first = || {
+        let mut c = block_cursor(h, b, block)?;
+        read_av_head(&mut c)?;
+        for _ in 0..2 {
+            let n = c.u32()? as usize; // children, then effects
+            c.skip(n.saturating_mul(4))?;
+        }
+        c.u8()
+    };
+    h.kind(block) == b"BSDamageStage" && first() == Ok(0)
 }
 
 /// True when `target` is `from` or one of its first `MAX_DEPTH + 2` ancestors. `parent` is acyclic (every insert is
@@ -146,7 +163,7 @@ pub fn read_graph(header: &Header, bytes: &[u8]) -> NodeGraph {
         if !is_node(kind) {
             continue;
         }
-        let (local, kids) = match children(header, bytes, i) {
+        let (av, kids) = match children(header, bytes, i) {
             Ok(x) => x,
             Err(e) => {
                 g.problems.push(format!("block {i}: {e}"));
@@ -154,7 +171,10 @@ pub fn read_graph(header: &Header, bytes: &[u8]) -> NodeGraph {
             }
         };
         let node = i as u32;
-        g.local.insert(node, local);
+        g.local.insert(node, av.transform);
+        if av.hidden && !undamaged(header, bytes, i) {
+            g.hidden.insert(node);
+        }
         for k in kids {
             if k == -1 {
                 continue;
@@ -213,6 +233,15 @@ pub fn place(g: &NodeGraph, h: &Header, b: &[u8], block: u32) -> Option<Mat3x4> 
         }
     };
     Some(world(g, block, &own))
+}
+
+/// Whether the game leaves a node or shape out: the file hides it, or a node above it.
+pub fn hidden(g: &NodeGraph, h: &Header, b: &[u8], block: u32) -> bool {
+    let own = block_cursor(h, b, block as usize).and_then(|mut c| read_av_head(&mut c));
+    let above = std::iter::successors(Some(block), |at| g.parent.get(at).copied());
+    let node = g.local.contains_key(&block);
+    (!node && own.is_ok_and(|av| av.hidden))
+        || above.take(MAX_DEPTH + 1).any(|n| g.hidden.contains(&n))
 }
 
 /// A block that takes PGPatcher's next 3D index: every [`ShapeKind`] (nifly's NiShape family plus the two particle
@@ -389,7 +418,7 @@ mod tests {
         let g = NodeGraph {
             parent: HashMap::from([(1, 0), (2, 1)]),
             local: HashMap::from([(0, root), (1, a)]),
-            problems: vec![],
+            ..Default::default()
         };
         let want = [
             [0.0, -2.0, 0.0, 10.0],
@@ -434,7 +463,7 @@ mod tests {
         let g = NodeGraph {
             parent: HashMap::from([(1, 2), (2, 1)]),
             local: HashMap::from([(1, t), (2, t)]),
-            problems: vec![],
+            ..Default::default()
         };
         assert_eq!(world(&g, 1, &IDENTITY)[0][3], MAX_DEPTH as f32);
     }

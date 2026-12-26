@@ -505,7 +505,6 @@ pub fn write_material(
         "ExtraShaderDescriptor",
         &[1 | if m.blend() { 1 << 8 } else { 0 }],
     );
-    write_bones(w);
     // Last: it replaces MaterialObjectRGBScale and ORs into PBRFlags.
     if let Some((l, model, srgb)) = projected.filter(|_| projected_eligible(m)) {
         write_projected(w, l, pbr, model);
@@ -518,11 +517,9 @@ pub fn write_material(
     }
 }
 
-/// Identity bones for all 240 rows (P0 bind pose); the camera-relative shift is BonesPivot (Scene).
-pub(crate) fn write_bones(w: &mut CbWriter) {
-    let bones: Vec<f32> = (0..80)
-        .flat_map(|_| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-        .collect();
+/// Every bone has the shape's place: a skin at rest (Note KU). The camera-relative shift is BonesPivot (Scene).
+pub(crate) fn write_bones(w: &mut CbWriter, world: &Mat3x4) {
+    let bones = world.as_flattened().repeat(80);
     w.set("Bones", &bones);
     w.set("PreviousBones", &bones);
 }

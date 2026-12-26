@@ -310,8 +310,7 @@ fn in_reach(s: &ParsedShape) -> bool {
     let near = |v: f32| v.abs() < 1e15;
     let row = |p: &[f32; 3], t: &[f32; 4]| t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3];
     let at = |p: &[f32; 3]| s.world.iter().all(|t| near(row(p, t)));
-    // Bones alone place a skinned shape.
-    s.material.skinned || s.mesh.positions.iter().all(at)
+    s.mesh.positions.iter().all(at)
 }
 
 /// The files as one model.

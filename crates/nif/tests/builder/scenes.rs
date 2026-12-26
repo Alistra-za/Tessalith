@@ -1196,6 +1196,37 @@ pub fn effect_tri() -> Vec<u8> {
     n.bytes()
 }
 
+/// Root (0), 7 up, with a lit triangle for each of `skins`: shape (2 + 3 i), skin instance and skin data. Each skin data
+/// has the transform "add x, y, z after scaling by the fourth number". `effect`: with an effect shader (1).
+pub fn skinned_tris(skins: &[[f32; 4]], effect_shader: bool) -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let (root, name) = (n.string("Root"), n.string("Skin"));
+    let turn = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let w = net(root).u32(14).fs(&[0.0, 0.0, 7.0]).fs(&turn).f(1.0);
+    let w = w.i32(-1).u32(skins.len() as u32);
+    let w = (0..skins.len()).fold(w, |w, i| w.i32(2 + 3 * i as i32));
+    n.block("NiNode", w.u32(0).0);
+    match effect_shader {
+        true => n.block("BSEffectShaderProperty", effect("textures\\white.dds", "")),
+        false => n.block("BSLightingShaderProperty", lsp(0, -1)),
+    };
+    for (i, [x, y, z, scale]) in skins.iter().enumerate() {
+        let skin = 3 + 3 * i as i32;
+        let w = avobj(net(name)).fs(&[0.0; 4]).i32(skin).i32(1).i32(-1);
+        let w = w.u64((1 << 44) | 4); // Vertex, 16-byte records
+        let w = w.u16(1).u16(3).u32(3 * 16 + 6);
+        let w = w.fs(&[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        let w = w.fs(&[0.0, 0.0, 1.0, 0.0]);
+        n.block("BSTriShape", w.u16(0).u16(1).u16(2).u32(0).0);
+        let w = W::default().i32(skin + 1).i32(-1).i32(0).u32(0);
+        n.block("NiSkinInstance", w.0);
+        let w = W::default().fs(&turn).fs(&[*x, *y, *z]).f(*scale);
+        n.block("NiSkinData", w.u32(0).u8(0).0);
+    }
+    n.roots = vec![0];
+    n.bytes()
+}
+
 /// Root (0) with "Flame" (1), a particle system: a red-hot flame of 2 x 2 atlas frames, 40 particles a second that live
 /// 1 s, rise with 10 and are pushed up by 5. Its emitter is moved up by 3. With `clip`, only the sequence "Burn" (13)
 /// makes it emit, from 0 to 1 s and not after; "Still" (11), listed before it, doesn't.
