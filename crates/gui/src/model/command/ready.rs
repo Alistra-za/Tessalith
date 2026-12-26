@@ -276,6 +276,7 @@ fn contents(
             } else if changes(src) {
                 Content::New(format!("{} is written first, then copied", name(src)))
             } else {
+                go_on()?;
                 match std::fs::read(src) {
                     Ok(bytes) => Content::Copy(sha256_hex(&bytes)),
                     Err(e) => Content::Known(Due::Not(format!("{e}; not exported?"))),

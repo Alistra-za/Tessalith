@@ -55,6 +55,15 @@ enum Halt {
     Usage(String),
 }
 
+/// Asked before each further look at the files.
+pub(super) fn stopped(_m: &AppModel, cancel: &CancelToken) -> bool {
+    #[cfg(feature = "test-hooks")]
+    if let Some(before) = _m.before_look {
+        before(_m);
+    }
+    cancel.is_cancelled()
+}
+
 /// Empty when the export stops before it may look at its folders (`check::usage`) or has no plan. `Err`: `cancel` is set,
 /// which is asked before each preparation and each file, and once more behind the last one.
 pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> {
@@ -72,13 +81,7 @@ pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> 
         Err(stopped) if cancel.is_cancelled() => return Err(stopped.error.to_string()),
         Err(stopped) => seen.failed = Some(stopped.error.into()),
     }
-    let stopped = || {
-        #[cfg(feature = "test-hooks")]
-        if let Some(before) = m.before_look {
-            before(m);
-        }
-        cancel.is_cancelled()
-    };
+    let stopped = || stopped(m, cancel);
     let done = match &m.sets_doc {
         Some(d) => json(m, d, &mut seen, &stopped),
         None => Ok(()),

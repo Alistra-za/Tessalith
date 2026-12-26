@@ -6,6 +6,7 @@ use engine::command_wire::{
     RunTotals, ScanState, ToProgram, MAX_REQUEST, PROTOCOL,
 };
 use engine::presets::AlsoTarget;
+use sdc_gui::model::command::nothing_yet;
 use std::collections::BTreeMap;
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -347,6 +348,43 @@ fn a_cancel_a_bad_line_and_the_end_of_stdin_stop_the_run() {
         let converted = d.path().join("out/Mod PBR/textures").exists();
         assert_eq!(converted, place != "convert", "{place}");
     }
+}
+
+/// The plan is there when the cancel comes, and the settings have a note of their own. Catches a cancelled dry run that
+/// lists what it had by then or ends well, and one that only leaves the note out.
+#[test]
+fn a_dry_run_cancelled_with_its_result_lists_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let app = tempfile::tempdir().unwrap();
+    let hooks = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(app.path().join("roaming/sdc")).unwrap();
+    std::fs::write(app.path().join("roaming/sdc/gui.toml"), "recent = 5").unwrap();
+    let req = ExportRequest {
+        dry_run: true,
+        ..export_of(&clean(d.path()))
+    };
+    let hold = format!("result:{}", hooks.path().display());
+    let mut p = Program::start(app.path(), &[("SDC_TEST_HOLD", &hold)]);
+    p.ask(&req);
+    reached(hooks.path());
+    p.write(b"\"cancel\"\n");
+    let (r, _) = p.result();
+    let why = "The export was cancelled before it wrote a file";
+    let empty = ExportResult {
+        exit_code: 1,
+        message: Some(why.into()),
+        ..nothing_yet(&req)
+    };
+    assert_eq!(r, empty);
+
+    // The folder isn't there, so the hook panics, which sets the token as well.
+    let hold = format!("result:{}", app.path().join("gone").display());
+    let mut p = Program::start(app.path(), &[("SDC_TEST_HOLD", &hold)]);
+    p.ask(&req);
+    let (r, _) = p.result();
+    assert_eq!(r.exit_code, 3, "{r:#?}");
+    let said = r.message.unwrap();
+    assert!(said.contains("SDC_TEST_HOLD's folder"), "{said}");
 }
 
 /// Such a name can't be sent in an event. Catches a run that ends there, and one that loses the message without a word.

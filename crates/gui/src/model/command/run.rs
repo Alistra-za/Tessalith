@@ -5,7 +5,7 @@ use super::super::export_mode::ExportMode;
 use super::super::review::DiskState;
 use super::super::{AppModel, Approvals, PLAN_CHANGED};
 use super::check::{check, written};
-use super::inventory::{inspect, Inspected};
+use super::inventory::{inspect, stopped, Inspected};
 use super::ready;
 use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE_FAILED};
 use engine::command_wire::{
@@ -44,15 +44,17 @@ pub fn export(
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
     let r = result(m, req, cancel.clone(), send);
-    // Whatever was found by then: a plan that was cut short would read as all there is.
-    if req.dry_run && cancel.is_cancelled() {
-        return ExportResult {
-            exit_code: 1,
-            message: Some(CANCELLED.into()),
-            ..nothing_yet(req)
-        };
-    }
-    r
+    cancelled_dry_run(req, &cancel).unwrap_or(r)
+}
+
+/// What a dry run ends with once it is cancelled, whatever was found by then: a plan that was cut short would read as all
+/// there is. `None` when `req` is no dry run or not cancelled.
+pub fn cancelled_dry_run(req: &ExportRequest, cancel: &CancelToken) -> Option<ExportResult> {
+    (req.dry_run && cancel.is_cancelled()).then(|| ExportResult {
+        exit_code: 1,
+        message: Some(CANCELLED.into()),
+        ..nothing_yet(req)
+    })
 }
 
 fn result(
@@ -305,7 +307,7 @@ impl Export<'_> {
     /// What the run would do, and the code it would end with (Note PX34).
     fn plan(&self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
-        let stopped = || self.cancel.is_cancelled();
+        let stopped = || stopped(m, self.cancel);
         (r.planned, r.entries) = ready::plan(m, seen, &stopped).ok_or(Stop::Cancelled)?;
         r.notes
             .extend(m.unreadable.iter().map(|w| w.message.clone()));

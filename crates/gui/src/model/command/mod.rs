@@ -6,4 +6,4 @@ mod ready;
 mod refusals;
 mod run;
 
-pub use run::{export, nothing_yet};
+pub use run::{cancelled_dry_run, export, nothing_yet};

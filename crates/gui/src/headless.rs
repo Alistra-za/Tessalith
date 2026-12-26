@@ -6,7 +6,7 @@ use engine::command_wire::{
     ToProgram, MAX_REQUEST, PROTOCOL,
 };
 use engine::session::Session;
-use sdc_gui::model::command::{export, nothing_yet};
+use sdc_gui::model::command::{cancelled_dry_run, export, nothing_yet};
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::{settings_path, GuiSettings};
 use sdc_gui::worker::panic_text;
@@ -118,14 +118,21 @@ fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest) -> ExportResult {
         let mut m = model(&mut notes)?;
         #[cfg(feature = "test-hooks")]
         hold(&mut m);
-        Ok(export(&mut m, req, token, &mut |said| {
+        let r = export(&mut m, req, token, &mut |said| {
             unsent += usize::from(!send(out, &said));
-        }))
+        });
+        #[cfg(feature = "test-hooks")]
+        if held().is_some_and(|(place, _)| place == "result") {
+            wait(&m);
+        }
+        Ok(r)
     }));
     let failed = |why: String| ExportResult {
         message: Some(why),
         ..nothing_yet(req)
     };
+    // The token is set after a panic too, whose result stays.
+    let ended = matches!(done, Ok(Ok(_)));
     let mut r = match done {
         Ok(Ok(r)) => r,
         Ok(Err(why)) => failed(why),
@@ -141,7 +148,9 @@ fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest) -> ExportResult {
         ));
     }
     r.notes.splice(0..0, notes);
-    r
+    // Once more, for a cancel that came with the model's result or after it.
+    let cancelled = ended.then(|| cancelled_dry_run(req, &cancel)).flatten();
+    cancelled.unwrap_or(r)
 }
 
 /// The window's model, but with nothing it could write to outside the project: no settings path, analysis cache, shader
@@ -160,32 +169,35 @@ fn model(notes: &mut Vec<String>) -> Result<AppModel, String> {
     Ok(m)
 }
 
-/// `SDC_TEST_HOLD=<convert|finish|walk>:<folder>`: the export stops before that part, with the process id in
-/// `<folder>/reached`, until `<folder>/go` exists or it is cancelled.
+/// `SDC_TEST_HOLD=<convert|finish|walk|result>:<folder>`: the export stops before that part, or with its result, with the
+/// process id in `<folder>/reached`, until `<folder>/go` exists or it is cancelled.
+#[cfg(feature = "test-hooks")]
+fn held() -> Option<(String, std::path::PathBuf)> {
+    let v = std::env::var("SDC_TEST_HOLD").ok()?;
+    let (place, folder) = v.split_once(':')?;
+    Some((place.to_string(), folder.into()))
+}
+
+#[cfg(feature = "test-hooks")]
+fn wait(m: &AppModel) {
+    let (_, folder) = held().expect("SDC_TEST_HOLD");
+    // Whole once it is there.
+    let part = folder.join("reached.part");
+    std::fs::write(&part, std::process::id().to_string()).expect("SDC_TEST_HOLD's folder");
+    std::fs::rename(part, folder.join("reached")).expect("SDC_TEST_HOLD's folder");
+    let cancelled = || {
+        let mode = m.export_mode.as_ref();
+        mode.is_some_and(|mode| mode.cancel.is_cancelled())
+    };
+    while !folder.join("go").exists() && !cancelled() {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 #[cfg(feature = "test-hooks")]
 fn hold(m: &mut AppModel) {
-    use std::path::PathBuf;
-    fn at() -> Option<(String, PathBuf)> {
-        let v = std::env::var("SDC_TEST_HOLD").ok()?;
-        let (place, folder) = v.split_once(':')?;
-        Some((place.to_string(), folder.into()))
-    }
-    fn wait(m: &AppModel) {
-        let (_, folder) = at().expect("SDC_TEST_HOLD");
-        // Whole once it is there.
-        let part = folder.join("reached.part");
-        std::fs::write(&part, std::process::id().to_string()).expect("SDC_TEST_HOLD's folder");
-        std::fs::rename(part, folder.join("reached")).expect("SDC_TEST_HOLD's folder");
-        let cancelled = || {
-            let mode = m.export_mode.as_ref();
-            mode.is_some_and(|mode| mode.cancel.is_cancelled())
-        };
-        while !folder.join("go").exists() && !cancelled() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-    match at().as_ref().map(|(place, _)| place.as_str()) {
-        None => {}
+    match held().as_ref().map(|(place, _)| place.as_str()) {
+        None | Some("result") => {}
         Some("convert") => m.before_export_worker = Some(wait),
         Some("finish") => m.before_finishers = Some(Box::new(wait)),
         Some("walk") => m.before_walk = Some(Box::new(wait)),

@@ -1642,6 +1642,42 @@ fn a_failed_file_has_its_set() {
     }
 }
 
+thread_local!(static ASKS: Cell<usize> = const { Cell::new(0) });
+
+/// A borrowed texture on a slow share: whether it is there is one look, its bytes are another, and the token is asked
+/// before each. With the texture gone only the first is left. Catches a cancel that waits for a file to be read.
+#[test]
+fn the_token_is_asked_before_a_borrowed_texture_is_read() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, lent, _) = crate::pbr_export::vanilla_borrow(d.path());
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&saved(m))
+    };
+    run(&req);
+    let req = ExportRequest {
+        dry_run: true,
+        ..req
+    };
+    let copy = |r: &ExportResult| {
+        let mut copies = r.planned.iter().filter(|f| f.kind == FileKind::Copy);
+        copies.next().unwrap().state.clone()
+    };
+    let asks = || {
+        let mut m = model();
+        m.before_look = Some(|_| ASKS.set(ASKS.get() + 1));
+        ASKS.set(0);
+        let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+        (copy(&r), ASKS.get())
+    };
+    let (state, there) = asks();
+    assert_eq!(state, OutputState::Current, "guard: it was read");
+    std::fs::remove_file(&lent).unwrap();
+    let (state, gone) = asks();
+    assert!(matches!(state, OutputState::DecidedByRun(_)), "{state:?}");
+    assert_eq!(there, gone + 1);
+}
+
 /// The same at the places no message marks: a file of each folder of an Also export, before the JSON, in one JSON file and
 /// before the walk.
 #[test]
