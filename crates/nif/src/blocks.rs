@@ -95,6 +95,9 @@ pub enum Refused {
         kind: String,
         target: u32,
     },
+    /// Why the clips can't be changed so.
+    #[error("{0}")]
+    Clip(String),
     /// Why this collision can't be made.
     #[error("{0}")]
     Collision(String),
