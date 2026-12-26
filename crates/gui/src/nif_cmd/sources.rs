@@ -55,6 +55,8 @@ pub struct Sources {
     archives: Vec<Archive>,
     /// Neither a folder nor a profile was named: each mesh's own folder is used.
     own: bool,
+    /// Archives of packed meshes and the ones that belong to them, opened once for all pictures.
+    beside: RefCell<HashMap<PathBuf, Rc<Archive>>>,
 }
 
 impl Sources {
@@ -68,6 +70,7 @@ impl Sources {
             roots: data.to_vec(),
             archives: vec![],
             own: data.is_empty() && mo2.is_none(),
+            beside: RefCell::default(),
         };
         let Some(mo2) = mo2 else {
             return match profile {
@@ -100,9 +103,7 @@ impl Sources {
     pub fn find(&self, game: &str) -> Result<Option<Input>, String> {
         let key = canon_mesh(game);
         let rel = PathBuf::from(game);
-        if !inside(&rel) {
-            return Err("it leads out of the Data folder".into());
-        }
+        in_data(&rel)?;
         if let Some(root) = self.roots.iter().find(|r| r.join(&rel).is_file()) {
             let path = root.join(&rel);
             return Ok(Some(Input::found(path, rel)));
@@ -119,20 +120,22 @@ impl Sources {
         Ok(None)
     }
 
-    /// Every mesh whose game path `pick` takes, once, from where the game loads it, by game path; and the rows of those
+    /// Every mesh whose game path `rule` takes, once, from where the game loads it, by game path; and the rows of those
     /// whose names are no paths.
-    pub fn matching(&self, pick: &Pick) -> Result<(Vec<Input>, Vec<Row>), String> {
-        let folder = pick.folder();
-        if !inside(&folder) {
-            return Err("it leads out of the Data folder".into());
-        }
+    pub fn matching(&self, rule: &str) -> Result<(Vec<Input>, Vec<Row>), String> {
+        let (pick, folder) = (Pick::new(rule)?, Pick::folder(rule));
+        in_data(&folder)?;
         let mut all: BTreeMap<String, Result<Input, (String, String)>> = BTreeMap::new();
         for root in &self.roots {
             let dir = root.join(&folder);
             if !dir.is_dir() {
                 continue;
             }
-            let seen = vec![real(&dir)?];
+            // The folders above it too: one may be a link that something below leads back to.
+            let above = folder.ancestors().filter(|a| !a.as_os_str().is_empty());
+            let seen = above
+                .map(|a| real(&root.join(a)))
+                .collect::<Result<Vec<_>, _>>()?;
             walk(&dir, &folder, &seen, &mut |path, rel| {
                 let key = canon_mesh(&rel.to_string_lossy());
                 if pick.takes(&key) {
@@ -187,7 +190,12 @@ impl Sources {
         nifs: &[Input],
         problems: &'a RefCell<Vec<String>>,
     ) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
-        let (mut own, mut beside) = (vec![], Vec::<Archive>::new());
+        let (mut own, mut beside) = (vec![], Vec::<Rc<Archive>>::new());
+        let open = |path: PathBuf| {
+            let mut all = self.beside.borrow_mut();
+            let new = || Rc::new(Archive::at(path.clone()));
+            all.entry(path.clone()).or_insert_with(new).clone()
+        };
         for n in nifs.iter().filter(|_| self.own) {
             match &n.packed {
                 None => own.extend(data_folder(&n.path)),
@@ -200,9 +208,9 @@ impl Sources {
                     let mut name = file.file_stem().unwrap_or_default().to_os_string();
                     name.push(" - Textures.bsa");
                     let textures = file.with_file_name(name);
-                    beside.push(Archive::at(file.to_path_buf()));
+                    beside.push(open(file.to_path_buf()));
                     if textures.is_file() {
-                        beside.push(Archive::at(textures));
+                        beside.push(open(textures));
                     }
                 }
             }
@@ -226,7 +234,8 @@ impl Sources {
                     .map_err(|e| problem(format!("{}: {e}", file.display())))
                     .ok();
             }
-            for a in beside.iter().chain(&self.archives) {
+            let near = beside.iter().map(Rc::as_ref);
+            for a in near.chain(&self.archives) {
                 match a.index() {
                     Err(e) => problem(e.clone()),
                     Ok((archive, names)) => {
@@ -249,6 +258,15 @@ impl Sources {
 /// Every part names a file or folder: none leads up or to a drive.
 fn inside(rel: &Path) -> bool {
     rel.components().all(|c| matches!(c, Component::Normal(_)))
+}
+
+/// Windows drops a dot or space at the end of a name, so the file it finds has another path than the one named.
+fn in_data(rel: &Path) -> Result<(), String> {
+    let dropped = |c: Component| c.as_os_str().to_string_lossy().ends_with(['.', ' ']);
+    match inside(rel) && !rel.components().any(dropped) {
+        true => Ok(()),
+        false => Err("not a path below the Data folder".into()),
+    }
 }
 
 fn real(p: &Path) -> Result<PathBuf, String> {

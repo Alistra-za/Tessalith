@@ -4373,7 +4373,7 @@ The owner approved it with the plans of 2026-12-26: a mesh had to be unpacked by
 - **KS2 What isn't on disk and starts with `meshes` is looked up in the load order** that `Lookup` names (`data`, `mo2`, `profile`), as `render` finds textures (KJ6): the file the game would load. A rule gives each game path once. The rows show where it was found. In a mod's own folder `meshes\a.nif` is therefore the file there, the one its author works on; a wildcard always asks the load order.
   - Without `data` or `mo2` that is a usage error which names both. An archive that can't be read is an error too, because it may hold the file.
   - Links to folders are followed there, because mod managers deploy with them. A link that leads back up ends.
-- **KS3 Outputs keep the game path**, spelled as in the archive. A stored name that would leave the output folder is a failed row (`safe_rel`), also in a load order; what it hides below isn't taken for the winner.
+- **KS3 Outputs keep the game path**, spelled as in the archive. A stored name that would leave the output folder is a failed row (`safe_rel`), also in a load order.
 - **KS4 A mesh that was looked up can't be written into a loose folder of that load order:** the next run would read the output. That counts a folder which a mod's `meshes` links to. A file named by its own path can.
 - **KS5 `dump`, `diff`, `copy`, `remove` and `set` with a block take one file:** no archive alone, no wildcard, no folder.
 - **KS6 `render` finds a packed mesh's textures** beside its archive, in it, then in `<name> - Textures.bsa`. With `data` or `mo2` only the load order counts.

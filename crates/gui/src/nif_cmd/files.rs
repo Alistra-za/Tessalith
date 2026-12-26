@@ -88,13 +88,12 @@ impl Pick {
         })
     }
 
-    /// The folder that holds all it can take below `meshes`, as it was written.
-    pub fn folder(&self) -> PathBuf {
-        let parts: Vec<&str> = self.text.split('/').collect();
+    /// The folder that holds all it can take, as it was written: the parts before the first wildcard and the last part.
+    pub fn folder(text: &str) -> PathBuf {
+        let parts: Vec<&str> = text.split(['/', '\\']).collect();
+        let wild = parts.iter().position(|p| p.contains(['*', '?']));
         let last = parts.len() - 1;
-        let wild = |p: &str| p.contains(['*', '?']);
-        let first = parts.iter().copied().position(wild).unwrap_or(last);
-        parts[..first.min(last)].iter().collect()
+        parts[..wild.unwrap_or(last).min(last)].iter().collect()
     }
 
     /// `key` is a [`canon_mesh`].
@@ -186,9 +185,13 @@ pub fn collect(
                 }
                 Err(e) => return usage(format!("{shown}: {e}")),
             },
-            Err(_) if is_rule(tidy(input).trim_start_matches(r"\\?\")) => {
+            Err(_)
+                if tidy(input)
+                    .trim_start_matches(r"\\?\")
+                    .contains(['*', '?']) =>
+            {
                 return usage(format!(
-                    "{shown}: a wildcard works in an archive and in the load order; for a folder there is --recursive"
+                    "{shown}: not found; a wildcard works in an archive and in the load order, and a folder takes --recursive"
                 ))
             }
             Err(e) => return usage(format!("{shown}: {e}")),
@@ -269,7 +272,7 @@ fn looked_up(arg: &Path, sources: &Sources) -> Result<(Vec<Input>, Vec<Row>), St
         let hit = sources.find(&name)?.ok_or("not in the load order")?;
         return Ok((vec![hit], vec![]));
     }
-    let all = sources.matching(&Pick::new(&name)?)?;
+    let all = sources.matching(&name)?;
     match all.0.is_empty() && all.1.is_empty() {
         true => Err("no such mesh in the load order".into()),
         false => Ok(all),
@@ -287,9 +290,10 @@ pub(super) fn one(arg: &Path, sources: &Sources) -> Result<Input, Usage> {
             return usage(format!("{shown}: an archive; name a .nif file in it"))
         }
         Some((_, name)) => name,
-        None => arg.to_string_lossy().into_owned(),
+        None if is_game(arg) => arg.to_string_lossy().into_owned(),
+        None => String::new(),
     };
-    if is_rule(&name) && !arg.is_file() {
+    if is_rule(&name) {
         return usage(format!(
             "{shown}: this command takes one file, not a wildcard"
         ));
@@ -371,4 +375,23 @@ pub(super) fn record_of(dest: &Path) -> Option<PathBuf> {
         let record = doc_path(root, below).ok()?;
         record.is_file().then_some(record)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wildcard doesn't walk the folders it can't match in.
+    #[test]
+    fn a_rule_names_its_folder() {
+        for (rule, folder) in [
+            ("meshes\\**", "meshes"),
+            ("meshes\\", "meshes"),
+            ("Meshes/A/b?/c.nif", "Meshes\\A"),
+            ("meshes\\a\\*.nif", "meshes\\a"),
+            ("meshes\\a\\b\\", "meshes\\a\\b"),
+        ] {
+            assert_eq!(Pick::folder(rule), PathBuf::from(folder), "{rule}");
+        }
+    }
 }
