@@ -1429,6 +1429,8 @@ impl ProjectDoc {
                 }
             }
         } else if let Some(marked) = marked {
+            #[cfg(feature = "test-hooks")]
+            CONFIG_PARSES.with(|c| c.set(c.get() + 1));
             let text = self.f.doc.to_string();
             let split = |at: usize| Some((text.get(..at)?, text.get(at..)?));
             let placed = (marked.to_string().find(MARK).and_then(split))
@@ -2443,7 +2445,8 @@ thread_local! {
     static CONFIG_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Tests (Note PB5): how many times this thread has written out and parsed the whole of `sdc.toml` (`ProjectDoc::read`).
+/// Tests (Note PB5): how many times this thread has written out and parsed the whole of `sdc.toml` (`ProjectDoc::read` and
+/// `take_at`).
 #[cfg(feature = "test-hooks")]
 pub fn config_parses() -> usize {
     CONFIG_PARSES.with(std::cell::Cell::get)
@@ -2871,15 +2874,35 @@ enum Follower {
     End,
 }
 
+/// Whether `t` has a header in the text.
+fn has_header(t: &Table) -> bool {
+    !t.is_dotted() && (!t.is_implicit() || t.iter().any(|(_, i)| i.is_value()))
+}
+
+/// The positions of the headers of `t` and of the tables in it, in the order [`take_table_comments`] walks them. `None`
+/// where one was added since the text was parsed.
+fn headers(t: &Table, out: &mut Vec<isize>) -> Option<()> {
+    if has_header(t) {
+        out.push(t.position()?);
+    }
+    t.iter().try_for_each(|(_, i)| match i {
+        Item::Table(t) => headers(t, out),
+        Item::ArrayOfTables(a) => a.iter().try_for_each(|t| headers(t, out)),
+        _ => Some(()),
+    })
+}
+
 /// What follows the setting `key` of the table at `up` in the text of `root`, or `None` where it takes the text to tell: a
-/// dotted key beside it, a table in it, or a table added since the text was parsed.
+/// dotted key beside it, a table in it that stands before it or behind another one, or a table added since the text was
+/// parsed.
 fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
     let dotted = |i: &Item| i.as_table().is_some_and(Table::is_dotted);
     let mut table = root;
     for k in up {
         table = table.get(k)?.as_table()?;
     }
-    let from = match table.get(key)? {
+    let mut gone = None;
+    let (from, last) = match table.get(key)? {
         Item::Value(_) => {
             if table.is_dotted() || table.iter().any(|(_, i)| dotted(i)) {
                 return None;
@@ -2888,27 +2911,30 @@ fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
             if let Some((k, _)) = rest.find(|(_, i)| i.is_value()) {
                 return Some(Follower::Key(k.to_owned()));
             }
-            if up.is_empty() {
+            let at = if up.is_empty() {
                 isize::MIN
             } else {
                 table.position()?
-            }
-        }
-        Item::Table(t) => {
-            let plain = |i: &Item| match i {
-                Item::Table(t) => t.is_dotted(),
-                i => i.is_value(),
             };
-            if t.is_dotted() || !t.iter().all(|(_, i)| plain(i)) {
+            (at, at)
+        }
+        Item::Table(t) if !t.is_dotted() => {
+            let mut own = vec![];
+            headers(t, &mut own)?;
+            if !own.is_sorted() {
                 return None;
             }
-            t.position()?
+            gone = Some(t);
+            (*own.first()?, *own.last()?)
         }
         _ => return None,
     };
     let mut next: Option<isize> = None;
     let mut open = vec![root];
     while let Some(t) = open.pop() {
+        if gone.is_some_and(|gone| std::ptr::eq(t, gone)) {
+            continue;
+        }
         for (_, i) in t {
             match i {
                 Item::Table(t) => open.push(t),
@@ -2916,12 +2942,14 @@ fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
                 _ => {}
             }
         }
-        let shown = !t.is_dotted() && (!t.is_implicit() || t.iter().any(|(_, i)| i.is_value()));
-        if std::ptr::eq(t, root) || !shown {
+        if std::ptr::eq(t, root) || !has_header(t) {
             continue;
         }
         let at = t.position()?;
-        if at > from {
+        if (from..last).contains(&at) {
+            return None;
+        }
+        if at > last {
             next = Some(next.map_or(at, |n| n.min(at)));
         }
     }

@@ -67,6 +67,32 @@ fn a_reset_in_an_inline_table_over_lines_keeps_the_layout() {
     assert_eq!(text_of(&m), want);
 }
 
+/// **Reset all settings** over commented entries with tables of their own finds the place of the comments in the document.
+/// Catches a text of the whole file for each entry.
+#[test]
+fn a_reset_of_many_commented_entries_reads_the_file_no_more_often() {
+    let parses = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..n).map(|i| format!("t{i}.png")).collect();
+        let entry = |f: &String| {
+            format!("# above {f}\n[files.\"{f}\"]\nsubtype = \"diffuse\"\n\n# the mips of {f}\n[files.\"{f}\".mips]\nlevels = 1 # one\n\n")
+        };
+        let text: String = names.iter().map(entry).collect();
+        let files: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut m = support::flat_fixture(d.path(), &files, &text);
+        let before = sdc_gui::project::config_parses();
+        m.reset_all_settings(&names);
+        let parses = sdc_gui::project::config_parses() - before;
+        let left = text_of(&m);
+        assert!(!left.contains("levels"), "{left}");
+        assert_eq!(left.matches('#').count(), 3 * n, "{left}");
+        let at = |f: &str| left.find(&format!("above {f}\n"));
+        assert!(names.windows(2).all(|w| at(&w[0]) < at(&w[1])), "{left}");
+        parses
+    };
+    assert_eq!(parses(4), parses(40));
+}
+
 /// An `allow` written as tables, or as one text, has no place for a code, so the pick says so. Catches a list written
 /// over it.
 #[test]
