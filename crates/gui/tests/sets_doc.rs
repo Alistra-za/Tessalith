@@ -934,7 +934,7 @@ fn entries_in_another_form_are_never_replaced() {
     assert!(s.text().contains("# none yet"), "{}", s.text());
 }
 
-/// The same through the window's commands, a drop and Undo included.
+/// The same through the window's commands, a rename of inputs and Undo included.
 #[test]
 fn the_window_never_replaces_sets_in_another_form() {
     use engine::shader::Shader;
