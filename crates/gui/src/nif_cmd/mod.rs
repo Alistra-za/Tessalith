@@ -1,6 +1,7 @@
 //! The NIF commands (`sdc nif`, Note KB): each walks its inputs, hands out one row per file and ends with a [`Done`].
 //! No egui and no `AppModel`: the hidden program runs them without a project.
 mod blocks;
+mod collision;
 mod dump;
 mod export;
 mod files;
@@ -13,6 +14,7 @@ mod set;
 mod sources;
 
 pub use blocks::{copy, new, node, order, remove, NodeRequest};
+pub use collision::{collision, CollisionRequest};
 pub use dump::dump;
 use engine::api::CancelToken;
 pub use export::export;

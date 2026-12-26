@@ -170,7 +170,7 @@ fn names(v: &[String]) -> Result<Vec<Vec<u8>>, Usage> {
 }
 
 /// `f` on the bytes of `inputs`; the first has `block`, the last is the one that changes.
-fn change(
+pub(super) fn change(
     inputs: &[&Path],
     block: Option<u32>,
     lookup: &Lookup,
@@ -289,6 +289,7 @@ fn note(n: &Note) -> String {
             "the collision in block {block} stays on {node} and doesn't move with the new node; remove takes it out if it is the part's own"
         ),
         Note::Skinned(shape) => format!("{shape}: a skin places it, so the new node doesn't move it"),
+        Note::Told(text) => text.clone(),
     }
 }
 

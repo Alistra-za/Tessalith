@@ -70,12 +70,12 @@ pub fn export(
 
 /// The mesh shapes, and what their arrays are called: the name, with its block number when it is empty or not the
 /// only one. numpy turns `\\` into `/` itself.
-fn is_mesh(k: ShapeKind) -> bool {
+pub(super) fn is_mesh(k: ShapeKind) -> bool {
     use ShapeKind::{BSStripParticleSystem, NiParticleSystem};
     !matches!(k, NiParticleSystem | BSStripParticleSystem)
 }
 
-fn keys(m: &NifModel) -> Result<Vec<(u32, String)>, String> {
+pub(super) fn keys(m: &NifModel) -> Result<Vec<(u32, String)>, String> {
     let shapes = m.shapes.iter().filter(|s| is_mesh(s.kind));
     let name = |n: Option<&str>| n.unwrap_or_default().replace(['\\', '\0'], "/");
     let long = |s: &&ShapeModel| {

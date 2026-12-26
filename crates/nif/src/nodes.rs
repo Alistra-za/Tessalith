@@ -78,6 +78,11 @@ pub struct NewNode<'a> {
     pub holds: &'a [&'a [u8]],
 }
 
+/// The block of the node `text` means, by name or `#` and a number; the root for an empty one.
+pub fn find(b: &[u8], text: &[u8]) -> Result<u32, Refused> {
+    Ok(parent(&Header::parse(b)?, b, text)? as u32)
+}
+
 /// The node `text` means; the root for an empty one.
 fn parent(h: &Header, b: &[u8], text: &[u8]) -> Result<usize, Refused> {
     let root = h.roots(b)?.first().map(|r| format!("#{r}"));

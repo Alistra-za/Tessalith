@@ -183,6 +183,8 @@ fn channels_and_looks_convert_both_ways() {
         sun_yaw: 1.5,
         deferred: false,
         effects: false,
+        // Not saved: off when the app starts.
+        collision: false,
     };
     assert_eq!(Look::from_settings(Some(&LookSettings::of(&look))), look);
     assert_eq!(Look::from_settings(None), Look::default());
@@ -392,6 +394,7 @@ fn a_new_app_starts_from_the_saved_layout() {
             sun_yaw: 0.5,
             deferred: true,
             effects: true,
+            collision: false,
         }
     );
     assert_eq!(app.state.set3d.v3.look.sun, 0.5);
