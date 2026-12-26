@@ -23,21 +23,27 @@ fn export(at: &str) -> BatchSummary {
 }
 
 fn export_into(out: &Path, at: &str) -> BatchSummary {
-    let mut req = BatchRequest::new(vec![SOURCE.into()], out.into(), Target::Cs);
-    assert_eq!(req.output_root, out.join("textures/arch"), "premise");
+    export_from(SOURCE, "gate_n.png", out, at)
+}
+
+fn export_from(source: &str, file: &str, out: &Path, at: &str) -> BatchSummary {
+    let mut req = BatchRequest::new(vec![source.into()], out.into(), Target::Cs);
+    let root = out.join(source.strip_prefix("src/").unwrap());
+    assert_eq!(req.output_root, root, "premise");
+    req.recursive = true;
     req.accept = AcceptSuggestions::High;
     req.output_paths
-        .insert(OutputKey::File("gate_n.png".into()), at.into());
+        .insert(OutputKey::File(file.into()), at.into());
     let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
     let rep = Reporter::new(Arc::new(VecSink::default()), "t");
     let plan = engine.plan(req, &rep, &cancel).unwrap();
     engine.run(plan, &rep, &cancel).unwrap()
 }
 
-/// Rewrites the one record under `out` as 3.6.0 wrote it for the file at `at`: a file beside the output root had its path
+/// Rewrites the one record of the output root `root` as 3.6.0 wrote it for the file at `at`: a file beside the output root had its path
 /// as typed, one inside had it relative to that root.
-fn as_3_6_0(out: &str, at: &str) {
-    let path = Path::new(out).join("textures/arch/_sdc/manifest.jsonl");
+fn as_3_6_0(root: &str, at: &str) {
+    let path = Path::new(root).join("_sdc/manifest.jsonl");
     let text = std::fs::read_to_string(&path).unwrap();
     let mut v: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
     v["engine_version"] = "3.6.0".into();
@@ -50,6 +56,37 @@ fn as_3_6_0(out: &str, at: &str) {
 fn a_record_owns_only_the_file_it_was_written_for() {
     a_record_in_the_output_root_owns_no_file_beside_it();
     an_old_record_that_could_name_two_files_owns_neither();
+    an_old_record_that_ends_like_its_source_owns_neither();
+}
+
+/// The same with a source below a second `textures` folder, whose own folders the relative export folder repeats: the
+/// record of the file beside the output root ends as its source's path does.
+fn an_old_record_that_ends_like_its_source_owns_neither() {
+    let d = tempfile::tempdir().unwrap();
+    std::env::set_current_dir(d.path()).unwrap();
+    let (source, file) = ("src/textures/all", "a/b/textures/arch/gate_n.png");
+    let picture = Path::new(source).join(file);
+    std::fs::create_dir_all(picture.parent().unwrap()).unwrap();
+    let paint = |rgb| {
+        let img = image::RgbImage::from_pixel(64, 64, image::Rgb(rgb));
+        img.save(&picture).unwrap();
+    };
+    paint([128, 128, 255]);
+    let out = Path::new("a/b");
+    let beside = "textures/arch/gate_n.dds";
+    assert_eq!(export_from(source, file, out, beside).converted, 1);
+    as_3_6_0("a/b/textures/all", "a/b/textures/arch/gate_n.dds");
+
+    let inside = "textures/all/a/b/textures/arch/gate_n.dds";
+    let theirs = out.join(inside);
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::copy(out.join(beside), &theirs).unwrap();
+    let bytes = std::fs::read(&theirs).unwrap();
+    paint([150, 128, 250]);
+    let second = export_from(source, file, out, inside);
+    assert!(std::fs::read(&theirs).unwrap() == bytes, "nested: replaced");
+    assert_eq!((second.converted, second.not_written.len()), (0, 1));
+    std::env::set_current_dir(std::env::temp_dir()).unwrap();
 }
 
 /// 3.6.0 recorded a file beside the output root of a relative export folder by the path as typed, which is also the
@@ -74,7 +111,7 @@ fn an_old_record_that_could_name_two_files_owns_neither() {
         let recorded = Path::new(typed).join(beside);
         let recorded = recorded.to_str().unwrap().replace('\\', "/");
         let recorded = recorded.trim_start_matches("./");
-        as_3_6_0(typed, recorded);
+        as_3_6_0(&format!("{typed}/textures/arch"), recorded);
         let out = Path::new(now);
         if now != typed {
             std::fs::create_dir_all(out.parent().unwrap()).unwrap();
@@ -108,7 +145,7 @@ fn an_old_record_that_could_name_two_files_owns_neither() {
         let manifest = out.join("textures/arch/_sdc/manifest.jsonl");
         let text = std::fs::read_to_string(&manifest).unwrap();
         std::fs::write(&manifest, text.lines().last().unwrap()).unwrap();
-        as_3_6_0(now, "gate_n.dds");
+        as_3_6_0(&format!("{now}/textures/arch"), "gate_n.dds");
         paint([128, 150, 250]);
         assert_eq!(export_into(&again, usual).converted, 1, "{what}");
         std::env::set_current_dir(std::env::temp_dir()).unwrap();

@@ -670,22 +670,13 @@ fn own_record<'a>(
 /// Whether the path of `entry` can be the one an engine through 3.6 recorded for a file beside its output root: that path
 /// as typed, from the working directory, or a share's or Unix path without its first separators. Such a file was put at a
 /// game path below the export folder, so its record has a `textures` folder. What the export folder is called now says
-/// nothing: it can have moved since. A path that is the end of its source's is of a file inside the root.
+/// nothing: it can have moved since. Nor does the source's path, which can repeat the export folder's names.
 // shortcut: a copy (Notes NL5, RE) keeps the engine version of the record it came from, so its path reads as an old one;
 // and an old output root that is now an export folder itself isn't recognised. Record how the path was written if either
 // shows up.
 fn may_name_two(entry: &ManifestEntry) -> bool {
-    if !entry.is_through_3_6() {
-        return false;
-    }
-    let Some((folder, _)) = entry.output.rsplit_once('/') else {
-        return false;
-    };
-    let source = entry.raw["source"].as_str().map(Path::new);
-    (folder.split('/')).any(|f| f.eq_ignore_ascii_case("textures"))
-        && !source
-            .and_then(Path::parent)
-            .is_some_and(|s| s.ends_with(folder))
+    let mut parts = entry.output.split('/');
+    entry.is_through_3_6() && parts.any(|part| part.eq_ignore_ascii_case("textures"))
 }
 
 /// The record `record_path` stored by its full path, for an `output` outside `root`. Its exact spelling alone counts.
@@ -1649,29 +1640,25 @@ mod tests {
     }
 
     /// Note RL8: an old record whose path has a `textures` folder is still its own file's where nothing can lie beside the
-    /// output root, and where the path is the end of its source's own.
+    /// output root.
     #[test]
     fn an_old_record_only_its_own_file_can_have_still_owns_it() {
         let d = tempfile::tempdir().unwrap();
         let export = d.path().join("textures/out");
         let mut req = BatchRequest::new(vec![], export.clone(), Target::Cs);
-        let owns = |req: &BatchRequest, source: &str, output: &str| {
+        let output = "a/textures/pbr/arch/x.dds";
+        let owns = |req: &BatchRequest| {
             let line = serde_json::json!({
                 "schema": MANIFEST_SCHEMA, "output": output, "spelling": "exact", "engine_version": "3.6.0",
-                "source": source,
             });
             let entry = ManifestEntry::from_value(line, b"").unwrap();
             let entries = [(output.to_owned(), entry)].into();
             planned_record(&entries, req, &req.output_root.join(output)).is_some()
         };
-        let (source, output) = ("E:/a/textures/arch/x.png", "a/textures/pbr/arch/x.dds");
-        assert!(owns(&req, source, output), "a folder of mods");
+        assert!(owns(&req), "a folder of mods");
         req.output_root = export.join("textures/all");
         req.export_root = Some(export);
-        assert!(!owns(&req, source, output));
-        let nested = "E:/textures/all/a/b/textures/arch/x.png";
-        assert!(owns(&req, nested, "a/b/textures/arch/x.dds"));
-        assert!(!owns(&req, nested, output));
+        assert!(!owns(&req));
     }
 
     /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there.
