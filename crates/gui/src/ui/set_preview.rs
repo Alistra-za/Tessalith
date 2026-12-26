@@ -73,13 +73,7 @@ pub(super) fn preview_button(ui: &mut egui::Ui, m: &mut AppModel) {
         if !r.has_focus() {
             ui.memory_mut(|mem| mem.stop_text_input());
         }
-        m.after_commit.push(Box::new(move |m| {
-            if on {
-                m.collapse();
-            } else {
-                m.set_preview_on(true);
-            }
-        }));
+        m.after_commit.push(Box::new(AppModel::toggle_preview));
         ui.ctx().request_repaint();
     }
 }

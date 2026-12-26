@@ -3632,6 +3632,15 @@ fn all_closed(mut m: AppModel) -> AppModel {
     m
 }
 
+/// The texture panel in the centre: below the line of the Preview button, which is the centre's own (Note LQ12).
+fn below_preview(h: &Harness<AppModel>) -> egui::Rect {
+    let mut area = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    if let Some(b) = h.query_by_role_and_label(Role::Button, "Preview") {
+        area.min.y = b.rect().bottom();
+    }
+    area
+}
+
 #[test]
 fn a_closed_panel_has_at_most_twelve_control_kinds() {
     for (name, make) in [
@@ -3640,7 +3649,7 @@ fn a_closed_panel_has_at_most_twelve_control_kinds() {
     ] {
         let d = tempfile::tempdir().unwrap();
         let h = harness(all_closed(make(d.path())), 1280.0, 800.0);
-        let kinds = support::control_kinds(&h, sdc_gui::ui::centre_rect(&h.ctx).unwrap());
+        let kinds = support::control_kinds(&h, below_preview(&h));
         eprintln!("{name}: {} control kinds: {kinds:?}", kinds.len());
         assert!(
             kinds.contains(&("ComboBox".to_string(), "Format".to_string())),
@@ -3705,7 +3714,7 @@ fn e22_control_kinds_report() {
             }
             let mut h = harness(m, 1280.0, height);
             h.run();
-            let kinds = support::control_kinds(&h, sdc_gui::ui::centre_rect(&h.ctx).unwrap());
+            let kinds = support::control_kinds(&h, below_preview(&h));
             let state = if open { "open" } else { "closed" };
             eprintln!(
                 "{name} ({state}, {height} high): {} control kinds: {kinds:?}",

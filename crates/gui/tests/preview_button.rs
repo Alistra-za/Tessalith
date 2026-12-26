@@ -2116,10 +2116,10 @@ fn double_click_enter_and_space_on_a_tile_turn_it_on() {
 }
 
 /// A look over several textures (Note RH5) is a picture too: the button is on, whatever is saved, and a click goes back
-/// to the bulk panel, as Esc does.
+/// to the bulk panel, as Esc does. The palette's command does the same.
 #[test]
 fn the_button_ends_a_look_over_several_textures() {
-    for on in [false, true] {
+    for (on, command) in [(false, false), (true, false), (false, true), (true, true)] {
         let d = tempfile::tempdir().unwrap();
         let (mut m, toml) = saving(d.path());
         m.set_preview_on(on);
@@ -2131,11 +2131,23 @@ fn the_button_ends_a_look_over_several_textures() {
         assert!(picture_up(&h), "premise: a look, saved {on}");
         let (shown, r) = preview_button(&h);
         assert!(shown, "saved {on}");
-        click_at(&mut h, r.center());
-        assert!(!picture_up(&h), "saved {on}");
+        let run = |h: &mut H| {
+            let ctx = h.ctx.clone();
+            sdc_gui::ui::actions::run("set-3d", &mut h.state_mut().0, &ctx);
+            rest(h);
+        };
+        if command {
+            run(&mut h);
+        } else {
+            click_at(&mut h, r.center());
+        }
+        assert!(!picture_up(&h), "saved {on}, command {command}");
         assert_eq!(h.state().0.selected_items(), [DIFFUSE, LEAF_PNG]);
         assert!(h.query_by_label("2 textures selected").is_some());
-        assert_eq!(saved_on(&toml), on);
+        assert_eq!(saved_on(&toml), on, "command {command}");
+        // With no picture over them the command still sets what the next single one shows.
+        run(&mut h);
+        assert_eq!(saved_on(&toml), !on, "command {command}");
     }
 }
 

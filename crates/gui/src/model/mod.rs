@@ -6221,6 +6221,16 @@ impl AppModel {
         }
     }
 
+    /// A press of the Preview button, and its command: an open picture closes, which over several selected entries only
+    /// ends the look (Note RA12); else Preview turns on or off.
+    pub fn toggle_preview(&mut self) {
+        if self.expanded.is_some() {
+            self.collapse();
+        } else {
+            self.set_preview_on(!self.settings.set_view_3d);
+        }
+    }
+
     /// The user opens the picture of `key`: it is selected and Preview goes on. Two or more selected entries stay
     /// selected instead and Preview stays as it is: a look, for `collapse` to come back from (Note RH5). A key can wait a
     /// frame (Note FC8), so a texture that is in the plan no more changes nothing.

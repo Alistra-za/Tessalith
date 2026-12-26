@@ -306,7 +306,7 @@ pub static ACTIONS: &[Action] = &[
         "Turn Preview on or off",
         Global,
         &[],
-        |m, _| m.set_preview_on(!m.settings.set_view_3d),
+        |m, _| m.toggle_preview(),
     ),
     a("live", "Turn Live encode on or off", Global, &[], |m, _| {
         let on = !m.preview.live;
