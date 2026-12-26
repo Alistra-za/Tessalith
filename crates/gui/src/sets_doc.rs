@@ -132,11 +132,60 @@ fn put_project(doc: &mut toml_edit::DocumentMut, key: &str, v: Option<Value>) ->
                 }
             }
         }
-        None => {
-            p.remove(key);
-        }
+        None => take_out(doc, "project", key),
     }
     true
+}
+
+/// `key` goes from the table `up` of `doc`, or from its top level with `""`. The comments above, beside and in it stay
+/// where it stood.
+fn take_out(doc: &mut toml_edit::DocumentMut, up: &str, key: &str) {
+    fn table<'a>(doc: &'a mut toml_edit::DocumentMut, up: &str) -> Option<&'a mut dyn TableLike> {
+        if up.is_empty() {
+            return Some(doc.as_table_mut());
+        }
+        doc.get_mut(up)?.as_table_like_mut()
+    }
+    let inline = doc.get_mut(up).and_then(Item::as_inline_table_mut);
+    if let Some(t) = inline {
+        remove_key(t, key);
+        return;
+    }
+    let Some(t) = table(doc, up) else {
+        return;
+    };
+    let above = t.key(key).and_then(|k| k.leaf_decor().prefix()?.as_str());
+    let noted = above.is_some_and(|a| a.contains('#'))
+        || match t.get(key) {
+            Some(Item::Value(v)) => v.to_string().contains('#'),
+            other => other.is_some(),
+        };
+    if !noted {
+        t.remove(key);
+        return;
+    }
+    // `set_value` gathers the comments in it above the key, so its own line is all that is left to cut from the text.
+    let mut mark = "taken out".to_owned();
+    while doc.to_string().contains(&mark) {
+        mark.push('_');
+    }
+    let Some(t) = table(doc, up) else {
+        return;
+    };
+    set_value(t, key, Value::from(mark.as_str()));
+    let text = doc.to_string();
+    let cut = text.split_once(&format!("\"{mark}\"")).map(|(a, b)| {
+        let above = &a[..a.rfind('\n').map_or(0, |i| i + 1)];
+        let (beside, below) = b.split_at(b.find('\n').map_or(b.len(), |i| i + 1));
+        let beside = beside.trim_start();
+        format!("{above}{beside}{below}")
+    });
+    match cut.and_then(|c| c.parse().ok()) {
+        Some(cut) => *doc = cut,
+        None => {
+            table(doc, up).and_then(|t| t.remove(key));
+        }
+    }
 }
 
 /// A hash table as the document stores it (`None`: an empty table is removed).

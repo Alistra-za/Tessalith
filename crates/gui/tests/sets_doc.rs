@@ -899,3 +899,101 @@ fn an_entry_of_a_record_that_cannot_be_read_stays() {
         "[project]\nauto_pbr = [\"a.png\", 7, \"c.png\"]\nauto_normal = { \"c.png\" = \"normal\", \"b.png\" = 3 }\nauto_data = [\n  7, # odd\n   # a\n]\ncs_pbr_sha256 = { \"b.json\" = 3 }\n"
     );
 }
+
+/// A value of `[project]` that goes leaves the comments above, beside and in it where it stood.
+#[test]
+fn a_value_that_goes_from_the_project_table_leaves_its_comments() {
+    let value = "# above\nauto_pbr = [ # in\n  \"a.png\", # a\n] # beside\n";
+    let kept = "# above\n# in\n# a\n# beside\n";
+    for (before, after) in [
+        ("[project]\n", "json_name = \"x\" # name\n"),
+        ("[project]\n", "\n# next table\n[[groups]]\nname = \"A\"\n"),
+        ("[project] # head\njson_name = \"x\" # name\n", ""),
+        ("[project]\n", ""),
+        ("[[groups]]\nname = \"A\"\n[project]\n", "# the end"),
+        (
+            "[project]\n",
+            "\n[project.auto_skin]\n\"b.png\" = \"\" # b\n",
+        ),
+    ] {
+        let (d, mut s) = doc(Some(&format!("{before}{value}{after}")));
+        s.set_auto_pbr(&[]);
+        assert_eq!(s.text(), format!("{before}{kept}{after}"));
+        s.save(false).unwrap();
+        assert_eq!(SetsDoc::open(d.path()).text(), s.text());
+    }
+    // Without a header of its own, as a table of its own, and between braces.
+    for (text, want) in [
+        (
+            "# above\nproject.auto_pbr = [\"a.png\"] # beside\n[[groups]]\nname = \"A\"\n",
+            "# above\n# beside\n[[groups]]\nname = \"A\"\n",
+        ),
+        (
+            "project = { json_name = \"x\", auto_pbr = [\"a.png\"] } # mine\n",
+            "project = { json_name = \"x\"} # mine\n",
+        ),
+    ] {
+        let (_d, mut s) = doc(Some(text));
+        s.set_auto_pbr(&[]);
+        assert_eq!(s.text(), want);
+    }
+    let (_d, mut s) = doc(Some(
+        "[project]\njson_name = \"x\"\n\n# above\n[project.auto_normal] # head\n\"a.png\" = \"normal\" # a\n",
+    ));
+    s.set_auto_normal(&Default::default());
+    let text = s.text();
+    for note in ["# above\n", "# head\n", "# a\n"] {
+        assert_eq!(text.matches(note).count(), 1, "{text}");
+    }
+    assert!(!text.contains("auto_normal"), "{text}");
+    // The other edits that take a value out.
+    type Edit = (&'static str, fn(&mut SetsDoc));
+    let edits: [Edit; 4] = [
+        ("json_name = \"x\"", |s| s.set_json_name(None)),
+        ("target_mod = \"x\"", |s| s.set_target_mod(None)),
+        ("export_without_review = true", |s| {
+            s.set_export_without_review(false)
+        }),
+        ("no_set = [\"a.png\"]", |s| s.set_no_set("a.png", false)),
+    ];
+    for (line, edit) in edits {
+        let (_d, mut s) = doc(Some(&format!("[project]\n# above\n{line} # beside\n")));
+        edit(&mut s);
+        assert_eq!(s.text(), "[project]\n# above\n# beside\n", "{line}");
+    }
+}
+
+/// Auto takes the last entry out of the table of what shader picks wrote.
+#[test]
+fn auto_leaves_the_comments_of_the_last_record() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    support::flat_png(&root.join("m"), "rock.png", [120, 90, 90]);
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"m/rock.png\"]\nsubtype = \"pbr_albedo\"\n",
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
+    m.set_shader("m/rock", Some(Shader::Glow));
+    support::idle(&mut m);
+    m.save().unwrap();
+    let file = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("auto_type = { "), "premise: {text}");
+    let noted = text.replace("auto_type = { ", "# why\nauto_type = { # in\n  ");
+    std::fs::write(&file, &noted).unwrap();
+    m.reload_documents();
+    support::idle(&mut m);
+    m.set_shader("m/rock", None);
+    support::idle(&mut m);
+    m.save().unwrap();
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(!now.contains("auto_type"), "{now}");
+    assert!(now.contains("# why\n# in\n"), "{now}");
+    m.undo();
+    support::idle(&mut m);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), noted, "one Undo");
+}

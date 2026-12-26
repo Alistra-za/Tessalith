@@ -4368,3 +4368,4 @@ The first step of the approved NIF plans: faults of the 3D view and the NIF func
 ## Note RS - Hand-written text in sdc-project.toml (main team, 2026-12-26)
 
 - **RS1 A record that can't be read stays.** An automatic write leaves `auto_pbr`, `auto_data`, `auto_normal`, `auto_skin`, `auto_type` and the hash tables of `[project]` alone where they hold something else than a list or a table, and keeps a single entry it can't read (`put_project`, the one writer; `auto_skin` and `auto_type` keep theirs through `HeldLists`). A type that such a write would have listed counts as the user's.
+- **RS2 What goes from `[project]` leaves its comments where it stood** (`take_out`).
