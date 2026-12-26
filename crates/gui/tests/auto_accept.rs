@@ -618,6 +618,44 @@ fn values_row_folder(dir: &Path) -> AppModel {
     m
 }
 
+/// Two textures read one `[files]` entry, and the meshes want another alpha of each. Catches a verdict written there, which
+/// both would get, and one that is planned and can't be kept.
+#[test]
+fn a_mesh_alpha_verdict_is_not_written_for_two_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    varying(&root, "a/wall.png");
+    varying(&root, "a/wall.tga");
+    let toml = "[inputs.\"a/wall.tga\"]\nas = \"a/stone.tga\"\n\n[files.\"a/wall\"]\nsubtype = \"diffuse\"\n";
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
+    let verdict = |blend| {
+        vec![MeshAlpha {
+            blend,
+            test: false,
+            threshold: 0,
+        }]
+    };
+    m.mesh_alpha = [
+        ("textures/a/wall".to_string(), verdict(false)),
+        ("textures/a/stone".to_string(), verdict(true)),
+    ]
+    .into();
+    m.scan_store_unsettled = true;
+    m.replan();
+    assert!(m.wait_idle(WAIT));
+    assert_eq!(text(&m), toml);
+    let cli = cli_plan(&root, &text(&m));
+    for name in ["wall.png", "wall.tga"] {
+        let job = m.item(&format!("a/{name}")).unwrap().job.clone().unwrap();
+        assert_eq!(
+            job.profile.alpha,
+            cli_job(&cli, name).profile.alpha,
+            "{name}"
+        );
+    }
+}
+
 /// A batch of three typed files and one file with a type and an alpha verdict: four distinct names (the file with
 /// two writes counted once), three listed, "and 1 more"; the hover has every line and the paragraph once.
 #[test]
