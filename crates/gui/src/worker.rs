@@ -4,6 +4,7 @@ use crate::model::export::{ExportDetail, RunDetail, RunFailure};
 use crate::model::items::PlanView;
 use crate::model::preview::{dds_preview, dds_thumbnail, Decoded, PreviewOut, SourceOut};
 use engine::api::{BatchRequest, BatchSummary, CancelToken, EngineError, PlanProgress, Stopped};
+use engine::config::Subtype;
 use engine::events::{EngineEvent, EventSink, Reporter, VecSink};
 use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{Session, Thumbnail};
@@ -598,6 +599,7 @@ pub fn spawn_encode(
                             PreviewOut {
                                 note: None,
                                 decoded: Decoded::of(&r),
+                                subtype: Some(job.profile.subtype),
                                 result: r,
                             }
                             .decode_if_cpu_path(),
@@ -614,12 +616,19 @@ pub fn spawn_encode(
     });
 }
 
-/// A DDS input shows only its own bytes: read the file, keep the mips within `max`, decode them.
-pub fn spawn_dds(tx: Sender<WorkerMsg>, path: PathBuf, max: u32, token: u64) {
+/// A DDS input shows only its own bytes: read the file, keep the mips within `max`, decode them. `subtype`: what its
+/// name says it is.
+pub fn spawn_dds(
+    tx: Sender<WorkerMsg>,
+    path: PathBuf,
+    subtype: Option<Subtype>,
+    max: u32,
+    token: u64,
+) {
     spawn_guarded(tx, "preview", move |tx| {
         let result = or_send(
             tx,
-            || dds_preview(&path, max).map(Arc::new),
+            || dds_preview(&path, max).map(|o| Arc::new(PreviewOut { subtype, ..o })),
             |e| WorkerMsg::Encoded {
                 token,
                 result: Err(e),

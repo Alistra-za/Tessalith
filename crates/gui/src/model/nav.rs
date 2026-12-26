@@ -215,16 +215,13 @@ impl AppModel {
                 _ => p,
             }
         }
-        // A job's game path is already lower case with `/`.
+        // An item's game path is already lower case with `/`.
         let norm = norm.replace('\\', "/");
         let want = stem(&norm);
-        self.items
-            .iter()
-            .find(|i| {
-                i.job
-                    .as_ref()
-                    .is_some_and(|j| stem(&j.game_path).eq_ignore_ascii_case(want))
-            })
+        let is = |path: &str| stem(path).eq_ignore_ascii_case(want);
+        (self.items.iter())
+            .find(|i| i.job.as_ref().is_some_and(|j| is(&j.game_path)))
+            .or_else(|| (self.items.iter()).find(|i| i.game_path.as_deref().is_some_and(is)))
             .map(|i| i.key.clone())
     }
 

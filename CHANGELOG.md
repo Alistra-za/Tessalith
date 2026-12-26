@@ -205,6 +205,16 @@
 - Fixed: Ctrl+C in a text field could copy a label you had selected instead of the field's text.
 - Fixed: Tessalith took long to start when a recent archive was on a network share that is offline. A recent archive that is gone now leaves the list on the **Archives** page instead of at the start.
 - Fixed: the keyboard focus was lost when you hid or showed a column with Space in **Settings**.
+- Fixed: in a texture's preview the heatmap of a normal map in BC5 or RG8 was white everywhere, and the readout gave an error for a channel the file doesn't have. Both now compare only the channels the format stores.
+- Fixed: a texture's preview showed a `_flow` or another two-channel map in BC5 or RG8 with a blue channel it doesn't have. Blue is now rebuilt only for normal maps, as the game's shaders do. For a DDS that is kept as it is, its name decides.
+- Fixed: in a texture's preview, **A** and **α-mask** showed an HDR texture with transparency as opaque.
+- Fixed: a texture's preview stayed tiny after you stepped to the smallest mips and back.
+- Fixed: **1:1** in a texture's preview drew the texture too large at a display scale above 100 %. It is one texel per screen pixel now.
+- Fixed: a cubemap DDS that is kept as it is could be tiled with **Tile 3×3** in its preview, and the names of its faces couldn't be turned off. On any cubemap, **T** and the command palette turned tiling on for the texture you opened next.
+- Fixed: the **Lens** was squashed near the edge of the window and magnified a spot beside the pointer.
+- Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
+- Fixed: **Sort: Status** listed textures that are in no set among the undecided ones and those with warnings.
+- Fixed: **Open in Textures** was missing for a DDS of the open folder that is kept as it is.
 - Fixed: after another folder was chosen in the **Pack…** dialog, **Name** and **Destination** stayed those of the first one, so one mod could be packed over another mod's archives. Both now follow the folder, unless you changed them.
 - Fixed: **Pack…** replaced the archives of an earlier pack without a question. It now lists them and asks first when the Name or Destination isn't the folder's own default. Packing the same folder again with both defaults asks nothing, and `sdc pack` works as before.
 - Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.

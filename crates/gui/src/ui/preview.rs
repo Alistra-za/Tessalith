@@ -1,6 +1,7 @@
 //! The expanded preview (M3a spec §6): the toolbar, two linked viewports (source left, encoded right), the notes and
 //! readouts under them, and the compact settings strip beside them.
 //! All state lives in the model (`AppModel::view`, `AppModel::preview`); this file maps input to model calls.
+use crate::look::Combo036 as _;
 use crate::model::cube_cross::FACE_LABELS;
 use crate::model::items::ItemKind;
 use crate::model::preview::NO_GPU;
@@ -31,6 +32,8 @@ const PANE_MIN: f32 = 150.0;
 const PANE_LOW: f32 = 48.0;
 /// The least height the two get (Note RA11): the notes below them scroll for it.
 const PICTURE_MIN: f32 = 72.0;
+/// What a pane's title takes of its first line.
+const TITLE_ROOM: f32 = 80.0;
 const PANE_BG: Color32 = Color32::from_gray(38);
 const CHANNELS: [(Channel, &str); 6] = [
     (Channel::Rgba, "RGBA"),
@@ -81,7 +84,7 @@ struct Info {
     has_source: bool,
     /// The result on show is a cube: the encoded pane draws its cross (4×3 faces), and `size_of` is the cross's size.
     cross: bool,
-    /// The item is a cube (settled before any encode): no tiling, no heatmap, face labels on offer.
+    /// `AppModel::shows_cube`.
     cube_item: bool,
     /// The item is a six-file cube: the source pane has a face selector.
     six_files: bool,
@@ -99,7 +102,7 @@ impl Info {
             first,
             end,
             cross: shown.as_ref().is_some_and(|o| o.result.faces == 6),
-            cube_item: job.is_some_and(|j| j.cube.is_some()),
+            cube_item: model.shows_cube(),
             six_files: job
                 .and_then(|j| j.cube.as_ref())
                 .is_some_and(|c| c.sources.len() == 6),
@@ -674,16 +677,24 @@ fn viewports(
     state: &mut PreviewUi,
     key: &str,
 ) -> bool {
-    let half = ((rect.size() - egui::Vec2::splat(GAP)) / 2.0).max(egui::Vec2::splat(1.0));
+    // Whole screen pixels: egui rounds the viewport to them, and a picture stretched to it would not be 1:1.
+    let ppp = ui.pixels_per_point();
+    let whole = |v: egui::Vec2| (v * ppp + egui::Vec2::splat(0.01)).floor() / ppp;
+    let rect = Rect::from_min_max(
+        ((rect.min.to_vec2() * ppp - egui::Vec2::splat(0.01)).ceil() / ppp).to_pos2(),
+        whole(rect.max.to_vec2()).to_pos2(),
+    );
+    let gap = (GAP * ppp).round() / ppp;
+    let half = whole((rect.size() - egui::Vec2::splat(gap)) / 2.0).max(egui::Vec2::splat(1.0));
     let (pane, step) = if half.x >= PANE_MIN || half.y < PANE_LOW {
         (
             egui::vec2(half.x, rect.height()),
-            egui::vec2(half.x + GAP, 0.0),
+            egui::vec2(half.x + gap, 0.0),
         )
     } else {
         (
             egui::vec2(rect.width(), half.y),
-            egui::vec2(0.0, half.y + GAP),
+            egui::vec2(0.0, half.y + gap),
         )
     };
     let left = Rect::from_min_size(rect.min, pane);
@@ -718,7 +729,7 @@ fn viewports(
                 f.1 = true;
             }
             if requests.one_to_one {
-                model.view.one_to_one();
+                model.view.one_to_one(ppp);
             }
         }
         interact(ui, &mut model.view, &responses, size, mip_size);
@@ -847,6 +858,7 @@ fn params_for(
         exposure: view::exposure_factor(view.exposure),
         tile: view.tile as u32,
         lens: 0,
+        part: render::WHOLE,
     }
     .with_display(display, view.view_linear)
 }
@@ -921,16 +933,22 @@ fn draw_source_pane(
     drawn
 }
 
-/// The source pane's face selector for a six-file cube: six small buttons, +X to -Z, at the pane's top right.
-/// The face shown is the processed one, the image of that face's cell in the cross (Note DT20).
+/// The source pane's face selector for a six-file cube: six small buttons, +X to -Z, at the pane's top right, or a list
+/// where they don't fit in the pane. The face shown is the processed one, the image of that face's cell in the cross
+/// (Note DT20).
 fn face_selector(ui: &mut egui::Ui, visible: Rect, current: usize) -> Option<usize> {
     let w = 26.0;
-    let x = (visible.max.x - 6.0 * (w + 2.0) - 6.0).max(visible.min.x + 80.0);
-    // In a narrow pane the row wraps to more lines, within the pane.
-    let width = (visible.max.x - 6.0 - x).clamp(w + 2.0, 6.0 * (w + 2.0));
+    let x = (visible.max.x - 6.0 * (w + 2.0) - 6.0).max(visible.min.x + TITLE_ROOM);
+    // In a narrow pane the row wraps to more lines.
+    let width = visible.max.x - 6.0 - x;
+    let per_row = (width / (w + 2.0)).floor();
+    let height = 20.0 * (6.0 / per_row).ceil();
+    if per_row < 1.0 || 4.0 + height > visible.height() {
+        return face_list(ui, visible, current);
+    }
     let rect = Rect::from_min_size(
         egui::pos2(x, visible.min.y + 4.0),
-        egui::vec2(width, 20.0 * (6.0 * (w + 2.0) / width).ceil()),
+        egui::vec2(width, height),
     );
     let mut pick = None;
     ui.scope_builder(
@@ -959,6 +977,37 @@ fn face_selector(ui: &mut egui::Ui, visible: Rect, current: usize) -> Option<usi
         },
     );
     pick
+}
+
+/// [`face_selector`] as a list: beside the pane's title, or under it in a pane too narrow for both.
+fn face_list(ui: &mut egui::Ui, visible: Rect, current: usize) -> Option<usize> {
+    let beside = visible.width() >= TITLE_ROOM + 60.0;
+    let at = if beside {
+        egui::vec2(TITLE_ROOM, 4.0)
+    } else {
+        egui::vec2(4.0, 22.0)
+    };
+    let rect = Rect::from_min_max(
+        visible.min + at,
+        egui::pos2(visible.max.x - 4.0, visible.min.y + at.y + 20.0),
+    );
+    let mut face = current;
+    ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        ui.spacing_mut().interact_size.y = 18.0;
+        let short: String = FACE_LABELS[current].chars().take(2).collect();
+        let r = egui::ComboBox::from_id_salt("source-face")
+            .width(rect.width())
+            .truncate()
+            .selected_text(RichText::new(short).small())
+            .show_ui_036(ui, |ui| {
+                for (i, label) in FACE_LABELS.iter().enumerate() {
+                    ui.selectable_value(&mut face, i, *label);
+                }
+            })
+            .response;
+        super::name_input(r, "Source face").on_hover_text("The face of the source shown");
+    });
+    (face != current).then_some(face)
 }
 
 /// The face names at each cell's top-left of the cross drawn in `pic`; left out once a cell is too small to hold one.

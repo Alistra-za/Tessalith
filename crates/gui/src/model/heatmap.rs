@@ -151,6 +151,7 @@ mod tests {
         let mut m = bare_model();
         let out = Arc::new(preview::PreviewOut {
             note: None,
+            subtype: None,
             result: engine::session::PreviewResult {
                 rdo_skipped: false,
                 source: engine::session::SourcePreview {
