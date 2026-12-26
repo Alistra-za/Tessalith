@@ -3821,6 +3821,21 @@ impl MeshesModel {
         }
     }
 
+    /// Note KO: the window may close: the open edit is saved, or would be found again, or is `lose`, the one that may
+    /// be lost. Otherwise the reason and the edit's `rev`.
+    pub fn may_close(&mut self, lose: Option<u64>) -> Result<(), (String, u64)> {
+        let may_go = lose.is_some() && lose == self.edit.as_ref().map(|e| e.rev);
+        if may_go || self.may_end_edit(self.pending_root.is_some()) {
+            return Ok(());
+        }
+        // Read now: the check above ends an open drag.
+        let edit = self.edit.as_ref().map_or(0, |e| e.rev);
+        let why = self.error.as_deref().unwrap_or_default();
+        // The rest of the line is advice for a session that goes on.
+        let why = why.split(" They are still open here.").next();
+        Err((why.unwrap_or_default().to_string(), edit))
+    }
+
     /// Ruling E6-C, the one check before any session ends (another NIF, Close edit, the Edit toggle, a project
     /// switch, a scan's reload): true only when the next open would load its ops (`NifEdit::durable_leaving`, rulings
     /// E6-G, E6-K), asked before and again after the saves (the draft, then the kept autosave; with no project the
