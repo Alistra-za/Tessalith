@@ -122,25 +122,26 @@ pub fn row_state(path: &Path, recorded: Option<&str>, link: bool) -> DiskState {
     look_at(path, recorded, link).0
 }
 
-/// `row_state` with the hash of the bytes it judged, from the same read: an approval names them (Note PX).
+/// `row_state` with the hash of the bytes it judged, from the same read: an approval names them (Note PX). `Err`: why they
+/// could not be read.
 pub(super) fn look_at(
     path: &Path,
     recorded: Option<&str>,
     link: bool,
-) -> (DiskState, Option<String>) {
+) -> (DiskState, Result<Option<String>, String>) {
     if link {
-        return (DiskState::Link, None);
+        return (DiskState::Link, Ok(None));
     }
     match std::fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (DiskState::New, None),
-        Err(_) => (DiskState::Unreadable, None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (DiskState::New, Ok(None)),
+        Err(e) => (DiskState::Unreadable, Err(e.to_string())),
         Ok(b) => {
             let sha = engine::publish::sha256_hex(&b);
             let state = match recorded == Some(sha.as_str()) {
                 true => DiskState::Ours,
                 false => DiskState::Edited,
             };
-            (state, Some(sha))
+            (state, Ok(Some(sha)))
         }
     }
 }

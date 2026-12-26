@@ -15,7 +15,7 @@ use engine::events::SkipKind;
 use engine::inventory::{kept, replaces, OutputState, PlannedOutput};
 use engine::manifest::output_key;
 use engine::outcome::FileKind;
-use engine::publish::{path_key, sha256_hex, NotWrittenReason};
+use engine::publish::{judge, path_key, sha256_hex, Claim, NotWrittenReason};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -201,7 +201,8 @@ fn name(p: &Path) -> String {
         .into_owned()
 }
 
-/// What the run makes of `f`, by the rules and in the order of `engine::publish`; `None` for one it is not to write.
+/// What the run makes of `f`, in the order of `engine::publish` and by its own judgement of a file that is there; `None` for
+/// one it is not to write.
 fn state(f: &ObservedFile, content: Content, approved: &Approvals) -> Option<OutputState> {
     match content {
         Content::Known(Due::Nothing) => return None,
@@ -218,10 +219,12 @@ fn state(f: &ObservedFile, content: Content, approved: &Approvals) -> Option<Out
     if let Some(at) = &f.in_the_way {
         return Some(OutputState::Failed(format!("{} is there", at.display())));
     }
-    match f.state {
-        DiskState::Link => return Some(kept(NotWrittenReason::Link)),
-        DiskState::Unreadable => return Some(OutputState::Failed("it can't be read".into())),
-        DiskState::New | DiskState::Ours | DiskState::Edited => {}
+    if let Some(why) = &f.error {
+        let why = NotWrittenReason::Unreadable(why.clone());
+        return Some(OutputState::Failed(why.to_string()));
+    }
+    if f.state == DiskState::Link {
+        return Some(kept(NotWrittenReason::Link));
     }
     let sha = match content {
         Content::Known(Due::Text(text)) => Some(sha256_hex(text.as_bytes())),
@@ -232,14 +235,20 @@ fn state(f: &ObservedFile, content: Content, approved: &Approvals) -> Option<Out
         Content::Run(why) => return Some(OutputState::DecidedByRun(why)),
         _ => None,
     };
-    Some(match f.state {
-        DiskState::New => OutputState::WillWrite { exists: false },
-        _ if f.sha256 == sha => OutputState::Current,
-        DiskState::Edited if approved_for(approved, &f.path).is_none() => kept(match f.recorded {
-            true => NotWrittenReason::Changed,
-            false => NotWrittenReason::Unrecorded,
-        }),
-        _ => replaces(&f.path),
+    let Some(disk) = &f.sha256 else {
+        return Some(OutputState::WillWrite { exists: false });
+    };
+    if sha.as_ref() == Some(disk) {
+        return Some(OutputState::Current);
+    }
+    let claim = Claim {
+        recorded_sha256: f.recorded.as_deref(),
+        approved_sha256: approved_for(approved, &f.path),
+        ..Claim::default()
+    };
+    Some(match judge(&f.path, disk, &claim) {
+        Ok(_) => replaces(&f.path),
+        Err(why) => kept(why),
     })
 }
 

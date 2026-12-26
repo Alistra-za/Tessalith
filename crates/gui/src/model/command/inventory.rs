@@ -41,8 +41,10 @@ pub struct ObservedFile {
     pub state: DiskState,
     /// Of the bytes `state` was judged by; `None` when there were none to read.
     pub sha256: Option<String>,
-    /// Tessalith has a record of a write there.
-    pub recorded: bool,
+    /// Why there were none, when the file can't be read.
+    pub error: Option<String>,
+    /// The hash of what Tessalith last wrote there.
+    pub recorded: Option<String>,
     /// What stands where the file must go, so that a write fails: a folder of its name, or a file above it.
     pub in_the_way: Option<PathBuf>,
 }
@@ -217,7 +219,8 @@ impl Look<'_> {
             self.parent(&path)
                 .map_err(|why| Halt::Usage(stops_for(why)))?;
             let recorded = history::record_for(&shas, &path);
-            let (state, sha256) = look_at(&path, recorded, is_link(&path));
+            let (state, read) = look_at(&path, recorded, is_link(&path));
+            let (sha256, error) = read.map_or_else(|e| (None, Some(e)), |sha| (sha, None));
             let in_the_way = match state {
                 DiskState::New | DiskState::Unreadable => in_the_way(&path),
                 DiskState::Ours | DiskState::Edited | DiskState::Link => None,
@@ -228,7 +231,8 @@ impl Look<'_> {
                 path,
                 state,
                 sha256,
-                recorded: recorded.is_some(),
+                error,
+                recorded: recorded.map(str::to_owned),
                 in_the_way,
             });
         }

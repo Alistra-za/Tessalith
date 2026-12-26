@@ -455,7 +455,11 @@ fn at_destination(path: &Path, e: io::Error) -> io::Error {
 
 /// Why an existing file whose bytes hash to `disk` is not ours under `claim`, or `Ok` when it is. `Ok(Some(stamp))`
 /// when the legacy stamp alone vouched for it: the final re-check then asks it of the file it holds (review T3).
-fn judge(path: &Path, disk: &str, claim: &Claim) -> Result<Option<SourceStamp>, NotWrittenReason> {
+pub fn judge(
+    path: &Path,
+    disk: &str,
+    claim: &Claim,
+) -> Result<Option<SourceStamp>, NotWrittenReason> {
     // An approval alone decides: a record, a stamp or a shape cannot rescue a file approved under another hash.
     if let Some(approved) = claim.approved_sha256 {
         return if approved == disk {

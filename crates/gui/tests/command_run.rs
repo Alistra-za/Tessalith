@@ -685,6 +685,29 @@ fn a_cancelled_dry_run_lists_nothing() {
     }
 }
 
+/// Catches a plan that says only that a file can't be read, where the run says why.
+#[cfg(windows)]
+#[test]
+fn a_json_that_cannot_be_read_says_why() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let req = request(&root);
+    run(&req);
+    let json = dry(&req).planned;
+    let json = json.iter().find(|f| f.kind == FileKind::PgPatcher).unwrap();
+    let mut alone = std::fs::File::options();
+    let held = alone.read(true).share_mode(0).open(&json.output).unwrap();
+    let (said, r) = (dry(&req), run(&req));
+    drop(held);
+    let of = |f: &&FileOutcome| f.kind == FileKind::PgPatcher;
+    let did = r.files.iter().find(of).unwrap().why.clone().unwrap();
+    assert!(did.contains("os error 32"), "guard: {did}");
+    let state = said.planned.into_iter().find(|f| f.output == json.output);
+    assert_eq!(state.unwrap().state, OutputState::Failed(did));
+    assert_eq!((said.exit_code, r.exit_code), (1, 1));
+}
+
 /// A folder that can't be read makes the run partial, so it makes the plan partial too, and is named.
 #[test]
 fn a_dry_run_names_a_folder_it_cannot_read() {
