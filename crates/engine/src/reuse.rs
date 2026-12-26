@@ -6,6 +6,7 @@ use crate::manifest::{encode_version, Bc6hMaxNames, EncoderVersions, ManifestEnt
 use crate::policy::ResolvedJob;
 use crate::validate::always_validated;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -18,9 +19,32 @@ pub struct Donors<'a> {
     records: HashMap<Key<'a>, Mutex<Bucket<'a>>>,
 }
 
-/// The source's hash, the profile's, and the identity of each listed source: files that share a first source, as cubes with
-/// one first face, don't look at each other's records.
-type Key<'a> = (&'a str, &'a str, Vec<[Option<&'a str>; 4]>);
+/// The source's hash, the profile's, and the listed sources: files that share a first source, as cubes with one first face,
+/// don't look at each other's records.
+type Key<'a> = (&'a str, &'a str, Listed<'a>);
+
+/// Listed sources, compared by their identities.
+struct Listed<'a>(&'a [SourceRef]);
+
+impl Listed<'_> {
+    fn ids(&self) -> impl Iterator<Item = [Option<&str>; 4]> {
+        self.0.iter().map(source_identity)
+    }
+}
+
+impl PartialEq for Listed<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.ids().eq(other.ids())
+    }
+}
+
+impl Eq for Listed<'_> {}
+
+impl Hash for Listed<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.ids().for_each(|id| id.hash(state));
+    }
+}
 
 /// Records of equal sources and profile by output, less those whose file this run found missing or changed.
 type Bucket<'a> = BTreeMap<&'a str, &'a ManifestEntry>;
@@ -60,8 +84,7 @@ impl<'a> Donors<'a> {
                 && !(e.raw["validation"]["skipped"] == true && validates(e))
                 && !(!replaced.is_empty() && replaced.contains(&e.output.to_lowercase()))
             {
-                let sources = e.sources.iter().map(source_identity).collect();
-                let key = (&*e.source_sha256, &*e.profile_sha256, sources);
+                let key = (&*e.source_sha256, &*e.profile_sha256, Listed(&e.sources));
                 let bucket = records.entry(key).or_default().get_mut();
                 bucket
                     .unwrap_or_else(PoisonError::into_inner)
@@ -87,8 +110,8 @@ impl<'a> Donors<'a> {
         sources: &[SourceRef],
         cancel: &CancelToken,
     ) -> Option<Donor<'a>> {
-        let listed = sources.iter().map(source_identity).collect();
-        let bucket = self.records.get(&(source_sha256, profile_sha256, listed))?;
+        let key = (source_sha256, profile_sha256, Listed(sources));
+        let bucket = self.records.get(&key)?;
         let lock = || bucket.lock().unwrap_or_else(PoisonError::into_inner);
         let mut after = Unbounded;
         while !cancel.is_cancelled() {
