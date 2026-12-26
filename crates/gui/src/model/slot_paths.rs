@@ -430,10 +430,12 @@ type Job = Box<dyn FnOnce() + Send>;
 /// Runs a job at a place on disk, its lane.
 type Run = Arc<dyn Fn(PathBuf, Job) + Send + Sync>;
 
-/// One thread for each lane with work, so a disk that hangs holds up what is asked of it alone (Note RL11). The jobs that
-/// wait for the thread carry the number of their look.
+/// The jobs that wait for a lane's thread, each with the number of its look.
+type Waiting = Vec<(u64, Job)>;
+
+/// One thread for each lane with work, so a disk that hangs holds up what is asked of it alone (Note RL11).
 #[derive(Clone, Default)]
-struct Lanes(Arc<Mutex<HashMap<PathBuf, Vec<(u64, Job)>>>>);
+struct Lanes(Arc<Mutex<HashMap<PathBuf, Waiting>>>);
 
 impl Lanes {
     /// Runs `job` of look `turn` after the job that runs in `lane` now. What older looks still wait for there is dropped.

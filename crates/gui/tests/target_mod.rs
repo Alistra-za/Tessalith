@@ -766,8 +766,8 @@ fn a_project_inside_textures_says_what_it_replaces() {
         let theirs = ["textures/arch/rock_n.dds", "textures/arch/stone.dds"];
         choose_target(&mut m, d.path(), &theirs);
         assert_eq!(replaced(&m, &id), [theirs[0]], "{below:?}: own names");
-        let stone = m.target().unwrap().files.iter();
-        let stone = stone.filter(|f| f.base.ends_with("stone")).cloned().next();
+        let mut files = m.target().unwrap().files.iter();
+        let stone = files.find(|f| f.base.ends_with("stone")).cloned();
         m.map_target(&id, TargetPick::Files(stone.unwrap()))
             .unwrap();
         idle(&mut m);
