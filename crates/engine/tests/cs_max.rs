@@ -967,3 +967,43 @@ fn the_rules_tag_goes_only_with_its_hdr_format() {
     let (format, tag, from, _) = set("cs-quality", &["format=bc7"]);
     assert_eq!((format, tag), (Format::Bc7, ColorTag::Srgb), "{from:?}");
 }
+
+/// The first rule of a preset that is named `project` and the project's own first rule are both `project#0`. The tag that
+/// the project's rule sets is still a later layer's, and stays.
+#[test]
+fn a_tag_of_a_rule_with_the_same_name_stays() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "pbr/x.png", rgb16(16));
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let preset = r#"
+schema_version = 1
+id = "project"
+version = "1.0.0"
+base = "cs-quality"
+[subtypes.pbr_albedo]
+color = { tag = "unorm" }
+[[rules]]
+match = { min_bit_depth = 16 }
+overrides = { format = "bc6h_uf16", color = { tag = "n/a" } }
+"#;
+    std::fs::write(presets.join("project.toml"), preset).unwrap();
+    let config = r#"
+[[rules]]
+match = { min_bit_depth = 16 }
+overrides = { format = "bc7", color = { tag = "srgb" } }
+"#;
+    let mut req = request(d.path(), Some("project"), &[]);
+    req.user_presets = Some(presets);
+    req.project_config_inline =
+        Some(engine::presets::ConfigFile::parse(config, "sdc.toml").unwrap());
+    let p = plan_req(req);
+    let j = job(&p, "x.png");
+    let from = j.provenance.get("color.tag").map(ToString::to_string);
+    assert_eq!(from.as_deref(), Some("rule:project#0"), "premise");
+    let out = j.output.clone();
+    assert_eq!(j.status, JobStatus::Ready);
+    run(p);
+    let f = engine::dds::read_dds(&std::fs::read(out).unwrap()).unwrap();
+    assert_eq!(f.format, engine::dds::DdsPixelFormat::Bc7 { srgb: true });
+}

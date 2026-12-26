@@ -702,8 +702,8 @@ struct FormatSources {
     preset_layer: bool,
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
     format_from_preset: bool,
-    /// The last rule that set an HDR format with `color.tag = "n/a"`, and the tag below it with where that came from.
-    hdr_rule: Option<(Provenance, Value, Option<Provenance>)>,
+    /// While the tag is the `n/a` that a rule set together with an HDR format: the tag below it with where that came from.
+    hdr_rule: Option<(Value, Option<Provenance>)>,
 }
 
 const TAG_KEY: &str = "color.tag";
@@ -722,27 +722,27 @@ impl FormatSources {
         patch: &Value,
         source: &Provenance,
     ) {
-        if !matches!(source, Provenance::Rule(_))
-            || patch.pointer(TAG_AT).and_then(Value::as_str) != Some("n/a")
-            || !is_hdr_format(patch.get("format"))
-        {
+        let Some(tag) = patch.pointer(TAG_AT) else {
             return;
-        }
-        let from = prov.get(TAG_KEY);
-        self.hdr_rule = match self.hdr_rule.take() {
-            // The tag here is the earlier rule's, which goes too.
-            Some((rule, tag, below)) if from == Some(&rule) => Some((source.clone(), tag, below)),
-            _ => (doc.pointer(TAG_AT)).map(|tag| (source.clone(), tag.clone(), from.cloned())),
         };
+        // Any written tag ends the pair. Where another pair follows, the tag below both is the first one's.
+        let below = self.hdr_rule.take();
+        if matches!(source, Provenance::Rule(_))
+            && tag.as_str() == Some("n/a")
+            && is_hdr_format(patch.get("format"))
+        {
+            let here = || Some((doc.pointer(TAG_AT)?.clone(), prov.get(TAG_KEY).cloned()));
+            self.hdr_rule = below.or_else(here);
+        }
     }
 
     /// After the last layer: a rule's `n/a` goes with its HDR format where another kind of format won and no later layer
     /// set the tag. The rule's format stays explicit, and no other field follows another (Note NC9).
     fn drop_hdr_rule_tag(&mut self, doc: &mut Value, prov: &mut BTreeMap<String, Provenance>) {
-        let Some((rule, tag, below)) = self.hdr_rule.take() else {
+        let Some((tag, below)) = self.hdr_rule.take() else {
             return;
         };
-        if prov.get(TAG_KEY) != Some(&rule) || is_hdr_format(doc.get("format")) {
+        if is_hdr_format(doc.get("format")) {
             return;
         }
         merge_json(doc, &to_patch(TAG_KEY, &tag));
