@@ -889,6 +889,64 @@ fn real_meshes_convert() {
     }
 }
 
+/// The LE meshes below `SDC_MESHES` whose path the game has too (`SDC_VANILLA`, its folder `meshes`): a shape of the same
+/// name, counts and positions gets the numbers of the game's own. The rest was edited by the mods.
+#[test]
+#[ignore = "reads the meshes in SDC_MESHES and SDC_VANILLA"]
+fn real_shapes_are_the_games() {
+    let dir = std::env::var_os("SDC_MESHES").unwrap();
+    let game = std::path::PathBuf::from(std::env::var_os("SDC_VANILLA").unwrap());
+    let mut told = std::collections::BTreeMap::<&str, usize>::new();
+    for p in walkdir::WalkDir::new(dir).into_iter().flatten() {
+        let path = p.path().to_string_lossy().to_lowercase();
+        let Some((_, rel)) = path.rsplit_once("\\meshes\\") else {
+            continue;
+        };
+        if !rel.ends_with(".nif") {
+            continue;
+        }
+        let (Ok(theirs), Ok(b)) = (std::fs::read(game.join(rel)), std::fs::read(p.path())) else {
+            continue;
+        };
+        if Header::parse(&b).is_ok_and(|h| h.bsver == 83) {
+            let ours = to_se(&b, &Options::default()).unwrap().bytes;
+            let names = |b: &[u8]| -> Vec<Option<std::sync::Arc<str>>> {
+                let m = read_model(b).unwrap();
+                m.shapes.into_iter().map(|s| s.name).collect()
+            };
+            let theirs: Vec<_> = names(&theirs).into_iter().zip(arrays(&theirs)).collect();
+            for (name, a) in names(&ours).into_iter().zip(arrays(&ours)) {
+                let Ok(a) = a else { continue };
+                let same = |t: &&(Option<std::sync::Arc<str>>, Result<ShapeArrays, String>)| {
+                    t.0 == name
+                        && t.1.as_ref().is_ok_and(|t| {
+                            t.positions == a.positions && t.triangles.len() == a.triangles.len()
+                        })
+                };
+                let Some((_, Ok(t))) = theirs.iter().find(same) else {
+                    continue;
+                };
+                let equal = [
+                    ("uvs", a.uvs == t.uvs),
+                    ("triangles", a.triangles == t.triangles),
+                    ("normals", a.normals == t.normals),
+                    ("tangents", a.tangents == t.tangents),
+                    ("bitangents", a.bitangents == t.bitangents),
+                    ("colours", a.colors == t.colors),
+                ];
+                *told.entry("shapes").or_default() += 1;
+                *told.entry("all").or_default() += usize::from(equal.iter().all(|e| e.1));
+                for (k, _) in equal.iter().filter(|e| e.1) {
+                    *told.entry(k).or_default() += 1;
+                }
+            }
+        }
+    }
+    println!("{told:?}");
+    // On 2026-12-26; fewer is a step back.
+    assert!(told["all"] >= 60);
+}
+
 fn arrays(b: &[u8]) -> Vec<Result<ShapeArrays, String>> {
     let (h, m) = (header(b), read_model(b).unwrap());
     let g = read_graph(&h, b);
