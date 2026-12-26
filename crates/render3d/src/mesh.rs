@@ -200,10 +200,7 @@ pub fn build(
     vs_bytecode: &[u8],
 ) -> Result<GpuMesh, String> {
     validate(m)?;
-    let inputs: Vec<_> = inputs
-        .iter()
-        .filter(|i| !i.0.to_ascii_uppercase().starts_with("SV_"))
-        .collect();
+    let inputs: Vec<_> = inputs.iter().filter(|i| !system_value(&i.0)).collect();
     let names = inputs
         .iter()
         .map(|i| CString::new(i.0.as_str()).map_err(|_| format!("bad semantic {:?}", i.0)))
@@ -242,6 +239,40 @@ pub fn build(
         index: buffer(gpu, &idx, D3D11_BIND_INDEX_BUFFER)?,
         index_count: (m.triangles.len() * 3) as u32,
     })
+}
+
+/// Gives `to` the vertices of `m`, which may have none. `inputs` are the ones `to` was built with.
+pub fn refill(
+    gpu: &Gpu,
+    to: &mut GpuMesh,
+    m: &Mesh,
+    inputs: &[(String, u32, u32)],
+) -> Result<(), String> {
+    to.index_count = 0;
+    if m.triangles.is_empty() {
+        return Ok(());
+    }
+    validate(m)?;
+    let inputs = inputs.iter().filter(|i| !system_value(&i.0));
+    to.streams = inputs
+        .map(|i| {
+            let (_, stride, bytes) = stream_for(m, &i.0, i.1);
+            Ok((buffer(gpu, &bytes, D3D11_BIND_VERTEX_BUFFER)?, stride))
+        })
+        .collect::<Result<_, String>>()?;
+    let idx: Vec<u8> = m
+        .triangles
+        .iter()
+        .flatten()
+        .flat_map(|i| i.to_le_bytes())
+        .collect();
+    to.index = buffer(gpu, &idx, D3D11_BIND_INDEX_BUFFER)?;
+    to.index_count = (m.triangles.len() * 3) as u32;
+    Ok(())
+}
+
+fn system_value(semantic: &str) -> bool {
+    semantic.to_ascii_uppercase().starts_with("SV_")
 }
 
 #[cfg(test)]

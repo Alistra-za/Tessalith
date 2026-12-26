@@ -11266,6 +11266,60 @@ fn playback_is_cbuffer_only() {
     assert!((renders[29] - 0.5).abs() < 1e-4);
 }
 
+/// Note KN: a mesh whose particles alone move gets the clip clock, still until Play. They run on when it loops.
+#[test]
+fn particles_play_with_the_clip_clock() {
+    let (_d, mut m, cmds) = session_on(&scenes::flame(false));
+    m.v3.report.as_mut().unwrap().shapes = 1;
+    let c = m.v3.clock.expect("a clock");
+    assert_eq!(
+        (c.t, c.particles, c.playing, c.range),
+        (0.0, 0.0, false, (0.0, 10.0))
+    );
+    let sent = |m: &mut MeshesModel| {
+        m.v3.request_frame(64, 64);
+        cmds.try_iter()
+            .filter_map(|c| match c {
+                V3Cmd::Render { particles, .. } => Some(particles),
+                _ => None,
+            })
+            .last()
+    };
+    assert_eq!(sent(&mut m), Some(0.0));
+    m.v3.clock.as_mut().unwrap().play();
+    for _ in 0..660 {
+        m.tick_anim(1.0 / 60.0);
+    }
+    let c = m.v3.clock.unwrap();
+    assert!(
+        (c.t - 1.0).abs() < 0.01 && (c.particles - 11.0).abs() < 0.01,
+        "{c:?}"
+    );
+    assert_eq!(sent(&mut m), Some(c.particles));
+    m.v3.clock.as_mut().unwrap().scrub(2.5);
+    m.tick_anim(1.0 / 60.0);
+    assert_eq!(sent(&mut m), Some(2.5));
+    // Hidden, there is nothing to play.
+    m.v3.look.effects = false;
+    m.tick_anim(0.0);
+    assert_eq!(m.v3.clock, None);
+    m.v3.look.effects = true;
+    m.v3.set_debug(sdc_gui::model::viewport3d::DebugView::Normals);
+    m.tick_anim(0.0);
+    assert_eq!(m.v3.clock, None, "a debug view draws no particles");
+    m.v3.set_debug(sdc_gui::model::viewport3d::DebugView::Lit);
+    m.edit.as_mut().unwrap().solo = true;
+    m.tick_anim(0.0);
+    assert_eq!(m.v3.clock, None);
+    // On the In game side the controls are gone, so the clock may not run on.
+    m.edit.as_mut().unwrap().solo = false;
+    m.tick_anim(0.0);
+    m.v3.clock.as_mut().unwrap().play();
+    m.view_source = false;
+    m.tick_anim(0.1);
+    assert!(!m.v3.clock.unwrap().playing);
+}
+
 /// H14: a settled animation (same animated set, the time shown) runs no departure pass per tick; a change of the set
 /// still restores the shapes that left it.
 #[test]

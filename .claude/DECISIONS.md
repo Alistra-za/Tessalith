@@ -19,19 +19,19 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC, RG
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG
-- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM
-- GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RH, RG, KK, KL, KM
+- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN
+- GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RH, RG, KK, KL, KM, KN
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RH, RF, RG, KI
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI
 - modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4200,7 +4200,7 @@ The owner asked for pictures of meshes from the command line, because agents kep
 - **KJ5 A picture that isn't what the game shows is a failure (exit 1).** It is written all the same, with its `problems`: missing textures (a note with `allow_missing`), a texture or archive that can't be read, a shape that fails, no deferred pass, no shadows, no background.
   - So is a shape whose transform puts it past 1e15 or holds NaN: it is left out, or the camera would stand nowhere.
   - When a frame can't be drawn at all the file fails, and the next one gets a new renderer. So no picture is made with the black environment cube a renderer keeps after a failure.
-  - Particles, and a shape without a shader, aren't drawn, as in the 3D view: a note names each. Effects are drawn (Note KM).
+  - A shape without a shader isn't drawn, as in the 3D view: a note names it. Effects (Note KM) and particles (Note KN) are drawn.
 - **KJ6 Textures** come from the `data` folders in their order, then from the MO2 profile: loose files from the highest mod down, then archives from the highest rank down. With neither, from the folder that holds the mesh's `meshes` folder, else the nearest one above it with a `textures` folder. A path with `..`, a root or a drive is not looked up.
 - **KJ7 Views** are named from the model's own side: `left` shows its left hand. An own view is `name=yaw,pitch,zoom`, yaw from the front to its left.
 - **KJ8 Outputs** are `<name>_<view>.png` and follow KB5 and KB6. A picture that is kept is not drawn. Counts are files, not pictures; `together` is one file, and fails when any part of it can't be drawn.
@@ -4248,5 +4248,18 @@ The owner asked for effect shaders after `sdc nif render`, and approved the desi
 - **KM4 Soft edges read a copy of the scene's depth** taken after the opaque shapes.
 - **KM5 An effect whose shader or mesh doesn't build is left out,** and a note says why. The rest is drawn.
 - **KM6 "Effects" in View is on by default and saved.** **Show only this shape** in the NIF editor hides effects too. `render` has `no_effects`.
-- Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.
+- Known limits: an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's. Particles: Note KN.
 - Tests: `render3d` test `effects`, `render_nif::an_effect_is_drawn_or_left_out`.
+
+## Note KN - Particles in the 3D view (owner, 2026-12-25)
+
+The owner asked for particles, approved the design, and wants them still by default and moving with the Play button the clips have. The details are agent rulings.
+
+- **KN1 A mesh stores the rules of its particles, so they are simulated** (`render3d::particles`), in steps of 1/30 s and with a fixed seed: the same mesh gives the same picture. They are drawn as quads by the effect code of Note KM, and the **Effects** switch covers them.
+- **KN2 The numbers the file doesn't explain were measured** on particles the game drew (`plan/effects/2026-12-25-particles-design.md`, captures of CS 1.9.0). Gravity pulls with 1.6 x `Strength`. Drag takes its percentage of the speed each 1/30 s (fitted, good to about 10 %). A quad is 2 x radius x scale wide. A flame is drawn out by its speed as seen on the screen. Fainter than 0.05 is not drawn. The engine simulates in the system's own space with the file's numbers, whatever the nodes above are scaled by. `NiPSysBombModifier` and `BSPSysSubTexModifier` are not measured: they follow their fields' names. The vanilla chimney smoke, simulated from its file, lies within about 6 % of 575 captured quads over most of a life.
+- **KN3 The still picture is the moment in the first 10 s at which the most is to be seen,** one moment for the whole mesh. A mesh whose particles all end (a burst) starts again when it is over.
+- **KN4 A mesh with clips shows its particles as in the clip that makes the most systems emit,** whatever clip the NIF editor plays: 1,055 of 1,650 vanilla emitters run only in a clip. A controller of its own runs even when its Active flag is off: in vanilla that marks what the game starts itself (the blood of a hit, the fire breath shouts), and hiding those would hide 100 systems.
+- **KN5 A mesh with particles gets the clip clock** (10 s when nothing else moves). When the clock loops, the particles run on, so nothing jumps; the Time slider sets them. No clock while **Effects** is off or one shape is shown alone.
+- **KN6 At most 5,000 particles a system,** and never more than the file allows. An edit simulates again only when a particle system changed (`parse_again`), so a slider drag stays quick.
+- Left out: strips of particles (176 in vanilla), mesh particles (3), particles that other particles spawn (35), colliders and turbulence. A note names a system that isn't drawn and a modifier that is skipped; not for turbulence and spawning.
+- Tests: `render3d` test `particles`, `nif_edit::particles_play_with_the_clip_clock`.

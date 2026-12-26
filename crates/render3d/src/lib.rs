@@ -21,6 +21,7 @@ pub mod includes;
 pub mod material;
 pub mod mesh;
 pub mod parse;
+pub mod particles;
 pub mod permutation;
 pub mod pool;
 #[cfg(feature = "test-hooks")]
@@ -38,7 +39,7 @@ pub use includes::ShaderSource;
 pub use material::{
     classify, pbr_bit_meaning, pbr_flags, Bound, EditKind, Glint, Pipe, ProjectedLayer,
 };
-pub use parse::{parse, ParsedEffect, ParsedNif, ParsedShape, ShapeId};
+pub use parse::{parse, parse_again, ParsedEffect, ParsedNif, ParsedShape, ShapeId};
 pub use pool::{run_job, CompileDone, CompileJob, CompilePool};
 #[cfg(feature = "test-hooks")]
 pub use replay::{load_fixture, Replay, ReplayOut};
@@ -244,6 +245,16 @@ struct EffectState {
     sphere: ([f32; 3], f32),
     draw: Option<ShapeDraw>,
     wanted: Option<Wanted>,
+    moving: Option<Moving>,
+}
+
+/// The particles of an effect as the GPU has them.
+struct Moving {
+    system: Arc<particles::System>,
+    sim: particles::Sim,
+    inputs: Vec<(String, u32, u32)>,
+    /// The moment and the camera of the quads in the draw's buffers.
+    drawn: Option<(f32, particles::Facing)>,
 }
 
 /// The samplers and the decal rasterizer states of the effects, made with the first of them.
@@ -2009,8 +2020,13 @@ impl Renderer {
         let parsed = self.effects[i].parsed.clone();
         match self.build_effect(&parsed, p) {
             Ok(d) => {
-                self.effects[i].draw = Some(d);
-                self.effects[i].wanted = None;
+                let e = &mut self.effects[i];
+                e.draw = Some(d);
+                e.wanted = None;
+                if let Some(m) = &mut e.moving {
+                    m.inputs.clone_from(&p.vs.reflection.inputs);
+                    m.drawn = None;
+                }
             }
             Err(e) => self.effect_failed(i, &e),
         }
@@ -2366,6 +2382,12 @@ impl Renderer {
                 sphere,
                 draw: None,
                 wanted: None,
+                moving: e.particles.as_ref().map(|s| Moving {
+                    system: s.clone(),
+                    sim: particles::Sim::new(s),
+                    inputs: vec![],
+                    drawn: None,
+                }),
             });
         }
         if !self.effects.is_empty() {
@@ -3374,6 +3396,27 @@ impl Renderer {
                 .collect(),
             false => vec![],
         };
+        for i in &effects {
+            let e = &mut self.effects[*i];
+            let (Some(d), Some(m)) = (e.draw.as_mut(), e.moving.as_mut()) else {
+                continue;
+            };
+            let [right, up, forward] =
+                [0, 1, 2].map(|r| [view.view[r][0], view.view[r][1], view.view[r][2]]);
+            let facing = particles::Facing::new(&e.parsed.world, right, up, forward.map(|v| -v));
+            let now = (m.system.moment(scene.particles), facing);
+            if m.drawn != Some(now) {
+                let quads = m.system.quads(&mut m.sim, now.0, &facing);
+                m.drawn = None;
+                mesh::refill(&self.gpu, &mut d.mesh, &quads, &m.inputs)?;
+                m.drawn = Some(now);
+                // They wander: the camera's range and the draw order follow.
+                if let Some(s) = effect::sphere(&quads, &e.parsed.world, false) {
+                    e.sphere = s;
+                    self.centres.insert(e.parsed.id, s.0);
+                }
+            }
+        }
         if !effects.is_empty() {
             view = view.holding(effects.iter().map(|i| self.effects[*i].sphere));
             if self.effect_states.is_none() {
@@ -3672,7 +3715,6 @@ impl Renderer {
                                 None => ctx.OMSetBlendState(None, None, 0xffff_ffff),
                             }
                             ctx.DrawIndexed(s.mesh.index_count, 0, 0);
-
                             continue;
                         }
                     };
