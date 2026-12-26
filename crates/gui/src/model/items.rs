@@ -268,7 +268,7 @@ fn packed_key(root: &Path, job: &ResolvedJob, kind: RecipeKind) -> String {
 
 /// The file name a packed output with item key `key` also has for the engine's `[files]` match (`pack::plan::virtual_input`):
 /// the key with its first source's extension.
-pub(super) fn virtual_key(key: &str, job: &ResolvedJob) -> String {
+pub(crate) fn virtual_key(key: &str, job: &ResolvedJob) -> String {
     match job.game_path.rsplit_once('.') {
         Some((_, ext)) => format!("{key}.{ext}"),
         None => key.to_string(),

@@ -53,7 +53,7 @@ fn inverse(role: RawMap) -> Option<RawMap> {
 }
 
 /// The fields a fill of the channel `role` can stand in: its own, which wins, then the inverse one.
-pub(super) fn fill_fields(role: RawMap) -> impl Iterator<Item = String> {
+pub(crate) fn fill_fields(role: RawMap) -> impl Iterator<Item = String> {
     [Some(role), inverse(role)]
         .into_iter()
         .flatten()

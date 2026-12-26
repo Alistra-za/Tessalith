@@ -14,13 +14,13 @@ use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     bpp, channel_text, closed_format_label, field_hidden, field_lock, field_view, format_label,
     format_option_lock, landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings,
-    BC3_STORAGE_LABEL, PARALLAX_HOVER,
+    BC3_STORAGE_LABEL, PARALLAX_HOVER, PLAN_WAIT,
 };
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
 use crate::model::out_size::{human, SizeEst};
-use crate::model::pack_fills::{channel_helpers, channel_roles, fill_rows, FillRow};
+use crate::model::pack_fills::{channel_helpers, channel_roles, fill_fields, fill_rows, FillRow};
 use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
     editor_cells, is_json_set, link_only_rows, set_outputs, shows_json_panel, slot_clash_text,
@@ -36,9 +36,9 @@ use eframe::egui;
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
-use engine::policy::ResolvedJob;
+use engine::policy::{Provenance, ResolvedJob};
 use engine::shader::Shader;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Note AN: the caption across a PGPatcher-locked slot card.
@@ -2797,6 +2797,34 @@ enum Names {
     Left(f32),
 }
 
+/// The value the channel `role` of the packed output `key` has once the plan that is out lands, where `shown` is the
+/// landed one: what a number typed meanwhile is compared with. `None` where only that plan can tell: a value of the
+/// output's own is gone from the document, or a change for every texture is out.
+fn fill_in_effect(model: &AppModel, key: &str, role: RawMap, shown: u8) -> Option<u8> {
+    let Some(job) = model.item(key).and_then(|i| i.job.as_ref()) else {
+        return Some(shown);
+    };
+    if !model.plan_wait() {
+        return Some(shown);
+    }
+    let name = items::virtual_key(key, job);
+    // The channel's own field, which wins, then the one it takes inverted.
+    for (i, field) in fill_fields(role).enumerate() {
+        let doc = model.project.as_ref();
+        let v = doc.and_then(|d| d.effective_value(&name, &field)?.as_u64());
+        if let Some(v) = v.and_then(|v| u8::try_from(v).ok()) {
+            return if i == 0 {
+                Some(v)
+            } else {
+                (255 - v == shown).then_some(shown)
+            };
+        }
+    }
+    let was_own =
+        fill_fields(role).any(|f| job.provenance.get(&f) == Some(&Provenance::ProjectFile));
+    (!was_own && !model.plan_behind(&HashSet::new(), key)).then_some(shown)
+}
+
 /// One line per channel that a fill can stand in for (`rows`, `fill_rows` of `key`): its role, the source picker (Note
 /// DY18), and while the channel has no source a value box with a reset.
 fn fill_controls(
@@ -2850,12 +2878,13 @@ fn fill_controls(
                 own_key,
                 off,
             } => {
-                let why_value = why.or(off);
+                let now = fill_in_effect(model, key, role, shown);
+                let why_value = why.or(off).or(now.is_none().then_some(PLAN_WAIT));
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
                     source_picker(ui, model, key, &label, None, acts);
-                    let mut v = shown;
+                    let mut v = now.unwrap_or(shown);
                     // The lines run past the scope that `packed_controls` disables them under, so the box and Reset
                     // each answer for themselves with the reason (a scope's response covers the box, as a DragValue's
                     // `settled_drag` does not hand its own back).
@@ -2863,7 +2892,7 @@ fn fill_controls(
                     let id = egui::Id::unique(("fill-value", key, role));
                     let own_id = egui::UiBuilder::new().scope_id(id);
                     let drag = ui.scope_builder(own_id, |ui| {
-                        if off.is_some() {
+                        if off.is_some() || now.is_none() {
                             ui.disable();
                         }
                         super::number_input::settled_drag(

@@ -2055,3 +2055,141 @@ fn the_bulk_panel_opens_at_its_top_after_a_scrolled_set() {
     );
     walk_scrolled_edit(h.state_mut());
 }
+
+const PACKED: &str = "landscape/rock01_rmaos";
+
+fn metallic(h: &Harness<'static, AppModel>) -> Option<serde_json::Value> {
+    let doc = h.state().project.as_ref().unwrap();
+    doc.file_value(PACKED, "packing.fill.metallic")
+}
+
+/// The project's text, and the depths of Undo and Redo.
+fn state_of(h: &Harness<'static, AppModel>) -> (String, usize, usize) {
+    let m = h.state();
+    let text = m.project.as_ref().unwrap().text();
+    (text, m.history.undo.len(), m.history.redo.len())
+}
+
+fn metallic_box<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+    widget(
+        h,
+        eframe::egui::accesskit::Role::SpinButton,
+        "metallic fill",
+    )
+}
+
+/// Types `n` into the metallic fill's box, over what it shows, and leaves it with Enter.
+fn type_metallic(h: &mut Harness<'static, AppModel>, n: u8) {
+    use eframe::egui::{Event, Key, Modifiers};
+    metallic_box(h).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(Event::Text(n.to_string()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+}
+
+/// rock01's editor with the metallic fill `landed` (None: the default, 0), the plan of what follows held back.
+fn metallic_harness(d: &std::path::Path, landed: Option<u8>) -> Harness<'static, AppModel> {
+    let mut m = pbr_opened_plain(d);
+    if landed.is_some() {
+        m.set_pack_fill(PACKED, engine::config::RawMap::Metallic, landed);
+        idle(&mut m);
+    }
+    rock_selected(&mut m);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1200.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h.state_mut().hold_plan_results = true;
+    h
+}
+
+/// T75: while a fill's plan is out, a number typed next is compared with what the project says now, not with the landed
+/// one. Catches a compare with the shown plan (100, 200, 100 left 200), and one with the number sent last (after an Undo
+/// the old number was then an edit of its own and ended Redo).
+#[test]
+fn a_fill_typed_behind_a_plan_is_compared_with_the_project() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), Some(100));
+    let steps = state_of(&h).1;
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+    assert!(h.state().plan_wait(), "premise: the landed fill is 100");
+    let sent = state_of(&h);
+    type_metallic(&mut h, 200);
+    assert_eq!(state_of(&h), sent, "the same number is no edit");
+    type_metallic(&mut h, 100);
+    assert_eq!(metallic(&h), Some(json!(100)));
+    assert_eq!(state_of(&h).1, steps + 2);
+
+    // Undo: 200 again, though neither the landed plan nor the box sent it last.
+    h.state_mut().undo();
+    h.run_steps(3);
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("200"));
+    let undone = state_of(&h);
+    assert_eq!((undone.1, undone.2), (steps + 1, 1));
+    type_metallic(&mut h, 200);
+    assert_eq!(state_of(&h), undone);
+    // Redo: 100 again.
+    h.state_mut().redo();
+    h.run_steps(3);
+    let redone = state_of(&h);
+    type_metallic(&mut h, 100);
+    assert_eq!(state_of(&h), redone);
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+    h.state_mut().hold_plan_results = false;
+    idle(h.state_mut());
+    h.run();
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("200"));
+}
+
+/// T75: with no number of the texture's own left in the project. Taken back before its plan landed, the inherited one
+/// still stands in the landed plan; one that has landed hides it, so the box waits (Note FS1).
+#[test]
+fn a_fill_taken_back_behind_a_plan_is_not_lost() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), None);
+    type_metallic(&mut h, 200);
+    h.state_mut().undo();
+    h.run_steps(3);
+    let undone = state_of(&h);
+    assert_eq!((metallic(&h), undone.2), (None, 1));
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("0"));
+    type_metallic(&mut h, 0);
+    assert_eq!(state_of(&h), undone);
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), Some(200));
+    instant_tips(&h.ctx);
+    h.get_by_label("Reset metallic fill").click();
+    h.run_steps(4);
+    let reset = state_of(&h);
+    assert_eq!(metallic(&h), None);
+    assert!(metallic_box(&h).accesskit_node().is_disabled());
+    let at = |h: &Harness<'_, AppModel>| {
+        let role = eframe::egui::accesskit::Role::SpinButton;
+        widget(h, role, "metallic fill").rect()
+    };
+    assert!(hover_says(&mut h, at, "Wait for the plan to finish"));
+    metallic_box(&h).click();
+    h.run_steps(2);
+    assert!(!metallic_box(&h).is_focused());
+    assert_eq!(state_of(&h), reset);
+    h.state_mut().hold_plan_results = false;
+    idle(h.state_mut());
+    h.run();
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("0"));
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+}
