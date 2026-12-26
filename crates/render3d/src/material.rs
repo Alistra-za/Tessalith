@@ -256,7 +256,9 @@ pub fn perm_material(m: &MaterialState) -> Material {
         specular_strength: m.params.specular_strength,
         projected: false,
         projected_glint: false,
-        wetness: matches!(m.shader_type, 4 | 5) && m.skin().wet_on(),
+        // Skin alone: a TruePBR head compiles without FACEGEN.
+        wetness: (m.shader_type == 5 || m.shader_type == 4 && m.slsf2 & (1 << 23) == 0)
+            && m.skin().wet_on(),
     }
 }
 

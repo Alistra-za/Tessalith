@@ -31,9 +31,10 @@ pub const PROJECT_KEY: &str = "project:";
 // so which files a cut folder shows depends on the walk; upgrade by filtering during the walk if a project outgrows it.
 pub const PROJECT_LIMIT: usize = 20_000;
 
-/// The shapes that get the card: Lighting shapes of type 4 or 5.
-pub fn has_skin_card(shader_kind: i32, shader_type: Option<u32>) -> bool {
-    shader_kind == 1 && matches!(shader_type, Some(4 | 5))
+/// The shapes that get the card: Lighting shapes of type 4 or 5. A TruePBR head is no skin to the shader (Note KK7).
+pub fn has_skin_card(s: &modscan::store::ShapeView) -> bool {
+    let pbr = s.slsf2.is_some_and(|f| f & (1 << 23) != 0);
+    s.shader_kind == 1 && (s.shader_type == Some(5) || s.shader_type == Some(4) && !pbr)
 }
 
 impl MeshesModel {
