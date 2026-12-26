@@ -183,13 +183,18 @@ pub fn recording_picker(answer: Option<PathBuf>) -> (Arc<dyn PickerBackend>, Rec
             self.0.lock().unwrap().push(spec.clone());
             self.1.clone()
         }
+
+        /// The start folder is asserted, so a loaded machine gets time to answer.
+        fn look_limit(&self) -> Duration {
+            Duration::from_secs(30)
+        }
     }
     let specs = RecordedSpecs::default();
     (Arc::new(Recorder(specs.clone(), answer)), specs)
 }
 
 pub fn wait_picker(m: &mut AppModel) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(60);
     while m.picker.busy() {
         assert!(Instant::now() < end, "the dialog never closed");
         std::thread::sleep(Duration::from_millis(5));

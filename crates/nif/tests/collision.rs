@@ -305,27 +305,29 @@ fn a_shape_that_is_slow_to_read_counts_as_more() {
     assert!(b
         .left_out
         .contains(&"shapes past the limit of one file".into()));
-    // One mesh of strips that all name one corner.
-    let mut m = mesh(2, 0, 0);
-    let (n, strips) = (62 * 65_535u32, 62);
-    let d = W::default()
-        .u32(17)
-        .u32(18)
-        .u32(0)
-        .u32(0)
-        .f(0.001)
-        .raw(&[0; 34]);
-    let d = d.u32(0).u32(0).u32(0).u32(1).u32(11).u32(1).u32(0);
-    let d = d.u32(1).fs(&[0.0; 4]).fs(&HERE.1).u32(0).u32(0);
-    let d = d.u32(1).fs(&[0.0; 4]).u32(0).u16(0xFFFF).u16(0);
-    let d = d.u32(3).raw(&[0; 6]).u32(n).raw(&vec![0; 2 * n as usize]);
-    let d = (0..strips).fold(d.u32(strips), |d, _| d.u16(65_535)).u32(0);
-    m[1].1 = d;
-    let b = one(m);
-    assert_eq!(
-        (b.solids.len(), &b.left_out[..]),
-        (0, &["shapes past the limit of one file".to_string()][..])
-    );
+    // One mesh whose strips all name one corner, in many chunks; and one of many big triangles.
+    let past = &["shapes past the limit of one file".to_string()][..];
+    let head = || {
+        let d = W::default().u32(17).u32(18).u32(0).u32(0).f(0.001);
+        let d = d.raw(&[0; 34]).u32(0).u32(0).u32(0);
+        let d = d.u32(1).u32(11).u32(1).u32(0);
+        d.u32(1).fs(&[0.0; 4]).fs(&HERE.1)
+    };
+    let chunk = |d: W| {
+        let d = d.fs(&[0.0; 4]).u32(0).u16(0xFFFF).u16(0);
+        let d = d.u32(3).raw(&[0; 6]).u32(65_535).raw(&[0; 2 * 65_535]);
+        d.u32(1).u16(65_535).u32(0)
+    };
+    let strips = (0..62).fold(head().u32(0).u32(0).u32(62), |d, _| chunk(d));
+    let big = 4_000_001;
+    let flat = head().u32(1).fs(&[0.0; 4]).u32(big);
+    let flat = flat.raw(&vec![0; 12 * big as usize]).u32(0);
+    for d in [strips, flat] {
+        let mut m = mesh(2, 0, 0);
+        m[1].1 = d;
+        let b = one(m);
+        assert_eq!((b.solids.len(), &b.left_out[..]), (0, past));
+    }
     let [shape, (kind, data)] = <[_; 2]>::try_from(mesh(2, 0, 0)).ok().unwrap();
     let data = (kind, data.raw(&[0; 1 << 20]));
     let b = one(vec![list(&[5; 90_000]), data, shape]);

@@ -165,7 +165,7 @@ fn quaternions_and_a_held_rotation_have_a_form() {
     assert!(key["forward"].is_array() && key.get("tbc").is_none());
     assert_eq!(got["scale"], serde_json::json!({"hold": 1.0}));
 
-    // An axis without keys isn't named.
+    // An axis without keys is told from one that isn't given.
     let axes = Turn::Xyz([
         KeyGroup::default(),
         KeyGroup::default(),
@@ -173,8 +173,9 @@ fn quaternions_and_a_held_rotation_have_a_form() {
     ]);
     let keys = keyed(axes, KeyGroup::default(), KeyGroup::default());
     let got = json(&only(ALONE, Some(keys)));
-    let names: Vec<_> = got["rotation"].as_object().unwrap().keys().collect();
-    assert_eq!(names, ["z"]);
+    let turn = got["rotation"].as_object().unwrap();
+    assert_eq!(turn.len(), 3);
+    assert!(turn["x"].is_null() && turn["y"].is_null());
     assert_eq!(got["rotation"]["z"]["type"], "constant");
 }
 
@@ -203,7 +204,8 @@ fn a_minimal_file_reads() {
     let Some(Some(turn)) = &clip.tracks[0].rotation else {
         panic!("{clip:?}")
     };
-    let z = turn.z.as_ref().unwrap();
+    assert_eq!((&turn.x, &turn.y), (&None, &None));
+    let z = turn.z.as_ref().unwrap().as_ref().unwrap();
     let last = z.keys.as_ref().unwrap()[1].v;
     assert_eq!(last, Deg(std::f32::consts::FRAC_PI_2));
 }

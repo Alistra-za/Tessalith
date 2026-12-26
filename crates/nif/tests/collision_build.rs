@@ -980,7 +980,23 @@ fn a_size_without_an_inertia_is_refused() {
     let at = header(&b).offsets()[of(&c, "bhkBoxShape") as usize] + 16;
     b[at..at + 4].copy_from_slice(&1e30f32.to_le_bytes());
     let e = why(change_use(&b, 1, Use::Clutter, None));
-    assert_eq!(e, "its shape is too large to have an inertia");
+    assert_eq!(e, "its shape or its mass is too large to have an inertia");
+}
+
+#[test]
+fn a_mass_without_an_inertia_is_refused() {
+    let s = cuboid([10.0, 0.5, 0.25], &STILL);
+    let p = Plan {
+        mass: Some(1e38),
+        ..plan(1, Use::Clutter, &[(Fit::Box, &s)])
+    };
+    assert!(why(add(&scene(None), &p)).contains("or its mass is too large"));
+    // What physics moves already keeps its own, whatever its size would give.
+    let c = made(&scene(None), &plan(1, Use::Clutter, &[(Fit::Box, &s)]));
+    let mut b = c.bytes.clone();
+    let at = header(&b).offsets()[of(&c, "bhkBoxShape") as usize] + 16;
+    b[at..at + 4].copy_from_slice(&1e30f32.to_le_bytes());
+    change_use(&b, 1, Use::Weapon, None).unwrap();
 }
 
 #[test]

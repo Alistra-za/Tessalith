@@ -144,7 +144,7 @@ pub struct Channel<V> {
     pub keys: Option<Vec<Key<V>>>,
 }
 
-/// Three axes with times of their own, or quaternions `w x y z`.
+/// Three axes with times of their own, or quaternions `w x y z`. An axis that is `Some(None)` has no keys and is 0.
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -152,12 +152,33 @@ pub struct Channel<V> {
 )]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Rotation {
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "none"))]
-    pub x: Option<Channel<Deg>>,
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "none"))]
-    pub y: Option<Channel<Deg>>,
-    #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "none"))]
-    pub z: Option<Channel<Deg>>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "none",
+            deserialize_with = "wire::there"
+        )
+    )]
+    pub x: Option<Option<Channel<Deg>>>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "none",
+            deserialize_with = "wire::there"
+        )
+    )]
+    pub y: Option<Option<Channel<Deg>>>,
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            skip_serializing_if = "none",
+            deserialize_with = "wire::there"
+        )
+    )]
+    pub z: Option<Option<Channel<Deg>>>,
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "none"))]
     pub hold: Option<[Num; 4]>,
     #[cfg_attr(
@@ -430,8 +451,7 @@ pub(crate) fn track(node: String, own: &TransformInterp, keyed: Option<&Transfor
             ..Rotation::default()
         }),
         Some(Turn::Xyz(axes)) => {
-            // Without a key an axis is 0, and it isn't named here.
-            let [x, y, z] = axes.each_ref().map(|g| channel(Some(g), &0.0, false));
+            let [x, y, z] = axes.each_ref().map(|g| Some(channel(Some(g), &0.0, false)));
             Some(Rotation {
                 x,
                 y,
@@ -454,8 +474,8 @@ pub(crate) fn track(node: String, own: &TransformInterp, keyed: Option<&Transfor
     }
 }
 
-/// Of the numbers and letters in one export: many tracks can name one large block, or share one long name.
-const MOST: usize = 50_000_000;
+/// Of the letters in one export, a key counting as eight: many tracks can name one large block, or share one long name.
+const MOST: usize = 10_000_000;
 
 /// The blocks behind an exported track.
 #[derive(Debug, Clone, PartialEq)]
@@ -489,6 +509,9 @@ pub(crate) fn read(h: &Header, b: &[u8], m: &NifModel) -> Result<Vec<(Clip, Plac
     for &manager in m.managers.keys() {
         let list = read_manager(h, b, manager as usize).map_err(|e| e.to_string())?;
         for s in list.sequences {
+            if s == -1 {
+                continue;
+            }
             let Some(q) = by.get(&s) else {
                 return Err(format!("the clip in block {s} can't be read"));
             };

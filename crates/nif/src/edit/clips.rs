@@ -3,7 +3,7 @@
 use super::structural::set_bsx_animated;
 use crate::blocks::{all_links, drop_blocks, reached, Changed, Note, Refused};
 use crate::clipfile::{
-    group, held, read, Channel, Clip, ClipFile, Key, Kind, Num, Place, Rotation, Same, Track,
+    group, held, read, Channel, Clip, ClipFile, Deg, Key, Kind, Num, Place, Rotation, Same, Track,
     FORMAT,
 };
 use crate::clips::{
@@ -67,6 +67,8 @@ struct Work<'a> {
     named: BTreeMap<Vec<u8>, Vec<u32>>,
     /// Those that got a track, by the manager, with the clips that move them now.
     joined: BTreeMap<u32, BTreeSet<u32>>,
+    /// Those that lost one.
+    parted: BTreeSet<u32>,
     notes: Vec<String>,
 }
 
@@ -109,12 +111,15 @@ pub fn apply(b: &[u8], file: &ClipFile) -> Result<Changed, Refused> {
         users,
         named,
         joined: BTreeMap::new(),
+        parted: BTreeSet::new(),
         notes: vec![],
     };
 
     let mut lists = Lists::new();
     for &i in m.managers.keys() {
-        lists.insert(i, read_manager(&h, b, i as usize)?.sequences);
+        let mut list = read_manager(&h, b, i as usize)?.sequences;
+        list.retain(|s| *s != -1);
+        lists.insert(i, list);
     }
     let was = lists.clone();
     let mut seen: HashMap<&str, usize> = HashMap::new();
@@ -175,10 +180,14 @@ fn changed(given: &Track, own: Option<&Track>) -> Track {
         t.rotation = None;
     }
     if let (Some(Some(r)), Some(Some(o))) = (&mut t.rotation, &own.rotation) {
+        let empty = *r == Rotation::default();
         for (r, o) in [(&mut r.x, &o.x), (&mut r.y, &o.y), (&mut r.z, &o.z)] {
             if r == o {
                 *r = None;
             }
+        }
+        if !empty && *r == Rotation::default() {
+            t.rotation = None;
         }
     }
     t
@@ -282,10 +291,9 @@ fn angles(m: [f32; 9]) -> [f32; 3] {
     let m = m.map(f64::from);
     let flat = m[7].hypot(m[8]);
     let y = (-m[6]).atan2(flat);
-    let [x, z] = match flat < 1e-6 {
-        true => [0.0, (-m[1]).atan2(m[4])],
-        false => [m[7].atan2(m[8]), m[3].atan2(m[0])],
-    };
+    // Near 90 degrees about y the numbers behind z are noise; x is what this z leaves, so the three still agree.
+    let z = if flat < 1e-6 { 0.0 } else { m[3].atan2(m[0]) };
+    let x = (z.sin() * m[2] - z.cos() * m[5]).atan2(z.cos() * m[4] - z.sin() * m[1]);
     [x, y, z].map(|v| (v + 0.0) as f32)
 }
 
@@ -424,6 +432,7 @@ impl Work<'_> {
         }
         let mut out = match before {
             Turn::Xyz(axes) => axes,
+            _ if axes.iter().all(|a| a.is_some()) => Default::default(),
             _ => {
                 let angles = self.rest(&t.node)?;
                 angles.map(|v| {
@@ -440,6 +449,10 @@ impl Work<'_> {
         };
         for ((given, out), axis) in axes.into_iter().zip(&mut out).zip(["x", "y", "z"]) {
             let Some(c) = given else { continue };
+            let Some(c) = c else {
+                *out = KeyGroup::default();
+                continue;
+            };
             match channel(&format!("{what} {axis}"), c, range)? {
                 To::Keys(g) => *out = g,
                 To::Hold(_) => {
@@ -455,8 +468,16 @@ impl Work<'_> {
 
     /// How the node of this name is turned in the file.
     fn rest(&self, name: &str) -> Result<[f32; 3], Refused> {
-        let Some(i) = self.all_named(name)?.first() else {
-            return no(format!("there is no node {}", label(name)));
+        let i = match self.all_named(name)? {
+            [i] => i,
+            [] => return no(format!("there is no node {}", label(name))),
+            more => {
+                return no(format!(
+                    "{} blocks have the name {}, so it isn't clear whose angles the axes that aren't given keep; give all three",
+                    more.len(),
+                    label(name)
+                ))
+            }
         };
         let mut c = block_cursor(self.h, self.b, *i as usize)?;
         Ok(angles(read_av_head(&mut c)?.rotation))
@@ -474,6 +495,7 @@ impl Work<'_> {
         let mut seen: HashMap<&str, usize> = HashMap::new();
         let mut gone = vec![];
         let mut moves = vec![];
+        let had = !s.blocks.is_empty();
         for t in &clip.tracks {
             let what = format!("{}: {}", label(&clip.name), label(&t.node));
             let nth = seen.entry(&t.node).or_default();
@@ -484,7 +506,13 @@ impl Work<'_> {
             *nth += 1;
             let twice = *nth > 1;
             match (has, t.remove) {
-                (Some((_, spot)), true) => gone.push(spot.record),
+                (Some((_, spot)), true) => {
+                    gone.push(spot.record);
+                    if let Ok([i]) = self.all_named(&t.node) {
+                        let i = *i;
+                        self.parted.insert(i);
+                    }
+                }
                 (None, true) => return no(format!("{what}: there is no such track to remove")),
                 (Some((own, spot)), false) => {
                     let t = changed(t, Some(own));
@@ -501,6 +529,16 @@ impl Work<'_> {
                 }
                 (None, false) => {
                     let node = self.node(&t.node)?;
+                    let stays = |o: &&Track| {
+                        let gone = |g: &Track| g.remove && g.node == o.node;
+                        o.node.eq_ignore_ascii_case(&t.node) && !clip.tracks.iter().any(gone)
+                    };
+                    if let Some(o) = old.and_then(|(c, _)| c.tracks.iter().find(stays)) {
+                        return no(format!(
+                            "{what}: the clip moves it already, under the name {}; use that",
+                            label(&o.node)
+                        ));
+                    }
                     let other = old.and_then(|(_, p)| {
                         let mut all = s.blocks.iter().enumerate();
                         let same = |r: &CtrlBlockOut| {
@@ -541,7 +579,7 @@ impl Work<'_> {
         for i in gone.into_iter().rev() {
             s.blocks.remove(i);
         }
-        if s.blocks.is_empty() {
+        if s.blocks.is_empty() && (had || old.is_none()) {
             let name = label(&clip.name);
             return no(match old {
                 Some(_) => format!("{name} would have no tracks left; remove the clip"),
@@ -605,9 +643,26 @@ impl Work<'_> {
         let mut keys: Vec<(f32, i32)> = vec![];
         match (&clip.text_keys, was) {
             (Some(given), _) => {
+                // Those that would be refused, and that the file has.
+                let (from, to) = was.unwrap_or_default();
+                let mut last = f32::MIN;
+                let mut odd = BTreeSet::new();
+                for (t, i) in &old {
+                    let text = self.h.string(*i).map(lossy);
+                    if text.is_none() || !(*t >= from && *t <= to) || *t < last {
+                        odd.insert((t.to_bits(), text));
+                    }
+                    last = *t;
+                }
                 let mut last = f32::MIN;
                 for (t, text) in given {
                     let t = t.0;
+                    if odd.contains(&(t.to_bits(), text.clone())) {
+                        let text = text.as_ref().map(|s| self.string(s)).transpose()?;
+                        keys.push((t, text.unwrap_or(-1)));
+                        last = t;
+                        continue;
+                    }
                     let Some(text) = text else {
                         return no(format!("{name}: the text key at {t} has no text"));
                     };
@@ -652,6 +707,27 @@ impl Work<'_> {
         }
         if no_end {
             keys.push((s.stop, self.doc.string(b"end")?));
+        }
+        if was.is_some_and(|w| w != (s.start, s.stop)) {
+            let out = keys.iter().filter(|k| !(k.0 >= s.start && k.0 <= s.stop));
+            let text = |i: i32| {
+                let raw = usize::try_from(i)
+                    .ok()
+                    .and_then(|i| self.doc.strings().get(i));
+                label(&raw.map(|r| lossy(r)).unwrap_or_default()).into_owned()
+            };
+            let out: Vec<String> = out
+                .take(5)
+                .map(|(t, i)| format!("{} at {t}", text(*i)))
+                .collect();
+            if !out.is_empty() {
+                self.notes.push(format!(
+                    "{name} has text keys outside of {} to {}: {}",
+                    s.start,
+                    s.stop,
+                    out.join(", ")
+                ));
+            }
         }
         let body = encode_text_keys(title, &keys)?;
         s.text_keys = self.put(s.text_keys, b"NiTextKeyExtraData", body)?;
@@ -705,20 +781,34 @@ impl Work<'_> {
             let keys = c.iter().flat_map(|c| c.keys.iter().flatten());
             keys.map(|k| &k.t)
         }
+        type Axis = fn(&Rotation) -> &Option<Option<Channel<Deg>>>;
+        let axes: [Axis; 3] = [|r| &r.x, |r| &r.y, |r| &r.z];
+        let mut seen: HashMap<&str, usize> = HashMap::new();
         for t in &old.tracks {
-            let new = given.tracks.iter().find(|n| n.node == t.node);
-            let r = t.rotation.iter().flatten();
-            let turns = r.clone().flat_map(|r| [&r.x, &r.y, &r.z]).flat_map(times);
-            let quats = r.flat_map(|r| r.keys.iter().flatten().map(|k| &k.t));
-            let moves = t.translation.iter().flat_map(times);
-            let sizes = t.scale.iter().flat_map(times);
-            let stays = |now: Option<bool>| now != Some(true);
-            let turned = stays(new.map(|n| n.rotation.is_some()));
-            let moved = stays(new.map(|n| n.translation.is_some()));
-            let sized = stays(new.map(|n| n.scale.is_some()));
-            let any = (turned && turns.chain(quats).any(out))
-                || (moved && moves.into_iter().any(out))
-                || (sized && sizes.into_iter().any(out));
+            let nth = seen.entry(&t.node).or_default();
+            let mut new = given.tracks.iter().filter(|n| n.node == t.node);
+            // What it changes was checked against the range.
+            let new = match new.nth(*nth) {
+                Some(n) if n.remove => None,
+                Some(n) => Some(changed(n, Some(t))),
+                None => Some(Track::default()),
+            };
+            *nth += 1;
+            let Some(new) = new else { continue };
+            let stays = |axis: Axis| match &new.rotation {
+                None => true,
+                Some(None) => false,
+                Some(Some(r)) => axis(r).is_none() && axes.iter().any(|a| a(r).is_some()),
+            };
+            let turn = t.rotation.iter().flatten();
+            let mut quats = turn.clone().flat_map(|r| r.keys.iter().flatten());
+            let any = (new.rotation.is_none() && quats.any(|k| out(&k.t)))
+                || axes.into_iter().filter(|a| stays(*a)).any(|a| {
+                    let mut all = turn.clone().filter_map(|r| a(r).as_ref());
+                    all.any(|c| times(c).any(out))
+                })
+                || (new.translation.is_none() && t.translation.iter().flat_map(times).any(out))
+                || (new.scale.is_none() && t.scale.iter().flat_map(times).any(out));
             if any {
                 self.notes.push(format!(
                     "{}: {} has keys outside of {} to {}",
@@ -745,6 +835,12 @@ impl Work<'_> {
         let start = c.start.map_or(0.0, |v| v.0);
         self.range(&c.name, start, stop.0)?;
         known(c)?;
+        if c.other_tracks > 0 {
+            self.notes.push(format!(
+                "{name} is new and has no tracks for materials, visibility or emitters; the text counts {}, and can't hold them",
+                c.other_tracks
+            ));
+        }
         Ok(SequenceOut {
             name: -1,
             blocks: vec![],
@@ -862,13 +958,20 @@ impl Work<'_> {
         if let Ok(p) = u32::try_from(man.palette) {
             let (scene, mut all) = read_palette(self.h, self.b, p as usize)?;
             for n in nodes {
-                if !all.iter().any(|o| o.1 == *n as i32) {
-                    all.push((of(*n), *n as i32));
+                // The game goes by the name.
+                let (name, mut there) = (of(*n), false);
+                for o in all.iter_mut().filter(|o| o.0.eq_ignore_ascii_case(&name)) {
+                    (o.1, there) = (*n as i32, true);
+                }
+                if !there {
+                    all.push((name, *n as i32));
                 }
             }
             self.doc.set_block(p, encode_palette(scene, &all)?);
         } else {
-            let all = objects.into_iter().filter(|i| Some(*i) != root);
+            let all = objects
+                .into_iter()
+                .filter(|i| Some(*i) != root || nodes.contains(i));
             let all = all.map(|i| (of(i), i as i32));
             let all: Vec<_> = all.filter(|o| !o.0.is_empty()).collect();
             let body = encode_palette(root.map_or(-1, |r| r as i32), &all)?;
@@ -906,6 +1009,11 @@ impl Work<'_> {
                 },
             };
             if list.is_empty() && !was.get(&i).is_none_or(|w| w.is_empty()) {
+                if lists.len() > 1 {
+                    return no(format!(
+                        "with its last clip the manager in block {i} has to go, and the file has another one; that can't be done here"
+                    ));
+                }
                 self.unlink(i, &man)?;
                 continue;
             }
@@ -991,31 +1099,40 @@ impl Work<'_> {
 
     /// What an author has to know of nodes that move now.
     fn tell(&mut self, nodes: &BTreeSet<u32>, lists: &Lists) -> Result<(), Refused> {
-        if nodes.is_empty() {
+        let parted = std::mem::take(&mut self.parted);
+        if nodes.is_empty() && parted.is_empty() {
             return Ok(());
         }
         let bytes = self.doc.bytes();
         let h = Header::parse(&bytes)?;
         let g = read_graph(&h, &bytes);
         let bodies = collision::read(&h, &bytes);
-        for &n in nodes {
+        for &n in nodes.union(&parted) {
             let raw = read_net(&h, &bytes, n as usize)?.name;
             let name = h.string(raw).unwrap_or_default();
             let (mut with, mut without) = (vec![], vec![]);
             for s in lists.values().flatten() {
                 let s = read_sequence_out(&h, &bytes, usize::try_from(*s).unwrap_or(usize::MAX))?;
                 let clip = lossy(h.string(s.name).unwrap_or_default());
-                let moves = s.blocks.iter().any(|r| h.string(r.node) == Some(name));
+                let clip = label(&clip).into_owned();
+                let moves = s.blocks.iter().any(|r| {
+                    h.string(r.node) == Some(name) && h.string(r.ctrl_type) == Some(TRANSFORM)
+                });
                 if moves { &mut with } else { &mut without }.push(clip);
             }
             let name = lossy(name);
-            if !without.is_empty() {
+            let name = label(&name);
+            if !with.is_empty() && !without.is_empty() {
+                with.truncate(5);
                 without.truncate(5);
                 self.notes.push(format!(
                     "{name} moves in {}, and not in {}: after one of those it stays where it was put",
                     with.join(", "),
                     without.join(", ")
                 ));
+            }
+            if !nodes.contains(&n) {
+                continue;
             }
             let up = |i: u32| std::iter::successors(Some(i), |at| g.parent.get(at).copied());
             let below = |b: &&collision::Body| up(b.node).take(300).any(|at| at == n);
@@ -1124,6 +1241,8 @@ pub fn check(h: &Header, b: &[u8], m: &NifModel) -> Vec<Warning> {
         let palette: Option<BTreeSet<Vec<u8>>> =
             palette.map(|p| p.1.into_iter().map(|o| o.0.to_ascii_lowercase()).collect());
         let mut told: BTreeSet<&[u8]> = BTreeSet::new();
+        // Tracks share their names, and a long one takes long to compare.
+        let mut seen = BTreeSet::new();
         let of = |s: &&crate::ctrl::Sequence| man.sequences.contains(&(s.block as i32));
         for s in m.sequences.iter().filter(of) {
             let clip = label(s.name.as_deref().unwrap_or_default());
@@ -1141,7 +1260,7 @@ pub fn check(h: &Header, b: &[u8], m: &NifModel) -> Vec<Warning> {
                 let Some(raw) = cb.node.as_deref().filter(|_| moves) else {
                     continue;
                 };
-                if !told.insert(raw) {
+                if !seen.insert(raw.as_ptr()) || !told.insert(raw) {
                     continue;
                 }
                 let (key, name) = (raw.to_ascii_lowercase(), lossy(raw));
