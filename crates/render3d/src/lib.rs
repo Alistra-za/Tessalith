@@ -249,12 +249,16 @@ impl Stand {
         self.bones.as_deref().map(|b| &b[..])
     }
 
-    /// Takes the place it is given, or its own. False when it was there.
+    /// Takes the place it is given, or its own; hidden where no camera can look. False when it was there.
     fn take(&mut self, p: Option<&Place>) -> bool {
         let (world, bones, hidden) = match p {
             Some(p) => (p.world, p.bones.clone(), p.hidden),
             None => (self.rest, None, false),
         };
+        // A clip's keys can hold anything. Room for the vertices, and for a camera that squares distances.
+        let near = |m: &Mat3x4| m.as_flattened().iter().all(|v| v.abs() < 1e12);
+        let all = bones.iter().flat_map(|b| b.iter());
+        let hidden = hidden || (p.is_some() && !all.chain([&world]).all(near));
         let same = (world, hidden) == (self.world, self.hidden) && bones == self.bones;
         (self.world, self.bones, self.hidden) = (world, bones, hidden);
         !same
@@ -2399,6 +2403,7 @@ impl Renderer {
         self.evicted_missing.clear();
         self.bounds = None;
         self.scene_bounds = None;
+        self.rest_bounds = None;
         self.moved = false;
         self.scene_shapes = None;
         self.fields_checked = true;

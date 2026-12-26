@@ -80,7 +80,7 @@ pub(super) fn controllers_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, a
 fn clips_section(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
     let n = e.model.sequences.len();
     if n == 0 {
-        return;
+        return left_out(ui, e);
     }
     let title = match e.playing {
         Playing::Free => format!("Clips ({n} · showing free chains)"),
@@ -89,7 +89,10 @@ fn clips_section(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
     egui::CollapsingHeader::new(title)
         .id_salt(("meshes-edit-clips", e.session))
         .default_open(true)
-        .show(ui, |ui| preview(ui, e, act));
+        .show(ui, |ui| {
+            preview(ui, e, act);
+            left_out(ui, e);
+        });
     ui.separator();
 }
 
@@ -147,12 +150,18 @@ fn preview(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
             act.playing = Some(pick);
         }
     });
-    let left_out = &e.motion.left_out;
-    if !left_out.is_empty() {
-        let n = counted(left_out.len(), "part of it isn't", "parts of it aren't");
-        ui.add(egui::Label::new(egui::RichText::new(format!("{n} shown")).weak()).wrap())
-            .on_hover_text(left_out[..left_out.len().min(20)].join("\n"));
+}
+
+/// How much of what moves the 3D view leaves out (Note KU).
+fn left_out(ui: &mut egui::Ui, e: &NifEdit) {
+    let lines = &e.motion.left_out;
+    if lines.is_empty() {
+        return;
     }
+    let (one, more) = ("part of the motion isn't", "parts of the motion aren't");
+    let text = format!("{} shown", counted(lines.len(), one, more));
+    ui.add(egui::Label::new(egui::RichText::new(text).weak()).wrap())
+        .on_hover_text(lines[..lines.len().min(20)].join("\n"));
 }
 
 fn chain(

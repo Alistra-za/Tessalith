@@ -1,6 +1,7 @@
 //! Nodes that move (Note KU): the tracks of a clip, or of the controllers that run by themselves, and where every node
 //! is at a time. Pure. Materials are `anim`'s, particles `render3d`'s.
-use crate::anim::{ctrl_time, sample_f32, sample_vec3, CONVERT_NAME};
+use crate::anim::{at_or_before, ctrl_time, cycle_end, sample_f32, sample_vec3, CONVERT_NAME};
+use crate::clips::read_palette;
 use crate::ctrl::{body, read_ctrl, read_manager, CtrlBlock, Sequence, BASE_LEN};
 use crate::geom::av::{read_av_head, AvHead};
 use crate::geom::skin_partition::block_cursor;
@@ -12,6 +13,7 @@ use crate::keys::{
 };
 use crate::model::NifModel;
 use crate::schema::{is_a, links};
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::iter::successors;
 use std::sync::Arc;
@@ -31,15 +33,10 @@ impl Timing {
         ctrl_time(t, self.freq, self.phase, self.start, self.stop, self.flags)
     }
 
-    /// How long until it starts over, in scene time; 0 when it never moves on.
-    fn cycle(&self) -> f32 {
-        let legs = if (self.flags >> 1) & 3 == 1 { 2.0 } else { 1.0 };
-        let span = (self.stop - self.start) * legs / self.freq.abs();
-        if span.is_finite() && span > 0.0 {
-            span
-        } else {
-            0.0
-        }
+    /// 0 when a time is no number.
+    fn end(&self) -> f32 {
+        let end = cycle_end(self.freq, self.phase, self.start, self.stop, self.flags);
+        Some(end).filter(|e| e.is_finite()).unwrap_or(0.0)
     }
 }
 
@@ -147,8 +144,8 @@ impl VisTrack {
         let Some(KeyData::Bool(g)) = self.keys.as_deref() else {
             return self.value;
         };
-        let last = g.keys.iter().rev().find(|k| k.time <= t);
-        let key = last.or(g.keys.first());
+        let last = at_or_before(&g.keys, t).unwrap_or(0);
+        let key = g.keys.get(last);
         key.map_or(self.value, |k| Some(k.value != 0))
     }
 }
@@ -208,7 +205,7 @@ fn matrix(q: [f32; 4]) -> Option<Turn> {
 /// The short way from key to key, evenly; a constant key holds until the next one.
 fn quaternion(g: &KeyGroup<[f32; 4]>, t: f32) -> Option<Turn> {
     let (first, last) = (g.keys.first()?, g.keys.last()?);
-    let i = g.keys.iter().rposition(|k| k.time <= t);
+    let i = at_or_before(&g.keys, t);
     let (a, b) = match i.map(|i| (&g.keys[i], g.keys.get(i + 1))) {
         None => (first, None),
         Some((_, None)) => (last, None),
@@ -243,8 +240,8 @@ struct File<'a> {
     h: &'a Header,
     b: &'a [u8],
     m: &'a NifModel,
-    /// Every node, shape and particle system by its name; the first of two.
-    names: HashMap<&'a [u8], u32>,
+    /// Every node, shape and particle system by its name: the one a palette names, else the first of two.
+    names: HashMap<Cow<'a, [u8]>, u32>,
     read: Read,
     out: Motion,
     left: BTreeSet<String>,
@@ -258,10 +255,18 @@ fn at_i32(h: &Header, b: &[u8], block: usize, at: usize) -> Option<i32> {
 impl<'a> File<'a> {
     fn new(h: &'a Header, b: &'a [u8], m: &'a NifModel) -> Self {
         let mut names = HashMap::new();
+        let palettes = (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiDefaultAVObjectPalette");
+        for (name, to) in palettes.flat_map(|i| read_palette(h, b, i).map_or(vec![], |p| p.1)) {
+            let to = usize::try_from(to).ok();
+            let to = to.filter(|t| *t < h.sizes.len() && is_a(h.kind(*t), "NiAVObject"));
+            if let Some(to) = to {
+                names.entry(name.into()).or_insert(to as u32);
+            }
+        }
         for i in (0..h.sizes.len()).filter(|i| is_a(h.kind(*i), "NiAVObject")) {
             let name = at_i32(h, b, i, 0).and_then(|n| h.string(n));
             if let Some(n) = name.filter(|n| !n.is_empty()) {
-                names.entry(n).or_insert(i as u32);
+                names.entry(n.into()).or_insert(i as u32);
             }
         }
         File {
@@ -537,6 +542,6 @@ pub fn free(h: &Header, b: &[u8], m: &NifModel) -> Motion {
     }
     let all = f.out.tracks.iter().map(|t| t.timing);
     let all = all.chain(f.out.visible.iter().map(|t| t.timing));
-    f.out.stop = all.map(|t| t.cycle()).fold(0.0, f32::max);
+    f.out.stop = all.map(|t| t.end()).fold(0.0, f32::max);
     f.done()
 }

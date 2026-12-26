@@ -11588,7 +11588,60 @@ fn the_picker_says_what_isnt_shown() {
     h.run_steps(3);
     h.get_by_label("Controllers tab").click();
     h.run_steps(3);
-    h.get_by_label_contains("1 part of it isn't shown");
+    h.get_by_label("1 part of the motion isn't shown");
+}
+
+/// A mesh without clips has the line too.
+#[test]
+fn free_motion_that_isnt_shown_is_told() {
+    let mut n = Nif::new(100);
+    let names = ["Root", "Bird"].map(|s| n.string(s));
+    n.block("NiNode", scenes::node(names[0], &[], &[1]));
+    n.block("BSTriShape", scenes::bstri_named(names[1], 2, -1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    let to = W::default().i32(4);
+    n.block("NiTransformController", scenes::ctrl_body(-1, 0x48, 0, to));
+    n.block("NiPathInterpolator", vec![0; 24]);
+    n.roots = vec![0];
+    let mut m = direct(n.bytes());
+    m.select_edit(Selection::Shape(1));
+    let mut h = view(m);
+    h.run_steps(3);
+    h.get_by_label("Controllers tab").click();
+    h.run_steps(3);
+    h.get_by_label("1 part of the motion isn't shown");
+}
+
+/// A clip with times that are no numbers isn't played, and doesn't leave the clip before it standing.
+#[test]
+fn a_clip_with_invalid_times_puts_everything_back() {
+    let mut b = scenes::door(&["Open", "Bad"], false);
+    let h = nif::header::Header::parse(&b).unwrap();
+    let bad = (0..h.sizes.len()).rfind(|i| h.kind(*i) == b"NiControllerSequence");
+    // Cycle, frequency, start and stop end 10 bytes before the block does.
+    let end = h.offsets[bad.unwrap()] + h.sizes[bad.unwrap()] as usize - 10;
+    assert_eq!(b[end - 4..end], 1f32.to_le_bytes());
+    b[end - 4..end].copy_from_slice(&f32::INFINITY.to_le_bytes());
+    let (_d, mut m, cmds) = session_on(&b);
+    let clips: Vec<u32> = m
+        .edit
+        .as_ref()
+        .unwrap()
+        .model
+        .sequences
+        .iter()
+        .map(|s| s.block)
+        .collect();
+    m.edit_with(|e| e.set_playing(Playing::Clip(clips[0])));
+    m.tick_anim(0.0);
+    m.v3.clock.as_mut().unwrap().scrub(0.75);
+    m.tick_anim(0.0);
+    assert!(leaf(&sent_places(&cmds).pop().unwrap()) < 0.5);
+    m.edit_with(|e| e.set_playing(Playing::Clip(clips[1])));
+    m.tick_anim(0.0);
+    m.tick_anim(0.0);
+    assert!(m.edit.as_ref().unwrap().anim_invalid());
+    assert_eq!(sent_places(&cmds), [vec![]]);
 }
 
 /// The controls under the 3D view drive the clock.

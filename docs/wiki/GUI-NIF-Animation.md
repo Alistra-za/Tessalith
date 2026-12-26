@@ -8,7 +8,7 @@ When the edited NIF has moving parts, a controller that animates, or particles, 
 
 **To see a door open:** pick its clip in **Preview** on the Controllers tab ([Clips](#clips)), then press **Play**. A mesh opens as the file stores it, and nothing moves before you press Play, move the slider or pick a clip. The keys of moving parts can't be edited.
 
-Not everything a clip does is shown. When parts are left out, a line under **Preview** counts them, and hovering it lists them:
+Not everything a clip does is shown. When parts are left out, a line at the top of the Controllers tab counts them, and hovering it lists them:
 - Parts that follow a path, turn toward another part, or move along a spline.
 - Changes of an effect shader.
 - Particles that the clip starts. They also keep coming from where their emitter stands at rest.

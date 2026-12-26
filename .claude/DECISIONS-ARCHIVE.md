@@ -3977,3 +3977,10 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 - Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.
+
+## Note KU - The parts of a mesh stand as in game (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit, 2026-12-26)
+- **KU3 A shape with the hidden flag, or below a node with it, is not drawn (owner),** and the view isn't framed by it: 554 vanilla shapes, 18 of them through a node. A note names each at load. A lighting shape takes the way of heat haze (Note KP), so the NIF editor still lists it, and **Show only this shape** shows it. `render` fails with the note when nothing else is left, as for five `magic\\lightningbolt*.nif`. No target of a visibility track in vanilla is hidden at rest. One exception: a `BSDamageStage` that starts at damage 0 is drawn whatever its flag says, because the game shows the stage that fits the damage. Without it the stockade barricade would be empty.
+- Known limit: in 62 of the 262 vanilla files with moving nodes and a skin, the bones' own places differ from the skin data by more than a quarter of the model, so playing a clip will shift them.
+- Tests: `render3d` test `skins`, `effects::render_a_skinned_effect_like_one_that_is_not`, `particles::a_hidden_shape_isnt_drawn`, `nif_edit::a_shape_the_file_hides_shows_only_alone`; `nif` tests `a_hidden_node_hides_all_below_but_the_first_damage_stage_shows`, `a_manager_starts_after_it_stops`, `motion_types_have_the_engines_names`.
