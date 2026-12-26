@@ -1926,12 +1926,24 @@ fn one_look_runs_at_a_time_and_an_old_answer_is_dropped() {
         m.poll();
     }
     assert_eq!(m.slot_looks(), before + 1, "one at a time");
+    let gates = |m: &AppModel, why: &str| {
+        // The first one builds what the later ones, a frame each, only compare.
+        assert_eq!(m.review_gate(), Err(why.into()));
+        let read = root_reads();
+        for _ in 0..5 {
+            assert_eq!(m.review_gate(), Err(why.into()));
+        }
+        let now = root_reads();
+        (now.0 - read.0, now.1 - read.1)
+    };
+    let waiting = gates(&m, LOOKING);
     m.hold_slot_look = false;
     m.poll();
     assert_eq!(m.review_gate(), Err(LOOKING.into()), "the old answer");
     settle(&mut m);
     assert_eq!(m.slot_looks(), before + 2);
     assert_eq!(asked_rows(&m).len(), 1);
+    assert_eq!(waiting, gates(&m, ASKS), "a frame that waits costs no more");
 }
 
 /// A mod MO2 lists whose folder is there and can't be read may have the file: that is no proof, while one with no

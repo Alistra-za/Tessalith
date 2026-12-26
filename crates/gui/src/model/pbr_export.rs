@@ -881,14 +881,14 @@ fn refused_packs(m: &AppModel) -> Vec<(String, &TextureItem)> {
 }
 
 /// Note RL6: tells of a set whether every export leaves its entry out, by the dependencies the JSON is written by
-/// (`prepare_for`, `json_text`): a link to a texture that is gone, or a refused recipe of a set that is exported with it.
+/// (`prepare_for`, `json_text`): a link to a texture that is gone, or a refused recipe of its own. One of a set it borrows
+/// from is no such case: an export without that set takes the file of an earlier one (`dep_ok`).
 pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
-    let mut refused = refused_packs(m);
-    // One that is left out can have its file from an earlier export (`dep_ok`).
-    refused.retain(|(_, i)| (i.set_key.as_ref()).is_some_and(|k| m.in_run_of(k, None)));
+    let refused = refused_packs(m);
     move |v| {
+        let mut own = refused.iter().filter(|(set, _)| same_id(set, &v.id));
         json_files(v).any(|f| matches!(f, JsonFile::Broken(..)))
-            || refused_dependencies(&refused, v).next().is_some()
+            || own.any(|r| refused_dependencies(std::slice::from_ref(r), v).count() > 0)
     }
 }
 

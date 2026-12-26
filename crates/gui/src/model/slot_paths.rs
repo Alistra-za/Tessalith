@@ -318,7 +318,12 @@ impl SlotLook {
 
     /// `found` is the answer to what the model would ask now.
     fn answers(&self, m: &AppModel, wanted: &Arc<Wanted>) -> bool {
-        let now = |a: &Request| *a == Request::of(m, wanted);
+        // The places last: a frame asks this while a look is out, and they are paths built anew.
+        let now = |a: &Request| {
+            (a.generation, a.exports) == (m.generation, m.export.revision)
+                && a.wanted == *wanted
+                && a.places == Places::of(m)
+        };
         self.seen(m, wanted) || self.answered.as_ref().is_some_and(now)
     }
 }
