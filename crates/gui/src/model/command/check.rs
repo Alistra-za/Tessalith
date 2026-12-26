@@ -10,6 +10,7 @@ use super::super::target_mod::{overlaps, resolve_review_directory};
 use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, slot_paths, AppModel};
 use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
+use crate::pgp::prefix::NO_MATCH;
 use crate::project::{toml_list, toml_text};
 use engine::api::FolderGuard;
 use engine::codes::Code;
@@ -627,7 +628,10 @@ fn questions(m: &AppModel) -> Vec<Issue> {
         .collect();
     out.extend(export_asks(m).iter().map(|ask| {
         let mut i = of_model(ask);
-        i.fix += "; or pass --accept-questions, which keeps the entry as it is";
+        i.fix += match ask.text.contains(NO_MATCH) {
+            true => "; or pass --accept-questions, which leaves the set out of the PGPatcher JSON",
+            false => "; or pass --accept-questions, which changes no setting",
+        };
         i
     }));
     out

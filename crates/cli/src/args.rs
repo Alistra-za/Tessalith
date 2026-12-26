@@ -395,15 +395,15 @@ pub struct ConvertArgs {
 pub struct ExportArgs {
     /// The project folder.
     pub folder: PathBuf,
-    /// Export folder for this run (default: the one saved in sdc-project.toml). With `[export] also` in `sdc.toml`, the
-    /// folder the PBR, Vanilla and CM folders go in.
+    /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
+    /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
     #[arg(short = 'o', long)]
     pub output: Option<PathBuf>,
     /// Write nothing, and say what the export would do with each file.
     #[arg(long)]
     pub dry_run: bool,
-    /// Export although questions are open: a texture without a decision is left out, a PGPatcher entry stays as it is.
-    /// Without it open questions are listed and nothing is written.
+    /// Export although questions are open. No setting changes: a texture without a decision is left out, and so is a
+    /// PGPatcher entry that matches nothing. Without it open questions are listed and nothing is written.
     #[arg(long)]
     pub accept_questions: bool,
     /// Also replace the files in the way that are not Tessalith's (changed since written, or never recorded). Without it

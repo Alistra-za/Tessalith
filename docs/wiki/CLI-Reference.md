@@ -214,7 +214,7 @@ Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Wo
 
 - **Prefer the summary.** Use `--json` when your program needs every event: its output is long.
 - **With `--json`, read stdout and stderr,** both while `sdc` runs. Some warnings are [on stderr only](#json-event-stream).
-- **An error that stops a `--json` command** ends stdout with [one JSON object](#error-messages).
+- **An error that stops a `--json` command** ends stdout with [one JSON object](#error-messages). A second Ctrl-C ends it without one, so check the exit code.
 - **For one file's type, format and settings,** add `--verbose` to `inspect` and search its output for the name.
 
 `sdc presets schema config` prints the schema of `sdc.toml`, and `sdc inspect --help` every flag. Next: [the parts of the summary](#reading-the-log).
@@ -598,7 +598,7 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-o, --output <dir>` | the folder saved in the project | Export folder for this run. With [Also export](Set-Shaders.md#also-export-as-vanilla-and-cm) on, it holds the three folders. <!-- D:PX20 --> |
+| `-o, --output <dir>` | the folders saved in the project | Export folder for this run. With [Also export](Set-Shaders.md#also-export-as-vanilla-and-cm) on, it holds the three folders. Without `-o`, they go into `also_location`, or into `export_folder` if that isn't set. <!-- D:PX20 --> |
 | `--dry-run` | off | Write nothing, and say what the export would do with each file ([below](#dry-run-of-an-export)). |
 | `--accept-questions` | off | Export although questions are open ([below](#questions-and-blocks)). |
 | `--overwrite-foreign` | off | Also replace the files in the way that aren't Tessalith's, DDS and JSON. Without it they are kept and listed under [Not written](#not-written). |
@@ -610,9 +610,10 @@ No flag changes a setting: change it in the project's files or in the GUI.
 
 ### What an export reads and writes
 
-- **The textures and JSON files** go into `-o`, or into the export folder saved in the project ([layout](Validation-and-Output.md#where-the-files-go)). With neither, `sdc` exits 2. The Vanilla and CM files of a PBR set lie [where its sources do](Set-Shaders.md#also-export-as-vanilla-and-cm), or under the name you typed.
+- **The textures and JSON files** go into `-o`, or into the folders saved in the project ([layout](Validation-and-Output.md#where-the-files-go)). Without `-o` the project needs an `export_folder`, even if Also export writes to `also_location`; `sdc` exits 2 if it has none. The Vanilla and CM files of a PBR set lie [where its sources do](Set-Shaders.md#also-export-as-vanilla-and-cm), or under the name you typed.
 - **In the project** only `_sdc\generated.json` and its lock file change. They hold the hashes of the JSON files. The project's two settings files stay as they are. <!-- D:PX19 -->
-- **Types and other settings Tessalith picks by itself** count for this run and are listed under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml`.
+- **Settings of the GUI count here too:** **Validate exported DDS**, **Low detail**, and the scan source under **MO2…**, where slot paths are looked up. So do your user config and your own presets, as for `convert`.
+- **Types Tessalith is sure of are taken without asking,** as in the GUI. There is no `--accept-suggestions` to turn on or off. They and other settings it picks by itself count for this run and are listed under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml`.
 - **The mod scan** is the last one the GUI made. The `Mesh scan:` line names its date, or says that there is none. Reading it can leave `scan.db-wal` and `scan.db-shm` in `%LOCALAPPDATA%\sdc`. They belong to the scan database, so leave them there.
 - **A GUI that had the project open** doesn't know the new hashes. Open the project again before you export from it, or it can list the new JSON files under **Not written**. <!-- D:PX3 -->
 
@@ -627,7 +628,7 @@ Questions (1):
 ```
 
 - **A block** stops the export until you fix it. Two files on one path is one, or a set that borrows from a texture that is gone.
-- **A question** stops it until you answer it or pass `--accept-questions`. That flag leaves out each texture without a decision, so the exit code stays 1, and writes a PGPatcher entry you were asked about as it is.
+- **A question** stops it until you answer it or pass `--accept-questions`. That flag changes no setting, so the usual rules apply: each texture without a decision is left out (the exit code stays 1), a PGPatcher entry is written with the settings it has, and one that matches nothing is left out of the JSON. What you marked as intended in the GUI isn't asked.
 - **A slot path without a file** is a question when the mod scan knows no such file and this project writes one of that name somewhere else. PGPatcher would skip every mesh that needs it. The `Fix:` has two answers: the right path for `slot8`, or a line for `intended` in `[project]` when yours is right. `--accept-questions` keeps your path. <!-- D:PX48 -->
 - **A setting of `sdc-project.toml` that Tessalith can't use** is skipped and listed under `Settings skipped`. One that decides which files are written, where, or what belongs to a set stops the export with exit 2. <!-- D:PX27 -->
 
@@ -644,8 +645,8 @@ Questions (1):
 
 ### Stopping an export
 
-- **The first Ctrl-C** stops the textures in work, which leave no file, lets a JSON file in work finish, starts nothing more and exits 1. What is written is recorded, and the next export does the rest. Once the export has finished and checked its folders, a Ctrl-C changes nothing. <!-- D:PX35 -->
-- **A second Ctrl-C** ends everything at once with exit 3, and so does closing the console or ending `sdc.exe`, with another code. No file is left half-written under its own name. <!-- D:PX52 -->
+- **The first Ctrl-C** stops the textures in work, which leave no file, and exits 1. If the JSON files have begun, those of the kind in work (PGPatcher, say) are finished and no other kind is started. Hair JSON is the exception: a hair normal that is done still gets its file. What is written is recorded, and the next export does the rest. Once the export has finished and checked its folders, a Ctrl-C changes nothing. <!-- D:PX35 -->
+- **A second Ctrl-C** ends everything at once with exit 3, and so does closing the console or ending `sdc.exe`, with another code. No file is left half-written under its own name, but the `--json` output can stop without its last object. <!-- D:PX52 -->
 - **After such a hard stop** the export folder can hold `.sdc-*.tmp` files, which you can delete. A DDS that was finished in that moment can lack its record: the next export lists it under [Not written](#not-written) and leaves its set out of the PGPatcher JSON. Check the list, then run once with `--overwrite-foreign`.
 
 ### Limits of an export
@@ -1251,7 +1252,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 
 After an error that stops the command, the last line of stdout is [an error object](#error-messages). It is no event: it has no `seq`, and no `batch_done` comes after it.
 
-**`export --json`** writes the same events, then one last line with `"kind": "result"`: everything its text says, as data. <!-- D:PX45 --> Read that line first. `exit_code` and `message` say how it ended, `blocks` and `questions` what to fix, `files` what became of each file, and in a dry run `planned` and `entries` what would. Without a result the last line is the error object.
+**`export --json`** writes the same events, then one last line with `"kind": "result"`: everything its text says, as data. <!-- D:PX45 --> Read that line first. `exit_code` and `message` say how it ended, `blocks` and `questions` what to fix, `files` what became of each file, and in a dry run `planned` and `entries` what would. Without a result the last line is the error object. If there is neither, the command was [ended hard](#stopping-an-export): go by the exit code.
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.

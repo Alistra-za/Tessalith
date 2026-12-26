@@ -1427,6 +1427,11 @@ fn accepted_questions_are_listed_and_exit_1() {
     let root = saved(m);
     let r = run(&request(&root));
     assert_eq!((r.exit_code, r.questions.len()), (1, 1), "guard: {r:#?}");
+    let fix = &r.questions[0].fix;
+    assert!(
+        fix.ends_with("leaves the set out of the PGPatcher JSON"),
+        "{fix}"
+    );
     let r = run(&accept(&root));
     assert_eq!((r.exit_code, r.questions.len()), (0, 1), "{r:#?}");
     listed(&r, NEW);

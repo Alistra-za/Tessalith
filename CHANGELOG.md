@@ -48,6 +48,7 @@
   - `--overwrite-foreign` also replaces files that aren't Tessalith's, and `--ev` encodes the files of older versions again.
   - `--verbose` lists every file, and `--json` is for scripts.
   - Keep `sdc.exe` and `tessalith.exe` of one release together, in a folder that only you can write to: `sdc` runs `tessalith.exe` without a window.
+- `sdc presets schema project` prints the JSON Schema of `sdc-project.toml`. `sdc presets schema all` now writes eight files: `project.schema.json` is new. A different file of that name in the folder is kept, with exit 1, unless you add `--overwrite`.
 - An empty `scan.db`, or one from another version that Tessalith doesn't recognise, is rebuilt. The scan used to stop with "is not a Tessalith scan database".
 - Fixed: an export could keep one of Tessalith's own JSON files or borrowed-slot copies and list it under **Not written**. It happened when only `sdc-project.toml` had the record of that file, and an earlier export had started the list for that kind of file in `_sdc\generated.json`.
 - Fixed: after a crash, a backup of `sdc-project.toml` that differed only in Tessalith's own file records counted as unsaved edits. It could hide an older backup with real edits, and the next **Save** deleted both. Such a backup is now skipped, and the older one is restored.
@@ -55,7 +56,6 @@
 - Fixed: in such a project, an export with **Also export as Vanilla** or **Also export as Complex material** on said of PBR textures it had just written that they were "not written by this export; kept as it is".
 - Fixed: an export could replace a DDS file of your own project when a folder inside the export folder is a link back into it and you had chosen to overwrite files that aren't Tessalith's. Such a file now fails, with the source named, in the GUI, in `sdc convert` and in `sdc export`.
 - Fixed: with **Also export as Vanilla** on, **Export set**, **Export n sets** and **Export group** no longer rewrite the landscape (XPMF) profile in the Vanilla folder.
-- Fixed: in a project opened inside a `textures` folder (for example `Mod\textures\armor`), an export with **Also export as Vanilla** or **Also export as Complex material** on said of PBR textures it had just written that they were "not written by this export; kept as it is".
 - Fixed: **Also export** from the GUI put the Vanilla and Complex material files of a PBR set under `textures\pbr\` when its sources are elsewhere, and no vanilla mesh reads them there. They now go to the source's folder under its base name, as `sdc` writes them, and the landscape (XPMF) profile in the Vanilla folder names them there. [Where the files lie](docs/wiki/Set-Shaders.md#what-you-get)
   - A **Rename > Outputs** name or a match you typed holds in all three folders, also for the `_m` files, and the Vanilla and Complex material folders leave out `pbr`: a match of `armor\steel` gives `textures\armor\steel.dds` there.
   - The next export copies unchanged files from the old place. The old files stay there: the export notes name them, and **Old names** in the **Files** tab lists the ones it copied. Delete them before you pack the folders.

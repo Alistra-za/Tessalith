@@ -83,7 +83,7 @@ A texture's final settings (its profile) are built from layers. Later layers ove
 6. Facts from analysing the image, such as a High-confidence alpha policy (no alpha channel means `remove`).
 7. The set shader's member settings, and alpha from scanned meshes (not in `sdc convert`).
 8. Facts from the file's suffix.
-9. Accepted suggestions (always in the GUI; on the command line you opt in, see [CLI reference](CLI-Reference.md#why-you-usually-want---accept-suggestions-high)). A suggestion only picks the type, never a field value. In that choice it ranks below command-line overrides, `[files]`, rules and a shader you chose for the set.
+9. Accepted suggestions (always in the GUI and in `sdc export`; in `sdc convert` and `sdc inspect` you opt in, see [CLI reference](CLI-Reference.md#why-you-usually-want---accept-suggestions-high)). A suggestion only picks the type, never a field value. In that choice it ranks below command-line overrides, `[files]`, rules and a shader you chose for the set.
 10. The file's `[files]` entry.
 11. Command-line overrides: unscoped first, then `subtype:` scoped, then `file:` scoped ([CLI reference](CLI-Reference.md#--set-syntax)).
 
