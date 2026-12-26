@@ -69,10 +69,11 @@ impl FileBase {
     }
 }
 
-/// The suffix of the texture `path`.
+/// The suffix of the texture `path`; `_crn` is the coat normal `_cnr` under another name.
 fn ending(path: &str) -> Option<String> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    engine::group::split_suffix(strip_dds(name)).1
+    let suffix = engine::group::split_suffix(strip_dds(name)).1;
+    suffix.map(|s| if s == "crn" { "cnr".into() } else { s })
 }
 
 /// The 1-based lighting slot a file suffix (as `engine::group::split_suffix` returns it) belongs to.
@@ -84,7 +85,7 @@ pub fn suffix_slot(suffix: Option<&str>) -> Option<u8> {
         Some("p") => 4,
         Some("e") => 5,
         Some("m" | "em" | "envmask" | "rmaos" | "rfaos") => 6,
-        Some("cnr" | "f" | "i") => 7,
+        Some("cnr" | "crn" | "f" | "i") => 7,
         Some("s" | "b" | "bl") => 8,
         Some(_) => return None,
     })

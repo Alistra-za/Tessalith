@@ -811,6 +811,19 @@ fn a_map_goes_to_the_targets_file_with_its_own_ending() {
     }
 }
 
+/// `_crn` is another name of the coat normal, slot 7: such a file of the target is listed, and one of the set takes its place.
+#[test]
+fn a_target_file_named_crn_is_a_coat_normal() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = plain(d.path());
+    let b = "textures/a/x";
+    let names = ["", "_crn", "_f"].map(|t| format!("{b}{t}.dds"));
+    choose_target(&mut m, d.path(), &names.each_ref().map(|n| &**n));
+    let files = &m.target().unwrap().files;
+    let listed = |n: &String| files[0].paths().any(|p| p == n);
+    assert!(files.len() == 1 && names.iter().all(listed), "{files:?}");
+}
+
 /// The views follow the document revision, not TxstMap fields: two bases with equal slots are two mappings.
 #[test]
 fn two_bases_with_equal_slots_are_not_one_cached_mapping() {
