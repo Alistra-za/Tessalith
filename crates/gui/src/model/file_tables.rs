@@ -489,12 +489,26 @@ impl RowTables<'_> {
         own.iter().any(|k| test(doc.exact_value(k, f)))
     }
 
+    /// The tables shared with another texture, in the order the engine applies them.
+    fn shared(&self) -> impl Iterator<Item = &String> {
+        let own = match self {
+            RowTables::Own(t) => Some(t),
+            RowTables::Key(_) => None,
+        };
+        own.into_iter()
+            .flat_map(|t| t.all.iter().filter(|k| !t.own.contains(k)))
+    }
+
     /// Whether a table shared with another texture sets `f`, which no reset takes away.
     pub(super) fn shared_sets(&self, doc: &ProjectDoc, f: &str) -> Option<Off> {
-        let RowTables::Own(t) = self else { return None };
-        let mut shared = t.all.iter().filter(|k| !t.own.contains(k));
-        let k = shared.find(|k| doc.exact_value(k, f).is_some())?;
+        let k = self.shared().find(|k| doc.exact_value(k, f).is_some())?;
         Some(Off::Shared(k.clone()))
+    }
+
+    /// The value of `f` that a reset leaves in force: the shared tables'.
+    pub(super) fn shared_value(&self, doc: &ProjectDoc, f: &str) -> Option<Value> {
+        let shared: Vec<_> = self.shared().collect();
+        doc.last_value(shared.into_iter(), f)
     }
 
     /// Whether the row `field`'s reset has something to clear.

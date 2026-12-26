@@ -279,14 +279,14 @@ impl AppModel {
         self.helper_edit("Helper read from", key, READ_FIELD, v);
     }
 
-    /// `false` clears `helper.invert`.
+    /// `false` clears `helper.invert`, or is written where a table that another texture shares would still turn it on.
     pub fn set_helper_invert(&mut self, key: &str, on: bool) {
-        self.helper_edit(
-            "Helper invert",
-            key,
-            INVERT_FIELD,
-            on.then_some(json!(true)),
-        );
+        let shared = (self.project.as_ref()).and_then(|p| {
+            self.row_tables(key, INVERT_FIELD)
+                .shared_value(p, INVERT_FIELD)
+        });
+        let write = on || shared == Some(json!(true));
+        self.helper_edit("Helper invert", key, INVERT_FIELD, write.then(|| json!(on)));
     }
 }
 

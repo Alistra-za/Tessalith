@@ -1817,6 +1817,30 @@ fn a_role_of_a_shared_table_is_not_reset() {
     assert_eq!(role("x_roughness.tga"), Some(json!("glossiness")));
 }
 
+/// Invert stands in a table that names another file too. Catches a tick that can't be taken away for one of them.
+#[test]
+fn an_invert_of_a_shared_table_is_switched_off_for_one_file() {
+    let d = tempfile::tempdir().unwrap();
+    image::GrayImage::from_pixel(64, 64, image::Luma([90]))
+        .save(d.path().join("x_roughness.tga"))
+        .unwrap();
+    let toml = "[inputs.\"x_roughness.tga\"]\nas = \"y_roughness.tga\"\n\
+        [files.x_roughness]\nhelper.invert = true\n";
+    let mut h = app(
+        support::flat_fixture(d.path(), &XSET, toml),
+        "x_roughness.png",
+    );
+    let before = toml_text(&h);
+    for on in [false, true] {
+        h.get_by_role_and_label(Role::CheckBox, "Invert").click();
+        settle(&mut h);
+        let inverts = |k: &str| h.state().item(k).unwrap().helper.as_ref().unwrap().invert;
+        assert_eq!(inverts("x_roughness.png"), on);
+        assert!(inverts("x_roughness.tga"));
+        assert!(toml_text(&h).starts_with(&before), "{}", toml_text(&h));
+    }
+}
+
 /// Whether the set takes a flow is a search over the sets, so a frame with the role list closed must not ask.
 #[test]
 fn the_role_list_asks_for_the_sets_shader_only_while_open() {
