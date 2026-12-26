@@ -6559,12 +6559,12 @@ pub fn progress_written() {
     PROGRESS_LINES.fetch_add(1, Ordering::SeqCst);
 }
 
-/// Call it after a change of what the lines say, with no lock held that writing one takes. Under `SDC_TEST_PROGRESS_MS`
-/// it returns once a line says the change, however the threads are scheduled; without it, it does nothing
-/// (`test-hooks` feature only).
+/// Call it after a change of what the lines say, with no lock held that writing one takes. With `SDC_TEST_PROGRESS_MS` 0 it
+/// returns once a line says the change, however the threads are scheduled; else it does nothing (`test-hooks` feature
+/// only): at another interval the lines can take longer than the wait below.
 pub fn progress_point() {
     #[cfg(feature = "test-hooks")]
-    if std::env::var_os("SDC_TEST_PROGRESS_MS").is_some() {
+    if std::env::var_os("SDC_TEST_PROGRESS_MS").is_some_and(|ms| ms == "0") {
         // The next line can be one that was put together before the change.
         let said = PROGRESS_LINES.load(Ordering::SeqCst) + 2;
         let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
