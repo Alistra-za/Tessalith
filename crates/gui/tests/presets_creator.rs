@@ -1610,3 +1610,61 @@ fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
     let edited = branch.replace("= 3 }", "= 4 }");
     assert_eq!(alike, text(&[&edited, &second]));
 }
+
+/// A rule goes from a list written `rules = [...]`: every comment stays with the rule it is about, and those of the rule that
+/// went are on lines of their own. Catches the comment beside it taken for the one of the rule before.
+#[test]
+fn a_rule_that_goes_from_a_list_leaves_no_comment_to_its_neighbour() {
+    let rule = |suffix: &str, st: &str| {
+        format!("{{ match = {{ suffix = \"{suffix}\", subtypes = [\"{st}\"] }}, overrides = {{ resize = \"half\" }} }}")
+    };
+    let (a, b, c) = (rule("d", "diffuse"), rule("n", "normal"), rule("g", "glow"));
+    let list = |body: String| format!("{HEAD}rules = [\n{body}]\n");
+    let clear = |st, suffix: &'static str| {
+        move |pm: &mut PresetsModel| pm.clear_branch_field(st, suffix, "resize")
+    };
+    let normal = clear(Subtype::Normal, "n");
+    for (before, want) in [
+        // In the middle, with and without comments around it.
+        (
+            format!("  {a},\n  {b}, # normals\n  {c},\n"),
+            format!("  {a},\n  # normals\n  {c},\n"),
+        ),
+        (
+            format!("  {a}, # colour\n  {b}, # normals\n  # above c\n  {c}, # glow\n"),
+            format!("  {a}, # colour\n  # normals\n  # above c\n  {c}, # glow\n"),
+        ),
+        (
+            format!("  {a}, # colour\n  # above b\n  {b}, # normals\n  {c},\n"),
+            format!("  {a}, # colour\n  # above b\n  # normals\n  {c},\n"),
+        ),
+        (
+            format!("  {a}, # colour\n  {b},\n  {c}, # glow\n"),
+            format!("  {a}, # colour\n  {c}, # glow\n"),
+        ),
+        // The first and the last.
+        (
+            format!("  {b}, # normals\n  {c},\n"),
+            format!("  # normals\n  {c},\n"),
+        ),
+        (
+            format!("  {a},\n  {b}, # normals\n"),
+            format!("  {a},\n  # normals\n"),
+        ),
+        (
+            format!("  {a},\n  {b} # normals\n"),
+            format!("  {a}\n   # normals\n"),
+        ),
+        // On the line of another one the comment is about both.
+        (
+            format!("  {a}, {b}, # these\n  {c},\n"),
+            format!("  {a}, # these\n  {c},\n"),
+        ),
+    ] {
+        assert_eq!(
+            saved_after(&list(before.clone()), normal),
+            list(want),
+            "{before}"
+        );
+    }
+}

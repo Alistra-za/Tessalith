@@ -8,7 +8,7 @@ use super::fields::{
     BC3_SEARCH, EFFORT_FIELDS,
 };
 use super::labels::{bc3_custom_label, effort_choice};
-use crate::project::{name_list, remove_key, set_key};
+use crate::project::{name_list, remove_element, remove_key, set_key};
 use engine::config::{AlphaPolicy, Category, MipFilter, PresetCategory, Profile, Subtype, Target};
 use engine::config_clean::{
     clean, clean_preset, clean_retired, name_lists, ChoiceId, Origin, Skipped,
@@ -2099,18 +2099,21 @@ impl RuleArray<'_> {
                 tables.remove(i);
             }
             Self::Inline(array) => {
-                let removed = array.remove(i);
-                if i == array.len() && !array.trailing_comma() {
-                    let suffix = removed
-                        .decor()
-                        .suffix()
-                        .and_then(toml_edit::RawString::as_str);
-                    array.set_trailing(split_rule_comment(suffix.unwrap_or_default()).1);
+                // toml_edit has the comment beside a rule in the gap after it, where it would now stand beside the rule before.
+                let before = inline_rule_gap(array, i).to_owned();
+                let mut after = inline_rule_gap(array, i + 1).to_owned();
+                let beside = after.trim_start_matches([' ', '\t']);
+                if beside.starts_with('#') && before.contains('\n') {
+                    // A gap with a comment of its own stays there anyway.
+                    let line = if before.contains('#') { "" } else { &before };
+                    after = format!("{line}{beside}");
+                    set_inline_rule_gap(array, i + 1, after.clone());
                 }
-                let (comment, _) = split_rule_comment(inline_prefix(&removed));
-                if i > 0 && !comment.is_empty() {
-                    let next = inline_rule_gap(array, i);
-                    let gap = with_inline_rule_comment(comment, next);
+                remove_element(array, i);
+                // Without the line the rule stood on, which is blank now.
+                let gap = inline_rule_gap(array, i);
+                if let Some(kept) = gap.strip_suffix(&after).filter(|_| after.starts_with('\n')) {
+                    let gap = format!("{}{after}", kept.trim_end());
                     set_inline_rule_gap(array, i, gap);
                 }
             }
