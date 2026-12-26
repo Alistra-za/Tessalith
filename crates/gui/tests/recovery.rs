@@ -1569,6 +1569,11 @@ fn a_recovery_that_cannot_be_restored_outlives_every_save() {
         age(&file, 86_400);
         let rec = crash(&file, crash_text);
         let mut m = open(root.clone());
+        let named = rec.file_name().unwrap().to_string_lossy().into_owned();
+        let shown = banner(&m);
+        let line = shown.lines().find(|l| l.contains(&named)).unwrap_or("");
+        assert!(line.contains(why), "{case}: {shown}");
+        assert!(!shown.contains("come back"), "{case}: {shown}");
         let repaired = if file == sets { REPAIRED } else { ORIGINAL };
         std::fs::write(&file, repaired).unwrap();
         m.reload_documents();
@@ -1597,9 +1602,8 @@ fn a_recovery_that_cannot_be_restored_outlives_every_save() {
         assert!(!m.is_dirty(), "{case}");
         let kept = || std::fs::read_to_string(&rec).unwrap_or_default();
         assert_eq!(kept(), crash_text, "{case}");
-        let named = rec.file_name().unwrap().to_string_lossy();
         let said = warnings(&m);
-        let line = |w: &&String| w.starts_with(&*named) && w.contains(why);
+        let line = |w: &&String| w.starts_with(&named) && w.contains(why);
         assert_eq!(said.iter().filter(line).count(), 1, "{case}: {said:?}");
 
         drop(m);

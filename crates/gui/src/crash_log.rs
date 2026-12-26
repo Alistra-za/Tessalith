@@ -988,19 +988,28 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
 }
 
 /// The banner line for a read-only document that has crash edits waiting: they are not applied, and come back once
-/// the file is fixed and reloaded (Note FB5). It names the file the text was found in. A document that can be edited
+/// the file is fixed and reloaded (Note FB5), or stay in their file where `refused` gives a reason why no document takes
+/// their text (Note RS3). It names the file the text was found in. A document that can be edited
 /// gets no banner; its edits are restored. Returns the line and the hash of the file it names, from the same
 /// discovery, so the hold the caller records is the file the user was told about (Note NP2).
-pub fn recovery_note(file: &Path, doc_text: &str, held: Option<&str>) -> Option<(String, String)> {
+pub fn recovery_note(
+    file: &Path,
+    doc_text: &str,
+    held: Option<&str>,
+    refused: impl Fn(&str) -> Option<String>,
+) -> Option<(String, String)> {
     let found = recovery_text_held(file, held)?;
     let Recovery::Pending(_) = found.kind(file, Some(doc_text)) else {
         return None;
     };
-    let line = format!(
-        "Unsaved edits from a crash are in {}; they come back when {} is fixed and reloaded.",
-        name_of(&found.chosen),
-        name_of(file)
-    );
+    let line = match refused(&found.text) {
+        Some(why) => unrestored_note(file, &found.chosen, &why),
+        None => format!(
+            "Unsaved edits from a crash are in {}; they come back when {} is fixed and reloaded.",
+            name_of(&found.chosen),
+            name_of(file)
+        ),
+    };
     Some((line, found.chosen_sha256().to_string()))
 }
 
@@ -1034,8 +1043,8 @@ pub fn unread_note(file: &Path, unread: &Path) -> String {
     }
 }
 
-/// The Messages warning for `kept`, a recovery of the document `file` that can't be restored for the reason `why` (a
-/// sentence without its full stop). As in [`unread_note`], no `:` before the name.
+/// The Messages warning and the banner line for `kept`, a recovery of the document `file` that can't be restored for the
+/// reason `why` (a sentence without its full stop). As in [`unread_note`], no `:` before the name.
 pub fn unrestored_note(file: &Path, kept: &Path, why: &str) -> String {
     format!(
         "{} holds unsaved edits from a crash that can't be restored. {why}. Tessalith keeps the file: copy what you \
@@ -1265,7 +1274,7 @@ mod tests {
         let doc = d.path().join("sdc.toml");
         write_recovery_one(&doc, "a = 2\n").unwrap();
         assert_eq!(
-            recovery_note(&doc, "", None).map(|(line, _)| line).as_deref(),
+            recovery_note(&doc, "", None, |_| None).map(|(line, _)| line).as_deref(),
             Some("Unsaved edits from a crash are in sdc.toml.recovery; they come back when sdc.toml is fixed and reloaded.")
         );
     }

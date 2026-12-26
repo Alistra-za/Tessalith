@@ -8423,7 +8423,7 @@ impl AppModel {
         });
         if let Some((error, path, text)) = project {
             lines.extend(error);
-            lines.extend(self.held_recovery_note(path, &text));
+            lines.extend(self.held_recovery_note(path, &text, crate::project::not_toml));
         }
         let sets = self.sets_doc.as_ref().filter(|s| s.read_only()).map(|s| {
             (
@@ -8436,7 +8436,7 @@ impl AppModel {
         });
         if let Some((error, path, text)) = sets {
             lines.extend(error);
-            lines.extend(self.held_recovery_note(path, &text));
+            lines.extend(self.held_recovery_note(path, &text, crate::sets_doc::unrestorable));
         }
         // Note FB8: a line that names a code goes to the log as the engine wrote it, once per appearance; the banner
         // itself carries the words only.
@@ -8464,9 +8464,14 @@ impl AppModel {
     /// it names as the document's hold (Note NP2). With no line the hold stays: a refresh that could not see the named
     /// file (another program holds it) must not drop it, or the reload after the fix skips it and the next Save deletes
     /// it.
-    fn held_recovery_note(&mut self, path: PathBuf, text: &str) -> Option<String> {
+    fn held_recovery_note(
+        &mut self,
+        path: PathBuf,
+        text: &str,
+        refused: fn(&str) -> Option<String>,
+    ) -> Option<String> {
         let held = self.held_recovery.get(&path).map(String::as_str);
-        let (line, sha256) = crate::crash_log::recovery_note(&path, text, held)?;
+        let (line, sha256) = crate::crash_log::recovery_note(&path, text, held, refused)?;
         self.held_recovery.insert(path, sha256);
         Some(line)
     }
