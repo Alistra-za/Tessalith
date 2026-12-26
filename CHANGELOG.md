@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
+- **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
 - The NIF editor plays moving parts: a door opens, a lever turns, a chest lid lifts. Pick a clip under **Clips** and press **Play**. A mesh still opens as it is stored.
 - The 3D view draws particles: flames, smoke, sparks. They stand still until you press **Play** under the 3D view of the NIF editor. Ribbon-like trails are not drawn.
 - The 3D view draws shapes with an effect shader: smoke, haze, glow and flame, standing still. Turn them off with **Effects** in **View ▾**; that hides particles too.
@@ -172,6 +174,15 @@
 - Fixed: an input name (`[inputs]`) spelled with `//` or `/./` could take another file's name. The renamed picture was then written as that file's DDS, and the file itself was skipped. Such a name is now read as the plain path and refused with `IN-ALIAS-INVALID` when it is taken.
 - Fixed: with a drive (`E:\`) or a network share itself as the export folder, a texture moved to another set in the GUI, a renamed set and a packed file's output path had no effect for textures at the top of the project folder.
 - Fixed: with the `cs-max` preset, a format set by hand on a 16-bit colour map, such as `format = "bc7"`, failed with `CFG-INVALID` until `color.tag` was set too.
+- Fixed: **Revert** on a new or duplicated preset emptied it, and it could not be saved any more. It now goes back to how the preset began.
+- Fixed: a packing fill of 0 could not be typed in the preset editor. A fill that is not set now reads *not set* instead of 0.
+- Fixed: in **Settings**, picking the old **Mode** again while the plan for the new one was still running did nothing, and the project changed Mode.
+- Fixed: the preset editor ignored a pick of a valid **DDS tag** in a suffix branch whose format differs from the type's.
+- Fixed: with the **Presets** tab open, a preset without a **Target** kept the rows of the old **Mode** after a change of the Mode.
+- Fixed: **Where these settings come from** left out a setting you had put back to Tessalith's own default where `sdc-base` has another value, for example **Size floor** 512 px on a height map.
+- Fixed: with two rules on the same files in a preset, **Save preset** could give the one that was left the text and comments of the one that went.
+- Fixed: a rule taken out of a `rules = [...]` list in a preset left its comment beside the rule before it, and lost the one above it.
+- Fixed: resetting a setting in the preset editor deleted the comments above and beside it from the preset's file.
 - Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 - Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.

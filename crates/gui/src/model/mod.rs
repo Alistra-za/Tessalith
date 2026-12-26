@@ -8038,10 +8038,17 @@ impl AppModel {
         hold
     }
 
-    /// `export_hold` for the open NIF edit, whose folder an `sdc.toml` the engine can't use may name too.
+    /// `export_hold` for the open NIF edit, whose folder an `sdc.toml` or an `sdc-project.toml` that can't be used may
+    /// name too.
     pub fn nif_export_hold(&self) -> Option<String> {
         self.root.as_ref()?;
-        self.export_hold().or_else(|| self.toml_read_only_reason())
+        let sets = || {
+            let why = self.sets_doc.as_ref()?.error()?.trim_end();
+            Some(format!(
+                "sdc-project.toml can't be used: {why}\nCorrect the file, then click Reload."
+            ))
+        };
+        (self.export_hold().or_else(|| self.toml_read_only_reason())).or_else(sets)
     }
 
     /// Note PV: why a write that no texture run checks (the NIF edit, the generated sidecar) must not happen now, asked
@@ -8125,6 +8132,27 @@ impl AppModel {
 
     pub fn set_target(&mut self, t: Target) {
         self.edit("Mode", move |p| p.set_target(t));
+    }
+
+    /// The Mode the documents give now (`engine::api::resolve_batch`): `target` is the landed plan's. Behind a plan that is
+    /// out it reads the user config and the presets, so ask on a click.
+    pub(crate) fn mode_now(&self) -> Target {
+        let named = self.project.as_ref().and_then(ProjectDoc::target);
+        let landed = !self.full_plan_pending() && !self.plan_failed;
+        if let Some(t) = named.or(landed.then_some(self.target)) {
+            return t;
+        }
+        let Some((registry, project, user)) =
+            (self.project.as_ref()).and_then(|p| self.rdo_layers(p))
+        else {
+            return self.target;
+        };
+        let preset = engine::api::usable_preset(&registry, None, Some(&project), user.as_ref());
+        let chain = preset.and_then(|id| registry.chain(&id).ok());
+        let of_preset = || chain?.iter().rev().find_map(|p| p.target);
+        (user.and_then(|u| u.target))
+            .or_else(of_preset)
+            .unwrap_or(Target::Cs)
     }
 
     /// Pick the project's Archive size in one undo step.
