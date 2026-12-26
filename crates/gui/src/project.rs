@@ -2912,6 +2912,8 @@ fn headers(t: &Table, out: &mut Vec<isize>) -> Option<()> {
 /// What follows the setting `key` of the table at `up` in the text of `root`, or `None` where it takes the text to tell: a
 /// dotted key beside it, a table in it that stands before it or behind another one, or a table added since the text was
 /// parsed.
+// shortcut: with the headers of the entries interleaved (all `[files.x]`, then all `[files.x.mips]`) each removal writes and
+// parses the whole text; upgrade to one reading of the header order for a batch if such a file resets slowly.
 fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
     let dotted = |i: &Item| i.as_table().is_some_and(Table::is_dotted);
     let mut table = root;
