@@ -11,6 +11,7 @@ use crate::sets_doc::slot_path_mark;
 use crate::settings::MeshesSettings;
 use engine::manifest::{Manifest, ManifestEntry};
 use engine::publish::same_file;
+use modscan::mo2::{loose_origins, Instance, OriginKind};
 use modscan::store::Store;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -579,21 +580,36 @@ impl Look {
             let next = run.clone();
             run(
                 root.clone(),
-                self.job(move |look| look.in_instance(&all, &next)),
+                self.job(move |look| look.in_instance(all, &next)),
             );
         }
     }
 
     /// The folders the MO2 instance has now that are not among the `scanned`.
-    fn in_instance(self: &Arc<Self>, scanned: &[PathBuf], run: &Run) {
+    fn in_instance(self: &Arc<Self>, scanned: Vec<PathBuf>, run: &Run) {
         let mo2 = &self.places.mo2;
         let Some(root) = &mo2.instance else {
             return;
         };
         on_disk(root);
-        let mo2 = modscan::mo2::Instance::load(root, mo2.profile.as_deref());
-        let now = mo2.and_then(|i| Ok((modscan::mo2::loose_origins(&i)?, i)));
-        let Ok(((origins, missing), inst)) = now else {
+        let Ok(inst) = Instance::load(root, mo2.profile.as_deref()) else {
+            return self.incomplete();
+        };
+        let own = [&inst.game_data, &inst.overwrite].map(PathBuf::clone);
+        let new = own.into_iter().filter(|f| !scanned.contains(f));
+        self.in_mods(once_each(new), run);
+        // In a lane of its own: listing the mods asks the disk about each one.
+        let next = run.clone();
+        run(
+            inst.mods.clone(),
+            self.job(move |look| look.in_enabled(&inst, &scanned, &next)),
+        );
+    }
+
+    /// The folders of the instance's enabled mods that are not among the `scanned`.
+    fn in_enabled(self: &Arc<Self>, inst: &Instance, scanned: &[PathBuf], run: &Run) {
+        on_disk(&inst.mods);
+        let Ok((origins, missing)) = loose_origins(inst) else {
             return self.incomplete();
         };
         // A folder it could not ask about is among those it calls missing.
@@ -601,8 +617,9 @@ impl Look {
         if !missing.iter().all(known) {
             self.incomplete();
         }
-        let new = origins.into_iter().map(|o| o.root);
-        self.in_mods(once_each(new.filter(|f| !scanned.contains(f))), run);
+        let mods = origins.into_iter().filter(|o| o.kind == OriginKind::Mod);
+        let new = mods.map(|o| o.root).filter(|f| !scanned.contains(f));
+        self.in_mods(once_each(new), run);
     }
 
     /// `folders`, which the game may read a loose file from, in a lane for each folder above them.

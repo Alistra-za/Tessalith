@@ -2067,6 +2067,36 @@ fn a_disk_that_hangs_holds_up_only_the_sets_that_need_it() {
     }
 }
 
+/// Note RL11: the disk with MO2's mods hangs before it says which of them are there. The game's folder and `overwrite`,
+/// which no scan has seen, are on others and have the file.
+#[test]
+fn mods_that_hang_hold_up_no_other_folder_of_the_instance() {
+    for place in ["Game/Data", "overwrite"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = eye(d.path());
+        type_path(&mut m, STEEL, 8, WRONG);
+        store_scan(&mut m, d.path(), true, &[]);
+        assert_eq!(asked_rows(&m).len(), 1, "premise");
+        let inst = d.path().join("mo2");
+        let settings = mo2(&inst, "+Slow\n");
+        std::fs::create_dir(inst.join("mods/Slow")).unwrap();
+        let file = inst.join(place).join(WRONG.replace('\\', "/"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"theirs").unwrap();
+        let hung = HungDisk::at(&inst.join("mods"));
+        m.settings.meshes = settings;
+        m.poll();
+        hung.reached();
+        until(&mut m, place, |m| {
+            m.review_gate() != Err(LOOKING.to_string())
+        });
+        assert_eq!(asked_rows(&m), [""; 0], "{place}");
+        drop(hung);
+        settle(&mut m);
+        assert_eq!(asked_rows(&m), [""; 0], "{place}");
+    }
+}
+
 /// A frame that waits for an answer builds no request: that reads the project's folders, however many frames pass.
 #[test]
 fn a_frame_that_waits_for_a_look_builds_no_request() {
