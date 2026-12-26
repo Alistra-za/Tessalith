@@ -291,8 +291,10 @@ pub struct TextureSet {
     pub shares: Vec<usize>,
 }
 
-/// A path compared case-insensitively: '/'-separated and lower-cased.
+/// A path compared case-insensitively: '/'-separated and lower-cased, without the empty and `.` parts that an export folder
+/// typed as `out/.` has.
 pub(crate) fn fold(p: &std::path::Path) -> String {
+    let p: std::path::PathBuf = p.components().collect();
     p.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 

@@ -625,17 +625,25 @@ fn two_recipes_on_one_default_packed_path_are_duplicates() {
     );
 }
 
-/// An export folder that is a drive or the root itself: its path ends in a separator, and the sets of the files at its
-/// top have the ids and take the edits and the packed paths that they do in any folder.
+/// An export folder that is a drive or the root itself, whose path ends in a separator, and one typed with `.` parts: the
+/// sets of the files at its top and below have the ids and take the edits and the packed paths that they do in any folder.
 #[test]
 fn the_sets_at_the_top_of_a_drive_take_edits_and_packed_paths() {
-    let root = Path::new(if cfg!(windows) { "Q:\\" } else { "/" });
+    let drive = if cfg!(windows) { "Q:\\" } else { "/" };
+    for root in [drive, "out/.", "./out//./of/"] {
+        a_set_takes_edits_and_packed_paths(Path::new(root));
+    }
+}
+
+fn a_set_takes_edits_and_packed_paths(root: &Path) {
     let d = tempfile::tempdir().unwrap();
     let input = d.path().join("in");
     rgb(&input, "rock.png", [90, 60, 30]);
     rgb(&input, "rock_n.png", [128, 128, 255]);
     gray(&input, "stone_roughness.png", 120);
+    rgb(&input, "arch/door.png", [90, 60, 30]);
     let mut r = BatchRequest::new(vec![input], root.into(), Target::Cs);
+    r.recursive = true;
     r.set_edits = vec![
         SetEdit::Create { set: "rock".into() },
         SetEdit::Move {
@@ -655,7 +663,8 @@ fn the_sets_at_the_top_of_a_drive_take_edits_and_packed_paths() {
     )]);
     let (p, events) = plan_events(r);
     let ids = |tail| set_id(root, &set_of(&p, tail));
-    assert_eq!(ids("in/rock.png"), "rock");
+    assert_eq!(ids("in/rock.png"), "rock", "{root:?}");
+    assert_eq!(ids("in/arch/door.png"), "arch/door", "{root:?}");
     assert_eq!(ids("in/rock_n.png"), "rock_n");
     assert_eq!(ids("in/stone_roughness.png"), "rock");
     let stale =
