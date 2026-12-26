@@ -1419,52 +1419,6 @@ fn the_question_for_both_files_answers_for_both() {
     }
 }
 
-/// The format the last plan gives `key`.
-fn planned_format(m: &AppModel, key: &str) -> engine::config::Format {
-    m.item(key).unwrap().job.as_ref().unwrap().profile.format
-}
-
-/// **Don't save** drops the edits; when the NIF question then keeps the window open (Note KO2), the app shows and
-/// exports what the files hold. Catches documents read again under the plan and the Review of the dropped edits.
-#[test]
-fn dont_save_then_keep_open_shows_the_plan_of_the_files() {
-    const LEAF: &str = "landscape/leaf.png";
-    let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    decide_all(&mut m);
-    m.save().unwrap();
-    let saved = planned_format(&m, LEAF);
-    m.set_field(LEAF, "format", json!("rgba8"));
-    support::idle(&mut m);
-    assert_ne!(planned_format(&m, LEAF), saved, "premise: the edit planned");
-    m.open_review();
-    assert!(m.review.is_some(), "premise: Review is open");
-    m.dialog = Some(Dialog::CloseUnsaved);
-    let mut h = harness(m);
-    h.run();
-    h.get_by_label("Don't save").click();
-    h.run_steps(3);
-    assert!(
-        h.state_mut().request_close(),
-        "the second close asks nothing"
-    );
-    // What the app's close guard raises for a NIF edit that no save can keep.
-    h.state_mut().dialog = Some(Dialog::NifUnsaved {
-        why: "Could not save the edits.".into(),
-        edit: 1,
-    });
-    h.run_steps(2);
-    h.get_by_label("Keep open").click();
-    h.run_steps(2);
-    support::idle(h.state_mut());
-    h.run_steps(2);
-    let m = h.state();
-    assert_eq!(m.dialog, None);
-    assert!(!m.unsaved(), "the edits are dropped");
-    assert_eq!(planned_format(m, LEAF), saved, "the plan is the files'");
-    assert!(m.review.is_none(), "Review of the dropped edits is closed");
-}
-
 /// **Don't save** drops restored crash edits too, so the close is not asked about again. Catches a reload that brings
 /// them back.
 #[test]

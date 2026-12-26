@@ -521,9 +521,8 @@ fn close_unsaved(ctx: &egui::Context, model: &mut AppModel) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     } else if clicked == Some(1) {
-        // Dropping the edits makes the close request pass `request_close`: restored crash edits must not come back. With
-        // a new plan, since the NIF question can still keep the window open (Note KO2).
-        model.reload_both(false);
+        // Dropping the edits makes the close request pass `request_close`.
+        model.drop_edits_to_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(2) || k.cancel || k.enter {
         model.dialog = None;

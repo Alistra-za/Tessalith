@@ -3464,6 +3464,96 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
+/// Closes the window and answers **Don't save**; the frame that asks for the close again is the last one drawn.
+fn close_without_saving(h: &mut app_harness::H, minimized: bool) {
+    let cmds = close_pass(h, minimized);
+    assert_eq!(cancels(&cmds), 1, "premise: the unsaved edit holds it");
+    h.run_steps(2);
+    h.get_by_label("Don't save").click();
+    for _ in 0..6 {
+        h.run_steps(1);
+        if sent(h, is_close) {
+            return;
+        }
+    }
+    panic!("Don't save asks for the close again");
+}
+
+/// **Don't save** drops a correction that a plan made by itself, and the window closes. The guard takes in a landed plan
+/// first, so a plan of the files read again would make the correction again and ask again. Catches a plan started by
+/// **Don't save**.
+#[test]
+fn dont_save_drops_a_plans_own_correction_for_good() {
+    app_data();
+    for minimized in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = support::mod_folder(d.path());
+        std::fs::copy(
+            root.join("landscape/leaf.png"),
+            root.join("landscape/body_sk.png"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("sdc.toml"),
+            "[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\n",
+        )
+        .unwrap();
+        let mut m = AppModel::new(Default::default(), None, support::session());
+        m.open_folder(root);
+        support::idle(&mut m);
+        assert!(m.unsaved(), "premise: the plan corrected the format");
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        close_without_saving(&mut h, minimized);
+        support::idle(&mut h.state_mut().model);
+        let cmds = close_pass(&mut h, minimized);
+        assert_eq!(cancels(&cmds), 0, "minimized {minimized}: it asks again");
+        assert_eq!(h.state().model.dialog, None);
+    }
+}
+
+/// When the NIF question keeps the window open after **Don't save** (Note KO2), the app plans the files again, but only
+/// then: under the question a plan could correct the project and make the close ask once more. Catches the plan and the
+/// Review of the dropped edits left on screen.
+#[test]
+fn dont_save_then_keep_open_shows_the_plan_of_the_files() {
+    use sdc_gui::model::Dialog;
+    const LEAF: &str = "landscape/leaf.png";
+    let format = |m: &AppModel| m.item(LEAF).unwrap().job.as_ref().unwrap().profile.format;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    support::decide_all(&mut m);
+    m.save().unwrap();
+    let saved = format(&m);
+    m.set_field(LEAF, "format", serde_json::json!("rgba8"));
+    support::idle(&mut m);
+    assert_ne!(format(&m), saved, "premise: the edit planned");
+    m.open_review();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    assert!(h.state().model.review.is_some(), "premise: Review is open");
+    close_without_saving(&mut h, false);
+    // What the close guard raises for a NIF edit that no save can keep.
+    h.state_mut().model.dialog = Some(Dialog::NifUnsaved {
+        why: "Could not save the edits.".into(),
+        edit: 1,
+    });
+    let generation = h.state().model.generation();
+    h.run_steps(3);
+    let m = &h.state().model;
+    assert_eq!(m.generation(), generation, "no plan under the question");
+    assert!(m.review.is_none(), "Review of the dropped edits is closed");
+    h.get_by_label("Keep open").click();
+    h.run_steps(4);
+    support::idle(&mut h.state_mut().model);
+    h.run_steps(2);
+    let m = &h.state().model;
+    assert_eq!(m.dialog, None);
+    assert!(!m.unsaved(), "the edits are dropped");
+    assert_eq!(format(m), saved, "the plan is the files'");
+}
+
 /// Review r1 finding 1, ruling C11: a Pack or an export whose result is already queued when the close comes has ended
 /// for that close, so it asks nothing. The close waits once for the drawn frame that finishes the job's follow-up
 /// work, and the app then closes once by itself, shown or minimized, with no second close needed.

@@ -582,6 +582,12 @@ impl eframe::App for SdcApp {
         let ctx = ui.ctx().clone();
         self.update_surface_cap(&ctx);
         self.poll_model();
+        let closing = self.close_wanted
+            || self.archives.close_question
+            || ctx.input(|i| i.viewport().close_requested());
+        if !closing {
+            self.model.window_kept();
+        }
         let now = std::time::Instant::now();
         self.model.tick(now);
         if let Some(left) = self.model.undo_note_left(now) {

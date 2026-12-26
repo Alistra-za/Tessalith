@@ -1752,6 +1752,8 @@ pub struct AppModel {
     votes_read: Option<VoteInputs>,
     generation: u64,
     planning: Option<CancelToken>,
+    /// See `drop_edits_to_close`.
+    plan_if_kept: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
     /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
@@ -2133,6 +2135,7 @@ impl AppModel {
             votes_read: None,
             generation: 0,
             planning: None,
+            plan_if_kept: false,
             plan_failed: false,
             plan_exit_code: None,
             edit_seq: 0,
@@ -8436,8 +8439,32 @@ impl AppModel {
         self.reload_both(true);
     }
 
-    /// `restore`: bring back crash edits, as an open does. Each file has its own, and one older than its file stays out.
-    pub(crate) fn reload_both(&mut self, restore: bool) {
+    /// **Don't save** on a close: the edits go, restored crash edits too, and nothing is planned while the window may
+    /// still close. A plan can correct the project by itself (`settle_types`), and the close would ask about that.
+    pub(crate) fn drop_edits_to_close(&mut self) {
+        self.read_both_again(false);
+        self.stop_planning();
+        // Not its line about an `sdc.toml` that can't be used.
+        self.status_line.clear();
+        self.plan_if_kept = true;
+    }
+
+    /// Plans what `drop_edits_to_close` read once the window stays open after all (the NIF question, Note KO2). Called
+    /// in each frame with no close under way.
+    pub(crate) fn window_kept(&mut self) {
+        if self.dialog.is_none() && std::mem::take(&mut self.plan_if_kept) {
+            self.replan();
+        }
+    }
+
+    fn reload_both(&mut self, restore: bool) {
+        self.read_both_again(restore);
+        self.replan();
+    }
+
+    /// Reads both project files again, without a plan of them. `restore`: bring back crash edits, as an open does. Each
+    /// file has its own, and one older than its file stays out.
+    fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
@@ -8468,7 +8495,6 @@ impl AppModel {
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
-        self.replan();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
