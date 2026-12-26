@@ -14,7 +14,7 @@ use crate::model::viewport3d::{read_file, Clock, Content, FileSource};
 use crate::model::{approved_hash, Approvals};
 use modscan::mo2::Instance;
 use modscan::store::{PathCopy, ShapeView, KIND_BSA};
-use nif::anim::{apply_anim, clip_tracks_in, free_tracks_in, Track};
+use nif::anim::{apply_anim, clip_tracks_in, cycle_end, free_tracks_in, Track};
 use nif::edit::validate::{
     demote_source, new_errors, validate, validate_ops, Level, Target, Warning,
 };
@@ -3332,8 +3332,7 @@ impl NifEdit {
         }
     }
 
-    /// The Time slider's span in scene time (B-P33): from 0 to the longest cycle, `span / |freq|`, where a Reverse
-    /// cycle counts both legs. `ctrl_time` still does each controller's own wrapping, phase included. A clip uses
+    /// The Time slider's span in scene time (B-P33): from 0 to the end of the longest controller (`cycle_end`). `ctrl_time` still does each controller's own wrapping, phase included. A clip uses
     /// its sequence's timing. None when nothing is animated, a controller's times are not finite, or the span is zero
     /// (C-P34 (b): only held values, no clock; `tick_anim` still shows them).
     pub fn anim_range(&self) -> Option<(f32, f32)> {
@@ -3356,15 +3355,6 @@ impl NifEdit {
         if self.anim.is_empty() && self.motion.is_empty() {
             return None;
         }
-        // freq 0 or a span <= 0 contributes nothing; a NaN span or freq passes through to the result.
-        let cycle = |start: f32, stop: f32, freq: f32, reverse: bool| {
-            let span = (stop - start) * if reverse { 2.0 } else { 1.0 };
-            if freq == 0.0 || span <= 0.0 {
-                0.0
-            } else {
-                span / freq.abs()
-            }
-        };
         // f32::max would drop a NaN: keep it, so the range is rejected.
         let mut end = 0.0_f32;
         let mut fold = |e: f32| {
@@ -3377,14 +3367,15 @@ impl NifEdit {
         match self.playing {
             Playing::Clip(seq) => {
                 let s = self.model.sequences.iter().find(|s| s.block == seq)?;
-                fold(cycle(s.start, s.stop, s.frequency, s.cycle == 1));
+                let flags = (s.cycle.min(3) as u16) << 1;
+                fold(cycle_end(s.frequency, 0.0, s.start, s.stop, flags));
             }
             Playing::Free => {
                 fold(self.motion.stop);
                 self.anim
                     .iter()
                     .flat_map(|(_, _, t)| t)
-                    .for_each(|t| fold(cycle(t.start, t.stop, t.freq, (t.flags >> 1) & 3 == 1)));
+                    .for_each(|t| fold(cycle_end(t.freq, t.phase, t.start, t.stop, t.flags)));
             }
         }
         Some(end)
@@ -4395,6 +4386,8 @@ impl MeshesModel {
         if e.anim_shown == Some(t) {
             return;
         }
+        // Playback is off for an invalid clip: what an earlier one moved goes back.
+        let valid = !e.anim_invalid();
         for (id, m) in e.frame_materials(t) {
             // false: no load of this content sent yet (a reload); the next frame tries again.
             if !self.v3.set_material(id, m) {
@@ -4403,7 +4396,7 @@ impl MeshesModel {
         }
         let clip = matches!(e.playing, Playing::Clip(_));
         let on = self.v3.clock.is_some_and(|c| c.playing || c.t > c.range.0);
-        let places = match e.rig.as_ref().filter(|_| clip || on) {
+        let places = match e.rig.as_ref().filter(|_| valid && (clip || on)) {
             Some(rig) => rig.places(&e.motion.pose(&rig.graph, t)),
             None => vec![],
         };

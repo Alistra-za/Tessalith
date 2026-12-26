@@ -181,9 +181,8 @@ fn at_rest(b: &[u8]) -> Result<usize, String> {
                 .map(|v| v.to_bits())
                 .collect::<Vec<_>>()
         };
-        // A shape's own flag is its material's: the pose knows the nodes'.
-        let gone = p.hidden && !hidden;
-        if p.id != *id || gone || bits(&p.world) != bits(world) {
+        // What the file hides is hidden by its material, which can be asked to show it.
+        if p.id != *id || p.hidden || bits(&p.world) != bits(world) {
             return Err(format!("{id:?}: {world:?} {hidden} is not {p:?}"));
         }
     }
@@ -331,6 +330,21 @@ fn a_turned_bone_turns_the_light() {
     }
 }
 
+/// A part that is thrown away takes neither the others nor the camera with it.
+#[test]
+fn a_part_far_away_leaves_the_others() {
+    let scene = scene_at([0.0; 3]);
+    let alone = shot(&mut loaded(vec![part(B, TURNED, false)], vec![]), &scene);
+    let mut r = loaded(
+        vec![part(A, common::IDENT, false), part(B, TURNED, false)],
+        vec![],
+    );
+    for far in [1e4, 1e20, f32::MAX] {
+        r.set_places(&[to(A, moved(far, 0.0, 0.0))]);
+        assert!(shot(&mut r, &scene) == alone, "{far}");
+    }
+}
+
 #[test]
 fn hidden_stays_hidden_after_a_material_edit() {
     let scene = scene_at([0.0; 3]);
@@ -367,6 +381,40 @@ fn the_floor_stays() {
     r.set_places(&[to(A, moved(0.0, 0.0, -0.5))]);
     shot(&mut r, &scene);
     assert_eq!(r.last_floor(), floor);
+    // It goes with its mesh.
+    let le = ParsedNif {
+        le_mesh: true,
+        ..Default::default()
+    };
+    r.load_parsed(&le, &|_| None);
+    shot(&mut r, &scene);
+    assert_eq!(r.last_floor(), None);
+}
+
+/// A track can name a shape, as in mods. And what a node hides at rest is hidden by its material, which **Show only this
+/// shape** overrides, so its place doesn't hide it.
+#[test]
+fn a_pose_moves_a_shape_itself_and_hides_what_showed() {
+    let mut b = builder::scenes::door(&["Open"], false);
+    let leaf = ShapeId(4);
+    let at = |b: &[u8], change: &dyn Fn(&mut nif::motion::Pose)| {
+        let h = nif::header::Header::parse(b).unwrap();
+        let parsed = render3d::parse(b);
+        let rig = render3d::places::Rig::new(&h, b, &parsed);
+        let mut pose = nif::motion::Motion::default().pose(&rig.graph, 0.0);
+        change(&mut pose);
+        let places = rig.places(&pose);
+        places.into_iter().find(|p| p.id == leaf).unwrap()
+    };
+    let rest = at(&b, &|_| ());
+    let own = |p: &mut nif::motion::Pose| _ = p.graph.local.insert(leaf.0, moved(0.0, 0.0, 5.0));
+    assert_eq!(at(&b, &own).world[2][3], rest.world[2][3] + 5.0);
+    let hide = |p: &mut nif::motion::Pose| _ = p.hidden.insert(1);
+    assert!(!rest.hidden && at(&b, &hide).hidden);
+    let node = nif::header::Header::parse(&b).unwrap().offsets[1];
+    // Name, extra data count, controller, then the flags.
+    b[node + 12] |= 1;
+    assert!(!at(&b, &|_| ()).hidden);
 }
 
 /// A see-through shape and an effect change their order when one passes the other; a bent effect counts by its bones.
@@ -381,10 +429,12 @@ fn an_effect_moves_and_sorts_by_its_new_place() {
         s
     };
     let (front, back) = (moved(0.0, -1.0, 0.0), moved(0.0, 1.0, 0.0));
+    // Further out, so that either one alone still sorts wrongly from there.
+    let (before_it, behind_it) = (moved(0.0, -1.5, 0.0), moved(0.0, 1.5, 0.0));
     for skinned in [false, true] {
         let mut made = loaded(vec![glass(back)], vec![glow(front, skinned)]);
         let want = shot(&mut made, &scene);
-        let mut r = loaded(vec![glass(front)], vec![glow(back, skinned)]);
+        let mut r = loaded(vec![glass(before_it)], vec![glow(behind_it, skinned)]);
         let before = shot(&mut r, &scene);
         let effect = match skinned {
             true => bent(FX, [front; 2]),

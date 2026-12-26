@@ -162,6 +162,39 @@ fn near(got: [[f32; 4]; 3], want: [[f32; 4]; 3]) {
     }
 }
 
+/// The Time slider ends there: a clamped controller waits for its start and runs once.
+#[test]
+fn a_controller_ends_where_it_has_shown_everything() {
+    let of = |flags: u16, phase: f32, freq: f32| {
+        let mut s = Scene::new();
+        let i = s.interp(ALONE, Some(opens()));
+        let mut c = scenes::ctrl_body(-1, flags, 1, W::default().i32(i));
+        for (at, v) in [(6, freq), (10, phase), (14, 2.0f32), (18, 4.0)] {
+            c[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        s.n.block("NiTransformController", c);
+        s.free("Open")
+    };
+    let (b, m) = of(0x4C, 0.0, 1.0);
+    assert_eq!((m.start, m.stop), (0.0, 4.0), "clamped");
+    assert_eq!(pose(&b, &m, 1.0), pose(&b, &m, 2.0), "waits");
+    assert_eq!(of(0x4C, 1.0, 2.0).1.stop, 1.5, "phase and speed");
+    assert_eq!(of(0x4C, 9.0, 1.0).1.stop, 0.0, "over before it starts");
+    assert_eq!(of(0x48, 0.0, 2.0).1.stop, 1.0, "a loop");
+    assert_eq!(of(0x4A, 0.0, 1.0).1.stop, 4.0, "there and back");
+}
+
+/// The file says itself which of two nodes with one name a clip means.
+#[test]
+fn the_palette_says_which_node_a_name_means() {
+    let mut s = Scene::new().moves("Door", ALONE, Some(opens()));
+    let names = [(b"Door".to_vec(), 2), (b"Leaf".to_vec(), 99)];
+    let palette = nif::clips::encode_palette(0, &names).unwrap();
+    s.n.block("NiDefaultAVObjectPalette", palette);
+    let (_, m) = s.motion(CLAMP);
+    assert_eq!(m.tracks.iter().map(|t| t.node).collect::<Vec<_>>(), [2]);
+}
+
 /// The door at rest: scaled by 2, at (10, 0, 0).
 const REST: [[f32; 4]; 3] = [
     [2.0, 0.0, 0.0, 10.0],

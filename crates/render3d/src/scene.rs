@@ -340,10 +340,11 @@ impl View {
         self
     }
 
-    /// This view with the depth range [`View::new`] would give it around `bounds`.
+    /// This view with its depth range opened up to the one [`View::new`] would give it around `bounds`.
     pub(crate) fn around(mut self, (centre, radius): ([f32; 3], f32)) -> View {
         let d = sub(self.eye, centre);
-        (self.near, self.far) = depth_range(dot(d, d).sqrt(), radius.max(1e-3));
+        let (near, far) = depth_range(dot(d, d).sqrt(), radius.max(1e-3));
+        (self.near, self.far) = (self.near.min(near), self.far.max(far));
         self.holding(std::iter::empty())
     }
 

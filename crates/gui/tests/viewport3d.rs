@@ -2223,7 +2223,7 @@ fn a_texture_swap_reaches_the_render_thread() {
     assert!(v.report.is_some(), "the device was rebuilt");
 }
 
-/// Note KU: places reach the picture, outlast a lost device, and those of replaced content are dropped.
+/// Note KU: places reach the picture, outlast a lost device, and end with their content.
 #[test]
 fn places_reach_the_render_thread_and_outlast_a_lost_device() {
     let standin = PathBuf::from(concat!(
@@ -2289,9 +2289,10 @@ fn places_reach_the_render_thread_and_outlast_a_lost_device() {
     assert!(v.report.is_some());
     assert!(v.set_places(vec![place(true)]));
     assert!(settle(&mut v) != moved);
-    // Of the content that is replaced in the same batch.
+    // They go with their content.
+    assert!(v.set_places(vec![place(false)]));
     v.set_content(Some(sphere(2)), true);
-    assert!(!v.set_places(vec![place(false)]), "no load sent yet");
+    assert!(!v.set_places(vec![place(true)]), "no load sent yet");
     assert!(settle(&mut v) == rest);
 }
 

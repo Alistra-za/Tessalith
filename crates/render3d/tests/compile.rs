@@ -142,11 +142,17 @@ fn define_table() {
         !names(&defines(&m(6, 0, 0, true), Stage::Pixel, &[], false))
             .contains(&"DEPTH_WRITE_DECALS")
     );
-    // TruePBR drops ENVMAP / PARALLAX / MULTI_LAYER_PARALLAX on both stages (Arch_Eye_Moisture capture).
-    for st in [1, 3, 11] {
+    // TruePBR drops the technique on both stages (Arch_Eye_Moisture capture).
+    for st in [1, 3, 4, 11, 16] {
         for stage in [Stage::Pixel, Stage::Vertex] {
             let d = defines(&m(st, 0, 1 << 23, false), stage, &[], false);
-            for no in ["ENVMAP", "PARALLAX", "MULTI_LAYER_PARALLAX"] {
+            for no in [
+                "ENVMAP",
+                "PARALLAX",
+                "MULTI_LAYER_PARALLAX",
+                "FACEGEN",
+                "EYE",
+            ] {
                 assert!(
                     !names(&d).contains(&no),
                     "type {st} {stage:?}: {no} in {:?}",
@@ -155,10 +161,10 @@ fn define_table() {
             }
         }
     }
-    // FaceGen keeps its technique under PBR (guarded at Lighting.hlsl:366).
-    assert!(
-        names(&defines(&m(4, 0, 1 << 23, true), Stage::Pixel, &[], false)).contains(&"FACEGEN")
-    );
+    for (st, technique) in [(4, "FACEGEN"), (16, "EYE")] {
+        let d = defines(&m(st, 0, 0, true), Stage::Pixel, &[], false);
+        assert!(names(&d).contains(&technique));
+    }
     // VS VC needs SLSF2.5 and vertex colours present.
     let mut vc = m(0, 0, 1 << 5, false);
     assert!(!names(&defines(&vc, Stage::Vertex, &[], false)).contains(&"VC"));
@@ -188,6 +194,34 @@ fn runtime_bits_table() {
         runtime_bits(&m(0, 1, 0, false), true),
         (1 << 13) | (1 << 14)
     );
+}
+
+/// Heads (4) and eyes (16) with the TruePBR flag; and shapes with a skin or an eye whose NIF has the Projected_UV flag,
+/// for which Lighting.hlsl has no TexProj.
+#[test]
+fn bundled_pbr_heads_and_projected_skins_compile() {
+    let src = SourceSet::new(render3d::ShaderSource::Bundled)
+        .get(std::path::Path::new("Lighting.hlsl"))
+        .unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut errors = vec![];
+    for (st, slsf1, slsf2, skinned, deferred) in [
+        (4, 0, 1 << 23, true, false),
+        (4, 1 << 12, 1 << 23, true, true),
+        (4, 0, 1 << 23, false, true),
+        (16, 0, 1 << 23, true, false),
+        (0, 1 << 23, 0, true, false),
+        (0, 1 << 23, 1 << 23, true, true),
+        (16, 1 << 23, 0, true, false),
+    ] {
+        for (stage, target) in [(Stage::Pixel, "ps_5_0"), (Stage::Vertex, "vs_5_0")] {
+            let d = defines(&m(st, slsf1, slsf2, skinned), stage, &[], deferred);
+            if let Err(e) = render3d::compile::compile(&src, &d, target, cache.path()) {
+                errors.push(format!("type {st} {target} {:?}: {e}", names(&d)));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
 #[test]

@@ -24,6 +24,8 @@ struct Part {
     /// Its own transform; None when it stays at rest.
     own: Option<Mat3x4>,
     skin: Option<Skin>,
+    /// By a node, at rest: the shape's material says so, and can be asked to show it.
+    hidden: bool,
 }
 
 impl Rig {
@@ -41,6 +43,7 @@ impl Rig {
                 rest,
                 own: None,
                 skin: None,
+                hidden: nif::graph::hidden(&graph, h, b, id.0),
             };
             if !skinned {
                 // The place of a block without nodes is its own transform.
@@ -89,7 +92,7 @@ impl Rig {
             Place {
                 id: p.id,
                 world: own.map_or(p.rest, |own| world(g, p.id.0, &own)),
-                hidden: pose.hides(p.id.0),
+                hidden: pose.hides(p.id.0) && !p.hidden,
                 bones: bones.map(|b: Vec<Mat3x4>| Arc::new(b)),
             }
         };

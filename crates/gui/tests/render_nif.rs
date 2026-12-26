@@ -325,8 +325,9 @@ fn one_shape_can_fill_the_picture() {
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
 
-/// A triangle whose glow is stored as 0 and that a controller turns up to 1 within the first second.
-fn glowing() -> Vec<u8> {
+/// A triangle whose glow is stored as 0 and that a controller turns up to 1 within the first second; with `clip`, only
+/// the clip "Glow" does.
+fn glowing(clip: bool) -> Vec<u8> {
     use builder::{scenes, Nif, W};
     let mut n = Nif::new(100);
     let name = n.string("Rune");
@@ -341,20 +342,40 @@ fn glowing() -> Vec<u8> {
     let glow = W::default().i32(3).u32(11);
     n.block(
         "BSLightingShaderPropertyFloatController",
-        scenes::ctrl_body(-1, 0x48, 1, glow),
+        scenes::ctrl_body(-1, if clip { 0x68 } else { 0x48 }, 1, glow),
     );
     n.block("NiFloatInterpolator", W::default().f(0.0).i32(4).0);
     let keys = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
     n.block("NiFloatData", W::default().u32(3).u32(1).fs(&keys).0);
+    if clip {
+        let kind = "BSLightingShaderPropertyFloatController";
+        let names = ["Glow", "BSLightingShaderProperty", kind, "11"].map(|s| n.string(s));
+        let w = W::default().i32(names[0]).u32(1).u32(1).i32(3).i32(2);
+        let w = w.u8(0).i32(name).i32(names[1]).i32(names[2]);
+        let w = w.i32(names[3]).i32(-1).f(1.0).i32(-1).u32(2);
+        let w = w.fs(&[1.0, 0.0, 1.0]).i32(-1).i32(-1).u16(0);
+        n.block("NiControllerSequence", w.0);
+        let w = W::default().u8(0).u32(1).i32(5).i32(-1);
+        n.block("NiControllerManager", scenes::ctrl_body(-1, 0x4C, 0, w));
+    }
     n.bytes()
 }
 
 /// A weapon's runes glow in the game although the mesh says 0: its controller runs from the start.
 #[test]
 fn a_glow_that_a_controller_turns_on_is_drawn() {
+    let n = |clip, at: &[f32]| glowing_pixels(clip, at);
+    assert!(n(false, &[])[0] > 200);
+    // Note KU: a clip changes materials too, at each time.
+    let by_clip = n(true, &[1.0, 0.0]);
+    assert!(by_clip[0] > 200 && by_clip[1] == 0, "{by_clip:?}");
+}
+
+/// How many pixels glow in each picture.
+fn glowing_pixels(clip: bool, at: &[f32]) -> Vec<usize> {
     let d = tempfile::tempdir().unwrap();
     let (raw, meshes) = (d.path().join("raw/a.nif"), d.path().join("meshes"));
-    put(d.path(), "raw/a.nif", &glowing());
+    put(d.path(), "raw/a.nif", &glowing(clip));
     let red = [
         "flag.Own_Emit=on",
         "flag.Double_Sided=on",
@@ -365,14 +386,17 @@ fn a_glow_that_a_controller_turns_on_is_drawn() {
     let out = tempfile::tempdir().unwrap();
     let req = RenderRequest {
         show: None,
+        clip: clip.then(|| "Glow".into()),
+        at: at.to_vec(),
         ..small()
     };
     let r = run(&[meshes], &req, out.path());
-    let p = picture(&r.rows[0]);
-    let image = image::open(&p.out).unwrap().to_rgb8();
     let glows = |p: &&image::Rgb<u8>| p.0[0] > 100 && p.0[0] > p.0[1].saturating_mul(2);
-    let n = image.pixels().filter(glows).count();
-    assert!(n > 200, "{n} glowing pixels, {p:?}");
+    let count = |r: &Row| {
+        let image = image::open(&picture(r).out).unwrap().to_rgb8();
+        image.pixels().filter(glows).count()
+    };
+    r.rows.iter().map(count).collect()
 }
 
 #[test]
@@ -636,6 +660,11 @@ fn one_camera_for_all_moments() {
             .filter(free)
             .filter(|i| a[0][*i] != b[0][*i]);
         assert_eq!(other.count(), 0, "{look_at:?}");
+        // It holds the whole clip, whichever moments are asked for.
+        req.at = vec![0.0];
+        let (_out, alone) = pictures(&file, &req);
+        let same = std::fs::read(&alone[0].out).unwrap() == std::fs::read(&rows[0].out).unwrap();
+        assert!(same, "{look_at:?}");
     }
 }
 

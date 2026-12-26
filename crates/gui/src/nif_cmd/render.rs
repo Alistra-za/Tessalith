@@ -668,7 +668,8 @@ fn png(rgba: &[u8], (w, h): (u32, u32)) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
-/// `<name>_<view>.png` beside where the file itself would go, or `<name>_<view>_<clip>_<time>.png`.
+/// `<name>_<view>.png` beside where the file itself would go, or `<name>_<view>_<clip>.png`,
+/// with `_<time>` behind it when times were asked for.
 fn picture_of(f: &Input, v: &View, clip: Option<&str>, at: Option<f32>) -> PathBuf {
     let mut name = OsString::from(f.rel.file_stem().unwrap_or_default());
     name.push(format!("_{}", v.name));
