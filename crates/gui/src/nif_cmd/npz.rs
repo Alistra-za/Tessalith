@@ -3,11 +3,11 @@
 use flate2::read::DeflateDecoder;
 use flate2::write::DeflateEncoder;
 use flate2::{Compression, Crc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 
-/// Values of one array, in this program and in a file from outside.
-const MOST: usize = 64 << 20;
+/// Values of one array, or of all that a file gives.
+pub const MOST: usize = 64 << 20;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Data {
@@ -89,7 +89,9 @@ fn npy(a: &Array) -> Result<Vec<u8>, String> {
             (format!("<U{}", most.unwrap_or(0).max(1)), v.len())
         }
     };
-    if len > MOST || a.shape.iter().product::<usize>() != len {
+    let wide = descr.strip_prefix("<U").and_then(|n| n.parse().ok());
+    let values = len.saturating_mul(wide.unwrap_or(1));
+    if values > MOST || a.shape.iter().product::<usize>() != len {
         return Err(format!("{}: {len} values, shape {:?}", a.name, a.shape));
     }
     let mut shape: String = a.shape.iter().map(|n| format!("{n}, ")).collect();
@@ -123,26 +125,40 @@ fn npy(a: &Array) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The arrays that `wanted` names, in the order of the file; the others are not unpacked. float64 and int64 become
-/// float32 and int32, and Fortran order the usual one.
-pub fn read(b: &[u8], wanted: &dyn Fn(&str) -> bool) -> Result<Vec<Array>, String> {
-    let mut out: Vec<Array> = vec![];
-    for e in directory(b).ok_or("not a zip file, or a damaged one")? {
-        let Some(name) = e.name.strip_suffix(".npy").filter(|n| wanted(n)) else {
-            continue;
-        };
-        if out.iter().any(|a| a.name == name) {
-            return Err(format!("{name}: it is in there twice"));
+/// An npz file; its arrays are unpacked one by one.
+pub struct Npz<'a> {
+    entries: HashMap<String, Entry<'a>>,
+    /// Of the arrays, without ".npy", in the order of the file.
+    pub names: Vec<String>,
+}
+
+impl<'a> Npz<'a> {
+    pub fn open(b: &'a [u8]) -> Result<Npz<'a>, String> {
+        let (mut entries, mut names) = (HashMap::new(), vec![]);
+        for (name, e) in directory(b).ok_or("not a zip file, or a damaged one")? {
+            let Some(name) = name.strip_suffix(".npy") else {
+                continue;
+            };
+            if entries.insert(name.to_string(), e).is_some() {
+                return Err(format!("{name}: it is in there twice"));
+            }
+            names.push(name.to_string());
         }
-        let (shape, data) = unpack(&e).map_err(|why| format!("{name}: {why}"))?;
-        let name = name.to_string();
-        out.push(Array { name, shape, data });
+        Ok(Npz { entries, names })
     }
-    Ok(out)
+
+    /// Refused when it has more than `most` values or letters. float64 becomes float32, and Fortran order the usual one.
+    pub fn get(&self, name: &str, most: usize) -> Result<Option<Array>, String> {
+        let Some(e) = self.entries.get(name) else {
+            return Ok(None);
+        };
+        let (shape, data) = unpack(e, most).map_err(|why| format!("{name}: {why}"))?;
+        let name = name.to_string();
+        Ok(Some(Array { name, shape, data }))
+    }
 }
 
 struct Entry<'a> {
-    name: String,
     deflated: bool,
     crc: u32,
     /// Its size unpacked, as the directory says.
@@ -157,7 +173,7 @@ fn number(b: &[u8], at: usize, len: usize) -> Option<usize> {
 
 /// The directory at the end, because numpy leaves the sizes out of the local headers. It must fill its place exactly,
 /// and the local headers must have the same names, or a changed byte would rename an array without a word.
-fn directory(b: &[u8]) -> Option<Vec<Entry<'_>>> {
+fn directory(b: &[u8]) -> Option<Vec<(String, Entry<'_>)>> {
     // The end record: 22 bytes and a comment, whose length it says.
     let first = b.len().saturating_sub(22 + 0xFFFF);
     let end = (first..=b.len().checked_sub(22)?).rev().find(|at| {
@@ -185,23 +201,20 @@ fn directory(b: &[u8]) -> Option<Vec<Entry<'_>>> {
         if !l.starts_with(b"PK\x03\x04") || b.get(named)? != raw {
             return None;
         }
-        let packed = body..body.checked_add(n(20, 4)?)?;
-        if packed.end > start {
-            return None;
-        }
-        out.push(Entry {
-            name: String::from_utf8(raw.to_vec()).ok()?,
+        let packed = b.get(body..body.checked_add(n(20, 4)?)?)?;
+        let entry = Entry {
             deflated: method == 8,
             crc: n(16, 4)? as u32,
             size: n(24, 4)?,
-            packed: &b[packed],
-        });
+            packed,
+        };
+        out.push((String::from_utf8(raw.to_vec()).ok()?, entry));
         at += 46 + name + n(30, 2)? + n(32, 2)?;
     }
     (at == end).then_some(out)
 }
 
-fn unpack(e: &Entry) -> Result<(Vec<usize>, Data), String> {
+fn unpack(e: &Entry, most: usize) -> Result<(Vec<usize>, Data), String> {
     let mut from: Box<dyn Read + '_> = match e.deflated {
         true => Box::new(DeflateDecoder::new(e.packed)),
         false => Box::new(e.packed),
@@ -229,18 +242,28 @@ fn unpack(e: &Entry) -> Result<(Vec<usize>, Data), String> {
     let text = String::from_utf8(text).map_err(|_| "not a numpy header")?;
     let (descr, fortran, shape) = header(&text).ok_or("not a numpy header")?;
     let count = shape.iter().try_fold(1usize, |n, d| n.checked_mul(*d));
-    let wide = match descr.strip_prefix("<U").map(str::parse::<usize>) {
-        Some(Ok(n)) => n.checked_mul(4),
-        Some(Err(_)) => None,
+    // Bytes of a value, and how many it counts for.
+    let (wide, letters) = match descr.strip_prefix("<U").map(str::parse::<usize>) {
+        Some(n) => {
+            let n = n.unwrap_or(usize::MAX);
+            (n.saturating_mul(4), n.max(1))
+        }
         None => match descr.as_str() {
-            "<f4" | "<i4" => Some(4),
-            "<f8" | "<i8" => Some(8),
-            other => return Err(format!("its type is {other}; float32 and int32 are read")),
+            "<f4" | "<i4" => (4, 1),
+            "<f8" => (8, 1),
+            other => {
+                return Err(format!(
+                    "its type is {other}; save it as float32, little-endian"
+                ))
+            }
         },
     };
-    let bytes = count.zip(wide).and_then(|(c, w)| c.checked_mul(w));
-    let bytes = bytes.filter(|b| *b <= 4 * MOST && count.is_some_and(|c| c <= MOST));
-    let bytes = bytes.ok_or("more than 64 million values")?;
+    let values = count.and_then(|c| c.checked_mul(letters));
+    if values.is_none_or(|v| v > most) {
+        return Err(format!("more than {most} values"));
+    }
+    let count = count.unwrap_or(0);
+    let bytes = count * wide;
     if head.len().checked_add(bytes) != Some(e.size) {
         return Err(format!("its size isn't that of its shape, {shape:?}"));
     }
@@ -252,26 +275,22 @@ fn unpack(e: &Entry) -> Result<(Vec<usize>, Data), String> {
         return Err("it is damaged".into());
     }
     let four = || v.as_chunks().0.iter().copied();
-    let eight = || v.as_chunks().0.iter().copied();
     let turn = |shape: &[usize]| fortran && shape.len() > 1;
     let data = match descr.as_str() {
         "<f4" => Data::F32(four().map(f32::from_le_bytes).collect()),
-        "<f8" => Data::F32(eight().map(|x| f64::from_le_bytes(x) as f32).collect()),
-        "<i4" => Data::I32(four().map(i32::from_le_bytes).collect()),
-        "<i8" => {
-            let all = eight().map(|x| i32::try_from(i64::from_le_bytes(x)));
-            let all: Result<Vec<_>, _> = all.collect();
-            Data::I32(all.map_err(|_| "a number in it doesn't fit int32")?)
+        "<f8" => {
+            let all = v.as_chunks().0.iter();
+            Data::F32(all.map(|x| f64::from_le_bytes(*x) as f32).collect())
         }
+        "<i4" => Data::I32(four().map(i32::from_le_bytes).collect()),
         _ => {
             let one = |t: &[u8]| -> Option<String> {
                 let c = t.as_chunks().0.iter();
                 let t: Option<String> = c.map(|x| char::from_u32(u32::from_le_bytes(*x))).collect();
                 Some(t?.trim_end_matches('\0').to_string())
             };
-            let n = count.unwrap_or(0);
-            let texts = match wide.unwrap_or(0) {
-                0 => vec![Some(String::new()); n],
+            let texts = match wide {
+                0 => vec![Some(String::new()); count],
                 w => v.chunks_exact(w).map(one).collect(),
             };
             let texts: Option<Vec<String>> = texts.into_iter().collect();
@@ -306,7 +325,9 @@ fn header(text: &str) -> Option<(String, bool, Vec<usize>)> {
     let shape = after("shape")?.strip_prefix('(')?;
     let shape = shape[..shape.find(')')?].split(',').map(str::trim);
     let shape = shape.filter(|n| !n.is_empty()).map(|n| n.parse().ok());
-    Some((descr.to_string(), fortran, shape.collect::<Option<_>>()?))
+    let shape: Vec<usize> = shape.collect::<Option<_>>()?;
+    // As many as numpy took before 2.0.
+    (shape.len() <= 32).then(|| (descr.to_string(), fortran, shape))
 }
 
 /// From first index fastest to last index fastest.
@@ -336,6 +357,14 @@ mod tests {
         include_bytes!("../../tests/fixtures/numpy_compressed.npz"),
     ];
 
+    fn read(b: &[u8], wanted: &dyn Fn(&str) -> bool, most: usize) -> Result<Vec<Array>, String> {
+        let npz = Npz::open(b)?;
+        let names = npz.names.iter().filter(|n| wanted(n));
+        names
+            .map(|n| npz.get(n, most).map(|a| a.unwrap()))
+            .collect()
+    }
+
     fn array(name: &str, shape: &[usize], data: Data) -> Array {
         Array {
             name: name.into(),
@@ -354,7 +383,7 @@ mod tests {
     }
 
     fn known(name: &str) -> bool {
-        name != "extra"
+        !matches!(name, "extra" | "a_t")
     }
 
     #[test]
@@ -369,8 +398,8 @@ mod tests {
         // The arrays of the fixture that are stored as we write them, byte for byte.
         let stored = |name: &str| {
             let all = directory(FILES[0]).unwrap();
-            let e = all.into_iter().find(|e| e.name == name).unwrap();
-            e.packed.to_vec()
+            let e = all.into_iter().find(|e| e.0 == name).unwrap();
+            e.1.packed.to_vec()
         };
         let eye = array("a_eye", &[2], Data::F32(vec![0.0, 1.0]));
         assert!(npy(&eye).unwrap() == stored("a_eye.npy"));
@@ -392,11 +421,13 @@ mod tests {
             ),
             array("names", &[2], text(&["H\u{e9}", "abc"])),
             array("a_eye", &[2], Data::F32(vec![0.0, 1.0])),
-            array("a_t", &[1, 3], Data::I32(vec![0, 1, 2])),
             array("one", &[], text(&["text"])),
         ];
         for b in FILES {
-            assert_eq!(read(b, &known).unwrap(), want);
+            assert_eq!(read(b, &known, 12).unwrap(), want);
+            assert!(read(b, &known, 11)
+                .unwrap_err()
+                .contains("a_c: more than 11"));
         }
     }
 
@@ -410,16 +441,18 @@ mod tests {
             array("one", &[], text(&[""])),
         ];
         let b = write(&all).unwrap();
-        assert_eq!(read(&b, &|_| true).unwrap(), all);
+        assert_eq!(read(&b, &|_| true, MOST).unwrap(), all);
         assert!(b == write(&all).unwrap(), "twice the same bytes");
-        assert_eq!(read(&write(&[]).unwrap(), &|_| true).unwrap(), []);
+        assert_eq!(read(&write(&[]).unwrap(), &|_| true, MOST).unwrap(), []);
     }
 
     #[test]
     fn a_wanted_one_of_another_type_is_named() {
         for b in FILES {
-            let e = read(b, &|n| n == "extra").unwrap_err();
+            let e = read(b, &|n| n == "extra", MOST).unwrap_err();
             assert!(e.contains("extra") && e.contains("<c8"), "{e}");
+            let e = read(b, &|n| n == "a_t", MOST).unwrap_err();
+            assert!(e.contains("a_t") && e.contains("<i8"), "{e}");
         }
     }
 
@@ -451,23 +484,35 @@ mod tests {
         format!("{{'descr': '{descr}', 'fortran_order': {fortran}, 'shape': {shape}, }}\n")
     }
 
+    /// Little in the file, much in memory.
     #[test]
-    fn int64_is_read_when_it_fits() {
-        let of = |v: i64| {
-            read(
-                &made(&head("<i8", "False", "(1,)"), &v.to_le_bytes()),
-                &|_| true,
-            )
-        };
-        assert_eq!(of(-5).unwrap()[0].data, Data::I32(vec![-5]));
-        assert!(of(1 << 31).unwrap_err().contains("int32"));
+    fn a_small_file_stays_small() {
+        let shape = "1, ".repeat(33);
+        let of =
+            |descr, shape: &str| read(&made(&head(descr, "True", shape), &[0; 4]), &|_| true, 100);
+        assert!(of("<f4", &format!("({shape})"))
+            .unwrap_err()
+            .contains("header"));
+        assert!(of("<f4", &format!("({})", &shape[3..])).is_ok());
+        assert!(of("<U0", "(101,)").unwrap_err().contains("more than 100"));
+        assert!(of("<U1", "(1,)").is_ok());
+        let wide = "x".repeat(1 << 20);
+        let texts = vec![&wide[..]; 65];
+        assert!(npy(&array("a", &[65], text(&texts))).is_err());
+    }
+
+    /// Without the flag numpy takes it for another name.
+    #[test]
+    fn a_name_beyond_ascii_says_so() {
+        let of = |name: &str| write(&[array(name, &[0], text(&[]))]).unwrap();
+        assert_eq!((of("H\u{e9}")[7], of("He")[7]), (8, 0));
     }
 
     #[test]
     fn fortran_order_of_three_dimensions() {
         let body: Vec<u8> = (0..24i32).flat_map(i32::to_le_bytes).collect();
         let b = made(&head("<i4", "True", "(2, 3, 4)"), &body);
-        let Data::I32(v) = &read(&b, &|_| true).unwrap()[0].data else {
+        let Data::I32(v) = &read(&b, &|_| true, MOST).unwrap()[0].data else {
             panic!()
         };
         // Value (i, j, k) is i + 2 j + 6 k.
@@ -478,16 +523,16 @@ mod tests {
     #[test]
     fn cut_and_garbled_files_are_errors() {
         for b in FILES {
-            let whole = read(b, &known).unwrap();
+            let whole = read(b, &known, MOST).unwrap();
             for n in 0..b.len() {
-                assert!(read(&b[..n], &known).is_err(), "the first {n} bytes");
+                assert!(read(&b[..n], &known, MOST).is_err(), "the first {n} bytes");
             }
             let start = number(b, b.len() - 6, 4).unwrap();
             for i in start..b.len() {
                 for bit in 0..8 {
                     let mut c = b.to_vec();
                     c[i] ^= 1 << bit;
-                    if let Ok(got) = read(&c, &known) {
+                    if let Ok(got) = read(&c, &known, MOST) {
                         assert_eq!(got, whole, "byte {i}, bit {bit}");
                     }
                 }
@@ -501,12 +546,18 @@ mod tests {
         let ones = 1f32.to_le_bytes();
         let at = b.windows(4).position(|w| w == ones).unwrap();
         b[at] = 1;
-        assert!(read(&b, &known).unwrap_err().contains("damaged"));
+        assert!(read(&b, &known, MOST).unwrap_err().contains("damaged"));
     }
 
     #[test]
     fn a_header_that_promises_too_much_is_an_error() {
-        let of = |descr, shape| read(&made(&head(descr, "False", shape), &[0; 10]), &|_| true);
+        let of = |descr, shape| {
+            read(
+                &made(&head(descr, "False", shape), &[0; 10]),
+                &|_| true,
+                MOST,
+            )
+        };
         for (descr, shape) in [
             ("<f4", "(4000000000, 4)"),
             ("<f4", "(67108865,)"),
@@ -515,7 +566,7 @@ mod tests {
             ("<U4611686018427387904", "(4,)"),
         ] {
             let e = of(descr, shape).unwrap_err();
-            assert!(e.contains("64 million"), "{descr} {shape}: {e}");
+            assert!(e.contains("more than 67108864"), "{descr} {shape}: {e}");
         }
         assert!(of("<f4", "(67108864,)").unwrap_err().contains("its shape"));
         assert!(of("<U0", "(1000000000,)").is_err());
@@ -540,6 +591,6 @@ mod tests {
                 b[i + 2] = b'v';
             }
         }
-        assert!(read(&b, &|_| true).unwrap_err().contains("twice"));
+        assert!(read(&b, &|_| true, MOST).unwrap_err().contains("twice"));
     }
 }

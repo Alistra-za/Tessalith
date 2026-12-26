@@ -39,6 +39,13 @@ fn to(out: PathBuf) -> WriteTo {
     }
 }
 
+fn read(b: &[u8]) -> Vec<Array> {
+    let npz = npz::Npz::open(b).unwrap();
+    let all = npz.names.iter();
+    all.map(|n| npz.get(n, npz::MOST).unwrap().unwrap())
+        .collect()
+}
+
 /// The arrays of one mesh, and its row.
 fn exported(b: &[u8]) -> (Vec<Array>, Row) {
     let d = tempfile::tempdir().unwrap();
@@ -46,7 +53,7 @@ fn exported(b: &[u8]) -> (Vec<Array>, Row) {
     let (_, mut rows) = run(&[nif], &to(d.path().join("out"))).unwrap();
     let row = rows.remove(0);
     let arrays = match std::fs::read(d.path().join("out/a.npz")) {
-        Ok(b) => npz::read(&b, &|_| true).unwrap(),
+        Ok(b) => read(&b),
         Err(_) => vec![],
     };
     (arrays, row)
@@ -186,19 +193,23 @@ fn a_mesh_becomes_arrays() {
     assert_eq!(texts(&mut a, "source"), [hash]);
 }
 
+fn triangle(name: i32) -> Vec<u8> {
+    let w = scenes::avobj(scenes::net(name)).fs(&[0.0; 4]);
+    let w = w.i32(-1).i32(-1).i32(-1).u64((1 << 44) | 4);
+    let w = w
+        .u16(1)
+        .u16(3)
+        .u32(3 * 16 + 6)
+        .fs(&[0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
+    w.u16(0).u16(1).u16(2).u32(0).0
+}
+
 /// Shapes of these names, each a triangle.
 fn triangles(names: &[&str]) -> Vec<u8> {
     let mut n = Nif::new(100);
     for name in names {
         let name = n.string(name);
-        let w = scenes::avobj(scenes::net(name)).fs(&[0.0; 4]);
-        let w = w.i32(-1).i32(-1).i32(-1).u64((1 << 44) | 4);
-        let w = w
-            .u16(1)
-            .u16(3)
-            .u32(3 * 16 + 6)
-            .fs(&[0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0]);
-        n.block("BSTriShape", w.u16(0).u16(1).u16(2).u32(0).0);
+        n.block("BSTriShape", triangle(name));
     }
     n.bytes()
 }
@@ -305,7 +316,7 @@ fn a_shape_that_cannot_be_exported_is_named() {
     let (a, row) = exported(&n.bytes());
     assert!(a.is_empty());
     assert!(why(&row).starts_with("Strip: is made of strips"), "{row:?}");
-    // Beside one that can: the file is written, and the other told. Particle systems are neither.
+    // Particle systems are no meshes.
     let (a, row) = exported(&fixture("TestNifFile_Animated_LE.nif"));
     let Row::Export {
         shapes, skipped, ..
@@ -596,4 +607,118 @@ fn what_an_npz_cannot_go_with_is_a_usage_error() {
     {
         assert!(is_usage(r), "{i}");
     }
+}
+
+/// 40 KB of file, a gigabyte in memory: refused by its size, before it is unpacked.
+#[test]
+fn an_array_larger_than_the_mesh_is_not_unpacked() {
+    let b = coloured();
+    let (mut a, _) = exported(&b);
+    let c = array(&mut a, "cylinder_1_c");
+    c.shape = vec![b.len() + 1];
+    c.data = Data::F32(vec![0.0; b.len() + 1]);
+    let (row, _) = given(&b, &a);
+    let want = format!("cylinder_1_c: more than {} values", b.len());
+    assert!(why(&row).contains(&want), "{row:?}");
+    let (mut a, _) = exported(&b);
+    // Another text in `source` is a note, however long.
+    let s = array(&mut a, "source");
+    (s.shape, s.data) = (vec![], Data::Text(vec!["x".repeat(65)]));
+    let (row, _) = given(&b, &a);
+    assert_eq!(
+        (state(&row).0, state(&row).1.len()),
+        (&SetState::Unchanged, 1)
+    );
+}
+
+/// Root (0), "Low" (1) at 5 units up with "A" (2), and "B" (3) under the root.
+fn tree() -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let names = ["Root", "Low", "A", "B"].map(|s| n.string(s));
+    n.block("NiNode", scenes::node(names[0], &[], &[1, 3]));
+    let mut low = scenes::node(names[1], &[], &[2]);
+    low[24..28].copy_from_slice(&5f32.to_le_bytes());
+    n.block("NiNode", low);
+    for name in &names[2..] {
+        n.block("BSTriShape", triangle(*name));
+    }
+    n.bytes()
+}
+
+fn skipped(r: &Row) -> &[String] {
+    match r {
+        Row::Export { skipped, .. } => skipped,
+        r => panic!("{r:?}"),
+    }
+}
+
+/// The count of extra data, which is behind the name.
+fn broken(b: &[u8], block: usize) -> Vec<u8> {
+    let at = nif::header::Header::parse(b).unwrap().offsets[block];
+    let mut b = b.to_vec();
+    b[at + 4..at + 8].copy_from_slice(&[0xFF; 4]);
+    b
+}
+
+#[test]
+fn what_can_not_be_read_is_named() {
+    let b = tree();
+    let (mut a, row) = exported(&b);
+    assert_eq!(skipped(&row), Vec::<String>::new());
+    assert_eq!(floats(&mut a, "A_world")[11], 5.0);
+    let (mut a, row) = exported(&broken(&b, 3));
+    assert_eq!(texts(&mut a, "names"), ["A"]);
+    assert!(skipped(&row).len() == 1 && skipped(&row)[0].starts_with("block 3: a shape"));
+    let (mut a, row) = exported(&broken(&b, 1));
+    assert!(skipped(&row)[0].starts_with("block 1: a node"), "{row:?}");
+    assert_eq!(texts(&mut a, "nodes"), ["Root"]);
+    // A skeleton keeps its other nodes.
+    let mut n = Nif::new(100);
+    let names = ["Root", "Arm"].map(|s| n.string(s));
+    n.block("NiNode", scenes::node(names[0], &[], &[1]));
+    n.block("NiNode", scenes::node(names[1], &[], &[]));
+    let (mut a, row) = exported(&broken(&n.bytes(), 1));
+    assert!(skipped(&row)[0].starts_with("block 1: a node"), "{row:?}");
+    assert_eq!(texts(&mut a, "nodes"), ["Root"]);
+    // Nothing is left: no file.
+    let (a, row) = exported(&broken(&broken(&b, 2), 3));
+    assert!(
+        a.is_empty() && why(&row).starts_with("block 2: a shape"),
+        "{row:?}"
+    );
+}
+
+/// "S#1" says which block it was, and a tool may have given the blocks other numbers.
+#[test]
+fn a_number_is_only_good_for_the_file_it_came_from() {
+    let b = triangles(&["S", "S", "Other"]);
+    let (whole, _) = exported(&b);
+    let colour = |name: &str| Array {
+        name: format!("{name}_c"),
+        shape: vec![3, 4],
+        data: Data::F32(vec![0.2; 12]),
+    };
+    let with = |name: &str| [whole.clone(), vec![colour(name)]].concat();
+    let later = changed(&b, &["translation=1,2,3"], &["Other"]);
+    assert!(given(&b, &with("S#1")).1.is_some());
+    assert!(why(&given(&later, &with("S#1")).0).starts_with("S#1: the NIF changed"));
+    assert!(given(&later, &with("Other")).1.is_some());
+    // The same npz once more: what a number names has the values already.
+    let once = given(&b, &with("S#1")).1.unwrap();
+    assert_eq!(state(&given(&once, &with("S#1")).0).0, &SetState::Unchanged);
+}
+
+#[test]
+fn a_name_too_long_for_an_array_is_refused() {
+    let mut b = triangles(&[&"~".repeat(150)]);
+    b.iter_mut().filter(|c| **c == b'~').for_each(|c| *c = 0xE9);
+    let names = texts(&mut exported(&b).0, "names");
+    assert_eq!(names, ["\u{e9}".repeat(150)]);
+    let long = "x".repeat(300);
+    let (_, row) = exported(&triangles(&["A", &long]));
+    assert!(why(&row).starts_with("block 1: its name"), "{row:?}");
+    let mut n = Nif::new(100);
+    let name = n.string(&long);
+    n.block("NiNode", scenes::node(name, &[], &[]));
+    assert!(why(&exported(&n.bytes()).1).contains("name of a node"));
 }

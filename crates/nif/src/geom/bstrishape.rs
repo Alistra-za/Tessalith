@@ -8,8 +8,8 @@ use crate::header::Header;
 use crate::text::lossy;
 use crate::NifError;
 
-/// Decodes one SSE tri-shape block. Skinned shapes with `Data Size == 0` take their vertices and triangles
-/// from `Skin → NiSkinInstance/BSDismemberSkinInstance → Skin Partition`.
+/// Decodes one SSE tri-shape block. Skinned shapes with `Data Size == 0`, or without triangles (a few mods left an empty
+/// copy of the vertices there), take their vertices and triangles from `Skin → NiSkinInstance/BSDismemberSkinInstance → Skin Partition`.
 pub fn read_shape(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> {
     let geo = |msg: String| NifError::Geometry {
         block: block as u32,
@@ -48,10 +48,11 @@ pub fn read_shape(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> 
     let num_tris = c.u16()? as usize; // u16 below BSVER 130
     let num_verts = c.u16()? as usize;
     let data_size = c.u32()?;
-    if data_size > 0 {
+    if data_size > 0 && (skin == -1 || num_tris > 0) {
         read_vertices(&mut c, desc, num_verts, desc.stride(), &mut m).map_err(geo)?;
         m.triangles = tris(&mut c, num_tris)?;
     } else if skin != -1 {
+        c.skip(data_size as usize)?;
         let part = skin_partition_of(h, b, skin).map_err(|e| match e {
             NifError::Geometry { block: sb, msg } => geo(format!("skin block {sb}: {msg}")),
             e => e,
