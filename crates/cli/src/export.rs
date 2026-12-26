@@ -14,7 +14,7 @@ use engine::discover::effective_output_root;
 use engine::events::{EventKind, EventSink, JsonLinesSink};
 use engine::inventory::OutputState;
 use engine::outcome::{FileKind, FileState, Omission};
-use engine::unmade::Why;
+use engine::unmade::{Unmade, Why};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -146,7 +146,7 @@ const STILL_KEPT_HINT: &str =
     "run again; --overwrite-foreign replaces a file as it is when the export looks at it, and never a link";
 
 /// What the engine's texts say about `convert`'s flags, and what holds for this command.
-const WORDS: [(&str, &str); 8] = [
+const WORDS: [(&str, &str); 12] = [
     (
         " or with --set; --accept-suggestions high takes the sure suggestions",
         "",
@@ -166,6 +166,16 @@ const WORDS: [(&str, &str); 8] = [
     ),
     (" (--ev re-encodes)", ""),
     (" (--ev re-encodes it)", ""),
+    (
+        "; --ev re-encodes it, --ev --property <words> only the matching ones",
+        "",
+    ),
+    (
+        "; --ev re-encodes them, --ev --property <words> only the matching ones",
+        "",
+    ),
+    ("; --on-existing overwrite re-encodes it", ""),
+    ("; --on-existing overwrite re-encodes them", ""),
     (NO_PBR_SETS, "no PBR sets to derive; no CM folder written"),
 ];
 
@@ -433,7 +443,13 @@ fn why(r: &ExportResult) -> Option<String> {
         };
         let of = |why| {
             let unmade = batches.iter().flat_map(|b| &b.unmade);
-            unmade.filter(|u| u.why == why).count()
+            // Each folder of an Also export names its input again. An entry that can't be read has only a reason.
+            let one = |u: &Unmade| match &u.input {
+                Some(input) => input.clone(),
+                None => u.reason.clone().into(),
+            };
+            let all: BTreeSet<PathBuf> = unmade.filter(|u| u.why == why).map(one).collect();
+            all.len()
         };
         count(of(Why::NotConverted), "texture", " without a decision");
         count(of(Why::Unreadable), "source", " that can't be read");
@@ -652,7 +668,6 @@ mod tests {
     use engine::command_wire::{RecordFailure, RESULT_SCHEMA};
     use engine::events::EngineEvent;
     use engine::outcome::FileOutcome;
-    use engine::unmade::Unmade;
     use std::io::sink;
     use std::sync::Mutex;
 
@@ -1477,6 +1492,41 @@ mod tests {
         }
     }
 
+    /// Catches a count of outputs: each folder of an Also export lists the texture again.
+    #[test]
+    fn a_texture_that_waits_in_three_folders_is_one_texture() {
+        let waits = |folder: &str| Unmade {
+            why: Why::NotConverted,
+            input: Some(r"X:\Mod\a\rock.png".into()),
+            output: Some(Path::new(OUT).join(folder).join("a/rock.dds")),
+            code: None,
+            reason: "no type".into(),
+        };
+        let phase = |phase, folder| {
+            let unmade = vec![waits(folder)];
+            (phase, BatchSummary { unmade, ..nine() })
+        };
+        let also = AlsoSummary {
+            phases: vec![
+                phase(Phase::Pbr, "PBR"),
+                phase(Phase::Vanilla, "Vanilla"),
+                phase(Phase::Cm, "CM"),
+            ],
+            error: None,
+            not_run: vec![],
+            unmade: vec![],
+            ..stopped_in_vanilla()
+        };
+        let r = ExportResult {
+            exit_code: 1,
+            ..ran(RunTotals::Also(also.into()))
+        };
+        assert_eq!(
+            why(&r).unwrap(),
+            "Not everything was exported: 1 texture without a decision"
+        );
+    }
+
     /// The program names files by the whole paths it was sent. Catches a list that shows them whole, as the folder was typed
     /// `.` or `Mod`.
     #[test]
@@ -1584,6 +1634,16 @@ mod tests {
             ..nine()
         };
         check(&words(done_line(false, &kept, 0)));
+        // The lines of a run after an update of Tessalith; `engine::api`'s tests pin those for more than one output.
+        for (n, them) in [("1 output was", "it"), ("2 outputs were", "them")] {
+            let older = format!("{n} written by an older encode version and kept (bc7 2)");
+            let ev =
+                format!("; --ev re-encodes {them}, --ev --property <words> only the matching ones");
+            assert_eq!(words(older.clone() + &ev), older);
+            let higher = format!("{n} encoded at a higher quality target than asked and kept");
+            let again = format!("; --on-existing overwrite re-encodes {them}");
+            assert_eq!(words(higher.clone() + &again), higher);
+        }
 
         let d = tempfile::tempdir().unwrap();
         image::RgbImage::new(8, 8)
