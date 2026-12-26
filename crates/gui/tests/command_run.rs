@@ -958,6 +958,57 @@ fn a_source_behind_a_link_outlives_every_answer() {
     }
 }
 
+/// `n` PBR sets, each with a normal its entry needs and a slot path that has no file: what a dry run of the whole command
+/// folds and compares, ids and job keys.
+fn work(n: usize) -> u64 {
+    use std::fmt::Write;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let px = image::RgbImage::from_fn(4, 4, |x, y| image::Rgb([x as u8 * 60, y as u8 * 60, 9]));
+    std::fs::create_dir_all(root.join("new")).unwrap();
+    let (mut files, mut sets) = (String::new(), String::new());
+    for i in 0..n {
+        for (suffix, subtype) in [("", "pbr_albedo"), ("_n", "pbr_normal")] {
+            let name = format!("new/r{i:04}{suffix}.png");
+            px.save(root.join(&name)).unwrap();
+            writeln!(files, "[files.\"{name}\"]\nsubtype = \"{subtype}\"").unwrap();
+            writeln!(files, "allow = [\"DIM-SMALL\"]").unwrap();
+        }
+        writeln!(sets, "[[sets]]\nid = \"new/r{i:04}\"\nshader = \"pbr\"").unwrap();
+        writeln!(sets, "slot1 = 'textures\\old\\r{i:04}.dds'").unwrap();
+    }
+    std::fs::write(root.join("sdc.toml"), files).unwrap();
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    crate::slot_follow::store_scan(&mut model(), d.path(), true, &[]);
+    let req = ExportRequest {
+        out: Some(d.path().join("out")),
+        dry_run: true,
+        accept_questions: true,
+        ..request(&root)
+    };
+    let done = || engine::sets::id_folds() + sdc_gui::model::pbr_export::key_folds();
+    let before = done();
+    let r = scanned(d.path(), &req);
+    let done = done() - before;
+    assert_eq!(r.blocks, [], "guard");
+    let paths = r.questions.iter().filter(|q| q.text.contains("no file at"));
+    let written = r.entries.iter().filter(|e| e.entry.is_some());
+    assert_eq!(
+        (paths.count(), written.count(), r.exit_code),
+        (n, n, 0),
+        "guard"
+    );
+    done
+}
+
+/// Catches a search through every row for every texture an entry needs, and one through every set for every answer.
+#[test]
+fn a_dry_run_of_many_sets_is_linear() {
+    let (few, many) = (work(100), work(1_000));
+    eprintln!("{few} at 100 sets, {many} at 1,000");
+    assert!(many <= few * 11, "{few} at 100, {many} at 1,000");
+}
+
 /// Exit 0, each file with its set, and every event as the engine gave it. The second run finds all of it up to date: what
 /// the first one wrote is recorded. Catches a list from the engine's counts alone, a row without its set, and a project
 /// file that is saved.

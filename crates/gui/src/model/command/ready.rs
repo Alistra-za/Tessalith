@@ -268,7 +268,7 @@ fn contents(
     go_on()?;
     if let Some(p) = pbr_export::prepare_for(m, true) {
         let recorded: BTreeMap<_, _> = seen.json.iter().map(|f| (&f.path, &f.recorded)).collect();
-        let sources = m.dds_sources();
+        let (sources, ran) = (m.dds_sources(), pbr_export::Ran::new(&run.rows));
         for (src, dst, owner_key, _) in &p.copies {
             go_on()?;
             let ours = |sha: &str| (recorded.get(dst)).is_some_and(|r| r.as_deref() == Some(sha));
@@ -276,7 +276,7 @@ fn contents(
                 Content::Known(Due::Not(why))
             } else if let Some(why) = run.decided([src.as_path()]) {
                 Content::Run(why)
-            } else if let Err(why) = pbr_export::copy_ok(&p, &run.rows, owner_key, src, &exists) {
+            } else if let Err(why) = pbr_export::copy_ok(&p, &ran, owner_key, src, &exists) {
                 Content::Known(Due::Not(why))
             } else if changes(src) {
                 Content::New(format!("{} is written first, then copied", name(src)))
@@ -294,7 +294,7 @@ fn contents(
             .iter()
             .flat_map(|(_, d, _)| pbr_export::files_of(d));
         let decided = files.find_map(|f| run.decided([f]));
-        let ok = pbr_export::entries_ok(&p, &run.rows, &exists);
+        let ok = pbr_export::entries_ok(&p, &ran, &exists);
         let mut omitted = vec![];
         let text = pbr_export::json_text(&p, &ok, &mut vec![], Some(&mut omitted));
         let written = p.entries.iter().zip(&ok).filter(|(_, ok)| ok.is_ok());

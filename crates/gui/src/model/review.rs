@@ -993,7 +993,7 @@ impl AppModel {
                 }
             } else if let Ok((text, _)) = pbr_export::json_text(
                 p,
-                &pbr_export::entries_ok(p, &[], &|f| f.is_file()),
+                &pbr_export::entries_ok(p, &pbr_export::Ran::new(&[]), &|f| f.is_file()),
                 &mut vec![],
                 None,
             ) {

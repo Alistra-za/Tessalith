@@ -21,10 +21,10 @@ use crate::sets_doc::{intended_line, SetEntry};
 use engine::config::Target;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::pack::plan::refused_name;
-use engine::sets::{same_id, OutputKey};
+use engine::sets::{fold_id, same_id, OutputKey};
 use engine::sources::Sources;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -821,6 +821,17 @@ pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
         !doc.zip(mark).is_some_and(|(d, mark)| d.is_intended(&mark))
     };
     let mut asks: Vec<ExportIssue> = pitfall_asks(m).iter().filter(open).cloned().collect();
+    let entries = doc.map(|d| d.entries());
+    let links = |e: &'_ SetEntry| -> Vec<(String, u8)> {
+        (e.slot_links.keys())
+            .map(|n| (fold_id(&e.id), *n))
+            .collect()
+    };
+    let linked: HashSet<_> = entries
+        .iter()
+        .flat_map(|all| all.iter())
+        .flat_map(links)
+        .collect();
     let rows = super::bottom::problems(m);
     asks.extend(super::bottom::questions(&rows).map(|p| {
         let mut ask = general(p.text.clone(), "");
@@ -831,11 +842,7 @@ pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
         if let (Some(Fix::UsePath(id, n, offer, _)), Some(mark)) = (&p.fix, &p.mark) {
             let mut slot = format!("set slot{n} = {}", toml_text(&offer.now));
             // It says nothing while its path is another one, and would count again.
-            let old = |e: &SetEntry| same_id(&e.id, id) && e.slot_links.contains_key(n);
-            if m.sets_doc
-                .as_ref()
-                .is_some_and(|d| d.entries().iter().any(old))
-            {
+            if linked.contains(&(fold_id(id), *n)) {
                 slot = format!("{slot} and remove its line slot{n} from [sets.slot_links]");
             }
             ask.toml = format!(
@@ -1199,28 +1206,58 @@ pub(super) fn dep_ok(
     output: &Path,
     slot_file: Option<&Path>,
 ) -> Result<(), String> {
-    dep_ok_with(p, rows, key, output, slot_file, &|f| f.is_file())
+    dep_ok_with(p, &Ran::new(rows), key, output, slot_file, &|f| f.is_file())
+}
+
+/// The rows of a run by job key, of which upper and lower case are one (ASCII). The first row of a key counts.
+pub(super) struct Ran<'a>(HashMap<String, &'a RowState>);
+
+impl<'a> Ran<'a> {
+    pub(super) fn new(rows: &'a [Row]) -> Self {
+        let mut all = HashMap::new();
+        for r in rows {
+            all.entry(folded_key(&r.job_key)).or_insert(&r.state);
+        }
+        Ran(all)
+    }
+}
+
+fn folded_key(key: &str) -> String {
+    #[cfg(feature = "test-hooks")]
+    KEY_FOLDS.with(|n| n.set(n.get() + 1));
+    key.to_ascii_lowercase()
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static KEY_FOLDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: the job keys folded on this thread so far.
+#[cfg(feature = "test-hooks")]
+pub fn key_folds() -> u64 {
+    KEY_FOLDS.with(std::cell::Cell::get)
 }
 
 /// `dep_ok` with `exists` for the files on disk: a dry run counts those the run would make.
 fn dep_ok_with(
     p: &PendingJson,
-    rows: &[Row],
+    ran: &Ran,
     key: &str,
     output: &Path,
     slot_file: Option<&Path>,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
-    if let Some(r) = rows.iter().find(|r| r.job_key.eq_ignore_ascii_case(key)) {
+    if let Some(state) = ran.0.get(&folded_key(key)) {
         if !matches!(
-            r.state,
+            state,
             RowState::Done { .. }
                 | RowState::Copied(_)
                 | RowState::UpToDate
                 | RowState::CheckFailed
                 | RowState::Kept
         ) {
-            return Err(r.state.label());
+            return Err(state.label());
         }
         if slot_file.is_none() {
             return Ok(());
@@ -1236,21 +1273,21 @@ fn dep_ok_with(
 /// Whether the texture `src` may be copied, by the row of its owner `owner_key`; one made outside the run has none.
 pub(super) fn copy_ok(
     p: &PendingJson,
-    rows: &[Row],
+    ran: &Ran,
     owner_key: &str,
     src: &Path,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
     match owner_key {
         "" => Ok(()),
-        key => dep_ok_with(p, rows, key, src, None, exists),
+        key => dep_ok_with(p, ran, key, src, None, exists),
     }
 }
 
 /// Whether the PGPatcher JSON gets the entry `e`, or which of its `deps` keeps it out.
 fn entry_ok(
     p: &PendingJson,
-    rows: &[Row],
+    ran: &Ran,
     deps: &[JsonDependency],
     e: &EntryInput,
     exists: &dyn Fn(&Path) -> bool,
@@ -1265,7 +1302,7 @@ fn entry_ok(
             }
         }
         let slot_file = d.slot_file.as_deref();
-        dep_ok_with(p, rows, &d.job_key, &d.output, slot_file, exists)
+        dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)
     })
 }
 
@@ -1355,7 +1392,7 @@ pub fn copy_files(
 ) -> Vec<std::path::PathBuf> {
     use super::export::{NotWrittenRow, RowKind};
     use engine::publish::{publish, NotWrittenReason, Outcome};
-    let mut done = vec![];
+    let (ran, mut done) = (Ran::new(rows), vec![]);
     for (src, dst, owner_key, set) in &p.copies {
         let outcome = |state| FileOutcome::new(FileKind::Copy, Some(set), dst, state);
         let failed = |fin: &mut Finishing, why: String| {
@@ -1366,7 +1403,7 @@ pub fn copy_files(
             ));
             fin.files.push(outcome(FileState::Failed).because(why));
         };
-        if let Err(why) = copy_ok(p, rows, owner_key, src, &|f| f.is_file()) {
+        if let Err(why) = copy_ok(p, &ran, owner_key, src, &|f| f.is_file()) {
             failed(fin, why);
             continue;
         }
@@ -1415,13 +1452,13 @@ pub fn copy_files(
     done
 }
 
-/// [`entry_ok`] of each of `p.entries`, after a run with these `rows`. `exists`: a file is on disk by then.
+/// [`entry_ok`] of each of `p.entries`, after a run with these rows. `exists`: a file is on disk by then.
 pub(super) fn entries_ok(
     p: &PendingJson,
-    rows: &[Row],
+    ran: &Ran,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Vec<Result<(), String>> {
-    let ok = |(_, deps, e): &(_, Vec<_>, _)| entry_ok(p, rows, deps, e, exists);
+    let ok = |(_, deps, e): &(_, Vec<_>, _)| entry_ok(p, ran, deps, e, exists);
     p.entries.iter().map(ok).collect()
 }
 
@@ -1507,7 +1544,7 @@ pub fn finish(
     fin: &mut Finishing,
 ) -> Finish {
     use engine::publish::{publish, Claim, Outcome};
-    let ok = entries_ok(p, rows, &|f| f.is_file());
+    let ok = entries_ok(p, &Ran::new(rows), &|f| f.is_file());
     let omitted = Some(&mut fin.omissions);
     let (text, kept) = match json_text(p, &ok, &mut fin.notes, omitted) {
         Ok(t) => t,
