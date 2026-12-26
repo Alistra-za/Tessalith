@@ -244,5 +244,6 @@ fn only_what_was_changed_since_is_kept() {
     }
     let r = p.export(&["-o", "out", "--overwrite-foreign"]);
     assert_eq!(r.exit_code, 0, "{r:#?}");
-    p.same();
+    // The replaced file has a second record.
+    p.same_files(true);
 }

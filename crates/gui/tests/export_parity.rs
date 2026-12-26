@@ -173,8 +173,9 @@ impl Pair {
         result(self.command("h", more).output().unwrap())
     }
 
-    /// The export folder of a side and the project's hash records, by path; of a manifest the last record of each file.
-    fn files(&self, side: &str) -> BTreeMap<String, Vec<u8>> {
+    /// The export folder of a side and the project's hash records, by path; of a manifest its records in their own order, or
+    /// with `last` the last one of each file.
+    fn files(&self, side: &str, last: bool) -> BTreeMap<String, Vec<u8>> {
         let at = self.at.join(side);
         let whole = at.to_str().unwrap().replace('\\', "/");
         let records = self.root(side).join("_sdc/generated.json");
@@ -190,9 +191,15 @@ impl Pair {
                     .into();
             } else if p.ends_with("_sdc/manifest.jsonl") {
                 let lines = std::str::from_utf8(&bytes).unwrap().lines().map(line);
-                let last: BTreeMap<String, Value> =
-                    lines.map(|v| (v["output"].to_string(), v)).collect();
-                bytes = serde_json::to_string_pretty(&last).unwrap().into();
+                let mut lines: Vec<Value> = lines.collect();
+                if last {
+                    let by_file = lines.into_iter().map(|v| (v["output"].to_string(), v));
+                    lines = by_file.collect::<BTreeMap<_, _>>().into_values().collect();
+                }
+                // The workers of a run append in any order.
+                let mut all: Vec<_> = lines.iter().map(|v| format!("{v:#}")).collect();
+                all.sort();
+                bytes = all.join("\n").into();
             }
             let name = p.strip_prefix(&at).unwrap().to_string_lossy();
             (name.replace('\\', "/"), bytes)
@@ -203,7 +210,13 @@ impl Pair {
     /// Both sides hold the same files with the same bytes.
     #[track_caller]
     pub(crate) fn same(&self) {
-        let (theirs, ours) = (self.files("w"), self.files("h"));
+        self.same_files(false);
+    }
+
+    /// `last`: the sides may have recorded a file a different number of times.
+    #[track_caller]
+    pub(crate) fn same_files(&self, last: bool) {
+        let (theirs, ours) = (self.files("w", last), self.files("h", last));
         let names = |f: &BTreeMap<String, Vec<u8>>| f.keys().cloned().collect::<Vec<_>>();
         assert_eq!(names(&ours), names(&theirs), "left: the command's");
         for (name, own) in &ours {
@@ -219,7 +232,7 @@ impl Pair {
 
     /// The files an export made on a side, below its export folder and without Tessalith's own.
     pub(crate) fn made(&self, side: &str) -> BTreeSet<String> {
-        let all = self.files(side).into_keys();
+        let all = self.files(side, false).into_keys();
         let all = all.filter_map(|p| Some(p.strip_prefix("out/")?.to_string()));
         all.filter(|p| !p.contains("_sdc/")).collect()
     }
@@ -291,8 +304,6 @@ fn same_files(open: impl FnOnce(&Path) -> AppModel, asks: bool, expect: &[&str])
         assert!(made.contains(*name), "no {name} in {made:#?}");
     }
     p.same();
-    let [lines, theirs] = ["h", "w"].map(|side| records(&p.out(side)).len());
-    assert_eq!(lines, theirs, "`same` takes the last record of a file");
 
     let writes = |s: &OutputState| {
         matches!(
@@ -533,7 +544,8 @@ fn outputs_of_an_older_version() {
     assert!(records(&p.out("h")).len() > lines, "guard: it encoded");
     assert_eq!((old("h"), old("w")), ([].into(), [].into()));
     assert_eq!(p.made("h"), first);
-    p.same();
+    // The window's tick also encodes the one file that was not old.
+    p.same_files(true);
 }
 
 /// Waits until the program held at `<folder>/reached` is there.
