@@ -237,7 +237,12 @@ pub fn add_node(b: &[u8], n: &NewNode) -> Result<Changed, Refused> {
         let of = schema::read(&h, b, graph, usize::MAX).unwrap_or_default();
         let file = of.iter().find(|n| n.name == "Behaviour Graph File");
         let file = file.and_then(|n| schema::text(&h.strings, n));
-        let nodes = held.iter().filter(|c| is_a(h.kind(**c as usize), "NiNode"));
+        // It finds a node by its name.
+        let by_name = |c: &&i32| {
+            let c = **c as usize;
+            is_a(h.kind(c), "NiNode") && !name_of(&h, b, c).is_empty()
+        };
+        let nodes = held.iter().filter(by_name);
         notes.extend(nodes.map(|c| Note::Behaviour {
             file: file.clone().unwrap_or_default(),
             child: lossy(&name_of(&h, b, *c as usize)),
