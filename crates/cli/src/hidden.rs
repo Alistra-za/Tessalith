@@ -1,14 +1,13 @@
 //! Runs one command in the `tessalith.exe` beside `sdc.exe`, without a window (Note PX). It knows nothing of what a command
 //! does: `find` the program, `run` a command with it, and get that command's result.
+use crate::version_info::resource;
 use engine::api::CancelToken;
 use engine::command_wire::{
     read_frame, write_frame, Command, CommandResult, FromProgram, ToProgram, PROTOCOL,
 };
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
@@ -16,10 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Storage::FileSystem::{
-    GetFileVersionInfoExW, GetFileVersionInfoSizeExW, VerQueryValueW, FILE_SHARE_READ,
-    FILE_VER_GET_NEUTRAL,
-};
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -116,40 +112,6 @@ fn check(name: Option<&str>, version: Option<&str>, protocol: Option<&str>) -> R
         Some(p) if p == PROTOCOL.to_string() => Ok(()),
         Some(p) => Err(format!("has protocol {p}, and this sdc.exe has {PROTOCOL}")),
     }
-}
-
-fn wide(s: &OsStr) -> Vec<u16> {
-    s.encode_wide().chain([0]).collect()
-}
-
-/// The texts `names` of the version resource in the block `winres::embed` writes; `None` for one that is not there.
-fn resource<const N: usize>(path: &Path, names: [&str; N]) -> [Option<String>; N] {
-    let file = wide(path.as_os_str());
-    let mut unused = 0;
-    // SAFETY: `file` ends with its zero, and `unused` is a live u32.
-    let size =
-        unsafe { GetFileVersionInfoSizeExW(FILE_VER_GET_NEUTRAL, file.as_ptr(), &mut unused) };
-    // The structures in it are aligned to 32 bits.
-    let mut block = vec![0u32; (size as usize).div_ceil(4)];
-    let to = block.as_mut_ptr().cast();
-    // SAFETY: `file` ends with its zero, and `to` has room for `size` bytes.
-    let read = size > 0
-        && unsafe { GetFileVersionInfoExW(FILE_VER_GET_NEUTRAL, file.as_ptr(), 0, size, to) } != 0;
-    // SAFETY: any two u16 are a valid view of a u32.
-    let (_, units, _) = unsafe { block.align_to::<u16>() };
-    names.map(|name| {
-        let key = wide(OsStr::new(&format!(r"\StringFileInfo\040904B0\{name}")));
-        let (mut at, mut len) = (std::ptr::null_mut(), 0);
-        // SAFETY: `block` holds what `GetFileVersionInfoExW` read, `key` ends with its zero, and the other two are live.
-        let found = read
-            && unsafe { VerQueryValueW(block.as_ptr().cast(), key.as_ptr(), &mut at, &mut len) }
-                != 0;
-        // The place and the length come from the file, so they are taken as an offset into `units`, which checks both.
-        let from = (at as usize).checked_sub(units.as_ptr() as usize)? / 2;
-        let text = units.get(from..).filter(|_| found)?.iter().copied();
-        let text: Vec<u16> = text.take(len as usize).take_while(|c| *c != 0).collect();
-        String::from_utf16(&text).ok()
-    })
 }
 
 /// Ends the processes in it when its handle closes, also when `sdc` is killed.

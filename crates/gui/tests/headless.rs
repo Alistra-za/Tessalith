@@ -13,6 +13,10 @@ use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(windows)]
+#[path = "../../cli/src/version_info.rs"]
+mod version_info;
+
 /// How long the program may take for one step, on a busy machine too.
 const LIMIT: Duration = Duration::from_secs(120);
 
@@ -561,29 +565,21 @@ fn no_window_and_no_gpu_module() {
     assert!(!of_a_gpu(&modules_of(std::process::id())).is_empty());
 }
 
-/// `sdc` reads the number from the exe before it starts it.
+/// `sdc` reads these from the exe before it starts it, with this same function. Catches a protocol number that isn't the
+/// engine's, and one that is not in the version resource.
 #[cfg(windows)]
 #[test]
 fn the_resource_names_the_protocol() {
-    let exe = std::fs::read(env!("CARGO_BIN_EXE_tessalith")).unwrap();
-    let wide = |s: &str| {
-        s.encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<u8>>()
-    };
-    // A `String` of the version resource: the key with its zero, zeros up to a multiple of 4, the value with its zero.
-    let key = wide("TessalithHeadless\0");
-    let at = exe.windows(key.len()).position(|w| w == key).expect(
-        "tessalith.exe has no TessalithHeadless in its version resource. Without rc.exe of the Windows SDK the build \
-         leaves the resource out",
+    let names = ["InternalName", "ProductVersion", "TessalithHeadless"];
+    let read = version_info::resource(Path::new(env!("CARGO_BIN_EXE_tessalith")), names);
+    let protocol = PROTOCOL.to_string();
+    assert_eq!(
+        read.each_ref().map(Option::as_deref),
+        [
+            Some("tessalith"),
+            Some(env!("CARGO_PKG_VERSION")),
+            Some(&*protocol)
+        ],
+        "without rc.exe of the Windows SDK the build leaves the resource out"
     );
-    let value: Vec<u16> = exe[at + key.len()..]
-        .as_chunks()
-        .0
-        .iter()
-        .map(|b| u16::from_le_bytes(*b))
-        .skip_while(|c| *c == 0)
-        .take_while(|c| *c != 0)
-        .collect();
-    assert_eq!(String::from_utf16(&value).unwrap(), PROTOCOL.to_string());
 }

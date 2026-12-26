@@ -5,6 +5,9 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+#[path = "../src/version_info.rs"]
+mod version_info;
+
 struct Bench {
     _d: tempfile::TempDir,
     /// The temp folder with its long names: a CI runner's `TEMP` can be a short path (`RUNNER~1`).
@@ -154,6 +157,19 @@ fn an_exe_without_the_mode_is_never_started() {
     std::fs::write(&exe, "no program").unwrap();
     let says = format!("{exe} has no version information. {needs}");
     b.refuses(&["export", r"..\project"], &says);
+}
+
+/// Read as `sdc` reads the exe beside it. Catches a `sdc.exe` that says it can run a command without a window.
+#[test]
+fn sdc_has_no_protocol_in_its_resource() {
+    let names = ["InternalName", "ProductVersion", "TessalithHeadless"];
+    let read = version_info::resource(Path::new(env!("CARGO_BIN_EXE_sdc")), names);
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(
+        read.each_ref().map(Option::as_deref),
+        [Some("sdc"), Some(version), None],
+        "without rc.exe of the Windows SDK the build leaves the resource out"
+    );
 }
 
 /// `export` says the engine's texts in words of its own, and `convert` shares the code: its flags stay in its text.

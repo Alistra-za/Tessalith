@@ -49,6 +49,7 @@ mod png;
 mod summary;
 mod uv;
 mod verbs;
+mod version_info;
 
 use args::*;
 use clap::Parser;
