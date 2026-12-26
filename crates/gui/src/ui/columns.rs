@@ -664,6 +664,9 @@ pub fn textures(ui: &mut egui::Ui, model: &mut AppModel, thumbs: &mut ThumbCache
                 model.reload_changed();
             }
         });
+    } else {
+        // The fields below keep their ids, and with them the keyboard, when the row comes and goes.
+        ui.skip_ahead_auto_ids(1);
     }
     filter_row(ui, model);
     super::name_input(

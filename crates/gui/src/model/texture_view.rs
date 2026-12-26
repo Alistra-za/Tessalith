@@ -163,10 +163,13 @@ struct ListKey {
     sort: SortKey,
 }
 
-/// Lower is shown first: errors, warnings, undecided, ok (AG4).
+/// Lower is shown first: errors, warnings, undecided, ok (AG4). Warnings and questions count where the pills count them
+/// (Note HF3).
 fn status_rank(m: &AppModel, i: &TextureItem) -> u8 {
     if matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_)) {
         0
+    } else if !m.item_in_run(i) {
+        3
     } else if item_warned(m, i) {
         1
     } else if i.status == ItemStatus::NeedsDecision {
@@ -386,7 +389,7 @@ impl AppModel {
         match self.prefs.sort {
             SortKey::Name => {}
             SortKey::Size => out.sort_by_key(|&n| std::cmp::Reverse(source_size(&self.items[n]))),
-            SortKey::Status => out.sort_by_key(|&n| status_rank(self, &self.items[n])),
+            SortKey::Status => out.sort_by_cached_key(|&n| status_rank(self, &self.items[n])),
         }
         out
     }

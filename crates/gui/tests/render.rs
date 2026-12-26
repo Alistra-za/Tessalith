@@ -1,7 +1,7 @@
 use crate::support;
 use eframe::egui_wgpu::wgpu;
 use eframe::egui_wgpu::{RenderState, RendererOptions};
-use engine::config::Format;
+use engine::config::{Format, Subtype};
 use engine::image::Rgba32F;
 use engine::ops::HdrDisplay;
 use engine::session::{PreviewResult, SourcePreview};
@@ -107,6 +107,21 @@ const MIDDLE: usize = 4 * SIDE as usize + 4;
 
 /// Draws `slot` into an 8x8 target and returns its pixels as RGBA.
 fn draw(rs: &RenderState, r: &PreviewRenderer, slot: Slot, params: Params) -> Vec<[u8; 4]> {
+    let all = eframe::egui::Rect::from_min_size(
+        Default::default(),
+        eframe::egui::Vec2::splat(SIDE as f32),
+    );
+    draw_in(rs, r, slot, params, all)
+}
+
+/// [`draw`] with `at` as the viewport.
+fn draw_in(
+    rs: &RenderState,
+    r: &PreviewRenderer,
+    slot: Slot,
+    params: Params,
+    at: eframe::egui::Rect,
+) -> Vec<[u8; 4]> {
     let (device, queue) = (&rs.device, &rs.queue);
     let size = wgpu::Extent3d {
         width: SIDE,
@@ -149,7 +164,8 @@ fn draw(rs: &RenderState, r: &PreviewRenderer, slot: Slot, params: Params) -> Ve
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        r.draw(&mut pass, slot, &params, SIDE as f32);
+        pass.set_viewport(at.min.x, at.min.y, at.width(), at.height(), 0.0, 1.0);
+        r.draw(&mut pass, slot, &params, at.width());
     }
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
@@ -197,6 +213,7 @@ fn params() -> Params {
         exposure: 1.0,
         tile: 0,
         lens: 0,
+        part: WHOLE,
     }
 }
 
@@ -209,11 +226,13 @@ fn near(got: [u8; 4], want: [u8; 4]) {
     }
 }
 
-/// An encoded preview of `w` x `h` made of one mip of `block` repeated; `decoded` is what the CPU decode gives.
+/// An encoded preview of `w` x `h` made of one mip of `block` repeated, of no known type; `decoded` is what the CPU
+/// decode gives.
 fn encoded(format: Format, w: u32, h: u32, block: &[u8], decoded: [f32; 4]) -> PreviewOut {
     let blocks = (w.div_ceil(4) * h.div_ceil(4)) as usize;
     PreviewOut {
         note: None,
+        subtype: None,
         result: PreviewResult {
             rdo_skipped: false,
             source: SourcePreview {
@@ -245,7 +264,8 @@ fn bc5_shows_a_reconstructed_blue_on_both_upload_paths() {
     let block: Vec<u8> = [BC4_128, BC4_128].concat();
     let grey = 128.0 / 255.0;
     // 4x4 is a whole block: BC when the device supports it.
-    let out = encoded(Format::Bc5, 4, 4, &block, [grey, grey, 0.0, 1.0]);
+    let mut out = encoded(Format::Bc5, 4, 4, &block, [grey, grey, 0.0, 1.0]);
+    out.subtype = Some(Subtype::PbrNormal);
     let path = r.set_encoded(rs, &out);
     if r.supports_bc() {
         assert_eq!(path, UploadPath::Bc);
@@ -256,7 +276,8 @@ fn bc5_shows_a_reconstructed_blue_on_both_upload_paths() {
     let want = [128, 128, 255, 255];
     near(draw(rs, &r, Slot::Encoded, params())[MIDDLE], want);
     // 2x2 is not a multiple of 4: the CPU decode, drawn the same.
-    let out = encoded(Format::Bc5, 2, 2, &block, [grey, grey, 0.0, 1.0]);
+    let mut out = encoded(Format::Bc5, 2, 2, &block, [grey, grey, 0.0, 1.0]);
+    out.subtype = Some(Subtype::PbrNormal);
     let path = r.set_encoded(rs, &out);
     assert!(matches!(path, UploadPath::CpuDecoded(_)));
     if r.supports_bc() {
@@ -275,12 +296,43 @@ fn rg8_shows_a_reconstructed_blue_like_bc5() {
     let mut r = PreviewRenderer::new(rs);
     let grey = 128.0 / 255.0;
     // `encoded` repeats its block once per 4x4 block: 4 texels of (128, 128) each time. RG8 always takes the CPU decode.
-    let out = encoded(Format::Rg8, 4, 4, &[128; 8], [grey, grey, 0.0, 1.0]);
+    let mut out = encoded(Format::Rg8, 4, 4, &[128; 8], [grey, grey, 0.0, 1.0]);
+    out.subtype = Some(Subtype::PbrNormal);
     assert!(matches!(r.set_encoded(rs, &out), UploadPath::CpuDecoded(_)));
     near(
         draw(rs, &r, Slot::Encoded, params())[MIDDLE],
         [128, 128, 255, 255],
     );
+}
+
+/// Only a tangent-space normal has a blue to rebuild: a neutral texel of a flow map, of a two-channel data map and of a
+/// model-space normal shows the blue 0 the game samples, as the Source pane does, on both upload paths.
+#[test]
+fn a_two_channel_map_that_is_no_normal_keeps_its_blue_0() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let block: Vec<u8> = [BC4_128, BC4_128].concat();
+    let grey = 128.0 / 255.0;
+    for subtype in [
+        Some(Subtype::Flow),
+        Some(Subtype::GenericTwoChannel),
+        Some(Subtype::Msn),
+        None,
+    ] {
+        for (format, side, block) in [
+            (Format::Bc5, 4, &block[..]),
+            (Format::Bc5, 2, &block[..]),
+            (Format::Rg8, 4, &[128; 8][..]),
+        ] {
+            let mut out = encoded(format, side, side, block, [grey, grey, 0.0, 1.0]);
+            out.subtype = subtype;
+            r.set_encoded(rs, &out);
+            near(
+                draw(rs, &r, Slot::Encoded, params())[MIDDLE],
+                [128, 128, 0, 255],
+            );
+        }
+    }
 }
 
 #[test]
@@ -406,6 +458,52 @@ fn a_bc_chain_down_to_one_texel_uploads_every_mip() {
     for mip in [0.0, 1.0, 2.0, 3.0] {
         let p = Params { mip, ..params() };
         near(draw(rs, &r, Slot::Encoded, p)[MIDDLE], [128, 128, 128, 255]);
+    }
+}
+
+/// The tone map is for colour: the alpha view and the alpha mask of a float texture show the alpha it holds, on both
+/// panes (T104).
+#[test]
+fn a_tone_mapped_texture_keeps_its_alpha() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let texel = |a: f32| [4.0, 4.0, 4.0, a];
+    let view = |channel: u32, display: HdrDisplay| Params {
+        channel,
+        ..params().with_display(Some(display), false)
+    };
+    for display in [HdrDisplay::ToneMap, HdrDisplay::ToneMapEncoded] {
+        for a in [0.0, 0.5, 1.0] {
+            let src = SourcePreview {
+                first_level: 0,
+                dims: vec![(1, 1)],
+                levels: vec![Rgba32F {
+                    width: 1,
+                    height: 1,
+                    px: vec![texel(a)],
+                }],
+                display: Some(display),
+            };
+            assert!(r.set_source(rs, &SourceOut::new(src)));
+            let out = encoded(Format::Rgba16f, 4, 4, &[0; 8], texel(a));
+            r.set_encoded(rs, &out);
+            for slot in [Slot::Source, Slot::Encoded] {
+                let grey = (a * 255.0f32).round() as u8;
+                near(
+                    draw(rs, &r, slot, view(4, display))[MIDDLE],
+                    [grey, grey, grey, 255],
+                );
+                // The colour is drawn whole, whatever the alpha.
+                let rgb = draw(rs, &r, slot, view(0, display))[MIDDLE];
+                assert!(rgb[0] > 200 && rgb[3] == 255, "{slot:?} {a}: {rgb:?}");
+            }
+            // The mask: a clear texel shows the checkerboard's grey (0.35 or 0.65), an opaque one the colour.
+            let mask = draw(rs, &r, Slot::Encoded, view(5, display))[MIDDLE][0];
+            assert!(
+                if a == 0.0 { mask < 170 } else { mask > 150 },
+                "{a}: {mask}"
+            );
+        }
     }
 }
 
@@ -546,6 +644,7 @@ fn previewed_from(
     let r = s.preview(&job, 64, &CancelToken::default()).unwrap();
     PreviewOut {
         note: None,
+        subtype: Some(job.profile.subtype),
         decoded: sdc_gui::model::preview::Decoded::of(&r),
         result: r,
     }
@@ -742,6 +841,106 @@ fn the_lens_is_a_circle() {
     let px = draw(rs, &r, Slot::Heatmap, lens);
     near(px[MIDDLE], [255, 0, 0, 255]);
     near(px[0], [0, 0, 0, 0]);
+}
+
+/// A lens that hangs over the window's edge is drawn as the part inside the window: still a circle about the cursor, with
+/// its texels as large as in a whole one.
+#[test]
+fn a_lens_over_the_edge_keeps_its_centre() {
+    use eframe::egui::{pos2, vec2, Rect};
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    // Red on the left of the middle, green on the right.
+    let half = |x: usize| {
+        if x < 4 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 255, 0, 255]
+        }
+    };
+    let rgba: Vec<u8> = (0..64).flat_map(|i| half(i % 8)).collect();
+    assert!(r.set_heatmap(rs, 8, 8, &rgba));
+    let lens = Params {
+        lens: 1,
+        ..params()
+    };
+    // The window is the 8x8 target. The lens, 8 wide, hangs 2 over the right edge, then 3 over the bottom.
+    let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(8.0, 8.0));
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(2.0, 0.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    assert_eq!(cut, Rect::from_min_max(pos2(2.0, 0.0), pos2(8.0, 8.0)));
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    let at = |px: &[[u8; 4]], x: usize, y: usize| px[y * SIDE as usize + x];
+    // The colours meet at the cursor (x 6), and the corner is outside the circle.
+    near(at(&px, 5, 4), [255, 0, 0, 255]);
+    near(at(&px, 6, 4), [0, 255, 0, 255]);
+    near(at(&px, 2, 0), [0, 0, 0, 0]);
+    near(at(&px, 6, 0), [0, 255, 0, 255]);
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(0.0, 3.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    near(at(&px, 3, 7), [255, 0, 0, 255]);
+    near(at(&px, 4, 7), [0, 255, 0, 255]);
+    near(at(&px, 0, 3), [0, 0, 0, 0]);
+    near(at(&px, 0, 7), [255, 0, 0, 255]);
+    // 2 over the left edge: the cut starts inside the rect.
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(-2.0, 0.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    near(at(&px, 1, 4), [255, 0, 0, 255]);
+    near(at(&px, 2, 4), [0, 255, 0, 255]);
+    near(at(&px, 0, 0), [255, 0, 0, 255]);
+    near(at(&px, 5, 0), [0, 0, 0, 0]);
+    // 3 over the top, with the colours one above the other.
+    let rgba: Vec<u8> = (0..64).flat_map(|i| half(i / 8)).collect();
+    assert!(r.set_heatmap(rs, 8, 8, &rgba));
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(0.0, -3.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    near(at(&px, 4, 0), [255, 0, 0, 255]);
+    near(at(&px, 4, 1), [0, 255, 0, 255]);
+    near(at(&px, 0, 0), [255, 0, 0, 255]);
+    near(at(&px, 0, 4), [0, 0, 0, 0]);
+    // Off the window there is nothing to draw.
+    assert!(lens
+        .cut_to(window.translate(vec2(9.0, 0.0)), window)
+        .is_none());
+}
+
+/// 1:1 draws each texel on one pixel, also where the pixel centres lie on the texels' edges: a mip of one texel in the middle
+/// of an even pane, and an even picture in an odd one.
+#[test]
+fn one_to_one_draws_a_texel_once() {
+    use eframe::egui::{pos2, vec2, Rect};
+    let Some(rs) = render_state() else { return };
+    let mut v = sdc_gui::model::view::ViewState::default();
+    v.one_to_one(1.0);
+    for (pane, n) in [(8, 1u32), (6, 1), (7, 1), (7, 2), (7, 4), (5, 4), (8, 4)] {
+        let mut r = PreviewRenderer::new(rs);
+        let rgba: Vec<u8> = (0..n * n)
+            .flat_map(|i| [60 * (i % n) as u8 + 60, 60 * (i / n) as u8 + 60, 0, 255])
+            .collect();
+        assert!(r.set_heatmap(rs, n, n, &rgba));
+        let (uv_offset, uv_scale) = v.uv_rect([pane as f32; 2], (n, n));
+        let p = Params {
+            uv_offset,
+            uv_scale,
+            ..params()
+        };
+        let at = Rect::from_min_size(pos2(0.0, 0.0), vec2(pane as f32, pane as f32));
+        let mut drawn: Vec<_> = draw_in(rs, &r, Slot::Heatmap, p, at)
+            .into_iter()
+            .filter(|p| p[3] != 0)
+            .collect();
+        drawn.sort();
+        let mut want: Vec<[u8; 4]> = rgba.chunks(4).map(|c| c.try_into().unwrap()).collect();
+        want.sort();
+        assert_eq!(drawn, want, "{n} texels in {pane} pixels");
+    }
 }
 
 /// Item 15: tiling repeats the picture over uv −1..2.

@@ -1596,3 +1596,130 @@ fn set_path_contains_and_nif_filter_write_backslashes() {
     assert_eq!(w["path_contains"], json!(r"landscape\rocks"));
     assert_eq!(w["nif_filter"], json!(r"architecture\whiterun"));
 }
+
+/// Note NW10, in `sdc-project.toml`: a colour written as a table without a value is malformed like one with some, in an object, at
+/// the top level and under a header of its own. An empty object is no colour.
+#[test]
+fn an_empty_table_for_a_colour_is_named_and_not_written() {
+    use sdc_gui::pgp::prefix::malformed_colours;
+    for (text, key) in [
+        ("fuzz_on = true\nfuzz.color = {}\n", "fuzz.color"),
+        ("fuzz_on = true\nfuzz = { color = {} }\n", "fuzz.color"),
+        ("fuzz_on = true\n[sets.fuzz.color]\n", "fuzz.color"),
+        ("fuzz_on = true\nfuzz.color = { red = {} }\n", "fuzz.color"),
+        ("fuzz_on = true\n[sets.fuzz.color.red.x]\n", "fuzz.color"),
+        (
+            "fuzz_on = true\nfuzz.color = { red = 1979-05-27 }\n",
+            "fuzz.color",
+        ),
+        ("fuzz_on = true\n[[sets.fuzz.color]]\n", "fuzz.color"),
+        (
+            "multilayer = true\n[[sets.coat_color]]\nx = 1\n",
+            "coat_color",
+        ),
+        ("multilayer = true\ncoat_color = {}\n", "coat_color"),
+        ("emissive = true\n[sets.emissive_color]\n", "emissive_color"),
+        ("fuzz_on = true\nfuzz = {}\n", ""),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("sdc-project.toml");
+        std::fs::write(&file, format!("[[sets]]\nid = \"a/x\"\n{text}")).unwrap();
+        let s = sdc_gui::sets_doc::SetsDoc::open(d.path());
+        let settings = s.entries()[0].settings.clone();
+        let named: Vec<_> = malformed_colours(&settings).collect();
+        let want: Vec<_> = Some(key).filter(|k| !k.is_empty()).into_iter().collect();
+        assert_eq!(named, want, "{text}");
+        let edits: Vec<(&str, Value)> = settings
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let v = written(&entry(&edits, "x"));
+        let colour = match key.split_once('.') {
+            Some((o, k)) => v[o].get(k),
+            None => v.get(key),
+        };
+        assert_eq!(colour, None, "{text}{v}");
+        if key.is_empty() {
+            assert!(v["fuzz"].get("color").is_some(), "the default: {v}");
+        }
+    }
+}
+
+/// Note NS13: a feature's tick fills the dead value the texture-set block holds, whatever a hand edit left at the top, and
+/// leaves that as it is.
+#[test]
+fn a_tick_fills_the_dead_value_a_block_holds() {
+    const ID: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::support::pbr_opened(d.path());
+    for flat in [
+        "coat_strength = 0.5 # mine\n",
+        "coat_strength = \"custom\"\n",
+        "coat_strength = { x = 1 }\n",
+    ] {
+        let text = |strength: &str| {
+            format!(
+                "[[sets]]\nid = \"{ID}\"\n{flat}\n[sets.cs_txst]\nedids = []\ncoatStrength = {strength} # block\n\
+                 coatColor = [0.5, 0.5, 0.5]\ncoatRoughness = 0.5\ncoatSpecularLevel = 0.5\n"
+            )
+        };
+        let open = |strength: &str| {
+            std::fs::write(d.path().join("sdc-project.toml"), text(strength)).unwrap();
+            sdc_gui::sets_doc::SetsDoc::open(d.path())
+        };
+        let tick = |m: &mut sdc_gui::model::AppModel| {
+            m.set_json_from_control(ID, vec![("multilayer".into(), Some(json!(true)))]);
+            m.sets_doc.as_ref().unwrap().text()
+        };
+        let ticked =
+            |s: &str| text(s).replace("\n[sets.cs_txst]", "multilayer = true\n\n[sets.cs_txst]");
+        m.sets_doc = Some(open("0.0"));
+        assert_eq!(tick(&mut m), ticked("1.0"));
+        // A live value and one that is no number stay.
+        for own in ["0.25", "\"none\""] {
+            m.sets_doc = Some(open(own));
+            assert_eq!(tick(&mut m), ticked(own));
+        }
+    }
+}
+
+/// Note RS4: only a tick leaves the setting beside the block. Catches an edit of the setting itself that leaves the old
+/// one there, which counts again once the block or its value goes.
+#[test]
+fn an_edit_over_a_dead_block_value_drops_the_one_beside_it() {
+    const ID: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::support::pbr_opened(d.path());
+    let text = format!(
+        "[[sets]]\nid = \"{ID}\"\nroughness_scale = 0.3\n\n[sets.cs_txst]\nedids = []\nroughnessScale = 0.0\n"
+    );
+    for (key, v) in [
+        ("roughness_scale", json!(0.5)),
+        ("roughness_scale", json!(0.0)),
+    ] {
+        for control in [false, true] {
+            std::fs::write(d.path().join("sdc-project.toml"), &text).unwrap();
+            m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+            if control {
+                let both = vec![
+                    (key.to_string(), Some(v.clone())),
+                    ("multilayer".into(), Some(json!(true))),
+                ];
+                m.set_json_from_control(ID, both);
+            } else {
+                m.set_json_value(ID, key, Some(v.clone()));
+            }
+            let s = m.sets_doc.as_mut().unwrap();
+            assert!(!s.text().contains("roughness_scale"), "{}", s.text());
+            s.set_cs_value(
+                ID,
+                sdc_gui::model::cs_pbr::Kind::Txst,
+                "roughnessScale",
+                None,
+            );
+            s.remove_cs_block(ID, sdc_gui::model::cs_pbr::Kind::Txst);
+            let now = s.entries()[0].settings.get("roughness_scale").cloned();
+            assert_eq!(now, None, "{}", s.text());
+        }
+    }
+}

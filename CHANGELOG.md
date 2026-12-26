@@ -55,6 +55,18 @@
 - An empty `scan.db`, or one from another version that Tessalith doesn't recognise, is rebuilt. The scan used to stop with "is not a Tessalith scan database".
 - Fixed: an export could keep one of Tessalith's own JSON files or borrowed-slot copies and list it under **Not written**. It happened when only `sdc-project.toml` had the record of that file, and an earlier export had started the list for that kind of file in `_sdc\generated.json`.
 - Fixed: after a crash, a backup of `sdc-project.toml` that differed only in Tessalith's own file records counted as unsaved edits. It could hide an older backup with real edits, and the next **Save** deleted both. Such a backup is now skipped, and the older one is restored.
+- Fixed: a list of what Tessalith wrote in `sdc-project.toml` (`auto_pbr`, `auto_normal`, `auto_data` or a table of file hashes) with a value it can't read was replaced by its next automatic write. The text now stays as you wrote it, and so does a single entry that can't be read, also one in `auto_skin` or `auto_type`: a shader pick that would have to replace it is refused with the reason.
+- Fixed: when neither `_sdc\generated.json` nor `sdc-project.toml` could take the hash of a file just exported, the export said it was recorded. It now says why it wasn't, and the record waits under **Not written**. Where another Tessalith window was writing `_sdc\generated.json` for too long, the export says that instead, as before.
+- Fixed: unsaved edits from a crash that can't be restored were deleted by the next **Save**, without a word. The file now stays, and **Messages** names it with the reason. The banner of a project file that can't be read no longer promises that such edits come back.
+- Fixed: a value that leaves `[project]` in `sdc-project.toml` took the comments above, beside and in it along, for example the last entry of `auto_type` when a set's shader goes back to **Auto**. The comments now stay.
+- Fixed: `sets`, `groups` or `pgp_sections` in `sdc-project.toml` in another form than `[[sets]]` tables, or a `no_set` or `order` that is no list, was ignored, and an edit could replace your text. The file is now read-only until you fix it, like one with a TOML error, and the message says how to write the value.
+- Fixed: with an `sdc-project.toml` that can't be read, **Export** could write to the app-wide export folder, with the sets of excluded groups and without your shader picks. It now waits until you correct the file and click **Reload**.
+- Fixed: a PGPatcher colour written as a table without a value in `sdc-project.toml` (`fuzz.color = {}`) got the default colour in the JSON without a word. It is now left out, and the export names it, as with any other value that is no colour.
+- Fixed: dropping a set on the group it is already in made an Undo step that did nothing, marked the project as unsaved and cleared **Redo**.
+- Fixed: a set that `sdc-project.toml` lists twice in a group lost the second listing when another set joined or left the group.
+- Fixed: a glint edit in the PGPatcher settings or the JSON editor, and a template for the PBR texture set, left the PBR material object behind although it shares its glint parameters. It now follows, as with an edit under **Shared**.
+- Fixed: a template for a PBR texture set or material object dropped the glint parameters Tessalith doesn't know, and the comments beside its values. They now stay.
+- Fixed: ticking **Multilayer** or picking a subsurface mode left a zero or black value in the PBR texture set when `sdc-project.toml` had another value for the same setting outside the texture set.
 - Fixed: in a project opened inside a `textures` folder (for example `Mod\textures\armor`), the second export listed Tessalith's own PBR textures under **Not written** and left their sets out of the PGPatcher JSON.
 - Fixed: in such a project, an export with **Also export as Vanilla** or **Also export as Complex material** on said of PBR textures it had just written that they were "not written by this export; kept as it is".
 - Fixed: an export could replace a DDS file of your own project when a folder inside the export folder is a link back into it and you had chosen to overwrite files that aren't Tessalith's. Such a file now fails, with the source named, in the GUI, in `sdc convert` and in `sdc export`.
@@ -195,6 +207,16 @@
 - Fixed: Ctrl+C in a text field could copy a label you had selected instead of the field's text.
 - Fixed: Tessalith took long to start when a recent archive was on a network share that is offline. A recent archive that is gone now leaves the list on the **Archives** page instead of at the start.
 - Fixed: the keyboard focus was lost when you hid or showed a column with Space in **Settings**.
+- Fixed: in a texture's preview the heatmap of a normal map in BC5 or RG8 was white everywhere, and the readout gave an error for a channel the file doesn't have. Both now compare only the channels the format stores.
+- Fixed: a texture's preview showed a `_flow` or another two-channel map in BC5 or RG8 with a blue channel it doesn't have. Blue is now rebuilt only for normal maps, as the game's shaders do. For a DDS that is kept as it is, its name decides.
+- Fixed: in a texture's preview, **A** and **α-mask** showed an HDR texture with transparency as opaque.
+- Fixed: a texture's preview stayed tiny after you stepped to the smallest mips and back.
+- Fixed: **1:1** in a texture's preview drew the texture too large at a display scale above 100 %. It is one texel per screen pixel now.
+- Fixed: a cubemap DDS that is kept as it is could be tiled with **Tile 3×3** in its preview, and the names of its faces couldn't be turned off. On any cubemap, **T** and the command palette turned tiling on for the texture you opened next.
+- Fixed: the **Lens** was squashed near the edge of the window and magnified a spot beside the pointer.
+- Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
+- Fixed: **Sort: Status** listed textures that are in no set among the undecided ones and those with warnings.
+- Fixed: **Open in Textures** was missing for a DDS of the open folder that is kept as it is.
 - Fixed: after another folder was chosen in the **Pack…** dialog, **Name** and **Destination** stayed those of the first one, so one mod could be packed over another mod's archives. Both now follow the folder, unless you changed them.
 - Fixed: **Pack…** replaced the archives of an earlier pack without a question. It now lists them and asks first when the Name or Destination isn't the folder's own default. Packing the same folder again with both defaults asks nothing, and `sdc pack` works as before.
 - Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.
@@ -204,6 +226,15 @@
 - Fixed: **Map to target…** could write a map over the wrong file of the target mod when that has two files for one slot, for example a model-space normal over `_n` where the target has `_n` and `_msn`. Each map now goes to the file with its own ending. A set mapped before keeps its paths: map it again.
 - Fixed: **Map to target…** and the *Replaces* row in **Problems** left out coat normals of the target mod named `_crn`. The row now also lists the flow and noise maps an export replaces (`_flow`, `_noise`).
 - Fixed: **Map to target…** said that nothing uses a file whose path has a capital letter such as `Ä`, although a mesh or a record names it.
+- Fixed: **Duplicate the source for this set** could make a copy that was another kind of map than its source, with **Replace** already done. A `_wet` map came in as a second diffuse. A type you set by hand and a name set with **Rename inputs** were lost too.
+- Fixed: **Duplicate the source for this set** could give the copy a name whose DDS another file already writes (`bar_n.tga` beside `bar_n.png`), so neither was converted.
+- Fixed: Undo of **Duplicate the source for this set** said it was done but left the copy in the folder when another program had it open. It now stops with the reason, and works once the file is free.
+- Fixed: with two `[[sets]]` entries for one set in `sdc-project.toml`, for example after a merge by hand, the export used the shader, the output name or the texture set record of a later one, while the GUI showed and changed the first. The first one now counts everywhere.
+- Fixed: when planning had failed after you moved a texture to another set, **Clear** on the slot it left could leave a set that shares the slot without a texture.
+- Fixed: after **Replace**, nothing said so when another file of the set filled the slot instead of the one you dropped, for example in a set with a `_msn` and a `_n`. A message now names both.
+- Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.
+- Fixed: in a set without a diffuse that has an old `output_name`, a packed file went to another folder than without the name when one of its maps came from another folder.
+- Fixed: **Duplicate the source for this set** could give the copy a name that `sdc.toml` or `sdc-project.toml` already says something about. The copy then took over settings meant for another file, brought a file back that you had put in no set, or undid the name of a renamed set. It now gets the next free number.
 
 ## 3.6.0
 
