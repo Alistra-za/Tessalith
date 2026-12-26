@@ -6,6 +6,7 @@ use crate::summary::{below, plural, Outcome, Progress, Summary, LIST_MAX, MORE};
 use crate::{also_outcome, also_totals, cancel, closing_text, errors, hidden, not_written};
 use engine::also::{AlsoSummary, NOT_WRITTEN, NO_PBR_SETS};
 use engine::api::{BatchSummary, CancelToken, EngineError};
+use engine::codes::Code;
 use engine::command_wire::{
     BatchTotals, Choice, Command, CommandResult, EntryPreview, ExportRequest, ExportResult,
     FromProgram, Issue, PlannedFile, RunPhase, RunTotals, ScanState,
@@ -16,6 +17,7 @@ use engine::inventory::OutputState;
 use engine::outcome::{FileKind, FileState, Omission};
 use engine::unmade::{Unmade, Why};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -92,8 +94,8 @@ fn report<W: Write + Send>(
     ask: impl FnOnce(Command, &mut dyn FnMut(FromProgram)) -> Result<CommandResult, HiddenError>,
 ) -> Result<i32, EngineError> {
     let lines = a.json.then(|| JsonLinesSink::new(out()));
-    let summary = Arc::new(Summary::new(std::slice::from_ref(&request.folder), true));
-    let each = a.verbose.then(|| HumanSink::new().wording(words));
+    let summary = Arc::new(summary_of(&request.folder));
+    let each = a.verbose.then(each_line);
     let progress = (!a.verbose).then(|| Progress::watch(&summary));
     let got = ask(Command::Export(request), &mut |said| match said {
         FromProgram::Event(e) => {
@@ -157,46 +159,96 @@ const KEPT_HINT: &str = "run again with --overwrite-foreign";
 const STILL_KEPT_HINT: &str =
     "run again; --overwrite-foreign replaces a file as it is when the export looks at it, and never a link";
 
-/// What the engine's texts say about `convert`'s flags, and what holds for this command.
-const WORDS: [(&str, &str); 12] = [
+/// What the engine's texts say about `convert`'s flags, and what holds for this command. A row is for the texts of its
+/// code, which hold no name of a file; one without a code holds a sign that no name of a file can have.
+const WORDS: [(Option<Code>, &str, &str); 11] = [
     (
+        Some(Code::SugLowConfidence),
         " or with --set; --accept-suggestions high takes the sure suggestions",
         "",
     ),
-    (" or --set", ""),
     (
+        Some(Code::CfgInvalid),
+        "fix it in sdc.toml or --set",
+        "fix it in sdc.toml",
+    ),
+    (
+        None,
         "assign a type with --set file:<path>.subtype=<type> or a [files] entry",
         "set its subtype in a [files] entry of sdc.toml",
     ),
     (
+        Some(Code::CfgUnavailable),
         "--allow CFG-UNAVAILABLE",
         "allow = [\"CFG-UNAVAILABLE\"] in its [files] entry of sdc.toml",
     ),
     (
-        "--allow <code>",
-        "allow = [\"<code>\"] in its [files] entry of sdc.toml",
+        None,
+        ALLOW,
+        "acknowledge with allow = [\"<code>\"] in its [files] entry of sdc.toml",
     ),
-    (" (--ev re-encodes)", ""),
-    (" (--ev re-encodes it)", ""),
+    (Some(Code::OutKeptOlderEncode), " (--ev re-encodes)", ""),
     (
+        None,
+        "kept: written by an older encode version (--ev re-encodes it)",
+        "kept: written by an older encode version",
+    ),
+    (
+        Some(Code::OutKeptOlderEncode),
         "; --ev re-encodes it, --ev --property <words> only the matching ones",
         "",
     ),
     (
+        Some(Code::OutKeptOlderEncode),
         "; --ev re-encodes them, --ev --property <words> only the matching ones",
         "",
     ),
-    ("; --on-existing overwrite re-encodes it", ""),
-    ("; --on-existing overwrite re-encodes them", ""),
-    (NO_PBR_SETS, "no PBR sets to derive; no CM folder written"),
+    (
+        Some(Code::OutKeptLowerTarget),
+        "; --on-existing overwrite re-encodes it",
+        "",
+    ),
+    (
+        Some(Code::OutKeptLowerTarget),
+        "; --on-existing overwrite re-encodes them",
+        "",
+    ),
 ];
 
-fn words(text: String) -> String {
-    let said = |t: String, (theirs, ours): (&str, &str)| match t.contains(theirs) {
-        true => t.replace(theirs, ours),
-        false => t,
-    };
-    WORDS.into_iter().fold(text, said)
+const ALLOW: &str = "acknowledge with --allow <code>";
+
+fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
+    let mut said = Cow::Borrowed(text);
+    for (of, theirs, ours) in WORDS {
+        if (of.is_none() || of == code) && said.contains(theirs) {
+            said = Cow::Owned(said.replace(theirs, ours));
+        }
+    }
+    said
+}
+
+/// The lines of `--verbose`. An event offers `allow` for every blocked file, and only the list after the run knows where it
+/// helps.
+fn each_line() -> HumanSink {
+    HumanSink::new().wording(|code, text| match text.contains(ALLOW) {
+        true => Cow::Owned(text.replace(&format!("{ALLOW} or "), "")),
+        false => words(code, text),
+    })
+}
+
+fn summary_of(project: &Path) -> Summary {
+    Summary::new(&[project.into()], true).wording(words)
+}
+
+/// A question can quote the engine's message, behind the name of its file.
+fn quoted(text: &str) -> Cow<'_, str> {
+    let unavailable = Code::CfgUnavailable;
+    match text.split_once(": ") {
+        Some((file, said)) if said.contains(&format!("{}: ", unavailable.as_str())) => {
+            Cow::Owned(format!("{file}: {}", words(Some(unavailable), said)))
+        }
+        _ => Cow::Borrowed(text),
+    }
 }
 
 /// The kinds in the order the counts have them.
@@ -236,7 +288,9 @@ fn plan_state(state: &OutputState) -> (&'static str, String) {
         OutputState::Current => ("up to date", String::new()),
         OutputState::DecidedByRun(why) => (BY_RUN, why.clone()),
         OutputState::Kept(why) => ("kept", why.clone()),
-        OutputState::NotMade { code, reason, .. } => ("not made", skip_line(*code, reason)),
+        OutputState::NotMade { code, reason, .. } => {
+            ("not made", skip_line(*code, &words(*code, reason)))
+        }
         OutputState::Duplicate(owners) => {
             let owners = owners
                 .iter()
@@ -330,7 +384,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
             true => format!("\nFix: {}", i.fix),
             false => String::new(),
         };
-        format!("{sets}{}{fix}", i.text)
+        format!("{sets}{}{fix}", quoted(&i.text))
     };
     t.list("Blocks", r.blocks.iter().map(|i| issue(i, true)), "");
     let (title, fix) = match a.accept_questions {
@@ -440,7 +494,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     let end = t.t.trim_end().len();
     t.t.truncate(end);
     t.line("");
-    words(t.t)
+    t.t
 }
 
 const WITHOUT_SCAN: &str =
@@ -527,7 +581,8 @@ fn out_folder(r: &ExportResult) -> &Path {
     folder.unwrap_or(&r.project)
 }
 
-/// `convert`'s text for the engine's part, without its last line; with `--verbose` the files it kept and the totals.
+/// `convert`'s text for the engine's part, without its last line; with `--verbose` its lists and the totals. Some rows
+/// were lines of the run already, and those of a cancel or an engine error were not (PT3).
 fn engine_part(a: &ExportArgs, summary: &Summary, r: &ExportResult, hint: &str) -> String {
     let (mut sum, mut unmade, mut also) = (None, &[][..], None);
     match &r.run {
@@ -562,11 +617,13 @@ fn engine_part(a: &ExportArgs, summary: &Summary, r: &ExportResult, hint: &str) 
     if a.verbose {
         let kept = end.sum.map_or(&[][..], |s| &s.not_written);
         let kept = not_written::section(kept, hint, usize::MAX).0;
+        let lists = summary.every_row(&end);
         let done = end
             .sum
             .map(|s| done_line(r.validated, s, s.cancelled.len()));
+        let done = done.map(|line| words(Some(Code::OutKeptOlderEncode), &line).into_owned());
         let lines = end.stopped.into_iter().chain(done);
-        return kept + &String::from_iter(lines.map(|line| line + "\n"));
+        return lists + &kept + &String::from_iter(lines.map(|line| line + "\n"));
     }
     closing_text(summary, &end, hint).0.replacen(MORE, "", 1)
 }
@@ -672,8 +729,12 @@ fn notes(a: &ExportArgs, r: &ExportResult, shown: &str) -> Vec<String> {
     };
     // The window's own line for what the totals count, with a button in it.
     let notes = r.notes.iter().filter(|n| !n.contains(": tick "));
+    let notes = notes.map(|n| match n.as_str() {
+        NO_PBR_SETS => "no PBR sets to derive; no CM folder written",
+        n => n,
+    });
     if a.verbose {
-        all.extend(notes.cloned());
+        all.extend(notes.map(Into::into));
         return all;
     }
     let files = r.files.iter().filter(|f| f.state.is_failure());
@@ -693,7 +754,7 @@ fn notes(a: &ExportArgs, r: &ExportResult, shown: &str) -> Vec<String> {
         file.is_some_and(|file| shown.contains(file))
     };
     let new = notes.filter(|n| !listed(n) && !told.iter().any(|why| n.contains(why)));
-    all.extend(new.cloned());
+    all.extend(new.map(Into::into));
     all
 }
 
@@ -981,7 +1042,7 @@ mod tests {
     /// What `sdc export X:\Mod <flags>` prints for `r` after a run with `events`.
     fn said(flags: &[&str], events: &[EngineEvent], r: &ExportResult) -> String {
         let a = args(&[&[r"X:\Mod"], flags].concat());
-        let summary = Summary::new(std::slice::from_ref(&a.folder), true);
+        let summary = summary_of(&a.folder);
         events.iter().for_each(|e| summary.emit(e));
         text(&a, &summary, r)
     }
@@ -1642,6 +1703,140 @@ mod tests {
         assert!(t.contains(line), "{t}");
     }
 
+    /// Catches advice that is left in a question because its file's name must stay.
+    #[test]
+    fn a_question_quotes_the_engine_in_the_words_of_the_command() {
+        let own = "a --allow CFG-UNAVAILABLE.png: CFG-UNAVAILABLE: x is unavailable under Vanilla; accept the fallback y with";
+        assert_eq!(
+            quoted(&format!("{own} --allow CFG-UNAVAILABLE")),
+            format!("{own} allow = [\"CFG-UNAVAILABLE\"] in its [files] entry of sdc.toml")
+        );
+        let path = r"X:\a --allow CFG-UNAVAILABLE\b.dds: a folder has this name";
+        assert_eq!(quoted(path), path);
+    }
+
+    /// The advice is exchanged before a name stands beside it. Catches an exchange over the finished text.
+    #[test]
+    fn a_folder_named_like_advice_keeps_its_name() {
+        let r = ExportResult {
+            project: r"X:\A or --set".into(),
+            roots: vec![r"X:\out (--ev re-encodes it)".into()],
+            ..ran(plain(nine()))
+        };
+        let a = args(&[r"X:\A or --set"]);
+        let summary = summary_of(&a.folder);
+        events().iter().for_each(|e| summary.emit(e));
+        let t = text(&a, &summary, &r);
+        assert!(t.starts_with("X:\\A or --set: 9 files"), "{t}");
+        let out = "\nExport folder: X:\\out (--ev re-encodes it)\n";
+        assert!(t.contains(out), "{t}");
+    }
+
+    /// The event offers it for every code, and the list after the run knows. Catches an `allow` that can't help, such as
+    /// for a type the target has no fallback for.
+    #[test]
+    fn a_blocked_file_is_offered_allow_only_where_it_helps() {
+        let blocked = |then: &str| format!("blocked by CFG-UNAVAILABLE; {then}");
+        let skip = EngineEvent {
+            path: Some("a.png".into()),
+            kind: EventKind::FileSkipped {
+                kind: engine::events::SkipKind::Blocked,
+                code: Some(engine::codes::Code::CfgUnavailable),
+                reason: blocked("acknowledge with --allow <code> or change the setting"),
+                not_written: None,
+            },
+            ..events().remove(0)
+        };
+        assert_eq!(
+            each_line().line(&skip).unwrap(),
+            format!(
+                "skip  a.png: CFG-UNAVAILABLE {}",
+                blocked("change the setting")
+            )
+        );
+        let row = |name: &str, then: &str| Unmade {
+            why: Why::NotConverted,
+            input: Some(Path::new(r"X:\Mod").join(name)),
+            output: None,
+            code: Some(engine::codes::Code::CfgUnavailable),
+            reason: blocked(then),
+        };
+        let r = ExportResult {
+            exit_code: 1,
+            ..ran(plain(BatchSummary {
+                skipped: 2,
+                unmade: vec![
+                    row("a.png", "change the setting"),
+                    row(
+                        "b.png",
+                        "acknowledge with --allow <code> or change the setting",
+                    ),
+                ],
+                ..nine()
+            }))
+        };
+        let t = said(&["--verbose"], &[], &r);
+        let helps = "acknowledge with allow = [\"<code>\"] in its [files] entry of sdc.toml or change the setting";
+        for part in [
+            "\nNot converted (2):\n",
+            &format!(
+                "\n  a.png: CFG-UNAVAILABLE {}\n",
+                blocked("change the setting")
+            ),
+            &format!("\n  b.png: CFG-UNAVAILABLE {}\n", blocked(helps)),
+        ] {
+            assert!(t.contains(part), "{part}\n{t}");
+        }
+    }
+    /// Files that wait when the cancel comes, a stopped run's rest and a folder that can't be read have no event. Catches a
+    /// `--verbose` that only counts them, and one that cuts the list.
+    #[test]
+    fn verbose_names_the_files_that_have_no_event() {
+        let a = args(&["src", "--verbose"]);
+        let folder = asked(&a).folder;
+        let file = |i: i32, end: &str| format!("{i:02}.{end}");
+        let input = |i| folder.join(file(i, "png"));
+        let unread = Unmade {
+            why: Why::Unreadable,
+            input: None,
+            output: None,
+            code: None,
+            reason: r"X:\Mod\b: no access".into(),
+        };
+        let r = ExportResult {
+            exit_code: 1,
+            project: folder.clone(),
+            ..ran(plain(BatchSummary {
+                cancelled: (0..23).map(input).collect(),
+                cancelled_to: (0..23)
+                    .map(|i| (input(i), Path::new(OUT).join(file(i, "dds"))))
+                    .collect(),
+                unmade: vec![unread],
+                ..Default::default()
+            }))
+        };
+        let done = FromProgram::Result(Box::new(CommandResult::Export(Box::new(r))));
+        let started = events()
+            .into_iter()
+            .map(|e| FromProgram::Event(Box::new(e)));
+        let story = good(started.chain([done]).collect(), 1);
+        let mut err = vec![];
+        let got = report(&a, asked(&a), sink, &mut err, |_, on| {
+            tell(story, || {}, on)
+        });
+        assert_eq!(got.unwrap(), 1);
+        let t = String::from_utf8(err).unwrap();
+        for i in 0..23 {
+            let row = format!("\n  {} -> {}\n", file(i, "png"), file(i, "dds"));
+            assert!(t.contains(&row), "{row}\n{t}");
+        }
+        assert!(t.contains("\nCancelled (23):\n"), "{t}");
+        assert!(
+            t.contains("Could not be read (1):\n  X:\\Mod\\b: no access\n"),
+            "{t}"
+        );
+        assert!(!t.contains(" more\n"), "{t}");
+    }
     /// The code is the result's, and a text that doesn't end with 0 starts with why.
     #[test]
     fn the_exit_code_is_the_results() {
@@ -1698,29 +1893,31 @@ mod tests {
             }
         };
         for &code in engine::codes::Code::ALL {
-            check(&words(crate::summary::fix_sentence(code).into_owned()));
+            check(&words(Some(code), &crate::summary::fix_sentence(code)));
         }
         let kept = BatchSummary {
             kept_older_encode: 1,
             ..nine()
         };
-        check(&words(done_line(false, &kept, 0)));
+        let line = Some(Code::OutKeptOlderEncode);
+        check(&words(line, &done_line(false, &kept, 0)));
         // The lines of a run after an update of Tessalith; `engine::api`'s tests pin those for more than one output.
         for (n, them) in [("1 output was", "it"), ("2 outputs were", "them")] {
             let older = format!("{n} written by an older encode version and kept (bc7 2)");
             let ev =
                 format!("; --ev re-encodes {them}, --ev --property <words> only the matching ones");
-            assert_eq!(words(older.clone() + &ev), older);
+            assert_eq!(words(line, &(older.clone() + &ev)), older);
             let higher = format!("{n} encoded at a higher quality target than asked and kept");
             let again = format!("; --on-existing overwrite re-encodes {them}");
-            assert_eq!(words(higher.clone() + &again), higher);
+            let line = Some(Code::OutKeptLowerTarget);
+            assert_eq!(words(line, &(higher.clone() + &again)), higher);
         }
 
         let d = tempfile::tempdir().unwrap();
         image::RgbImage::new(8, 8)
             .save(d.path().join("a_zork.png"))
             .unwrap();
-        let summary = Arc::new(Summary::new(&[d.path().into()], true));
+        let summary = Arc::new(summary_of(d.path()));
         let rep = engine::events::Reporter::new(summary.clone(), "b");
         let target = engine::config::Target::Cs;
         let req =

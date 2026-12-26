@@ -2,9 +2,18 @@
 use engine::api::BatchSummary;
 use engine::codes::{Code, Severity, Warning};
 use engine::events::{copied_name, EngineEvent, EventKind, EventSink, SkipKind};
+use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
+
+/// Turns a text of the engine into the words of a command. The code says which text it is: many hold a file's name, and a
+/// name can look like advice.
+pub type Words = fn(Option<Code>, &str) -> Cow<'_, str>;
+
+pub fn as_it_is(_: Option<Code>, text: &str) -> Cow<'_, str> {
+    Cow::Borrowed(text)
+}
 
 pub struct HumanSink {
     err: Mutex<std::io::Stderr>,
@@ -13,8 +22,7 @@ pub struct HumanSink {
     kept: Mutex<(u32, u32)>,
     /// Whether the run validates (`sdc convert --validate`); the done line names the validation count accordingly.
     validated: bool,
-    /// Turns a line's words into those of the command.
-    words: fn(String) -> String,
+    words: Words,
 }
 
 impl HumanSink {
@@ -23,12 +31,11 @@ impl HumanSink {
             err: Mutex::new(std::io::stderr()),
             kept: Mutex::new((0, 0)),
             validated: false,
-            words: |line| line,
+            words: as_it_is,
         }
     }
 
-    /// Sets what each line goes through; `new()` leaves it as it is.
-    pub fn wording(mut self, words: fn(String) -> String) -> Self {
+    pub fn wording(mut self, words: Words) -> Self {
         self.words = words;
         self
     }
@@ -145,11 +152,19 @@ pub fn shown(w: &Warning) -> bool {
         )
 }
 
-impl EventSink for HumanSink {
-    fn emit(&self, ev: &EngineEvent) {
+impl HumanSink {
+    /// The text of `ev`, if it has one.
+    pub fn line(&self, ev: &EngineEvent) -> Option<String> {
         let path = ev.path.as_deref().unwrap_or_default();
         let kept = || self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let line = match &ev.kind {
+        let warned = |label, w: &Warning| match (self.words)(Some(w.code), &w.message) {
+            Cow::Borrowed(_) => warning_line(label, w),
+            Cow::Owned(message) => {
+                let w = w.clone();
+                warning_line(label, &Warning { message, ..w })
+            }
+        };
+        match &ev.kind {
             EventKind::Warning(w)
                 if matches!(w.code, Code::OutKeptOlderEncode | Code::OutKeptLowerTarget) =>
             {
@@ -184,7 +199,8 @@ impl EventSink for HumanSink {
                 ..
             } => None,
             EventKind::FileSkipped { code, reason, .. } => {
-                Some(format!("skip  {path}: {}", skip_line(*code, reason)))
+                let reason = (self.words)(*code, reason);
+                Some(format!("skip  {path}: {}", skip_line(*code, &reason)))
             }
             // A failed recipe's `path` is its first source, which another set may own: the output names what failed.
             EventKind::FileFailed { stage, error } => Some(match ev.job.as_deref() {
@@ -196,7 +212,7 @@ impl EventSink for HumanSink {
             EventKind::Warning(w) if w.code == Code::CfgFileUnmatched => None,
             // The run-level notes have no path label.
             EventKind::Warning(w) if shown(w) => {
-                Some(warning_line((!path.is_empty()).then_some(path), w))
+                Some(warned((!path.is_empty()).then_some(path), w))
             }
             // A set's SHADER-* warnings, as `inspect` lists them; the set takes the file's place.
             EventKind::SetResolved { warnings, .. } => {
@@ -204,7 +220,7 @@ impl EventSink for HumanSink {
                 let lines: Vec<String> = warnings
                     .iter()
                     .filter(|w| w.severity >= Severity::Warning)
-                    .map(|w| warning_line(Some(set), w))
+                    .map(|w| warned(Some(set), w))
                     .collect();
                 (!lines.is_empty()).then(|| lines.join("\n"))
             }
@@ -239,8 +255,13 @@ impl EventSink for HumanSink {
                 Some(done_line(self.validated, &sum, cancelled.len()))
             }
             _ => None,
-        };
-        if let Some(l) = line.map(self.words) {
+        }
+    }
+}
+
+impl EventSink for HumanSink {
+    fn emit(&self, ev: &EngineEvent) {
+        if let Some(l) = self.line(ev) {
             let _ = writeln!(self.err.lock().unwrap_or_else(|e| e.into_inner()), "{l}");
         }
     }

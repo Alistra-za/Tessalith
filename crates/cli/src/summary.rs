@@ -1,6 +1,6 @@
 //! The short text of a run (Note PT): problems counted by code from the events, and the lists of what was not made from
 //! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
-use crate::human::{done_line, shown, skip_line};
+use crate::human::{as_it_is, done_line, shown, skip_line, Words};
 use engine::also::{SetNote, NOT_WRITTEN, NO_PBR_SETS, SKIPPED_SET};
 use engine::api::{progress_every, progress_point, progress_written, BatchSummary};
 use engine::codes::{Code, Severity, Warning};
@@ -152,6 +152,7 @@ impl Counts {
 pub struct Summary {
     inputs: Vec<PathBuf>,
     recursive: bool,
+    words: Words,
     counts: Mutex<Counts>,
 }
 
@@ -201,8 +202,14 @@ impl Summary {
         Summary {
             inputs: inputs.to_vec(),
             recursive,
+            words: as_it_is,
             counts: Mutex::default(),
         }
+    }
+
+    pub fn wording(mut self, words: Words) -> Self {
+        self.words = words;
+        self
     }
 
     fn counts(&self) -> MutexGuard<'_, Counts> {
@@ -239,7 +246,7 @@ impl Summary {
 
     /// `inspect`'s text for inputs without an image: the entries that could not be read, or that there is nothing.
     pub fn without_images(&self, found_dds: bool, unreadable: Vec<String>) -> String {
-        let mut l = Lists::default();
+        let mut l = Lists::cut_at(LIST_MAX);
         l.plain(UNREADABLE, texts(unreadable));
         if !found_dds && l.text.is_empty() {
             return format!("{}\n", self.nothing("inspect"));
@@ -283,7 +290,8 @@ impl Summary {
         let Lists {
             text: lists,
             outputs,
-        } = self.lists(end);
+            ..
+        } = self.lists(end, LIST_MAX);
         if end.sum.is_none() && lists.is_empty() {
             return (lists, outputs);
         }
@@ -325,7 +333,9 @@ impl Summary {
                 s.cancelled.len()
             );
         } else {
-            let _ = writeln!(t, "{}", done_line(end.validated, s, s.cancelled.len()));
+            let done = done_line(end.validated, s, s.cancelled.len());
+            let done = (self.words)(Some(Code::OutKeptOlderEncode), &done);
+            let _ = writeln!(t, "{done}");
         }
         t.push_str(MORE);
         (t, outputs)
@@ -385,13 +395,15 @@ impl Summary {
         });
         let mut t = String::new();
         for ((severity, code), p) in groups {
+            let fix = fix_sentence(*code);
+            let words = |text| (self.words)(Some(*code), text);
             let _ = writeln!(
                 t,
                 "{} {} ({}): {}",
                 severity_id(*severity),
                 code.as_str(),
                 p.count,
-                fix_sentence(*code)
+                words(&fix)
             );
             let keys = (p.examples.iter().filter_map(|e| e.message.as_deref()))
                 .chain([raw_sentence(*code)])
@@ -407,14 +419,14 @@ impl Summary {
                             .find(|id| *id != e.name)
                             .unwrap_or_else(|| e.name.clone()),
                     ),
-                    Label::Message => e.name.clone(),
+                    Label::Message => words(&e.name).into_owned(),
                 };
                 // Two Also folders can hold one set id.
                 if e.label != Label::Message && names.contains(&name) {
                     continue;
                 }
                 let _ = match &e.message {
-                    Some(m) => writeln!(t, "  {name}: {m}"),
+                    Some(m) => writeln!(t, "  {name}: {}", words(m)),
                     None => writeln!(t, "  {name}"),
                 };
                 names.push(name);
@@ -423,9 +435,14 @@ impl Summary {
         t
     }
 
-    /// Every list, each with an empty line after it.
-    fn lists<'a>(&self, end: &Outcome<'a>) -> Lists<'a> {
-        let mut l = Lists::default();
+    /// Every list with all its rows, for a text without the rest of the summary.
+    pub fn every_row(&self, end: &Outcome) -> String {
+        self.lists(end, usize::MAX).text
+    }
+
+    /// Every list, each with an empty line after it and at most `max` rows.
+    fn lists<'a>(&self, end: &Outcome<'a>, max: usize) -> Lists<'a> {
+        let mut l = Lists::cut_at(max);
         let sum = end.sum;
         let cancelled = sum.map_or(vec![], |s| cancelled_files(&s.cancelled, &s.cancelled_to));
         // A packed output cancelled before it was put together is a failed recipe to the engine too. A recipe that
@@ -512,7 +529,8 @@ impl Summary {
         let mut reasons: Vec<(String, Vec<Row>)> = vec![];
         for u in of {
             let i = *at.entry((u.code, &u.reason)).or_insert_with(|| {
-                reasons.push((skip_line(u.code, &u.reason), vec![]));
+                let reason = (self.words)(u.code, &u.reason);
+                reasons.push((skip_line(u.code, &reason), vec![]));
                 reasons.len() - 1
             });
             reasons[i].1.push(self.entry(u, end));
@@ -524,7 +542,7 @@ impl Summary {
         }
         let t = &mut l.text;
         let _ = writeln!(t, "{title} ({total}):");
-        let mut dealt: Vec<_> = reasons.iter_mut().zip(deal(&sizes)).collect();
+        let mut dealt: Vec<_> = reasons.iter_mut().zip(deal(&sizes, l.max)).collect();
         for ((_, files), _) in &mut dealt {
             files.sort();
         }
@@ -544,7 +562,7 @@ impl Summary {
                 let _ = writeln!(t, "    and {} more", files.len() - shown);
             }
         }
-        let past: usize = sizes.iter().skip(LIST_MAX).sum();
+        let past: usize = sizes.iter().skip(l.max).sum();
         if past > 0 {
             let _ = writeln!(t, "  and {past} more");
         }
@@ -600,7 +618,7 @@ impl DdsFiles {
             let _ = write!(t, " ({})", bad.join(", "));
         }
         t.push('\n');
-        for line in capped(self.rows.into_iter()) {
+        for line in capped(self.rows.into_iter(), LIST_MAX) {
             let _ = writeln!(t, "  {line}");
         }
         t.push('\n');
@@ -671,10 +689,10 @@ impl Drop for Progress {
     }
 }
 
-/// How many files each of the first [`LIST_MAX`] reasons shows: dealt out one at a time, so none hides another.
-fn deal(sizes: &[usize]) -> Vec<usize> {
-    let mut shown = vec![0; sizes.len().min(LIST_MAX)];
-    let mut left = LIST_MAX.min(sizes.iter().sum());
+/// How many files each of the first `max` reasons shows: dealt out one at a time, so none hides another.
+fn deal(sizes: &[usize], max: usize) -> Vec<usize> {
+    let mut shown = vec![0; sizes.len().min(max)];
+    let mut left = max.min(sizes.iter().sum());
     while left > 0 {
         for (n, size) in shown.iter_mut().zip(sizes) {
             if left > 0 && *n < *size {
@@ -697,32 +715,41 @@ fn texts<'a>(rows: impl IntoIterator<Item = String>) -> Vec<Row<'a>> {
     rows.into_iter().map(|text| (text, None)).collect()
 }
 
-#[derive(Default)]
 struct Lists<'a> {
+    /// The most rows of one list.
+    max: usize,
     text: String,
     /// The outputs of the rows in `text`: none of a row that `and N more` stands for.
     outputs: Vec<&'a Path>,
 }
 
 impl<'a> Lists<'a> {
+    fn cut_at(max: usize) -> Self {
+        Lists {
+            max,
+            text: String::new(),
+            outputs: vec![],
+        }
+    }
+
     fn plain(&mut self, title: &str, mut rows: Vec<Row<'a>>) {
         if rows.is_empty() {
             return;
         }
         rows.sort();
-        let shown = rows.iter().take(LIST_MAX);
+        let shown = rows.iter().take(self.max);
         self.outputs.extend(shown.filter_map(|(_, output)| *output));
         let _ = writeln!(self.text, "{title} ({}):", rows.len());
-        for line in capped(rows.into_iter().map(|(text, _)| text)) {
+        for line in capped(rows.into_iter().map(|(text, _)| text), self.max) {
             let _ = writeln!(self.text, "  {line}");
         }
         self.text.push('\n');
     }
 }
 
-/// `lines`, at most [`LIST_MAX`], then `and N more`.
-fn capped(mut lines: impl ExactSizeIterator<Item = String>) -> Vec<String> {
-    let mut v: Vec<String> = lines.by_ref().take(LIST_MAX).collect();
+/// `lines`, at most `max`, then `and N more`.
+fn capped(mut lines: impl ExactSizeIterator<Item = String>, max: usize) -> Vec<String> {
+    let mut v: Vec<String> = lines.by_ref().take(max).collect();
     if lines.len() > 0 {
         v.push(format!("and {} more", lines.len()));
     }
@@ -752,7 +779,7 @@ pub fn short_notes(notes: &[String], printed: &[&Path], out: &Path) -> Vec<Strin
         NO_PBR_SETS => "no PBR sets to derive; no CM folder written".into(),
         _ => n.clone(),
     });
-    other.chain(capped(files.into_iter())).collect()
+    other.chain(capped(files.into_iter(), LIST_MAX)).collect()
 }
 
 /// A set's id as `--set set:<id>` takes it for that set alone: an id without a `/` also names each set whose id ends in
