@@ -404,3 +404,38 @@ fn a_branch_inherits_its_bases_rule_for_the_suffix() {
     pm.clear_branch_field(Subtype::Diffuse, "d", "mips.filter");
     assert_eq!(filters(&pm), [MipFilter::Tent; 2]);
 }
+
+/// A DDS tag alone in a branch goes with the branch's format, not the type's, both ways. Catches the type's format judged
+/// for a branch: it refuses the first tag, which is right, and takes the second, which is not.
+#[test]
+fn a_tag_in_a_branch_is_judged_by_the_branchs_format() {
+    let head = "schema_version = 1\nid = \"tags\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n";
+    let hdr = "format = \"bc6h_uf16\"\ncolor.tag = \"n/a\"\n";
+    let rule = |overrides: &str| {
+        format!("[[rules]]\nmatch = {{ suffix = \"d\", subtypes = [\"pbr_albedo\"] }}\noverrides = {{ {overrides} }}\n")
+    };
+    let own = rule("format = \"bc7\"");
+    let texts = [
+        (format!("{head}[subtypes.pbr_albedo]\n{hdr}\n{own}"), true),
+        (
+            head.to_string() + &rule("format = \"bc6h_uf16\", color = { tag = \"n/a\" }"),
+            false,
+        ),
+    ];
+    for (text, taken) in texts {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("tags.toml");
+        std::fs::write(&file, &text).unwrap();
+        let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+        pm.select("tags");
+        assert_eq!((pm.status(), pm.dirty()), (&Ok(()), false), "{text}");
+        pm.set_branch_field(Subtype::PbrAlbedo, "d", "color.tag", json!("srgb"));
+        assert_eq!(pm.dirty(), taken, "{text}");
+        pm.save().unwrap();
+        let want = match taken {
+            true => text.replace("\"bc7\" }", "\"bc7\" , color = { tag = \"srgb\" } }"),
+            false => text,
+        };
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
+    }
+}

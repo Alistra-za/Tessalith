@@ -881,7 +881,7 @@ impl PresetsModel {
     /// Set `field` for `st`. A format pick takes its tag (`value` is `[format, tag]`).
     pub fn set_field(&mut self, st: Subtype, field: &str, value: Value) {
         // Note JG2: a pair the sub-type does not allow is never written.
-        if !super::format_rule::preset_write_ok(self, st, field, &value) {
+        if !super::format_rule::preset_write_ok(self, st, None, field, &value) {
             return;
         }
         self.edit_scope(st, None, |sub| put_field(sub, field, &value));
@@ -889,7 +889,7 @@ impl PresetsModel {
 
     /// Set `field` in `st`'s branch `suffix`, creating its rule (Note AP).
     pub fn set_branch_field(&mut self, st: Subtype, suffix: &str, field: &str, value: Value) {
-        if !super::format_rule::preset_write_ok(self, st, field, &value) {
+        if !super::format_rule::preset_write_ok(self, st, Some(suffix), field, &value) {
             return;
         }
         self.edit_scope(st, Some(suffix), |sub| put_field(sub, field, &value));
