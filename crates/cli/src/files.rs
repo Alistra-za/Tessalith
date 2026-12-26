@@ -1,20 +1,97 @@
 //! Shared by the commands that write images (`uv`, `dilate`, `png`): the files a PATTERN names, the output folder below
 //! `--out`, and the PNG bytes.
 use crate::uv::glob;
+use engine::dds::absolute_or_same;
+use engine::publish::path_key;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The folders a walk could not list, each with the reason.
-pub type Unread = Vec<(PathBuf, std::io::Error)>;
+/// A folder a walk could not list to its end.
+pub struct Unlisted {
+    pub dir: PathBuf,
+    pub error: std::io::Error,
+    /// Whether the walk wanted what lies in the folders below it too.
+    deep: bool,
+}
 
-/// What `dir` holds. A listing that fails, also midway, puts the folder into `unread` and gives nothing.
-fn entries(dir: &Path, unread: &mut Unread) -> Vec<std::fs::DirEntry> {
-    std::fs::read_dir(dir)
-        .and_then(Iterator::collect)
-        .unwrap_or_else(|e| {
-            unread.push((dir.to_path_buf(), e));
-            vec![]
+pub type Unread = Vec<Unlisted>;
+
+/// The folder of `unread` that would have given the walk `dest`, a file that is there, so `dest` may be an input it did
+/// not see. `counts` is asked for the file and that folder, both resolved.
+pub fn unseen_in<'a>(
+    unread: &'a Unread,
+    dest: &Path,
+    counts: &dyn Fn(&Path, &Path) -> bool,
+) -> Option<&'a Path> {
+    // The nearest folder that is there, resolved, and the rest: a share can be gone for a moment.
+    let real = |p: &Path| {
+        let full = absolute_or_same(p);
+        let found = full.ancestors().find_map(|a| {
+            let rest = full.strip_prefix(a).ok()?;
+            Some(std::fs::canonicalize(a).ok()?.join(rest))
+        });
+        PathBuf::from(path_key(&found.unwrap_or(full)))
+    };
+    if unread.is_empty() || !dest.exists() {
+        return None;
+    }
+    let at = real(dest);
+    unread
+        .iter()
+        .map(|u| (real(&u.dir), u))
+        .find_map(|(dir, u)| {
+            let below = if u.deep {
+                at.starts_with(&dir)
+            } else {
+                at == dir || at.parent() == Some(&*dir)
+            };
+            (below && counts(&at, &dir)).then_some(&*u.dir)
         })
+}
+
+/// Test seam: what the walks list on this thread, and a folder whose listing fails after some entries.
+#[cfg(test)]
+pub mod hook {
+    use std::cell::RefCell;
+    use std::path::{Path, PathBuf};
+
+    thread_local! {
+        pub static LISTED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
+        pub static CUT: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
+    }
+
+    pub fn cut(dir: &Path, got: usize) -> std::io::Result<()> {
+        CUT.with_borrow(|c| match c {
+            Some((d, n)) if d == dir && *n == got => Err(std::io::Error::other("cut")),
+            _ => Ok(()),
+        })
+    }
+}
+
+/// What `dir` holds, as far as its listing goes. One that fails puts the folder into `unread`.
+fn entries(dir: &Path, deep: bool, unread: &mut Unread) -> Vec<std::fs::DirEntry> {
+    #[cfg(test)]
+    hook::LISTED.with_borrow_mut(|l| l.push(dir.to_path_buf()));
+    let mut got = vec![];
+    let listed = std::fs::read_dir(dir).and_then(|listing| {
+        // Ends at the first error: the next call can give the same one, without end.
+        for e in listing {
+            #[cfg(test)]
+            hook::cut(dir, got.len())?;
+            got.push(e?);
+        }
+        #[cfg(test)]
+        hook::cut(dir, got.len())?;
+        Ok(())
+    });
+    if let Err(error) = listed {
+        unread.push(Unlisted {
+            dir: dir.to_path_buf(),
+            error,
+            deep,
+        });
+    }
+    got
 }
 
 /// The files in `dir` (and below it with `recursive`) that `wanted` takes.
@@ -25,7 +102,7 @@ fn files_in(
     out: &mut BTreeSet<PathBuf>,
     unread: &mut Unread,
 ) {
-    for e in entries(dir, unread) {
+    for e in entries(dir, recursive, unread) {
         let p = e.path();
         if p.is_dir() {
             if recursive {
@@ -57,7 +134,7 @@ fn walk(base: PathBuf, rest: &[std::ffi::OsString], out: &mut Vec<PathBuf>, unre
     if !base.is_dir() {
         return;
     }
-    for e in entries(&base, unread) {
+    for e in entries(&base, true, unread) {
         if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
             walk(e.path(), tail, out, unread);
         }
@@ -81,8 +158,8 @@ pub fn glob_shape(pat: &str) -> (bool, bool) {
 }
 
 /// The files a PATTERN (a file, a folder, or a glob on disk) names that `wanted` takes, and the pattern's root: the
-/// file or folder itself, or the folders of a glob before its first `*` or `?`. The folders that could not be listed
-/// come last.
+/// file or folder itself, or the folders of a glob before its first `*` or `?`. The folders that could not be listed to
+/// their end come last.
 pub fn expand(
     pat: &str,
     recursive: bool,
