@@ -2,7 +2,7 @@
 mod builder;
 use builder::{Nif, W};
 use nif::arrays::{shape_arrays, ShapeArrays};
-use nif::convert::{to_se, Options};
+use nif::convert::{to_se, within, Options};
 use nif::geom::skin_partition::read_skin_partition;
 use nif::graph::read_graph;
 use nif::header::Header;
@@ -220,7 +220,7 @@ fn odd_values_are_clamped() {
     };
     let (c, notes) = se(&one("NiTriShape", &q, 0, 0));
     let said = "A has vertex colours outside of 0 to 1, which are cut off";
-    assert_eq!(notes, [said]);
+    assert_eq!(notes, ["A has values that are no numbers", said]);
     let d = body(&c, 1);
     let record = &d[d.len() - (4 * 32 + 12 + 4)..][..32];
     assert_eq!(record[20..23], [0, 255, 0]);
@@ -366,6 +366,12 @@ struct Skin {
     turned: bool,
     /// Whether a partition says that it has weights, triangles and bones.
     has: [u8; 3],
+    /// How many partitions are written, whether they have a map, and the two bytes at their end.
+    count: usize,
+    mapped: bool,
+    tail: [u8; 2],
+    /// Triangles of the data that no partition has.
+    more: Vec<[u16; 3]>,
     data: i32,
     kind: &'static str,
     shader: u32,
@@ -382,6 +388,10 @@ fn skin() -> Skin {
         strips: 0,
         turned: false,
         has: [1; 3],
+        count: 2,
+        mapped: true,
+        tail: [0; 2],
+        more: vec![],
         data: 2,
         kind: "NiTriShape",
         shader: 0,
@@ -397,7 +407,7 @@ impl Skin {
         n.block("NiNode", node(root, children).0);
         n.block(self.kind, old_shape(a, self.data, 3, 5).0);
         let q = Quad {
-            triangles: vec![[2, 0, 3], [3, 1, 0]],
+            triangles: [&[[2, 0, 3], [3, 1, 0]], &self.more[..]].concat(),
             ..quad()
         };
         n.block("NiTriShapeData", q.body());
@@ -411,9 +421,9 @@ impl Skin {
             [[2, 0, 1, 0], [0, 1, 2, 0], [0, 1, 2, 0]],
             [[1, 3, 2, 1], [0, 1, 2, 1], [1, 3, 2, 1]],
         ];
-        let mut w = W::default().u32(2);
+        let mut w = W::default().u32(self.count as u32);
         for (p, ((map, bones), indices)) in
-            (0..).zip(self.maps.iter().zip(&self.bones).zip(indices))
+            (0..self.count).zip(self.maps.iter().zip(&self.bones).zip(indices))
         {
             let turn = |mut four: [u8; 4]| {
                 four.rotate_left(usize::from(self.turned && p == 1));
@@ -427,8 +437,10 @@ impl Skin {
                 .u16(bones.len() as u16)
                 .u16(self.strips)
                 .u16(self.wide);
-            w = bones.iter().fold(w, |w, b| w.u16(*b)).u8(1);
-            w = map.iter().fold(w, |w, v| w.u16(*v)).u8(self.has[0]);
+            w = bones.iter().fold(w, |w, b| w.u16(*b));
+            let map = map.iter().take(if self.mapped { 3 } else { 0 });
+            w = map.fold(w.u8(u8::from(self.mapped)), |w, v| w.u16(*v));
+            w = w.u8(self.has[0]);
             let four = weights.into_iter().chain([0.0; 4]).take(self.wide.into());
             let four: Vec<f32> = four.collect();
             let [weighed, faces, boned] = self.has.map(usize::from);
@@ -446,12 +458,21 @@ impl Skin {
                     .collect();
                 w = w.raw(&i);
             }
-            w = w.u8(0).u8(0);
+            w = w.raw(&self.tail);
         }
         n.block("NiSkinPartition", w.0);
         n.block(
             "BSLightingShaderProperty",
-            builder::scenes::lsp(self.shader, -1),
+            builder::scenes::lsp_body(
+                self.shader,
+                &[],
+                -1,
+                match self.shader {
+                    16 => &[0.0; 7],
+                    6 => &[0.0; 3],
+                    _ => &[],
+                },
+            ),
         );
         if self.second {
             let b = n.string("B");
@@ -559,6 +580,114 @@ fn a_head_part_is_dynamic() {
     assert_eq!((desc >> 44 & 0x401, desc & 0xF0), (0x400, 0x40));
 }
 
+/// 1 where x is above 0, for eyes in a head part alone.
+#[test]
+fn an_eye_knows_its_side() {
+    let mut s = skin();
+    s.shader = 16;
+    let b = s.file();
+    let c = to_se(&b, &Options { head_part: true }).unwrap().bytes;
+    assert_eq!(number(&c, 1, "Vertex Desc") >> 44, 0x55A);
+    // The last number of each vertex, which stand in the partition block.
+    let part = kinds(&c)
+        .iter()
+        .position(|k| k == "NiSkinPartition")
+        .unwrap();
+    let size = read_skin_partition(&header(&c), &c, part)
+        .unwrap()
+        .vertex_size as usize;
+    let sides = body(&c, part)[20..].chunks(size).take(4);
+    let sides: Vec<u8> = sides.flat_map(|v| v[size - 4..].to_vec()).collect();
+    assert_eq!(sides, W::default().fs(&[0.0, 1.0, 1.0, 0.0]).0);
+    assert_eq!(number(&se(&b).0, 1, "Vertex Desc") >> 44, 0x5B);
+    s.shader = 6;
+    let c = to_se(&s.file(), &Options { head_part: true }).unwrap();
+    assert_eq!(number(&c.bytes, 1, "Vertex Desc") >> 44, 0x45A);
+}
+
+#[test]
+fn partitions_of_every_form() {
+    // Two bones to a vertex, and what is at the end of a partition.
+    let mut s = skin();
+    (s.wide, s.weights, s.tail) = (2, [0.7, 0.3, 0.0, 0.0], [2, 1]);
+    se(&s.file());
+    // Without a map its vertices are the first of the shape; the last one is in no partition and hangs on nothing.
+    let mut s = skin();
+    (s.count, s.maps[0]) = (1, [0, 1, 2]);
+    let mapped = se(&s.file()).0;
+    s.mapped = false;
+    let c = to_se(&s.file(), &Options::default()).unwrap().bytes;
+    assert_eq!(c, mapped);
+    let part = kinds(&c).iter().position(|k| k == "NiSkinPartition");
+    let of = read_skin_partition(&header(&c), &c, part.unwrap()).unwrap();
+    assert_eq!(of.vertices.bone_weights[3], [0.0; 4]);
+    assert_eq!(of.vertices.bone_indices[3], [0; 4]);
+    assert_eq!(of.vertices.bone_indices[0], [3, 4, 1, 4]);
+}
+
+#[test]
+fn what_a_mesh_loses_is_told() {
+    let one_note = |b: &[u8], word: &str| {
+        let (_, notes) = se(b);
+        assert!(
+            notes.len() == 1 && notes[0].contains(word),
+            "{word}: {notes:?}"
+        );
+    };
+    // A copy the other way round, one without an area, and a real one.
+    let mut s = skin();
+    s.more = vec![[0, 2, 3], [1, 1, 2]];
+    assert_eq!(se(&s.file()).1, Vec::<String>::new());
+    s.more.push([0, 1, 2]);
+    one_note(&s.file(), "SE doesn't draw them: 1");
+    // Half a number has steps of 1/16 from 64 on.
+    let b = one("NiTriShape", &quad(), 0, 0);
+    let end = body(&b, 2).len() - (12 + 2 + 4 + 2 + 4 + 1);
+    let with = |at: usize, v: &[u8]| {
+        let mut doc = NifDoc::open(&b).unwrap();
+        doc.patch(2, at, v).unwrap();
+        doc
+    };
+    let far = with(end - 2 - 4, &91.03f32.to_le_bytes());
+    one_note(&far.bytes(), "move by up to 0.03");
+    let mut more = with(end, &4i32.to_le_bytes());
+    more.append(b"NiAdditionalGeometryData", vec![0; 10])
+        .unwrap();
+    let more = more.bytes();
+    one_note(&more, "NiAdditionalGeometryData");
+    assert_eq!(kinds(&se(&more).0).len(), 3);
+    let bare = Quad {
+        normals: None,
+        tangents: false,
+        ..quad()
+    };
+    one_note(&one("NiTriShape", &bare, 0, 0), "A has no normals");
+    let b = skin().file();
+    let mut doc = NifDoc::open(&b).unwrap();
+    let emitter = builder::scenes::blank("NiPSysMeshEmitter", &[], Some(("Num Emitter Meshes", 1)));
+    doc.append(b"NiPSysMeshEmitter", emitter).unwrap();
+    one_note(&doc.bytes(), "particles start from it");
+}
+
+/// A small file could ask for any amount: many shapes that name one data block.
+#[test]
+fn a_mesh_has_no_more_than_its_room() {
+    let mut n = Nif::new(83);
+    let (root, a, b) = (n.string("Root"), n.string("A"), n.string("B"));
+    n.block("NiNode", node(root, &[2, 3]).0);
+    n.block("NiTriShapeData", quad().body());
+    n.block("NiTriShape", old_shape(a, 1, -1, -1).0);
+    n.block("NiTriShape", old_shape(b, 1, -1, -1).0);
+    let b = n.bytes();
+    let with = |room| within(&b, &Options::default(), room);
+    let e = with(300).unwrap_err();
+    assert!(
+        e.starts_with("B: the shapes up to it take more room"),
+        "{e}"
+    );
+    assert_eq!(with(400).unwrap(), to_se(&b, &Options::default()).unwrap());
+}
+
 #[test]
 fn an_unskinned_shape_is_never_a_head_part() {
     let b = one("NiTriShape", &quad(), 0, 0);
@@ -632,7 +761,11 @@ fn what_the_design_refuses() {
         assert!(got.starts_with(want), "{got}");
     }
     type Case<'a> = (&'a dyn Fn(&mut Skin), &'a str);
-    let cases: [Case; 12] = [
+    let cases: [Case; 13] = [
+        (
+            &|s| (s.bones[0][1], s.bones[1][3]) = (5, 5),
+            "A: its skin partition names bone 5 of 5",
+        ),
         (&|s| s.has[0] = 0, "A: its skin partition has no weights"),
         (&|s| s.has[1] = 0, "A: its skin partition has no triangles"),
         (&|s| s.has[2] = 0, "A: its skin partition has no bones"),
@@ -681,7 +814,7 @@ fn a_partition_of_no_shape_is_refused() {
     assert!(refused(&doc.bytes()).contains("belongs to no shape"));
 }
 
-/// Root (0) with "Smoke" (1), whose emitter (2) starts from "A" (3, data 4).
+/// Root (0) with "Smoke" (1), whose emitter (2) starts from "A" (3, data 4, shader 5 with a normal map in model space).
 fn particles(normals: bool) -> Vec<u8> {
     let mut n = Nif::new(83);
     let (root, smoke, a) = (n.string("Root"), n.string("Smoke"), n.string("A"));
@@ -690,13 +823,16 @@ fn particles(normals: bool) -> Vec<u8> {
     n.block("NiParticleSystem", w.u8(1).u32(1).i32(2).0);
     let emitter = builder::scenes::blank("NiPSysMeshEmitter", &[], Some(("Num Emitter Meshes", 3)));
     n.block("NiPSysMeshEmitter", emitter);
-    n.block("NiTriShape", old_shape(a, 4, -1, -1).0);
+    n.block("NiTriShape", old_shape(a, 4, -1, 5).0);
     let q = Quad {
         normals: normals.then_some([0.0, 0.0, 1.0]),
         tangents: normals,
         ..quad()
     };
     n.block("NiTriShapeData", q.body());
+    let mut lsp = builder::scenes::lsp(0, -1);
+    lsp[16..20].copy_from_slice(&(1u32 << 12).to_le_bytes());
+    n.block("BSLightingShaderProperty", lsp);
     n.bytes()
 }
 
@@ -719,6 +855,27 @@ fn an_emitter_mesh_gets_its_particle_copy() {
         assert_eq!(d[d.len() - want.0.len()..], want.0);
         assert_eq!(number(&c, 3, "Particle Data Size"), 30);
     }
+    // One emitter can start from several.
+    let b = particles(true);
+    let mut doc = NifDoc::open(&b).unwrap();
+    let second = doc.append(b"NiTriShape", body(&b, 3).to_vec()).unwrap();
+    let of = read(&header(&b), &b, 2, 0).unwrap();
+    let count = of
+        .iter()
+        .find(|n| n.name == "Num Emitter Meshes")
+        .unwrap()
+        .at;
+    let mut d = body(&b, 2).to_vec();
+    d[count] = 2;
+    d.splice(count + 8..count + 8, second.to_le_bytes());
+    doc.set_block(2, d);
+    let (c, _) = se(&doc.bytes());
+    for i in 0..kinds(&c).len() {
+        if kinds(&c)[i] == "BSTriShape" {
+            assert_eq!(number(&c, i, "Particle Data Size"), 30);
+        }
+    }
+    assert_eq!(kinds(&c).iter().filter(|k| *k == "BSTriShape").count(), 2);
 }
 
 #[test]
@@ -729,7 +886,64 @@ fn a_particle_system_gets_its_description() {
     let want = want
         .u64(0x0840_2000_0400_0051)
         .raw(&[1, 0, 2, 0, 3, 0, 4, 0]);
-    assert_eq!(body(&c, 1), want.i32(-1).u8(1).u32(1).i32(2).0);
+    let want = want.i32(-1).u8(1).u32(1).i32(2).0;
+    assert_eq!(body(&c, 1), want);
+    // So do those of strips, and a skin stays.
+    let mut doc = NifDoc::open(&b).unwrap();
+    doc.set_kind(1, b"BSStripParticleSystem").unwrap();
+    let at = av(1).0.len();
+    doc.patch(1, at + 4, &2i32.to_le_bytes()).unwrap();
+    let (c, _) = se(&doc.bytes());
+    let mut skinned = want;
+    skinned.splice(at + 16..at + 20, 2i32.to_le_bytes());
+    assert_eq!(body(&c, 1), skinned);
+}
+
+#[test]
+fn an_empty_shape_keeps_its_shader() {
+    let b = one("NiTriShape", &quad(), 0, 0);
+    let mut doc = NifDoc::open(&b).unwrap();
+    let at = av(1).0.len();
+    doc.patch(1, at, &(-1i32).to_le_bytes()).unwrap();
+    let (c, _) = se(&doc.bytes());
+    let kept = number(&c, 1, "Shader Property") as usize;
+    assert_eq!(kinds(&c)[kept], "BSLightingShaderProperty");
+    // One that counts vertices and has none is no empty one.
+    let none = W::default().u32(0).u16(4).u16(0).u8(0).u16(0).u32(0).u8(0);
+    let none = none
+        .fs(&[0.0; 4])
+        .u8(0)
+        .u16(0)
+        .i32(-1)
+        .u16(0)
+        .u32(0)
+        .u8(0)
+        .u16(0);
+    let mut doc = NifDoc::open(&b).unwrap();
+    doc.set_block(2, none.0);
+    let e = refused(&doc.bytes());
+    assert_eq!(e, "A: its data counts vertices and has none");
+}
+
+#[test]
+fn the_third_child_of_a_switch_is_converted() {
+    let mut n = Nif::new(83);
+    let names = ["Root", "A", "B", "C"].map(|s| n.string(s));
+    n.block("NiSwitchNode", node(names[0], &[1, 3, 5]).u16(0).u32(0).0);
+    for (i, name) in (1..).zip(&names[1..]) {
+        n.block("NiTriShape", old_shape(*name, 2 * i, -1, -1).0);
+        n.block("NiTriShapeData", quad().body());
+    }
+    let (c, notes) = se(&n.bytes());
+    let shapes: Vec<_> = kinds(&c)
+        .into_iter()
+        .filter(|k| k.ends_with("Shape"))
+        .collect();
+    assert_eq!(shapes, ["BSTriShape", "NiTriShape", "BSTriShape"]);
+    assert!(
+        notes.len() == 1 && notes[0].starts_with("B stays as it is"),
+        "{notes:?}"
+    );
 }
 
 #[test]
@@ -971,7 +1185,7 @@ fn same(old: &[u8], new: &[u8], what: &str) {
             (Ok(a), Ok(b)) => {
                 assert!(a.positions == b.positions, "{what}");
                 assert_eq!(a.uvs.len(), b.uvs.len(), "{what}");
-                // Skinned ones are drawn from their partitions, which leave out triangles without area.
+                // Skinned ones are drawn from their partitions; `lost` tells of triangles that these lack.
                 assert!(a.skin.is_some() || a.triangles == b.triangles, "{what}");
                 assert_eq!(a.world, b.world);
                 assert_eq!(a.diffuse, b.diffuse);
@@ -986,6 +1200,8 @@ fn same(old: &[u8], new: &[u8], what: &str) {
 /// A partition: the bones, the vertex map, for each vertex its weights and the numbers of its bones in the list, the
 /// triangles.
 struct Part {
+    /// The level of detail, and whether its buffer is global.
+    tail: [u8; 2],
     bones: Vec<u16>,
     map: Vec<u16>,
     weights: Vec<Vec<f32>>,
@@ -1028,6 +1244,7 @@ fn partitions(d: &[u8], mut at: usize, se: bool) -> Vec<Part> {
             .collect();
         at += v * w + 2;
         let p = Part {
+            tail: [d[at - 2], d[at - 1]],
             bones,
             map,
             weights,
@@ -1061,7 +1278,7 @@ fn every_vertex_keeps_its_bones(old: &[u8], new: &[u8], what: &str) {
         assert_eq!(a.len(), b.len());
         for (a, b) in a.iter().zip(&b) {
             assert!(a.bones == b.bones && a.map == b.map && a.indices == b.indices);
-            assert!(a.weights == b.weights, "{what}");
+            assert!(a.weights == b.weights && a.tail == b.tail, "{what}");
             // Old ones count in the partition, new ones in the shape.
             let through = |t: &[u16; 3]| t.map(|v| a.map[usize::from(v)]);
             assert!(

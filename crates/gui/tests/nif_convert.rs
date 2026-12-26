@@ -243,18 +243,25 @@ fn facegen_is_a_head_part_by_itself() {
 }
 
 #[test]
-fn names_that_look_like_hair_get_a_note() {
+fn names_that_look_like_hair_need_an_answer() {
     let note = |name: &str, given| one(name, &worn(), given).2;
+    let asks = |name: &str, b: &[u8]| {
+        let (state, form, _) = one(name, b, None);
+        let SetState::Refused(why) = &state else {
+            panic!("{name}: {state:?}")
+        };
+        assert!(
+            why.starts_with("its name looks like hair") && why.contains("--head-part"),
+            "{why}"
+        );
+        assert_eq!(form, None);
+    };
     for name in [
         "meshes/hair/a.nif",
         "meshes/x/MaleBrows.nif",
         "meshes/x/eyes1.nif",
     ] {
-        let notes = note(name, None);
-        assert!(
-            notes.len() == 1 && notes[0].contains("its name looks like"),
-            "{name}: {notes:?}"
-        );
+        asks(name, &worn());
         assert_eq!(note(name, Some(true)), NONE);
     }
     // The name of a shape.
@@ -268,8 +275,7 @@ fn names_that_look_like_hair_get_a_note() {
     for i in all {
         doc.patch(i as u32, 0, &beard.to_le_bytes()).unwrap();
     }
-    let notes = one("a.nif", &doc.bytes(), None).2;
-    assert!(notes.len() == 1 && notes[0].contains("its name looks like"));
+    asks("a.nif", &doc.bytes());
     // A chair, and a folder above `meshes`.
     assert_eq!(note("meshes/x/chair.nif", None), NONE);
     assert_eq!(note("Hair Mod/meshes/x/a.nif", None), NONE);
@@ -316,6 +322,22 @@ fn an_archive_in_the_folder_is_named() {
         path.ends_with("Old.BSA") && notes[0].contains("an archive"),
         "{rows:?}"
     );
+    // Without a mesh beside it.
+    std::fs::remove_file(d.path().join("a.nif")).unwrap();
+    let (done, _) = run_to(&[d.path().to_path_buf()], None, &to(o.path()));
+    let why = done.unwrap_err().text;
+    assert!(
+        why.contains("no .nif file found") && why.contains("Old.BSA"),
+        "{why}"
+    );
+}
+
+/// FaceGen files for SE often have bytes behind their end.
+#[test]
+fn a_file_for_se_is_unchanged_whatever_it_holds() {
+    let mut b = fixture("TestNifFile_Skinned_SE.nif");
+    b.extend([0; 9]);
+    assert_eq!(one("a.nif", &b, None).0, SetState::Unchanged);
 }
 
 /// Every mesh for LE in the archives below `SDC_MESHES`, as a dry run.

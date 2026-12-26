@@ -10,7 +10,7 @@ use crate::net::read_net;
 use crate::schema::{is_a, Links};
 use crate::text::{label, lossy};
 use crate::write::NifDoc;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Options {
@@ -32,7 +32,12 @@ const NORMAL: u64 = 0x8;
 const TANGENT: u64 = 0x10;
 const COLOR: u64 = 0x20;
 const SKIN: u64 = 0x40;
+/// Which eye a vertex is of.
+const EYE: u64 = 0x100;
 const DYNAMIC: u64 = 0x400;
+
+/// Many shapes can name one data block, and each gets its own copy. The game's largest file has 5.4 MB.
+const MOST_BYTES: usize = 256 << 20;
 
 fn half(v: f32) -> [u8; 2] {
     half::f16::from_f32(v).to_le_bytes()
@@ -57,6 +62,31 @@ struct Data {
     uvs: Vec<[f32; 2]>,
     triangles: Vec<[u16; 3]>,
     sphere: Vec<u8>,
+    /// It has a block of further values, which goes with it.
+    more: bool,
+}
+
+impl Data {
+    /// Whether a value is no number.
+    fn odd(&self) -> bool {
+        let threes = [
+            &self.positions,
+            &self.normals,
+            &self.tangents,
+            &self.bitangents,
+        ];
+        let mut all = threes.iter().flat_map(|v| v.as_flattened());
+        all.any(|v| !v.is_finite()) || self.uvs.as_flattened().iter().any(|v| !v.is_finite())
+    }
+    /// How far a texture place moves, at most.
+    fn coarse(&self) -> f32 {
+        let moved = |v: &f32| (half::f16::from_f32(*v).to_f32() - v).abs();
+        self.uvs
+            .as_flattened()
+            .iter()
+            .map(moved)
+            .fold(0.0, f32::max)
+    }
 }
 
 /// None: it has no vertices.
@@ -71,7 +101,10 @@ fn data(h: &Header, b: &[u8], block: i64) -> Result<Option<Data>, String> {
     let positions = d.floats::<3>("Vertices");
     let n = positions.len();
     if n == 0 {
-        return Ok(None);
+        return match int(&d.fields, "Num Vertices") {
+            Some(1..) => Err("its data counts vertices and has none".into()),
+            _ => Ok(None),
+        };
     }
     let numbers = d.raw(field(&d.fields, "Triangles")).as_chunks().0;
     let numbers: Vec<u16> = numbers.iter().map(|x| u16::from_le_bytes(*x)).collect();
@@ -86,6 +119,7 @@ fn data(h: &Header, b: &[u8], block: i64) -> Result<Option<Data>, String> {
         triangles: numbers.as_chunks().0.to_vec(),
         sphere: d.raw(field(&d.fields, "Bounding Sphere")).to_vec(),
         uvs: d.floats("UV Sets"),
+        more: int(&d.fields, "Additional Data").is_some_and(|r| r >= 0),
         positions,
     }))
 }
@@ -198,6 +232,24 @@ fn hung(parts: &[Part], n: usize) -> Result<Vec<[u8; 12]>, String> {
     Ok(out.into_iter().map(Option::unwrap_or_default).collect())
 }
 
+/// How many triangles of the data no partition has, whichever way round. Copies of one that stays don't count.
+fn lost(data: &[[u16; 3]], parts: &[Part]) -> usize {
+    let sorted = |t: &[u16; 3]| {
+        let mut t = *t;
+        t.sort_unstable();
+        t
+    };
+    let there: HashSet<_> = parts
+        .iter()
+        .flat_map(|p| &p.triangles)
+        .map(sorted)
+        .collect();
+    let all = data.iter().map(sorted);
+    // One whose corners are the same has no area, and the game's tools leave it out.
+    let real = all.filter(|[a, b, c]| a != b && b != c);
+    real.filter(|t| !there.contains(t)).count()
+}
+
 type Three = [f32; 3];
 
 /// Along V and along U of the texture, at right angles to the normal and to each other.
@@ -253,6 +305,8 @@ struct Work<'a> {
     switched: BTreeSet<usize>,
     /// Skin partitions that are done.
     parts: BTreeSet<usize>,
+    /// What the shapes may still hold.
+    room: usize,
     doc: NifDoc<'a>,
     notes: Vec<String>,
 }
@@ -328,8 +382,29 @@ impl Work<'_> {
         let shader = self.m.shape(i as u32).and_then(|s| s.shader);
         let lit = shader.and_then(|s| self.m.lighting.get(&s));
         let bumps = d.normals.clone();
-        // Model_Space_Normals: none of the game's 4,072 shapes with it has normals.
-        if lit.is_some_and(|l| l.lighting.slsf1 & 1 << 12 != 0) && !d.normals.is_empty() {
+        // Model_Space_Normals: none of the game's 4,072 shapes with it has normals, and all others that are lit do.
+        let in_model = lit.is_some_and(|l| l.lighting.slsf1 & 1 << 12 != 0);
+        if lit.is_some() && !in_model && d.normals.is_empty() {
+            self.notes.push(format!(
+                "{name} has no normals, though its normal map isn't in model space: light will look wrong on it"
+            ));
+        }
+        if d.odd() {
+            self.notes
+                .push(format!("{name} has values that are no numbers"));
+        }
+        let coarse = d.coarse();
+        if coarse >= 1.0 / 256.0 {
+            self.notes.push(format!(
+                "{name}: its texture places move by up to {coarse:.4} of the texture, because SE stores them coarser"
+            ));
+        }
+        if d.more {
+            self.notes.push(format!(
+                "{name} loses its NiAdditionalGeometryData, which no mesh of the game for SE has"
+            ));
+        }
+        if in_model && !d.normals.is_empty() {
             (d.normals, d.tangents, d.bitangents) = (vec![], vec![], vec![]);
             self.notes.push(format!(
                 "{name} loses its normals and tangents: its normal map is in model space, and the game's files have none then"
@@ -348,6 +423,8 @@ impl Work<'_> {
         }
 
         let dynamic = self.head_part && skin.is_some();
+        // As all 3,233 of the game's: without it the reflections of both eyes are those of the left one.
+        let eye = dynamic && lit.is_some_and(|l| l.lighting.shader_type == 16);
         let hung = match skin {
             None => None,
             Some(skin) => {
@@ -358,7 +435,27 @@ impl Work<'_> {
                     return Err("another shape has the same skin partition".into());
                 }
                 let parts = parts(self.h, self.b, part)?;
-                Some((part, hung(&parts, n)?, parts))
+                let hung = hung(&parts, n)?;
+                let bones = int(&s.fields, "Num Bones").unwrap_or(0);
+                if let Some(b) = parts
+                    .iter()
+                    .flat_map(|p| &p.bones)
+                    .find(|b| i64::from(**b) >= bones)
+                {
+                    return Err(format!("its skin partition names bone {b} of {bones}"));
+                }
+                let lost = lost(&d.triangles, &parts);
+                if lost > 0 {
+                    self.notes.push(format!(
+                        "{name} has triangles in none of its skin partitions, and SE doesn't draw them: {lost}"
+                    ));
+                }
+                if self.emitters.contains(&i) {
+                    self.notes.push(format!(
+                        "{name} has a skin, and particles start from it: none of the game's emitter meshes has one"
+                    ));
+                }
+                Some((part, hung, parts))
             }
         };
         let flags = [
@@ -368,6 +465,7 @@ impl Work<'_> {
             (TANGENT, !d.tangents.is_empty()),
             (COLOR, !d.colors.is_empty()),
             (SKIN, hung.is_some()),
+            (EYE, eye),
             (DYNAMIC, dynamic),
         ];
         let flags = flags
@@ -375,6 +473,10 @@ impl Work<'_> {
             .fold(0, |all, (f, on)| all | if *on { *f } else { 0 });
         // A dynamic one has the size of its positions beside.
         let desc = describe(if dynamic { 0x40 } else { 0 }, flags);
+        // The copy for particles has at most 12 bytes a vertex more, and the triangles again.
+        let size = n * (desc as usize % 16 * 4 + 16) + 2 * 6 * d.triangles.len();
+        let room = self.room.checked_sub(size);
+        self.room = room.ok_or("the shapes up to it take more room than a mesh may have here")?;
         let across = |v: usize| d.bitangents.get(v).map_or(0.0, |b| b[0]).to_le_bytes();
         let mut records = Vec::with_capacity(n * (desc as usize % 16 * 4));
         for v in 0..n {
@@ -399,6 +501,10 @@ impl Work<'_> {
             }
             if let Some((_, hung, _)) = &hung {
                 records.extend(hung[v]);
+            }
+            if eye {
+                let right = d.positions[v][0] > 0.0;
+                records.extend(if right { 1.0f32 } else { 0.0 }.to_le_bytes());
             }
         }
 
@@ -497,6 +603,12 @@ fn switched(h: &Header, all: &[Links]) -> BTreeSet<usize> {
 
 /// `b` for SE. A file for SE comes back as it is. The error starts with the name of the shape.
 pub fn to_se(b: &[u8], o: &Options) -> Result<Converted, String> {
+    within(b, o, MOST_BYTES)
+}
+
+/// The same for shapes of `room` bytes together.
+#[doc(hidden)]
+pub fn within(b: &[u8], o: &Options, room: usize) -> Result<Converted, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
     if h.bsver == 100 {
         return Ok(Converted {
@@ -517,6 +629,7 @@ pub fn to_se(b: &[u8], o: &Options) -> Result<Converted, String> {
         emitters,
         switched: switched(&h, &all),
         parts: BTreeSet::new(),
+        room,
         doc: NifDoc::open(b).map_err(|e| e.to_string())?,
         notes: vec![],
     };

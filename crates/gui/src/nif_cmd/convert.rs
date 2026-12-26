@@ -26,15 +26,43 @@ pub fn convert(
 ) -> Result<Done, Usage> {
     let out = real_output(&to.out, inputs)?;
     let sources = Sources::new(lookup)?;
-    let (files, failed) = collect(inputs, recursive, &sources)?;
+    let mut packed = vec![];
+    for dir in inputs.iter().filter(|i| i.is_dir()) {
+        archives(dir, recursive, &mut packed);
+    }
+    let (files, failed) = collect(inputs, recursive, &sources).map_err(|mut e| {
+        // The usual form of a mod: a folder with an archive alone.
+        if !packed.is_empty() && e.text.starts_with("no .nif file found") {
+            let names: Vec<_> = packed
+                .iter()
+                .take(5)
+                .map(|p| p.display().to_string())
+                .collect();
+            e.text = format!(
+                "{}; to convert the meshes in an archive, name it: {}",
+                e.text,
+                names.join(", ")
+            );
+        }
+        e
+    })?;
     no_clash(&to.out, &out, &files, &files, &sources)?;
     let mut tally = Tally::default();
     for r in failed {
         tally.count(&r);
         row(r);
     }
-    for dir in inputs.iter().filter(|i| i.is_dir()) {
-        archives(dir, recursive, row);
+    for path in packed {
+        row(Row::Convert {
+            path: path.display().to_string(),
+            out: String::new(),
+            state: SetState::Unchanged,
+            head_part: None,
+            notes: vec![
+                "an archive, which a folder doesn't open; name it to convert its meshes".into(),
+            ],
+            findings: vec![],
+        });
     }
     for file in files {
         if cancel.is_cancelled() {
@@ -52,8 +80,8 @@ pub fn convert(
     Ok(tally.done())
 }
 
-/// Names the archives in a folder: their meshes may be for LE too.
-fn archives(dir: &Path, recursive: bool, row: &mut dyn FnMut(Row)) {
+/// The archives in a folder: their meshes may be for LE too.
+fn archives(dir: &Path, recursive: bool, found: &mut Vec<PathBuf>) {
     // A folder that can't be read has a row already.
     let Ok(all) = std::fs::read_dir(dir) else {
         return;
@@ -66,22 +94,13 @@ fn archives(dir: &Path, recursive: bool, row: &mut dyn FnMut(Row)) {
         };
         if m.is_dir() {
             if recursive && !is_reparse_point(&m) {
-                archives(&path, recursive, row);
+                archives(&path, recursive, found);
             }
         } else if path
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("bsa"))
         {
-            row(Row::Convert {
-                path: path.display().to_string(),
-                out: String::new(),
-                state: SetState::Unchanged,
-                head_part: None,
-                notes: vec![
-                    "an archive, which a folder doesn't open; name it to convert its meshes".into(),
-                ],
-                findings: vec![],
-            });
+            found.push(path);
         }
     }
 }
@@ -91,7 +110,7 @@ fn one(file: &Input, head_part: Option<bool>, to: &WriteTo, out: &Path) -> Resul
     // Looked at before the file is read, so that one that appears or changes meanwhile is kept.
     let kept = kept(out, &dest, to.overwrite)?;
     let b = file.read()?;
-    let m = read_model(&b).map_err(|e| e.to_string())?;
+    let h = Header::parse(&b).map_err(|e| e.to_string())?;
     let mut notes = vec![];
     let row = |state, head_part, notes, findings| {
         Ok(Row::Convert {
@@ -103,10 +122,11 @@ fn one(file: &Input, head_part: Option<bool>, to: &WriteTo, out: &Path) -> Resul
             findings,
         })
     };
-    if m.bsver == 100 {
+    // Before the rest is read: FaceGen files for SE often have bytes behind their end.
+    if h.bsver == 100 {
         return row(SetState::Unchanged, None, notes, vec![]);
     }
-    let h = Header::parse(&b).map_err(|e| e.to_string())?;
+    let m = read_model(&b).map_err(|e| e.to_string())?;
     let skinned =
         |s: &&ShapeModel| decode_head(&h, &b, s.block as usize, s.kind).is_ok_and(|s| s.skinned);
     let skinned: Vec<&ShapeModel> = m.shapes.iter().filter(skinned).collect();
@@ -168,18 +188,15 @@ fn form(
             "it looks like hair, brows or a head, and --no-head-part made it a plain mesh".into(),
         ),
         None if facegen => return Ok(Some(true)),
-        None => {
-            if let Some(shape) = shape {
-                return Err(format!(
-                    "{shape} has the shader of a face, hair or eyes: say --head-part for hair, brows and heads, or --no-head-part for armour and the like"
-                ));
-            }
-            if telling {
-                notes.push(
-                    "its name looks like hair, brows or a head; --head-part makes it a head part"
-                        .into(),
-                );
-            }
+        None if like => {
+            // Of 166 skinned meshes with a twin in the game the names tell all 12 head parts, eyes and mouths, and no other.
+            let why = match shape {
+                Some(shape) => format!("{shape} has the shader of a face, hair or eyes"),
+                None => "its name looks like hair, brows or a head".into(),
+            };
+            return Err(format!(
+                "{why}: say --head-part for hair, brows and heads, or --no-head-part for armour and the like"
+            ));
         }
         _ => {}
     }
