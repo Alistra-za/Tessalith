@@ -1306,6 +1306,47 @@ fn an_edid_that_is_no_file_name_is_a_block() {
     has(&one.fix, &["edids in [sets.cs_mato]", ROCK]);
 }
 
+/// A cancel while one manifest is read: the next is not opened. Catches the two that an Also export reads together, and
+/// a folder's own right after its plan.
+#[test]
+fn a_cancel_in_a_manifest_reads_no_further_one() {
+    use std::sync::{Arc, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::also_export::project(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    let root = saved(m);
+    let m = headless(&root, None);
+    // Cancelled in the read number `last`, or before the first one for 0.
+    let read = |last: Option<usize>| {
+        let (cancel, seen) = (CancelToken::default(), Arc::new(Mutex::new(vec![])));
+        if last == Some(0) {
+            cancel.cancel();
+        }
+        let hooks = ["PBR", "Vanilla", "CM"].map(|name| {
+            let manifest = format!("out/Mod {name}/_sdc/manifest.jsonl");
+            let (cancel, seen) = (cancel.clone(), seen.clone());
+            engine::publish::on_read(&d.path().join(manifest), move || {
+                let mut seen = seen.lock().unwrap();
+                seen.push(name);
+                if Some(seen.len()) == last {
+                    cancel.cancel();
+                }
+            })
+        });
+        let done = inspect(&m, &cancel).is_ok();
+        drop(hooks);
+        let seen = seen.lock().unwrap().clone();
+        (done, seen)
+    };
+    let (done, all) = read(None);
+    let pair = all.windows(2).any(|w| w == ["PBR", "Vanilla"]);
+    assert!(done && pair && all.contains(&"CM"), "guard: {all:?}");
+    for last in 0..=all.len() {
+        assert_eq!(read(Some(last)), (false, all[..last].to_vec()), "{all:?}");
+    }
+}
+
 /// The Vanilla folder's profile names the Vanilla file of another set, which the run leaves out and which is not there,
 /// though the PBR one is. The finisher writes no such profile. Catches a look that takes every path of the Vanilla folder
 /// for one the run writes.
@@ -1925,6 +1966,24 @@ fn waiting_edits_and_mesh_drafts_are_named() {
         assert_eq!(disk(d.path()), before);
         assert_eq!(said.recovery_unread, [edits]);
     }
+}
+
+/// A backup that holds only what the app chose by itself since: the window offers it, since it looks before it plans.
+/// Catches a comparison with the text as the plan changed it.
+#[test]
+fn a_backup_of_automatic_choices_is_named() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    support::flat(&root.join("a/rock_n.png"));
+    let toml = root.join("sdc.toml");
+    std::fs::write(&toml, "").unwrap();
+    let out = d.path().join("out");
+    let m = headless(&root, Some(&out));
+    let chosen = m.project.as_ref().unwrap().text();
+    assert!(!m.choices_made().is_empty() && !chosen.is_empty(), "guard");
+    let (edits, _) = sdc_gui::crash_log::write_recovery_one(&toml, &chosen).unwrap();
+    let (_, said) = look(d.path(), &root, Some(&out));
+    assert_eq!(said.recovery, [edits]);
 }
 
 /// Catches a database of another version read as none, and one that is dated by the clock.

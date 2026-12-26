@@ -5,10 +5,13 @@ use crate::support;
 use engine::api::CancelToken;
 use engine::command_wire::{ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals};
 use engine::events::{EngineEvent, EventKind};
+use engine::manifest::{output_key, Manifest};
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::presets::AlsoTarget;
+use engine::publish::sha256_hex;
 use sdc_gui::model::command::export;
 use sdc_gui::model::cs_pbr::Statics;
+use sdc_gui::model::history::record_key;
 use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::member_game_path;
 use sdc_gui::model::AppModel;
@@ -18,6 +21,8 @@ use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use support::idle_long;
 
@@ -604,9 +609,26 @@ fn a_toml_file_changed_during_the_run_is_reported() {
     }
 }
 
-/// A run of `root` without a cancel finds every file of the cancelled one before it as Tessalith's.
+/// Every file of `before`, which a cancelled run of `root` made, has its hash in the manifest of its folder or in
+/// `generated.json`, and a run without a cancel finds it as Tessalith's.
 #[track_caller]
 fn all_recorded(root: &Path, before: &BTreeSet<PathBuf>) -> ExportResult {
+    // Looked up before the second run, which adopts equal bytes and would mend a record that is missing.
+    let sidecar = std::fs::read(root.join("_sdc/generated.json")).unwrap_or_default();
+    let sidecar: serde_json::Value = serde_json::from_slice(&sidecar).unwrap_or_default();
+    for path in before {
+        let sha = sha256_hex(&std::fs::read(path).unwrap());
+        if path.extension().is_some_and(|e| e == "dds") {
+            let mut above = path.ancestors();
+            let folder = above.find(|p| p.join("_sdc").is_dir()).unwrap();
+            let records = Manifest::at(folder).read().unwrap();
+            let own = &records[&output_key(folder, path)];
+            assert_eq!(own.output_sha256.as_ref(), Some(&sha), "{path:?}");
+        } else {
+            let own = &sidecar["pgp_json_sha256"][record_key(path)];
+            assert_eq!(own, &json!(sha), "{path:?}: {sidecar:#}");
+        }
+    }
     let r = run(&request(root));
     assert_eq!(r.exit_code, 0, "{r:#?}");
     for path in before {
@@ -651,6 +673,92 @@ fn a_cancel_is_never_lost() {
     }
     assert!(started > 1 && started < n, "guard: {started} of {n}");
     assert!(ended > 0, "guard: some cancels came after the file");
+}
+
+/// Set before the command starts, or while it compares the toml files for the last time: nothing starts, and the hair JSON,
+/// which is written after any end of a run, is not replaced. Catches a token that is asked only before the comparison, and
+/// one that is asked for the first time once the folder is open.
+#[test]
+fn a_cancel_before_the_start_starts_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, json) = lost_hair(d.path(), "");
+    std::fs::write(&json, b"mine").unwrap();
+    let req = ExportRequest {
+        overwrite_foreign: true,
+        ..request(&root)
+    };
+    let before = disk(d.path());
+    let (mut m, cancel) = (model(), CancelToken::default());
+    cancel.cancel();
+    let r = export(&mut m, &req, cancel, &mut |said| panic!("{said:?}"));
+    assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None), "{r:#?}");
+    assert!(m.root.is_none());
+    assert_eq!(disk(d.path()), before);
+
+    let (cancel, armed) = (CancelToken::default(), Arc::new(AtomicBool::new(false)));
+    let hook = {
+        let (cancel, armed) = (cancel.clone(), armed.clone());
+        engine::publish::on_read(&root.join("sdc-project.toml"), move || {
+            if armed.load(Ordering::SeqCst) {
+                cancel.cancel();
+            }
+        })
+    };
+    let r = export(&mut model(), &req, cancel.clone(), &mut |said| {
+        if let FromProgram::Progress { phase, .. } = said {
+            armed.store(phase == RunPhase::Converting, Ordering::SeqCst);
+        }
+    });
+    drop(hook);
+    assert!(cancel.is_cancelled(), "guard: {r:#?}");
+    assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None), "{r:#?}");
+    assert_eq!(std::fs::read(&json).unwrap(), b"mine");
+    assert_eq!(disk(d.path()), before);
+}
+
+/// A folder of the project that can't be read is named and makes the export partial; the rest is written. Here it is a link
+/// that leads nowhere. Catches an exit code from the engine's counts, which leave it out.
+#[test]
+fn an_unreadable_source_folder_exits_1() {
+    for (make, also) in [(clean as fn(&Path) -> PathBuf, false), (also, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = make(d.path());
+        assert_eq!(run(&request(&root)).exit_code, 0, "guard");
+        let (gone, link) = (d.path().join("gone"), root.join("textures/more"));
+        std::fs::create_dir(&gone).unwrap();
+        dir_link(&link, &gone);
+        std::fs::remove_dir(&gone).unwrap();
+        let r = run(&request(&root));
+        assert_eq!(r.exit_code, 1, "{r:#?}");
+        listed(&r, &[FileState::Current]);
+        assert_eq!(matches!(r.run, RunTotals::Also(_)), also);
+        let totals = serde_json::to_string(&r.run).unwrap();
+        assert!(
+            totals.contains("unreadable") && totals.contains("more"),
+            "{totals}"
+        );
+    }
+}
+
+/// A texture that fails before it is planned: its rows have its set in every folder. Catches sets known from the planned
+/// jobs alone.
+#[test]
+fn a_failed_file_has_its_set() {
+    for (make, folders) in [(clean as fn(&Path) -> PathBuf, 1), (also, 2)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = make(d.path());
+        std::fs::write(root.join("textures/clutter/cup.png"), b"").unwrap();
+        let r = run(&request(&root));
+        assert_eq!(r.exit_code, 1, "{r:#?}");
+        let failed = r.files.iter().filter(|f| f.state == FileState::Failed);
+        let failed: Vec<_> = failed.collect();
+        assert_eq!(failed.len(), folders, "{r:#?}");
+        for f in failed {
+            assert!(f.path.ends_with("textures/clutter/cup.dds"), "{f:?}");
+            assert_eq!(f.set.as_deref(), Some("textures/clutter/cup"), "{f:?}");
+            assert!(f.why.is_some());
+        }
+    }
 }
 
 /// The same at the places no message marks: a file of each folder of an Also export, before the JSON, in one JSON file and

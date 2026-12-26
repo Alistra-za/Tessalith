@@ -5007,6 +5007,10 @@ impl AppModel {
         });
         self.show_tab(bottom::BottomTab::Files);
         self.drawer_epoch += 1;
+        // The last moment before the run: from here on a cancel ends a run, and the hair JSON is written after any end.
+        if self.command_cancelled() {
+            return;
+        }
         let command = self.export_mode.as_ref().map(|mode| mode.cancel.clone());
         let cancel = command.unwrap_or_default();
         self.export.running = Some(cancel.clone());

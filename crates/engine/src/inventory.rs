@@ -329,6 +329,9 @@ impl Listing {
         plan: &Plan,
         cancel: &CancelToken,
     ) -> Result<bool, EngineError> {
+        if cancel.is_cancelled() {
+            return Err(cancelled());
+        }
         let manifest = Manifest::at(&plan.request.output_root);
         match manifest.read() {
             Ok(existing) => self.judge(engine, phase, plan, &existing, cancel),

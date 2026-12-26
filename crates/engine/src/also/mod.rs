@@ -1624,7 +1624,11 @@ fn run_phases(
     };
     // Note PB3: an unreadable manifest fails the phase here, before it writes. Read as empty, the Vanilla one would hide
     // the files Vanilla encoded itself, and the PBR one the twins the PBR phase kept, whose copies would be encoded.
+    let listing = list.is_some();
     let records = |root: &Path| {
+        if listing && cancel.is_cancelled() {
+            return Err(cancelled());
+        }
         let m = Manifest::at(root);
         m.read()
             .map_err(|e| EngineError::Fatal(format!("manifest {}: {e}", m.path().display())))

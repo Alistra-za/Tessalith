@@ -11,6 +11,7 @@ use engine::command_wire::{
     ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals, ScanState, RESULT_SCHEMA,
 };
 use engine::events::{EngineEvent, EventKind, SkipKind};
+use engine::manifest::output_key;
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::publish::{observe, path_key};
 use engine::sets::set_id;
@@ -144,6 +145,7 @@ impl Export<'_> {
         r: &mut ExportResult,
         unchanged: &dyn Fn() -> bool,
     ) -> Result<bool, Stop> {
+        self.go_on()?;
         self.m.open_folder(self.req.folder.clone());
         self.m.refresh_known_paths();
         self.settle(RunPhase::Opening)?;
@@ -153,7 +155,6 @@ impl Export<'_> {
         self.check(r, &seen)?;
         // Said before the last look at the files, so that nothing but the press follows that look.
         self.progress(RunPhase::Converting);
-        self.go_on()?;
         if !unchanged() {
             return Err(Stop::Changed);
         }
@@ -260,6 +261,7 @@ impl Export<'_> {
         if self.m.export.running.is_some() {
             return Ok(());
         }
+        self.go_on()?;
         if self.m.status_note.as_deref() == Some(PLAN_CHANGED) {
             return Err(Stop::Changed);
         }
@@ -291,7 +293,8 @@ fn ended(r: &mut ExportResult, m: &mut AppModel, skipped: bool, cancel: &CancelT
     let detail = m.export.detail.take().unwrap_or_default();
     let code = detail.exit_code();
     r.validated = m.export.validated;
-    r.files = dds(m, &detail, &r.roots);
+    let (files, unread) = dds(m, &detail, &r.roots);
+    r.files = files;
     r.files.append(&mut m.export.files);
     r.omissions = std::mem::take(&mut m.export.omissions);
     r.record_failures = std::mem::take(&mut m.export.record_failures);
@@ -313,7 +316,8 @@ fn ended(r: &mut ExportResult, m: &mut AppModel, skipped: bool, cancel: &CancelT
     let lacks = r.files.iter().any(|f| f.state.is_failure())
         || r.omissions.iter().any(|o| o.failure)
         || !r.record_failures.is_empty()
-        || skipped;
+        || skipped
+        || unread;
     // Read last: neither the engine nor the finishers know of a cancel that came after their part.
     let cancelled = cancel.is_cancelled();
     if cancelled && r.message.is_none() {
@@ -348,9 +352,12 @@ fn totals(detail: ExportDetail) -> RunTotals {
     }
 }
 
-/// The DDS files of the run in the folders `roots`, by path. Only the events say which were written or were up to date; the
-/// engine's lists have the others. An undecided texture has no row: it is a question.
-fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> Vec<FileOutcome> {
+/// The DDS files of the run in the folders `roots`, by path, and whether a folder or file of the project could not be read,
+/// which the totals name. Only the events say which files were written or were up to date; the engine's lists have the
+/// others. An undecided texture has no row: it is a question.
+fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutcome>, bool) {
+    let mut failed_sets: HashMap<&str, &str> = HashMap::new();
+    let mut unread = false;
     let mut planned: HashMap<(&str, &str), &Path> = HashMap::new();
     let mut set_keys: HashMap<&Path, &str> = HashMap::new();
     let mut rows: BTreeMap<&Path, (FileState, Option<String>)> = BTreeMap::new();
@@ -364,6 +371,11 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> Vec<FileOutcom
             EventKind::FilePlanned { job } => {
                 planned.insert(at, &job.output);
                 set_keys.insert(&job.output, &job.set_key);
+                continue;
+            }
+            // One that fails before it is planned has no other event with its set.
+            EventKind::FileFailed { .. } => {
+                failed_sets.extend(e.set.as_deref().map(|set| (key.as_str(), set)));
                 continue;
             }
             EventKind::FileDone { validation, .. } => (FileState::Written, validation.passed),
@@ -392,24 +404,41 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> Vec<FileOutcom
         Some(RunDetail::Also(s)) => (s.phases.iter().map(|(_, s)| s).collect(), &s.unmade[..]),
         None => (vec![], &[][..]),
     };
+    let roots = roots.iter().filter_map(|r| Some((r, m.planned_root(r)?)));
+    let roots: Vec<(&PathBuf, PathBuf)> = roots.collect();
+    // The keys of the folders behind the first start with the folder's name.
+    let failed_set = |path: &Path| {
+        roots.iter().enumerate().find_map(|(i, (folder, root))| {
+            let key = output_key(root, path);
+            let name = folder.file_name().filter(|_| i > 0);
+            let key = name.map_or(key.clone(), |n| format!("{}/{key}", n.to_string_lossy()));
+            failed_sets.get(key.as_str()).copied()
+        })
+    };
     let failed = detail.failed.iter().flat_map(|f| &f.unmade);
     let unmade = phases.iter().flat_map(|s| &s.unmade);
     for u in unmade.chain(stopped).chain(failed) {
         let state = match u.why {
             Why::NotRun if u.is_cancelled() => FileState::Cancelled,
             Why::Failed | Why::Recipe | Why::NotRun => FileState::Failed,
-            Why::Unreadable | Why::NotConverted | Why::LeftOut => continue,
+            Why::Unreadable => {
+                unread = true;
+                continue;
+            }
+            Why::NotConverted | Why::LeftOut => continue,
         };
         if let Some(path) = &u.output {
+            if let Some(set) = failed_set(path) {
+                set_keys.entry(path).or_insert(set);
+            }
             rows.insert(path, (state, Some(u.reason.clone())));
         }
     }
     for (_, path) in phases.iter().flat_map(|s| &s.cancelled_to) {
         rows.insert(path, (FileState::Cancelled, Some("cancelled".into())));
     }
-    let roots: Vec<PathBuf> = roots.iter().filter_map(|r| m.planned_root(r)).collect();
     // A set's key starts with the output root of its folder.
-    let id = |key: &str| roots.iter().map(|r| set_id(r, key)).find(|id| id != key);
+    let id = |key: &str| (roots.iter().map(|(_, r)| set_id(r, key))).find(|id| id != key);
     let row = |(path, (state, why)): (&Path, _)| FileOutcome {
         kind: FileKind::Dds,
         set: set_keys.get(path).and_then(|key| id(key)),
@@ -417,5 +446,5 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> Vec<FileOutcom
         state,
         why,
     };
-    rows.into_iter().map(row).collect()
+    (rows.into_iter().map(row).collect(), unread)
 }

@@ -710,7 +710,8 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
 fn recoveries(m: &AppModel) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut waiting, mut unread) = (vec![], vec![]);
     // As they were read: `m.sets_doc` is without what an export can't use.
-    let toml = m.project.as_ref().map(|p| (p.path(), p.text(), None));
+    let toml = m.project.as_ref();
+    let toml = toml.map(|p| (p.path(), p.saved_text().to_string(), None));
     let sets = m.sets_doc.as_ref();
     let project = sets.map(|s| (s.path(), s.saved_text().to_string(), Some(s)));
     for (doc, text, sets) in toml.into_iter().chain(project) {
