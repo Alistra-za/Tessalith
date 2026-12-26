@@ -1,7 +1,7 @@
 //! The pixel readout of the expanded preview (item 1, DECISIONS AG54-AG56): the texel under the cursor, read from
 //! the CPU images the preview already holds (the source chain and the decoded encode), never from the GPU.
 use crate::model::preview::{PreviewOut, SourceState};
-use crate::model::view::{channel_error, channels_of, stored_error, Channel};
+use crate::model::view::{channel_error, stored_error, stored_in, Channel};
 use crate::model::AppModel;
 use engine::config::{Format, NormalFamily};
 use engine::ops::HdrDisplay;
@@ -51,15 +51,15 @@ pub struct PixelReadout {
     pub mip: usize,
     pub source: Option<[f32; 4]>,
     pub encoded: Option<[f32; 4]>,
-    /// |source − encoded| per channel, 0 for one the format does not store.
+    /// |source − encoded| per channel, 0 for one the texel does not hold (`stored_in`).
     pub error: Option<[f32; 4]>,
-    /// The error the channel measures, as the heatmap does; `None` where the format stores nothing of it.
+    /// The error the channel measures, as the heatmap does; `None` where the texel holds nothing of it.
     pub max_error: Option<f32>,
     pub normal: Option<NormalReadout>,
     /// What the numbers are.
     pub space: &'static str,
     channels: &'static [usize],
-    /// The channels the encoded side's format stores.
+    /// The channels the encoded texel holds.
     stored: [bool; 4],
     /// The values are the 0-255 codes of a BC7 form, so the readout gives the code beside each.
     codes: bool,
@@ -128,9 +128,13 @@ pub fn texel_readout(
 ) -> PixelReadout {
     let s = source.and_then(|s| s.at(texel));
     let e = encoded.and_then(|e| e.at(texel));
-    let stored = o.format.map_or([true; 4], |f| channels_of(f, None).stored);
+    let stored = (e.zip(o.format)).map_or([true; 4], |(e, f)| stored_in(e, f));
     let error = (s.zip(e).zip(o.format)).map(|((s, e), f)| stored_error(s, e, f));
-    let measured = channels(o.channel).iter().any(|&c| stored[c]);
+    // As `channel_error`: RGBA measures the colour alone.
+    let measured = match o.channel {
+        Channel::Rgba => stored[..3].contains(&true),
+        c => channels(c).iter().any(|&c| stored[c]),
+    };
     // Note NC6: the stored value, named from the mode it is shown in; codes (0-255) only where it is the code its BC7
     // form holds.
     let (space, codes) = match o.display {
@@ -196,8 +200,8 @@ impl PixelReadout {
         };
         out.push(side("Source", self.source));
         out.push(side("Encoded", self.encoded));
-        out.push(match (self.error, self.max_error) {
-            (Some(e), Some(m)) => {
+        out.push(match self.error {
+            Some(e) => {
                 let parts: Vec<String> = self
                     .channels
                     .iter()
@@ -206,9 +210,10 @@ impl PixelReadout {
                         false => format!("{} —", NAMES[c]),
                     })
                     .collect();
-                format!("|Δ|: {}  max {m:.4}", parts.join("  "))
+                let max = self.max_error.map(|m| format!("  max {m:.4}"));
+                format!("|Δ|: {}{}", parts.join("  "), max.unwrap_or_default())
             }
-            _ => "|Δ|: —".into(),
+            None => "|Δ|: —".into(),
         });
         if let Some(n) = &self.normal {
             out.push(format!(

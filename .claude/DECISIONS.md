@@ -4397,5 +4397,5 @@ The owner approved it with the plans of 2026-12-26: a mesh had to be unpacked by
 
 ## Note RV - What a texture's channels hold in the 2D preview (builder, 2026-12-26)
 
-- **RV1 One function answers it: `view::channels_of(format, subtype)`,** the channels the format stores and whether blue is rebuilt from red and green. The heatmap, the readout and the Encoded pane ask it. Blue is rebuilt only for a tangent-space normal in BC5 or RG8. A flow, a data map, a dual-vector and a model-space normal show the blue 0 the game samples. A result keeps the type it was encoded as (`PreviewOut::subtype`), a stale one too.
+- **RV1 One function answers it: `view::channels_of(format, subtype)`,** the channels the format stores and whether blue is rebuilt from red and green. The heatmap, the readout and the Encoded pane ask it. Blue is rebuilt only for a tangent-space normal in BC5 or RG8. A flow, a data map, a dual-vector and a model-space normal show the blue 0 the game samples. A result keeps the type it was encoded as (`PreviewOut::subtype`), a stale one too. A BC1 texel cut by its 1-bit alpha has no colour to compare (`view::stored_in`).
 - **RV2 A DDS kept as it is has no job, so its suffix says the type,** as the plan read it: an alias and an input name count, a refused input name doesn't. With no normal suffix it shows as stored.

@@ -256,13 +256,17 @@ pub fn channels_of(format: Format, subtype: Option<Subtype>) -> Channels {
     }
 }
 
-/// |source − decoded| of a texel over the channels `format` stores, 0 for the others. A BC1 texel cut by its 1-bit
-/// alpha holds no colour.
-pub fn stored_error(s: [f32; 4], d: [f32; 4], format: Format) -> [f32; 4] {
-    let mut stored = channels_of(format, None).stored;
+/// The channels of `format` that the texel decoded to `d` holds: a BC1 texel cut by its 1-bit alpha has no colour.
+pub fn stored_in(d: [f32; 4], format: Format) -> [bool; 4] {
     if format == Format::Bc1 && d[3] == 0.0 {
-        stored = [false, false, false, true];
+        return [false, false, false, true];
     }
+    channels_of(format, None).stored
+}
+
+/// |source − decoded| of a texel over the channels it holds ([`stored_in`]), 0 for the others.
+pub fn stored_error(s: [f32; 4], d: [f32; 4], format: Format) -> [f32; 4] {
+    let stored = stored_in(d, format);
     std::array::from_fn(|c| if stored[c] { (s[c] - d[c]).abs() } else { 0.0 })
 }
 

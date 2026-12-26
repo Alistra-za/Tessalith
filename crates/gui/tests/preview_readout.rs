@@ -764,3 +764,33 @@ fn a_refused_input_name_rebuilds_no_blue() {
     assert!(!rebuilds(&mut m, "x_flow.dds"), "still a flow map");
     assert!(rebuilds(&mut m, "y_n.dds"));
 }
+
+/// The readout measures what the heatmap does: a cut BC1 texel has an alpha to compare and no colour.
+#[test]
+fn the_readout_of_a_cut_bc1_texel_has_no_colour_error() {
+    let src = img(2, 1, vec![[0.8, 0.6, 0.4, 0.25], [0.8, 0.6, 0.4, 1.0]]);
+    let dec = vec![[0.0; 4], [0.8, 0.5, 0.4, 1.0]];
+    let o = out(0, vec![(2, 1)], vec![src], vec![dec], Format::Bc1);
+    let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+    m.preview.encoded = EncodedState::Done(Arc::new(o));
+    let read = |m: &AppModel, x| {
+        let r = m.preview_texel(0, (x, 0));
+        let diff = r.lines().into_iter().find(|l| l.starts_with("|Δ|"));
+        (r.max_error, diff.unwrap())
+    };
+    assert_eq!(
+        read(&m, 0),
+        (None, "|Δ|: R —  G —  B —  A 0.2500".to_string())
+    );
+    let (max, diff) = read(&m, 1);
+    assert!((max.unwrap() - 0.1).abs() < 1e-6, "{max:?}");
+    assert_eq!(
+        diff,
+        "|Δ|: R 0.0000  G 0.1000  B 0.0000  A 0.0000  max 0.1000"
+    );
+    m.view.channel = Channel::R;
+    assert_eq!(read(&m, 0), (None, "|Δ|: R —".to_string()));
+    assert_eq!(read(&m, 1).0, Some(0.0));
+    m.view.channel = Channel::A;
+    assert_eq!(read(&m, 0).0, Some(0.25));
+}
