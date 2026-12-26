@@ -341,10 +341,11 @@ pub fn spawn_export(
         let rep = Reporter::new(Arc::new(sink), engine::events::new_batch_id());
         // The export's token is its own: a re-plan never cancels it, so its skeleton must not replace the edit's.
         match session.export_listed(req, &rep, &cancel) {
-            Ok((summary, lines)) => {
+            Ok((summary, lines, sources)) => {
                 let run = RunDetail::Plain {
                     summary: summary.clone(),
                     lines,
+                    sources,
                 };
                 send_end(tx, run.into(), Ok(summary));
             }
@@ -911,7 +912,7 @@ mod tests {
         std::fs::write(&blocked.output_root, b"no folder").unwrap();
         let (detail, done) = ended(req, None, false);
         assert_eq!(detail.exit_code(), 0);
-        let Some(RunDetail::Plain { summary, lines }) = detail.run else {
+        let Some(RunDetail::Plain { summary, lines, .. }) = detail.run else {
             panic!("a plain run");
         };
         assert_eq!(Ok(summary), done);

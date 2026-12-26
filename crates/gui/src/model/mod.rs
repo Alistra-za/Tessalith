@@ -1813,6 +1813,9 @@ pub struct AppModel {
     /// Tests: runs once, when the engine is done and before the first JSON or copy.
     #[cfg(feature = "test-hooks")]
     pub before_finishers: Option<export_mode::TestHook>,
+    /// Tests: how often `dds_sources` went through the items.
+    #[cfg(feature = "test-hooks")]
+    pub dds_indexes: std::cell::Cell<u32>,
     /// Tests: runs once, when an Also export's JSON is written and before its folders are walked.
     #[cfg(feature = "test-hooks")]
     pub before_walk: Option<export_mode::TestHook>,
@@ -2192,6 +2195,8 @@ impl AppModel {
             before_look: None,
             #[cfg(feature = "test-hooks")]
             before_finishers: None,
+            #[cfg(feature = "test-hooks")]
+            dds_indexes: Default::default(),
             #[cfg(feature = "test-hooks")]
             before_walk: None,
             #[cfg(feature = "test-hooks")]
@@ -5310,6 +5315,8 @@ impl AppModel {
 
     /// Note PX53: the project's DDS files, which no writer of the export may replace.
     pub(super) fn dds_sources(&self) -> engine::sources::Sources {
+        #[cfg(feature = "test-hooks")]
+        self.dds_indexes.set(self.dds_indexes.get() + 1);
         let dds = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"));
         let dds = self.items.iter().filter(|i| dds(&i.input));
         engine::sources::Sources::new(dds.map(|i| (i.input.as_path(), i.job.is_some())))
@@ -5317,6 +5324,15 @@ impl AppModel {
 
     /// The vanilla borrowed-slot copies, and their hash records (Note BV3).
     fn copy_files(&mut self, p: &pbr_export::PendingJson) {
+        if p.copies.is_empty() {
+            return;
+        }
+        // The export planned for itself, so it knows files that the plan on screen doesn't.
+        let sources = match self.export.detail.as_ref().and_then(|d| d.run.as_ref()) {
+            Some(export::RunDetail::Plain { sources, .. }) => sources.clone(),
+            _ => Arc::new(self.dds_sources()),
+        };
+        sources.look_again();
         let mut fin = export::Finishing::default();
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
@@ -5324,7 +5340,7 @@ impl AppModel {
                 &self.export.rows,
                 &mut Default::default(),
                 &self.export.approvals,
-                &self.dds_sources(),
+                &sources,
                 &mut fin,
             );
             self.export.take_in(fin);
@@ -5339,7 +5355,7 @@ impl AppModel {
             &self.export.rows,
             &mut shas,
             &self.export.approvals,
-            &self.dds_sources(),
+            &sources,
             &mut fin,
         );
         self.export.take_in(fin);

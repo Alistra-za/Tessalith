@@ -747,7 +747,7 @@ pub struct Plan {
     /// Their skips name different outputs.
     pub(crate) lost_details: Vec<Vec<PathBuf>>,
     /// Note PX53: the DDS sources, which no output may replace. Empty for a `plan_only` request.
-    pub(crate) sources: Sources,
+    pub(crate) sources: Arc<Sources>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -821,7 +821,7 @@ impl Plan {
             lost_sets: vec![],
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
-            sources: Sources::default(),
+            sources: Arc::default(),
         }
     }
 
@@ -5536,7 +5536,7 @@ impl Engine {
             lost_sets,
             lost_cubes,
             lost_details,
-            sources,
+            sources: Arc::new(sources),
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))
