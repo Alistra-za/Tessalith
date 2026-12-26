@@ -41,6 +41,11 @@ pub fn layers(data: &[u8]) -> Result<Vec<usize>, NifError> {
     Ok((0..n).map(|i| from + 8 * i + 4).collect())
 }
 
+/// The one transform that all of the game's have, which does nothing: a place and a turn.
+pub const TRANSFORM: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+/// The fourth number of all their big corners, 0x4479FFFF.
+pub const BIG_FOURTH: f32 = 999.999_94;
+
 /// Whether all values that are the same in all of the game's files are so, with nothing before or behind. Gives the
 /// bounds.
 pub fn strict(data: &[u8], layer: u8) -> Result<([f32; 3], [f32; 3]), String> {
@@ -68,9 +73,14 @@ pub fn strict(data: &[u8], layer: u8) -> Result<([f32; 3], [f32; 3]), String> {
     }
     must(c.u32().map_err(bits)? == 0, "the named materials")?;
     let place = list(&mut c, 32).map_err(bits)?;
-    let own = place.len() == 32 && floats::<8>(place) == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let own = place.len() == 32 && floats::<8>(place) == TRANSFORM;
     must(own, "the transform")?;
-    list(&mut c, 16).map_err(bits)?;
+    for p in list(&mut c, 16).map_err(bits)?.as_chunks::<16>().0 {
+        must(
+            floats::<4>(p)[3] == BIG_FOURTH,
+            "a corner of a big triangle",
+        )?;
+    }
     list(&mut c, 12).map_err(bits)?;
     for _ in 0..c.u32().map_err(bits)? {
         let at: [f32; 4] = c.f32s().map_err(bits)?;
@@ -150,8 +160,8 @@ pub fn triangles(data: &[u8], most: usize) -> Result<Option<Vec<MeshTriangle>>, 
         let corners = words(list(&mut c, 2).map_err(bits)?);
         let indices = words(list(&mut c, 2).map_err(bits)?);
         let strips = words(list(&mut c, 2).map_err(bits)?);
-        list(&mut c, 2).map_err(bits)?; // welding
-                                        // A triangle takes one index at least.
+        // The welding. A triangle takes one index at least.
+        list(&mut c, 2).map_err(bits)?;
         if out.len() + indices.len() > most {
             return Ok(None);
         }

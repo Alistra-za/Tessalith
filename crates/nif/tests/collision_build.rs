@@ -461,7 +461,7 @@ fn a_list_is_for_two_and_more() {
     assert!(list["Material.Material"].starts_with(&WOOD.to_string()));
     assert_eq!(
         (&*list["Num Sub Shapes"], &*list["Num Filters"]),
-        ("3", "0")
+        ("3", "3")
     );
     let of_put = values(&c.bytes, put);
     assert!(of_put["Material.Material"].starts_with(&WOOD.to_string()));
@@ -488,7 +488,7 @@ fn a_list_is_for_two_and_more() {
     assert!(add(&scene(None), &p).is_err());
 }
 
-/// Vanilla has 86 lists of 6 to 12 under a tree, with the shape's number as the key and a filter for each.
+/// Vanilla has 86 lists of 6 to 59 under a tree, with the shape's number as the key and a filter for each.
 #[test]
 fn six_boxes_get_a_tree() {
     let at = |i: usize| {
@@ -610,6 +610,32 @@ fn a_mirrored_mesh_still_faces_out() {
     let [a, b, d] = [0, 1, 2].map(|i| drawn(&c.bytes, 0)[i]);
     let up = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
     assert!(up > 0.0);
+}
+
+/// None of the game's is as small, as large or as far away.
+#[test]
+fn an_odd_size_is_told_and_what_is_too_far_refused() {
+    let with = |by: f32, away: f32| {
+        let mut s = floor_and_wall(&STILL);
+        for p in s.iter_mut().flat_map(|s| &mut s.points) {
+            *p = p.map(|v| v * by + away);
+        }
+        add(&scene(None), &mesh_plan(0, Use::Static, &s))
+    };
+    let odd = |r: Result<Changed, _>| -> Vec<String> {
+        let all = told(&r.unwrap());
+        all.into_iter().filter(|t| t.contains("any mesh")).collect()
+    };
+    assert_eq!(odd(with(1.0, 0.0)), Vec::<String>::new());
+    let one = |r, word: &str| {
+        let t = odd(r);
+        assert!(t.len() == 1 && t[0].contains(word), "{t:?}");
+    };
+    one(with(0.02, 0.0), "4.0 game units long, smaller");
+    one(with(100.0, 0.0), "20000 game units long, larger");
+    one(with(1.0, 20_000.0), "game units from the node, farther");
+    let e = why(with(1.0, 800_000.0));
+    assert!(e.contains("too coarse"), "{e}");
 }
 
 #[test]
@@ -911,6 +937,14 @@ fn an_existing_body_needs_replace() {
     let w = w.fs(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).f(1.0);
     n.block("NiNode", w.i32(3).u32(0).u32(0).0);
     let loose = n.block("NiNode", scenes::node(-1, &[], &[]));
+    let two = floor_and_wall(&STILL);
+    let p = Plan {
+        replace: true,
+        ..mesh_plan(4, Use::Static, &two)
+    };
+    assert!(told(&made(&n.bytes(), &p))
+        .iter()
+        .any(|t| t.starts_with("proven")));
     let p = plan(4, Use::Animated, &[(Fit::Box, &s)]);
     let c = made(&n.bytes(), &Plan { replace: true, ..p });
     let object = of(&c, "bhkCollisionObject");

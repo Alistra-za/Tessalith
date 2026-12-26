@@ -1,9 +1,10 @@
 //! Triangles as a `bhkCompressedMeshShapeData` (Note KX): chunks of up to 255 corners in steps of 0.001 units, and big
 //! triangles beside them. Every value that all of the game's files share is theirs.
 use super::mesh::MeshTriangle;
+use super::mesh::{BIG_FOURTH, TRANSFORM};
 use super::mopp::Fault;
 use super::Triangle;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 type P = [f64; 3];
 
@@ -26,16 +27,24 @@ pub struct Built {
 /// The most the game's own meshes have, but for the big corners, which are named by 16 bits.
 pub const MOST: usize = 30_000;
 const MOST_CORNERS: usize = 255;
+/// The game's longest chunk has 647.
+const MOST_INDICES: usize = 645;
 const MOST_BIG_CORNERS: usize = 65_535;
 const MOST_CHUNKS: usize = 16_382;
 /// A chunk's corner is 16 bits of these.
 const WIDEST: f64 = 65.5;
 const STEP: f64 = 0.001;
+/// A big triangle that is lower has no area to speak of: the numbers of a slanted line seldom give exactly none. The
+/// game's lowest is 0.00137 units high.
+const LOWEST: f64 = 0.001;
+/// The same in a chunk, in steps; the game's lowest is 0.108.
+const LOWEST_STEPS: f64 = 0.1;
 /// Two flat neighbours, or none.
 const FLAT: u16 = 15;
 
 struct Chunk {
     at: [f32; 3],
+    /// The value.
     material: u32,
     corners: Vec<[u16; 3]>,
     indices: Vec<u16>,
@@ -64,6 +73,18 @@ fn normal(t: &Triangle) -> P {
     cross(sub(b, a), sub(c, a))
 }
 
+/// The smallest height of a triangle.
+fn height(t: &Triangle) -> f64 {
+    let [a, b, c] = t.each_ref().map(wide);
+    let sides = [sub(b, a), sub(c, b), sub(a, c)].map(|e| dot(e, e).sqrt());
+    let long = sides.into_iter().fold(0.0, f64::max);
+    let n = normal(t);
+    match long > 0.0 {
+        true => dot(n, n).sqrt() / long,
+        false => 0.0,
+    }
+}
+
 /// The bounds of some triangles.
 fn bounds<'a>(all: impl Iterator<Item = &'a Triangle>) -> (P, P) {
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
@@ -84,12 +105,6 @@ fn longest(lo: P, hi: P) -> (usize, f64) {
 }
 
 pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
-    if tris.len() > MOST {
-        return Err(format!(
-            "{} triangles are more than the {MOST} a mesh can have",
-            tris.len()
-        ));
-    }
     let numbers = tris.iter().flat_map(|t| t.corners).flatten();
     if !numbers.into_iter().all(f32::is_finite) {
         return Err("a corner is no number".into());
@@ -100,14 +115,13 @@ pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
         let of = by.entry(t.material).or_default();
         if longest(lo, hi).1 <= WIDEST {
             of.push(i as u32);
-        } else if normal(&t.corners) != [0.0; 3] {
+        } else if height(&t.corners) > LOWEST {
             big.push(i as u32);
         }
     }
-    let materials: Vec<u32> = by.keys().copied().collect();
     let mut chunks = vec![];
-    for (n, list) in by.into_values().enumerate() {
-        split(tris, list, n as u32, &mut chunks);
+    for (material, list) in by {
+        split(tris, list, material, &mut chunks);
     }
     if chunks.len() > MOST_CHUNKS {
         let n = chunks.len();
@@ -120,6 +134,16 @@ pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
     if order.is_empty() {
         return Err("it has no triangle with an area".into());
     }
+    if order.len() > MOST {
+        return Err(format!(
+            "{} triangles are more than the {MOST} a mesh can have",
+            order.len()
+        ));
+    }
+    let used = big.iter().map(|i| tris[*i as usize].material);
+    let used: BTreeSet<u32> = used.chain(chunks.iter().map(|c| c.material)).collect();
+    let materials: Vec<u32> = used.into_iter().collect();
+    let number = |m: u32| materials.binary_search(&m).unwrap_or(0) as u32;
     let welds = welding(tris, &order);
 
     let (mut big_corners, mut known) = (vec![], HashMap::new());
@@ -156,24 +180,23 @@ pub fn build(tris: &[Tri], layer: u8) -> Result<Built, String> {
     }
     out.u32(0); // named materials
     out.u32(1);
-    out.f32s(&[0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    out.f32s(&TRANSFORM);
     out.u32(big_corners.len() as u32);
     for p in &big_corners {
-        out.f32s(&[p[0], p[1], p[2], 0.0]);
+        out.f32s(&[p[0], p[1], p[2], BIG_FOURTH]);
     }
     out.u32(big_ones.len() as u32);
     for (corners, i) in big_ones.iter().zip(&big) {
         for c in corners {
             out.u16(*c as u16);
         }
-        let material = tris[*i as usize].material;
-        out.u32(materials.binary_search(&material).unwrap_or(0) as u32);
+        out.u32(number(tris[*i as usize].material));
         out.u16(welds.get(i).copied().unwrap_or(0));
     }
     out.u32(chunks.len() as u32);
     for c in &chunks {
         out.f32s(&[c.at[0], c.at[1], c.at[2], 0.0]);
-        out.u32(c.material);
+        out.u32(number(c.material));
         out.u16(0xFFFF); // stands for no other
         out.u16(0); // the one transform
         out.u32(3 * c.corners.len() as u32);
@@ -243,7 +266,7 @@ fn split(tris: &[Tri], mut list: Vec<u32>, material: u32, out: &mut Vec<Chunk>) 
     split(tris, rest, material, out);
 }
 
-/// None when it has too many corners. Triangles that lose their area in the steps are left out.
+/// None when it has too many corners or indices. Triangles that lose their area in the steps are left out.
 fn chunk(tris: &[Tri], list: &[u32], at: [f32; 3], material: u32) -> Option<Chunk> {
     let mut c = Chunk {
         at,
@@ -258,7 +281,7 @@ fn chunk(tris: &[Tri], list: &[u32], at: [f32; 3], material: u32) -> Option<Chun
             [0, 1, 2].map(|a| ((f64::from(p[a]) - f64::from(at[a])) / STEP).round() as u16)
         };
         let k = tris[*i as usize].corners.each_ref().map(step);
-        if normal(&k.map(|p| p.map(f32::from))) == [0.0; 3] {
+        if height(&k.map(|p| p.map(f32::from))) < LOWEST_STEPS {
             continue;
         }
         for v in k {
@@ -268,10 +291,16 @@ fn chunk(tris: &[Tri], list: &[u32], at: [f32; 3], material: u32) -> Option<Chun
             });
             c.indices.push(n as u16);
         }
-        if c.corners.len() > MOST_CORNERS {
+        if c.corners.len() > MOST_CORNERS || c.indices.len() > MOST_INDICES {
             return None;
         }
         c.of.push(*i);
+    }
+    let lowest = |a: usize| c.corners.iter().all(|v| v[a] > 0);
+    if !c.of.is_empty() && (0..3).any(lowest) {
+        // The one at the edge was left out. The game's chunks all start at their lowest corner.
+        let (lo, _) = bounds(c.of.iter().map(|i| &tris[*i as usize].corners));
+        return chunk(tris, &c.of, lo.map(|v| v as f32), material);
     }
     Some(c)
 }
@@ -336,14 +365,8 @@ pub fn same(source: &[Tri], read: &[MeshTriangle], order: &[u32]) -> Result<usiz
     let left = (0..source.len()).filter(|i| !seen[*i]);
     let mut dropped = 0;
     for i in left {
-        let c = &source[i].corners;
-        let [a, b, d] = c.each_ref().map(wide);
-        let sides = [sub(b, a), sub(d, b), sub(a, d)].map(|e| dot(e, e).sqrt());
-        let long = sides.into_iter().fold(0.0, f64::max);
-        let n = normal(c);
-        // Its smallest height; the steps flatten nothing above 0.00173.
-        let flat = dot(n, n).sqrt() <= 0.002 * long;
-        if !flat {
+        // The steps flatten nothing above 0.00183. A triangle whose corners are no numbers doesn't come here.
+        if height(&source[i].corners) > 0.002 {
             return Err(Fault::Lost(i));
         }
         dropped += 1;
@@ -426,6 +449,65 @@ mod tests {
     }
 
     #[test]
+    fn a_chunk_starts_at_its_lowest_corner() {
+        // Both lie lower than the rest, and one has a material of its own.
+        let sliver = t([-1.0; 3], [0.0, -1.0, -1.0], [-0.5, -0.9997, -1.0]);
+        let mut other = sliver;
+        other.material = STONE;
+        let (b, r, dropped) = good(&[sliver, at(0.0, 0.0), at(3.0, 0.0), other]);
+        assert_eq!((r.len(), dropped, b.chunks), (2, 2, 1));
+        assert_eq!(u32_at(&b.data, 66), 1, "materials");
+        let first = [130, 134, 138].map(|at| f32::from_bits(u32_at(&b.data, at)));
+        assert_eq!(first, [0.0; 3]);
+    }
+
+    /// No chunk of the game has more than 647 indices.
+    #[test]
+    fn a_chunk_splits_at_216_triangles() {
+        assert_eq!(good(&vec![at(0.0, 0.0); 215]).0.chunks, 1);
+        assert_eq!(good(&vec![at(0.0, 0.0); 216]).0.chunks, 2);
+    }
+
+    /// Each by itself, with the lengths right, so that nothing else can find it.
+    #[test]
+    fn what_all_of_the_games_have_is_asked_for() {
+        use super::super::mesh::strict;
+        let b = build(&[at(0.0, 0.0)], 1).unwrap().data;
+        strict(&b, 1).unwrap();
+        let with = |at: usize, v: u32, more: usize, to: usize| {
+            let mut b = b.clone();
+            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            b.splice(to..to, vec![0; more]);
+            strict(&b, 1).map(|_| ())
+        };
+        let end = b.len();
+        assert_eq!(with(154, 3 * 255, 2 * (3 * 255 - 9), 176), Ok(()));
+        for (what, got) in [
+            ("a list of materials", with(54, 1, 4, 58)),
+            ("a list of materials", with(58, 1, 4, 62)),
+            ("a list of materials", with(62, 1, 4, 66)),
+            ("the named materials", with(78, 1, 0, 82)),
+            ("the transform", with(98, 0, 0, end)),
+            ("the corners of a chunk", with(154, 10, 2, 176)),
+            (
+                "the corners of a chunk",
+                with(154, 3 * 256, 2 * (3 * 256 - 9), 176),
+            ),
+            ("the welding of a chunk", with(190, 4, 2, 200)),
+            ("the end of the mesh", with(200, 1, 0, end)),
+            ("the end of the mesh", with(200, 0, 1, end)),
+        ] {
+            assert_eq!(got, Err(what.to_string()));
+        }
+        let long = t([0.0; 3], [300.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let mut b = build(&[long], 1).unwrap().data;
+        assert_eq!(b[122 + 12..][..4], [0xFF, 0xFF, 0x79, 0x44]);
+        b[122 + 12] = 0;
+        let e = strict(&b, 1).unwrap_err();
+        assert_eq!(e, "a corner of a big triangle");
+    }
+
+    #[test]
     fn a_chunk_splits_at_256_corners_and_at_65_5_units() {
         // Three corners each: 85 triangles have 255.
         let row = |n: usize| -> Vec<Tri> {
@@ -435,6 +517,13 @@ mod tests {
         };
         assert_eq!(good(&row(85)).0.chunks, 1);
         assert_eq!(good(&row(86)).0.chunks, 2);
+        let with = |tip: [f32; 3]| {
+            let mut all = row(85);
+            all.push(t([0.0; 3], [0.5, 0.0, 0.0], tip));
+            good(&all).0.chunks
+        };
+        assert_eq!(with([1.0, 0.5, 0.0]), 1, "a corner that is there");
+        assert_eq!(with([1.0, 0.7, 0.0]), 2, "the 256th");
         assert_eq!(good(&[at(0.0, 0.0), at(65.0, 0.0)]).0.chunks, 1);
         assert_eq!(good(&[at(0.0, 0.0), at(65.01, 0.0)]).0.chunks, 2);
     }
@@ -452,6 +541,9 @@ mod tests {
         let other = t([300.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 1.0]);
         let (b, ..) = good(&[long, other]);
         assert_eq!(u32_at(&b.data, 118), 4);
+        // Three corners, the number of the material, and that they are bent along their edge.
+        let weld = |i: usize| u32_at(&b.data, 122 + 4 * 16 + 4 + 12 * i + 8) >> 16;
+        assert_eq!((weld(0) & 31, weld(1) & 31), (8, 8));
     }
 
     #[test]
@@ -472,7 +564,10 @@ mod tests {
         assert!(build(&far[1..], 1).is_ok());
         let e = build(&vec![at(0.0, 0.0); 30_001], 1).unwrap_err();
         assert!(e.starts_with("30001 triangles"), "{e}");
-        good(&vec![at(0.0, 0.0); 30_000]);
+        let mut most = vec![at(0.0, 0.0); 30_000];
+        // One that is left out doesn't count.
+        most.push(t([1.0; 3], [1.0; 3], [1.0; 3]));
+        assert_eq!(good(&most).2, 1);
         for v in [f32::NAN, f32::INFINITY] {
             let e = build(&[at(0.0, 0.0), at(v, 0.0)], 1).unwrap_err();
             assert_eq!(e, "a corner is no number");
@@ -498,8 +593,15 @@ mod tests {
         let long = t([0.0; 3], [100.0, 0.0, 0.0], [200.0, 0.0, 0.0]);
         // Flattened by the steps of 0.001.
         let sliver = t([0.0; 3], [1.0, 0.0, 0.0], [0.5, 0.0003, 0.0]);
-        let (_, r, dropped) = good(&[point, line, at(0.0, 0.0), long, sliver]);
-        assert_eq!((r.len(), dropped), (1, 4));
+        // A line whose steps are a thousandth of one off it: 1000 * 251 - 501 * 501 is -1.
+        let needle = t([0.0; 3], [1.0, 0.501, 0.0], [0.501, 0.251, 0.0]);
+        assert_eq!(good(&[at(0.0, 0.0), needle]).2, 1);
+        // Its numbers are rounded, so that it has an area.
+        let slanted = [7000.0f32, 6300.0, 2590.0].map(|v| v / super::super::UNIT);
+        let slanted = t([0.0; 3], slanted.map(|v| 0.3 * v), slanted);
+        assert_ne!(normal(&slanted.corners), [0.0; 3], "premise");
+        let (_, r, dropped) = good(&[point, line, at(0.0, 0.0), long, sliver, slanted]);
+        assert_eq!((r.len(), dropped), (1, 5));
         for only in [vec![point, line, long], vec![]] {
             let e = build(&only, 1).unwrap_err();
             assert_eq!(e, "it has no triangle with an area");
@@ -553,6 +655,8 @@ mod tests {
         assert_eq!(weld([0.5, 0.0, 1.0]), 0x3DE8, "a wall that rises");
         assert_eq!(weld([0.5, 0.0, -1.0]), 0x3DF6, "one that falls away");
         assert_eq!(welding(&[floor], &[0])[&0], 0x3DEF, "none");
+        let wall = t([1.0, -0.0, 0.0], [-0.0; 3], [0.5, 0.0, 1.0]);
+        assert_eq!(welding(&[floor, wall], &[0, 1])[&0], 0x3DE8, "-0 is 0");
         // The other edges have the higher bits.
         let side = t([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 5.0]);
         let up = welding(&[floor, side], &[0, 1])[&0];

@@ -1,10 +1,10 @@
 //! Makes the collision of a node from simple shapes, or gives what it has another use (Note KW). The values are those
 //! most of the game's own bodies of that use have (evidence 3, 1.3 to 1.6).
-use super::chunks::{self, Tri};
+use super::chunks::{self, Built, Tri};
 use super::fit::{fit, Fit, Fitted, Shape, THINNEST};
 use super::mopp::compile::compile;
-use super::mopp::{Code, RADIUS};
-use super::proof::{list_is, mesh_is, Found};
+use super::mopp::{Code, Fault, RADIUS};
+use super::proof::{list_is, mesh_is, Found, Frame};
 use super::{at, mesh, read, turned, Body, Kind, Raw, Triangle, UNIT};
 use crate::arrays::shape_arrays;
 use crate::blocks::{add as count, all_links, name_of, remove, Changed, Note, Refused};
@@ -336,7 +336,7 @@ impl Part {
 }
 
 /// An empty array of Havok's.
-const PROPERTY: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80];
+pub(super) const PROPERTY: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80];
 
 /// Mass, tensor, centre and how deep things may sink in.
 struct Weight {
@@ -557,7 +557,8 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
         turn,
         ..
     } = made;
-    let body = append(kind, body(shape, &v, &w, at, turn))?;
+    let body_is = body(shape, &v, &w, at, turn);
+    let body = append(kind, body_is.clone())?;
     let mut d = p.node.to_le_bytes().to_vec();
     d.extend(v.object_flags.to_le_bytes());
     d.extend(body.to_le_bytes());
@@ -589,27 +590,44 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
     // Read back from what will be written.
     let object = out.added.iter().find(|a| a.1 == "bhkCollisionObject");
     let object = object.map_or(u32::MAX, |a| a.0);
-    let found = match &made.check {
-        Check::None => None,
-        Check::List(n) => Some(list_is(&out.bytes, object, *n)),
-        Check::Mesh(tris, order) => Some(mesh_is(&out.bytes, object, tris, order, v.layer)),
+    let frame = Frame {
+        node: p.node - out.removed.iter().filter(|r| r.0 < p.node).count() as u32,
+        object,
+        object_flags: v.object_flags,
+        body: &body_is,
     };
-    match found {
-        None => {}
-        Some(Ok(Found { dropped, depth })) => notes.push(Note::Told(format!(
-            "proven: read back, everything is there, and the search tree, {depth} deep, finds all of it{}",
-            match dropped {
-                0 => String::new(),
-                n => format!("; {n} triangles without an area are left out"),
-            }
-        ))),
-        Some(Err(e)) => return no(format!("what was made is wrong, so nothing is written: {e}")),
+    match &made.check {
+        Check::None => {}
+        Check::List(n) => notes.push(proven(list_is(&out.bytes, &frame, *n))?),
+        Check::Mesh(tris, built) => {
+            notes.push(proven(mesh_is(&out.bytes, &frame, tris, built))?);
+        }
     }
     out.notes = notes;
     Ok(out)
 }
 
-/// The most shapes in a list; the game's longest has 12.
+/// What is told of a proof. Without one nothing is written.
+fn proven(found: Result<Found, Fault>) -> Result<Note, Refused> {
+    let Found { dropped, depth } = match found {
+        Ok(f) => f,
+        Err(e) => {
+            return no(format!(
+                "what was made is wrong, so nothing is written: {e}"
+            ))
+        }
+    };
+    let left = match dropped {
+        0 => String::new(),
+        1 => "; 1 triangle without an area is left out".into(),
+        n => format!("; {n} triangles without an area are left out"),
+    };
+    Ok(Note::Told(format!(
+        "proven: read back, everything is there, and the search tree, {depth} deep, finds all of it{left}"
+    )))
+}
+
+/// The most shapes in a list; the game's longest has 59.
 pub const MOST_SHAPES: usize = 255;
 
 pub fn too_many<T>(n: usize) -> Result<T, Refused> {
@@ -635,8 +653,8 @@ enum Check {
     None,
     /// So many shapes.
     List(usize),
-    /// These triangles, and the order they were written in.
-    Mesh(Vec<Tri>, Vec<u32>),
+    /// These triangles, and what was made of them.
+    Mesh(Vec<Tri>, Built),
 }
 
 type Append<'a> = &'a mut dyn FnMut(&[u8], Vec<u8>) -> Result<u32, Refused>;
@@ -651,9 +669,36 @@ pub(super) fn tree(shape: u32, code: &Code) -> Vec<u8> {
     for v in [x, y, z, code.w] {
         d.extend(v.to_le_bytes());
     }
-    d.push(1); // built for a mesh in chunks
+    d.push(1); // built without parts for each chunk, as all of the game's
     d.extend(&code.bytes);
     d
+}
+
+/// From the node, in Havok units. The engine is thought to keep places as numbers of 24 bits, whose steps come near the
+/// radius from about here on.
+const FARTHEST: f32 = 10_000.0;
+
+/// What of a mesh's size or place no mesh of the game has: theirs are 0.063 to 244.5 units long, and end at most 251 from
+/// the node.
+fn odd_size(keyed: &[(u32, Triangle)]) -> Option<String> {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in keyed.iter().flat_map(|t| t.1) {
+        for a in 0..3 {
+            (lo[a], hi[a]) = (lo[a].min(p[a]), hi[a].max(p[a]));
+        }
+    }
+    let long = (0..3).map(|a| hi[a] - lo[a]).fold(0.0, f32::max);
+    let far = lo.iter().chain(&hi).fold(0.0f32, |m, v| m.max(v.abs()));
+    let what = match (long, far) {
+        (l, _) if l < 0.063 => format!("it is {:.1} game units long, smaller", l * UNIT),
+        (l, _) if l > 245.0 => format!("it is {:.0} game units long, larger", l * UNIT),
+        (_, f) if f > 252.0 => format!(
+            "it reaches {:.0} game units from the node, farther",
+            f * UNIT
+        ),
+        _ => return None,
+    };
+    Some(what + " than any mesh in the game's collision, so try it there")
 }
 
 /// The triangles of all sources as one compressed mesh.
@@ -682,16 +727,24 @@ fn whole_mesh(
     let built = chunks::build(&tris, layer).map_err(bad)?;
     let read = mesh::triangles(&built.data, usize::MAX).map_err(bad)?;
     let keyed = read.unwrap_or_default();
+    let far = keyed.iter().flat_map(|t| t.corners).flatten();
+    if far.into_iter().any(|v| v.abs() > FARTHEST) {
+        return Err(bad(format!(
+            "it reaches more than {} game units from the node, where the numbers of a search tree are too coarse",
+            FARTHEST * UNIT
+        )));
+    }
     let keyed: Vec<(u32, Triangle)> = keyed.iter().map(|t| (t.key, t.corners)).collect();
     let code = compile(&keyed).map_err(bad)?;
     let kb = (built.data.len() + code.bytes.len()).div_ceil(1024);
-    let told = format!(
-        "{name}: a mesh of {} triangles in {} chunk{}, {kb} KB",
-        keyed.len(),
-        built.chunks,
-        if built.chunks == 1 { "" } else { "s" }
-    );
-    let data = append(b"bhkCompressedMeshShapeData", built.data)?;
+    let some = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let mut told = vec![format!(
+        "{name}: a mesh of {} in {}, {kb} KB",
+        some(keyed.len(), "triangle"),
+        some(built.chunks, "chunk")
+    )];
+    told.extend(odd_size(&keyed));
+    let data = append(b"bhkCompressedMeshShapeData", built.data.clone())?;
     let mut d = root.to_le_bytes().to_vec();
     d.extend([0; 4]);
     for v in [RADIUS, 0.0, 1.0, 1.0, 1.0, 0.0, RADIUS, 1.0, 1.0, 1.0, 0.0] {
@@ -705,8 +758,8 @@ fn whole_mesh(
         kind: b"bhkRigidBody",
         at: [0.0; 3],
         turn: [0.0, 0.0, 0.0, 1.0],
-        told: vec![told],
-        check: Check::Mesh(tris, built.order),
+        told,
+        check: Check::Mesh(tris, built),
     })
 }
 
@@ -749,10 +802,9 @@ fn fitted(p: &Plan, node: &Mat3x4, append: Append) -> Result<Made, Refused> {
             d.extend(parts[0].material.to_le_bytes());
             d.extend(PROPERTY.repeat(2));
             let long = parts.len() > 5;
-            // Filters: the game's long lists have an empty one for each.
-            let filters = if long { parts.len() } else { 0 };
-            d.extend((filters as u32).to_le_bytes());
-            d.extend(vec![0; 4 * filters]);
+            // An empty filter for each, as in all 405 lists of the game.
+            d.extend((parts.len() as u32).to_le_bytes());
+            d.extend(vec![0; 4 * parts.len()]);
             let list = append(b"bhkListShape", d)?;
             match long {
                 false => list,
@@ -1090,4 +1142,26 @@ fn measured(own: &Raw, kind: &[u8], has: &Body, u: Use, mass: Option<f32>) -> Op
     let centre = [0, 1, 2].map(|a| (hi[a] + lo[a]) / 2.0);
     let width = 2.0 * half.iter().copied().fold(f32::MAX, f32::min);
     Some(Weight::of(u, mass, half, width, centre))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No input that comes this far is known to fail, so the way out is tried by itself.
+    #[test]
+    fn without_a_proof_nothing_is_written() {
+        let e = proven(Err(Fault::Lost(7))).unwrap_err().to_string();
+        assert!(
+            e.contains("nothing is written: triangle 7 of the source is lost"),
+            "{e}"
+        );
+        let told = |dropped| match proven(Ok(Found { dropped, depth: 3 })) {
+            Ok(Note::Told(t)) => t,
+            other => panic!("{other:?}"),
+        };
+        assert!(told(0).ends_with("finds all of it"));
+        assert!(told(1).ends_with("; 1 triangle without an area is left out"));
+        assert!(told(2).ends_with("; 2 triangles without an area are left out"));
+    }
 }
