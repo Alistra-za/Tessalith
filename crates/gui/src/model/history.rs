@@ -129,6 +129,12 @@ pub struct History {
     pub follow_held: std::collections::HashSet<super::encoding_follow::Judged>,
 }
 
+// The states a recorded type was written into on this thread; one that takes another state's result isn't counted.
+#[cfg(test)]
+thread_local! {
+    static REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl History {
     pub const LIMIT: usize = 200;
 
@@ -199,16 +205,19 @@ impl History {
             let here = writes.iter().filter(|w| !absent.contains(&w.key));
             here.cloned().collect()
         };
-        let mut patched = HashMap::<(String, BTreeSet<String>), String>::new();
-        let mut apply = |text: &mut String, absent: &BTreeSet<String>| {
+        type Skipped = crate::project::SkipPaths;
+        let mut patched = HashMap::<(String, Skipped, BTreeSet<String>), String>::new();
+        let mut apply = |text: &mut String, skipped: &Skipped, absent: &BTreeSet<String>| {
             // `take` empties `text`, so `clone_from` below reuses no allocation here.
             let patched_text = patched
-                .entry((std::mem::take(text), absent.clone()))
-                .or_insert_with_key(|(original, absent)| {
-                    if !absent.is_empty() {
+                .entry((std::mem::take(text), skipped.clone(), absent.clone()))
+                .or_insert_with_key(|(original, skipped, absent)| {
+                    #[cfg(test)]
+                    REPLAYS.with(|c| c.set(c.get() + 1));
+                    if !absent.is_empty() || !skipped.is_empty() {
                         return match present(absent) {
                             none if none.is_empty() => original.clone(),
-                            writes => crate::project::apply_auto(original, &writes),
+                            writes => crate::project::apply_auto_beside(original, skipped, &writes),
                         };
                     }
                     entries
@@ -231,15 +240,12 @@ impl History {
             let removed = states.map(|(state, step)| {
                 let absent = made.iter().filter(|(made, _)| *made >= step);
                 let absent: BTreeSet<String> = absent.map(|(_, key)| key.clone()).collect();
-                if state.skipped.is_empty() {
-                    let none = Default::default();
-                    let mut apply = |text: &mut String| apply(text, &absent);
-                    return adapt(state, entries.as_ref(), &none, &absent, &mut apply);
-                }
+                // shortcut: with a cube among the textures this reads the document for each state that has such places;
+                // keep it by the state too if that is ever slow.
                 let skipped = crate::project::with_faces(&state.sdc_toml, &state.skipped, cubes);
-                adapt(state, None, &skipped, &absent, &mut |text: &mut String| {
-                    *text = crate::project::apply_auto_beside(text, &skipped, &present(&absent));
-                })
+                let new = entries.as_ref().filter(|_| skipped.is_empty());
+                let mut apply = |text: &mut String| apply(text, &skipped, &absent);
+                adapt(state, new, &skipped, &absent, &mut apply)
             });
             for side in 0..2 {
                 for (key, word) in &removed[side] {
@@ -674,6 +680,58 @@ mod tests {
             assert_eq!(snapshot.project, absent.project);
         }
         assert_eq!(history.redo[0].after, chosen);
+    }
+
+    /// Undo steps whose `sdc.toml` holds text that can't be used share the replay of a recorded type, as others do. The
+    /// places that can't be used are part of what is shared: the same text without them takes the type. Catches a document
+    /// read for each step, and a result shared by the text alone.
+    #[test]
+    fn steps_with_skipped_settings_share_one_replay() {
+        let text = "[files.\"a.png\"]\nbogus = 1\n";
+        let place = ["files", "a.png", "bogus"].map(String::from).to_vec();
+        let state = |project: usize, skipped: bool| Snapshot {
+            sdc_toml: text.into(),
+            project: project.to_string(),
+            skipped: skipped
+                .then(|| [place.clone()].into())
+                .map(std::sync::Arc::new)
+                .unwrap_or_default(),
+        };
+        let mut history = History::default();
+        for i in 0..10 {
+            history.push(Command {
+                label: format!("set edit {i}"),
+                before: state(i, i != 0),
+                after: state(i + 1, true),
+                merge: None,
+                created_file: None,
+                type_alpha: false,
+                normal_prunes: Default::default(),
+                follow: Vec::new(),
+                auto_fixed: Vec::new(),
+                set_moves: Vec::new(),
+                id: 0,
+            });
+        }
+        let write = |key: &str| AutoWrite {
+            key: key.into(),
+            field: "subtype",
+            value: json!("normal"),
+            only_if: None,
+        };
+        let start = REPLAYS.get();
+        history.apply_auto(&[write("a.png"), write("b.png")], &[]);
+        assert_eq!(REPLAYS.get() - start, 2, "one with the places, one without");
+        let types = |s: &Snapshot| s.sdc_toml.matches("subtype = \"normal\"").count();
+        assert_eq!(
+            types(&history.undo[0].before),
+            2,
+            "a usable entry takes the type"
+        );
+        for c in &history.undo {
+            assert_eq!(types(&c.after), 1, "{}: only the new texture's", c.label);
+            assert!(c.after.sdc_toml.starts_with(text), "{}", c.after.sdc_toml);
+        }
     }
 
     #[test]
