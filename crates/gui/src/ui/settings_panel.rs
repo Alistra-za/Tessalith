@@ -1642,12 +1642,14 @@ fn least_col(ui: &egui::Ui, cx: &Ctx) -> f32 {
 }
 
 /// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
-// shortcut: the two bake rows and Green direction only; upgrade by naming every row's, with the tests that find a reset by "↺".
+// shortcut: these rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
 pub(super) fn reset_name(field: &str) -> Option<&'static str> {
     match field {
         VARIANCE_BAKE => Some("Reset Variance bake"),
         BAKE_LIMIT => Some("Reset Bake limit"),
         f if f == GREEN_FIELD.0 => Some("Reset Green direction"),
+        "format" => Some("Reset Format"),
+        "subtype" => Some("Reset Texture type"),
         _ => None,
     }
 }
