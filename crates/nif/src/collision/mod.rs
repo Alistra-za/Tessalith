@@ -1,7 +1,9 @@
 //! Collision (Note KW): what a NIF's Havok blocks look like, and making simple ones.
 pub mod build;
+mod chunks;
 pub mod fit;
 mod mesh;
+mod mopp;
 
 use crate::graph::{mul, Mat3x4, IDENTITY};
 use crate::header::Header;
@@ -430,3 +432,6 @@ fn round(a: [f32; 3], b: [f32; 3], r: f32) -> Vec<Triangle> {
     out.retain(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]);
     out
 }
+
+#[cfg(test)]
+mod corpus;
