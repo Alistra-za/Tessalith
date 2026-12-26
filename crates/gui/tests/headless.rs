@@ -245,6 +245,48 @@ fn one_result_and_it_is_the_last_line() {
     assert!(said.contains("SDC_TEST_HOLD's folder"), "{said}");
 }
 
+/// The system starts no thread for the program that would hear a cancel. Catches a program that dies without a result, and
+/// one that runs a command nobody can stop.
+#[test]
+fn a_command_that_cannot_hear_a_cancel_does_not_start() {
+    let d = tempfile::tempdir().unwrap();
+    let app = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let before = disk(d.path());
+    let mut p = Program::start(app.path(), &[("SDC_TEST_NO_LISTENER", "1")]);
+    p.ask(&export_of(&root));
+    let (r, all) = p.result();
+    assert_eq!((r.exit_code, &r.project, all.len()), (3, &root, 0));
+    let said = r.message.unwrap();
+    assert!(said.contains("a cancel could not be heard"), "{said}");
+    assert_eq!(disk(d.path()), before);
+}
+
+/// The window can't be made, and who started the program reads no more of what it says. Catches an error that is written
+/// with `eprintln!`, which panics then.
+#[test]
+fn a_window_that_cannot_open_is_an_exit_code() {
+    let app = tempfile::tempdir().unwrap();
+    let start = |reads: bool| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_tessalith"))
+            .env("APPDATA", app.path().join("roaming"))
+            .env("LOCALAPPDATA", app.path().join("local"))
+            .env("SDC_TEST_NO_WINDOW", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let err = child.stderr.take().unwrap();
+        let said = reads.then(|| std::io::read_to_string(err).unwrap());
+        (child.wait().unwrap().code(), said)
+    };
+    let (code, said) = start(true);
+    assert_eq!(code, Some(1));
+    assert!(said.unwrap().contains("SDC_TEST_NO_WINDOW"));
+    assert_eq!(start(false).0, Some(1));
+}
+
 /// Waits until a program held at `<folder>/reached` is there: its process id.
 #[track_caller]
 fn reached(folder: &Path) -> u32 {

@@ -5,7 +5,7 @@ mod headless;
 use engine::session::Session;
 use sdc_gui::model::{AppModel, Dialog};
 use sdc_gui::{app::SdcApp, fonts, layout, render, settings};
-use std::process::ExitCode;
+use std::process::{ExitCode, Termination};
 use std::sync::Arc;
 
 fn build_model() -> AppModel {
@@ -77,16 +77,14 @@ fn main() -> ExitCode {
     if headless::asked() {
         return headless::run();
     }
-    match window() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("Error: {e:?}");
-            ExitCode::FAILURE
-        }
-    }
+    window().report()
 }
 
 fn window() -> eframe::Result {
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("SDC_TEST_NO_WINDOW").is_some() {
+        return Err(eframe::Error::AppCreation("SDC_TEST_NO_WINDOW".into()));
+    }
     sdc_gui::crash_log::install();
     // Note FC4: a restart after a lost graphics device reopens the folder that was open.
     let reopen = sdc_gui::crash_log::after_device_loss_folder(std::env::args_os().skip(1));

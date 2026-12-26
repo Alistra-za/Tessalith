@@ -26,13 +26,21 @@ pub fn asked() -> bool {
 /// there is nobody left to read it.
 pub fn run() -> ExitCode {
     let (out, lines) = channel::<Vec<u8>>();
-    let writer = std::thread::spawn(move || {
+    let writer = std::thread::Builder::new().spawn(move || {
         let mut to = std::io::stdout().lock();
         // The reader is gone when this fails. The end of stdin then cancels the command.
         for line in lines {
             let _ = to.write_all(&line).and_then(|()| to.flush());
         }
     });
+    let writer = match writer {
+        Ok(writer) => writer,
+        // Without a hello there is no request, so no result either.
+        Err(e) => {
+            let _ = writeln!(std::io::stderr(), "Tessalith can't answer: {e}");
+            return ExitCode::from(3);
+        }
+    };
     send(
         &out,
         &FromProgram::Hello {
@@ -77,23 +85,36 @@ fn send(out: &Sender<Vec<u8>>, message: &FromProgram) -> bool {
 }
 
 fn answer(out: &Sender<Vec<u8>>, command: Command) -> CommandResult {
-    let cancel = CancelToken::default();
-    let token = cancel.clone();
-    // Never joined: it waits for a message that need not come. Any message is a cancel, or is as good as one: a bad line,
-    // and the end of stdin.
-    std::thread::spawn(move || {
-        let _ = read_frame::<ToProgram>(&mut std::io::stdin().lock(), Some(MAX_REQUEST));
-        token.cancel();
-    });
     match command {
-        Command::Export(req) => CommandResult::Export(Box::new(run_export(out, &req, cancel))),
+        Command::Export(req) => CommandResult::Export(Box::new(run_export(out, &req))),
     }
 }
 
-fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest, cancel: CancelToken) -> ExportResult {
+/// Sets `cancel` at the next message, whatever it is, for a bad line and the end of stdin are as good as a cancel. `Err`: it
+/// can't be heard, so the command must not start.
+fn listen(cancel: CancelToken) -> Result<(), String> {
+    let thread = std::thread::Builder::new();
+    #[cfg(feature = "test-hooks")]
+    let thread = match std::env::var_os("SDC_TEST_NO_LISTENER") {
+        // More than the address space has, so the system refuses it.
+        Some(_) => thread.stack_size(1 << 47),
+        None => thread,
+    };
+    // Never joined: it waits for a message that need not come.
+    let started = thread.spawn(move || {
+        let _ = read_frame::<ToProgram>(&mut std::io::stdin().lock(), Some(MAX_REQUEST));
+        cancel.cancel();
+    });
+    let failed = |e| format!("Nothing was started, because a cancel could not be heard: {e}");
+    started.map(|_| ()).map_err(failed)
+}
+
+fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest) -> ExportResult {
     let (mut notes, mut unsent) = (vec![], 0);
+    let cancel = CancelToken::default();
     let token = cancel.clone();
     let done = catch_unwind(AssertUnwindSafe(|| {
+        listen(token.clone())?;
         let mut m = model(&mut notes)?;
         #[cfg(feature = "test-hooks")]
         hold(&mut m);
