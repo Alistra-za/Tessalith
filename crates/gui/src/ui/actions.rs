@@ -448,12 +448,15 @@ pub static ACTIONS: &[Action] = &[
         &[key(Key::L)],
         |m, _| m.view.lens = !m.view.lens,
     ),
-    a(
-        "tile",
-        "Tile the picture 3×3 on or off",
-        Preview,
-        &[key(Key::T)],
-        |m, _| m.view.tile = !m.view.tile,
+    when(
+        a(
+            "tile",
+            "Tile the picture 3×3 on or off",
+            Preview,
+            &[key(Key::T)],
+            |m, _| m.view.tile = !m.view.tile,
+        ),
+        |m| !m.shows_cube(),
     ),
     unlisted(a(
         "channel-rgba",
@@ -931,6 +934,7 @@ fn why_off(id: &str, model: &AppModel) -> String {
         "open-preview" if model.expanded.is_some() => "it is on".into(),
         "open-preview" => "select a texture first".into(),
         "open" => crate::model::picker::BUSY_HOVER.into(),
+        "tile" => "not for cubes".into(),
         "json-editor" => super::header::shows_json_editor(model)
             .err()
             .unwrap_or_default()

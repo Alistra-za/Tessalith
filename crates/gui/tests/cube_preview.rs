@@ -275,3 +275,61 @@ fn the_face_selector_fits_a_narrow_low_pane() {
         assert_eq!(h.state().view.source_face, 2);
     }
 }
+
+/// Note DT23: Tile 3×3 is off for a cube wherever it is offered. The key and the palette leave the setting as it is, so the
+/// texture opened next isn't tiled.
+#[test]
+fn tile_does_nothing_on_a_cube_from_the_key_or_the_palette() {
+    use eframe::egui::{Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let dir = root.join("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    cube_dds_file(
+        &dir,
+        "sky_e.dds",
+        (16, 16),
+        engine::dds::ResolvedHeader::Legacy,
+    );
+    image::RgbImage::from_pixel(16, 16, image::Rgb([5, 6, 7]))
+        .save(dir.join("wall.png"))
+        .unwrap();
+    let wait = std::time::Duration::from_secs(60);
+    let mut m = crate::support::opened_as_the_app(root, d.path().join("export"));
+    m.expand("a/sky_e.dds");
+    assert!(m.wait_idle(wait));
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1500.0, 900.0))
+        .build_ui_state(sdc_gui::ui::draw, m);
+    h.run();
+    h.key_press(Key::T);
+    h.run();
+    assert!(!h.state().view.tile, "T on a cube");
+    let palette = |h: &mut egui_kittest::Harness<'_, sdc_gui::model::AppModel>| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+        h.run();
+        h.state_mut().nav.palette.as_mut().unwrap().query = "tile the picture".into();
+        h.run();
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        h.run();
+    };
+    palette(&mut h);
+    assert!(!h.state().view.tile, "the palette on a cube");
+    h.get_by_label_contains("not for cubes");
+    h.state_mut().nav.palette = None;
+    h.state_mut().expand("a/wall.png");
+    assert!(h.state_mut().wait_idle(wait));
+    h.run();
+    assert!(!h.state().view.tile);
+    h.key_press(Key::T);
+    h.run();
+    assert!(h.state().view.tile, "T on a texture");
+    palette(&mut h);
+    assert!(!h.state().view.tile, "the palette on a texture");
+}

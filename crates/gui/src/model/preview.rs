@@ -945,6 +945,15 @@ impl AppModel {
         spawn_encode(self.tx.clone(), session, *job, max, cancel, token, rdo);
     }
 
+    /// The picture on show is a cube (a job says so before any encode, a kept DDS once it is read): no tiling, no heatmap,
+    /// face labels on offer.
+    pub fn shows_cube(&self) -> bool {
+        (self.preview.encoded.shown()).is_some_and(|o| o.result.faces == 6)
+            || (self.expanded_item())
+                .and_then(|i| i.job.as_ref())
+                .is_some_and(|j| j.cube.is_some())
+    }
+
     /// The type of the kept DDS `key`, which has no job to say it: what the engine suggests for the suffix of
     /// the name the plan read it as.
     /// shortcut: a skin set's detail map (`_detail`) gets none, so a BC5 one shows its stored blue; ask the set's shader

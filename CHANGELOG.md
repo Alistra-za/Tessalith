@@ -166,7 +166,7 @@
 - Fixed: in a texture's preview, **A** and **α-mask** showed an HDR texture with transparency as opaque.
 - Fixed: a texture's preview stayed tiny after you stepped to the smallest mips and back.
 - Fixed: **1:1** in a texture's preview drew the texture too large at a display scale above 100 %. It is one texel per screen pixel now.
-- Fixed: a cubemap DDS that is kept as it is could be tiled with **Tile 3×3** in its preview, and the names of its faces couldn't be turned off.
+- Fixed: a cubemap DDS that is kept as it is could be tiled with **Tile 3×3** in its preview, and the names of its faces couldn't be turned off. On any cubemap, **T** and the command palette turned tiling on for the texture you opened next.
 - Fixed: the **Lens** was squashed near the edge of the window and magnified a spot beside the pointer.
 - Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
 - Fixed: **Sort: Status** listed textures that are in no set among the undecided ones and those with warnings.
