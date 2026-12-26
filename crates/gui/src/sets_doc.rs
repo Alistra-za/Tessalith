@@ -54,8 +54,63 @@ fn project_value_same(doc: &toml_edit::DocumentMut, key: &str, v: &Option<Value>
     }
 }
 
-/// `set_project`'s write into `doc`; false when no `[project]` table can be made there.
+/// Whether `[project] key` is a record of Tessalith's and `item` can't be one (Note PV).
+fn no_record(key: &str, item: &Item) -> bool {
+    match key {
+        "auto_pbr" | "auto_data" => !item.is_array(),
+        LAST_SHA => !item.is_str(),
+        "auto_normal" => !item.is_table_like(),
+        _ => (SKIN_KEYS.contains(&key) || HASH_KEYS.contains(&key)) && !item.is_table_like(),
+    }
+}
+
+/// `v` as the new value of the record `key`, with the entries of the stored `old` that can't be read (Note PV).
+fn with_unread(old: &Item, key: &str, v: Option<Value>) -> Option<Value> {
+    if let ("auto_pbr" | "auto_data", Some(list)) = (key, old.as_array()) {
+        if !list.iter().any(no_text) {
+            return v;
+        }
+        let new = v.map(Item::Value);
+        let arr = list_beside(Some(old), &strings(new.as_ref()), no_text);
+        return Some(Value::Array(arr));
+    }
+    let words = key == "auto_normal" || (HASH_KEYS.contains(&key) && key != LAST_SHA);
+    let Some(t) = old.as_table_like().filter(|_| words) else {
+        return v;
+    };
+    let unread = t.iter().filter(|(_, i)| !i.is_str());
+    let mut unread = unread
+        .filter_map(|(k, i)| Some((k, i.clone().into_value().ok()?)))
+        .peekable();
+    if unread.peek().is_none() {
+        return v;
+    }
+    let mut all = match v {
+        Some(Value::InlineTable(t)) => t,
+        _ => Default::default(),
+    };
+    for (k, mut x) in unread {
+        // `set_value` puts the comments above the key.
+        x.decor_mut().clear();
+        all.insert(k, x);
+    }
+    Some(Value::InlineTable(all))
+}
+
+/// `[project] key` of `doc` becomes `v`, or goes with `None`; true when that changed something. A record that can't be read
+/// stays as the user wrote it, whole or by the entry.
 fn put_project(doc: &mut toml_edit::DocumentMut, key: &str, v: Option<Value>) -> bool {
+    let old = doc.get("project").and_then(|p| p.get(key));
+    if old.is_some_and(|i| no_record(key, i)) {
+        return false;
+    }
+    let v = match old {
+        Some(old) => with_unread(old, key, v),
+        None => v,
+    };
+    if project_value_same(doc, key, &v) {
+        return false;
+    }
     let Some(p) = sub_table(doc.as_table_mut(), "project", || Item::Table(Table::new())) else {
         return false;
     };
@@ -194,7 +249,7 @@ fn put_side_records(
         let Some(v) = side_record(side, key) else {
             continue;
         };
-        changed |= !project_value_same(doc, key, &v) && put_project(doc, key, v);
+        changed |= put_project(doc, key, v);
     }
     changed
 }
@@ -512,7 +567,7 @@ pub struct RecordPreview {
 
 impl RecordPreview {
     fn project(&mut self, key: &str, v: Option<Value>) {
-        if !self.read_only && !project_value_same(&self.doc, key, &v) {
+        if !self.read_only {
             put_project(&mut self.doc, key, v);
         }
     }
@@ -1538,9 +1593,7 @@ impl SetsDoc {
             .parse()
             .expect("saved text is serialized TOML");
         let listing = shas_value(&Self::normal_listing(&self.f.doc));
-        project_value_same(&saved, "auto_normal", &listing)
-            || !put_project(&mut saved, "auto_normal", listing)
-            || saved.to_string() != self.text()
+        !put_project(&mut saved, "auto_normal", listing) || saved.to_string() != self.text()
     }
 
     pub fn user_dirty(&self) -> bool {
@@ -1724,10 +1777,7 @@ impl SetsDoc {
     }
 
     fn set_project(&mut self, key: &str, v: Option<Value>) {
-        if self.read_only() || project_value_same(&self.f.doc, key, &v) {
-            return;
-        }
-        if put_project(&mut self.f.doc, key, v) {
+        if !self.read_only() && put_project(&mut self.f.doc, key, v) {
             self.f.touch();
         }
     }
@@ -1911,7 +1961,7 @@ impl SetsDoc {
             .baseline_text
             .parse::<toml_edit::DocumentMut>()
             .expect("baseline is serialized TOML");
-        if !project_value_same(&baseline, key, &value) && put_project(&mut baseline, key, value) {
+        if put_project(&mut baseline, key, value) {
             self.f.baseline_text = baseline.to_string();
         }
         self.f.update_user_dirty(&self.text());
@@ -2372,7 +2422,7 @@ impl SetsDoc {
         let project = self.f.doc.get("project")?;
         let needed = [record.string().is_some(), true];
         let mut keys = SKIN_KEYS.into_iter().zip(needed);
-        let blocked = |k: &str| project.get(k).is_some_and(|t| !t.is_table_like());
+        let blocked = |k: &str| project.get(k).is_some_and(|t| no_record(k, t));
         Some(keys.find(|(k, needed)| *needed && blocked(k))?.0)
     }
 
@@ -2408,7 +2458,7 @@ impl SetsDoc {
         t.and_then(Item::as_table_like)
             .map(|t| {
                 t.iter()
-                    .map(|(k, v)| (k.to_string(), v.as_str().unwrap_or("").to_string()))
+                    .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
                     .collect()
             })
             .unwrap_or_default()
@@ -2469,10 +2519,7 @@ impl SetsDoc {
                 listing.insert(key.clone(), word.clone());
             }
         }
-        let value = shas_value(&listing);
-        if !project_value_same(&doc, "auto_normal", &value)
-            && put_project(&mut doc, "auto_normal", value)
-        {
+        if put_project(&mut doc, "auto_normal", shas_value(&listing)) {
             *text = doc.to_string();
         }
         removed

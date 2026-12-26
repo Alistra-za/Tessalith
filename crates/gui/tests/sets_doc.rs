@@ -860,3 +860,42 @@ fn a_removal_from_a_set_without_an_entry_writes_nothing() {
     }
     assert!(wrote.is_empty(), "{wrote:?}");
 }
+
+/// A list of what Tessalith wrote, and a table of its file hashes, whose value isn't one: no automatic write replaces it.
+#[test]
+fn a_record_in_another_form_is_never_replaced() {
+    let one = [("a.png".to_string(), "normal".to_string())].into();
+    let theirs = "[project]\nauto_pbr = 3 # mine\nauto_normal = \"later\"\nauto_data = { a = 1 }\ncs_pbr_sha256 = 7 # mine\n";
+    let (d, mut s) = doc(Some(theirs));
+    s.set_auto_pbr(&["a.png".into()]);
+    s.set_auto_pbr(&[]);
+    s.set_auto_normal(&one);
+    s.set_auto_normal(&Default::default());
+    s.set_auto_data(&["a.png".into()]);
+    s.set_auto_data(&[]);
+    s.record_table(HashTable::CsPbr, &one, &Default::default())
+        .unwrap();
+    assert_eq!((s.text().as_str(), s.is_dirty()), (theirs, false));
+    // The hash itself is in `_sdc/generated.json`, and an open doesn't bring it into the text either.
+    let s = SetsDoc::open(d.path());
+    assert_eq!(s.cs_pbr_shas(), one);
+    assert_eq!(s.text(), theirs);
+}
+
+/// One entry of such a list or table that can't be read stays beside the ones Tessalith writes.
+#[test]
+fn an_entry_of_a_record_that_cannot_be_read_stays() {
+    let (_d, mut s) = doc(Some(
+        "[project]\nauto_pbr = [\"a.png\", 7]\nauto_normal = { \"a.png\" = \"normal\", \"b.png\" = 3 }\nauto_data = [\n  7, # odd\n  \"a.png\", # a\n]\ncs_pbr_sha256 = { \"a.json\" = \"1\", \"b.json\" = 3 }\n",
+    ));
+    assert_eq!(s.auto_normal().len(), 1, "an entry without a word is none");
+    s.set_auto_pbr(&["a.png".into(), "c.png".into()]);
+    s.set_auto_normal(&[("c.png".to_string(), "normal".to_string())].into());
+    s.set_auto_data(&[]);
+    s.record_table(HashTable::CsPbr, &Default::default(), &Default::default())
+        .unwrap();
+    assert_eq!(
+        s.text(),
+        "[project]\nauto_pbr = [\"a.png\", 7, \"c.png\"]\nauto_normal = { \"c.png\" = \"normal\", \"b.png\" = 3 }\nauto_data = [\n  7, # odd\n   # a\n]\ncs_pbr_sha256 = { \"b.json\" = 3 }\n"
+    );
+}

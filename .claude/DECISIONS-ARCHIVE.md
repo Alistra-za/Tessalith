@@ -3554,6 +3554,10 @@ ARCHIVED (wording before the edit; superseded in part by Note PU, 2026-12-23)
 ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
 - **NS8 Treat as DirectX writes DirectX on one texture too, and Copy settings carries the green convention (amends LQ13, its A3-2 and Z5).** The panel shows "Green: OpenGL (flipped)" for an OpenGL from any layer, and its **Treat as DirectX** writes `directx`, which a preset or rule cannot override. A DirectX the texture sets itself reads "Green: DirectX (set here)" with **Clear**. The OpenGL line gives way to `IN-GREEN-UNSTATED` and `CHK-GREEN-GUESS`, which have a line and button of their own. The DirectX line and its **Clear** stay beside `CHK-GREEN-GUESS`, which can still fire on a DirectX the user wrote.
 
+ARCHIVED (wording before the edit; superseded in part by Note RS4, 2026-12-26)
+- **NS13 Ticking Multilayer fills dead coat values (amends NA2).**
+  - **For every switch** (Emissive and Subsurface too), `SetsDoc::fillable` reads the stored TOML: a companion is filled only when it is absent or a readable number or colour that NA2 calls dead. A table, a string, `nan` or `inf`, and a live value that a texture-set block hides all stay. A flat dead zero beside a block is dropped and the block gets the value.
+
 ## Note JN — A borrow follows its texture (owner addition B2; main team, 2026-11-17)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)

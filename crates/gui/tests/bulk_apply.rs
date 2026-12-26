@@ -1925,3 +1925,44 @@ fn a_copied_header_is_judged_on_the_copied_format() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// Note PV: a bulk type change, its follow-ons and Undo leave a list of what Tessalith wrote that can't be read, and an
+/// element of one, as the user wrote them.
+#[test]
+fn a_bulk_type_change_leaves_a_list_it_cannot_read() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, diffuses, _) = recorded_sets(d.path(), 2);
+    let project = d.path().join("textures/sdc-project.toml");
+    let theirs = "[project]\nauto_pbr = 3 # mine\nauto_normal = [\"many/t000_n.png\"] # mine\nauto_data = \"later\" # mine\n";
+    std::fs::write(&project, theirs).unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    let text = |m: &AppModel| m.sets_doc.as_ref().unwrap().text();
+    for st in ["pbr_albedo", "diffuse"] {
+        m.apply_bulk_edit(&diffuses, "subtype", BulkOp::Set(json!(st)));
+        idle_long(&mut m);
+        assert_eq!(
+            file(&m, &diffuses[0], "subtype"),
+            Some(json!(st)),
+            "premise"
+        );
+        assert_eq!(text(&m), theirs, "{st}");
+    }
+    m.undo();
+    idle_long(&mut m);
+    assert_eq!(text(&m), theirs, "Undo");
+
+    let theirs = "[project]\nauto_pbr = [7]\nauto_normal = { \"x.png\" = 3 }\n";
+    std::fs::write(&project, theirs).unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    m.apply_bulk_edit(&diffuses, "subtype", BulkOp::Set(json!("pbr_albedo")));
+    idle_long(&mut m);
+    let now = text(&m);
+    assert!(now.contains("auto_pbr = [") && now.contains("7"), "{now}");
+    assert!(now.contains("\"x.png\" = 3"), "{now}");
+    assert!(!m.sets_doc.as_ref().unwrap().auto_pbr().is_empty(), "{now}");
+    m.apply_bulk_edit(&diffuses, "subtype", BulkOp::Set(json!("diffuse")));
+    idle_long(&mut m);
+    assert!(text(&m).contains("auto_pbr = [7]\n"), "{}", text(&m));
+}

@@ -589,3 +589,70 @@ fn is_no_set_agrees_with_the_engine_rule() {
         "{any} of the paths are in no set: the fixture matches too little"
     );
 }
+
+/// A drop on the group a set is in changes nothing: no text, no step, and Redo stays.
+#[test]
+fn a_move_to_the_sets_own_group_is_no_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = five(d.path());
+    new_group(&mut m, "Armor", &["g/a", "g/b"]);
+    m.save().unwrap();
+    m.set_group_excluded("Armor", true).unwrap();
+    m.undo();
+    let before = (text(&m), m.history.undo.len(), m.history.redo.len());
+    assert_eq!(before.2, 1, "premise: a Redo");
+    let armor = || GroupTarget::Existing("armor".into());
+    m.move_to_group(&s(&["g/a"]), armor()).unwrap();
+    m.move_to_group(&s(&["G/B", "g/a"]), armor()).unwrap();
+    assert_eq!(
+        (text(&m), m.history.undo.len(), m.history.redo.len()),
+        before
+    );
+    assert!(!m.sets_doc.as_ref().unwrap().is_dirty());
+    // Of several sets only the new one is added.
+    m.move_to_group(&s(&["g/a", "g/c"]), armor()).unwrap();
+    assert_eq!(stored(&m)[0].sets, s(&["g/a", "g/b", "g/c"]));
+}
+
+/// A set that a hand edit lists twice in a group stays listed twice while other sets come and go.
+#[test]
+fn a_second_listing_stays_while_its_set_does() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = five(d.path());
+    let file = d.path().join("textures/sdc-project.toml");
+    let line = |sets: &str| format!("[[groups]]\nname = \"A\"\nsets = {sets} # mine\n");
+    // The whole text as opened, which has what the plan recorded behind the group.
+    let open = |m: &mut AppModel, sets: &str| {
+        std::fs::write(&file, line(sets)).unwrap();
+        m.reload_documents();
+        idle(m);
+        let opened = text(m);
+        opened.strip_prefix(&line(sets)).unwrap().to_owned()
+    };
+    let to_a = || GroupTarget::Existing("A".into());
+    let rest = open(&mut m, "[\"g/a\", \"G/A\", \"g/b\", \"g/a\"]");
+    m.move_to_group(&s(&["g/b"]), GroupTarget::None).unwrap();
+    assert_eq!(text(&m), line("[\"g/a\", \"G/A\", \"g/a\"]") + &rest);
+    m.move_to_group(&s(&["g/c"]), to_a()).unwrap();
+    assert_eq!(
+        text(&m),
+        line("[\"g/a\", \"G/A\", \"g/a\", \"g/c\"]") + &rest
+    );
+    m.rename_set("g/c", "g/cc").unwrap();
+    idle(&mut m);
+    assert!(
+        text(&m).contains("sets = [\"g/a\", \"G/A\", \"g/a\", \"g/cc\"] # mine\n"),
+        "{}",
+        text(&m)
+    );
+    // Over several lines, with a comment on each.
+    let lines = "[\n  \"g/a\", # one\n  \"g/b\", # b\n  \"g/a\", # two\n]";
+    let rest = open(&mut m, lines);
+    m.move_to_group(&s(&["g/d"]), to_a()).unwrap();
+    let want = lines.replace("# two\n", "# two\n  \"g/d\",\n");
+    assert_eq!(text(&m), line(&want) + &rest);
+    // The set itself leaves: no listing may put it back.
+    m.move_to_group(&s(&["g/a"]), GroupTarget::None).unwrap();
+    assert_eq!(stored(&m)[0].sets, s(&["g/b", "g/d"]));
+    assert!(!text(&m).contains("\"g/a\""), "{}", text(&m));
+}
