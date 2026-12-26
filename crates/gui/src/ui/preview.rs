@@ -81,7 +81,8 @@ struct Info {
     has_source: bool,
     /// The result on show is a cube: the encoded pane draws its cross (4×3 faces), and `size_of` is the cross's size.
     cross: bool,
-    /// The item is a cube (settled before any encode): no tiling, no heatmap, face labels on offer.
+    /// The item is a cube (a job says so before any encode, a kept DDS once it is read): no tiling, no heatmap, face
+    /// labels on offer.
     cube_item: bool,
     /// The item is a six-file cube: the source pane has a face selector.
     six_files: bool,
@@ -94,12 +95,13 @@ impl Info {
         let has_source =
             matches!(&model.preview.source, SourceState::Ready(s) if !s.levels.is_empty());
         let (dims, first, end) = model.preview_mips();
+        let cross = shown.as_ref().is_some_and(|o| o.result.faces == 6);
         Info {
             dims,
             first,
             end,
-            cross: shown.as_ref().is_some_and(|o| o.result.faces == 6),
-            cube_item: job.is_some_and(|j| j.cube.is_some()),
+            cross,
+            cube_item: cross || job.is_some_and(|j| j.cube.is_some()),
             six_files: job
                 .and_then(|j| j.cube.as_ref())
                 .is_some_and(|c| c.sources.len() == 6),
