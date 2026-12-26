@@ -4352,22 +4352,31 @@ impl AppModel {
         let Some(doc) = self.sets_doc.as_ref() else {
             return false;
         };
-        let entries = doc.entries();
-        let names = |keys: &[String], k: &str| keys.iter().any(|f| path_key_matches(f, k));
-        let moved = |k: &str| {
-            (self.landed_membership.iter())
-                .any(|e| matches!(e, SetEdit::Move { file, .. } if path_key_matches(file, k)))
+        let (now, entries) = (membership_edits(Some(doc)), doc.entries());
+        // The edit that decides a file's set is the last one that names it.
+        let said = |edits: &[SetEdit], k: &str| {
+            let names = |e: &&SetEdit| match e {
+                SetEdit::Move { file, .. } | SetEdit::Remove { file } | SetEdit::NoSet { file } => {
+                    path_key_matches(file, k)
+                }
+                _ => false,
+            };
+            edits.iter().rfind(names).cloned()
         };
-        let in_set = |k: &String| {
-            if self.is_no_set(k) {
-                return false;
-            }
-            if let Some(e) = entries.iter().rfind(|e| names(&e.add, k)) {
-                return same_id(&e.id, &v.id);
-            }
-            let named = same_id(&auto_id(k), &v.id);
-            !entries.iter().any(|e| names(&e.remove, k))
-                && (named || v.members.contains(k) && !moved(k))
+        let entry = entry_of(&entries, &v.id);
+        let own_name = entry.and_then(|e| e.renamed_from.as_ref()).unwrap_or(&v.id);
+        let automatic = |i: &TextureItem| {
+            let read = read_name(self, i);
+            let bare = super::input_name::no_ext(&read);
+            let stem = bare.rsplit('/').next().unwrap_or(bare);
+            let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
+            same_id(&bare[..bare.len() - tail.len()], own_name)
+        };
+        let in_set = |i: &TextureItem| match said(&now, &i.key) {
+            e if e == said(&self.landed_membership, &i.key) => v.members.contains(&i.key),
+            Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
+            Some(_) => false,
+            None => automatic(i),
         };
         (self.items.iter())
             .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
@@ -4375,7 +4384,7 @@ impl AppModel {
                 if i.kind == ItemKind::Packed {
                     v.members.contains(&i.key)
                 } else {
-                    in_set(&i.key)
+                    in_set(i)
                 }
             })
     }

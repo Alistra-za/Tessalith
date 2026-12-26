@@ -6504,6 +6504,119 @@ fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file()
     }
 }
 
+/// Note JN4 (B2-12): which files rock01 has after a failed plan goes by the names the files are read as and by the saved
+/// renames, not by the names on disk.
+#[test]
+fn a_clear_after_a_failed_plan_reads_the_files_as_the_plan_does() {
+    let odd_and_back = |m: &mut sdc_gui::model::AppModel, normal: &str| {
+        let out = m.drop_choice(normal, "a/odd", DropChoice::Move);
+        assert_eq!(out, DropOutcome::Joined);
+        idle(m);
+        m.hold_plan_results = true;
+        m.undo();
+    };
+    let alias = |file: &str, name: &str| format!("[inputs.\"a/{file}\"]\nas = \"a/{name}\"\n");
+    for (diffuse, normal, toml, back, lender) in [
+        // Another set's normal, by the name it is read as.
+        (
+            "rock01.png",
+            "rock01_n.png",
+            alias("rock01_n.png", "other_n.png"),
+            false,
+            "a/rock02",
+        ),
+        // rock01's own, by that name.
+        (
+            "rock01.png",
+            "x_n.png",
+            alias("x_n.png", "rock01_n.png"),
+            true,
+            "a/rock01",
+        ),
+        // rock01's own, by the set's old name.
+        ("stone.png", "stone_n.png", String::new(), true, "a/rock01"),
+    ] {
+        for cmd in [SlotCommand::Clear, SlotCommand::FromSet] {
+            let d = tempfile::tempdir().unwrap();
+            let (diffuse, normal) = (format!("a/{diffuse}"), format!("a/{normal}"));
+            let files = [
+                "a/leaf.png",
+                "a/odd.png",
+                "a/other.png",
+                "a/rock02.png",
+                "a/rock02_n.png",
+                &diffuse,
+                &normal,
+            ];
+            let mut m = textures_fixture(d.path(), &files, &toml);
+            m.edit_docs("chain", None, true, |_, s| {
+                if diffuse == "a/stone.png" {
+                    s.rename_set("a/stone", "a/rock01");
+                }
+                s.set_borrow("a/leaf", 2, Some("a/rock01"));
+                s.set_borrow("a/rock01", 2, Some("a/rock02"));
+            });
+            idle(&mut m);
+            if back {
+                odd_and_back(&mut m, &normal);
+            } else {
+                m.hold_plan_results = true;
+                m.replan();
+            }
+            fail_the_plan(&mut m);
+            m.set_slot_command("a/rock01", 2, cmd.clone()).unwrap();
+            assert_eq!(borrow_of(&m, "a/rock01", 2), None);
+            let leaf = borrow_of(&m, "a/leaf", 2);
+            assert_eq!(leaf.as_deref(), Some(lender), "{normal} {cmd:?}");
+            m.hold_plan_results = false;
+            m.replan();
+            idle(&mut m);
+            let views = set_views(&m);
+            let lent = view(&views, "a/leaf").slots.get(&SlotKind::Normal);
+            assert!(
+                matches!(lent, Some(SlotFill::Borrowed { from, .. }) if from == lender),
+                "{normal} {cmd:?}: {lent:?}"
+            );
+        }
+    }
+}
+
+/// Note JN4 (B2-12): the same for the wet slot, which has a command of its own.
+#[test]
+fn a_clear_of_a_wet_share_after_a_failed_plan_reads_the_files_as_the_plan_does() {
+    use crate::cs_skin_json::skin_project;
+    for (file, name, back, lender) in [
+        ("b_wet.png", "d_wet.png", false, "textures/x/a"),
+        ("d_wet.png", "b_wet.png", true, "textures/x/b"),
+    ] {
+        let (file, name) = (format!("textures/x/{file}"), format!("textures/x/{name}"));
+        let d = tempfile::tempdir().unwrap();
+        let mut m = skin_project(d.path(), "textures/x", &["a", "b", "c", "d"]);
+        std::fs::remove_file(d.path().join(&name)).unwrap();
+        m.edit_docs("t", None, true, |p, s| {
+            p.set_read_as(&file, Some(&name));
+            s.set_borrow("textures/x/b", 9, Some("textures/x/a"));
+            s.set_borrow("textures/x/c", 9, Some("textures/x/b"));
+        });
+        idle(&mut m);
+        let owner = m.set_of_item_probe(&file).unwrap().id;
+        assert_eq!(owner + "_wet.png", name, "premise");
+        if back {
+            m.edit_docs("t", None, true, |_, s| s.add_member("textures/x/d", &file));
+            idle(&mut m);
+            m.hold_plan_results = true;
+            m.undo();
+        } else {
+            m.hold_plan_results = true;
+            m.replan();
+        }
+        fail_the_plan(&mut m);
+        m.clear_slot_borrow("textures/x/b", 9).unwrap();
+        let leaf = borrow_of(&m, "textures/x/c", 9);
+        assert_eq!(leaf.as_deref(), Some(lender), "{file}");
+    }
+}
+
 /// Note NS15: a rebuild of the cards reads each lending set of a chain of shares once, so a chain twice as long takes twice the
 /// work, not four times, whichever end is shown first.
 #[test]
