@@ -121,14 +121,21 @@ pub fn source(b: &[u8], shape: u32) -> Result<Source, Refused> {
         ));
     }
     let w = a.world;
-    let point = |p: &[f32; 3]| {
-        [0, 1, 2].map(|r| w[r][0] * p[0] + w[r][1] * p[1] + w[r][2] * p[2] + w[r][3])
-    };
-    Ok(Source {
-        name,
-        points: a.positions.iter().map(point).collect(),
-        axes: axes(&[w[0], w[1], w[2]]),
-    })
+    Ok(Source::new(name, &a.positions, &[w[0], w[1], w[2]]))
+}
+
+impl Source {
+    /// Of points that `w` brings into the world.
+    pub fn new(name: String, points: &[[f32; 3]], w: &Mat3x4) -> Source {
+        let point = |p: &[f32; 3]| {
+            [0, 1, 2].map(|r| w[r][0] * p[0] + w[r][1] * p[1] + w[r][2] * p[2] + w[r][3])
+        };
+        Source {
+            name,
+            points: points.iter().map(point).collect(),
+            axes: axes(w),
+        }
+    }
 }
 
 /// The directions of a place's x, y and z, without scale.

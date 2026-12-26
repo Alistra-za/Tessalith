@@ -170,7 +170,7 @@ fn names(v: &[String]) -> Result<Vec<Vec<u8>>, Usage> {
 }
 
 /// `f` on the bytes of `inputs`; the first has `block`, the last is the one that changes.
-fn change(
+pub(super) fn change(
     inputs: &[&Path],
     block: Option<u32>,
     lookup: &Lookup,
@@ -279,6 +279,12 @@ fn note(n: &Note) -> String {
             "{shape}: its 3D index was {was} and is {now}; a plugin's alternate textures name a shape by it"
         ),
         Note::NameTwice(name) => twice(name),
+        Note::Awaited { name, by } => format!(
+            "block {by} goes by the name {name}, which the file didn't have: a clip there may move the new node"
+        ),
+        Note::Behaviour { file, child } => format!(
+            "{file} may set the place of {child}, by numbers that would be wrong in the new node"
+        ),
         Note::Stays { node, block } => format!(
             "the collision in block {block} stays on {node} and doesn't move with the new node; remove takes it out if it is the part's own"
         ),

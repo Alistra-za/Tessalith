@@ -382,7 +382,7 @@ impl<'a> File<'a> {
     }
 
     /// Whether interpolator `interp` gives a place, not only a turn or a scale.
-    fn sets_place(&self, interp: i32) -> bool {
+    fn sets_place(&mut self, interp: i32) -> bool {
         match self.kind(interp) {
             None => false,
             // A manager fills it from the clips.
@@ -391,9 +391,9 @@ impl<'a> File<'a> {
                 let Ok(own) = read_transform_interp(self.h, self.b, interp as usize) else {
                     return true;
                 };
-                let keys = usize::try_from(own.data).ok();
-                let keys = keys.map(|d| read_transform(self.h, self.b, d));
-                let keyed = keys.is_some_and(|k| !k.is_ok_and(|k| k.translation.keys.is_empty()));
+                let places =
+                    |(k, bad): Kept| !k.translation.keys.is_empty() || bad.contains(&"translation");
+                let keyed = own.data >= 0 && self.transform(own.data).is_none_or(places);
                 keyed || own.translation.iter().all(|v| held(*v))
             }
             Some(_) => true,
@@ -522,14 +522,14 @@ pub fn clip(h: &Header, b: &[u8], m: &NifModel, sequence: u32) -> Motion {
 
 /// The nodes and shapes whose place a clip or a controller sets, each with that block. One that can't be read counts.
 pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
-    let f = File::new(h, b, m);
+    let mut f = File::new(h, b, m);
     let mut out = BTreeMap::new();
     for s in &m.sequences {
         for cb in &s.blocks {
             let moves = cb.ctrl_type.as_deref() == Some(b"NiTransformController");
-            let node = cb.node.as_deref().and_then(|n| f.names.get(n));
+            let node = cb.node.as_deref().and_then(|n| f.names.get(n).copied());
             if let Some(node) = node.filter(|_| moves && f.sets_place(cb.interp)) {
-                out.insert(*node, s.block);
+                out.insert(node, s.block);
             }
         }
     }
