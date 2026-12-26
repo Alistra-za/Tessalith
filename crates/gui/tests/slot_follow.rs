@@ -277,19 +277,23 @@ fn a_linked_slot_follows_an_input_alias_and_a_set_rename() {
     let pack = pack_of(&m, PLATE);
     pick(&mut m, HELM, 6, &pack);
     pick(&mut m, HELM, 7, FUZZ);
-    let check = |m: &AppModel, when: &str| {
+    let mut runs = 0;
+    let mut check = |m: &mut AppModel, when: &str| {
         let id = holder(m);
         follows(m, HELM, 6, &pack_of(m, &id), &format!("{when} ({id})"));
         follows(m, HELM, 7, FUZZ, when);
+        runs += 1;
+        let out = d.path().join(format!("out/{runs}"));
+        exported_to(m, out, &[(6, "plate_ao"), (7, "plate_f")], when);
     };
-    check(&m, "picked");
+    check(&mut m, "picked");
     m.rename_set(PLATE, "textures/armor/shield").unwrap();
     settle(&mut m);
     assert_eq!(holder(&m), "textures/armor/shield");
-    check(&m, "the set renamed");
+    check(&mut m, "the set renamed");
     m.undo();
     settle(&mut m);
-    check(&m, "undone");
+    check(&mut m, "undone");
     let read_as = |m: &mut AppModel, set: &str, name: &str, tails: &[&str]| {
         let to = |t: &&str| (format!("{set}{t}.png"), format!("{name}{t}.png"));
         let names: Vec<(String, String)> = tails.iter().map(to).collect();
@@ -301,17 +305,17 @@ fn a_linked_slot_follows_an_input_alias_and_a_set_rename() {
     const SHIELD: &str = "textures/armor/shield";
     let keys = read_as(&mut m, PLATE, SHIELD, &["", "_roughness", "_ao", "_f"]);
     assert_eq!(holder(&m), SHIELD);
-    check(&m, "read under another name");
+    check(&mut m, "read under another name");
     m.undo();
     settle(&mut m);
-    check(&m, "undone");
+    check(&mut m, "undone");
     m.redo();
     settle(&mut m);
-    check(&m, "redone");
+    check(&mut m, "redone");
     assert!(m.clear_input_alias(&keys), "{}", m.status_line);
     settle(&mut m);
     assert_eq!(holder(&m), PLATE);
-    check(&m, "the aliases removed");
+    check(&mut m, "the aliases removed");
 }
 
 /// A file moved into another set, then shared with a third, is written where its set and its first PBR user say.
@@ -360,8 +364,16 @@ fn a_linked_slot_follows_an_output_name_a_mapping_and_a_recipe() {
     let pack = pack_of(&m, STEEL);
     pick(&mut m, HELM, 8, &pack);
     let named = game(&m, &pack_of(&m, STEEL));
+    let from = [(8, "steel_ao")];
+    exported_to(&mut m, d.path().join("out/named"), &from, "named");
     m.clear_output_name(STEEL);
     settle(&mut m);
+    exported_to(
+        &mut m,
+        d.path().join("out/plain"),
+        &from,
+        "the name cleared",
+    );
     let plain = game(&m, &pack_of(&m, STEEL));
     assert_ne!(named, plain, "premise");
     follows(&m, HELM, 8, &pack_of(&m, STEEL), "the name cleared");
@@ -405,6 +417,11 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
         ],
     );
     pick(&mut m, HELM, 8, pack);
+    let from = [(8, "lender_ao")];
+    let written = |m: &mut AppModel, when: &str| {
+        let out = d.path().join(format!("out/{when}"));
+        assert_eq!(exported_to(m, out, &from, when)[0], game(m, pack), "{when}");
+    };
     let before = game(&m, pack);
     assert_eq!(before, r"textures\pbr\b\one_rmaos.dds", "premise");
     m.move_to_group(&[first.into(), two.into()], GroupTarget::New("Kit".into()))
@@ -413,6 +430,7 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
     assert_eq!(m.pick_waits(), None, "no output waits for a plan");
     assert_eq!(game(&m, pack), r"textures\pbr\c\two_rmaos.dds");
     follows(&m, HELM, 8, pack, "grouped");
+    written(&mut m, "grouped");
     m.ungroup("Kit").unwrap();
     settle(&mut m);
     assert_eq!(game(&m, pack), before);
@@ -421,6 +439,7 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
     settle(&mut m);
     assert_eq!(game(&m, pack), r"textures\pbr\c\two_rmaos.dds");
     follows(&m, HELM, 8, pack, "the second user moved up");
+    written(&mut m, "a new order");
 }
 
 /// An edit that asked for no plan can leave the plan out of date with none running. A slot write is refused then, and
@@ -2596,6 +2615,34 @@ fn a_warm_problems_frame_looks_no_set_up_for_its_slot_buttons() {
     assert_eq!(asks() - before, 0);
 }
 
+/// Exports to the empty folder `out`: the paths the entry of `HELM` has in `slots`, each with a part of the name of the
+/// texture it follows. The file is there, and the exports' record says it was made from that texture.
+#[track_caller]
+fn exported_to(
+    m: &mut AppModel,
+    out: std::path::PathBuf,
+    slots: &[(u8, &str)],
+    when: &str,
+) -> Vec<String> {
+    m.set_export_folder(out);
+    settle(m);
+    let (doc, notes) = export(m);
+    let doc = doc.unwrap_or_else(|| panic!("{when}: no JSON: {notes}"));
+    let record = engine::manifest::Manifest::at(&m.export_root());
+    let record = record.read().unwrap();
+    let path = |(n, from): &(u8, &str)| {
+        let slot = on_disk(m, &doc, r"armor\helm.dds", *n);
+        let made = record.values().find(|e| {
+            let at = e.output.replace('/', "\\");
+            at.eq_ignore_ascii_case(&slot)
+        });
+        let made = made.unwrap_or_else(|| panic!("{when}: no record of {slot}"));
+        assert!(made.raw.to_string().contains(from), "{when}: {}", made.raw);
+        slot
+    };
+    slots.iter().map(path).collect()
+}
+
 /// What an export really writes, after each way a followed file moves and each of its undos and redos: in an empty
 /// folder every time, the JSON's slot names a file that is there, and the exports' record says it was made from the
 /// followed texture.
@@ -2618,22 +2665,8 @@ fn every_move_exports_the_slot_and_the_file_to_one_place() {
     let mut runs = 0;
     let mut exported = |m: &mut AppModel, when: &str| {
         runs += 1;
-        m.set_export_folder(d.path().join(format!("out/{runs}")));
-        settle(m);
-        let (doc, notes) = export(m);
-        let doc = doc.unwrap_or_else(|| panic!("{when}: no JSON: {notes}"));
-        let record = engine::manifest::Manifest::at(&m.export_root());
-        let record = record.read().unwrap();
-        [(6, "plate_ao"), (7, "plate_f")].map(|(n, from)| {
-            let slot = on_disk(m, &doc, r"armor\helm.dds", n);
-            let made = record.values().find(|e| {
-                let at = e.output.replace('/', "\\");
-                at.eq_ignore_ascii_case(&slot)
-            });
-            let made = made.unwrap_or_else(|| panic!("{when}: no record of {slot}"));
-            assert!(made.raw.to_string().contains(from), "{when}: {}", made.raw);
-            slot
-        })
+        let out = d.path().join(format!("out/{runs}"));
+        exported_to(m, out, &[(6, "plate_ao"), (7, "plate_f")], when)
     };
     let moves: [Move; 7] = [
         ("Rename outputs", |m| {
