@@ -1334,3 +1334,59 @@ fn a_glint_edit_reaches_the_material_object_that_follows() {
         assert!(now.ends_with(mato), "{now}");
     }
 }
+
+/// Catches a template that drops what Tessalith doesn't know of `glintParameters`, or the comments there, in the block it
+/// is applied to and in the material object that follows it.
+#[test]
+fn a_template_keeps_the_unknown_glint_members_and_comments() {
+    use sdc_gui::model::cs_pbr::{Kind, Template};
+    let template = |values| Template {
+        name: "t".into(),
+        kind: Kind::Txst,
+        edids: vec![],
+        values: map(values),
+    };
+    let glint = json!({"glintParameters": {"enabled": true, "screenSpaceScale": 4.0}});
+    let inline = |g: &str| {
+        let txst = format!("[sets.cs_txst]\nedids = []\n# above\nglintParameters = {g} # mine\n");
+        let mato = txst.replace("cs_txst", "cs_mato").replace("mine", "theirs");
+        format!("[[sets]]\nid = \"a/x\"\n{txst}{mato}")
+    };
+    let tables = |g: &str| {
+        let t = |k: &str| format!("[sets.{k}]\nedids = []\n[sets.{k}.glintParameters]\n{g}");
+        format!("[[sets]]\nid = \"a/x\"\n{}{}", t("cs_txst"), t("cs_mato"))
+    };
+    let named = |s: String| {
+        let at = s.find("[sets.cs_mato]").unwrap();
+        s.replace("template = \"t\"\n", "").len() < s.len() && s.find("template").unwrap() < at
+    };
+    for (before, after, values) in [
+        (
+            inline("{ enabled = true, logMicrofacetDensity = 9.0, future = 7 }"),
+            inline("{ enabled = true, future = 7 , screenSpaceScale = 4.0 }"),
+            glint.clone(),
+        ),
+        (
+            inline("{ enabled = true, future = 7 }"),
+            inline("{ future = 7 }"),
+            json!({"specularLevel": 0.5}),
+        ),
+        (
+            tables("# on\nenabled = false # why\n# later\nfuture = 7 # x\n"),
+            tables("# on\nenabled = true # why\n# later\nfuture = 7 # x\nscreenSpaceScale = 4.0\n"),
+            glint.clone(),
+        ),
+    ] {
+        let (_d, mut s) = doc(Some(&before));
+        s.apply_cs_template("a/x", &template(values));
+        let now = s.text();
+        assert!(named(now.clone()), "{now}");
+        let rest = |t: &str| {
+            t.lines()
+                .filter(|l| !l.starts_with("template") && !l.starts_with("specularLevel"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        };
+        assert_eq!(rest(&now), after);
+    }
+}

@@ -3814,21 +3814,20 @@ impl SetsDoc {
         let mato = tbl.get_mut(Kind::Mato.key());
         if let Some(b) = mato.and_then(Item::as_table_like_mut) {
             for f in shared {
-                b.remove(f);
-                if let Some(v) = t.values.get(f) {
-                    write_json(b, f, v);
-                }
+                put_field(b, f, t.values.get(f));
             }
         }
         let Some(b) = sub_table(tbl, t.kind.key(), || Item::Table(Table::new())) else {
             return;
         };
         for f in fields(t.kind) {
-            b.remove(f.name);
+            if !t.values.contains_key(f.name) {
+                put_field(b, f.name, None);
+            }
         }
         for (k, v) in &t.values {
             if field(t.kind, k).is_some() {
-                write_json(b, k, v);
+                put_field(b, k, Some(v));
             }
         }
         set_value(b, "template", Value::from(t.name.as_str()));
@@ -3958,6 +3957,50 @@ fn mato_follows(t: &Table, field: &str) -> bool {
         && cs_pbr::mato_synced(Some(&txst), &mato, field)
         && usable(&txst)
         && usable(&mato)
+}
+
+/// Block `b` takes the template's value `v` of its known field `name`, or loses the field with `None`. Of a glint table only
+/// the members CS reads change; the others are the user's (Note RS6).
+fn put_field(b: &mut dyn TableLike, name: &str, v: Option<&Json>) {
+    let known = |k: &str| k == "enabled" || cs_pbr::GLINT_FIELDS.iter().any(|g| g.name == k);
+    let glint = field(Kind::Txst, name).is_some_and(|f| f.kind == cs_pbr::FieldKind::Glint);
+    let item = b.get_mut(name).filter(|i| glint && i.is_table_like());
+    let Some(item) = item else {
+        if glint || v.is_none() {
+            b.remove(name);
+        }
+        if let Some(v) = v {
+            write_json(b, name, v);
+        }
+        return;
+    };
+    let new = v.and_then(Json::as_object);
+    let stored = item.as_table_like().into_iter().flat_map(|t| t.iter());
+    let gone: Vec<String> = stored
+        .map(|(k, _)| k.to_string())
+        .filter(|k| known(k) && !new.is_some_and(|n| n.contains_key(k)))
+        .collect();
+    for k in &gone {
+        match item.as_inline_table_mut() {
+            Some(t) => {
+                remove_key(t, k);
+            }
+            None => {
+                item.as_table_like_mut().and_then(|t| t.remove(k));
+            }
+        }
+    }
+    let Some(t) = item.as_table_like_mut() else {
+        return;
+    };
+    for (k, x) in new.into_iter().flatten() {
+        if known(k) || !t.contains_key(k) {
+            write_path(t, k, Some(x.clone()));
+        }
+    }
+    if t.is_empty() {
+        b.remove(name);
+    }
 }
 
 /// `write_path` for a value that may be a JSON object (a block's `glintParameters`): its keys go one level down.
