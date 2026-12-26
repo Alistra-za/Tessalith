@@ -2054,6 +2054,30 @@ fn clear_and_rename_leave_an_alias_another_file_uses() {
     }
 }
 
+/// Note NW3: the PNG whose alias is the shared key is renamed and cleared on that key, the one the engine reads.
+#[test]
+fn the_shared_key_in_use_is_written_and_cleared() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_walls(
+        d.path(),
+        "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone.png\"\n",
+    );
+    m.click_item(WALL_PNG, false, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m)
+        .typed
+        .insert(WALL_PNG.into(), "landscape/slab.png".into());
+    assert!(m.apply_rename());
+    idle_long(&mut m);
+    assert!(planned_name(&m, WALL_PNG).ends_with("landscape/slab.png"));
+    assert!(m.clear_input_alias(&[WALL_PNG.into()]));
+    assert!(
+        !project_text(&m).contains("[inputs"),
+        "{}",
+        project_text(&m)
+    );
+}
+
 /// Types the names `names` into the Rename dialog for these files and applies it.
 fn rename_as(m: &mut AppModel, names: &[(&str, &str)]) -> bool {
     m.click_item(names[0].0, false, false);
@@ -2066,20 +2090,18 @@ fn rename_as(m: &mut AppModel, names: &[(&str, &str)]) -> bool {
     m.apply_rename()
 }
 
-/// Note RO4: a key in use that names another file too is neither rewritten nor removed for one of them. Catches a line of
+/// Note RO4: a key that gives another file its name too is neither rewritten nor removed for one of them. Catches a line of
 /// the other file that is written over, one that goes with the key, and a refusal once the set records have moved.
 #[test]
 fn an_alias_key_that_names_another_file_is_refused_unless_both_change() {
     const COMPOUND: &str = "landscape/wall.png.tga";
     let own = "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone\"\n\n[inputs.\"landscape/wall.tga\"]\nas = \"landscape/slate.tga\"\n";
     let compound = "\n[inputs.\"landscape/wall.png\"]\nas = \"landscape/stone\"\n";
-    let one = "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone.png\"\n";
     for (inputs, file, other, key) in [
         (own, WALL_PNG, WALL_TGA, "landscape/wall"),
         (own, WALL_TGA, WALL_PNG, "landscape/wall"),
         (compound, COMPOUND, WALL_PNG, "landscape/wall.png"),
         (compound, WALL_PNG, COMPOUND, "landscape/wall.png"),
-        (one, WALL_PNG, WALL_TGA, "landscape/wall"),
     ] {
         let d = tempfile::tempdir().unwrap();
         let mut m = walls(d.path(), [file, other], inputs);
@@ -2094,7 +2116,7 @@ fn an_alias_key_that_names_another_file_is_refused_unless_both_change() {
             };
             let what = format!("{file}, clear {clear}: {}", m.status_line);
             assert!(!done, "{what}");
-            let named = format!("[inputs.\"{key}\"] in sdc.toml also names {other}");
+            let named = format!("[inputs.\"{key}\"] in sdc.toml also renames {other}");
             assert!(m.status_line.contains(&named), "{what}");
             let now = (project_text(&m), sets_text(&m), m.history.undo.len());
             assert_eq!(now, before, "{what}");

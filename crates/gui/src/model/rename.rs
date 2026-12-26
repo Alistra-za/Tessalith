@@ -199,6 +199,20 @@ pub(super) fn lower(p: &str) -> String {
     p.replace('\\', "/").to_lowercase()
 }
 
+/// The key of `found`, those of `file` in the engine's order, that gives it the name `read` it is read under.
+fn key_in_use<'a>(
+    found: &[&'a (String, Option<String>)],
+    read: Option<&String>,
+    file: &str,
+) -> Option<&'a String> {
+    let read = Path::new(read?);
+    let gives = |alias: &Option<String>| {
+        let name = alias.as_ref().and_then(|a| read_as_name(a, file).ok());
+        name.is_some_and(|n| Path::new(&n) == read)
+    };
+    found.iter().find(|(_, a)| gives(a)).map(|(k, _)| k)
+}
+
 /// A file read as `rel`, for the engine's own naming rules.
 fn input_file(rel: &str) -> InputFile {
     InputFile {
@@ -931,8 +945,8 @@ impl AppModel {
     }
 
     /// What the new names of files (`names`, by item key; its own to clear the alias) change in `[inputs]`: each file the
-    /// key the engine reads for it, else one of its own (Note NW3). Refused where that key names a file that isn't in
-    /// `names` too (Note RO4), so it is asked before the first write.
+    /// key the engine reads for it, else one of its own (Note NW3). Refused where that key gives a file that isn't in
+    /// `names` its name too (Note RO4), so it is asked before the first write.
     pub(super) fn alias_edits(
         &self,
         names: &HashMap<&str, &str>,
@@ -958,17 +972,15 @@ impl AppModel {
                 let named = named.get(&k.to_lowercase()).into_iter().flatten();
                 named.filter(|f| *f != file).collect::<Vec<_>>()
             };
-            let in_use = |a: &Option<String>| {
-                let name = read_as_name(a.as_ref()?, file).ok()?;
-                Some(Path::new(&name) == Path::new(read.get(file)?))
-            };
-            let used = found.iter().find(|(_, a)| in_use(a) == Some(true));
-            let used = used.map(|(k, _)| k);
+            let used = key_in_use(&found, read.get(file), file);
             if let Some(k) = used {
-                let kept = |f: &&String| !names.contains_key(f.as_str());
+                let kept = |f: &&String| {
+                    !names.contains_key(f.as_str())
+                        && key_in_use(&keys_of(&keys, f), read.get(*f), f) == Some(k)
+                };
                 if let Some(other) = others(k).into_iter().find(kept) {
                     return Err(format!(
-                        "[inputs.\"{k}\"] in sdc.toml also names {other}. Change both together, or give each file an \
+                        "[inputs.\"{k}\"] in sdc.toml also renames {other}. Change both together, or give each file an \
                          entry of its own there."
                     ));
                 }
