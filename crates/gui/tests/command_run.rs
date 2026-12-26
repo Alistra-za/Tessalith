@@ -1067,6 +1067,61 @@ fn toml_of(path: &Path) -> toml_edit::DocumentMut {
     std::fs::read_to_string(path).unwrap().parse().unwrap()
 }
 
+/// A line of `[sets.slot_links]` counts while its path is that of the slot, so the answer would bring an old one back, here
+/// one of a texture that is gone. Catches an answer that says nothing of it, and one that speaks of a line that isn't there.
+#[test]
+fn the_answer_of_a_slot_path_question_names_the_slots_old_line() {
+    use crate::slot_follow::{RIGHT, STEEL};
+    const LINE: &str = "remove its line slot8 from [sets.slot_links]";
+    let d = tempfile::tempdir().unwrap();
+    let req = wrong_slot(d.path(), &[]);
+    let toml = req.folder.join("sdc-project.toml");
+    let dry = ExportRequest {
+        dry_run: true,
+        ..req.clone()
+    };
+    let fix = || scanned(d.path(), &dry).questions[0].fix.clone();
+    assert!(!fix().contains("slot_links"), "{}", fix());
+
+    let old = format!("slot8 = {{ file = 'textures/armor/gone.png', path = '{RIGHT}' }}");
+    let old: toml_edit::Table = old
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap()
+        .as_table()
+        .clone();
+    let edit = |change: &dyn Fn(&mut toml_edit::Table)| {
+        let mut doc = toml_of(&toml);
+        let sets = doc["sets"].as_array_of_tables_mut().unwrap();
+        change(
+            sets.iter_mut()
+                .find(|t| t["id"].as_str() == Some(STEEL))
+                .unwrap(),
+        );
+        std::fs::write(&toml, doc.to_string()).unwrap();
+    };
+    edit(&|set| {
+        set.insert("slot_links", toml_edit::Item::Table(old.clone()));
+    });
+    let said = fix();
+    assert!(
+        said.contains(&format!("set slot8 = '{RIGHT}' and {LINE}")),
+        "{said}"
+    );
+
+    edit(&|set| set["slot8"] = toml_edit::value(RIGHT));
+    let r = scanned(d.path(), &dry);
+    assert!(
+        r.blocks[0].text.contains("slot 8"),
+        "guard: the line is back: {r:#?}"
+    );
+    edit(&|set| {
+        set.remove("slot_links");
+    });
+    assert_eq!(scanned(d.path(), &req).exit_code, 0);
+    let (_, entry) = written_entry(&d.path().join("export"), r"armor\steel.dds");
+    assert_eq!(entry["slot8"], RIGHT);
+}
+
 /// The path has a no-break space, which a name may hold and Rust's way to quote a text makes `\u{a0}`. Catches an answer that
 /// no TOML reader takes.
 #[test]

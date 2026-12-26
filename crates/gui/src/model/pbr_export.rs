@@ -17,7 +17,7 @@ use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Setting
 use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, to_text, EntryInput};
 use crate::project::toml_text;
-use crate::sets_doc::intended_line;
+use crate::sets_doc::{intended_line, SetEntry};
 use engine::config::Target;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::pack::plan::refused_name;
@@ -823,7 +823,15 @@ pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
             (ask.set_key, ask.set_id) = (key.clone(), id.clone());
         }
         if let (Some(Fix::UsePath(id, n, offer, _)), Some(mark)) = (&p.fix, &p.mark) {
-            let slot = format!("set slot{n} = {}", toml_text(&offer.now));
+            let mut slot = format!("set slot{n} = {}", toml_text(&offer.now));
+            // It says nothing while its path is another one, and would count again.
+            let old = |e: &SetEntry| same_id(&e.id, id) && e.slot_links.contains_key(n);
+            if m.sets_doc
+                .as_ref()
+                .is_some_and(|d| d.entries().iter().any(old))
+            {
+                slot = format!("{slot} and remove its line slot{n} from [sets.slot_links]");
+            }
             ask.toml = format!(
                 "{}; or, when the path is right, add {} to the list intended in [project]",
                 in_table(id, slot),
