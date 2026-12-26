@@ -108,6 +108,8 @@
 - Fixed: in **Advanced TruePBR settings** the **Mesh path contains** and **Rename** boxes were too narrow to read a path in.
 - After an export that copied files to new names, the **Files** tab lists the old files under **Old names**, each with its new name, its size and **Show in Explorer**. Tessalith doesn't move or delete them: another mod or mesh may still use one.
 - Fixed: a click on a button that only a click can press (a red dialog button such as **Discard and reload**, a fix in **Problems** such as **Remove match**, or **Overwrite** and **Keep** under **Not written**) did nothing when Enter or Space was pressed at the same moment. Enter and Space alone still do nothing on these buttons.
+- One **Preview** button, in the upper right corner of the centre, replaces a set's **2D | 3D** switch and **✕ Close** on a texture's preview. On, a set shows on a mesh and a texture as its source beside the encoded result. Off, you get the slots or the settings. It stays as you left it for the next set or texture, and after a restart. **Esc** turns it off, and the arrow keys, **F2** and **Ctrl+A** work while it is on.
+- While a set shows on a mesh, a click on a picture of a set's card keeps the mesh and opens that texture's settings in the settings window. The button of that window names what it opens, such as **eye.png settings…**, and is filled while the window is closed.
 
 ## 3.6.0
 

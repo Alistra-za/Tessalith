@@ -78,7 +78,7 @@ A set with PBR maps (a lone `_f`, an `_rmaos`) but no `pbr_albedo` diffuse still
 
 ## Matching
 
-The entry applies when any of its matches fits. The **Match** row, under the set's name box in the 2D view, has a path box for each matched slot. The set's diffuse path is on by default and follows the set's name. <!-- D:PZ1 -->
+The entry applies when any of its matches fits. The **Match** row, under the set's name box while **Preview** is off, has a path box for each matched slot. The set's diffuse path is on by default and follows the set's name. <!-- D:PZ1 -->
 
 - **+**, beside the name box, adds a match on any slot that has none. A row with no path matches nothing and isn't written. <!-- D:PZ2 -->
 - **▾** lists the textures your scan found in that slot. A pick or a typed path here never renames the set. To name the set after the texture too, pick it in the [name box's list](GUI-Bulk-and-Rename.md#input-name-box).

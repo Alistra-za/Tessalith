@@ -2383,3 +2383,80 @@ fn no_button_when_there_is_nothing_to_open() {
     assert!(h.query_by_label("rock01.png settings…").is_some());
     assert_eq!(title(&h), "rock01.png settings");
 }
+
+// ---- the table of Note RA ----
+
+/// What the centre and the settings window show for each click, from a fresh selection.
+#[test]
+fn every_row_of_the_table_with_real_clicks() {
+    let shift = egui::Modifiers::SHIFT;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(on_mesh(d.path(), false), 1400.0);
+    let fresh = |h: &mut H, on: bool| {
+        let m = &mut h.state_mut().0;
+        m.clear_selection();
+        m.set_preview_on(on);
+        m.settings.set_settings_open = false;
+        rest(h);
+        assert!(!mesh_up(h) && !picture_up(h) && !slot_rows(h) && !window_open(h));
+    };
+    let assert_slots = |h: &H| {
+        let set = SetTarget::view(&view(&h.state().0, ROCK)).selection();
+        assert_eq!(h.state().0.selection, set);
+        assert!(slot_rows(h) && !mesh_up(h) && !picture_up(h) && !window_open(h));
+        assert!(mip_ticks(h).is_empty(), "no texture's settings");
+    };
+
+    // A set.
+    for on in [false, true] {
+        fresh(&mut h, on);
+        let at = beside(&h, ROCK);
+        click_at(&mut h, at);
+        if on {
+            assert_set_on_mesh(&h, ROCK);
+            assert!(!window_open(&h) && mip_ticks(&h).is_empty());
+        } else {
+            assert_slots(&h);
+        }
+    }
+    // A picture on its card, plain and with Shift.
+    for on in [false, true] {
+        for mods in [egui::Modifiers::NONE, shift] {
+            fresh(&mut h, on);
+            chip(&h, ROCK, "N").click_modifiers(mods);
+            rest(&mut h);
+            match (on, mods == shift) {
+                (true, _) => assert_picked(&h, ROCK, "rock01_normal.png"),
+                (false, false) => assert_slots(&h),
+                (false, true) => assert_settings_only(&h, "landscape/rock01_normal.png"),
+            }
+        }
+    }
+    // And with Ctrl: both sets, whatever the button says.
+    for on in [false, true] {
+        fresh(&mut h, on);
+        for set in [ROCK, LEAF] {
+            chip(&h, set, "D").click_modifiers(CTRL);
+            rest(&mut h);
+        }
+        let m = &h.state().0;
+        assert!(m.in_bulk(), "on {on}");
+        assert_eq!(m.selected_sets().len(), 2, "on {on}");
+        assert_eq!(m.settings.set_view_3d, on);
+        assert!(!mesh_up(&h) && !picture_up(&h) && !slot_rows(&h) && !window_open(&h));
+    }
+    // A tile.
+    for on in [false, true] {
+        fresh(&mut h, on);
+        click_tile(&mut h, DIFFUSE);
+        let ticks = mip_ticks(&h);
+        assert_eq!(ticks.len(), 1, "on {on}");
+        if on {
+            assert_picture(&h, DIFFUSE);
+            let beside = panel(&h.ctx, "preview-settings");
+            assert!(beside.contains(ticks[0].0.center()), "beside the picture");
+        } else {
+            assert_settings_only(&h, DIFFUSE);
+        }
+    }
+}

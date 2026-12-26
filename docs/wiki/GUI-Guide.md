@@ -6,7 +6,7 @@ A map of the GUI (`tessalith.exe`) for anyone who just opened it, plus the keys,
 
 ![Tessalith's main window with a folder open: the header on top, the Textures and Sets columns, the settings of the selected texture and the bottom panel with its Problems tab. Numbered red markers point at the areas listed below.](../img/gui/GUI-Guide/main-window.png)
 
-The picture shows a small made-up mod. Double-clicking a tile replaces the centre with the 2D preview: see [Previews](Previews.md).
+The picture shows a small made-up mod. **Preview**, in the upper right corner of the centre, shows the selected texture or set large: see [Previews](Previews.md).
 
 1. **Open, Undo, Redo**: [Main window](GUI-Main-Window.md#header).
 2. **MO2…**, **Preset** and **Tools ▾** share this part of the header. [Header menus](GUI-Main-Window.md#header). The Mode (the target, `cs` or `vanilla`) is set in the [Settings tab](GUI-Main-Window.md#settings-tab); what modes and presets do: [Presets and targets](Presets-and-Targets.md).

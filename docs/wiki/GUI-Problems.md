@@ -17,7 +17,7 @@ Rows come blockers first, then undecided textures, then warnings, then checks. N
 | Green, a note | **Queued**: a fix that waits for the next export. <!-- D:JO9 --> |
 | Green, on a tile or card | Nothing to decide. |
 
-Click a row’s texture, set or file to open it; another texture's large preview closes. “Project” means the row has no file. Hover for the engine message and code (such as `LOSS-ALPHA-DATA`) used in Troubleshooting. After the action sentence come the fix, any second fix, **Mark as intended**, then **Go to set** on set rows. <!-- D:JO10,JO13,IN12 -->
+Click a row’s texture, set or file to open it, as [its tile or card](Previews.md#turn-the-preview-on) would. “Project” means the row has no file. Hover for the engine message and code (such as `LOSS-ALPHA-DATA`) used in Troubleshooting. After the action sentence come the fix, any second fix, **Mark as intended**, then **Go to set** on set rows. <!-- D:JO10,JO13,IN12 -->
 
 ## Problems and Notes
 
@@ -104,7 +104,7 @@ Each click is one undo step. <!-- D:JO4 -->
 
 ### Go to set
 
-**Go to set** closes an expanded texture preview and opens the set in the [Set editor](GUI-Set-Editor.md). In **2D**, a missing or unused map scrolls to its slot or file and outlines it for two seconds if the editor draws that row. Whole-set rows and **3D** open the set without an outline. <!-- D:JO8,JO14 -->
+**Go to set** opens the set in the [Set editor](GUI-Set-Editor.md). With **Preview** off, a missing or unused map scrolls to its slot or file and outlines it for two seconds if the editor draws that row. Whole-set rows, and all rows with **Preview** on, open the set without an outline. <!-- D:JO8,JO14 -->
 
 ### Unmatched [files] entries
 

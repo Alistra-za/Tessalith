@@ -4,7 +4,7 @@ For anyone filling a material set's slots, wiring packed channels, or pointing a
 
 ## The set editor
 
-Select a set to open its editor. The centre column shows [readiness](#is-the-set-ready), the [input name box](GUI-Bulk-and-Rename.md#input-name-box), the **Match** menu, **+** and the [Match row](GUI-PGPatcher-JSON.md#matching) on TruePBR sets, and [**2D | 3D**](Previews.md). In 2D, [Output files](#output-files) and slot rows precede two tabs. **Material** (**Set** without PGPatcher JSON) holds [PGPatcher settings](GUI-PGPatcher-JSON.md#whats-on-the-material-tab) or an [Advanced skin](PBR-Landscape.md#advanced-skin) or [PBR Landscape](PBR-Landscape.md) card. [**Also export**](#also-export-tab) holds Vanilla and CM settings.
+Select a set to open its editor. The centre column shows [readiness](#is-the-set-ready), the [input name box](GUI-Bulk-and-Rename.md#input-name-box), the **Match** menu, **+** and the [Match row](GUI-PGPatcher-JSON.md#matching) on TruePBR sets, and [**Preview**](Previews.md#turn-the-preview-on), which shows the set on a mesh. With **Preview** off, [Output files](#output-files) and slot rows precede two tabs. **Material** (**Set** without PGPatcher JSON) holds [PGPatcher settings](GUI-PGPatcher-JSON.md#whats-on-the-material-tab) or an [Advanced skin](PBR-Landscape.md#advanced-skin) or [PBR Landscape](PBR-Landscape.md) card. [**Also export**](#also-export-tab) holds Vanilla and CM settings.
 
 ![The set editor.](../img/gui/GUI-Set-Editor/set-editor.png)
 
@@ -20,13 +20,13 @@ Readiness stays above the slot rows as you scroll. See [what counts against Read
 
 Click a reason to go to its fix:
 
-- **A missing map** reads "no {slot} (Assign…)". The editor switches to 2D if it shows 3D, then scrolls to that slot row and outlines it, as [Go to set](GUI-Problems.md#go-to-set) does, and puts the keyboard on its **Assign…**. Slots 3 and 7, and slot 8 of a PBR set, add their number: "no Emissive, slot 3 (Assign…)". <!-- D:JO7 -->
+- **A missing map** reads "no {slot} (Assign…)". This turns **Preview** off, scrolls to that slot row and outlines it, as [Go to set](GUI-Problems.md#go-to-set) does, and puts the keyboard on its **Assign…**. Slots 3 and 7, and slot 8 of a PBR set, add their number: "no Emissive, slot 3 (Assign…)". <!-- D:JO7 -->
 - **Any other reason** unhides its kind and opens its row. [Keyboard focus in Problems](GUI-Problems.md#narrowing-the-list). <!-- D:JO7 -->
 - **+k more in Problems** shows the hidden kinds among this set's reasons again, then opens the [ordinary set filter](GUI-Problems.md#narrowing-the-list). <!-- D:JO7 -->
 
 ## Output files
 
-In 2D, **Output files** lists planned DDS files from this set’s slots and members, including a file a share or link displaced and files without slots. Other sets list their own files. Hover a path for its full spelling. The closed header counts files present now, such as “2 of 3 on disk”. **Show in Explorer** appears for each file on disk. <!-- D:JR3 -->
+**Output files** lists planned DDS files from this set’s slots and members, including a file a share or link displaced and files without slots. Other sets list their own files. Hover a path for its full spelling. The closed header counts files present now, such as “2 of 3 on disk”. **Show in Explorer** appears for each file on disk. <!-- D:JR3 -->
 
 ## Slot rows
 

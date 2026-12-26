@@ -4,7 +4,7 @@ For anyone with one texture selected who wants to change how it encodes, or to a
 
 ## Reading the panel
 
-The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"); open, it shows their values. A group shows **● changed** when you set a value in it, open or closed. Selecting a texture with a problem opens the group that holds it; **Go to** in Problems opens it at the setting. Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
+The top shows the name, type, output format and size, the meshes that use it, and the problems. The other settings sit in groups: **Alpha**, **Mipmaps**, **Normal map**, **Size**, **Compression**, then **Cubemap** or **Channels** where they apply. A closed group sums up its rows (**Mipmaps** reads "Box, full chain"); open, it shows their values. A group shows **● changed** when you set a value in it, open or closed. With **Preview** off, selecting a texture with a problem opens the group that holds it. **Go to** in Problems turns **Preview** off and opens the group at the setting. <!-- D:RA9 --> Open groups are remembered for every texture and project. <!-- D:JI3,LQ -->
 
 Each value says where it came from ("from sdc.toml", "suggested"). A line under Format gives the output format, size, mip count and VRAM; a greyed option gives its reason on hover.
 

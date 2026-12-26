@@ -560,3 +560,87 @@ fn the_approximation_badge_follows_the_shader_in_the_same_preview() {
         assert_eq!(h.query_by_label(GRASS_APPROX).is_some(), shown);
     }
 }
+
+/// Review pictures of the Preview button in its four views at 1100, 1280 and 1600 px, and at 960x600, and of the settings
+/// button that calls for a picked texture's window (Notes RA12, RA13). Needs
+/// a GPU; `SDC_PREVIEW_PNG` names the folder: `cargo test -p sdc-gui --test it set_preview_ui::render_the_preview_button
+/// -- --ignored`. The mesh is drawn too, with its shaders compiled into a temp folder.
+#[test]
+#[ignore = "needs a GPU; SDC_PREVIEW_PNG names the output folder"]
+fn render_the_preview_button() {
+    use eframe::egui_wgpu::RendererOptions;
+    use sdc_gui::app::SdcApp;
+    let out = std::path::PathBuf::from(
+        std::env::var("SDC_PREVIEW_PNG").expect("SDC_PREVIEW_PNG names the output folder"),
+    );
+    std::fs::create_dir_all(&out).unwrap();
+    let shaders = tempfile::tempdir().unwrap();
+    for (w, height) in [
+        (960.0, 600.0),
+        (1100.0, 900.0),
+        (1280.0, 900.0),
+        (1600.0, 900.0),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = rock_selected(d.path());
+        m.shader_cache = Some(shaders.path().into());
+        let set = m.selection.clone();
+        let rs = egui_kittest::wgpu::create_render_state(
+            sdc_gui::render::wgpu_configuration().wgpu_setup,
+            RendererOptions::PREDICTABLE,
+        );
+        let mut app = SdcApp::new(m).with_render_state(Some(&rs));
+        app.meshes.procs = sdc_gui::model::meshes::no_procs;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::vec2(w, height))
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+            .build_ui_state(
+                move |ui, app: &mut SdcApp| {
+                    eframe::App::logic(app, ui.ctx(), &mut frame);
+                    eframe::App::ui(app, ui, &mut frame);
+                },
+                app,
+            );
+        for (name, texture, on) in [
+            ("set-off", false, false),
+            ("set-on", false, true),
+            ("set-on-picked", false, true),
+            ("texture-off", true, false),
+            ("texture-on", true, true),
+        ] {
+            let m = &mut h.state_mut().model;
+            if texture {
+                m.select_item("landscape/rock01.png");
+            } else {
+                m.selection = set.clone();
+            }
+            if name == "set-on-picked" {
+                m.pick_card_picture(
+                    m.resolved_selection().target.clone().unwrap(),
+                    "landscape/rock01.png",
+                );
+            }
+            m.settings.set_settings_open = name != "set-on-picked";
+            m.set_preview_on(on);
+            let t = Instant::now();
+            loop {
+                h.run_steps(4);
+                let set3d = &h.state().state.set3d;
+                let mesh = texture || !on || set3d.v3.frame.is_some();
+                if t.elapsed() > Duration::from_secs(2) && mesh && !set3d.busy() {
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(300), "the view is ready");
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            h.run_steps(4);
+            let img = h.render().expect("render");
+            img.save(out.join(format!("{name}-{w}.png")))
+                .expect("save png");
+        }
+    }
+}
