@@ -708,11 +708,16 @@ fn an_output_name_of_a_grass_texture_leaves_the_shader_alone() {
     let mut m = cape_project(d.path(), &[(TILE, &["", "_n"], "")]);
     m.decide(&format!("{TILE}.png"), Answer::Subtype(Subtype::Diffuse));
     m.set_shader(TILE, None);
-    let grass = engine::grass::path_key("textures/plants/fern.dds");
-    m.gras_diffuses.insert(grass.clone());
-    m.gras_all_diffuses.insert(grass);
-    m.replan();
-    settle(&mut m);
+    let scan = |m: &mut AppModel, grass: &str| {
+        let grass = engine::grass::path_key(grass);
+        m.gras_diffuses = [grass.clone()].into();
+        m.gras_all_diffuses = [grass].into();
+        m.replan();
+        settle(m);
+    };
+    scan(&mut m, "textures/plants/tile.dds");
+    assert!(!view(&m, TILE).json, "premise: grass by its own name");
+    scan(&mut m, "textures/plants/fern.dds");
     let v = view(&m, TILE);
     assert!(v.json && !v.pbr, "premise: Auto makes it PBR");
     m.set_output_name(TILE, Some("fern")).unwrap();
@@ -774,6 +779,28 @@ fn a_displaced_file_of_an_albedo_set_stays_out_of_the_borrowed_ones_way() {
     let albedo = "textures/pbr/arch/gate/Gate.dds";
     assert_eq!(planned(&m, GATE), [OLD[0], albedo]);
     export(&mut m);
+}
+
+/// A set that borrows its diffuse has the lender's prefix. Its displaced normal is not written over the lender's.
+#[test]
+fn a_displaced_file_of_a_set_with_a_borrowed_diffuse_stays_out_of_the_lenders_way() {
+    const LENDER: &str = "textures/arch/x/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, PARTS, ""), (LENDER, &["", "_n"], "")]);
+    m.decide(&format!("{LENDER}.png"), Answer::Subtype(Subtype::Diffuse));
+    m.edit_docs("Borrow", None, true, |_, s| {
+        s.set_borrow(GATE, 1, Some(LENDER))
+    });
+    borrow_normal(&mut m, Some(LENDER));
+    let lent = view(&m, GATE);
+    assert!(lent.own_prefix && !lent.pbr, "premise");
+    let packed = "textures/pbr/arch/x/other_rmaos.dds";
+    assert_eq!(planned(&m, GATE), [OLD[0], packed]);
+    let blocks = export_blocks(&m);
+    assert!(
+        !blocks.iter().any(|b| b.text.contains("both write")),
+        "{blocks:?}"
+    );
 }
 
 fn borrow_normal(m: &mut AppModel, from: Option<&str>) {
