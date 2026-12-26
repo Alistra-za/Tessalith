@@ -84,6 +84,14 @@ pub enum Row {
         /// Shapes that are not in it, and why.
         skipped: Vec<String>,
     },
+    /// The clips of one NIF as text.
+    Clips {
+        path: String,
+        out: String,
+        /// `Unchanged` for a file without clips: nothing is written.
+        state: SetState,
+        clips: Vec<ClipRow>,
+    },
     /// One picture of `render`.
     Picture(Box<PictureRow>),
     /// A file or folder that couldn't be done; the others go on.
@@ -100,6 +108,15 @@ pub struct ExportShape {
     pub block: u32,
     pub vertices: usize,
     pub triangles: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipRow {
+    pub name: String,
+    /// Those that move a node, which are in the text.
+    pub tracks: usize,
+    /// Those for materials, visibility and emitters, which are not.
+    pub other_tracks: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

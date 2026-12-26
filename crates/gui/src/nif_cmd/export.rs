@@ -3,7 +3,7 @@
 use super::files::{collect, Input};
 use super::npz::{self, Array, Data, Npz};
 use super::out::{kept, no_clash, real_output, write, WriteTo};
-use super::rows::{Done, ExportShape, Row, Usage};
+use super::rows::{Done, ExportShape, Row, SetState, Usage};
 use super::sources::Sources;
 use super::{guarded, Lookup, Tally};
 use engine::api::CancelToken;
@@ -28,11 +28,35 @@ pub fn export(
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
+    beside("npz", (inputs, recursive), lookup, to, cancel, row, |b| {
+        let (bytes, shapes, skipped) = arrays(b, npz::MOST)?;
+        let row = |path, out, state| Row::Export {
+            path,
+            out,
+            state,
+            shapes,
+            skipped,
+        };
+        Ok((Some(bytes), row))
+    })
+}
+
+/// What `f` makes of each NIF, as a file of the same name with the ending `ext` below the output folder. `f` gives no
+/// bytes when there is nothing to write, and a function from input, output and state to the row.
+pub(super) fn beside<R: FnOnce(String, String, SetState) -> Row>(
+    ext: &str,
+    (inputs, recursive): (&[PathBuf], bool),
+    lookup: &Lookup,
+    to: &WriteTo,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+    f: impl Fn(&[u8]) -> Result<(Option<Vec<u8>>, R), String>,
+) -> Result<Done, Usage> {
     let out = real_output(&to.out, inputs)?;
     let sources = Sources::new(lookup)?;
     let (files, failed) = collect(inputs, recursive, &sources)?;
     let named = files.iter().map(|f| Input {
-        rel: f.rel.with_extension("npz"),
+        rel: f.rel.with_extension(ext),
         ..f.clone()
     });
     let named: Vec<Input> = named.collect();
@@ -51,14 +75,13 @@ pub fn export(
         let done = guarded(|| {
             let dest = out.join(&file.rel);
             let kept = kept(&out, &dest, to.overwrite)?;
-            let (bytes, shapes, skipped) = arrays(&file.read()?, npz::MOST)?;
-            Ok(Row::Export {
-                path: path.clone(),
-                out: to.out.join(&file.rel).display().to_string(),
-                state: write(to, &dest, kept, &bytes, false)?,
-                shapes,
-                skipped,
-            })
+            let (bytes, made) = f(&file.read()?)?;
+            let state = match bytes {
+                Some(bytes) => write(to, &dest, kept, &bytes, false)?,
+                None => SetState::Unchanged,
+            };
+            let shown = to.out.join(&file.rel).display().to_string();
+            Ok(made(path.clone(), shown, state))
         });
         let r = done.unwrap_or_else(|why| Row::Failed { path, why });
         tally.0.files += 1;

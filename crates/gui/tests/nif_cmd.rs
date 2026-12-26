@@ -94,7 +94,7 @@ fn paths(rows: &[Row]) -> Vec<String> {
             Row::Check { path, .. } | Row::Failed { path, .. } => path.clone(),
             Row::Diff { new, .. } => new.clone(),
             Row::Picture(p) => p.paths[0].clone(),
-            Row::Export { path, .. } => path.clone(),
+            Row::Export { path, .. } | Row::Clips { path, .. } => path.clone(),
             Row::Set { path, .. } | Row::Block { path, .. } | Row::Blocks { path, .. } => {
                 path.clone()
             }
