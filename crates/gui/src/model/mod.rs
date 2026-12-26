@@ -1119,9 +1119,15 @@ pub fn source_reads() -> usize {
     SOURCE_READS.with(std::cell::Cell::get)
 }
 
-/// Every file `item`'s job reads, with the stamp the plan took: its pack's sources or its input, the helper its alpha is
-/// filled from, a cube's faces and the normal it bakes from.
+/// Every file the plan reads for `item`, with the stamp it took: its job's, and those of the jobs it stands for.
 fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
+    let others = item.other_sources.iter().map(|(p, s)| (p.as_path(), *s));
+    job_sources(item).chain(others)
+}
+
+/// Every file `item`'s job reads: its pack's sources or its input, the helper its alpha is filled from, a cube's faces and
+/// the normal it bakes from.
+fn job_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
     item.job.iter().flat_map(|job| {
         let pack = job.pack.iter().flat_map(|pk| &pk.sources);
         let input = job

@@ -1009,3 +1009,55 @@ fn review_notices_a_changed_helper_and_cube_face() {
         assert!(output(&m, &reader).is_file(), "{what}: its reader");
     }
 }
+
+/// Two packed files can have one item key, and the list then keeps one of the two jobs. Review also sees a change of a
+/// source that only the other one reads. Catches a check of the kept job's sources alone, which exports the new file
+/// under the old list.
+#[test]
+fn review_notices_a_changed_source_of_a_pack_the_list_leaves_out() {
+    for changed in ["rock_roughness", "rock_ao", "stone_roughness", "stone_ao"] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = ["stone", "stone_roughness", "stone_ao"].map(|name| {
+            let read = name.replace("stone", "rock");
+            format!("[inputs.\"a/{name}.png\"]\nas = \"b/{read}.png\"\n")
+        });
+        let files =
+            ["rock", "stone"].map(|s| ["", "_roughness", "_ao"].map(|t| format!("a/{s}{t}.png")));
+        let files: Vec<&str> = files.iter().flatten().map(String::as_str).collect();
+        let mut m = textures_fixture(d.path(), &files, &toml.concat());
+        decide_all(&mut m);
+        idle_long(&mut m);
+        let packed = m.items.iter().filter(|i| i.kind == items::ItemKind::Packed);
+        let packs = m
+            .producers
+            .values()
+            .flatten()
+            .filter(|p| p.sources.len() > 1);
+        assert_eq!(
+            (packed.count(), packs.count()),
+            (1, 2),
+            "fixture: one item for two packs"
+        );
+        m.open_review();
+        assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+        assert_eq!(m.check_sources(), 0, "{changed}");
+        let path = m.root.as_ref().unwrap().join(format!("a/{changed}.png"));
+        let was = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let mut img = image::open(&path).unwrap();
+        img.invert();
+        img.save(&path).unwrap();
+        let f = std::fs::File::options().write(true).open(&path).unwrap();
+        f.set_modified(was + Duration::from_secs(10)).unwrap();
+        m.export_from_review();
+        idle_long(&mut m);
+        assert!(
+            m.export.summary.is_none(),
+            "{changed}: exported under the old list"
+        );
+        assert!(
+            m.status_line.contains("The plan changed."),
+            "{changed}: {}",
+            m.status_line
+        );
+    }
+}
