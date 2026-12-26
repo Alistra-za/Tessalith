@@ -254,7 +254,7 @@ impl<'a> Pack<'a> {
                 why: "an array without its elements",
             });
         };
-        let long = n.checked_mul(size).unwrap_or(usize::MAX);
+        let long = n.saturating_mul(size);
         Ok((*to as usize, self.bytes(*to as usize, long)?))
     }
     fn i16s(&self, at: usize) -> Result<Vec<i16>, HkxError> {
@@ -433,7 +433,7 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
     let (frames, of) = match plain.contains(&at) {
         true => {
             let all = p.locals(at + 56)?;
-            let frames = if tracks == 0 { 1 } else { all.len() / tracks };
+            let frames = all.len().checked_div(tracks).unwrap_or(1);
             if frames == 0 || frames > MOST_FRAMES || frames * tracks != all.len() {
                 return Err(HkxError::Bad {
                     at,
