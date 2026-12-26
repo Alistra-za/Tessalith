@@ -954,18 +954,18 @@ fn expanded_at(width: f32) -> (Harness<'static, AppModel>, tempfile::TempDir) {
     (h, d)
 }
 
-/// `extra`: conditional controls drawn after "Tile 3×3" and before the overlay toggle, by AccessKit name (none now).
+/// `extra`: conditional controls drawn after "1:1", by AccessKit name. The mip slider is asked for whenever there is a
+/// choice of mips.
 fn assert_toolbar_layout(h: &Harness<'static, AppModel>, extra: &[&str]) {
     let bar = toolbar_rect(h);
-    let tile = TOOLBAR_ORDER
-        .iter()
-        .position(|(l, _)| *l == "Tile 3×3")
-        .unwrap();
-    let order = TOOLBAR_ORDER[..=tile]
+    let last = TOOLBAR_ORDER.iter().position(|(l, _)| *l == "1:1").unwrap();
+    let (_, first, end) = h.state().preview_mips();
+    let order = TOOLBAR_ORDER[..=last]
         .iter()
         .copied()
         .chain(extra.iter().map(|l| (*l, false)))
-        .chain(TOOLBAR_ORDER[tile + 1..].iter().copied());
+        .chain(TOOLBAR_ORDER[last + 1..].iter().copied())
+        .chain((end - first > 1).then_some(("Mip level", false)));
     let rects: Vec<_> = order.map(|(l, c)| (l, toolbar_node(h, l, c))).collect();
     for w in rects.windows(2) {
         assert!(
@@ -1045,6 +1045,53 @@ fn the_toolbar_pin_holds_at_three_widths() {
             );
         h.run();
         assert_toolbar_layout(&h, &[]);
+    }
+}
+
+/// Where the mip label leaves less than 40 px of its row, its slider takes the next one, all of it to be used.
+#[test]
+fn the_mip_slider_takes_the_next_row_when_there_is_no_room() {
+    let (mut h, _d) = expanded_at(1600.0);
+    let (_, first, end) = h.state().preview_mips();
+    assert!(end - first > 1, "premise: a choice of mips");
+    let (mut beside, mut below) = (0, 0);
+    for step in 0..40 {
+        h.set_size(eframe::egui::vec2(1600.0 - 12.0 * step as f32, 800.0));
+        h.run();
+        assert_toolbar_layout(&h, &[]);
+        let (label, slider) = (
+            toolbar_node(&h, "mip 0", true),
+            toolbar_node(&h, "Mip level", false),
+        );
+        if slider.top() > label.bottom() {
+            below += 1;
+            assert!(slider.width() >= 99.0, "{slider:?}");
+        } else {
+            beside += 1;
+        }
+    }
+    assert!(beside > 0 && below > 0, "{beside} beside, {below} below");
+}
+
+/// A tone-mapped picture has the exposure slider too, in the flow after **1:1**.
+#[test]
+fn the_exposure_slider_wraps_with_the_toolbar() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::preview_model::lamp(d.path(), "");
+    m.expand(crate::preview_model::LAMP);
+    m.set_format(
+        crate::preview_model::LAMP,
+        engine::config::Format::Bc6hUf16,
+        engine::config::ColorTag::NotApplicable,
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.encode_now();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let mut h = harness(m);
+    for width in [960.0, 1100.0, 1280.0, 1600.0] {
+        h.set_size(eframe::egui::vec2(width, 800.0));
+        h.run();
+        assert_toolbar_layout(&h, &["Exposure"]);
     }
 }
 
@@ -1137,6 +1184,93 @@ fn a_picture_fits_the_centre_at_every_width() {
         // `ui::draw` keeps the preview's state for this thread until nothing is expanded.
         h.state_mut().collapse();
         h.run();
+    }
+}
+
+/// The bottom panel dragged up as far as it goes, a docked tool and the heatmap: the picture still has a usable height,
+/// and what is said below it scrolls.
+#[test]
+fn a_picture_keeps_a_usable_height_in_a_short_centre() {
+    for size in [[960.0, 600.0], [1280.0, 600.0], [1600.0, 900.0]] {
+        for open in [false, true] {
+            for heatmap in [false, true] {
+                let what = format!("{size:?}, settings open {open}, heatmap {heatmap}");
+                let d = tempfile::tempdir().unwrap();
+                let mut m = opened(d.path());
+                m.expand("landscape/rock01_rmaos");
+                assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+                m.encode_now();
+                assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+                m.view.heatmap = heatmap;
+                m.bottom.open = true;
+                m.open_settings_tab();
+                m.centre_tab = sdc_gui::model::CentreTab::Selection;
+                let mut h = Harness::builder()
+                    .with_context_setup(|ctx| {
+                        sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+                    })
+                    .with_size(eframe::egui::Vec2::from(size))
+                    .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+                sdc_gui::ui::bottom::restore_height(&h.ctx, 800.0);
+                h.run();
+                if open && size[0] < sdc_gui::ui::preview::WIDE_WINDOW {
+                    h.get_by_label("Preview settings").click();
+                    h.run();
+                }
+                let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+                let bar = toolbar_rect(&h);
+                let notes = support::panel(&h.ctx, "preview-notes");
+                assert!(
+                    centre.contains_rect(notes),
+                    "{what}: {notes:?} in {centre:?}"
+                );
+                assert!(notes.height() >= 30.0, "{what}: {notes:?}");
+                let settings = support::panel(
+                    &h.ctx,
+                    if open || size[0] >= sdc_gui::ui::preview::WIDE_WINDOW {
+                        "preview-settings"
+                    } else {
+                        "preview-settings-strip"
+                    },
+                );
+                // The panes' names stand at their top left.
+                let name = |l: &str| {
+                    let mut on = h.query_all_by_label(l).map(|n| n.rect());
+                    on.find(|r| r.min.y >= bar.max.y && r.max.x < settings.min.x)
+                        .unwrap_or_else(|| panic!("{what}: {l}"))
+                };
+                let (source, encoded) = (name("Source"), name("Encoded"));
+                assert_eq!(source.min.y, encoded.min.y, "{what}: side by side");
+                assert!(encoded.min.x - source.min.x >= 70.0, "{what}");
+                assert!(
+                    notes.top() - bar.bottom() >= 70.0,
+                    "{what}: {bar:?} {notes:?}"
+                );
+                // What doesn't fit scrolls into sight, and nothing moves as the pointer enters the picture.
+                let at = source.center();
+                h.hover_at(notes.center());
+                h.run();
+                h.event(eframe::egui::Event::MouseWheel {
+                    unit: eframe::egui::MouseWheelUnit::Point,
+                    delta: eframe::egui::vec2(0.0, -2000.0),
+                    source: eframe::egui::MouseWheelSource::Wheel,
+                    phase: eframe::egui::TouchPhase::Move,
+                    modifiers: eframe::egui::Modifiers::NONE,
+                });
+                // The scroll is smooth.
+                h.run_steps(20);
+                let last = h.get_by_label("Minimum mip PSNR").rect();
+                assert!(
+                    last.bottom() <= notes.bottom() + 0.5 && last.bottom() > notes.top() + 12.0,
+                    "{what}: {last:?} in {notes:?}"
+                );
+                h.hover_at(at);
+                h.run();
+                assert_eq!(support::panel(&h.ctx, "preview-notes"), notes, "{what}");
+                h.state_mut().collapse();
+                h.run();
+            }
+        }
     }
 }
 

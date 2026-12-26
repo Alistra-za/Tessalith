@@ -27,6 +27,10 @@ const GAP: f32 = 6.0;
 /// The narrowest Source and Encoded stand side by side; under it Encoded is below Source. The default columns leave
 /// them 157 px in the smallest window.
 const PANE_MIN: f32 = 150.0;
+/// The lowest one stands below the other; in less height they stand side by side at any width.
+const PANE_LOW: f32 = 48.0;
+/// The least height the two get (Note RA11): the notes below them scroll for it.
+const PICTURE_MIN: f32 = 72.0;
 const PANE_BG: Color32 = Color32::from_gray(38);
 const CHANNELS: [(Channel, &str); 6] = [
     (Channel::Rgba, "RGBA"),
@@ -57,6 +61,8 @@ pub struct PreviewUi {
     fit_view: Option<(f32, [f32; 2])>,
     /// The pixel readout of the texel under the cursor, shown in the notes strip (laid out before the viewports).
     readout: Option<Vec<String>>,
+    /// The height of the notes without the readout, as last drawn.
+    notes_rest: f32,
     /// The settings were opened from their strip, or the preview started in a wide window: they stay open until the
     /// preview closes (A10, Note FC8).
     settings_open: bool,
@@ -197,9 +203,33 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
                 }
             });
     }
+    let margin = egui::Frame::side_top_panel(ui.style())
+        .total_margin()
+        .sum()
+        .y;
+    let room = (ui.available_height() - PICTURE_MIN - margin).max(0.0);
+    let before = panel_height(ui, "preview-notes");
     super::panel_ids::bottom(ui, "preview-notes").show(ui, |ui| {
-        notes(ui, model, &info, gpu, state.readout.as_deref())
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
+        // Both heights: the panel offers what it was last frame, and the notes may have grown.
+        let out = egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .max_height(room)
+            .min_scrolled_height(room)
+            .show(ui, |ui| {
+                let lines = room - state.notes_rest;
+                notes(ui, model, &info, gpu, state.readout.as_deref(), lines)
+            });
+        let rest = out.content_size.y - out.inner;
+        if (rest - state.notes_rest).abs() > 0.5 {
+            state.notes_rest = rest;
+            ui.ctx().request_repaint();
+        }
     });
+    // It starts where last frame's height put it.
+    if panel_height(ui, "preview-notes") != before {
+        ui.ctx().request_repaint();
+    }
     let rect = ui.available_rect_before_wrap();
     if viewports(ui, model, &info, gpu, rect, requests, state, &key) {
         model.collapse();
@@ -249,10 +279,7 @@ fn toolbar_panel(
     info: &Info,
     controls: ViewControls,
 ) -> Requests {
-    let height = |ui: &egui::Ui| {
-        super::panel_ids::panel_rect(ui.ctx(), "preview-toolbar").map(|r| r.height())
-    };
-    let before = height(ui);
+    let before = panel_height(ui, "preview-toolbar");
     // No margin but the one above the panes: Preview is in the centre's own corner.
     let frame = egui::Frame::new().inner_margin(egui::Margin {
         bottom: 2,
@@ -263,10 +290,14 @@ fn toolbar_panel(
         .show(ui, |ui| toolbar(ui, model, info, controls))
         .inner;
     // The panel clips to last frame's height: a row the toolbar just gained (first draw) shows next frame.
-    if height(ui) != before {
+    if panel_height(ui, "preview-toolbar") != before {
         ui.ctx().request_repaint();
     }
     requests
+}
+
+fn panel_height(ui: &egui::Ui, name: &str) -> Option<f32> {
+    super::panel_ids::panel_rect(ui.ctx(), name).map(|r| r.height())
 }
 
 fn toolbar(
@@ -394,6 +425,10 @@ fn view_cluster(
         .on_hover_text("One image pixel per screen pixel")
         .clicked();
     if exposure {
+        // The flow does not wrap a scope: it takes the next row where this one has no room for the slider and its box.
+        if ui.available_size_before_wrap().x < 170.0 {
+            ui.end_row();
+        }
         // Scoped: the mip slider after it keeps egui's width.
         ui.scope(|ui| {
             ui.spacing_mut().slider_width = 90.0;
@@ -490,13 +525,15 @@ fn can_encode(model: &AppModel) -> bool {
     job && !encoding && matches!(model.preview.source, SourceState::Ready(_))
 }
 
+/// `room`: what the readout can reserve. Returns the height it took.
 fn notes(
     ui: &mut egui::Ui,
     model: &mut AppModel,
     info: &Info,
     gpu: &GpuStatus,
     readout: Option<&[String]>,
-) {
+    room: f32,
+) -> f32 {
     if model.view.heatmap && info.heatmap_possible() {
         let updating = model.heatmap_updating();
         legend(
@@ -507,10 +544,11 @@ fn notes(
         );
     }
     // A fixed height (the five lines of a normal map), so the viewports do not move as the pointer enters them;
-    // otherwise a pointer near their bottom edge would flip the strip on and off every frame.
-    ui.scope(|ui| {
+    // otherwise a pointer near their bottom edge would flip the strip on and off every frame. Less where the notes have
+    // no room for it: they then fill all they get, with or without a readout, so nothing moves either.
+    let readout = ui.scope(|ui| {
         let line = ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y;
-        ui.set_min_height(5.0 * line);
+        ui.set_min_height((5.0 * line).min(room).max(0.0));
         match readout {
             Some(lines) => {
                 for l in lines {
@@ -523,6 +561,7 @@ fn notes(
             }
         }
     });
+    let readout = readout.response.rect.height();
     let mut lines: Vec<String> = vec![];
     lines.extend(skipped_note(&info.dims, info.first));
     if let Some(UploadPath::CpuDecoded(why) | UploadPath::Skipped(why)) = gpu.encoded {
@@ -537,7 +576,7 @@ fn notes(
         ui.label(RichText::new(line).small());
     }
     let Some(out) = &info.shown else {
-        return;
+        return readout;
     };
     if out.result.rdo_skipped {
         ui.label(RichText::new(RDO_SKIPPED).small());
@@ -549,6 +588,7 @@ fn notes(
             ui.add_space(8.0);
         }
     });
+    readout
 }
 
 /// The heatmap's colour bar from 0 to the full scale, with ticks, and the full-scale slider (log, 0.005 to 0.5).
@@ -635,7 +675,7 @@ fn viewports(
     key: &str,
 ) -> bool {
     let half = ((rect.size() - egui::Vec2::splat(GAP)) / 2.0).max(egui::Vec2::splat(1.0));
-    let (pane, step) = if half.x >= PANE_MIN {
+    let (pane, step) = if half.x >= PANE_MIN || half.y < PANE_LOW {
         (
             egui::vec2(half.x, rect.height()),
             egui::vec2(half.x + GAP, 0.0),

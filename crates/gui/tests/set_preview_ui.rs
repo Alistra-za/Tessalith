@@ -611,7 +611,13 @@ fn render_the_preview_button() {
             ("set-on-picked", false, true),
             ("texture-off", true, false),
             ("texture-on", true, true),
+            // Last: the bottom panel as high as it goes, a docked tool, the settings and the heatmap.
+            ("texture-on-short", true, true),
         ] {
+            let short = name == "texture-on-short";
+            if short {
+                sdc_gui::ui::bottom::restore_height(&h.ctx, height);
+            }
             let m = &mut h.state_mut().model;
             if texture {
                 m.select_item("landscape/rock01.png");
@@ -626,6 +632,17 @@ fn render_the_preview_button() {
             }
             m.settings.set_settings_open = name != "set-on-picked";
             m.set_preview_on(on);
+            if short {
+                m.bottom.open = true;
+                m.open_settings_tab();
+                m.centre_tab = sdc_gui::model::CentreTab::Selection;
+                m.view.heatmap = true;
+                m.encode_now();
+                h.run_steps(4);
+                if let Some(strip) = h.query_by_label("Preview settings") {
+                    strip.click();
+                }
+            }
             let t = Instant::now();
             loop {
                 h.run_steps(4);

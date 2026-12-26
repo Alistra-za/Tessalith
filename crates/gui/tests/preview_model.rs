@@ -422,7 +422,7 @@ fn a_bare_bc6h_dds_is_tone_mapped() {
 // ---- Note NC6: each pane shows the display mode of the response it shows. ----
 
 const WALL: &str = "a/wall.png";
-const LAMP: &str = "a/lamp.hdr";
+pub(crate) const LAMP: &str = "a/lamp.hdr";
 
 /// `dir/textures` with a flat opaque 16-bit `a/wall.png` (stored 0.5, 0.3, 0.7) and `sdc_toml`, opened with Live encode
 /// off: a full plan.
@@ -571,7 +571,7 @@ fn controls_follow_both_panes() {
 
 /// `dir/textures/a/lamp.hdr`, a float glow peaking at 4, opened with `files` as its `[files]` entry (after the subtype
 /// and alpha lines), Live encode off.
-fn lamp(dir: &std::path::Path, files: &str) -> AppModel {
+pub(crate) fn lamp(dir: &std::path::Path, files: &str) -> AppModel {
     let root = dir.join("textures");
     std::fs::create_dir_all(root.join("a")).unwrap();
     image::DynamicImage::ImageRgb32F(image::ImageBuffer::from_fn(64, 64, |x, y| {
