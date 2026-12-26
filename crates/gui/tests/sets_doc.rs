@@ -861,6 +861,107 @@ fn a_removal_from_a_set_without_an_entry_writes_nothing() {
     assert!(wrote.is_empty(), "{wrote:?}");
 }
 
+/// `sets` or `pgp_sections` in another form than `[[…]]` is the user's text: an edit that needs an entry there leaves the
+/// whole document as it was (Note PV). An empty list has nothing to lose.
+#[test]
+fn entries_in_another_form_are_never_replaced() {
+    use sdc_gui::model::cs_pbr::{template, Kind};
+    use sdc_gui::sets_doc::{SlotSource, TxstMap};
+    type Edit = (&'static str, fn(&mut SetsDoc));
+    let edits: [Edit; 15] = [
+        ("create_set", |s| s.create_set("a/x")),
+        ("rename_set", |s| s.rename_set("a/x", "a/y")),
+        ("add_member", |s| s.add_member("a/x", "a/in_none.png")),
+        ("add_share", |s| s.add_share("a/x", "a/f.png")),
+        ("set_borrow", |s| s.set_borrow("a/x", 2, Some("b/y"))),
+        ("set_slot", |s| {
+            let source = SlotSource::File("a/f.png".into());
+            s.set_slot("a/x", 8, Some("f.dds"), Some(&source))
+        }),
+        ("set_lock", |s| s.set_lock("a/x", 2, true)),
+        ("set_txst", |s| s.set_txst("a/x", Some(&TxstMap::default()))),
+        ("set_shader", |s| {
+            s.set_shader("a/x", Some(engine::shader::Shader::Pbr))
+        }),
+        ("set_output_name", |s| {
+            s.set_output_name("a/x", Some("steel"))
+        }),
+        ("set_value", |s| {
+            s.set_value("a/x", "hair", Some(json!(true)))
+        }),
+        ("set_cs_value", |s| {
+            s.set_cs_value("a/x", Kind::Txst, "edids", Some(json!(["E"])))
+        }),
+        ("apply_cs_template", |s| {
+            s.apply_cs_template("a/x", template(Kind::Txst, "DefaultPBRLand").unwrap())
+        }),
+        ("set_cm_value", |s| {
+            s.set_cm_value("a/x", "export", Some(json!(false)))
+        }),
+        ("set_xpmf", |s| {
+            s.set_xpmf("a/x", Some(map(json!({"name": "n"}))))
+        }),
+    ];
+    let project = "[project]\nno_set = [\"a/in_none.png\"]\n";
+    for theirs in [
+        "sets = [{ id = \"a/x\", hair = true }] # mine\n",
+        "sets = { id = \"a/x\" }\n",
+        "sets = \"later\"\n",
+    ] {
+        let text = format!("{theirs}{project}");
+        for (name, edit) in edits {
+            let (_d, mut s) = doc(Some(&text));
+            edit(&mut s);
+            assert_eq!(s.text(), text, "{name}");
+            assert!(!s.is_dirty(), "{name}");
+        }
+    }
+    let theirs = format!("{project}[sets]\nid = \"a/x\" # mine\n");
+    let (_d, mut s) = doc(Some(&theirs));
+    s.create_set("a/x");
+    assert_eq!(s.text(), theirs);
+
+    let keys = [("delete".to_string(), json!(true))].into();
+    let theirs = "pgp_sections = [{ delete = true }] # mine\n";
+    let (_d, mut s) = doc(Some(theirs));
+    s.add_section(&keys);
+    assert_eq!((s.text().as_str(), s.is_dirty()), (theirs, false));
+
+    let (_d, mut s) = doc(Some("sets = [] # none yet\npgp_sections = []\n"));
+    s.create_set("a/x");
+    s.add_section(&keys);
+    assert_eq!((s.entries().len(), s.sections().len()), (1, 1));
+    assert!(s.text().contains("# none yet"), "{}", s.text());
+}
+
+/// The same through the window's commands, a drop and Undo included.
+#[test]
+fn the_window_never_replaces_sets_in_another_form() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a", "b"]);
+    let file = d.path().join("textures/sdc-project.toml");
+    let theirs = "sets = [{ id = \"g/a\", shader = \"glow\" }] # mine\n";
+    std::fs::write(&file, theirs).unwrap();
+    m.reload_documents();
+    support::idle(&mut m);
+    m.set_shader("g/a", Some(Shader::Glow));
+    support::idle(&mut m);
+    m.set_json_value("g/a", "hair", Some(json!(true)));
+    let _ = m.rename_set("g/a", "g/mine");
+    support::idle(&mut m);
+    support::rename_inputs(&mut m, &[("g/b.png", "c")]);
+    support::idle(&mut m);
+    m.undo();
+    support::idle(&mut m);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    assert!(text.starts_with(theirs), "{text}");
+    assert!(!text.contains("[[sets]]"), "{text}");
+    m.save().unwrap();
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(now.starts_with(theirs), "{now}");
+}
+
 /// A list of what Tessalith wrote, and a table of its file hashes, whose value isn't one: no automatic write replaces it.
 #[test]
 fn a_record_in_another_form_is_never_replaced() {

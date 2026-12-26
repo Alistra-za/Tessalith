@@ -26,6 +26,7 @@ use toml_edit::{Array, ArrayOfTables, Item, Table, TableLike, Value};
 pub const FILE_NAME: &str = "sdc-project.toml";
 const GENERATED: &str = "generated";
 const GROUPS: &str = "groups";
+const SETS: &str = "sets";
 
 /// `json_to_toml` that also writes objects, as nested inline tables; `null` members are dropped.
 fn json_to_toml_deep(v: &Json) -> Option<Value> {
@@ -2682,30 +2683,37 @@ impl SetsDoc {
             .unwrap_or_default()
     }
 
-    /// Append a section with `keys` (values JSON can hold; others are left out).
+    /// Append a section with `keys` (values JSON can hold; others are left out); no edit while `sections_blocked`.
     pub fn add_section(&mut self, keys: &Settings) {
         if self.read_only() {
             return;
-        }
-        if !self
-            .f
-            .doc
-            .get(SECTIONS)
-            .is_some_and(Item::is_array_of_tables)
-        {
-            self.f
-                .doc
-                .insert(SECTIONS, Item::ArrayOfTables(ArrayOfTables::new()));
         }
         let mut t = Table::new();
         for (k, v) in keys {
             write_path(&mut t, k, Some(v.clone()));
         }
-        self.f.doc[SECTIONS]
-            .as_array_of_tables_mut()
-            .expect("just made")
-            .push(t);
+        let Some(tables) = self.tables_mut(SECTIONS) else {
+            return;
+        };
+        tables.push(t);
         self.f.touch();
+    }
+
+    /// Whether `pgp_sections` holds something else than `[[pgp_sections]]` tables, which a new one would replace (Note PV).
+    pub fn sections_blocked(&self) -> bool {
+        self.blocked(SECTIONS)
+    }
+
+    /// Whether `sets` holds something else than `[[sets]]` tables: no set gets an entry then (Note PV).
+    pub fn sets_blocked(&self) -> bool {
+        self.blocked(SETS)
+    }
+
+    /// An empty list has nothing to lose.
+    fn blocked(&self, name: &str) -> bool {
+        let empty = |i: &Item| i.as_array().is_some_and(Array::is_empty);
+        let at = self.f.doc.get(name);
+        at.is_some_and(|i| !i.is_array_of_tables() && !empty(i))
     }
 
     /// Remove section `i` (the array goes when it is empty).
@@ -2749,15 +2757,19 @@ impl SetsDoc {
         }
     }
 
-    fn tables_mut(&mut self) -> &mut ArrayOfTables {
-        if !self.f.doc.get("sets").is_some_and(Item::is_array_of_tables) {
-            self.f
-                .doc
-                .insert("sets", Item::ArrayOfTables(ArrayOfTables::new()));
+    /// The tables `[[name]]`, for an entry to add or change; `None` while something else stands there (`blocked`).
+    fn tables_mut(&mut self, name: &str) -> Option<&mut ArrayOfTables> {
+        if self.blocked(name) {
+            return None;
         }
-        self.f.doc["sets"]
-            .as_array_of_tables_mut()
-            .expect("just made")
+        let doc = &mut self.f.doc;
+        if !doc.get(name).is_some_and(Item::is_array_of_tables) {
+            if doc.contains_key(name) {
+                take_out(doc, "", name);
+            }
+            doc.insert(name, Item::ArrayOfTables(ArrayOfTables::new()));
+        }
+        doc.get_mut(name)?.as_array_of_tables_mut()
     }
 
     /// The table of set `id`, if it has one (ids compare case-insensitively).
@@ -2768,10 +2780,10 @@ impl SetsDoc {
     }
 
     /// The table of set `id`, created at the end when missing (ids compare case-insensitively). An edit that only takes
-    /// something off a set asks `table` first, so a set without an entry gets none.
-    fn table_mut(&mut self, id: &str) -> &mut Table {
+    /// something off a set asks `table` first, so a set without an entry gets none. `None` while `sets_blocked`.
+    fn table_mut(&mut self, id: &str) -> Option<&mut Table> {
         let lower = fold_id(id);
-        let tables = self.tables_mut();
+        let tables = self.tables_mut(SETS)?;
         let i = tables.iter().position(|t| is_id(t, &lower));
         let i = match i {
             Some(i) => i,
@@ -2785,14 +2797,17 @@ impl SetsDoc {
                 i
             }
         };
-        self.tables_mut().get_mut(i).expect("index in range")
+        self.tables_mut(SETS)?.get_mut(i)
     }
 
     pub fn create_set(&mut self, id: &str) {
         if self.read_only() {
             return;
         }
-        self.table_mut(id).insert("created", toml_edit::value(true));
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
+        t.insert("created", toml_edit::value(true));
         self.f.touch();
     }
 
@@ -2851,7 +2866,9 @@ impl SetsDoc {
             .iter()
             .find(|e| same_id(&e.id, from))
             .and_then(|e| e.renamed_from.clone());
-        let t = self.table_mut(from);
+        let Some(t) = self.table_mut(from) else {
+            return;
+        };
         t.insert("id", toml_edit::value(to));
         if !created {
             // Renamed back to the engine's own name: no rename left to apply.
@@ -2998,7 +3015,9 @@ impl SetsDoc {
             return refs;
         }
         for (i, m, to) in writes {
-            let t = self.tables_mut().get_mut(i).expect("index in range");
+            let Some(t) = self.tables_mut(SETS).and_then(|a| a.get_mut(i)) else {
+                continue;
+            };
             match m {
                 Retarget::Named(id) if !same_id(id, to) => {
                     t.insert("renamed_from", toml_edit::value(to));
@@ -3090,7 +3109,7 @@ impl SetsDoc {
         if self.read_only() || (!add && self.table(id).is_none()) {
             return;
         }
-        let mut items = strings(self.table_mut(id).get(key));
+        let mut items = strings(self.table(id).and_then(|t| t.get(key)));
         items.retain(|f| !self.names_only(f, file));
         if add {
             items.push(file.to_string());
@@ -3099,7 +3118,9 @@ impl SetsDoc {
     }
 
     fn set_list(&mut self, id: &str, key: &str, items: &[String]) {
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         let arr = list_beside(t.get(key), items, no_text);
         if arr.is_empty() {
             t.remove(key);
@@ -3111,6 +3132,9 @@ impl SetsDoc {
 
     /// `file` moves into set `id` (a `Move` edit); it is taken out of every other entry's `add` and `remove`.
     pub fn add_member(&mut self, id: &str, file: &str) {
+        if self.sets_blocked() {
+            return;
+        }
         self.set_no_set(file, false);
         // Note HH6: a member of the set is not shared with it too.
         if self
@@ -3139,7 +3163,7 @@ impl SetsDoc {
             .iter()
             .any(|e| same_id(&e.id, id) && e.remove.iter().any(|f| names_file(f, file)));
         if removed_here {
-            let mut items = strings(self.table_mut(id).get("remove"));
+            let mut items = strings(self.table(id).and_then(|t| t.get("remove")));
             let siblings = self.siblings(file);
             let mut out: Vec<String> = Vec::new();
             for it in items.drain(..) {
@@ -3187,7 +3211,7 @@ impl SetsDoc {
         if self.read_only() || self.table(id).is_none() {
             return;
         }
-        let mut items = strings(self.table_mut(id).get("share"));
+        let mut items = strings(self.table(id).and_then(|t| t.get("share")));
         let n = items.len();
         items.retain(|f| !engine::overrides::path_key_matches(f, file));
         if items.len() != n {
@@ -3271,7 +3295,9 @@ impl SetsDoc {
         if self.read_only() || (from.is_none() && self.table(id).is_none()) {
             return;
         }
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         let Some(b) = sub_table(t, "borrow", || {
             Item::Value(Value::InlineTable(Default::default()))
         }) else {
@@ -3320,7 +3346,9 @@ impl SetsDoc {
             return;
         }
         let key = format!("slot{slot}");
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         match link {
             Some((source, path)) => {
                 let Some(b) = sub_table(t, "slot_links", || Item::Table(Table::new())) else {
@@ -3361,14 +3389,18 @@ impl SetsDoc {
         if now.as_ref() == map {
             return;
         }
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         match map {
             None => {
                 t.remove("txst");
                 // A table holding only its id says nothing; an entry with no mapping is no entry.
                 if t.len() == 1 {
                     let lower = fold_id(id);
-                    self.tables_mut().retain(|t| !is_id(t, &lower));
+                    if let Some(tables) = self.tables_mut(SETS) {
+                        tables.retain(|t| !is_id(t, &lower));
+                    }
                 }
             }
             Some(m) => {
@@ -3417,7 +3449,9 @@ impl SetsDoc {
                 return;
             }
         }
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         match shader {
             Some(s) => {
                 t.insert("shader", toml_edit::value(s.id()));
@@ -3445,7 +3479,9 @@ impl SetsDoc {
         if old == Some(name) {
             return;
         }
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         match name {
             Some(n) => {
                 t.insert("output_name", toml_edit::value(n));
@@ -3465,7 +3501,9 @@ impl SetsDoc {
         }
         let path = |d: &Self| Some(slot_path_key(d.table(id)?.get(key)?.as_str()?));
         let before = path(self);
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         if t.get(Kind::Txst.key()).is_some_and(Item::is_table_like) {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
                 let mut hit = write_path(t, key, None);
@@ -3499,7 +3537,9 @@ impl SetsDoc {
         if self.read_only() || self.table(id).is_none() {
             return;
         }
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         let Some(skin) = t.get_mut("skin").and_then(Item::as_table_like_mut) else {
             return;
         };
@@ -3528,7 +3568,9 @@ impl SetsDoc {
         }
         // A new block takes over the set's mapped flat keys (and marks the document dirty), as `add_cs_block` does.
         self.add_cs_block(id, kind);
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         let Some(b) = sub_table(t, kind.key(), || Item::Table(Table::new())) else {
             return;
         };
@@ -3556,7 +3598,9 @@ impl SetsDoc {
         {
             return;
         }
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         let Some(b) = sub_table(t, "cm", || Item::Table(Table::new())) else {
             return;
         };
@@ -3591,7 +3635,9 @@ impl SetsDoc {
         if wanted_json == now {
             return;
         }
-        let t = self.table_mut(set);
+        let Some(t) = self.table_mut(set) else {
+            return;
+        };
         match wanted {
             None => {
                 t.remove("xpmf");
@@ -3643,7 +3689,9 @@ impl SetsDoc {
             .find(|e| same_id(&e.id, id))
             .map(|e| e.settings)
             .unwrap_or_default();
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         if t.contains_key(kind.key()) {
             return;
         }
@@ -3679,7 +3727,9 @@ impl SetsDoc {
             .and_then(|e| e.cs_txst)
             .map(|b| cs_pbr::cs_to_pgp(&b.values))
             .unwrap_or_default();
-        let t = self.table_mut(id);
+        let Some(t) = self.table_mut(id) else {
+            return;
+        };
         if t.remove(kind.key()).is_some() {
             for (k, v) in back {
                 write_path(t, &k, Some(v));
@@ -3695,7 +3745,9 @@ impl SetsDoc {
             return;
         }
         self.add_cs_block(id, t.kind);
-        let tbl = self.table_mut(id);
+        let Some(tbl) = self.table_mut(id) else {
+            return;
+        };
         let Some(b) = sub_table(tbl, t.kind.key(), || Item::Table(Table::new())) else {
             return;
         };
@@ -3721,13 +3773,11 @@ impl SetsDoc {
 
 impl SetsDoc {
     /// Whether a write of a plain value at dotted `path` under set `id`'s entry can land and replaces no table: the
-    /// top-level `sets` item is absent or an array of tables (any other shape reads as no entries, and the first write
-    /// would replace it whole, `tables_mut`); every dotted parent of `path` under the set's entry is absent or a table
+    /// sets can have entries (`sets_blocked`); every dotted parent of `path` under the set's entry is absent or a table
     /// (the rule of `sub_table`, which refuses a plain value); the last key is absent or a plain value (`set_value`
     /// would replace a table there whole). A set with no entry passes the last two: its entry is created empty.
     pub fn path_open(&self, id: &str, path: &str) -> bool {
-        let sets = self.f.doc.get("sets");
-        if sets.is_some_and(|s| !s.is_array_of_tables()) {
+        if self.sets_blocked() {
             return false;
         }
         let Some(entry) = self.table(id) else {
