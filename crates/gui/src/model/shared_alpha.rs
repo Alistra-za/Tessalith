@@ -383,7 +383,8 @@ fn keep_table(key: &str, spelled: impl Fn(&str) -> Vec<String>) -> Result<String
     }
 }
 
-/// The recorder also uses these tables to read the held subtype and alpha of each normal.
+/// Which files the recorder may write a value for. It also uses these tables to read the held subtype and alpha of each
+/// normal.
 pub(super) fn subtype_write_guard<'a>(
     m: &'a AppModel,
     tables: impl std::borrow::Borrow<Tables> + 'a,
@@ -397,14 +398,12 @@ pub(super) fn subtype_write_guard<'a>(
         .filter(|(_, faces)| {
             faces
                 .iter()
-                .any(|k| tables.borrow().single_input_table(k, &inputs).is_err())
+                .any(|k| !tables.borrow().recordable(k, &inputs))
         })
         .map(|(key, _)| key)
         .collect();
     move |key| {
-        !spared(key)
-            && !unsafe_cubes.contains(key)
-            && tables.borrow().single_input_table(key, &inputs).is_ok()
+        !spared(key) && !unsafe_cubes.contains(key) && tables.borrow().recordable(key, &inputs)
     }
 }
 
@@ -759,6 +758,20 @@ impl Tables {
                     .is_some_and(tangent)
             })
         })
+    }
+
+    /// Whether an automatic value for file `key` goes to a table of its own, now and in the Undo states before the file had
+    /// one: there the same value would go to a table it shares (Note RO1).
+    // shortcut: a shared entry taken out by Remove entry isn't seen here; if its files turn up in the same session, Undo
+    // brings it back with the value in it. Check each state's own tables in `History::apply_auto_in` if that happens.
+    fn recordable(&self, key: &str, inputs: &HashMap<String, InputMatch>) -> bool {
+        let shared = |(table, ..): &&Row| {
+            matches!(
+                inputs.get(&table.to_lowercase()),
+                Some(InputMatch::Multiple)
+            )
+        };
+        !self.matching(key).iter().any(shared) && self.single_input_table(key, inputs).is_ok()
     }
 
     fn single_input_table(

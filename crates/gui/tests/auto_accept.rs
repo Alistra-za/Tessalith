@@ -618,22 +618,22 @@ fn values_row_folder(dir: &Path) -> AppModel {
     m
 }
 
-/// Two textures read one `[files]` entry, and the meshes want another alpha of each. Catches a verdict written there, which
-/// both would get, and one that is planned and can't be kept.
-#[test]
-fn a_mesh_alpha_verdict_is_not_written_for_two_textures() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path().join("textures");
+/// `a/wall.png` and `a/wall.tga`, which `[files."a/wall"]` with `shared` in it names, and the meshes want another alpha of
+/// each. The text of `sdc.toml` too.
+fn one_entry_for_two(dir: &Path, shared: &str) -> (AppModel, String) {
+    let root = dir.join("textures");
     varying(&root, "a/wall.png");
     varying(&root, "a/wall.tga");
-    let toml = "[inputs.\"a/wall.tga\"]\nas = \"a/stone.tga\"\n\n[files.\"a/wall\"]\nsubtype = \"diffuse\"\n";
-    std::fs::write(root.join("sdc.toml"), toml).unwrap();
-    let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
+    let toml =
+        format!("[inputs.\"a/wall.tga\"]\nas = \"a/stone.tga\"\n\n[files.\"a/wall\"]\n{shared}\n");
+    std::fs::write(root.join("sdc.toml"), &toml).unwrap();
+    let mut m = support::opened_as_the_app(root, dir.join("export"));
+    // Neither is what a diffuse gets without a verdict.
     let verdict = |blend| {
         vec![MeshAlpha {
             blend,
-            test: false,
-            threshold: 0,
+            test: !blend,
+            threshold: 90,
         }]
     };
     m.mesh_alpha = [
@@ -644,16 +644,58 @@ fn a_mesh_alpha_verdict_is_not_written_for_two_textures() {
     m.scan_store_unsettled = true;
     m.replan();
     assert!(m.wait_idle(WAIT));
-    assert_eq!(text(&m), toml);
-    let cli = cli_plan(&root, &text(&m));
-    for name in ["wall.png", "wall.tga"] {
+    (m, toml)
+}
+
+/// The alpha of both walls, which is what `sdc convert` plans from the text.
+fn both_alphas(m: &AppModel) -> [engine::config::AlphaSpec; 2] {
+    let cli = cli_plan(m.root.as_deref().unwrap(), &text(m));
+    ["wall.png", "wall.tga"].map(|name| {
         let job = m.item(&format!("a/{name}")).unwrap().job.clone().unwrap();
         assert_eq!(
             job.profile.alpha,
             cli_job(&cli, name).profile.alpha,
             "{name}"
         );
+        job.profile.alpha
+    })
+}
+
+/// Catches a verdict written to the entry of both, and one that is planned and can't be kept.
+#[test]
+fn a_mesh_alpha_verdict_is_not_written_for_two_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = one_entry_for_two(d.path(), "subtype = \"diffuse\"");
+    assert_eq!(text(&m), toml);
+    both_alphas(&m);
+}
+
+/// An edit gives one of the two an entry of its own. Catches an alpha, or a type, that is recorded there and put into the
+/// shared entry of the state that Undo brings back.
+#[test]
+fn undo_of_a_private_edit_leaves_the_entry_of_two_textures_alone() {
+    let mut failed = vec![];
+    for shared in ["subtype = \"diffuse\"", "mips.levels = 2"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, toml) = one_entry_for_two(d.path(), shared);
+        let first = both_alphas(&m);
+        m.set_field("a/wall.png", "mips.levels", json!(3));
+        assert!(m.wait_idle(WAIT));
+        let edited = format!("{toml}\n[files.\"a/wall.png\"]\nmips.levels = 3\n");
+        let mut check = |m: &AppModel, what: &str, want: &str| {
+            if text(m) != want || both_alphas(m) != first {
+                failed.push(format!("{shared}, {what}: {}", text(m)));
+            }
+        };
+        check(&m, "the edit", &edited);
+        m.undo();
+        assert!(m.wait_idle(WAIT));
+        check(&m, "Undo", &toml);
+        m.redo();
+        assert!(m.wait_idle(WAIT));
+        check(&m, "Redo", &edited);
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// A batch of three typed files and one file with a type and an alpha verdict: four distinct names (the file with

@@ -549,7 +549,7 @@ impl AppModel {
                     if !edge_write_allowed(held.as_ref(), || safe(&i.key)) {
                         continue;
                     }
-                } else if held.is_some() {
+                } else if held.is_some() || !safe(&i.key) {
                     continue;
                 }
                 if f == "subtype" {
@@ -561,9 +561,6 @@ impl AppModel {
                                 |key| auto_data.contains(key),
                             )
                     }) {
-                        continue;
-                    }
-                    if !safe(&i.key) {
                         continue;
                     }
                     if into_pbr.contains(&i.key)
