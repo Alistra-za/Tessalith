@@ -1624,13 +1624,17 @@ impl SetsDoc {
     /// Whether what `rename_refs` and `retarget_autos` can change differs from what the file has: the sets, the groups,
     /// their order and the intended marks. The other settings of `[project]` hold no set id.
     pub(crate) fn sets_unsaved(&self) -> bool {
-        let sets = |text: &str| {
+        let sets = |text: &str| -> Option<toml::Value> {
             let mut all: toml::Table = toml::from_str(text).ok()?;
-            let project = all.remove("project");
-            let of = |key| project.as_ref()?.get(key).cloned();
-            Some((all, of("order"), of("intended")))
+            let mut project = all.remove("project");
+            let project = project.as_mut().and_then(toml::Value::as_table_mut);
+            let mut project = project.map(std::mem::take).unwrap_or_default();
+            project.retain(|key, _| ["order", "intended"].contains(&key));
+            all.insert("project".into(), project.into());
+            Some(all.into())
         };
-        sets(self.saved_text()) != sets(&self.text())
+        let (saved, now) = (sets(self.saved_text()), sets(&self.text()));
+        !saved.zip(now).is_some_and(|(a, b)| same_toml(&a, &b))
     }
     /// `TomlFile::write_off`.
     pub(crate) fn write_off(&self) -> Option<crate::project::SaveError> {
@@ -3945,6 +3949,25 @@ mod tests {
         }
     }
     use serde_json::json;
+
+    /// A `nan` the user wrote is no unsaved change, and a real change beside it still is one.
+    #[test]
+    fn a_nan_is_no_unsaved_change_of_the_sets() {
+        let d = tempfile::tempdir().unwrap();
+        for odd in [
+            "[[sets]]\nid = \"a/x\"\nglow = nan\n",
+            "shiny = nan\n",
+            "[project]\norder = [\"a/x\", nan]\nintended = [{ code = nan }]\n",
+        ] {
+            std::fs::write(d.path().join(FILE_NAME), odd).unwrap();
+            let mut s = SetsDoc::open(d.path());
+            assert!(!s.sets_unsaved(), "{odd}");
+            s.set_json_name(Some("n"));
+            assert!(!s.sets_unsaved(), "{odd}");
+            s.set_order(&["b".into()]);
+            assert!(s.sets_unsaved(), "{odd}");
+        }
+    }
 
     fn mark_key(n: usize) -> IntendedKey {
         IntendedKey {
