@@ -87,7 +87,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `DIM-NPOT` | warning | A texture with `mips.levels = "none"` keeps a side that isn't a power of two (textures with mips are [resized to one](Project-Config-Fields.md#format-and-size)). | |
+| `DIM-NPOT` | warning | A texture with `mips.levels = "none"` is written with a side that isn't a power of two (textures with mips are [resized to one](Project-Config-Fields.md#format-and-size)). | |
 | `DIM-SMALL` | blocking | A side is under 4 pixels. A cube face under 4 is also `CFG-INVALID`, which can't be acknowledged. | Resize, or acknowledge (not for a cube). |
 | `DIM-FLOW-SMALL` | warning | A `_flow` map is 32 px or smaller; Community Shaders ignores it. | Use 64 px or more. |
 | `DIM-RESIZED` | info | The input was resized, for example `1000x600 → 1024x512`. | |

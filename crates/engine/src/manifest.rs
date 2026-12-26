@@ -36,7 +36,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.6.0";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). `ui_sky` and `hdr_sky` move too: menu and sky art has no mips, and in a block format its sides are now multiples of 4 (Note RM1). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -60,11 +60,12 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
         // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
-        // Every sub-type that can write BC6H is on the 3.5.0 arm (Notes NS17, NU6), so a
+        // Every sub-type that can write BC6H is on the 3.5.0 arm or a later one (Notes NS17, NU6, RM1), so a
         // format = "bc6h_uf16" from before 3.5 reads as an older encode on all of them.
         // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
         // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
-        Subtype::HdrSky => "3.5.0",
+        // 3.7: one without mips is written at a multiple of 4 (Note RM1).
+        Subtype::HdrSky => "3.7.0",
         // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
         // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
         // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
@@ -80,7 +81,6 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         Subtype::PbrEmissive
         | Subtype::Diffuse
         | Subtype::PbrAlbedo
-        | Subtype::UiSky
         | Subtype::SkinAlbedo
         | Subtype::LandscapeDiffuse
         | Subtype::Glow
@@ -88,6 +88,9 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::BacklightTint
         | Subtype::PbrSubsurface
         | Subtype::PbrFuzz => "3.5.0",
+        // As the other colour types until 3.5. 3.7: BC7 without mips, its own default, is written at a multiple of 4
+        // (Note RM1).
+        Subtype::UiSky => "3.7.0",
         // 3.5: a varying-alpha complex grass is a built-in cutout (X12), and the alpha-0 fill became smooth (Note
         // NQ11).
         Subtype::ComplexGrass => "3.5.0",
@@ -1130,15 +1133,15 @@ mod tests {
     }
 
     /// Note PB2: 3.6 moves no mark. 3.7 moves the four types that bake a normal's variance (Note PS2), and
-    /// `hair_normal_flow` is new in it (Note PP); every other sub-type stays on 3.5.0. The RDO ID is separate: 3.7 moves
-    /// it, so an RDO output of 3.6 is an older encode.
+    /// `hair_normal_flow` is new in it (Note PP), and the two of menu and sky art, which has no mips (Note RM1); every
+    /// other sub-type stays on 3.5.0. The RDO ID is separate: 3.7 moves it, so an RDO output of 3.6 is an older encode.
     #[test]
     fn the_baked_types_and_hair_normal_flow_are_marked_3_7_0() {
         use Subtype::*;
         for st in Subtype::ALL {
             let want = if matches!(
                 st,
-                HairNormalFlow | CoatNormal | Rmaos | SkinRfaos | ComplexMaterial
+                HairNormalFlow | CoatNormal | Rmaos | SkinRfaos | ComplexMaterial | UiSky | HdrSky
             ) {
                 "3.7.0"
             } else {

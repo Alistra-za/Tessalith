@@ -196,7 +196,7 @@ pub struct BakeJob {
     /// The set's tangent-space `_n` source (Note JS2: `pbr_normal`, else under a PBR-set shader `normal` or `landscape_normal`).
     pub normal: PathBuf,
     /// That `_n`'s resolved profile: the member decodes the `_n` with it exactly as the `_n`'s own job does
-    /// (straight or premultiplied EXR alpha, swizzle, green flip, Z rebuild; DECISIONS R4).
+    /// (swizzle, green flip, Z rebuild; DECISIONS R4).
     pub normal_profile: Profile,
     /// log2(`_n` size / member size) ([`bake_shift`]) as planned.
     pub shift: i32,
@@ -216,7 +216,8 @@ impl BakeJob {
     /// identities hold, Note FM29). The `_n`'s other resize inputs (`mips.filter`, `mips.kaiser_width`, `mips.edge`,
     /// `edge_evidence`, `resize_reference`) join it the same way, each only when not the default (Note NS17), as does
     /// `alpha.exr_straight` (Note RM2), and
-    /// so does its power-of-two exemption, only where nothing else tells the two sizes apart (Note PU). The tuple keeps a
+    /// so does its power-of-two exemption, only where nothing else tells the two sizes apart (Note PU), and the multiple
+    /// of 4 its format needs then, only where that changes the size that is fitted (Note RM1). The tuple keeps a
     /// null where the removed RNM settings were (Note GW3), so no existing bake's identity moved.
     /// An `Err` names the `_n` whose header could not be read; the identity is then unknown, never a guess.
     pub fn identity_sha256(&self) -> Result<String, String> {
@@ -243,8 +244,13 @@ impl BakeJob {
         if np.alpha.exr_straight {
             shaping.insert("exr_straight".into(), serde_json::json!(true));
         }
-        if self.exemption_is_hidden()? {
-            shaping.insert("pot_exempt".into(), serde_json::json!(true));
+        if let Some((member, dims)) = self.fitted_exempt()? {
+            if self.exemption_is_hidden(member, dims) {
+                shaping.insert("pot_exempt".into(), serde_json::json!(true));
+            }
+            if crate::resize::is_block_aligned(dims, np) {
+                shaping.insert("block_aligned".into(), serde_json::json!(true));
+            }
         }
         let resize = if !shaping.is_empty() {
             serde_json::json!([np.resize, np.resize_floor, shaping])
@@ -268,18 +274,24 @@ impl BakeJob {
         .expect("a tuple of plain config values serialises"))
     }
 
-    /// Whether the `_n`'s `mips.levels = "none"` changes the size that is fitted while `fit` and `shift` stay as they
-    /// would be with `full`: a `_n` that `full` would pair with the member has no fit there. Cost: one header read, only
-    /// for a fitted `_n` that is exempt.
-    fn exemption_is_hidden(&self) -> Result<bool, String> {
-        use crate::resize::{pot_exempt, target_dims, target_dims_with};
-        let np = &self.normal_profile;
-        let Some(member) = self.fit.filter(|_| pot_exempt(np)) else {
-            return Ok(false);
+    /// The member's size and the source size of a fitted `_n` that is power-of-two exempt. Cost: one header read, only
+    /// for such a `_n`.
+    fn fitted_exempt(&self) -> Result<Option<((u32, u32), (u32, u32))>, String> {
+        let exempt = crate::resize::pot_exempt(&self.normal_profile);
+        let Some(member) = self.fit.filter(|_| exempt) else {
+            return Ok(None);
         };
         let dims = crate::load::image_size(&self.normal).map_err(|e| e.to_string())?;
+        Ok(Some((member, dims)))
+    }
+
+    /// Whether the `_n`'s `mips.levels = "none"` changes the size that is fitted while `fit` and `shift` stay as they
+    /// would be with `full`: a `_n` that `full` would pair with the member has no fit there.
+    fn exemption_is_hidden(&self, member: (u32, u32), dims: (u32, u32)) -> bool {
+        use crate::resize::{target_dims, target_dims_with};
+        let np = &self.normal_profile;
         let resized = target_dims_with(dims, np, false);
-        Ok(resized != target_dims(dims, np) && bake_shift(resized, member).is_err())
+        resized != target_dims(dims, np) && bake_shift(resized, member).is_err()
     }
 
     /// Decode the `_n` as its own job does and keep the footprint lengths of its unit directions (DECISIONS LA3).
@@ -890,6 +902,31 @@ mod tests {
         let square = Some((32, 32));
         assert_eq!(id(96, false, square), FITTED_SQUARE);
         assert_eq!(id(48, true, square), FITTED_SQUARE, "full would pair");
+    }
+
+    /// Note RM1: an exempt `_n` in a block format is read at a multiple of 4, so its fitted bake isn't the one of the
+    /// size it was read at before. Where the size is one already, the format says nothing, as before.
+    #[test]
+    fn identity_follows_an_exempt_normals_aligned_size() {
+        let d = tempfile::tempdir().unwrap();
+        let id = |size: u32, format: Format| {
+            let normal = d.path().join(format!("{size}_n.png"));
+            image::RgbImage::new(size, size).save(&normal).unwrap();
+            let mut normal_profile = profile(Subtype::PbrNormal);
+            normal_profile.mips.levels = MipLevels::Keyword(MipKeyword::None);
+            normal_profile.format = format;
+            BakeJob {
+                normal,
+                normal_profile,
+                shift: 0,
+                stamp: None,
+                fit: Some((32, 16)),
+            }
+            .identity_sha256()
+            .unwrap()
+        };
+        assert_ne!(id(50, Format::Bc7), id(50, Format::Rgba8));
+        assert_eq!(id(48, Format::Bc7), id(48, Format::Rgba8));
     }
 
     /// Note RM2: the bake reads an EXR normal with a straight alpha as the normal's own job does. A flat one has no

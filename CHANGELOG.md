@@ -135,6 +135,8 @@
 - Fixed: with the `cs-max` preset, a format set by hand on a 16-bit colour map, such as `format = "bc7"`, failed with `CFG-INVALID` until `color.tag` was set too.
 - Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
+- Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.
+  - An older `ui_sky` or `hdr_sky` file is kept until you ask for it: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date. If its size isn't a multiple of 4, delete the DDS and export again.
 
 ## 3.6.0
 

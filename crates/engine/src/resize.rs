@@ -1,8 +1,8 @@
 //! Resize (spec §5.4 step 6, Note FM29): every texture with mips is written at a power-of-two size ([`pot_dims`]),
 //! then `resize = half | quarter | eighth` halves it down to `resize_floor` ([`shrink`]). A texture with
-//! `mips.levels = "none"` keeps its own size and still shrinks. A growing axis is first enlarged by linear
-//! interpolation ([`enlarge`]); a shrinking one uses the down path, in the content's domain and with the mip filter.
-//! Alpha is always the area-exact box; RGB is the box too unless [`mips::effective_filter`] gives tent, Mitchell or
+//! `mips.levels = "none"` keeps its own size, at a multiple of 4 in a block format, and still shrinks. A growing axis is
+//! first enlarged by linear interpolation ([`enlarge`]); a shrinking one uses the down path, in the content's domain and
+//! with the mip filter. Alpha is always the area-exact box; RGB is the box too unless [`mips::effective_filter`] gives tent, Mitchell or
 //! Kaiser. A Kaiser down path clamps RGB to each texel's footprint in the grown image before the domain clamp, a
 //! Mitchell one never does (Note NQ3). Roughness is resized on r², alpha-weighted colour on area × alpha,
 //! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job). A dual-vector normal
@@ -36,7 +36,7 @@ pub fn shrink((mut w, mut h): (u32, u32), mode: ResizeMode, floor: u32) -> (u32,
     (w, h)
 }
 
-/// A texture written at its own size: `mips.levels = "none"` (menu and sky art) skips [`pot_dims`].
+/// A texture that isn't written at a power of two: `mips.levels = "none"` (menu and sky art) skips [`pot_dims`].
 pub fn pot_exempt(p: &Profile) -> bool {
     p.mips.levels == MipLevels::Keyword(MipKeyword::None)
 }
@@ -45,13 +45,29 @@ pub fn pot_exempt(p: &Profile) -> bool {
 /// `cubemap.face_size` (`cube::layout::face_size`), so its source keeps its size here. With a planned
 /// `resize_reference` (Note FM44) the map is instead halved, as `shrink` halves, while its longer side is above the
 /// reference's longer side after the same power-of-two step and `shrink`; `[0, 0]` (no single map in the slot)
-/// falls back to the map's own size, as `self` (ruling T28B-f).
+/// falls back to the map's own size, as `self` (ruling T28B-f). In a block format an exempt texture's sides are then
+/// rounded up to a multiple of 4, which Direct3D 11 needs to load it (Note RM1).
 pub fn target_dims(dims: (u32, u32), p: &Profile) -> (u32, u32) {
     target_dims_with(dims, p, pot_exempt(p))
 }
 
 /// [`target_dims`] with `exempt` in place of the profile's own [`pot_exempt`].
 pub(crate) fn target_dims_with(dims: (u32, u32), p: &Profile, exempt: bool) -> (u32, u32) {
+    let (w, h) = unaligned_dims(dims, p, exempt);
+    // Only an exempt one: a small texture with mips stays the 2x4 that DIM-SMALL blocks.
+    if exempt && p.format.is_block() && p.subtype != Subtype::Cubemap {
+        (w.next_multiple_of(4), h.next_multiple_of(4))
+    } else {
+        (w, h)
+    }
+}
+
+/// Whether [`target_dims`] rounds a `dims` source up to the multiple of 4 its block format needs (Note RM1).
+pub(crate) fn is_block_aligned(dims: (u32, u32), p: &Profile) -> bool {
+    target_dims(dims, p) != unaligned_dims(dims, p, pot_exempt(p))
+}
+
+fn unaligned_dims(dims: (u32, u32), p: &Profile, exempt: bool) -> (u32, u32) {
     if p.subtype == Subtype::Cubemap {
         return dims;
     }
@@ -437,6 +453,25 @@ mod tests {
             target_dims((384, 64), &profile(Subtype::Cubemap)),
             (384, 64)
         );
+    }
+
+    /// Note RM1. A size with mips stays the power of two that DIM-SMALL judges, 2x4 included.
+    #[test]
+    fn a_no_mip_block_texture_is_written_at_a_multiple_of_4() {
+        let mut p = profile(Subtype::UiSky);
+        assert_eq!((p.format, pot_exempt(&p)), (Format::Bc7, true), "premise");
+        assert_eq!(target_dims((1002, 602), &p), (1004, 604));
+        assert_eq!(target_dims((1000, 600), &p), (1000, 600));
+        p.resize = ResizeMode::Half;
+        p.resize_floor = 256;
+        assert_eq!(target_dims((1000, 604), &p), (500, 304));
+        p.resize_reference = Some((500, 302));
+        p.resize = ResizeMode::None;
+        assert_eq!(target_dims((1000, 604), &p), (500, 304), "a slot's size");
+        p.resize_reference = None;
+        p.format = Format::Rgba8;
+        assert_eq!(target_dims((1002, 602), &p), (1002, 602));
+        assert_eq!(target_dims((3, 5), &profile(Subtype::Diffuse)), (2, 4));
     }
 
     const CLAMP: (AxisEdge, AxisEdge) = (AxisEdge::Clamp, AxisEdge::Clamp);

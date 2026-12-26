@@ -13,6 +13,9 @@ Live rulings for Tessalith 2.x. Three files hold the record:
 
 ## Note FM — Tessalith 2.0 (main team, 2026-11-02)
 
+ARCHIVED (wording before the edit; superseded in part by Note RM, 2026-12-26)
+  - **Exempt textures.** `mips.levels = "none"` skips `pot_dims` (`resize::pot_exempt`): the texture keeps its size and gets `DIM-NPOT`, now a **Warning**, raised only there. `resize` still shrinks an exempt texture. A cube's source is never resized (`target_dims` returns it unchanged); its default face is `pot_dims((cell, cell))`, at most 4096, so a cell within 5 % of the next power of two now rounds up (a 1500×250 strip, cell 250 → face 256). An explicit `cubemap.face_size` is unchanged.
+
 ARCHIVED (wording before the edit; superseded in part by Note IP4, 2026-12-07)
   - **A PBR normal's alpha (audit trap).** Only the `add(AlphaPbrNormalDropped, ..)` call is deleted. The `st != Subtype::PbrNormal` test around `LOSS-ALPHA-DATA` stays, so a `pbr_normal` with vanilla specular alpha still raises no `LOSS-ALPHA-DATA` (P25). `near_opaque_alpha_still_resolves_opaque`, `pbr_normal_alpha_drop_is_silent_not_a_block` and the golden `near_opaque_normal_alpha_is_removed_silently` pin it; `inferred_remove_on_diffuse_and_vanilla_normal_still_block` pins the other side.
 
@@ -3523,6 +3526,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 - **NR5 Direct BC1 on `landscape_diffuse` when its alpha is removed (Q5, owner: "inferred").** Any resolved `remove` counts, explicit or inferred, and so does a `data` policy over a source with no alpha or alpha exactly 255 everywhere (FM39's `empty_data_alpha`). `FMT-LANDSCAPE-BC1` stays for a request that keeps alpha. The encode writes four-colour blocks only (`Profile::bc1_four_colour_only`: there is no alpha left to store, so the transparent entry of a three-colour block is never used). An Also-derived landscape diffuse still drops an inherited BC1 request (IP2, NR8). The GUI lock (`landscape_bc1_alpha_ok`) is stricter than validation for a `data` policy with exact-255 alpha (backlog); the engine side is exact.
 
 ## Note NS — 3.5 resize and RDO fixes, UX and contradiction fixes (main team, 2026-12-13 and 2026-12-15)
+
+ARCHIVED (wording before the edit; superseded in part by Note RM, 2026-12-26)
+  - **Bake identity (branch review C2).** `BakeJob::identity_sha256` also holds the `_n`'s `mips.filter`, `mips.kaiser_width`, `mips.edge`, `edge_evidence` and `resize_reference`, each only when not the default (`box`, 3, `wrap`, none, none) as FM29 does for `resize_floor`, so a companion re-bakes when only the `_n`'s enlarge or resize changes. A sixth part, `pot_exempt`, is PU9's. A bake with none of the six keeps its identity (`a_no_layer_bake_keeps_its_identity`); a `cs-compact` bake (its `_n` has a slot-1 reference) moves once.
 
 ARCHIVED (wording before the edit; superseded in part by Note PQ, 2026-12-21)
 - **NS22 BC7 Strong is re-levelled and BC7 data and normal maps are two classes (owner, 2026-12-13: Strong costs about 2.5 to 3 dB per class).** `RdoClass::Bc7Data` (`rmaos`, `skin_rfaos`, `flow`, `generic_two_channel`, `generic_data`) is scored in PSNR and `Bc7Normal` (every BC7 `Category::Normal` sub-type: `normal`, `landscape_normal`, `pbr_normal`, `detail_normal`, `msn`, `coat_normal`, `skin_wet`, `skin_detail`) in mean angle. Which jobs get a level is unchanged: same guards, same exact-alpha guard for both classes. Light and Balanced keep their shipped bits for both; Strong is `0x3ecccccd` (lambda 0.4) for `Bc7Data` and `0x3f316b0c` (lambda 0.693) for `Bc7Normal`.
