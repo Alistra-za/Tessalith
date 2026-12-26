@@ -5,6 +5,7 @@ use crate::files::{self, encode_png};
 use crate::not_written::{existing, Claims, OVERWRITE_HINT};
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
+use engine::dds::absolute_or_same;
 use engine::presets::{AlphaContent, PresetRegistry};
 use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
@@ -50,7 +51,9 @@ fn is_image(p: &Path) -> bool {
 /// Returns whether the pattern matched any image, and the folders that could not be listed and may hold an input.
 fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, files::Unread) {
     let (root, mut found, mut unread) = files::expand(pat, recursive, &is_image);
-    found.retain(|p| !is_skipped(p, &root));
+    // A glob with a `..` after its `*` spells one file once for each folder the `*` matches.
+    let mut seen = HashSet::new();
+    found.retain(|p| !is_skipped(p, &root) && seen.insert(absolute_or_same(p)));
     // Asked for a file in the folder: `is_skipped` looks at the folders above what it is given.
     unread.retain(|(dir, _)| !is_skipped(&dir.join("_"), &root));
     let any = !found.is_empty();

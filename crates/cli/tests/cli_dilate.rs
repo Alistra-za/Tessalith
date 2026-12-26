@@ -591,6 +591,39 @@ fn a_folder_that_cannot_be_listed_is_named() {
     }
 }
 
+/// Windows resolves the `..` against the `*` before it, so asked for the whole path the pattern names one file, whose
+/// own folder is then its root.
+#[test]
+fn a_glob_with_a_parent_folder_after_the_star_skips_the_dilated_folder() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    std::fs::create_dir_all(tex.join("armor")).unwrap();
+    let done = tex.join("dilated").join("rock_p.png");
+    write_png(&done, 4, 4, 1, 8, &[90; 16]);
+    write_mask(&done.with_file_name("rock_matid.png"), 4, 4, |x, _| x < 2);
+    let up = tex.join("*").join("..");
+    let (code, out, err) = run(&[&s(&up.join("dilated").join("rock_p.png"))]);
+    assert_eq!((code, out.as_str()), (2, ""), "{err}");
+}
+
+/// The `*` matches two folders, so the glob spells the one file twice.
+#[test]
+fn a_file_a_glob_spells_twice_is_one_input() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    for sub in ["armor", "boots"] {
+        std::fs::create_dir_all(tex.join(sub)).unwrap();
+    }
+    write_png(&tex.join("rock_p.png"), 4, 4, 1, 8, &[90; 16]);
+    write_mask(&tex.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    let (o, up) = (s(&d.path().join("out")), tex.join("*").join(".."));
+    for last in ["rock_p.png", "rock_*.png"] {
+        let (code, out, err) = run(&[&s(&up.join(last)), "--out", &o, "--overwrite"]);
+        assert_eq!((code, err.as_str()), (0, ""), "{last}");
+        assert_eq!(out.matches("wrote").count(), 1, "{last}: {out}");
+    }
+}
+
 #[test]
 fn an_existing_output_is_kept_without_overwrite() {
     let d = dir();

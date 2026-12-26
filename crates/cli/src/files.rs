@@ -89,22 +89,16 @@ pub fn expand(
     wanted: &dyn Fn(&Path) -> bool,
 ) -> (PathBuf, BTreeSet<PathBuf>, Unread) {
     let path = Path::new(pat);
-    if path.exists() {
-        let mut unread = vec![];
-        let hits = vec![path.to_path_buf()];
+    let (mut hits, mut unread) = (vec![], vec![]);
+    // The text decides, not the disk: see `glob_shape`.
+    if !glob_shape(pat).0 {
+        if path.exists() {
+            hits.push(path.to_path_buf());
+        }
         let found = files_of(hits, recursive, wanted, &mut unread);
         return (path.to_path_buf(), found, unread);
     }
-    expand_glob(pat, recursive, wanted)
-}
-
-/// `expand` for a pattern read as a glob, whatever the whole text names on disk.
-pub fn expand_glob(
-    pat: &str,
-    recursive: bool,
-    wanted: &dyn Fn(&Path) -> bool,
-) -> (PathBuf, BTreeSet<PathBuf>, Unread) {
-    let comps: Vec<_> = Path::new(pat).components().collect();
+    let comps: Vec<_> = path.components().collect();
     let k = comps.iter().position(is_wild).unwrap_or(comps.len());
     let base: PathBuf = comps[..k].iter().collect();
     let base = if base.as_os_str().is_empty() {
@@ -116,7 +110,6 @@ pub fn expand_glob(
         .iter()
         .map(|c| c.as_os_str().to_owned())
         .collect();
-    let (mut hits, mut unread) = (vec![], vec![]);
     walk(base.clone(), &rest, &mut hits, &mut unread);
     let found = files_of(hits, recursive, wanted, &mut unread);
     (base, found, unread)

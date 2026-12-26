@@ -1,7 +1,7 @@
 //! `sdc png`: the picture in a DDS as a PNG, or as an EXR for a float format, to check a DDS by eye (Note RK).
 use crate::args::{ChannelsArg, PngArgs};
 use crate::dilate::{encode_start, folder_at, kept_at, write_output};
-use crate::files::{below, encode_png, expand, expand_glob, glob_shape, stem_of};
+use crate::files::{below, encode_png, expand, glob_shape, stem_of};
 use crate::not_written::{Claims, OVERWRITE_HINT};
 use crate::verbs::format_name;
 use engine::api::EngineError;
@@ -272,7 +272,6 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                 refused = true;
                 continue;
             }
-            (true, _) => expand_glob(p, a.recursive, &is_dds),
             _ => expand(p, a.recursive, &is_dds),
         };
         for (dir, e) in &unread {
