@@ -106,7 +106,7 @@ impl Program {
 
     /// The one result, which is the last message and has the code of the process; and the messages before it.
     #[track_caller]
-    fn result(&mut self) -> (ExportResult, Vec<FromProgram>) {
+    fn answer(&mut self) -> (CommandResult, Vec<FromProgram>) {
         let (mut all, code) = self.end();
         let Some(FromProgram::Result(last)) = all.pop() else {
             panic!("no result at the end: {all:#?}");
@@ -116,8 +116,16 @@ impl Program {
             .any(|m| matches!(m, FromProgram::Result(_) | FromProgram::Hello { .. }));
         assert!(!more, "{all:#?}");
         assert_eq!(last.exit_code(), code);
-        let CommandResult::Export(r) = *last;
-        (r, all)
+        (*last, all)
+    }
+
+    /// `answer` of an export.
+    #[track_caller]
+    fn result(&mut self) -> (ExportResult, Vec<FromProgram>) {
+        match self.answer() {
+            (CommandResult::Export(r), all) => (*r, all),
+            (other, _) => panic!("{other:?}"),
+        }
     }
 }
 
@@ -156,7 +164,8 @@ fn it_waits_for_a_request_and_ends_when_stdin_closes() {
     assert_eq!(disk(d.path()).len(), 1, "nothing but the folder itself");
 }
 
-/// Each has its one result, which says what is wrong. Catches a request that runs because its first part can be read.
+/// Each has its one result, which is no export's and says what is wrong. Catches a request that runs because its first part
+/// can be read.
 #[test]
 fn a_cut_oversized_or_wrong_protocol_request_exports_nothing() {
     let d = tempfile::tempdir().unwrap();
@@ -181,9 +190,11 @@ fn a_cut_oversized_or_wrong_protocol_request_exports_nothing() {
         let mut p = Program::start(app.path(), &[]);
         p.write(&line);
         p.stdin = None;
-        let (r, all) = p.result();
-        assert_eq!((r.exit_code, &r.run, all.len()), (3, &RunTotals::None, 0));
-        let said = r.message.unwrap();
+        let (r, all) = p.answer();
+        assert_eq!((r.exit_code(), all.len()), (3, 0));
+        let CommandResult::NoCommand(said) = r else {
+            panic!("{says}: {r:?}");
+        };
         assert!(said.contains(says), "{says}: {said}");
         assert_eq!(disk(d.path()), before, "{says}");
     }

@@ -171,7 +171,7 @@ fn plain_path(f: &str) -> PathBuf {
 }
 
 fn sent(result: ExportResult) -> FromProgram {
-    FromProgram::Result(Box::new(CommandResult::Export(result)))
+    FromProgram::Result(Box::new(CommandResult::Export(Box::new(result))))
 }
 
 /// Every message and every variant, with the names an older or newer reader relies on.
@@ -241,6 +241,16 @@ fn every_message_makes_the_round_trip() {
             ..result(RunTotals::None, &plain_path)
         }));
     }
+    let none = CommandResult::NoCommand("a message is cut off".into());
+    assert_eq!(
+        (none.exit_code(), none.message()),
+        (3, Some("a message is cut off"))
+    );
+    all.push(FromProgram::Result(Box::new(none)));
+    assert_eq!(
+        line(&all[all.len() - 1]),
+        "{\"result\":{\"no_command\":\"a message is cut off\"}}\n"
+    );
     // One after the other in one stream, as they come through the pipe.
     let stream: String = all.iter().map(line).collect();
     let mut reader = stream.as_bytes();
@@ -291,7 +301,9 @@ fn a_failure_after_the_run_keeps_its_totals() {
             panic!();
         };
         assert_eq!((got.exit_code(), got.message()), (code, message));
-        let CommandResult::Export(got) = *got;
+        let CommandResult::Export(got) = *got else {
+            panic!("{got:?}");
+        };
         assert_eq!(got.run, run);
     }
 }

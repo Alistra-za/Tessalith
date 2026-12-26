@@ -79,7 +79,9 @@ pub enum RunPhase {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandResult {
-    Export(ExportResult),
+    Export(Box<ExportResult>),
+    /// There is no command to have a result of, and why: the request can't be read or isn't one. Exit 3.
+    NoCommand(String),
 }
 
 impl CommandResult {
@@ -87,12 +89,14 @@ impl CommandResult {
     pub fn exit_code(&self) -> i32 {
         match self {
             CommandResult::Export(r) => r.exit_code,
+            CommandResult::NoCommand(_) => 3,
         }
     }
 
     pub fn message(&self) -> Option<&str> {
         match self {
             CommandResult::Export(r) => r.message.as_deref(),
+            CommandResult::NoCommand(why) => Some(why),
         }
     }
 }

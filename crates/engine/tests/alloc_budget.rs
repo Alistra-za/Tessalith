@@ -196,7 +196,7 @@ fn a_result_is_written_without_a_copy_of_its_lists() {
         scan: ScanState::None,
         changed_on_disk: vec![],
     };
-    let message = FromProgram::Result(Box::new(CommandResult::Export(result)));
+    let message = FromProgram::Result(Box::new(CommandResult::Export(Box::new(result))));
     let (sent, calls, _) = counted_here(|| write_frame(&mut std::io::sink(), &message));
     sent.unwrap();
     assert!(calls < 40, "{calls} allocations for 4000 rows");

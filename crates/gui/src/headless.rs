@@ -12,7 +12,6 @@ use sdc_gui::settings::{settings_path, GuiSettings};
 use sdc_gui::worker::panic_text;
 use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
@@ -47,11 +46,15 @@ pub fn run() -> ExitCode {
         Ok(Some(ToProgram::Request { protocol, command })) if protocol == PROTOCOL => {
             Some(answer(&out, command))
         }
-        Ok(Some(ToProgram::Request { protocol, .. })) => Some(no_command(format!(
+        Ok(Some(ToProgram::Request { protocol, .. })) => Some(CommandResult::NoCommand(format!(
             "The request is of protocol {protocol}, and this Tessalith has {PROTOCOL}"
         ))),
-        Ok(Some(ToProgram::Cancel)) => Some(no_command("There is no command to cancel".into())),
-        Err(e) => Some(no_command(format!("The request can't be read: {e}"))),
+        Ok(Some(ToProgram::Cancel)) => Some(CommandResult::NoCommand(
+            "There is no command to cancel".into(),
+        )),
+        Err(e) => Some(CommandResult::NoCommand(format!(
+            "The request can't be read: {e}"
+        ))),
     };
     let code = result.as_ref().map_or(3, CommandResult::exit_code);
     if let Some(result) = result {
@@ -83,7 +86,7 @@ fn answer(out: &Sender<Vec<u8>>, command: Command) -> CommandResult {
         token.cancel();
     });
     match command {
-        Command::Export(req) => CommandResult::Export(run_export(out, &req, cancel)),
+        Command::Export(req) => CommandResult::Export(Box::new(run_export(out, &req, cancel))),
     }
 }
 
@@ -120,21 +123,6 @@ fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest, cancel: CancelToken) -
     r
 }
 
-/// Exit 3. There is no command, so the result is that of an export of nothing.
-fn no_command(why: String) -> CommandResult {
-    let none = ExportRequest {
-        folder: PathBuf::new(),
-        out: None,
-        dry_run: false,
-        accept_questions: false,
-        overwrite_foreign: false,
-    };
-    CommandResult::Export(ExportResult {
-        message: Some(why),
-        ..nothing_yet(&none)
-    })
-}
-
 /// The window's model, but with nothing it could write to outside the project: no settings path, analysis cache, shader
 /// cache or profile folder.
 fn model(notes: &mut Vec<String>) -> Result<AppModel, String> {
@@ -155,6 +143,7 @@ fn model(notes: &mut Vec<String>) -> Result<AppModel, String> {
 /// `<folder>/reached`, until `<folder>/go` exists or it is cancelled.
 #[cfg(feature = "test-hooks")]
 fn hold(m: &mut AppModel) {
+    use std::path::PathBuf;
     fn at() -> Option<(String, PathBuf)> {
         let v = std::env::var("SDC_TEST_HOLD").ok()?;
         let (place, folder) = v.split_once(':')?;
