@@ -227,6 +227,14 @@ pub struct DropState {
     pub selection: Option<Selection>,
 }
 
+impl DropState {
+    /// Another act on the slots of `set` went through, so the answer to the last one no longer holds.
+    pub(super) fn end_note(&mut self, set: &str) {
+        self.slot_note
+            .take_if(|n| engine::sets::same_id(&n.set, set));
+    }
+}
+
 /// The answers for this opening. A weak reference lets the model reuse its views on a replan.
 #[derive(Debug)]
 pub(super) struct ChoiceOptions {
@@ -2816,16 +2824,14 @@ pub fn draw(
                     }
                 });
             }
-            Act::RemoveMember(id, item) => {
-                if let Err(why) = model.remove_member(&id, &item) {
-                    st.pending = Some(Pending::Refused(why));
-                }
-            }
-            Act::RemoveMissing(id, m) => {
-                if let Err(why) = model.remove_missing(&id, &m) {
-                    st.pending = Some(Pending::Refused(why));
-                }
-            }
+            Act::RemoveMember(id, item) => match model.remove_member(&id, &item) {
+                Ok(()) => st.end_note(&id),
+                Err(why) => st.pending = Some(Pending::Refused(why)),
+            },
+            Act::RemoveMissing(id, m) => match model.remove_missing(&id, &m) {
+                Ok(()) => st.end_note(&id),
+                Err(why) => st.pending = Some(Pending::Refused(why)),
+            },
             Act::Shader(id, shader) => model.set_shader(&id, shader),
             // Note HF6: the group edits. A fold is no edit; the others say why when the file refuses.
             Act::ToggleGroup(name) => {

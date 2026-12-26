@@ -2228,6 +2228,53 @@ fn a_reason_follows_a_key_that_changes_meanwhile() {
     assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
 }
 
+/// T76: the red answer to a refused ✕ goes once an act on the set's slots goes through. Catches a line that stays until
+/// the next file is dropped.
+#[test]
+fn a_refusal_goes_when_the_act_goes_through() {
+    use eframe::egui::accesskit::Role;
+    const SET: &str = "landscape/zed";
+    const LOCKED: &str = "is locked; unlock it first";
+    let d = tempfile::tempdir().unwrap();
+    for map in ["", "_cnr", "_f"] {
+        support::colour(
+            &d.path().join(format!("textures/landscape/zed{map}.png")),
+            9,
+        );
+    }
+    let mut m = pbr_ready(d.path());
+    m.set_slot_lock(SET, 7, true).unwrap();
+    idle(&mut m);
+    let v = sdc_gui::model::sets::views(&m);
+    let key = v.iter().find(|v| v.id == SET).unwrap().key.clone();
+    m.select_set(&key);
+    let mut h = harness(m);
+    h.run();
+    let remove = |h: &mut Harness<'static, AppModel>| {
+        h.get_by_role_and_label(Role::Button, "Remove zed_f.png")
+            .click();
+        settle_editor(h);
+    };
+    remove(&mut h);
+    assert_eq!(h.query_all_by_label_contains(LOCKED).count(), 1);
+    h.state_mut().set_slot_lock(SET, 7, false).unwrap();
+    settle_editor(&mut h);
+    remove(&mut h);
+    let gone = h.state().item("landscape/zed_f.png").is_none_or(|_| {
+        let views = sdc_gui::model::sets::views(h.state());
+        let v = views.iter().find(|v| v.id == SET).unwrap();
+        !v.members.iter().any(|m| m == "landscape/zed_f.png")
+    });
+    assert!(gone, "premise: it went through");
+    assert_eq!(h.query_all_by_label_contains(LOCKED).count(), 0);
+}
+
+fn settle_editor(h: &mut Harness<'static, AppModel>) {
+    h.run_steps(3);
+    idle(h.state_mut());
+    h.run();
+}
+
 /// Note FN2: Esc leaves a fill box with the old value, also where the text in it had changed. egui 0.37 says twice that
 /// the box lost the focus and applies the text the second time. Catches a check of Esc in that frame alone.
 #[test]

@@ -559,7 +559,10 @@ pub fn draw(
             Act::Fill(k, role, v) => model.set_pack_fill(&k, role, v),
             Act::ChannelHelper(k, c, h) => model.set_channel_helper(&k, c, h.as_deref()),
             Act::AskOriginal(set, n) => model.ask_original_textures(&set, n),
-            Act::Slot(a) => super::slot_commands::run(model, cmds, a),
+            Act::Slot(a) => {
+                drops.end_note(&v.id);
+                super::slot_commands::run(model, cmds, a);
+            }
             Act::OpenSet(id) => {
                 // The link source owns a planned member output; a key-less view has no members.
                 if let Some(key) = views(model)
@@ -572,22 +575,12 @@ pub fn draw(
             }
             Act::FileDrop(set, slot) => file_drop(model, drops, &set, slot),
             Act::StopSharing(set, item) => {
-                if let Err(why) = model.stop_sharing(&set, &item) {
-                    drops.slot_note = Some(SlotNote {
-                        set,
-                        text: why,
-                        error: true,
-                    });
-                }
+                let done = model.stop_sharing(&set, &item);
+                answer(drops, set, done);
             }
             Act::RemoveMember(set, item) => {
-                if let Err(why) = model.remove_member(&set, &item) {
-                    drops.slot_note = Some(SlotNote {
-                        set,
-                        text: why,
-                        error: true,
-                    });
-                }
+                let done = model.remove_member(&set, &item);
+                answer(drops, set, done);
             }
             a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => status_act(ui, model, v, a),
         }
@@ -968,7 +961,21 @@ fn file_drop(model: &mut AppModel, drops: &mut DropState, set: &str, slot: SlotK
     };
 }
 
-/// Item 17: the last file drop's error or note, under the slot cards of the set it was for.
+/// The line under the slot cards after a ✕: why it was refused, or none once it went through.
+fn answer(drops: &mut DropState, set: String, done: Result<(), String>) {
+    match done {
+        Ok(()) => drops.end_note(&set),
+        Err(text) => {
+            drops.slot_note = Some(SlotNote {
+                set,
+                text,
+                error: true,
+            });
+        }
+    }
+}
+
+/// Item 17: the last file drop's error or note, or a refused ✕, under the slot cards of the set it was for.
 fn slot_note(ui: &mut egui::Ui, drops: &DropState, set: &str) {
     if let Some(n) = drops.slot_note.as_ref().filter(|n| n.set == set) {
         if n.error {
