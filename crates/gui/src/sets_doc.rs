@@ -156,6 +156,11 @@ fn unusable(doc: &toml_edit::DocumentMut) -> Option<String> {
     Some(format!("\"{name}\" in [project] can't be used: {how}"))
 }
 
+/// Why `sdc-project.toml` can't take `text`: `not_toml`, or [`unusable`].
+pub(crate) fn unrestorable(text: &str) -> Option<String> {
+    crate::project::not_toml(text).or_else(|| unusable(&text.parse().ok()?))
+}
+
 /// `key` goes from the table `up` of `doc`, or from its top level with `""`. The comments above, beside and in it stay
 /// where it stood.
 fn take_out(doc: &mut toml_edit::DocumentMut, up: &str, key: &str) {
@@ -1801,11 +1806,11 @@ impl SetsDoc {
         }
     }
 
-    /// Replace the document with `text` (undo/redo): an unsaved change. Ignored while read-only, and for a crash's text with
-    /// something [`unusable`].
+    /// Replace the document with `text` (undo/redo): an unsaved change. Ignored while read-only, and for a text that is
+    /// [`unrestorable`].
     pub fn restore(&mut self, text: &str) {
         self.lists = None;
-        if text.parse().is_ok_and(|doc| unusable(&doc).is_some()) {
+        if unrestorable(text).is_some() {
             return;
         }
         self.f.restore(text);

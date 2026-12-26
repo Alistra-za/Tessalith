@@ -7212,7 +7212,7 @@ impl AppModel {
     /// themselves go only when the user saves or takes the restore back, and not on a Save of a document that was
     /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note NP1).
     pub fn apply_recovery(&mut self) {
-        use crate::crash_log::{discard_chosen, discover, Recovery};
+        use crate::crash_log::{self, discard_chosen, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
@@ -7229,6 +7229,7 @@ impl AppModel {
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
         let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
+        let mut unrestored: Vec<String> = vec![];
         // Note IO1: the retired keys taken out of the recovered sets text, for the load's one Messages line.
         let mut recovered_keys: Vec<&'static str> = vec![];
         for (i, (slot, doc)) in found.iter_mut().zip(docs).enumerate() {
@@ -7246,10 +7247,12 @@ impl AppModel {
             let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
+            let mut still_recorded = false;
             let mut missed = first.unread;
             let mut next = first.found;
-            // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
-            // load: a Save before the next open removes every indexed recovery, unseen ones included.
+            // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
+            // runs again so the next older one is offered in this load: a Save before the next open removes every indexed
+            // recovery, unseen ones included.
             while let Some(rec) = next.take() {
                 // The sets document (index 1) compares by value, without the retired keys and the sidecar's hash records:
                 // a recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
@@ -7273,25 +7276,41 @@ impl AppModel {
                     }
                 }
                 match kind {
-                    Recovery::Pending(t) => *slot = Some((t, rec)),
+                    Recovery::Pending(t) => {
+                        let refused = match i {
+                            0 => crate::project::not_toml(&t),
+                            _ => crate::sets_doc::unrestorable(&t),
+                        };
+                        let Some(why) = refused else {
+                            *slot = Some((t, rec));
+                            break;
+                        };
+                        unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
+                        if !crash_log::release_chosen(&rec) {
+                            // Held, or a reload would pass over it as older than the document and lift the protection.
+                            let sha256 = rec.chosen_sha256().to_string();
+                            self.held_recovery.insert(path.clone(), sha256);
+                            still_recorded = true;
+                        }
+                    }
                     Recovery::Empty => {
                         // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
                         for note in discard_chosen(&rec) {
                             self.messages.log(messages::Severity::Warning, note);
                         }
-                        // A file that could not be removed stays recorded: it is skipped, not found again. The held
-                        // exemption names one file, so passing it again exempts nothing more (Note NP2).
-                        examined.push(rec.chosen);
-                        let again = discover(&path, held.as_deref(), &examined);
-                        missed.extend(again.unread);
-                        next = again.found;
                     }
-                    Recovery::None => {}
+                    Recovery::None => break,
                 }
+                // A file that is still recorded is skipped, not found again. The held exemption names one file, so passing
+                // it again exempts nothing more (Note NP2).
+                examined.push(rec.chosen);
+                let again = discover(&path, held.as_deref(), &examined);
+                missed.extend(again.unread);
+                next = again.found;
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // this session's Save keeps them all and Messages names it.
-            if !missed.is_empty() {
+            if !missed.is_empty() || still_recorded {
                 for p in missed {
                     unread.entry(p).or_insert_with(|| path.clone());
                 }
@@ -7309,12 +7328,15 @@ impl AppModel {
                 crate::crash_log::unread_note(&doc, &p),
             );
         }
+        for note in unrestored {
+            self.messages.notify(messages::Severity::Warning, note);
+        }
         if found.iter().all(Option::is_none) {
             return;
         }
         let [project, sets] = found;
         let before = self.history.undo.len();
-        // Only a document whose text really changed counts as restored: `restore` ignores text that does not parse.
+        // Only a document whose text really changed counts as restored: the toast's Undo deletes the file of each.
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
@@ -7336,9 +7358,6 @@ impl AppModel {
             }
         });
         self.automatic_step = None;
-        // shortcut: a file that does not parse as TOML restores nothing, shows no notice and stays on disk (the
-        // other document's file, if it restored, is the only one the toast's Undo deletes); give it a notice if one
-        // is ever seen.
         if self.history.undo.len() > before {
             self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
             self.messages.notify_with(

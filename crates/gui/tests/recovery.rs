@@ -1540,3 +1540,133 @@ fn a_comment_or_an_empty_header_is_nothing_to_restore() {
         );
     }
 }
+
+// ---- Note RS3: a crash's text the check refuses.
+
+const REPAIRED: &str = "[[sets]]\nid = \"landscape/rock01\"\n";
+
+/// Catches a Save, an Overwrite or the Save of a later session that deletes crash edits nothing could restore, and a load
+/// that says nothing about them.
+#[test]
+fn a_recovery_that_cannot_be_restored_outlives_every_save() {
+    let inline = "sets = [{ id = \"landscape/rock01\", roughness_scale = 0.5 }]\n";
+    let cases = [
+        ("sdc-project.toml", inline, "\"sets\""),
+        ("sdc-project.toml", "[project]\nno_set = 7\n", "\"no_set\""),
+        ("sdc-project.toml", "sets = = cut off", "TOML"),
+        ("sdc.toml", "target = = cut off", "TOML"),
+    ];
+    for ((name, crash_text, why), overwrite) in
+        cases.into_iter().flat_map(|c| [(c, false), (c, true)])
+    {
+        let case = format!("{crash_text} {overwrite}");
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let sets = root.join("sdc-project.toml");
+        std::fs::write(&sets, REPAIRED).unwrap();
+        let file = root.join(name);
+        std::fs::write(&file, "broken = = 1\n").unwrap();
+        age(&file, 86_400);
+        let rec = crash(&file, crash_text);
+        let mut m = open(root.clone());
+        let repaired = if file == sets { REPAIRED } else { ORIGINAL };
+        std::fs::write(&file, repaired).unwrap();
+        m.reload_documents();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(!restore_toast(&m), "{case}");
+        let edit = |m: &mut AppModel| {
+            if file == sets {
+                edit_sets(m);
+            } else {
+                m.set_target(engine::config::Target::Cs);
+            }
+        };
+        edit(&mut m);
+        if overwrite {
+            std::fs::write(&file, format!("{repaired}# external\n")).unwrap();
+            assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
+            let kind = if file == sets {
+                DocKind::Project
+            } else {
+                DocKind::SdcToml
+            };
+            m.resolve_external_change(kind, true);
+        } else {
+            m.save().unwrap();
+        }
+        assert!(!m.is_dirty(), "{case}");
+        let kept = || std::fs::read_to_string(&rec).unwrap_or_default();
+        assert_eq!(kept(), crash_text, "{case}");
+        let named = rec.file_name().unwrap().to_string_lossy();
+        let said = warnings(&m);
+        let line = |w: &&String| w.starts_with(&*named) && w.contains(why);
+        assert_eq!(said.iter().filter(line).count(), 1, "{case}: {said:?}");
+
+        drop(m);
+        let mut m = open(root.clone());
+        m.edit_docs("another edit", None, false, |p, s| {
+            p.set_target(engine::config::Target::Vanilla);
+            s.set_json_name(Some("later"));
+        });
+        m.save().unwrap();
+        assert_eq!(kept(), crash_text, "{case}: the next session");
+    }
+}
+
+/// Catches a recovery nothing could restore that hides an older one with edits, which the next Save would delete.
+#[test]
+fn a_recovery_that_cannot_be_restored_does_not_hide_an_older_one() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    std::fs::write(&file, REPAIRED).unwrap();
+    age(&file, 86_400);
+    crash(&file, &format!("{REPAIRED}roughness_scale = 0.5\n"));
+    let newest = crash(
+        &file,
+        "sets = [{ id = \"landscape/rock01\", created = true }]\n",
+    );
+    let mut m = open(root);
+    assert!(
+        sets_text(&m).contains("roughness_scale = 0.5"),
+        "{}",
+        sets_text(&m)
+    );
+    assert!(restore_toast(&m));
+    m.save().unwrap();
+    assert!(newest.exists());
+}
+
+/// Catches a protection that rests on the index alone: while another program keeps it from being written, the record stays,
+/// and a reload after a save would pass over the file as older than the document.
+#[cfg(windows)]
+#[test]
+fn a_recovery_that_stays_recorded_is_kept_by_the_session() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    std::fs::write(&file, REPAIRED).unwrap();
+    age(&file, 86_400);
+    let rec = crash(&file, "sets = 7\n");
+    let index = file.with_file_name("sdc-project.toml.recovery.index.json");
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&index)
+        .unwrap();
+    let mut m = open(root);
+    edit_sets(&mut m);
+    m.save().unwrap();
+    assert!(rec.exists(), "the save after the load");
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.edit_docs("an edit", None, false, |_, s| {
+        s.set_json_name(Some("later"))
+    });
+    m.save().unwrap();
+    assert!(rec.exists(), "the save after a reload");
+    drop(held);
+    m.reload_documents();
+    assert!(!index.exists(), "let go of once the index can be written");
+}

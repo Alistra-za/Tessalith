@@ -588,6 +588,12 @@ pub(crate) fn json_to_toml(v: &Json) -> Option<Value> {
     })
 }
 
+/// Why a crash's `text` can't be restored into either project file, as a sentence without its full stop.
+pub(crate) fn not_toml(text: &str) -> Option<String> {
+    let bad = text.parse::<DocumentMut>().is_err();
+    bad.then(|| "It is not valid TOML".into())
+}
+
 pub(crate) fn toml_to_json(v: &Item) -> Option<Json> {
     let text = match v {
         Item::Value(v) => format!("v = {v}"),
