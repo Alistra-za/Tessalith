@@ -244,7 +244,8 @@ pub struct BatchRequest {
     /// Overwrite). Not a planning input: left out of `sig_without_files`.
     pub overwrite: OverwriteScope,
     /// Note PX: the plan also keeps which files lost one path or one slot together (`Plan::lost_cubes`, `lost_details`).
-    /// Only `inventory::inventory` reads that and turns this on. Left out of `sig_without_files`.
+    /// Only `inventory::inventory` reads that and turns this on, so its dry run of the plan is known by it: a cancelled one
+    /// ends before it looks up the skipped DDS files in the records. Left out of `sig_without_files`.
     pub keep_lost: bool,
     /// Note PX29: asked about each folder the run is about to write outputs to. The run plans the project again (Note
     /// NW8), so it can have one that no check before it saw. `None` (`convert`, the window) asks nothing. Left out of
@@ -5597,6 +5598,9 @@ impl Engine {
             );
             s.skipped += 1;
         };
+        if req.keep_lost && cancel.is_cancelled() {
+            return Err(crate::inventory::cancelled().into());
+        }
         let skips = plan.reported_skips();
         let earlier = plan.skipped.len() - skips.len();
         for s in &skips {

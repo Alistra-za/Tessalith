@@ -1581,6 +1581,43 @@ fn a_cancel_stops_the_look_at_the_next_file() {
     assert_eq!(read(&cup, 1), 1);
 }
 
+/// The run looks up in the records which DDS sources it wrote itself. A cancelled look opens them no more; an ordinary dry
+/// run still lists what it skips. Catches a look that ends only behind that read.
+#[test]
+fn a_cancelled_look_reads_no_records_for_dds_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let folder = d.path().join("in");
+    png(&folder.join("a.png"), 8, 8, [90, 80, 20, 255]);
+    std::fs::write(folder.join("old.dds"), b"DDS ").unwrap();
+    let mut req = BatchRequest::new(
+        vec![folder],
+        d.path().join("out"),
+        engine::config::Target::Cs,
+    );
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.dry_run = true;
+    let rep = Reporter::new(Arc::new(NullSink), "b");
+    let engine = Engine::new().unwrap();
+    for look in [true, false] {
+        req.keep_lost = look;
+        let cancel = CancelToken::default();
+        let plan = engine.plan(req.clone(), &rep, &cancel).unwrap();
+        let root = plan.request.output_root.clone();
+        let own = |s: &SkippedFile| s.code == Some(Code::InDdsSkipped);
+        assert!(plan.skipped.iter().any(own), "guard: {:?}", plan.skipped);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let n = reads.clone();
+        let hook = engine::publish::on_read(&root.join("_sdc/manifest.jsonl"), move || {
+            n.fetch_add(1, Ordering::SeqCst);
+        });
+        cancel.cancel();
+        let ran = engine.run_listed(plan, &rep, &cancel);
+        drop(hook);
+        assert_eq!(ran.is_err(), look, "{ran:?}");
+        assert_eq!(reads.load(Ordering::SeqCst), usize::from(!look));
+    }
+}
+
 /// A cancel once the Vanilla rows are made: the export would go no further, and the list would lack the CM folder.
 #[test]
 fn a_cancel_between_two_folders_is_an_error() {
