@@ -6390,3 +6390,52 @@ fn a_choice_for_a_file_already_in_the_set_is_refused() {
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
     owns(&m, "landscape/odd", &normal);
 }
+
+/// The card, the edits and the plan take the first `[[sets]]` entry of an id, whatever case a later one spells it in and
+/// whatever the first one leaves out.
+#[test]
+fn the_plan_reads_the_same_entry_of_a_doubled_id_as_the_card() {
+    use engine::shader::Shader;
+    let entry = |id: &str, line: &str| format!("[[sets]]\nid = \"{id}\"\n{line}\n\n");
+    let mut wrong = vec![];
+    for (first, second) in [
+        ("a/iron", "a/iron"),
+        ("a/iron", "A/Iron"),
+        ("A/Iron", "a/iron"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = textures_fixture(d.path(), &["a/iron.png", "a/iron_n.png"], "");
+        let path = m.sets_doc.as_ref().unwrap().path().to_owned();
+        let mut read = |one: &str, two: &str| {
+            std::fs::write(&path, entry(first, one) + &entry(second, two)).unwrap();
+            m.reload_documents();
+            idle(&mut m);
+            let v = view(&set_views(&m), "a/iron").clone();
+            let named = m.output_name_of("a/iron");
+            let out = m.item("a/iron.png").unwrap().job.as_ref().unwrap();
+            let file = out
+                .output
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let planned = v.shader.as_ref().unwrap();
+            let chosen =
+                (planned.provenance == engine::shader::ShaderOrigin::Set).then_some(planned.shader);
+            let shown = format!("{}.dds", named.as_deref().unwrap_or("iron"));
+            if (chosen, &file) != (v.shader_choice, &shown) {
+                wrong.push(format!(
+                    "{first} {second}, {one} | {two}: {chosen:?} {file}"
+                ));
+            }
+            (v.shader_choice, named)
+        };
+        let (hair, eye) = ("shader = \"hair\"", "shader = \"eye\"");
+        assert_eq!(read(hair, eye).0, Some(Shader::Hair));
+        assert_eq!(read("", eye).0, None);
+        let (steel, brass) = ("output_name = \"steel\"", "output_name = \"brass\"");
+        assert_eq!(read(steel, brass).1.as_deref(), Some("steel"));
+        assert_eq!(read("", brass).1, None);
+    }
+    assert!(wrong.is_empty(), "the plan takes: {wrong:#?}");
+}

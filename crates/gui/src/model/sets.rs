@@ -2848,7 +2848,7 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
         .flatten();
     // Ruling 3b-F21: the folders once per pass, not per member (`export_rel_in`).
     let mut prefix = None;
-    for e in entries.iter() {
+    for e in first_entries(&entries) {
         let Some(name) = e.output_name.as_deref() else {
             continue;
         };
@@ -3152,11 +3152,16 @@ pub fn borrowed_normals(m: &AppModel) -> (BTreeMap<String, String>, BTreeMap<Str
     (owners, inputs)
 }
 
+/// The entries whose settings count: the first of each id, which the cards show and the edits write (`entry_of`).
+pub(super) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
+    let mut seen = HashSet::new();
+    entries.iter().filter(move |e| seen.insert(fold_id(&e.id)))
+}
+
 /// Entry id → the saved shader choice (M6, `BatchRequest::set_shaders`).
 pub fn set_shaders(m: &AppModel) -> BTreeMap<String, Shader> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    let mut out: BTreeMap<String, Shader> = entries
-        .iter()
+    let mut out: BTreeMap<String, Shader> = first_entries(&entries)
         .filter_map(|e| Some((e.id.clone(), e.shader?)))
         .collect();
     // Note HG (R7): a set with no colour map, mapped to a record whose colour a skin set writes, is skin too. A
