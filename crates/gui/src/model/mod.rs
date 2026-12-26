@@ -6221,13 +6221,21 @@ impl AppModel {
         }
     }
 
-    /// A press of the Preview button, and its command: an open picture closes, which over several selected entries only
-    /// ends the look (Note RA12); else Preview turns on or off.
-    pub fn toggle_preview(&mut self) {
-        if self.expanded.is_some() {
-            self.collapse();
-        } else {
-            self.set_preview_on(!self.settings.set_view_3d);
+    /// A press of the Preview button, and its command, decided now and run when it may act (Note RA12): a picture over
+    /// several selected entries only closes, whatever a plan does to that selection meanwhile; else Preview turns on or
+    /// off.
+    pub fn preview_toggle(&self) -> impl FnOnce(&mut AppModel) + use<> {
+        let look = self.expanded.clone().filter(|_| self.in_bulk());
+        let on = self.settings.set_view_3d || self.expanded.is_some();
+        move |m| match look {
+            Some(k) if m.expanded.as_ref() == Some(&k) => m.close_picture(),
+            Some(_) => {}
+            None => {
+                m.set_preview_on(!on);
+                if on {
+                    m.close_picture();
+                }
+            }
         }
     }
 

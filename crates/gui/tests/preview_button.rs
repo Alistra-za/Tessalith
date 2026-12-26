@@ -1,5 +1,6 @@
 //! Note RA: what the centre and the settings window show for a click, with the preview on and off. No GPU: the mesh's
 //! view is its frame's node, or `PREPARING` until its first fingerprint is ready.
+use crate::fast_replan::{collect, deliver, finish, no_helpers};
 use crate::support;
 use eframe::egui::{self, accesskit::Role};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -2151,10 +2152,54 @@ fn the_button_ends_a_look_over_several_textures() {
     }
 }
 
+/// The click ends the look and writes nothing, also when a plan lands before it acts and leaves one texture selected:
+/// that one then shows its own picture.
+#[test]
+fn a_plan_that_lands_in_a_click_on_a_look_changes_no_setting() {
+    let packed = "landscape/rock01_rmaos";
+    for full in [false, true] {
+        for looked in [DIFFUSE, packed] {
+            let what = format!("full {full}, a look at {looked}");
+            let d = tempfile::tempdir().unwrap();
+            let (m, toml) = saving(d.path());
+            let mut h = harness(m, 1400.0);
+            click_tile(&mut h, DIFFUSE);
+            tile(&h, packed).click_modifiers(CTRL);
+            rest(&mut h);
+            h.state_mut().0.expand(looked);
+            rest(&mut h);
+            assert!(picture_up(&h) && h.state().0.in_bulk(), "premise: {what}");
+            let m = &mut h.state_mut().0;
+            m.hold_plan_results = true;
+            no_helpers(m);
+            let (partials, planned) = collect(m, 1, 1);
+            let (first, then) = if full {
+                (planned, partials)
+            } else {
+                (partials, planned)
+            };
+            click_in_one_frame(&mut h);
+            let m = &mut h.state_mut().0;
+            assert_eq!(m.after_commit.len(), 1, "premise: it waits, {what}");
+            deliver(m, first);
+            assert!(!m.in_bulk() && m.item(packed).is_none(), "premise: {what}");
+            h.run_steps(2);
+            finish(&mut h.state_mut().0, then);
+            rest(&mut h);
+            assert!(saved_on(&toml), "{what}");
+            assert_picture(&h, DIFFUSE);
+        }
+    }
+}
+
 /// The press and the release of a click on the Preview button, in one frame of one pass: egui may draw a frame again,
 /// which would hide a wrong first pass.
 fn click_in_one_frame(h: &mut H) {
     let at = preview_button(h).1.center();
+    click_once_at(h, at);
+}
+
+fn click_once_at(h: &mut H, at: egui::Pos2) {
     h.hover_at(at);
     h.run_steps(2);
     h.ctx
@@ -2165,10 +2210,27 @@ fn click_in_one_frame(h: &mut H) {
     h.step();
 }
 
-/// The click takes away the field that is being typed in; its value is written first. **Bake limit** writes when it
-/// loses the focus, not while it is typed in.
+const RMAOS: &str = "landscape/rock01_rmaos";
+
+/// **Bake limit** of `RMAOS`, which writes when it loses the focus, not while it is typed in.
+fn bake_limit(h: &H) -> Option<serde_json::Value> {
+    let p = h.state().0.project.as_ref().unwrap();
+    p.effective_value(RMAOS, "mips.bake_clamp")
+}
+
+/// Types 0.5 into **Bake limit** and stays in the field.
+fn type_bake_limit(h: &mut H) {
+    h.get_by_role_and_label(Role::SpinButton, "Bake limit")
+        .focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("0.5".into()));
+    h.run_steps(2);
+    assert_ne!(bake_limit(h), Some(json!(0.5)), "premise: not written yet");
+}
+
+/// The click takes away the field that is being typed in; its value is written first.
 fn typed_then_clicked(click: fn(&mut H)) {
-    const RMAOS: &str = "landscape/rock01_rmaos";
     let d = tempfile::tempdir().unwrap();
     let mut m = on_mesh(d.path(), false);
     m.set_preview_on(false);
@@ -2176,23 +2238,13 @@ fn typed_then_clicked(click: fn(&mut H)) {
     let mut h = harness(m, 1600.0);
     h.set_size(egui::vec2(1600.0, 1600.0));
     rest(&mut h);
-    let limit = |h: &H| {
-        let p = h.state().0.project.as_ref().unwrap();
-        p.effective_value(RMAOS, "mips.bake_clamp")
-    };
-    h.get_by_role_and_label(Role::SpinButton, "Bake limit")
-        .focus();
-    h.run_steps(2);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.event(egui::Event::Text("0.5".into()));
-    h.run_steps(2);
-    assert_ne!(limit(&h), Some(json!(0.5)), "premise: not written yet");
+    type_bake_limit(&mut h);
     click(&mut h);
     h.run_steps(2);
     idle(&mut h.state_mut().0);
     rest(&mut h);
     assert_picture(&h, RMAOS);
-    assert_eq!(limit(&h), Some(json!(0.5)));
+    assert_eq!(bake_limit(&h), Some(json!(0.5)));
 }
 
 #[test]
@@ -2203,6 +2255,110 @@ fn a_click_on_the_button_keeps_what_is_being_typed() {
 #[test]
 fn a_screen_readers_click_keeps_what_is_being_typed() {
     typed_then_clicked(|h| preview_buttons(h)[0].click_accesskit());
+}
+
+/// Every control that takes the settings window away, by a click in one frame and by a screen reader's: what is being
+/// typed in the window is written first.
+#[test]
+fn what_is_typed_in_the_settings_window_survives_every_way_out() {
+    use engine::codes::{Code, Warning};
+    type Prepare = fn(&mut AppModel);
+    let ways: [(&str, Prepare); 6] = [
+        (" settings…", |_| {}),
+        ("Close window", |_| {}),
+        ("(Assign…) — go to the fix", |m| {
+            let key = view(m, ROCK).key;
+            m.sets.iter_mut().find(|s| s.key == key).unwrap().warnings =
+                vec![Warning::new(Code::ShaderMissingMap, "no _n")
+                    .with_data(json!({"map": "_n", "shader": "pbr"}))];
+            m.invalidate_views();
+        }),
+        ("Open the JSON editor", |m| {
+            m.add_section("landscape\\rock01");
+            idle(m);
+        }),
+        // In a menu, so a pointer's click has opened that first, which takes the focus.
+        (sdc_gui::ui::header::JSON_EDITOR, |_| {}),
+        ("Presets…", |_| {}),
+    ];
+    let mut lost = vec![];
+    for (name, prepare) in ways {
+        let menu = [sdc_gui::ui::header::JSON_EDITOR, "Presets…"].contains(&name);
+        for reader in [false, true] {
+            if menu && !reader {
+                continue;
+            }
+            let d = tempfile::tempdir().unwrap();
+            let mut m = on_mesh(d.path(), true);
+            // Under the controls.
+            m.settings.layout.settings_window = Some([800.0, 300.0, 460.0, 560.0]);
+            prepare(&mut m);
+            let target = m.resolved_selection().target.clone().unwrap();
+            m.pick_card_picture(target, RMAOS);
+            let mut h = harness(m, 1600.0);
+            h.set_size(egui::vec2(1600.0, 1600.0));
+            rest(&mut h);
+            assert!(window_open(&h), "premise: {name}");
+            type_bake_limit(&mut h);
+            if name == "Presets…" {
+                h.state_mut().0.choose_preset = Some(h.ctx.cumulative_pass_nr());
+                h.run_steps(3);
+            } else if menu {
+                h.get_by_label("Tools").click_accesskit();
+                h.run_steps(3);
+            }
+            let mut on = h.query_all_by_label_contains(name);
+            let n = on.next().unwrap_or_else(|| panic!("no {name}"));
+            let at = n.rect().center();
+            if reader {
+                n.click_accesskit();
+                drop(on);
+                h.step();
+            } else {
+                drop(on);
+                click_once_at(&mut h, at);
+            }
+            h.run_steps(4);
+            assert!(
+                !window_open(&h),
+                "{name} at {at}, reader {reader}: it goes away"
+            );
+            idle(&mut h.state_mut().0);
+            if bake_limit(&h) != Some(json!(0.5)) {
+                lost.push(format!("{name}, reader {reader}"));
+            }
+        }
+    }
+    assert!(lost.is_empty(), "the typed value is lost: {lost:#?}");
+}
+
+/// A click on a slot row's picture waits out a double-click. The texture a plan drops meanwhile is not selected, and
+/// Preview's state stays: with it on the rows show only where nothing can draw a mesh.
+#[test]
+fn a_slot_rows_texture_gone_before_its_click_acts_changes_nothing() {
+    for on in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, toml) = saving(d.path());
+        m.set_preview_on(on);
+        let mut h = harness_with(m, State::default(), 1400.0);
+        let set = h.state().0.selection.clone();
+        let at = h
+            .query_all_by_label_contains(" thumbnail")
+            .find(|n| n.accesskit_node().label().unwrap().contains("RMAOS"))
+            .expect("the packed map's row")
+            .rect()
+            .center();
+        click_once_at(&mut h, at);
+        let m = &mut h.state_mut().0;
+        no_helpers(m);
+        idle(m);
+        assert!(m.item(RMAOS).is_none(), "premise: it left the plan");
+        assert_eq!(m.selection, set, "premise: the click still waits");
+        h.run_steps(40);
+        assert_eq!(h.state().0.selection, set, "saved {on}");
+        assert!(slot_rows(&h), "saved {on}");
+        assert_eq!(saved_on(&toml), on);
+    }
 }
 
 /// The button is drawn before the rest of the centre, which stays whole in the frame of the click.
@@ -2377,6 +2533,7 @@ fn a_long_file_name_is_cut_and_keeps_its_name() {
                 m.items.iter_mut().find(|i| i.key == item).unwrap().name = file.clone();
                 select(&mut m, &id);
                 m.settings.set_view_3d = true;
+                open_texture_groups(&mut m);
                 let mut h = harness(m, w);
                 mesh_ready(&mut h);
                 let mesh = |h: &H| h.get_by_label(FRAME_LABEL).rect();
@@ -2400,8 +2557,12 @@ fn a_long_file_name_is_cut_and_keeps_its_name() {
                     "{what}: {painted}"
                 );
                 let named = if own_diffuse {
-                    h.get_by_role_and_label(Role::TextInput, "Input name")
-                        .rect()
+                    let r = h
+                        .get_by_role_and_label(Role::TextInput, "Input name")
+                        .rect();
+                    // The box's own 160 px, inside its frame's margin.
+                    assert!(r.width() >= 160.0, "{what}: the name box {r:?}");
+                    r
                 } else {
                     let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
                     h.query_all_by_label(&id)
@@ -2414,6 +2575,14 @@ fn a_long_file_name_is_cut_and_keeps_its_name() {
                     "{what}: {named:?} in the row of {r:?}"
                 );
                 assert_eq!(mesh(&h), before, "{what}: the mesh keeps its room");
+                // The cut button works on all of its width, and opens the settings it names.
+                click_at(&mut h, r.right_center() - egui::vec2(4.0, 0.0));
+                assert_eq!(title(&h), format!("{file} settings"), "{what}");
+                let ticks = mip_ticks(&h);
+                assert!(
+                    ticks.len() == 1 && window(&h).contains(ticks[0].0.center()),
+                    "{what}: {ticks:?}"
+                );
             }
         }
     }

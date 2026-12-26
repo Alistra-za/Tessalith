@@ -68,14 +68,24 @@ pub(super) fn preview_button(ui: &mut egui::Ui, m: &mut AppModel) {
             "Show the set on its mesh, or the texture beside its encoded result"
         });
     if r.clicked() {
-        // Always the next frame, so this one is drawn whole and a focused field in it commits first (Note FC8). A click
-        // of the pointer takes the field's focus by itself, a screen reader's doesn't.
-        if !r.has_focus() {
-            ui.memory_mut(|mem| mem.stop_text_input());
-        }
-        m.after_commit.push(Box::new(AppModel::toggle_preview));
-        ui.ctx().request_repaint();
+        let toggle = m.preview_toggle();
+        next_frame(ui, m, &r, toggle);
     }
+}
+
+/// Runs `f`, for a click on `r`, in the next frame, so this one is drawn whole and a focused field in it commits first
+/// (Note FC8). A click of the pointer takes the field's focus by itself, a screen reader's doesn't. `r` keeps its own.
+fn next_frame(
+    ui: &egui::Ui,
+    m: &mut AppModel,
+    r: &egui::Response,
+    f: impl FnOnce(&mut AppModel) + 'static,
+) {
+    if !r.has_focus() {
+        ui.memory_mut(|mem| mem.stop_text_input());
+    }
+    m.after_commit.push(Box::new(f));
+    ui.ctx().request_repaint();
 }
 
 /// `add` with the Preview button at the right end of its first row. The button is laid out first: what `add` draws wraps
@@ -652,8 +662,16 @@ pub(super) fn settings_toggle(ui: &mut egui::Ui, m: &mut AppModel, b: &SettingsB
         None => r.on_hover_text(tip),
     };
     if r.clicked() {
-        m.settings.set_settings_open = !open;
-        m.save_settings();
+        let toggle = move |m: &mut AppModel| {
+            m.settings.set_settings_open = !open;
+            m.save_settings();
+        };
+        // Only closing takes fields away.
+        if open {
+            next_frame(ui, m, &r, toggle);
+        } else {
+            toggle(m);
+        }
     }
 }
 
@@ -661,6 +679,8 @@ pub(super) fn settings_toggle(ui: &mut egui::Ui, m: &mut AppModel, b: &SettingsB
 /// (Note RA3), then the set's TruePBR settings (coat group, NiAlphaProperty and the rest) and, for an Advanced skin set,
 /// the skin card. It follows the selection; a selection with none of them closes it. Nothing shows while Preview is off.
 pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
+    let leaving = egui::Id::unique("settings-window-leaving");
+    let left = ctx.data_mut(|d| d.remove_temp::<()>(leaving)).is_some();
     if !three_d || !m.settings.set_settings_open {
         return;
     }
@@ -712,7 +732,12 @@ pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
             }
         });
     measure_window_extra(ctx, rect.size());
-    if !open {
+    if !open && !left && ctx.egui_wants_keyboard_input() {
+        // The fields are drawn by now: the window draws once more, so the focused one commits (Note FC8).
+        ctx.memory_mut(|mem| mem.stop_text_input());
+        ctx.data_mut(|d| d.insert_temp(leaving, ()));
+        ctx.request_repaint();
+    } else if !open || left {
         m.settings.set_settings_open = false;
         m.save_settings();
     }

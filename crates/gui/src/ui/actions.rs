@@ -306,7 +306,7 @@ pub static ACTIONS: &[Action] = &[
         "Turn Preview on or off",
         Global,
         &[],
-        |m, _| m.toggle_preview(),
+        |m, _| m.preview_toggle()(m),
     ),
     a("live", "Turn Live encode on or off", Global, &[], |m, _| {
         let on = !m.preview.live;

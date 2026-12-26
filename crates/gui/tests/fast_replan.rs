@@ -204,7 +204,7 @@ fn a_texture_gone_between_two_clicks_is_not_selected_again() {
 }
 
 /// rock01's packed texture goes with the next plan.
-fn no_helpers(m: &mut AppModel) {
+pub(crate) fn no_helpers(m: &mut AppModel) {
     m.edit_docs("Use no helper", None, true, |p, _| {
         for map in ["roughness", "ao"] {
             let key = format!("landscape/rock01_{map}.png");
@@ -247,7 +247,11 @@ fn seq_of(x: &WorkerMsg) -> u64 {
 }
 
 /// Poll until at least `partials` partials and `planned` full plans are parked; returns them, partials by `seq`.
-fn collect(m: &mut AppModel, partials: usize, planned: usize) -> (Vec<WorkerMsg>, Vec<WorkerMsg>) {
+pub(crate) fn collect(
+    m: &mut AppModel,
+    partials: usize,
+    planned: usize,
+) -> (Vec<WorkerMsg>, Vec<WorkerMsg>) {
     let end = Instant::now() + Duration::from_secs(60);
     let mut got = vec![];
     loop {
@@ -272,7 +276,7 @@ fn collect(m: &mut AppModel, partials: usize, planned: usize) -> (Vec<WorkerMsg>
 }
 
 /// Handle `msgs` in this order, then poll with results still held (a plan message arriving meanwhile stays parked).
-fn deliver(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
+pub(crate) fn deliver(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
     for x in msgs {
         m.handle_held(x);
     }
@@ -280,7 +284,7 @@ fn deliver(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
 }
 
 /// Deliver the rest and let every plan run through.
-fn finish(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
+pub(crate) fn finish(m: &mut AppModel, msgs: Vec<WorkerMsg>) {
     m.hold_plan_results = false;
     for x in msgs {
         m.sender().send(x).unwrap();

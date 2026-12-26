@@ -368,11 +368,13 @@ fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
     match act {
         Act::Reason(ReasonGo::Slot(kind)) => {
             // The mesh has no slot rows: the next frame draws them, the reveal and the Assign… focus.
-            model.set_preview_on(false);
-            // Slot reasons come from warnings on a keyed plan set.
-            model.go_to_set(&v.key, Some(SlotTarget::Slot(kind)));
-            let id = slot_row_id(&v.id, kind).with("assign");
-            ui.data_mut(|d| d.insert_temp(egui::Id::unique(ASSIGN_FOCUS), id));
+            let (key, id) = (v.key.clone(), slot_row_id(&v.id, kind).with("assign"));
+            super::navigate(ui.ctx(), model, move |ctx, model| {
+                model.set_preview_on(false);
+                // Slot reasons come from warnings on a keyed plan set.
+                model.go_to_set(&key, Some(SlotTarget::Slot(kind)));
+                ctx.data_mut(|d| d.insert_temp(egui::Id::unique(ASSIGN_FOCUS), id));
+            });
         }
         Act::Reason(ReasonGo::Row(p)) => {
             // The row it focuses must be in the list.
@@ -654,7 +656,7 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
                 ),
             );
             if ui.small_button("Open the JSON editor").clicked() {
-                model.open_json_editor();
+                super::after_commit(ui.ctx(), model, AppModel::open_json_editor);
             }
         });
     }
@@ -2456,7 +2458,8 @@ fn select_or_expand(
     // A click left pending while this view was not drawn (another selection took over) is stale: drop it.
     if left <= 0.0 || seen + 1 < pass {
         ui.data_mut(|d| d.remove::<Pending>(id));
-        if seen + 1 >= pass {
+        // A plan can have dropped the texture meanwhile.
+        if seen + 1 >= pass && model.item(&k).is_some() {
             model.select_item(&k);
             // The rows show with Preview saved on only where nothing can draw a picture either.
             model.collapse();
