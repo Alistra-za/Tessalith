@@ -13,7 +13,7 @@ use super::items::key_file_name as file_name;
 use super::items::{ItemKind, ItemStatus};
 use super::sets::{SlotFill, SlotKind};
 use super::{fields, AppModel, PlanCause};
-use crate::project::AutoWrite;
+use crate::project::ProjectDoc;
 use engine::config::{MipEdge, PackRecipe, Subtype, Target};
 use engine::edge_evidence::recordable;
 use engine::group::{is_fuzz_stem, split_suffix_with};
@@ -255,15 +255,12 @@ impl AppModel {
         let n = keys.len();
         let s = if n == 1 { "" } else { "s" };
         let label = format!("Switch {n} fuzz-map set{s} off Advanced Skin");
-        let cleared: Vec<_> = keys
-            .iter()
-            .map(|key| AutoWrite {
-                key: key.clone(),
-                field: "subtype",
-                value: serde_json::Value::Null,
-                only_if: Some(json!(Subtype::SkinAlbedo)),
-            })
-            .collect();
+        let clear = |p: &ProjectDoc| -> Vec<_> {
+            let was = Some(json!(Subtype::SkinAlbedo));
+            let clear = |k: &String| p.auto_write(k, "subtype", json!(null), was.clone());
+            keys.iter().map(clear).collect()
+        };
+        let cleared = self.project.as_ref().map_or_else(Vec::new, clear);
         self.automatic_step = Some(super::AutomaticStep::FuzzSwitch);
         self.edit_docs(&label, Some(merge.clone()), true, |p, _| {
             p.touch_switch(&cleared)
@@ -431,12 +428,7 @@ impl AppModel {
                     new.filter(|n| *n != old && tables.subtype(&k).as_ref() == Some(&old))
                 {
                     if safe(&k) {
-                        writes.push(AutoWrite {
-                            key: k,
-                            field: "subtype",
-                            value: new,
-                            only_if: Some(old),
-                        });
+                        writes.push(doc.auto_write(&k, "subtype", new, Some(old)));
                     }
                 }
             }
@@ -496,12 +488,7 @@ impl AppModel {
                     continue;
                 }
                 let old = json!(held);
-                follows.push(AutoWrite {
-                    key: k.clone(),
-                    field: "subtype",
-                    value: old.clone(),
-                    only_if: Some(old),
-                });
+                follows.push(doc.auto_write(k, "subtype", old.clone(), Some(old)));
             }
         }
         for i in &self.items {
@@ -549,7 +536,7 @@ impl AppModel {
                     if !edge_write_allowed(held.as_ref(), || safe(&i.key)) {
                         continue;
                     }
-                } else if held.is_some() {
+                } else if held.is_some() || !safe(&i.key) {
                     continue;
                 }
                 if f == "subtype" {
@@ -563,9 +550,6 @@ impl AppModel {
                     }) {
                         continue;
                     }
-                    if !safe(&i.key) {
-                        continue;
-                    }
                     if into_pbr.contains(&i.key)
                         && matches!(
                             j.profile.subtype,
@@ -575,12 +559,7 @@ impl AppModel {
                         promote.push(writes.len());
                     }
                 }
-                writes.push(AutoWrite {
-                    key: i.key.clone(),
-                    field: f,
-                    value: v,
-                    only_if: held.filter(|_| rearm),
-                });
+                writes.push(doc.auto_write(&i.key, f, v, held.filter(|_| rearm)));
             }
         }
         drop((safe, spared));
@@ -653,10 +632,9 @@ impl AppModel {
                 .iter()
                 .filter(|w| w.key == *key)
                 .flat_map(|w| {
-                    faces.iter().map(|face| AutoWrite {
-                        key: face.clone(),
-                        ..w.clone()
-                    })
+                    let write =
+                        |f: &String| p.auto_write(f, w.field, w.value.clone(), w.only_if.clone());
+                    faces.iter().map(write).collect::<Vec<_>>()
                 })
                 .collect();
             writes.extend(others);

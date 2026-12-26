@@ -16,59 +16,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+pub(crate) use support::projects::hair::project;
+use support::projects::hair::{entries, open, px, textures, uncompressed};
 use support::{export_through, idle_long, opened_as_the_app};
 
 const PACKED: &str = "{\n  \"normal_flow\": true\n}\n";
 const CLEARED: &str = "{\n  \"normal_flow\": false\n}\n";
-/// `helper.role` of `<stem>_flow.png` in `folder`, and an uncompressed `_n`, whose pixels say which layout it has.
-fn entries(folder: &str, stem: &str, packed: bool) -> String {
-    let role = if packed { "hairflow" } else { "none" };
-    format!(
-        "[files.\"{folder}{stem}_flow.png\"]\nhelper.role = \"{role}\"\n{}",
-        uncompressed(folder, stem)
-    )
-}
-
-fn uncompressed(folder: &str, stem: &str) -> String {
-    format!("[files.\"{folder}{stem}_n.png\"]\nformat = \"rgba8\"\n")
-}
-
 fn flow_map(path: &str) -> String {
     format!(
         "{{\n  \"flow_map\": \"{}\"\n}}\n",
         path.replace('\\', "\\\\")
     )
-}
-
-fn px(path: &Path, c: [u8; 3]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    image::ImageBuffer::from_pixel(64, 64, image::Rgb(c))
-        .save(path)
-        .unwrap();
-}
-
-/// `<stem>.png`, `<stem>_n.png` and, with `flow`, `<stem>_flow.png` in `folder`. The normal's blue and alpha are 255; the
-/// flow points along X, so a packed alpha is 128.
-fn textures(folder: &Path, stem: &str, flow: bool) {
-    support::colour(&folder.join(format!("{stem}.png")), 90);
-    px(&folder.join(format!("{stem}_n.png")), [128, 128, 255]);
-    if flow {
-        px(&folder.join(format!("{stem}_flow.png")), [255, 128, 0]);
-    }
-}
-
-/// `textures/hair/x` with its flow, opened at `textures`, exports to `export`.
-pub(crate) fn project(dir: &Path, packed: bool) -> AppModel {
-    let root = dir.join("textures");
-    textures(&root.join("hair"), "x", true);
-    open(dir, &root, &entries("hair/", "x", packed))
-}
-
-fn open(dir: &Path, root: &Path, toml: &str) -> AppModel {
-    std::fs::write(root.join("sdc.toml"), toml).unwrap();
-    let m = opened_as_the_app(root.to_path_buf(), dir.join("export"));
-    assert_eq!(m.target, Target::Cs);
-    m
 }
 
 fn export(m: &mut AppModel) {
@@ -1506,34 +1464,8 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
 #[test]
 fn two_spellings_of_one_packed_normal_have_one_outcome() {
     let d = tempfile::tempdir().unwrap();
-    let project = |folder: &str, name: &str, st: &str| {
-        let root = d.path().join(folder).join("textures");
-        std::fs::create_dir_all(root.join("misc")).unwrap();
-        image::ImageBuffer::from_pixel(64, 64, image::Rgba([128u8, 128, 255, 128]))
-            .save(root.join(format!("misc/{name}.png")))
-            .unwrap();
-        let toml = format!(
-            "[files.\"misc/{name}.png\"]\nsubtype = \"{st}\"\nformat = \"rgba8\"\nalpha.policy = \"data\"\nmips.levels = \"none\"\n"
-        );
-        open(d.path(), &root, &toml)
-    };
-    for (folder, name) in [("one", "X_n"), ("two", "x_n")] {
-        let mut m = project(folder, name, "hair_normal_flow");
-        export(&mut m);
-        let misc = out(&m, "textures/misc");
-        std::fs::remove_file(misc.join("x_n.json")).unwrap();
-        if folder == "one" {
-            std::fs::remove_file(misc.join("X_n.dds")).unwrap();
-        }
-    }
-    let mut m = project("three", "other", "normal");
+    let mut m = two_spellings(d.path(), d.path());
     export(&mut m);
-    let read = engine::manifest::Manifest::at(&out(&m, "textures")).read();
-    let e = read.unwrap();
-    for spelling in ["misc/X_n.dds", "misc/x_n.dds"] {
-        let st = e[spelling].subtype();
-        assert_eq!(st, Some(Subtype::HairNormalFlow), "guard: {spelling}");
-    }
     assert_eq!(
         json_at(&m, "textures/misc/x_n.dds").as_deref(),
         Some(PACKED)
@@ -1545,6 +1477,40 @@ fn two_spellings_of_one_packed_normal_have_one_outcome() {
     let names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
     let name = files[0].path.file_name().unwrap();
     assert!(names.iter().any(|n| n == name), "{name:?} in {names:?}");
+}
+
+/// A project without a packed normal, opened, whose export folder `to/export` has a manifest with both spellings of one
+/// and no JSON beside it.
+#[cfg(windows)]
+pub(crate) fn two_spellings(d: &Path, to: &Path) -> AppModel {
+    let project = |folder: &str, name: &str, st: &str| {
+        let root = d.join(folder).join("textures");
+        std::fs::create_dir_all(root.join("misc")).unwrap();
+        image::ImageBuffer::from_pixel(64, 64, image::Rgba([128u8, 128, 255, 128]))
+            .save(root.join(format!("misc/{name}.png")))
+            .unwrap();
+        let toml = format!(
+            "[files.\"misc/{name}.png\"]\nsubtype = \"{st}\"\nformat = \"rgba8\"\nalpha.policy = \"data\"\nmips.levels = \"none\"\n"
+        );
+        open(to, &root, &toml)
+    };
+    for (folder, name) in [("one", "X_n"), ("two", "x_n")] {
+        let mut m = project(folder, name, "hair_normal_flow");
+        export(&mut m);
+        let misc = out(&m, "textures/misc");
+        std::fs::remove_file(misc.join("x_n.json")).unwrap();
+        if folder == "one" {
+            std::fs::remove_file(misc.join("X_n.dds")).unwrap();
+        }
+    }
+    let m = project("three", "other", "normal");
+    let read = engine::manifest::Manifest::at(&out(&m, "textures")).read();
+    let e = read.unwrap();
+    for spelling in ["misc/X_n.dds", "misc/x_n.dds"] {
+        let st = e[spelling].subtype();
+        assert_eq!(st, Some(Subtype::HairNormalFlow), "guard: {spelling}");
+    }
+    m
 }
 
 /// A PBR set of a project opened inside `textures` writes under `textures/pbr`, outside the manifest's folder.

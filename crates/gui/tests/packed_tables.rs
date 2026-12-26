@@ -2258,6 +2258,115 @@ fn loose_and_plain_packed_textures_keep_their_tables() {
     assert_eq!(text(&m), before);
 }
 
+/// [`project`] with the loose `pbr/stone.png` and `pbr/stone.tga`, which don't write one output, and `tables`.
+fn stones(dir: &Path, tables: &str) -> AppModel {
+    let pbr = dir.join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    for key in ["stone.png", "stone.tga"] {
+        RgbaImage::from_pixel(16, 16, Rgba([120, 0, 200, 90]))
+            .save(pbr.join(key))
+            .unwrap();
+    }
+    let alias = "[inputs.\"pbr/stone.tga\"]\nas = \"pbr/slate_rmaos.tga\"\n";
+    project(dir, &format!("{alias}{tables}"))
+}
+
+/// The type is all that a loose texture has of its own beside a shared table. Catches a **Reset all settings** that says
+/// there is nothing to reset, as for a packed output, whose recipe decides its type.
+#[test]
+fn reset_all_takes_a_loose_textures_own_type() {
+    let d = tempfile::tempdir().unwrap();
+    let shared = "[files.\"pbr/stone\"]\nmips.levels = 3\n";
+    let own = "[files.\"pbr/stone.png\"]\nsubtype = \"landscape_diffuse\"\n";
+    let mut m = stones(d.path(), &format!("{shared}{own}"));
+    let (start, steps) = (text(&m), m.history.undo.len());
+    m.reset_all_settings(&["pbr/stone.png".to_string()]);
+    assert!(!text(&m).contains(own), "{:?}", m.bulk.report);
+    assert!(text(&m).contains(shared), "{}", text(&m));
+    let said = m.bulk.report.take().unwrap_or_default();
+    assert_eq!(said, "Reset all settings on 1 texture");
+    assert_eq!(m.history.undo.len(), steps + 1);
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), start);
+}
+
+/// Two loose textures that the table `pbr/stone` names. Catches an edit, a reset or an acknowledgement of one that changes
+/// what the other gets, and a \u{21BA} on a row whose value only that table has.
+#[test]
+fn an_edit_of_a_loose_texture_leaves_the_other_one_of_a_shared_table_alone() {
+    const PNG: &str = "pbr/stone.png";
+    let table = format!("[files.\"pbr/stone\"]\nsubtype = \"rmaos\"\n{LINES}");
+    let open = |dir: &Path| stones(dir, &table);
+    let mut failed = vec![];
+    // A fill is a packed output's alone.
+    for r in rows().into_iter().filter(|r| r.name != "a fill") {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path());
+        let both = |m: &AppModel| [PNG, "pbr/stone.tga"].map(|k| planned(m, k, r.field));
+        let (start, first) = (text(&m), both(&m));
+        assert!(
+            first[0] == first[1] && first[0] != r.want,
+            "premise: {}",
+            r.name
+        );
+        let mut check = |m: &AppModel, what: &str, same: bool, want: &[Value; 2]| {
+            let text = text(m);
+            if !text.starts_with(&start) || same && text != start {
+                failed.push(format!("{} {what}: sdc.toml is\n{text}", r.name));
+            }
+            if both(m) != *want {
+                failed.push(format!("{} {what}: planned {:?}", r.name, both(m)));
+            }
+        };
+        if let Some(reset) = r.reset {
+            reset(&mut m, PNG);
+            idle(&mut m);
+            check(&m, "reset with nothing of its own", true, &first);
+        }
+        (r.edit)(&mut m, PNG);
+        idle(&mut m);
+        check(&m, "edit", false, &[r.want.clone(), first[1].clone()]);
+        if let Some(reset) = r.reset {
+            reset(&mut m, PNG);
+            idle(&mut m);
+            check(&m, "reset", true, &first);
+        }
+    }
+    none_failed(failed);
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path());
+    let start = text(&m);
+    m.decide(PNG, Answer::Acknowledge(ACK));
+    idle(&mut m);
+    let own = format!("{start}\n[files.\"{PNG}\"]\nallow = [\"LOSS-ALPHA-DATA\"]\n");
+    assert_eq!(text(&m), own);
+    m.undo();
+    idle(&mut m);
+    m.reset_all_settings(&[PNG.to_string()]);
+    assert_eq!(text(&m), start);
+    let said = m.bulk.report.take().unwrap_or_default();
+    assert!(said.contains("also matches another texture"), "{said}");
+    let edited = |m: &AppModel| {
+        let rows = bulk_fields(m, &[PNG.to_string()]);
+        rows.iter().map(|r| r.edited).sum::<usize>()
+    };
+    assert_eq!(edited(&m), 0);
+    m.select_item(PNG);
+    let mut h = harness(m);
+    let arrows = |h: &App| {
+        h.query_all_by_role_and_label(Role::Button, "\u{21BA}")
+            .count()
+    };
+    assert_eq!(arrows(&h), 0);
+    h.state_mut().set_field(PNG, EFFORT, json!("fast"));
+    idle(h.state_mut());
+    h.run();
+    assert_eq!((arrows(&h), edited(h.state())), (1, 1));
+}
+
 /// The file that feeds the landed channel `ch` of the packed output `key`.
 fn source(m: &AppModel, key: &str, ch: usize) -> Option<String> {
     let job = m.item(key).and_then(|i| i.job.as_ref())?;

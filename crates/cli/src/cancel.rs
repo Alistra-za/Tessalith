@@ -21,7 +21,7 @@ use std::sync::{mpsc, Arc};
 pub const ABORT_EXIT_CODE: i32 = 3;
 
 /// The notes printed (by a helper thread, never by the handler) after the first Ctrl-C: `sdc convert`'s, and the one
-/// of `sdc pack` and `sdc bsa`.
+/// of `sdc export`, `sdc pack` and `sdc bsa`.
 pub const CONVERT_NOTE: &str =
     "cancelling: finishing current bands... (Ctrl-C again to exit immediately)";
 pub const FILES_NOTE: &str =

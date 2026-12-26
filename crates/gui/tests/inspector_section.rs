@@ -299,3 +299,64 @@ fn the_inspector_lists_skipped_user_presets_with_their_reason() {
         "the loaded list is gone"
     );
 }
+
+/// A setting put back to the engine's own default, which the profile doesn't store, still differs from a base preset that
+/// has another one. Catches a list of the stored settings alone.
+#[test]
+fn the_inspector_lists_a_default_that_differs_from_the_base() {
+    use serde_json::json;
+    let key = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.select_item(key);
+    let mut h = harness(m, 1400.0);
+    open_section(&mut h);
+    h.get_by_label(ONLY).click();
+    h.run();
+    for (subtype, field, value, says) in [
+        ("rmaos", "encoder.channel_guard.g", json!(false), "false"),
+        ("height", "resize_floor", json!(512), "512"),
+        (
+            "normal",
+            "encoder.bc7_flat_tolerance",
+            json!("default"),
+            "default",
+        ),
+    ] {
+        let m = h.state_mut();
+        let p = m.project.as_mut().unwrap();
+        p.set_file_value(key, "subtype", &json!(subtype));
+        p.set_file_value(key, field, &value);
+        m.replan();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        let job = m.item(key).unwrap().job.clone().unwrap();
+        assert_eq!(json!(job.profile.subtype), json!(subtype), "premise");
+        let rows = inspector_rows(&job, m.session.as_ref().unwrap().engine().registry());
+        let mut fields: Vec<_> = rows.iter().map(|r| &r.field).collect();
+        fields.sort_unstable();
+        fields.dedup();
+        assert_eq!(fields.len(), rows.len(), "each setting once");
+        assert!(rows.iter().all(|r| !r.value.is_null()), "{rows:?}");
+        let row = rows.iter().find(|r| r.field == field).expect(field);
+        assert_eq!(
+            (&row.value, row.provenance.as_str(), row.differs_from_base),
+            (&value, "project_file", true),
+            "{field}"
+        );
+        h.run();
+        let y = h
+            .get_by_label_contains(&format!("({field})"))
+            .rect()
+            .center()
+            .y;
+        let beside = h.query_all_by_label(says);
+        assert!(
+            beside
+                .into_iter()
+                .any(|n| (n.rect().center().y - y).abs() < 2.0),
+            "{field} shows {says}"
+        );
+        h.state_mut().clear_field(key, field);
+        assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    }
+}

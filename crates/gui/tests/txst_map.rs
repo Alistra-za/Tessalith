@@ -1330,7 +1330,7 @@ fn r_with(dir: &Path, files: &[&str], h: &str, c: &str) -> AppModel {
     project_toml(dir, files, &r_toml(h, c))
 }
 
-fn r(dir: &Path) -> AppModel {
+pub fn r(dir: &Path) -> AppModel {
     r_with(dir, R_FILES, "", "")
 }
 

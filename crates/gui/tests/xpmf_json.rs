@@ -310,7 +310,7 @@ fn identical_file_adopted() {
 }
 
 /// `opened` plus a second set whose id folds to the same file name (`landscape/sub/Rock01`); returns its id.
-fn two_sets(dir: &Path) -> (AppModel, String) {
+pub(crate) fn two_sets(dir: &Path) -> (AppModel, String) {
     let sub = dir.join("textures/landscape/sub");
     std::fs::create_dir_all(&sub).unwrap();
     ImageBuffer::from_fn(64, 64, |x, y| Rgb([x as u8, y as u8, 7u8]))
