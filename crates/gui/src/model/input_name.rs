@@ -815,14 +815,14 @@ impl AppModel {
             .map_err(|e| e.to_string())
     }
 
-    /// The aliases once the files of `names` (item key, new name) are read under those names.
-    fn with_names(&self, names: &HashMap<&str, &str>) -> Option<ProjectDoc> {
-        let mut p = self.project.as_ref()?.inputs_copy();
-        for (key, new) in names {
-            let shared = self.shared_alias_keys(&p, key);
-            p.set_read_as_beside(key, (new != key).then_some(*new), &shared);
+    /// The aliases once the files of `names` (item key, new name) are read under those names, or why they can't be.
+    fn with_names(&self, names: &HashMap<&str, &str>) -> Result<Option<ProjectDoc>, String> {
+        let edits = self.alias_edits(names)?;
+        let mut p = self.project.as_ref().map(ProjectDoc::inputs_copy);
+        if let Some(p) = &mut p {
+            p.edit_aliases(&edits);
         }
-        Some(p)
+        Ok(p)
     }
 
     /// The sets as they are, and as they are once the files of `names` are read under those names.
@@ -833,7 +833,7 @@ impl AppModel {
         let d = self.sets_doc.as_ref();
         Ok((
             self.regrouped(self.project.as_ref(), d, &[])?,
-            self.regrouped(self.with_names(names).as_ref(), d, &[])?,
+            self.regrouped(self.with_names(names)?.as_ref(), d, &[])?,
         ))
     }
 
@@ -873,7 +873,7 @@ impl AppModel {
         let then = match (doc, follow.filter(|_| self.has_packed_entries())) {
             (Some(mut d), Some(follow)) => {
                 let moves = follow(&mut d);
-                self.regrouped(self.with_names(names).as_ref(), Some(&d), &moves)?
+                self.regrouped(self.with_names(names)?.as_ref(), Some(&d), &moves)?
             }
             _ => auto,
         };
@@ -888,11 +888,14 @@ impl AppModel {
         names: impl Iterator<Item = (&'a str, &'a str)>,
         packed: &[EntryMove],
     ) {
-        self.edit_docs(label, None, true, |p, _| p.move_file_entries(packed));
-        for (key, new) in names {
-            // Back to its own name: the alias goes.
-            self.set_input_alias(label, key, (new != key).then_some(new));
-        }
+        // `with_names` has asked the same before the first write.
+        let Ok(edits) = self.alias_edits(&names.collect()) else {
+            return;
+        };
+        self.edit_docs(label, None, true, |p, _| {
+            p.move_file_entries(packed);
+            p.edit_aliases(&edits);
+        });
     }
 
     /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.
@@ -1066,7 +1069,7 @@ impl AppModel {
             _ => retarget.clone().into_iter().collect(),
         };
         let then = match retarget {
-            Some(_) => self.regrouped(self.with_names(&names).as_ref(), doc.as_ref(), &moves)?,
+            Some(_) => self.regrouped(self.with_names(&names)?.as_ref(), doc.as_ref(), &moves)?,
             None => auto,
         };
         let id = in_the_way(&now, &then, diffuse)?;

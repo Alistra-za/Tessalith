@@ -19,7 +19,7 @@ pub mod export_scope;
 pub mod fields;
 mod file_tables;
 use file_tables::RowTables;
-pub(crate) use file_tables::{clear_own, deciding, uses_applied};
+pub(crate) use file_tables::{clear_own, deciding, resets_by_table, uses_applied};
 pub mod format_rule;
 pub mod hair_json;
 pub mod heatmap;
@@ -2648,14 +2648,10 @@ impl AppModel {
             return Default::default();
         }
         let mut sent = self.mesh_alpha.clone();
-        // Note PV: nor a verdict on a file whose entry the recorder leaves alone.
-        if self
-            .project
-            .as_ref()
-            .is_some_and(|p| p.has_skipped(&["files"]))
-        {
-            let spared = file_tables::spared(self);
-            for i in self.items.iter().filter(|i| spared(&i.key)) {
+        // Notes PV, RO: nor a verdict on a file whose entry the recorder leaves alone, or one it shares with another file.
+        if let Some(p) = self.project.as_ref().filter(|_| !sent.is_empty()) {
+            let safe = shared_alpha::subtype_write_guard(self, shared_alpha::Tables::of(p));
+            for i in self.items.iter().filter(|i| !safe(&i.key)) {
                 // As a diffuse, whatever its type is now: the key must not come and go with what it decides.
                 let key = i.job.as_ref().and_then(|j| {
                     engine::shader::colour_mesh_key(&j.game_path, &j.output, Some(Subtype::Diffuse))
@@ -9079,6 +9075,7 @@ mod tests {
     fn unreadable_normal_snapshots_protect_the_key() {
         let write = crate::project::AutoWrite {
             key: "a_n.png".into(),
+            table: "a_n.png".into(),
             field: "subtype",
             value: serde_json::json!("normal"),
             only_if: None,

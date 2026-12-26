@@ -5,13 +5,13 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::meshes::{MeshesModel, ScanTarget};
 use sdc_gui::model::picker::{
-    Picker, PickerBackend, PickerKind, PickerPurpose, PickerSpec, BUSY_HOVER,
+    Picker, PickerBackend, PickerKind, PickerPurpose, PickerSpec, BUSY_HOVER, LOOKING_HOVER,
 };
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::{GuiSettings, MeshesSettings};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use support::*;
 
@@ -20,6 +20,7 @@ struct Fake {
     answers: Mutex<Receiver<Option<PathBuf>>>,
     /// The `start` of every spec the dialog was asked with.
     starts: Mutex<Vec<Option<PathBuf>>>,
+    opened: Condvar,
 }
 
 fn fake() -> (Arc<Fake>, Sender<Option<PathBuf>>) {
@@ -28,6 +29,7 @@ fn fake() -> (Arc<Fake>, Sender<Option<PathBuf>>) {
         Arc::new(Fake {
             answers: Mutex::new(rx),
             starts: Mutex::new(vec![]),
+            opened: Condvar::new(),
         }),
         tx,
     )
@@ -36,6 +38,7 @@ fn fake() -> (Arc<Fake>, Sender<Option<PathBuf>>) {
 impl PickerBackend for Fake {
     fn pick(&self, spec: &PickerSpec) -> Option<PathBuf> {
         self.starts.lock().unwrap().push(spec.start.clone());
+        self.opened.notify_all();
         self.answers
             .lock()
             .unwrap()
@@ -43,6 +46,18 @@ impl PickerBackend for Fake {
             .ok()
             .flatten()
     }
+
+    /// The start folder is asserted, so a loaded machine gets time to answer.
+    fn look_limit(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+}
+
+/// Waits until the fake dialog is up: the look for its start folder is over.
+fn wait_dialog(f: &Fake) {
+    let (starts, limit) = (f.starts.lock().unwrap(), Duration::from_secs(30));
+    let waited = f.opened.wait_timeout_while(starts, limit, |s| s.is_empty());
+    assert!(!waited.unwrap().1.timed_out(), "the dialog never opened");
 }
 
 fn wait_closed(p: &Picker) {
@@ -510,6 +525,131 @@ fn open_folder_with_no_recent_has_no_start() {
         open_folder_start(vec![d.path().join("gone").join("proj")]),
         None
     );
+}
+
+/// Note RJ6: the window's thread never looks at the parent, which can be on a share that takes a minute to answer.
+#[test]
+fn open_folder_leaves_the_look_at_the_recent_parent_to_the_worker() {
+    let d = tempfile::tempdir().unwrap();
+    let gone = d.path().join("gone");
+    let m = AppModel::placeholder(GuiSettings {
+        recent: vec![gone.join("proj")],
+        ..GuiSettings::default()
+    });
+    let spec = m.open_folder_spec();
+    assert_eq!(spec.start_candidates, [gone]);
+    assert_eq!(spec.start, None);
+}
+
+/// A dialog whose look at a folder called `slow` answers only when the test drops `hold`.
+struct Slow {
+    dialog: Arc<Fake>,
+    hold: Mutex<Receiver<()>>,
+    limit: Duration,
+}
+
+impl PickerBackend for Slow {
+    fn pick(&self, spec: &PickerSpec) -> Option<PathBuf> {
+        self.dialog.pick(spec)
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        if path.ends_with("slow") {
+            let _ = self.hold.lock().unwrap().recv();
+        }
+        true
+    }
+
+    fn look_limit(&self) -> Duration {
+        self.limit
+    }
+}
+
+/// `Slow` on `m`'s picker: the dialog, its answer and the hold.
+fn slow(m: &AppModel, limit: Duration) -> (Arc<Fake>, Sender<Option<PathBuf>>, Sender<()>) {
+    let (dialog, answer) = fake();
+    let (hold, held) = channel();
+    m.picker.set_backend(Arc::new(Slow {
+        dialog: dialog.clone(),
+        hold: Mutex::new(held),
+        limit,
+    }));
+    (dialog, answer, hold)
+}
+
+/// Note RQ4: a drive that doesn't answer holds the dialog only up to the limit, and its late answer changes nothing.
+/// The export folder's dialog takes the next of its folders that has answered.
+#[test]
+fn a_start_folder_that_does_not_answer_is_passed_over() {
+    let root = Path::new("root");
+    let mut m = AppModel::placeholder(GuiSettings {
+        recent: vec![root.join("slow").join("proj")],
+        ..GuiSettings::default()
+    });
+    let ctx = egui::Context::default();
+
+    let (dialog, answer, hold) = slow(&m, Duration::from_millis(50));
+    assert!(m.pick(&ctx, PickerPurpose::OpenFolder, m.open_folder_spec()));
+    wait_dialog(&dialog);
+    assert_eq!(*dialog.starts.lock().unwrap(), [None]);
+    drop(hold);
+    let chosen = root.join("chosen");
+    answer.send(Some(chosen.clone())).unwrap();
+    wait_closed(&m.picker);
+    assert_eq!(dialog.starts.lock().unwrap().len(), 1, "one dialog");
+    let taken: Vec<_> = m.picker.take().into_iter().map(|p| p.path).collect();
+    assert_eq!(taken, [Some(chosen)], "the user's answer, once");
+
+    m.settings.last_export_folder = Some(root.join("slow"));
+    m.settings.recent = vec![root.join("near").join("proj")];
+    // The near folder has to answer within the limit, on a loaded machine too.
+    let (dialog, answer, _hold) = slow(&m, Duration::from_secs(5));
+    assert!(m.pick_export_folder(&ctx));
+    wait_dialog(&dialog);
+    assert_eq!(*dialog.starts.lock().unwrap(), [Some(root.join("near"))]);
+    answer.send(None).unwrap();
+    wait_closed(&m.picker);
+}
+
+/// Note RQ4: until the dialog opens, the buttons that are off say what Tessalith waits for.
+#[test]
+fn the_buttons_say_that_the_start_folder_is_looked_for() {
+    let slow_dir = Path::new("root").join("slow");
+    let m = AppModel::placeholder(GuiSettings {
+        recent: vec![slow_dir.join("proj")],
+        ..GuiSettings::default()
+    });
+    let (dialog, answer, hold) = slow(&m, Duration::from_secs(30));
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            instant_tips(ctx);
+        })
+        .with_size(egui::vec2(900.0, 200.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| sdc_gui::ui::no_project_banner(ui, m),
+            m,
+        );
+    h.run();
+    let name = "Open a texture folder from the Meshes banner";
+    h.get_by_label(name).click();
+    h.run();
+    h.get_by_label(name).hover();
+    h.run();
+    assert!(h.get_by_label(name).accesskit_node().is_disabled());
+    h.get_by_label(LOOKING_HOVER);
+    assert!(h.query_by_label(BUSY_HOVER).is_none());
+
+    drop(hold);
+    wait_dialog(&dialog);
+    assert_eq!(*dialog.starts.lock().unwrap(), [Some(slow_dir)]);
+    h.run();
+    h.get_by_label(BUSY_HOVER);
+    assert!(h.query_by_label(LOOKING_HOVER).is_none());
+    answer.send(None).unwrap();
+    wait_closed(&h.state().picker);
+    h.run();
+    assert!(!h.get_by_label(name).accesskit_node().is_disabled());
 }
 
 /// Polls until the Save report worker has answered.

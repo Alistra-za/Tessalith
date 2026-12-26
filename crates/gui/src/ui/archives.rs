@@ -8,7 +8,6 @@ use crate::model::archives::{
     SIZE_LABEL,
 };
 use crate::model::export::{fmt_duration, Pace};
-use crate::model::picker::BUSY_HOVER;
 use eframe::egui;
 use std::path::Path;
 use std::time::Instant;
@@ -280,7 +279,7 @@ fn browse_page(
     act: &mut Option<Act>,
     filter: &mut Option<String>,
 ) {
-    let (recent, picking) = (&m.recent, m.picker.busy());
+    let (recent, off) = (&m.recent, m.picker.off());
     let creating = matches!(m.job, Job::Creating { .. });
     match &mut m.browse {
         Browse::Open(o) => {
@@ -304,11 +303,11 @@ fn browse_page(
             // Rule 2.6: the footer and the tree are not drawn; keep the ids after them where they were.
             ui.skip_ahead_auto_ids(2);
             egui::CentralPanel::default().show(ui, |ui| match other {
-                Browse::Empty => empty_state(ui, recent, creating, picking, act),
+                Browse::Empty => empty_state(ui, recent, creating, off, act),
                 Browse::Opening(_) => {
                     ui.label(OPENING_TEXT);
                 }
-                Browse::Failed { message, path } => failed_state(ui, message, path, picking, act),
+                Browse::Failed { message, path } => failed_state(ui, message, path, off, act),
                 Browse::Open(_) => {}
             });
         }
@@ -370,10 +369,10 @@ fn drop_block(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
 }
 
 /// The accent button that asks for a file, the page's one action while no archive is open (Note IN13).
-fn open_button(ui: &mut egui::Ui, text: &str, picking: bool, act: &mut Option<Act>) {
-    let r = ui.add_enabled(!picking, accent(ui, text));
+fn open_button(ui: &mut egui::Ui, text: &str, off: Option<&str>, act: &mut Option<Act>) {
+    let r = ui.add_enabled(off.is_none(), accent(ui, text));
     super::accent_focus_ring(ui, &r);
-    if r.on_disabled_hover_text(BUSY_HOVER).clicked() {
+    if r.on_disabled_hover_text(off.unwrap_or_default()).clicked() {
         *act = Some(Act::Pick);
     }
 }
@@ -385,13 +384,13 @@ fn empty_state(
     ui: &mut egui::Ui,
     recent: &[RecentRow],
     creating: bool,
-    picking: bool,
+    off: Option<&str>,
     act: &mut Option<Act>,
 ) {
     drop_block(ui, |ui| {
         ui.label(egui::RichText::new(DROP_HEADING).heading());
         ui.add_space(ui.spacing().item_spacing.y);
-        open_button(ui, OPEN_BUTTON, picking, act);
+        open_button(ui, OPEN_BUTTON, off, act);
         ui.add_space(ui.spacing().item_spacing.y);
         ui.add(egui::Label::new(EMPTY_LINE).halign(egui::Align::Center));
         if recent.is_empty() {
@@ -429,7 +428,7 @@ fn failed_state(
     ui: &mut egui::Ui,
     message: &str,
     path: &Path,
-    picking: bool,
+    off: Option<&str>,
     act: &mut Option<Act>,
 ) {
     drop_block(ui, |ui| {
@@ -439,7 +438,7 @@ fn failed_state(
         );
         ui.add(egui::Label::new(path.to_string_lossy()).truncate());
         ui.add_space(ui.spacing().item_spacing.y);
-        open_button(ui, OPEN_ANOTHER, picking, act);
+        open_button(ui, OPEN_ANOTHER, off, act);
     });
 }
 
@@ -575,7 +574,8 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             } else {
                 accent(ui, OPEN_BUTTON)
             };
-            let r = ui.add_enabled(!m.picker.busy(), button);
+            let off = m.picker.off();
+            let r = ui.add_enabled(off.is_none(), button);
             ui.data_mut(|d| {
                 *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids()) =
                     [Some(r.id), None]
@@ -583,7 +583,7 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             if !open {
                 super::accent_focus_ring(ui, &r);
             }
-            if r.on_disabled_hover_text(BUSY_HOVER).clicked() {
+            if r.on_disabled_hover_text(off.unwrap_or_default()).clicked() {
                 *act = Some(Act::Pick);
             }
             let path = match &m.browse {
@@ -657,17 +657,19 @@ fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             ui.add(egui::Label::new("to").wrap_mode(egui::TextWrapMode::Extend));
             let text = dest.to_string_lossy();
             let b = egui::Button::new(text.as_ref()).truncate();
-            let busy = m.picker.busy();
-            let r = ui.add_enabled(!busy, b);
+            let off = m.picker.off();
+            let r = ui.add_enabled(off.is_none(), b);
             ui.data_mut(|d| {
                 d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids())[1] = Some(r.id)
             });
             r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, !busy, format!("{DEST_NAME}{text}"))
+                egui::WidgetInfo::labeled(
+                    egui::Role::Button,
+                    off.is_none(),
+                    format!("{DEST_NAME}{text}"),
+                )
             });
-            if r.on_disabled_hover_text(crate::model::picker::BUSY_HOVER)
-                .clicked()
-            {
+            if r.on_disabled_hover_text(off.unwrap_or_default()).clicked() {
                 *act = Some(Act::PickExtractDest);
             }
         }
@@ -1185,16 +1187,24 @@ fn question_panel(
 }
 
 /// What a row's measured height depends on besides the question, its width and its font: the display scale, the row
-/// gap, the font's own row height and widest glyph, and the font definitions themselves (a fallback font can change a
-/// wrapped row while those two stay put).
-type RowGeometry = [u64; 5];
+/// gap, the font's own row height and widest glyph.
+type RowGeometry = [u64; 4];
 
 /// The rows' tops for one question at one width and font (the last entry is the total) and each row's text for the
-/// accessibility tree, laid out once.
+/// accessibility tree, laid out once. A fallback font can change a wrapped row while the geometry stays.
 struct QuestionLayout {
     key: (u64, i32, egui::FontId, RowGeometry),
+    fonts: egui::FontDefinitions,
     tops: Vec<f32>,
     texts: Vec<String>,
+}
+
+/// Whether nothing set other fonts since `kept` was cloned: what a clone shares can't be freed and its place used again.
+fn same_fonts(kept: &egui::FontDefinitions, now: &egui::FontDefinitions) -> bool {
+    let (a, b) = (&kept.font_data, &now.font_data);
+    let same =
+        |(a, b): ((&String, _), (&String, _))| a.0 == b.0 && std::sync::Arc::ptr_eq(a.1, b.1);
+    kept.families == now.families && a.len() == b.len() && a.iter().zip(b).all(same)
 }
 
 /// One row as a single label: name, size and date, fate and reason, with a foreign reason in the warning colour and
@@ -1244,12 +1254,10 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                 ui.visuals().weak_text_color(),
                 ui.visuals().warn_fg_color,
             ];
-            // The definitions are one allocation that `set_fonts` replaces, so their address names the generation.
-            let [row_height, glyph, fonts] = ui.fonts_mut(|f| {
+            let [row_height, glyph] = ui.fonts_mut(|f| {
                 [
                     f.row_height(&font).to_bits() as u64,
                     f.glyph_width(&font, 'W').to_bits() as u64,
-                    std::ptr::from_ref(f.definitions()) as usize as u64,
                 ]
             });
             let geometry = [
@@ -1257,13 +1265,12 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                 gap.to_bits() as u64,
                 row_height,
                 glyph,
-                fonts,
             ];
             let key = (q.serial, width.round() as i32, font.clone(), geometry);
             let slot = egui::Id::unique("archives-question-layout");
             let kept: Option<std::sync::Arc<QuestionLayout>> = ui.data(|d| d.get_temp(slot));
             let layout = match kept {
-                Some(k) if k.key == key => k,
+                Some(k) if k.key == key && ui.fonts(|f| same_fonts(&k.fonts, f.definitions())) => k,
                 _ => {
                     let mut tops = Vec::with_capacity(q.rows.len() + 1);
                     let mut texts = Vec::with_capacity(q.rows.len());
@@ -1277,7 +1284,12 @@ fn question_rows(ui: &mut egui::Ui, q: &Question) {
                         y += galley.size().y + gap;
                     }
                     tops.push(y);
-                    let built = std::sync::Arc::new(QuestionLayout { key, tops, texts });
+                    let built = std::sync::Arc::new(QuestionLayout {
+                        key,
+                        fonts: ui.fonts(|f| f.definitions().clone()),
+                        tops,
+                        texts,
+                    });
                     ui.data_mut(|d| d.insert_temp(slot, built.clone()));
                     built
                 }
@@ -1435,18 +1447,21 @@ fn create_form(
     wide: bool,
 ) {
     let warn = ui.visuals().warn_fg_color;
-    let busy = m.picker.busy();
+    let off = m.picker.off();
     let not_chosen = Path::new(NOT_CHOSEN);
     ui.add_enabled_ui(form_on(ui, m), |ui| {
         ui.set_max_width(ui.available_width().min(FORM_WIDTH));
         ui.label(egui::RichText::new("Mod folder").strong());
         let input = d.input.as_deref().unwrap_or(not_chosen);
-        if path_row(ui, None, "Folder", input, "Choose the folder to pack", busy) {
+        if path_row(ui, None, "Folder", input, "Choose the folder to pack", off) {
             *act = Some(Act::PickInput);
         }
         quiet(ui, FOLDER_HINT);
         if m.project_export_link().is_some() {
-            if ui.add_enabled(!busy, egui::Link::new(USE_EXPORT)).clicked() {
+            if ui
+                .add_enabled(off.is_none(), egui::Link::new(USE_EXPORT))
+                .clicked()
+            {
                 *act = Some(Act::UseExport);
             }
         } else {
@@ -1506,7 +1521,7 @@ fn create_form(
             "Destination",
             dest,
             "Choose where the archives go",
-            busy,
+            off,
         );
         if dest_row {
             *act = Some(Act::PickDest);
@@ -1638,7 +1653,7 @@ fn path_row(
     what: &str,
     path: &Path,
     choose: &str,
-    busy: bool,
+    off: Option<&str>,
 ) -> bool {
     let full = path.display().to_string();
     let id = ui.scope_id().with(what);
@@ -1655,9 +1670,12 @@ fn path_row(
             });
         },
         |ui| {
-            let r = super::name_input(ui.add_enabled(!busy, egui::Button::new("Choose…")), choose);
-            if busy {
-                super::disabled_reason(r, BUSY_HOVER);
+            let r = super::name_input(
+                ui.add_enabled(off.is_none(), egui::Button::new("Choose…")),
+                choose,
+            );
+            if let Some(why) = off {
+                super::disabled_reason(r, why);
                 false
             } else {
                 r.clicked()
@@ -1817,12 +1835,11 @@ fn rule_row(ui: &mut egui::Ui, row: &RuleRow, warn: egui::Color32) {
 
 /// The files picked for this run only (they are never saved), apart from the patterns.
 fn exclude_files(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mut Option<Act>) {
-    let busy = m.picker.busy();
     ui.label(egui::RichText::new("Left out this run").small());
     let off = if d.input.is_none() {
         Some(NO_INPUT)
     } else {
-        busy.then_some(BUSY_HOVER)
+        m.picker.off()
     };
     let r = ui.add_enabled(off.is_none(), egui::Button::new(EXCLUDE_FILE));
     let r = match off {
@@ -2514,5 +2531,24 @@ mod tests {
             progress_text("Extracting", &at(3), &pace, now, Some("Stopping: soon.")),
             "Stopping: soon."
         );
+    }
+
+    #[test]
+    fn other_fonts_are_never_taken_for_the_kept_ones() {
+        let mut now = eframe::egui::FontDefinitions::default();
+        let data = eframe::egui::FontData::from_static(&[]);
+        let data = std::sync::Arc::new(data);
+        now.font_data.insert("a".into(), data);
+        let kept = now.clone();
+        assert!(super::same_fonts(&kept, &now));
+        let first = now.font_data.values_mut().next().unwrap();
+        std::sync::Arc::make_mut(first).tweak.scale = 2.0;
+        assert!(!super::same_fonts(&kept, &now));
+        let mut other = kept.clone();
+        other.families.clear();
+        assert!(!super::same_fonts(&kept, &other));
+        other = kept.clone();
+        other.font_data.pop_last();
+        assert!(!super::same_fonts(&kept, &other));
     }
 }

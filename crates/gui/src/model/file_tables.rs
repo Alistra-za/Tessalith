@@ -1,15 +1,15 @@
 //! Which `[files]` table of `sdc.toml` each setting of a texture is read from, written to and reset in (Notes PA4, PU):
-//! `AppModel::row_tables` answers for every row. A packed output, and the bake and size rows of any texture, use the
-//! tables the engine applies; a loose texture's other rows use the one table its key finds.
-// shortcut: that one table can match another texture too; upgrade by sending loose textures through `Own` as well.
+//! `AppModel::row_tables` answers for every row. A table that names another texture too is read, never written or cleared.
+//! A packed output, and the bake and size rows of any texture, use every other table; a loose texture's other rows prefer
+//! the tables under its full name to those without its extension (`Loose`).
 use super::fields::{
-    BAKE_LIMIT, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD, GUARD_A_ALIAS, GUARD_FIELDS,
+    packed_lock, BAKE_LIMIT, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD, GUARD_A_ALIAS, GUARD_FIELDS,
     VARIANCE_BAKE, WEIGHTING,
 };
 use super::items::{virtual_key, ItemKind, TextureItem};
 use super::shared_alpha::{input_matches, InputMatch};
 use super::{AppModel, RowOwn};
-use crate::project::ProjectDoc;
+use crate::project::{without_ext, ProjectDoc};
 use engine::codes::Code;
 use engine::policy::ResolvedJob;
 use serde_json::{json, Value};
@@ -62,8 +62,15 @@ pub(super) fn is_bake(field: &str) -> bool {
     matches!(field, VARIANCE_BAKE | BAKE_LIMIT)
 }
 
-/// Whether the row `field` of a texture whose job is `job` uses the tables the engine applies (`RowTables::Own`).
+/// Whether the value and the lock of the row `field` come from the tables, not from the landed plan, which can have its
+/// value from a table the texture shares. Not where a packed flow decides (Note PP): its row takes no reset.
 pub(crate) fn uses_applied(job: Option<&ResolvedJob>, field: &str) -> bool {
+    resets_by_table(job, field) || job.is_some_and(|j| packed_lock(j, field).is_none())
+}
+
+/// Whether the reset arrow of the row `field` comes from the tables alone. A loose texture's other rows show the landed
+/// plan's, but for a value it has only from a shared table (`RowTables::only_shared`).
+pub(crate) fn resets_by_table(job: Option<&ResolvedJob>, field: &str) -> bool {
     is_bake(field) || job.is_some_and(|j| j.pack.is_some())
 }
 
@@ -124,8 +131,15 @@ pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
             return false;
         };
         let tables = m.row_tables(key, "format");
-        let own = |t: &str| doc.has_skipped(&["files", t]).then_some(());
-        tables.any_table(doc, own).is_some()
+        let bad = |t: &str| doc.has_skipped(&["files", t]).then_some(());
+        // Under both names of a loose texture: a reset takes a setting from the one that has it.
+        let own = match &tables {
+            RowTables::Own(t) => Cow::Borrowed(&t.own[..]),
+            RowTables::Key(_) => tables.own(doc),
+        };
+        tables.any_table(&own, bad).is_some()
+            // An automatic write finds its table by the key, one that another texture shares too.
+            || (m.packed_job(key).is_none() && doc.entry_has_skipped(key))
             || (faces.get(key)).is_some_and(|f| f.iter().any(|f| doc.entry_has_skipped(f)))
     }
 }
@@ -190,11 +204,26 @@ pub(crate) fn deciding(
     alone: bool,
 ) -> Result<String, Off> {
     let full = key.to_lowercase();
-    let mut own = if alone {
+    let own = if alone {
         doc.spellings(&full)
     } else {
         doc.own_tables(key)
     };
+    decide(doc, key, field, own, &[key.to_owned(), full], alone)
+}
+
+/// `deciding` among the tables `own` and, for a new one, the names `new`.
+fn decide(
+    doc: &ProjectDoc,
+    key: &str,
+    field: &str,
+    mut own: Vec<String>,
+    new: &[String],
+    alone: bool,
+) -> Result<String, Off> {
+    if own.is_empty() && new.is_empty() {
+        return Err(Off::NoName);
+    }
     own.sort_unstable();
     let all = tables_of(doc, key);
     let blocked = |t: &String| doc.blocked_at(&place(t, field));
@@ -215,14 +244,13 @@ pub(crate) fn deciding(
         return Ok(t.clone());
     }
     // The engine applies the name in small letters after the others.
-    let new = [key.to_owned(), full];
     let mut free = new
         .iter()
         .filter(|t| !own.contains(t) && blocked(t).is_none());
     if let Some(t) = free.find(|t| wins(t)) {
         return Ok(t.clone());
     }
-    let place = own.iter().rev().chain(&new).find_map(blocked);
+    let place = own.iter().rev().chain(new).find_map(blocked);
     let beaten = || Off::Shared(last.cloned().unwrap_or_default());
     Err(place.map_or_else(beaten, Off::Blocked))
 }
@@ -238,8 +266,8 @@ pub(crate) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     }
 }
 
-/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` and the packing sources at that
-/// items revision.
+/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and what is read of the landed files at that items
+/// revision.
 #[derive(Default)]
 pub(super) struct OwnCache {
     rev: (u64, u64),
@@ -247,6 +275,10 @@ pub(super) struct OwnCache {
     inputs: std::cell::OnceCell<HashMap<String, InputMatch>>,
     /// The items `pack_fills` reads as sources of each set, by set key (indices into `AppModel::items`).
     pub sources: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
+    /// `AppModel::named_files`.
+    pub named: std::cell::OnceCell<HashMap<String, Vec<String>>>,
+    /// `AppModel::read_names`, at the `sdc.toml` revision too.
+    pub read_names: std::cell::OnceCell<HashMap<String, String>>,
 }
 
 impl OwnCache {
@@ -255,8 +287,64 @@ impl OwnCache {
             *self = Self::default();
         } else if self.rev.1 != doc {
             self.rows.clear();
+            self.read_names.take();
         }
         self.rev = (items, doc);
+    }
+}
+
+/// The two names by which the engine finds the tables of the loose texture `key`, and whether each is its alone.
+struct Loose {
+    key: String,
+    /// `key` itself.
+    full: bool,
+    /// `key` without its extension.
+    stem: bool,
+}
+
+impl Loose {
+    /// The tables under each name that is its alone, in the order the engine applies them.
+    fn named(&self, doc: &ProjectDoc) -> [Vec<String>; 2] {
+        let full = self.key.to_lowercase();
+        let names = [
+            self.full.then_some(full.as_str()),
+            without_ext(&full).filter(|_| self.stem),
+        ];
+        names.map(|name| {
+            let mut tables = name.map_or_else(Vec::new, |n| doc.spellings(n));
+            tables.sort_unstable();
+            tables
+        })
+    }
+
+    /// The tables an edit goes to: those under its full name, else the others.
+    fn own(&self, doc: &ProjectDoc) -> Vec<String> {
+        let [full, stem] = self.named(doc);
+        if full.is_empty() {
+            stem
+        } else {
+            full
+        }
+    }
+
+    /// The tables a reset of the field `f` clears: `own`'s choice among those that have any text of it.
+    fn holding(&self, doc: &ProjectDoc, f: &str) -> Vec<String> {
+        let mut named = self.named(doc).into_iter();
+        let held = named.find(|n| n.iter().any(|t| doc.written(t, f)));
+        held.unwrap_or_else(|| self.own(doc))
+    }
+
+    /// The names a new table can have. The engine applies the one in small letters after the others.
+    fn new_names(&self) -> Vec<String> {
+        let stem = || without_ext(&self.key).filter(|_| self.stem);
+        let name = self.full.then_some(self.key.as_str()).or_else(stem);
+        let names = name.map(|n| vec![n.to_owned(), n.to_lowercase()]);
+        names.unwrap_or_default()
+    }
+
+    fn decide(&self, doc: &ProjectDoc, f: &str) -> Result<String, Off> {
+        let new = self.new_names();
+        decide(doc, &self.key, f, self.own(doc), &new, false)
     }
 }
 
@@ -269,9 +357,24 @@ pub(crate) struct FileTables {
     /// The one an edit writes, in its exact spelling: the last that is the texture's own, else a new one. `packed_tables`
     /// takes the name without an extension even where another sorts after it, so its edits go through `set_alone`.
     write: Option<String>,
+    /// Set for a loose texture, whose rows but the bake and size ones go by it.
+    loose: Option<Loose>,
 }
 
 impl FileTables {
+    fn loose(&self, f: &str) -> Option<&Loose> {
+        self.loose.as_ref().filter(|_| !is_bake(f))
+    }
+
+    /// The table an acknowledgement goes to.
+    fn allow(&self, doc: &ProjectDoc) -> Option<String> {
+        let Some(l) = &self.loose else {
+            return self.write.clone();
+        };
+        let there = writable(doc, l.own(doc).iter()).cloned();
+        there.or_else(|| l.new_names().into_iter().next())
+    }
+
     /// The table to write, or why there is none: a later shared table that `beats` the edit is one reason.
     pub(super) fn write(&self, beats: impl Fn(&str) -> bool) -> Result<&String, Off> {
         let w = self.write.as_ref().ok_or(Off::NoName)?;
@@ -285,7 +388,9 @@ impl FileTables {
 
 /// Where the rows of one texture read, write and reset, as the document stood when it was asked for.
 pub(crate) enum RowTables<'a> {
-    /// The tables `ProjectDoc::own_tables` finds by the key: a loose texture, or one with no job yet.
+    /// The tables `ProjectDoc::own_tables` finds by the key, where no item of the plan has it.
+    // shortcut: nothing tells whether such a table names another texture too; upgrade the callers that build it from an
+    // item's key to `AppModel::row_tables`.
     Key(Cow<'a, str>),
     Own(FileTables),
 }
@@ -295,15 +400,36 @@ impl RowTables<'_> {
     fn own(&self, doc: &ProjectDoc) -> Cow<'_, [String]> {
         match self {
             RowTables::Key(k) => doc.own_tables(k).into(),
+            RowTables::Own(FileTables { loose: Some(l), .. }) => l.own(doc).into(),
             RowTables::Own(t) => Cow::Borrowed(&t.own),
+        }
+    }
+
+    /// Those of them that a reset of the field `f` clears.
+    fn holding(&self, doc: &ProjectDoc, f: &str) -> Cow<'_, [String]> {
+        match self {
+            RowTables::Key(k) => doc.own_tables(k).into(),
+            RowTables::Own(t) => match t.loose(f) {
+                Some(l) => l.holding(doc, f).into(),
+                None => Cow::Borrowed(&t.own),
+            },
+        }
+    }
+
+    /// `deciding` for the field `f`, or `None` where every row of the texture writes one table (`FileTables::write`).
+    fn decide(&self, doc: &ProjectDoc, f: &str) -> Option<Result<String, Off>> {
+        match self {
+            RowTables::Key(k) => Some(deciding(doc, k, f, false)),
+            RowTables::Own(t) => t.loose(f).map(|l| l.decide(doc, f)),
         }
     }
 
     /// The table an edit of the field `f` writes, in its exact spelling. The caller has asked `why`.
     fn table(&self, doc: &ProjectDoc, f: &str) -> Option<String> {
-        match self {
-            RowTables::Key(k) => deciding(doc, k, f, false).ok(),
-            RowTables::Own(t) => t.write.clone(),
+        match (self.decide(doc, f), self) {
+            (Some(table), _) => table.ok(),
+            (None, RowTables::Own(t)) => t.write.clone(),
+            (None, RowTables::Key(_)) => None,
         }
     }
 
@@ -311,8 +437,7 @@ impl RowTables<'_> {
     pub(crate) fn why(&self, doc: &ProjectDoc, field: &str) -> Option<Off> {
         let fields = row_fields(&field);
         match self {
-            RowTables::Key(k) => (fields.iter()).find_map(|f| deciding(doc, k, f, false).err()),
-            RowTables::Own(t) => {
+            RowTables::Own(t) if t.loose(field).is_none() => {
                 let beats = |k: &str| fields.iter().any(|f| doc.exact_value(k, f).is_some());
                 let blocked = |w| fields.iter().find_map(|f| doc.blocked_at(&place(w, f)));
                 match t.write(beats) {
@@ -320,6 +445,7 @@ impl RowTables<'_> {
                     Err(why) => Some(why),
                 }
             }
+            _ => (fields.iter()).find_map(|f| self.decide(doc, f)?.err()),
         }
     }
 
@@ -330,15 +456,17 @@ impl RowTables<'_> {
 
     /// Note PV: the place of text of the field `f` that can't be used, in the texture's own tables.
     pub(super) fn skipped(&self, doc: &ProjectDoc, f: &str) -> Option<String> {
-        self.any_table(doc, |t| doc.skipped_at(&place(t, f)))
+        self.any_table(&self.holding(doc, f), |t| doc.skipped_at(&place(t, f)))
     }
 
-    /// The first answer of `ask` for the texture's own tables and the one an edit writes.
-    fn any_table<T>(&self, doc: &ProjectDoc, ask: impl Fn(&str) -> Option<T>) -> Option<T> {
-        let own = self.own(doc);
+    /// The first answer of `ask` for `own`, tables of the texture's own, and the one an edit writes.
+    fn any_table<T>(&self, own: &[String], ask: impl Fn(&str) -> Option<T>) -> Option<T> {
         let write = match self {
             RowTables::Key(k) => own.is_empty().then_some(k.as_ref()),
-            RowTables::Own(t) => t.write.as_deref(),
+            RowTables::Own(t) => {
+                let first = t.loose.is_none() || own.is_empty();
+                t.write.as_deref().filter(|_| first)
+            }
         };
         own.iter().map(String::as_str).chain(write).find_map(ask)
     }
@@ -351,13 +479,14 @@ impl RowTables<'_> {
     pub(super) fn value(&self, doc: &ProjectDoc, f: &str) -> Option<Value> {
         match self {
             RowTables::Key(k) => doc.effective_value(k, f),
+            RowTables::Own(FileTables { loose: Some(l), .. }) => doc.effective_value(&l.key, f),
             RowTables::Own(t) => doc.last_value(t.all.iter(), f),
         }
     }
 
     /// The value of the field `f` a reset takes away.
     pub(super) fn own_value(&self, doc: &ProjectDoc, f: &str) -> Option<Value> {
-        doc.last_value(self.own(doc).iter(), f)
+        doc.last_value(self.holding(doc, f).iter(), f)
     }
 
     /// Whether a value of `f` that a reset takes away passes `test`, one that another table's hides included.
@@ -367,15 +496,36 @@ impl RowTables<'_> {
         f: &str,
         test: impl Fn(Option<Value>) -> bool,
     ) -> bool {
-        self.own(doc).iter().any(|k| test(doc.exact_value(k, f)))
+        let own = self.holding(doc, f);
+        own.iter().any(|k| test(doc.exact_value(k, f)))
+    }
+
+    /// The tables shared with another texture, in the order the engine applies them.
+    fn shared(&self) -> impl Iterator<Item = &String> {
+        let own = match self {
+            RowTables::Own(t) => Some(t),
+            RowTables::Key(_) => None,
+        };
+        own.into_iter()
+            .flat_map(|t| t.all.iter().filter(|k| !t.own.contains(k)))
     }
 
     /// Whether a table shared with another texture sets `f`, which no reset takes away.
     pub(super) fn shared_sets(&self, doc: &ProjectDoc, f: &str) -> Option<Off> {
-        let RowTables::Own(t) = self else { return None };
-        let mut shared = t.all.iter().filter(|k| !t.own.contains(k));
-        let k = shared.find(|k| doc.exact_value(k, f).is_some())?;
+        let k = self.shared().find(|k| doc.exact_value(k, f).is_some())?;
         Some(Off::Shared(k.clone()))
+    }
+
+    /// Whether the row `field` has its value from shared tables alone, so its reset has nothing to clear.
+    pub(crate) fn only_shared(&self, doc: &ProjectDoc, field: &str) -> bool {
+        let shared = |f: &&str| self.shared_sets(doc, f).is_some();
+        !self.owns(doc, field) && row_fields(&field).iter().any(shared)
+    }
+
+    /// The value of `f` that a reset leaves in force: the shared tables'.
+    pub(super) fn shared_value(&self, doc: &ProjectDoc, f: &str) -> Option<Value> {
+        let shared: Vec<_> = self.shared().collect();
+        doc.last_value(shared.into_iter(), f)
     }
 
     /// Whether the row `field`'s reset has something to clear.
@@ -395,7 +545,7 @@ impl RowTables<'_> {
     /// Takes the text of `f` that can't be used out of the texture's own tables but `w`: the user's pick of `f` settles it
     /// under each of the texture's names (Note PV).
     fn drop_unusable(&self, doc: &mut ProjectDoc, f: &str, w: &str) {
-        for t in self.own(doc).iter().filter(|t| *t != w) {
+        for t in self.holding(doc, f).iter().filter(|t| *t != w) {
             if doc.skipped_at(&place(t, f)).is_some() {
                 doc.clear_field_in(t, f);
             }
@@ -426,7 +576,9 @@ impl RowTables<'_> {
 
     /// Clears `fields` along with another edit: text there that can't be used stays (Note PV).
     pub(super) fn clear(&self, doc: &mut ProjectDoc, fields: &[&str]) {
-        clear_own(doc, &self.own(doc), fields);
+        for f in fields {
+            clear_own(doc, &self.holding(doc, f), &[f]);
+        }
     }
 
     /// The user's own reset of the row `field`, whose text goes whatever it is, all but `keep`'s.
@@ -436,7 +588,8 @@ impl RowTables<'_> {
                 self.clear(doc, &[f]);
                 continue;
             }
-            self.own(doc).iter().for_each(|t| doc.clear_field_in(t, f));
+            let held = self.holding(doc, f);
+            held.iter().for_each(|t| doc.clear_field_in(t, f));
         }
     }
 
@@ -444,37 +597,36 @@ impl RowTables<'_> {
     /// so no other table is read or can beat it.
     pub(super) fn acknowledge(&self, doc: &mut ProjectDoc, code: Code) {
         let table = match self {
-            RowTables::Key(k) => k.as_ref(),
-            RowTables::Own(FileTables { write: Some(w), .. }) => {
-                if !doc.has_file_key(w) {
-                    return doc.set_exact_file_value(w, "allow", &json!([code.as_str()]));
+            RowTables::Key(k) => k.to_string(),
+            RowTables::Own(t) => {
+                let Some(w) = t.allow(doc) else { return };
+                if !doc.has_file_key(&w) {
+                    return doc.set_exact_file_value(&w, "allow", &json!([code.as_str()]));
                 }
                 w
             }
-            RowTables::Own(_) => return,
         };
-        let mut codes = doc.allow(table);
+        let mut codes = doc.allow(&table);
         codes.insert(code);
-        doc.set_allow(table, &codes);
+        doc.set_allow(&table, &codes);
     }
 
     /// Whether an acknowledgement has no table to go to, and why.
     pub(crate) fn acknowledge_off(&self, doc: &ProjectDoc) -> Option<&'static str> {
-        let (off, table) = match self {
-            RowTables::Own(FileTables { write: None, .. }) => return Some(NO_NAME),
-            RowTables::Own(FileTables { write: Some(w), .. }) => {
-                if !doc.has_file_key(w) {
-                    return blocked(doc, w, "allow");
+        let table = match self {
+            RowTables::Own(t) => {
+                let Some(w) = t.allow(doc) else {
+                    return Some(NO_NAME);
+                };
+                if !doc.has_file_key(&w) {
+                    return blocked(doc, &w, "allow");
                 }
-                (blocked(doc, w, "allow"), w.as_str())
+                w
             }
-            RowTables::Key(k) => {
-                let table = doc.file_table_key(k);
-                let table = table.as_deref().unwrap_or(k);
-                (blocked(doc, table, "allow"), k.as_ref())
-            }
+            RowTables::Key(k) => doc.file_table_key(k).unwrap_or_else(|| k.to_string()),
         };
-        off.or_else(|| doc.allow_is_no_list(table).then_some(BLOCKED))
+        let off = blocked(doc, &table, "allow");
+        off.or_else(|| doc.allow_is_no_list(&table).then_some(BLOCKED))
     }
 
     /// Why `reset_all` has nothing to take from a texture that has settings: they are all in tables it shares. The names
@@ -513,18 +665,39 @@ impl AppModel {
         };
         let name = match_name(&i.key, i.job.as_ref());
         let all = tables_of(doc, &name);
-        let alone = |k: &String| !matches!(self.input_match(k), Some(InputMatch::Multiple));
-        let own: Vec<String> = all.iter().filter(|k| alone(k)).cloned().collect();
-        let new = || [&i.key, &*name].map(String::from).into_iter().find(alone);
+        let own: Vec<String> = all.iter().filter(|k| self.alone(k)).cloned().collect();
+        let loose = self.packed_job(item).is_none().then(|| Loose {
+            key: i.key.clone(),
+            full: self.alone(&i.key),
+            stem: without_ext(&i.key).is_some_and(|s| self.alone(s)),
+        });
+        let new = || match &loose {
+            Some(l) => l.new_names().into_iter().next(),
+            None => {
+                let names = [&i.key, &*name].map(String::from);
+                names.into_iter().find(|k| self.alone(k))
+            }
+        };
         let write = writable(doc, own.iter()).cloned().or_else(new);
-        FileTables { all, own, write }
+        FileTables {
+            all,
+            own,
+            write,
+            loose,
+        }
+    }
+
+    /// Whether the table name `k` names no second texture of the landed plan.
+    pub(super) fn alone(&self, k: &str) -> bool {
+        !matches!(self.input_match(k), Some(InputMatch::Multiple))
     }
 
     /// The tables of the packed output `key`, planned or not, found by its name alone: its first source, whose extension
     /// the engine puts behind the name, is known only once it is planned (Note PU11). So a table counts without an
     /// extension or with that of any image, and an edit writes the one without, which the engine applies for each.
-    // shortcut: in a set without a diffuse (Note PY7), a first source from another folder also moves the name there;
-    // upgrade if a set that shares its maps loses a fill in a recipe switch.
+    // shortcut: in a set without a diffuse (Note PY7), a first source moved in from another folder also moves the name
+    // there, so a recipe switch writes a name the engine doesn't read; upgrade by taking the name from the first source of
+    // the new recipe in `recipe_pair`.
     pub(super) fn packed_tables(&self, key: &str) -> RowTables<'static> {
         let Some(doc) = &self.project else {
             return RowTables::Own(FileTables::default());
@@ -540,16 +713,19 @@ impl AppModel {
         let named = own.iter().filter(|k| k.to_lowercase() == bare);
         let there = writable(doc, named).cloned();
         let write = there.or_else(|| Some(key.to_string()).filter(alone));
-        RowTables::Own(FileTables { all, own, write })
+        RowTables::Own(FileTables {
+            all,
+            own,
+            write,
+            loose: None,
+        })
     }
 
     /// What the landed plan has under the table name `k`.
     fn input_match(&self, k: &str) -> Option<InputMatch> {
         let mut cache = self.own_cache.borrow_mut();
         cache.sync(self.items_rev(), self.project.as_ref()?.rev());
-        let inputs = cache
-            .inputs
-            .get_or_init(|| input_matches(self, &self.cube_face_keys()));
+        let inputs = cache.inputs.get_or_init(|| input_matches(self));
         inputs.get(&k.to_lowercase()).copied()
     }
 
@@ -557,7 +733,7 @@ impl AppModel {
     /// where there is none.
     pub(super) fn goes_to_shared(&self, key: &str, field: &str) -> bool {
         let table = (self.project.as_ref()).and_then(|p| deciding(p, key, field, false).ok());
-        table.is_some_and(|t| matches!(self.input_match(&t), Some(InputMatch::Multiple)))
+        table.is_some_and(|t| !self.alone(&t))
     }
 
     /// The job of the packed output `item`.
@@ -566,12 +742,11 @@ impl AppModel {
         job.filter(|j| j.pack.is_some())
     }
 
-    /// The one lookup of a texture's settings (Note PU11): where the row `field` of `item` reads, writes and resets.
-    pub(crate) fn row_tables<'a>(&self, item: &'a str, field: &str) -> RowTables<'a> {
-        if uses_applied(self.packed_job(item), field) {
-            RowTables::Own(self.file_tables(item))
-        } else {
-            RowTables::Key(item.into())
+    /// The one lookup of a texture's settings (Note PU11): where the rows of `item` read, write and reset.
+    pub(crate) fn row_tables<'a>(&self, item: &'a str, _field: &str) -> RowTables<'a> {
+        match self.item(item) {
+            Some(_) => RowTables::Own(self.file_tables(item)),
+            None => RowTables::Key(item.into()),
         }
     }
 
@@ -586,5 +761,15 @@ impl AppModel {
         let doc = self.project.as_ref()?;
         let why = self.row_tables(item, field).why(doc, field)?;
         Some(why.to_string())
+    }
+
+    /// Why a reset of the row `field` of `item` has nothing to clear: only a table that names another texture too sets it.
+    pub(super) fn clear_off(&self, item: &str, field: &str) -> Option<String> {
+        let doc = self.project.as_ref()?;
+        let tables = self.row_tables(item, field);
+        if tables.owns(doc, field) || tables.skipped(doc, field).is_some() {
+            return None;
+        }
+        Some(tables.shared_sets(doc, field)?.to_string())
     }
 }

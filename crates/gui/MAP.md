@@ -57,7 +57,7 @@ How to use it: start at "Where to find" to go from a feature (a panel, a button,
 - Problems list: `src/ui/problems.rs` `tab`; each row's fix button is `Problem::fix` drawn there.
 - Review tab and its Export button: `src/ui/review.rs` `tab`.
 - Files tab and export report: `src/ui/drawer.rs` `files_tab`, `not_written_section`, `old_names_section`.
-- Dialog Enter defaults: `src/ui/dialogs.rs` `modal_keys` and `footer_dialog` (one Enter default per dialog, Destructive buttons need a click); per-dialog choice in `close_unsaved` (Enter = Cancel), `external_change`, `error`; pack dialog Enter does nothing (`src/ui/pack_dialog.rs`); marker dialog Enter = Save (`src/ui/marker_dialog.rs`); About: Enter closes.
+- Dialog Enter defaults: `src/ui/dialogs.rs` `modal_keys` and `footer_dialog` (one Enter default per dialog, Destructive buttons need a click); per-dialog choice in `close_unsaved` (Enter = Cancel), `external_change`, `error`; pack dialog Enter does nothing, on its question it is Don't replace (`src/ui/pack_dialog.rs`); marker dialog Enter = Save (`src/ui/marker_dialog.rs`); About: Enter closes.
 - Centre tabs (Presets, JSON, Settings) and Pop out: `src/ui/centre_tabs.rs` `strip`, `controls`; routing in `src/ui/mod.rs` `centre`.
 
 ### Meshes, Archives, 3D

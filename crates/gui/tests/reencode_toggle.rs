@@ -249,6 +249,111 @@ fn bulk_reencode_offers_the_free_files_and_names_the_left_out_ones() {
     assert_eq!(t.matches("reencode = true").count(), 1, "{t}");
 }
 
+/// Note FI3: two DDS files with one output, neither with a job. Both re-encoded are a blocking duplicate, so the bulk
+/// row takes the first and leaves the second out.
+#[test]
+fn bulk_reencode_takes_one_of_two_dds_files_with_one_output() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |r| {
+        bc1_dds(&r.join("iron.dds"));
+        bc1_dds(&r.join("iron_basecolor.dds"));
+    });
+    let key = |m: &AppModel, k: &str| m.item(k).unwrap().job_key.clone();
+    assert_eq!(
+        key(&m, "iron.dds"),
+        key(&m, "iron_basecolor.dds"),
+        "guard: one output"
+    );
+    m.click_item("iron.dds", false, false);
+    m.click_item("iron_basecolor.dds", true, false);
+    let mut h = harness(m);
+    h.run();
+    hover_shows(
+        &mut h,
+        "(1 left out: another file already writes them)",
+        "1 left out",
+    );
+    h.get_by_label("Re-encode 1 DDS file").click();
+    idle(&mut h);
+    let t = toml(h.state());
+    assert_eq!(t.matches("reencode = true").count(), 1);
+    assert!(
+        t.contains("[files.\"iron.dds\"]\nreencode = true"),
+        "the first one: {t}"
+    );
+    assert!(
+        !problems(h.state())
+            .iter()
+            .any(|p| p.code == Some(engine::codes::Code::InDuplicate)),
+        "no IN-DUPLICATE row"
+    );
+}
+
+/// Note FI3: a DDS file whose entry in `sdc.toml` can't be edited takes no output from its twin, and says its own reason.
+#[test]
+fn bulk_reencode_passes_over_a_dds_that_cannot_be_edited() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |r| {
+        bc1_dds(&r.join("iron.dds"));
+        bc1_dds(&r.join("iron_basecolor.dds"));
+        std::fs::write(
+            r.join("sdc.toml"),
+            "schema_version = 1\n[files]\n\"iron.dds\" = \"bad\"\n",
+        )
+        .unwrap();
+    });
+    m.click_item("iron.dds", false, false);
+    m.click_item("iron_basecolor.dds", true, false);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Re-encode 1 DDS file").click();
+    idle(&mut h);
+    let t = toml(h.state());
+    assert!(
+        t.contains("[files.\"iron_basecolor.dds\"]\nreencode = true"),
+        "{t}"
+    );
+    assert!(t.contains("\"iron.dds\" = \"bad\""), "{t}");
+    // Alone, it is off with that reason, not with another file's.
+    h.state_mut().click_item("iron_basecolor.dds", true, false);
+    h.state_mut().click_item("a.dds", true, false);
+    h.run();
+    hover_shows(&mut h, "(1 left out)", "iron.dds: ");
+}
+
+/// Note FI3: bulk Re-encode waits for the plan of the last one, as the texture panel's button does. Catches a second click
+/// that takes the twin of a file whose re-encode is still being planned.
+#[test]
+fn bulk_reencode_waits_for_the_plan_of_the_last_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |r| {
+        bc1_dds(&r.join("iron.dds"));
+        bc1_dds(&r.join("iron_basecolor.dds"));
+    });
+    m.click_item("iron.dds", false, false);
+    m.click_item("iron_basecolor.dds", true, false);
+    m.click_item("a.dds", true, false);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Re-encode 2 DDS files").click();
+    // No poll in these frames, so the plan is still out.
+    h.run();
+    h.state_mut().click_item("iron.dds", true, false);
+    h.run();
+    let b = h.get_by_label("Re-encode 2 DDS files");
+    let off = b.accesskit_node().is_disabled();
+    b.click();
+    idle(&mut h);
+    assert_eq!(toml(h.state()).matches("reencode = true").count(), 2);
+    assert!(off, "off while the plan is out");
+    assert!(
+        !problems(h.state())
+            .iter()
+            .any(|p| p.code == Some(engine::codes::Code::InDuplicate)),
+        "no IN-DUPLICATE row"
+    );
+}
+
 /// Ledger (Task 3 deferred): the bulk row is off while `sdc.toml` is read-only, and says why.
 #[test]
 fn bulk_reencode_is_off_when_read_only() {
