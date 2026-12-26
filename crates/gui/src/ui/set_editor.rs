@@ -587,10 +587,10 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
             super::input_name::add_match(ui, model, v);
         }
         // The prefix error is a PGPatcher JSON fact: any JSON set shows it. The arrow names where files go, so only a
-        // PBR set (whose textures are written under the prefix) draws it (review E13, C14).
+        // set whose files are written under the prefix draws it (review E13, C14).
         if shows_json_panel(v, model.target) {
             match (&v.prefix, &v.prefix_error) {
-                (Some(p), _) if v.pbr => {
+                (Some(p), _) if v.pbr || model.renames_outputs(v) => {
                     ui.weak(format!("→ {p}"));
                 }
                 (Some(_), _) => {}

@@ -72,6 +72,7 @@ A set with PBR maps (a lone `_f`, an `_rmaos`) but no `pbr_albedo` diffuse still
 
 - **The match key** comes from the first of these that exists: the mapping's base, the mapped record's slot 1, the set's diffuse (under its input name, when it has one), the set id's own path.
 - **Slot 1 is written**, as the mapping's slot 1 or else `textures\<that path>.dds`, so the mesh keeps its texture: PGPatcher skips a shape whose slot 1 points at a `textures\pbr` copy that doesn't exist.
+- **Its files go under `textures\pbr\`**, as for every PBR set. A mesh you edited by hand to name files outside that folder reads only those: to write there, give the set that path with *Whole path* ([Rename](#rename)). <!-- D:RL1 -->
 - **Every filled slot names its output path.** An empty slot 2 or 6 takes the mapped path, or else `lock_normal` / `lock_rmaos` is written. A `slotN` or lock you set yourself wins.
 - A vanilla diffuse isn't sRGB, so the mesh can look washed out; the set's info row in [Problems](GUI-Problems.md) says so. It works with PGPatcher 2.3.1 and Community Shaders (confirmed by the owner). <!-- D:HL7 -->
 - On another target the set stays "PBR, no JSON", and its badge says "PBR set (no JSON on this target)".

@@ -159,6 +159,7 @@ fn a_left_out_set_is_named_only_for_an_unmatched_entry() {
             cfg: e.check(req.clone()).unwrap().export(),
             location: d.path().join("out"),
             scanned: false,
+            pbr_only: Default::default(),
         };
         let before = get(Row::LeftOutNames);
         let s = engine::also::run_also(

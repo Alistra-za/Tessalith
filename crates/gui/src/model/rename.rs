@@ -493,7 +493,7 @@ fn output_rows(
         .keys
         .iter()
         .filter_map(|id| index.get(&fold_id(id)).copied())
-        .filter(|&i| views[i].prefix.is_none() && views[i].pbr)
+        .filter(|&i| views[i].prefix.is_none() && views[i].own_prefix)
         .collect();
     let unrenamed = (!refused.is_empty()).then(|| {
         let u: Vec<SetView> = views

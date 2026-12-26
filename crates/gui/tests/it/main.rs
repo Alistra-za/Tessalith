@@ -256,6 +256,8 @@ mod partial_export;
 mod pbr_bc5_pickers;
 #[path = "../pbr_export.rs"]
 mod pbr_export;
+#[path = "../pbr_folder.rs"]
+mod pbr_folder;
 #[path = "../pbr_landscape.rs"]
 mod pbr_landscape;
 #[path = "../pbr_members.rs"]

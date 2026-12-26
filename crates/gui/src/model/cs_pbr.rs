@@ -436,7 +436,7 @@ impl AppModel {
     }
 
     /// One undoable, JSON-only edit of the sets document (design §3; nothing is planned, DECISIONS P7, except when a
-    /// texture-set block comes or goes: Note BM4).
+    /// texture-set block comes or goes: Note BM4, and when its statics move the set's files: Note RL2).
     fn cs_edit(
         &mut self,
         set: &str,
@@ -448,12 +448,20 @@ impl AppModel {
             return;
         }
         let s = set.to_string();
-        let txst = super::sets::cs_txst_sets(self);
+        let never = |m: &Self| {
+            let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+            let block = entries.iter().find(|e| same_id(&e.id, set));
+            let block = block.and_then(|e| e.cs_txst.as_ref());
+            block.is_some_and(|b| b.statics == Statics::Never)
+        };
+        let (txst, was_never) = (super::sets::cs_txst_sets(self), never(self));
         self.edit_docs(label, merge, false, move |_, d| f(d, &s));
         // Note BM: a texture-set block that comes or goes is shader-pick input, so that edit plans again.
         if super::sets::cs_txst_sets(self) != txst {
             // A sets-document edit: no partial plan.
             self.replan_after_edit(false);
+        } else if never(self) != was_never {
+            self.replan_if_unsettled();
         }
     }
 

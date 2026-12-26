@@ -469,8 +469,11 @@ pub struct SetView {
     /// sets get no PGPatcher JSON); the engine's PBR follow-ons still use [`is_pbr_diffuse`].
     pub pbr: bool,
     /// Note HL5: the set is written as a PGPatcher JSON entry: `pbr`, or a PBR-picked set with no `pbr_albedo`
-    /// (not a skin or shared set). `pbr` still names the prefix owner.
+    /// (not a skin or shared set).
     pub json: bool,
+    /// Note RL: the set's own files are written under `prefix` on Community Shaders: a set with a PBR albedo, and one
+    /// without that has an entry and whose files no mapping and no `output_name` places.
+    pub own_prefix: bool,
     /// Note HL5: what `derived_match` came from.
     pub match_from: Option<MatchFrom>,
     /// The diffuse resolves to `skin_albedo`: an Advanced skin set (no JSON, the skin card, AG90).
@@ -859,6 +862,7 @@ impl SetView {
             slots: BTreeMap::new(),
             pbr: false,
             json: false,
+            own_prefix: false,
             match_from: None,
             skin: false,
             shared: false,
@@ -2269,10 +2273,23 @@ pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: 
 /// `v` with the match and the output prefix it derives from its diffuse once that is read as `read`.
 fn view_read_as(mut v: SetView, read: &str) -> SetView {
     set_match(&mut v, Some(read));
-    let prefix = prefix_of(&v.settings, v.derived_match.as_deref().unwrap_or(""));
+    set_prefix(&mut v);
+    v
+}
+
+/// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked
+/// (Note RL2): a scan that ends must not move files.
+fn set_prefix(v: &mut SetView) {
+    let derived = v.derived_match.as_deref().unwrap_or("");
+    let no_entry = |v: &SetView| {
+        let txst = v.cs_block(super::cs_pbr::Kind::Txst);
+        txst.is_some_and(|b| b.statics == super::cs_pbr::Statics::Never)
+            || crate::pgp::prefix::matches_nothing(&v.settings, derived)
+    };
+    v.own_prefix = v.pbr || (v.json && v.txst.is_none() && v.output_name.is_none() && !no_entry(v));
+    let prefix = prefix_of(&v.settings, derived);
     v.prefix_error = prefix.as_ref().err().map(|e| e.0.clone());
     v.prefix = prefix.ok();
-    v
 }
 
 /// `views` with `proposed`, whose diffuse is read as `read`, in the place of its set, in the order the next plan gives
@@ -2314,7 +2331,7 @@ fn finish_view(m: &AppModel, v: &mut SetView) {
     let st = diffuse
         .and_then(|i| i.job.as_ref())
         .map(|j| j.profile.subtype);
-    // AG90: everything that reads `pbr` is PGPatcher JSON (entries, blocks, pitfalls, prefixes, ownership, rename).
+    // AG90: everything that reads `pbr` is PGPatcher JSON.
     v.pbr = st == Some(Subtype::PbrAlbedo);
     v.skin = st == Some(Subtype::SkinAlbedo);
     v.shared = is_shared(v, &m.suffix_aliases);
@@ -2337,10 +2354,7 @@ fn finish_view(m: &AppModel, v: &mut SetView) {
         crate::pgp::settings::grass_view(&mut v.settings);
     }
     set_match(v, diffuse.map(|i| read_name(m, i)).as_deref());
-    match prefix_of(&v.settings, v.derived_match.as_deref().unwrap_or("")) {
-        Ok(p) => v.prefix = Some(p),
-        Err(e) => v.prefix_error = Some(e.0),
-    }
+    set_prefix(v);
     // Output files shows the plan's exact spelling, which view_reads compares even for equivalent paths.
     v.outputs.clear();
     for (kind, fill) in &v.slots {
@@ -2508,8 +2522,9 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
     }
 }
 
-/// For each used output item: (item, the ids of the sets using it in display order) → the owner id, the first PBR
-/// set among them (spec §3.3); `None` when no user is a PBR set.
+/// For each used output item: (item, the ids of the sets using it in display order) → the owner id, the first set among
+/// them whose prefix may name it (spec §3.3), or `None`. A set with a PBR albedo names a file it borrows too; one
+/// without names only its own (Note RL3), so a map borrowed from a set that isn't PBR stays where that set reads it.
 type Ownership = Vec<((String, Vec<String>), Option<String>)>;
 
 fn owners(views: &[SetView]) -> Ownership {
@@ -2525,17 +2540,21 @@ fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool) -> Ownership {
                 if !keep(item) {
                     continue;
                 }
+                let own = matches!(f, SlotFill::Own { .. });
                 users
                     .entry(item.to_string())
                     .or_default()
-                    .push((v.id.clone(), v.pbr));
+                    .push((v.id.clone(), v.pbr || (v.own_prefix && own)));
             }
         }
     }
     users
         .into_iter()
         .map(|(item, us)| {
-            let owner = us.iter().find(|(_, pbr)| *pbr).map(|(id, _)| id.clone());
+            let owner = us
+                .iter()
+                .find(|(_, names)| *names)
+                .map(|(id, _)| id.clone());
             ((item, us.into_iter().map(|(id, _)| id).collect()), owner)
         })
         .collect()
@@ -2696,7 +2715,7 @@ pub(super) fn plan_outputs(
 }
 
 /// F3b D2: the explicit path of every output of each set with an `output_name`: the output's own folder and Skyrim
-/// suffix, the new base name. A PBR set on CS is left out (its prefix and PGPatcher `rename` name its outputs), and
+/// suffix, the new base name. A PBR albedo set on CS is left out (its prefix and `rename` name its outputs), and
 /// so is a name `check_output_name` refuses (a hand edit).
 pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, PathBuf)> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();

@@ -235,6 +235,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             location: out.clone(),
             // The CLI reads no scan (TA13, TA18), so no env `_m` is written.
             scanned: false,
+            pbr_only: Default::default(),
         };
         let roots: Vec<PathBuf> = project_name(&req.inputs)
             .map(|name| folders(&spec, &name))

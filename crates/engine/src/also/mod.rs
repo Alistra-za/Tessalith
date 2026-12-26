@@ -25,6 +25,7 @@ use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
 use crate::publish::{observe, publish, NotWritten, NotWrittenReason, Outcome, Written};
 use crate::session::AnalysisCache;
+use crate::sets::OutputKey;
 use crate::shader::{assign, MapRole, MemberMap, Shader};
 use crate::unmade::{files_of, Unmade, Why};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -47,6 +48,9 @@ pub struct AlsoSpec {
     pub location: PathBuf,
     /// The mesh votes were read (TA13).
     pub scanned: bool,
+    /// Note RL4: the `output_paths` the PBR folder alone takes. Vanilla and CM write these files where they would be
+    /// without them. The CLI has none.
+    pub pbr_only: BTreeSet<OutputKey>,
 }
 
 /// A PBR set's fate in Vanilla and CM that the report lists (a skipped set, ...).
@@ -1285,6 +1289,7 @@ fn run_phases(
             r.target = Some(Target::Vanilla);
             r.set_export(folders[i].clone());
             r.skip_root = Some(spec.location.clone());
+            r.output_paths.retain(|k, _| !spec.pbr_only.contains(k));
             rebase_write_only(&mut r, &pbr_req.output_root);
             // P10: the low-detail check runs once, in the PBR phase.
             r.low_detail = LowDetailMode::Off;

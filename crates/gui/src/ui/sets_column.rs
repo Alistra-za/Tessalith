@@ -3351,7 +3351,7 @@ fn pill(
                         });
                     }
                     if let Some(map) = &v.txst {
-                        record_line(ui, v, map, model.renames_outputs(v));
+                        record_line(ui, v, map, model.record_ignored(v));
                     }
                     // Note HP: the rects a badge's hit area must keep clear of: the combo, then every chip and tile.
                     let mut fixed: Vec<egui::Rect> = vec![];
@@ -4070,7 +4070,7 @@ fn menu(
         .is_some_and(|d| d.target_mod().is_some());
     let why_not = if model.known.records.is_empty() && !has_target {
         Some("Scan your mods first")
-    } else if model.renames_outputs(v) && !has_target {
+    } else if model.record_ignored(v) && !has_target {
         Some("PGPatcher PBR sets name their outputs in the JSON; use Rename outputs")
     } else {
         None
@@ -4793,7 +4793,7 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
         .iter()
         .find(|v| engine::sets::same_id(&v.id, id))
         .map_or((false, false), |v| {
-            (model.renames_outputs(v), v.txst.is_some())
+            (model.record_ignored(v), v.txst.is_some())
         });
     let off = |p: &TargetPick| ignored && matches!(p, TargetPick::Record(_));
     let can_map = sel.as_ref().is_some_and(|p| !off(p));

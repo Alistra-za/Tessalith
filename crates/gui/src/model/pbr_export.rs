@@ -104,8 +104,7 @@ fn slots_of(
             SlotFill::Own { item } => (item, false),
             SlotFill::Empty => continue,
         };
-        // Note HL5: a no-albedo set's outputs stay at the mesh's own paths: the mapped output (a rel path under
-        // `textures`), else the file's game path.
+        // A file no explicit path places (Note RL2) is named where it is written: at its game path.
         let json_only = v.json && !v.pbr;
         let Some(it) = m.item(item) else { continue };
         let key = item_output_key(views, it);

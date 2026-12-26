@@ -58,7 +58,7 @@ fn rename_outputs_is_absent_on_a_skin_set() {
 }
 
 #[test]
-fn rename_outputs_is_absent_on_a_no_albedo_json_set() {
+fn rename_outputs_shows_on_a_no_albedo_json_set() {
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair(d.path());
     let leaf = views(&m)
@@ -71,8 +71,8 @@ fn rename_outputs_is_absent_on_a_no_albedo_json_set() {
         "the fixture is a no-albedo JSON set"
     );
     m.click_item("arch/leaf_n.png", false, false);
-    assert!(!has_outputs_entry(m.item_menu()));
-    assert!(m.rename_keys(RenameMode::Outputs).is_empty());
+    assert!(has_outputs_entry(m.item_menu()));
+    assert_eq!(m.rename_keys(RenameMode::Outputs), [leaf.id]);
     // The set with an albedo next to it still qualifies.
     m.click_item("arch/wall.png", false, false);
     assert!(has_outputs_entry(m.item_menu()));

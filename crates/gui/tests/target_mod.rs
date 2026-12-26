@@ -1205,8 +1205,8 @@ fn a_no_albedo_set_without_a_mapping_keys_on_its_base_path() {
     assert_eq!(v.derived_match.as_deref(), Some(r"armor\lonely"));
     let e = entry_of(&mut m, r"armor\lonely.dds");
     assert_eq!(e["slot1"], r"textures\armor\lonely.dds");
-    assert_eq!(e["slot2"], r"textures\armor\lonely_n.dds");
-    assert_eq!(e["slot6"], r"textures\armor\lonely_rmaos.dds");
+    assert_eq!(e["slot2"], r"textures\pbr\armor\lonely_n.dds");
+    assert_eq!(e["slot6"], r"textures\pbr\armor\lonely_rmaos.dds");
 }
 
 #[test]
@@ -1558,7 +1558,7 @@ fn the_json_slots_name_where_the_files_were_written() {
         } else {
             (
                 r"armor\lonely.dds",
-                "armor",
+                r"pbr\armor",
                 "lonely_n.dds",
                 "lonely_rmaos.dds",
             )

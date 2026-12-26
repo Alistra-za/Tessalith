@@ -115,7 +115,7 @@ pub(super) fn record_outputs(
         let Some(v) = views.iter().find(|v| same_id(&v.id, &e.id)) else {
             continue;
         };
-        if m.renames_outputs(v) {
+        if m.record_ignored(v) {
             continue;
         }
         let base = txst.base.as_deref().zip(defaults.as_ref());
@@ -896,9 +896,14 @@ impl AppModel {
         })
     }
 
-    /// Whether `v` renames its outputs (Note HJ1) and the plan ignores its mapping: a PGPatcher PBR set on Community
-    /// Shaders names its outputs in the JSON (`record_entries`, the menus, the picker and the record rows all ask this).
+    /// Whether `v` renames its outputs (Note HJ1): a PGPatcher PBR set on Community Shaders whose prefix names them.
     pub fn renames_outputs(&self, v: &SetView) -> bool {
+        v.own_prefix && self.target == Target::Cs
+    }
+
+    /// Whether the plan ignores a mapping of `v` (Note HG8i): on Community Shaders its PBR albedo places its files. A PBR
+    /// set without one takes a mapping, though it renames its outputs until it has one (Note RL2).
+    pub fn record_ignored(&self, v: &SetView) -> bool {
         v.pbr && self.target == Target::Cs
     }
 
@@ -910,7 +915,7 @@ impl AppModel {
         let (Some(v), Some(root)) = (self.view_of(set), self.root.as_deref()) else {
             return vec![];
         };
-        let off = self.renames_outputs(&v);
+        let off = self.record_ignored(&v);
         v.members
             .iter()
             .filter_map(|k| self.item(k))
@@ -972,7 +977,7 @@ impl AppModel {
         let (Some(t), Some(root)) = (self.target(), self.root.as_deref()) else {
             return vec![];
         };
-        let txst = self.stored_txst(&v.id).filter(|_| !self.renames_outputs(v));
+        let txst = self.stored_txst(&v.id).filter(|_| !self.record_ignored(v));
         let defaults = txst
             .as_ref()
             .is_some_and(TxstMap::is_base)

@@ -144,14 +144,17 @@ fn gone_rows(m: &AppModel) -> Vec<Problem> {
     problems(m).iter().filter(of).cloned().collect()
 }
 
-/// The owner's set: no diffuse, its own RMAOS in slot 8. Picked and typed, while its files are under `textures\pbr\` (a
-/// borrowed albedo puts them there) and while they are not, through a move out and back, undo and redo.
+/// The owner's set: no diffuse, its own RMAOS in slot 8. Picked and typed, while its files are under `textures\pbr\` and
+/// while a whole path keeps them out of it, through a move out and back, undo and redo.
 #[test]
 fn a_slot_that_names_the_sets_own_rmaos_follows_it_out_of_pbr_and_back() {
     for typed in [false, true] {
         let d = tempfile::tempdir().unwrap();
         let mut m = eye(d.path());
-        borrow(&mut m, STEEL, 1, Some(PLATE));
+        let place = |m: &mut AppModel, at: Option<&str>| {
+            m.set_output_name(STEEL, at).unwrap();
+            settle(m);
+        };
         let under = game(&m, PACK);
         assert!(under.starts_with(r"textures\pbr\"), "premise: {under}");
         if typed {
@@ -160,7 +163,7 @@ fn a_slot_that_names_the_sets_own_rmaos_follows_it_out_of_pbr_and_back() {
             pick(&mut m, STEEL, 8, PACK);
         }
         follows(&m, STEEL, 8, PACK, "at once");
-        borrow(&mut m, STEEL, 1, None);
+        place(&mut m, Some(r"armor\steel"));
         let out = game(&m, PACK);
         assert!(!out.contains("pbr"), "premise: moved out: {out}");
         follows(&m, STEEL, 8, PACK, "moved out");
@@ -175,7 +178,7 @@ fn a_slot_that_names_the_sets_own_rmaos_follows_it_out_of_pbr_and_back() {
         m.redo();
         settle(&mut m);
         follows(&m, STEEL, 8, PACK, "redone");
-        borrow(&mut m, STEEL, 1, Some(PLATE));
+        place(&mut m, None);
         follows(&m, STEEL, 8, PACK, "moved back");
     }
 }
@@ -384,7 +387,8 @@ fn a_linked_slot_follows_an_output_name_a_mapping_and_a_recipe() {
 #[test]
 fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
     let (first, one, two) = ("textures/a/first", "textures/b/one", "textures/c/two");
-    let lend = "[sets.borrow]\nslot6 = \"textures/armor/steel\"";
+    let (lender, pack) = ("textures/d/lender", "textures/d/lender_rmaos");
+    let lend = "[sets.borrow]\nslot6 = \"textures/d/lender\"";
     let d = tempfile::tempdir().unwrap();
     let mut m = cape_project(
         d.path(),
@@ -393,26 +397,26 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
             (one, &[""], lend),
             (two, &[""], lend),
             (HELM, &[""], ""),
-            (STEEL, PARTS, ""),
+            (lender, PARTS, ""),
         ],
     );
-    pick(&mut m, HELM, 8, PACK);
-    let before = game(&m, PACK);
+    pick(&mut m, HELM, 8, pack);
+    let before = game(&m, pack);
     assert_eq!(before, r"textures\pbr\b\one_rmaos.dds", "premise");
     m.move_to_group(&[first.into(), two.into()], GroupTarget::New("Kit".into()))
         .unwrap();
     settle(&mut m);
     assert_eq!(m.pick_waits(), None, "no output waits for a plan");
-    assert_eq!(game(&m, PACK), r"textures\pbr\c\two_rmaos.dds");
-    follows(&m, HELM, 8, PACK, "grouped");
+    assert_eq!(game(&m, pack), r"textures\pbr\c\two_rmaos.dds");
+    follows(&m, HELM, 8, pack, "grouped");
     m.ungroup("Kit").unwrap();
     settle(&mut m);
-    assert_eq!(game(&m, PACK), before);
-    follows(&m, HELM, 8, PACK, "ungrouped");
+    assert_eq!(game(&m, pack), before);
+    follows(&m, HELM, 8, pack, "ungrouped");
     assert!(m.reorder_set(two, 0));
     settle(&mut m);
-    assert_eq!(game(&m, PACK), r"textures\pbr\c\two_rmaos.dds");
-    follows(&m, HELM, 8, PACK, "the second user moved up");
+    assert_eq!(game(&m, pack), r"textures\pbr\c\two_rmaos.dds");
+    follows(&m, HELM, 8, pack, "the second user moved up");
 }
 
 /// An edit that asked for no plan can leave the plan out of date with none running. A slot write is refused then, and
@@ -908,8 +912,9 @@ fn a_typed_path_two_files_share_stays_text_and_a_pick_names_its_own() {
         d.path(),
         &[
             (HELM, &["", "_n"], ""),
-            (east, &["_f"], ""),
-            (west, &["_f"], ""),
+            // With no entry their files stay under their own mod.
+            (east, &["_f"], "match1 = \"\""),
+            (west, &["_f"], "match1 = \"\""),
         ],
     );
     let (e, w) = (format!("{east}_f.png"), format!("{west}_f.png"));
@@ -1260,7 +1265,7 @@ fn a_slot_links_to_any_file_its_own_set_writes() {
     let pack = pack_of(&m, STEEL);
     pick(&mut m, STEEL, 8, &pack);
     let h = harness(m, STEEL);
-    h.get_by_label_contains("steel_rmaos.dds · from this set");
+    h.get_by_label_contains("iron_rmaos.dds · from this set");
 }
 
 /// With no other file to link to, the entry is off with its reason.
@@ -1275,8 +1280,9 @@ fn a_set_that_writes_nothing_offers_no_own_file() {
     assert_eq!(e.disabled.as_deref(), Some("this set writes no file"));
 }
 
-const WRONG: &str = r"textures\pbr\armor\steel_rmaos.dds";
-const RIGHT: &str = r"textures\armor\steel_rmaos.dds";
+/// Where `STEEL`'s RMAOS is not (it was, before Note RL), and where it is.
+const WRONG: &str = r"textures\armor\steel_rmaos.dds";
+const RIGHT: &str = r"textures\pbr\armor\steel_rmaos.dds";
 
 /// Problems rows about a slot path nothing is at.
 pub(crate) fn no_file_rows(m: &AppModel) -> Vec<String> {
@@ -1414,7 +1420,7 @@ fn a_path_nothing_is_at_is_a_warning_only_with_proof() {
     )];
     assert_eq!(rows(&mut m, true, &[]), warned);
     assert_eq!(rows(&mut m, true, &[(&wrong, &bsa, true)]), [""; 0]);
-    std::fs::create_dir_all(other.join("textures/pbr/armor")).unwrap();
+    std::fs::create_dir_all(other.join("textures/armor")).unwrap();
     std::fs::write(other.join(&wrong), b"theirs").unwrap();
     assert_eq!(rows(&mut m, true, &[(&wrong, &other, false)]), [""; 0]);
     let h = harness(m, STEEL);
