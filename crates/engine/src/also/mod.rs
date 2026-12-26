@@ -1512,19 +1512,30 @@ fn run_phases(
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record, which the run judges by the twin's record
-                // and job when it is already a copy of a kept twin (Notes NS20, PC5).
+                // and job when it is already a copy of a kept twin (Notes NS20, PC5). So is a current twin that an encode
+                // wouldn't write today (Note RE8).
                 let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
-                if let Currency::Kept { older_encode, .. } = now {
-                    if keeps_copy(older_encode) && e.output_sha256.is_some() {
-                        let twin = ResolvedJob {
-                            output: j.output.clone(),
-                            ..(*t).clone()
-                        };
-                        let kept = &mut vplan.kept_twins.0;
-                        kept.insert(j.output.clone(), (e.clone(), twin));
-                    }
+                // Only a texture without mips can have such a size, so no other twin is opened here. One that can't be
+                // read is the copy's to report.
+                let outdated = || {
+                    crate::resize::pot_exempt(&t.profile)
+                        && crate::load::image_size(&t.output)
+                            .is_ok_and(|dims| !crate::resize::loads(dims, &t.profile))
+                };
+                let kept = match now {
+                    Currency::Kept { older_encode, .. } => Some(older_encode),
+                    Currency::Current => outdated().then_some(false),
+                    Currency::Stale => None,
+                };
+                if kept.is_some_and(keeps_copy) && e.output_sha256.is_some() {
+                    let twin = ResolvedJob {
+                        output: j.output.clone(),
+                        ..(*t).clone()
+                    };
+                    let twins = &mut vplan.kept_twins.0;
+                    twins.insert(j.output.clone(), (e.clone(), twin));
                 }
-                (now == Currency::Current && !own_stands(&j)).then(|| Copy {
+                (now == Currency::Current && kept.is_none() && !own_stands(&j)).then(|| Copy {
                     job: j.clone(),
                     twin: e.clone(),
                     twin_output: t.output.clone(),

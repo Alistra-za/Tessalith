@@ -62,6 +62,11 @@ pub(crate) fn target_dims_with(dims: (u32, u32), p: &Profile, exempt: bool) -> (
     }
 }
 
+/// Whether Direct3D 11 loads a `dims` texture of `p`'s format (Note RM1). An output of 3.6 or earlier can have another size.
+pub(crate) fn loads(dims: (u32, u32), p: &Profile) -> bool {
+    !p.format.is_block() || (dims.0 % 4, dims.1 % 4) == (0, 0)
+}
+
 /// Whether [`target_dims`] rounds a `dims` source up to the multiple of 4 its block format needs (Note RM1).
 pub(crate) fn is_block_aligned(dims: (u32, u32), p: &Profile) -> bool {
     target_dims(dims, p) != unaligned_dims(dims, p, pot_exempt(p))

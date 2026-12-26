@@ -561,10 +561,13 @@ struct Made {
 }
 
 impl Made {
-    /// `None` when the donor's file or record cannot say all of it.
-    fn copied(donor: Donor) -> Option<Made> {
+    /// `None` when the donor's file or record cannot say all of it, or when an encode of `p` would write another size.
+    fn copied(donor: Donor, p: &Profile) -> Option<Made> {
         let head = &donor.bytes[..donor.bytes.len().min(DDS_HEADER_MAX)];
         let dds = read_dds_header(head, donor.bytes.len() as u64).ok()?;
+        if !crate::resize::loads((dds.width, dds.height), p) {
+            return None;
+        }
         let text = |k: &str| donor.record.raw.get(k)?.as_str().map(str::to_owned);
         Some(Made {
             dims: (dds.width, dds.height),
@@ -801,7 +804,7 @@ pub fn process_file(
     stop()?;
     let copy = donors
         .and_then(|d| d.find(job, &profile_sha256, &source_sha256, &sources, cancel))
-        .and_then(Made::copied);
+        .and_then(|donor| Made::copied(donor, p));
     stop()?;
     let decode = copy.is_none() || validated || (detail && low_detail_profile_eligible(p));
     let prep = decode

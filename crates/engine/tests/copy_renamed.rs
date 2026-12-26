@@ -826,3 +826,40 @@ fn the_records_are_indexed_once_and_only_for_a_missing_output() {
     assert_eq!(builds(forced), 0, "a dry run reads no record");
     assert_eq!(builds(request(d)), 1, "three names, one index");
 }
+
+/// Makes the 32x32 file of `rel` and its record what 3.6 left for a 30x30 source: the same blocks under that size.
+fn as_3_6_with_its_own_size(dir: &Path, rel: &str) {
+    let mut bytes = read(dir, rel);
+    for at in [12, 16] {
+        assert_eq!(bytes[at..at + 4], 32u32.to_le_bytes(), "premise");
+        bytes[at..at + 4].copy_from_slice(&30u32.to_le_bytes());
+    }
+    std::fs::write(out(dir, rel), &bytes).unwrap();
+    let stamp = serde_json::to_value(SourceStamp::of(&out(dir, rel))).unwrap();
+    edit_record(dir, rel, |v| {
+        v["engine_version"] = "3.6.0".into();
+        v["output_sha256"] = sha256_hex(&bytes).into();
+        v["output_stamp"] = stamp.clone();
+    });
+}
+
+/// Note RM1: 3.6 wrote a block-compressed texture without mips at any size, and Direct3D 11 loads only a multiple of 4.
+#[test]
+fn a_file_direct3d_refuses_is_not_copied() {
+    let d = tempfile::tempdir().unwrap();
+    let req = || set(request(d.path()), &["mips.levels=none"]);
+    let source = put(d.path(), "textures/a/bake_1001_n.png", 1);
+    let small = image::open(&source).unwrap().crop_imm(0, 0, 30, 30);
+    small.save(&source).unwrap();
+    assert_eq!(run(req()).0.converted, 1);
+    as_3_6_with_its_own_size(d.path(), OLD);
+    let (s, _) = run(req());
+    assert_eq!((s.converted, s.up_to_date), (0, 1), "the old file stays");
+    rename(
+        d.path(),
+        "textures/a/bake_1001_n.png",
+        "textures/a/head_n.png",
+    );
+    let next = req();
+    assert_encoded(vec![("30x30", d, next)]);
+}
