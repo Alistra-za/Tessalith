@@ -19,19 +19,19 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC, RG
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO
-- GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RH, RG, KK, KL, KM, KN
+- GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RH, RG, KK, KL, KM, KN, KP
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RH, RF, RG, KI
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI
 - modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4273,3 +4273,25 @@ Backlog item of SDC Main's review ("Old names", t2 F12). The question is an agen
 - **KO3 After a lost graphics device nobody can be asked:** the edit is saved if it can be, then the app restarts as before (Note DN).
 - Closed edits that wait for an export are not asked about: a session only ends when its edits are saved.
 - Tests: `closing_the_window_asks_when_a_nif_edit_cannot_be_saved`, `a_close_during_a_waiting_project_switch_keeps_its_reason`. KO3 has none.
+
+## Note KP - Heat haze is not drawn (owner, 2026-12-25)
+
+The owner approved hiding the purple card over campfires, with a note that names it.
+
+- **KP1 A lighting shape with the Refraction flag (SLSF1 bit 15) is not drawn** in the 3D view and in `render`, and the view isn't framed by it. In game it only bends what is behind it. All 332 vanilla shapes with the flag have a distortion pattern as their texture. A note names each at load.
+- **KP2 Fire Refraction (bit 16) alone hides nothing:** vanilla has it on Windhelm walls and fire atronachs.
+- It goes the way of a PGPatcher `delete` (`ShapeStatus::Hidden`), so switching the flag in the NIF editor works at once. A mesh of nothing else shows the note above the 3D view, and `render` fails with it.
+- Tests: `render3d` tests `heat_haze_is_not_drawn`, `heat_haze_is_named_and_not_framed`.
+
+## Note KQ - NIF command: vertex colours and eye data (owner, 2026-12-25)
+
+The owner asked for the vertex data that isn't 3D modelling (colours, eye data) and approved the design. UVs, normals and positions are out.
+
+- **KQ1 `set` takes `vertex_color=r,g,b`, `vertex_alpha=a`** (whole numbers from 0 to 255) **and `eye_data=sides`** or a number, for every vertex of the shapes that are meant. `nif::edit::vertex` does it.
+- **KQ2 A shape without the channel gets it:** white, alpha 255, or eye data 0, before the value goes in. A note says so.
+- **KQ3 Every description of the vertices changes together:** the shape's, its skin partition's and each part's copy. The places in it are worked out from its attributes; that gives the stored description of every vanilla shape. One that isn't so stops the file, and so do numbers that don't fit the data, or a skin beside data of its own.
+- **KQ4 Shapes that share a skin partition change together,** and the file is refused when one of them wasn't chosen or can't take the value.
+- **KQ5 `Vertex_Colors` is set with the colours but decides nothing:** the engine sets it itself (owner). So a shape is never refused because its shader is shared. `Vertex_Alpha` is left alone.
+- **KQ6 `eye_data` is only for the eye shader (type 16).** The shader builds the reflection around the left eye's centre at 0 and the right's at 1, so `sides` is 0 on the negative X side and 1 on the other, as in all 3,233 vanilla eye shapes. It is no strength of the reflection.
+- `info` doesn't show the three names: a shape has thousands of these values. `dump` shows them.
+- Tests: `nif` test `vertex`, `nif_cmd::a_whole_shape_gets_vertex_colours`. By hand on vanilla: 51,166 shapes given a colour kept every other vertex value, and `sides` gave every real eye its own bytes back.

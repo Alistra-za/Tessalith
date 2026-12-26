@@ -1,6 +1,7 @@
 //! Names and values for scripted edits: `name=value` in, a [`Step`] out (Notes KB, KD). The names [`object_fields`]
 //! prints are the names [`parse`] takes.
 use super::validate::{type_flag_errors, type_slsf2_fix};
+use super::vertex::{Channel, Eye};
 use super::{anchor_role, euler, Op, Owner, Role};
 use crate::fields::{locate, Field, Value};
 use crate::header::Header;
@@ -49,6 +50,8 @@ pub enum What {
     Rotation(String),
     /// Not for [`step`]: a new name also changes what names the block.
     Name(String),
+    /// Not for [`step`]: [`super::vertex::set`] rewrites the block.
+    Vertex(Channel),
 }
 
 /// Why a `name=value` was refused. `word` is what to look for in `known` when the name may be misspelt; both are
@@ -137,6 +140,7 @@ const OWN: [(&str, &str, bool, Takes); 13] = [
 ];
 const ROTATION: &str = "rotation";
 const NAME: &str = "name";
+const VERTEX: [&str; 3] = ["vertex_color", "vertex_alpha", "eye_data"];
 const EFFECT: &str = "BSEffectShaderProperty";
 
 /// One named field: its components in value order.
@@ -254,6 +258,27 @@ pub fn parse(text: &str) -> Result<Assignment, BadAssignment> {
             .count();
         good == n && value.split(',').count() == n
     };
+    let bytes = || -> Option<Vec<u8>> {
+        let each = value.split(',').map(|s| s.trim().parse::<u8>().ok());
+        each.collect()
+    };
+    if let Some(i) = VERTEX.iter().position(|n| is(n)) {
+        let channel = match i {
+            0 => match bytes().as_deref() {
+                Some([r, g, b]) => Channel::Color([*r, *g, *b]),
+                _ => return Err(bad("three whole numbers from 0 to 255, r,g,b")),
+            },
+            1 => match bytes().as_deref() {
+                Some([a]) => Channel::Alpha(*a),
+                _ => return Err(bad("a whole number from 0 to 255")),
+            },
+            _ => Channel::Eye(match value.eq_ignore_ascii_case("sides") {
+                true => Eye::Sides,
+                false => Eye::All(float(value).ok_or_else(|| bad("sides or a number"))?),
+            }),
+        };
+        return done(VERTEX[i], What::Vertex(channel));
+    }
     if is(ROTATION) {
         return match numbers(3) {
             true => done(ROTATION, What::Rotation(value.to_string())),
@@ -379,6 +404,7 @@ pub fn names() -> Vec<String> {
     v.extend(trailers().map(slug));
     v.extend(OWN.iter().map(|o| o.0.to_string()));
     v.extend([ROTATION, NAME].map(String::from));
+    v.extend(VERTEX.map(String::from));
     v.extend(flags().map(|(_, _, n)| format!("{FLAG}{n}")));
     v
 }
@@ -574,7 +600,9 @@ pub fn step(
             let angles = [(); 3].map(|()| angles.next().flatten().unwrap_or(0.0));
             return one(object, "Rotation", &joined(&euler::matrix(angles)));
         }
-        What::Object { .. } | What::Rotation(_) | What::Name(_) => return Err(lacks()),
+        What::Object { .. } | What::Rotation(_) | What::Name(_) | What::Vertex(_) => {
+            return Err(lacks())
+        }
         _ => {}
     }
     let Some(shape) = m.shape(object) else {
@@ -653,7 +681,12 @@ pub fn ops(
         }
         return Ok(v);
     }
-    if let What::Effect { .. } | What::Object { .. } | What::Rotation(_) | What::Name(_) = a.what {
+    if let What::Effect { .. }
+    | What::Object { .. }
+    | What::Rotation(_)
+    | What::Name(_)
+    | What::Vertex(_) = a.what
+    {
         return Err(lacks());
     }
     let at = anchor(Role::Shader).ok_or(Lacks::Shader)?;
@@ -673,7 +706,8 @@ pub fn ops(
         | What::Effect { .. }
         | What::Object { .. }
         | What::Rotation(_)
-        | What::Name(_) => unreachable!("handled above"),
+        | What::Name(_)
+        | What::Vertex(_) => unreachable!("handled above"),
         What::Flag { field, bit, on } => {
             let mask = 1 << bit;
             let word = match field {
