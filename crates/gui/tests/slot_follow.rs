@@ -1901,10 +1901,10 @@ fn an_unreadable_export_record_proves_nothing_missing() {
     assert_eq!((asked_rows(&m).len(), says(&m)), (0, vec![unchecked()]));
 }
 
-/// **Use {path}** checks again at the click: the row was drawn before a file was put at the path in Explorer, or taken
-/// away again. A row that no longer holds changes nothing and goes.
+/// **Use {path}** goes by the slot and the project alone, so the click waits for no drive: a file put back at the path
+/// meanwhile, by hand or in a mod a scan has found since, makes the link to the project's own file no less right.
 #[test]
-fn use_path_checks_again_at_the_click() {
+fn use_path_reads_no_disk_at_the_click() {
     let d = tempfile::tempdir().unwrap();
     let mut m = eye(d.path());
     type_path(&mut m, STEEL, 8, WRONG);
@@ -1912,24 +1912,14 @@ fn use_path_checks_again_at_the_click() {
     m.show_tab(BottomTab::Problems);
     let file = m.export_root().join(WRONG.replace('\\', "/"));
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    let state = |m: &AppModel| (m.sets_doc.as_ref().unwrap().text(), m.history.undo.len());
-    let before = state(&m);
     let mut h = harness(m, STEEL);
-    let named = format!("Use {RIGHT} for slot 8 of {STEEL}");
     std::fs::write(&file, b"put back").unwrap();
     h.run();
-    h.get_by_label(&named).click();
+    let stats = hot_calls(Hot::SlotFileStats);
+    h.get_by_label(&format!("Use {RIGHT} for slot 8 of {STEEL}"))
+        .click();
     h.run();
-    assert_eq!(state(h.state()), before, "nothing changed");
-    assert!(h.query_by_label(&named).is_none(), "the row is gone");
-    assert_eq!(asked_rows(h.state()), [""; 0]);
-    std::fs::remove_file(&file).unwrap();
-    // The next scan, plan or export reads the folder anew.
-    h.state_mut().replan();
-    settle(h.state_mut());
-    h.run();
-    h.get_by_label(&named).click();
-    h.run();
+    assert_eq!(hot_calls(Hot::SlotFileStats), stats, "the window's thread");
     settle(h.state_mut());
     follows(h.state(), STEEL, 8, PACK, "used");
 }
@@ -1963,6 +1953,10 @@ fn an_offer_that_changed_is_refused() {
         settle(&mut m);
         assert_eq!(text(&m), before, "{stale:?}");
     }
+    let bsa = d.path().join("Other.bsa");
+    let wrong = WRONG.replace('\\', "/");
+    scan(&mut m, d.path(), true, &[(&wrong, &bsa, true)]);
+    assert_eq!(says(&m), [""; 0], "another mod has it by now");
     assert_eq!(m.run_menu(offer(WRONG, RIGHT, PACK)), None);
     settle(&mut m);
     follows(&m, STEEL, 8, PACK, "used");

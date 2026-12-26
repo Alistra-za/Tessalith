@@ -63,8 +63,15 @@ pub type PathHints = BTreeMap<String, BTreeMap<u8, PathHint>>;
 /// A game path to look for on disk (canonical), and the folder the scan's one loose copy was in.
 type Wanted = BTreeSet<(String, Option<PathBuf>)>;
 
-/// `ViewCache::path_hints`' value: the hints, and what they need a look for.
-pub(super) type Built = (Arc<PathHints>, Arc<Wanted>);
+/// `ViewCache::path_hints`' value.
+#[derive(Clone, Default)]
+pub(super) struct Built {
+    hints: Arc<PathHints>,
+    /// The one file for each path, whatever is at the path: what **Use {path}** goes by. Their `state` says nothing.
+    offers: Arc<PathHints>,
+    /// What the hints need a look for.
+    wanted: Arc<Wanted>,
+}
 
 fn built(m: &AppModel) -> Built {
     let inner = super::bottom::problems_inner(m);
@@ -81,7 +88,7 @@ fn built(m: &AppModel) -> Built {
 
 /// The hints of the current plan, scan, export and look (built with `problems`, so an unchanged frame builds nothing).
 pub fn path_hints(m: &AppModel) -> Arc<PathHints> {
-    built(m).0
+    built(m).hints
 }
 
 /// A look is out, so nobody knows yet whether a slot path needs an answer.
@@ -91,32 +98,18 @@ pub(super) fn looking(m: &AppModel) -> bool {
     all.any(|h| h.state == PathState::Looking)
 }
 
-/// Whether what `offer` said of slot `n` of `set` when its row was drawn is still so. A row about a missing file is
-/// checked in the export, and where the scan had its one loose copy: a few files, at a click. What does not hold any more
-/// is looked for anew.
-pub(super) fn still_offered(m: &mut AppModel, set: &str, n: u8, offer: &PathHint) -> bool {
-    let (hints, wanted) = built(m);
-    let now = hints.get(set).and_then(|s| s.get(&n));
-    let holds = now.is_some_and(|h| {
+/// Whether **Use {path}** still means what `offer` said of slot `n` of `set` when its row was drawn: the slot has that
+/// path, and that file is the one of its name. Nothing is read from disk, for this runs in the window: a file that came
+/// back at the path meanwhile makes the link to one's own texture no less right.
+pub(super) fn still_offered(m: &AppModel, set: &str, n: u8, offer: &PathHint) -> bool {
+    let now = built(m).offers;
+    let now = now.get(set).and_then(|s| s.get(&n));
+    now.is_some_and(|h| {
         PathHint {
             state: offer.state.clone(),
             ..h.clone()
         } == *offer
-    });
-    if !holds {
-        return false;
-    }
-    let norm = slot_path_key(&offer.stored).replace('\\', "/");
-    let export = export_files(&output_roots(m), &m.slot_look.mods, &norm);
-    let scanned = (wanted.iter())
-        .filter(|(at, _)| *at == norm)
-        .filter_map(|(_, folder)| Some(folder.as_ref()?.join(&norm)));
-    let back = offer.problem(n).is_some()
-        && (export.into_iter().chain(scanned)).any(|p| file_at(&p) == Some(true));
-    if back {
-        m.slot_look.forget();
-    }
-    !back
+    })
 }
 
 fn file_name(path: &str) -> &str {
@@ -125,7 +118,8 @@ fn file_name(path: &str) -> &str {
 
 fn build(m: &AppModel) -> Built {
     let views = views(m);
-    let (mut out, mut wanted) = (PathHints::new(), Wanted::new());
+    let (mut hints, mut offers) = (PathHints::new(), PathHints::new());
+    let mut wanted = Wanted::new();
     let mut texts = (views.iter())
         .flat_map(|v| v.linked.iter().map(move |(n, l)| (v, *n, l)))
         .filter(|(_, _, l)| l.item.is_none() && l.broken.is_none())
@@ -156,6 +150,15 @@ fn build(m: &AppModel) -> Built {
         let Some(Some((item, now))) = one else {
             continue;
         };
+        let offer = PathHint {
+            item: item.to_string(),
+            name: file_name(now).to_string(),
+            now: now.clone(),
+            stored: l.path.clone(),
+            state: PathState::Looking,
+        };
+        let of_set = offers.entry(v.id.clone()).or_default();
+        of_set.insert(n, offer.clone());
         let norm = slot_path_key(&l.path).replace('\\', "/");
         let (scan, folder) = match m.scan_supply(&norm) {
             Supply::Unknown => (None, None),
@@ -166,27 +169,23 @@ fn build(m: &AppModel) -> Built {
             }
             Supply::Other => continue,
         };
-        let state = match m.slot_look.found.get(&norm) {
+        let found = m.slot_look.found.get(&norm).copied();
+        wanted.insert((norm, folder));
+        let state = match found {
             None => PathState::Looking,
-            Some(Found::Theirs) => {
-                wanted.insert((norm, folder));
-                continue;
-            }
+            Some(Found::Theirs) => continue,
             Some(Found::Ours) => PathState::Ours,
             Some(Found::Nothing) => scan.map_or(PathState::Unchecked, PathState::Missing),
             Some(Found::Unsure) => PathState::Unchecked,
         };
-        wanted.insert((norm, folder));
-        let hint = PathHint {
-            item: item.to_string(),
-            name: file_name(now).to_string(),
-            now: now.clone(),
-            stored: l.path.clone(),
-            state,
-        };
-        out.entry(v.id.clone()).or_default().insert(n, hint);
+        let hint = PathHint { state, ..offer };
+        hints.entry(v.id.clone()).or_default().insert(n, hint);
     }
-    (Arc::new(out), Arc::new(wanted))
+    Built {
+        hints: Arc::new(hints),
+        offers: Arc::new(offers),
+        wanted: Arc::new(wanted),
+    }
 }
 
 /// `The scan of {date}`.
@@ -226,8 +225,6 @@ struct Places {
 #[derive(Default)]
 pub(super) struct SlotLook {
     found: BTreeMap<String, Found>,
-    /// The mod folders in the export that an export wrote to.
-    mods: Vec<PathBuf>,
     /// Counts the changes of `found`: part of the hints' key.
     pub(super) rev: u64,
     places: Option<Places>,
@@ -238,16 +235,9 @@ pub(super) struct SlotLook {
     out: Option<Receiver<Answer>>,
 }
 
-type Answer = (BTreeMap<String, Found>, Vec<PathBuf>);
+type Answer = BTreeMap<String, Found>;
 
 impl SlotLook {
-    fn forget(&mut self) {
-        *self = SlotLook {
-            rev: self.rev + 1,
-            ..Default::default()
-        };
-    }
-
     pub(super) fn out(&self) -> bool {
         self.out.is_some()
     }
@@ -265,12 +255,12 @@ impl AppModel {
                 Err(TryRecvError::Disconnected) => {
                     let asked = self.slot_look.asked.iter().flat_map(|(w, ..)| w.iter());
                     let unsure = asked.map(|(norm, _)| (norm.clone(), Found::Unsure));
-                    Some((unsure.collect(), vec![]))
+                    Some(unsure.collect())
                 }
             };
-            if let Some((found, mods)) = answer {
+            if let Some(found) = answer {
                 let x = &mut self.slot_look;
-                (x.found, x.mods, x.out) = (found, mods, None);
+                (x.found, x.out) = (found, None);
                 x.rev += 1;
                 changed = true;
             }
@@ -279,7 +269,7 @@ impl AppModel {
         if self.root.is_none() || self.full_plan_pending() || self.export.running.is_some() {
             return changed;
         }
-        let (_, wanted) = built(self);
+        let wanted = built(self).wanted;
         let mo2 = &self.settings.meshes;
         let same = |(w, s): &(Arc<Wanted>, MeshesSettings)| Arc::ptr_eq(w, &wanted) && s == mo2;
         if self.slot_look.seen.as_ref().is_some_and(same) {
@@ -344,7 +334,7 @@ impl Places {
             };
             (norm.clone(), what)
         });
-        (found.collect(), mods)
+        found.collect()
     }
 
     /// The folders the game may read a loose file from: those of the scan's mods, and those the MO2 instance has by now.
