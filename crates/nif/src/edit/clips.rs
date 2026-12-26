@@ -427,9 +427,6 @@ impl Work<'_> {
             }
             return Ok((own, keys));
         }
-        if hold.is_some() || kind.is_some() || quats.is_some() {
-            return no(format!("{what}: it has axes or quaternions, not both"));
-        }
         let mut out = match before {
             Turn::Xyz(axes) => axes,
             _ if axes.iter().all(|a| a.is_some()) => Default::default(),
@@ -505,6 +502,14 @@ impl Work<'_> {
             });
             *nth += 1;
             let twice = *nth > 1;
+            if let (Some(Some(r)), false) = (&t.rotation, t.remove) {
+                let axes = r.x.is_some() || r.y.is_some() || r.z.is_some();
+                if axes && (r.hold.is_some() || r.kind.is_some() || r.keys.is_some()) {
+                    return no(format!(
+                        "{what}, rotation: it has axes or quaternions, not both"
+                    ));
+                }
+            }
             match (has, t.remove) {
                 (Some((_, spot)), true) => {
                     gone.push(spot.record);
@@ -542,7 +547,8 @@ impl Work<'_> {
                     let other = old.and_then(|(_, p)| {
                         let mut all = s.blocks.iter().enumerate();
                         let same = |r: &CtrlBlockOut| {
-                            self.h.string(r.node) == win1252(&t.node).ok().as_deref()
+                            let name = self.h.string(r.node).map(lossy);
+                            name.is_some_and(|n| n.eq_ignore_ascii_case(&t.node))
                         };
                         let moves = |i: usize| p.tracks.iter().any(|t| t.record == i);
                         all.find(|(i, r)| {
@@ -714,7 +720,7 @@ impl Work<'_> {
                 let raw = usize::try_from(i)
                     .ok()
                     .and_then(|i| self.doc.strings().get(i));
-                label(&raw.map(|r| lossy(r)).unwrap_or_default()).into_owned()
+                raw.map_or("(no text)".into(), |r| label(&lossy(r)).into_owned())
             };
             let out: Vec<String> = out
                 .take(5)
@@ -765,6 +771,13 @@ impl Work<'_> {
             self.texts(&c, &mut s, Some(times))?;
         }
         self.tracks(&c, &mut s, Some((old, at)), Some(at.manager))?;
+        if timed && old.other_tracks > 0 {
+            self.notes.push(format!(
+                "{} has {} tracks for materials, visibility or emitters; their keys keep their times",
+                label(&c.name),
+                old.other_tracks
+            ));
+        }
         if timed {
             self.outside(&c, old, &s);
         }
@@ -1116,7 +1129,10 @@ impl Work<'_> {
                 let clip = lossy(h.string(s.name).unwrap_or_default());
                 let clip = label(&clip).into_owned();
                 let moves = s.blocks.iter().any(|r| {
-                    h.string(r.node) == Some(name) && h.string(r.ctrl_type) == Some(TRANSFORM)
+                    let of = h
+                        .string(r.node)
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name));
+                    of && h.string(r.ctrl_type) == Some(TRANSFORM)
                 });
                 if moves { &mut with } else { &mut without }.push(clip);
             }

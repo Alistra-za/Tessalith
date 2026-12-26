@@ -1259,6 +1259,22 @@ fn text_keys_that_stay_outside_are_told() {
     assert_eq!(list[1].1, None);
     list.insert(1, (Num(0.5), Some("Sound: Slam".into())));
     assert_eq!(export_of(&done(&mute, f.clips.clone()).bytes), f);
+    let got = told(&done(&mute, vec![clip("Open", Some(1.0), vec![])]));
+    assert_eq!(
+        got,
+        ["Open has text keys outside of 0 to 1: (no text) at 1.5"]
+    );
+    // Nor do old times that fall stop a new key, and a new one can't fall behind them.
+    let at = header(&b).offsets()[text] + 8;
+    let mut falls = b.clone();
+    falls[at..at + 4].copy_from_slice(&1.75f32.to_le_bytes());
+    let mut f = export_of(&falls);
+    let list = f.clips[0].text_keys.as_mut().unwrap();
+    assert_eq!([list[0].0 .0, list[1].0 .0], [1.75, 1.5]);
+    list.insert(2, (Num(1.6), Some("Sound: Slam".into())));
+    assert_eq!(export_of(&done(&falls, f.clips.clone()).bytes), f);
+    f.clips[0].text_keys.as_mut().unwrap()[2].0 = Num(1.4);
+    assert!(refused(&falls, f.clips.remove(0)).contains("before the one above it"));
 }
 
 #[test]
@@ -1518,8 +1534,7 @@ fn a_made_file_is_not_slow() {
 }
 
 #[test]
-fn a_manager_among_two_stays() {
-    // An empty place in the list of the manager is no clip.
+fn an_empty_place_in_the_list_is_no_clip() {
     let b = done(&moving(&[]), both()).bytes;
     let at = header(&b).offsets()[blocks(&b, "NiControllerManager")[0]] + 26 + 1 + 4;
     let mut gap = b.clone();
@@ -1528,6 +1543,131 @@ fn a_manager_among_two_stays() {
     let c = clip("Close", None, vec![turns("Post", 1.0, 1.0)]);
     let got = done_twice(&gap, vec![c]);
     assert_eq!(export_of(&got.bytes).clips[0].tracks.len(), 2);
+}
+
+/// The game has no such file.
+#[test]
+fn a_manager_among_two_stays() {
+    let b = done(&moving(&[]), both()).bytes;
+    let h = header(&b);
+    let mut doc = nif::write::NifDoc::open(&b).unwrap();
+    // A second manager behind the first and its target list, with one clip.
+    let own = blocks(&b, "NiControllerSequence")[1];
+    let second = h.sizes.len() as i32;
+    let mut s = read_sequence_out(&h, &b, own).unwrap();
+    (s.name, s.manager) = (doc.string(b"Slam").unwrap(), second);
+    let first = blocks(&b, "NiControllerManager")[0];
+    let mut m = read_manager(&h, &b, first).unwrap();
+    (m.ctrl.next, m.sequences) = (-1, vec![second + 1]);
+    let body = nif::clips::encode_manager(&m).unwrap();
+    doc.append(b"NiControllerManager", body).unwrap();
+    let body = nif::clips::encode_sequence(&s).unwrap();
+    doc.append(b"NiControllerSequence", body).unwrap();
+    let list = blocks(&b, "NiMultiTargetTransformController")[0] as u32;
+    doc.patch(list, 0, &second.to_le_bytes()).unwrap();
+    let b = doc.bytes();
+    assert_eq!(export_of(&b).clips.len(), 3);
+    let gone = Clip {
+        remove: true,
+        ..clip("Slam", None, vec![])
+    };
+    assert!(refused(&b, gone).contains("the file has another one"));
+    // The one with a clip left can lose the other.
+    let gone = Clip {
+        remove: true,
+        ..clip("Open", None, vec![])
+    };
+    assert_eq!(export_of(&done_twice(&b, vec![gone]).bytes).clips.len(), 2);
+}
+
+#[test]
+fn a_palette_that_has_a_name_twice_is_put_right_in_both() {
+    let b = done(&moving(&[]), vec![both().remove(0)]).bytes;
+    let at = blocks(&b, "NiDefaultAVObjectPalette")[0];
+    let (scene, mut all) = read_palette(&header(&b), &b, at).unwrap();
+    all[2] = (b"POST".to_vec(), -1);
+    all.push((b"Post".to_vec(), 1));
+    let mut doc = nif::write::NifDoc::open(&b).unwrap();
+    doc.set_block(at as u32, nif::clips::encode_palette(scene, &all).unwrap());
+    let c = clip("Open", None, vec![turns("Post", 1.0, 1.0)]);
+    let got = palette(&done(&doc.bytes(), vec![c]).bytes);
+    assert_eq!(got[2..], [("POST".to_string(), 3), ("Post".to_string(), 3)]);
+}
+
+#[test]
+fn other_tracks_and_a_new_range_are_told() {
+    let b = managed_clip();
+    let c = export_of(&b).clips.remove(0);
+    let got = done_twice(&b, vec![clip(&c.name, Some(0.5), vec![])]);
+    let want = format!(
+        "{} has {} tracks for materials, visibility or emitters; their keys keep their times",
+        c.name, c.other_tracks
+    );
+    assert_eq!(told(&got), [want]);
+}
+
+#[test]
+fn a_held_rotation_beside_axes_is_refused() {
+    let b = done(
+        &sliding(),
+        vec![clip("Open", None, vec![turns("Door", 2.0, 1.0)])],
+    )
+    .bytes;
+    let mut c = export_of(&b).clips.remove(0);
+    let Some(Some(r)) = &mut c.tracks[0].rotation else {
+        panic!()
+    };
+    r.hold = Some([1.0, 0.0, 0.0, 0.0].map(Num));
+    assert!(refused(&b, c).contains("axes or quaternions, not both"));
+}
+
+#[test]
+fn a_name_in_other_letters_is_the_same_node() {
+    let at = || slides(1, &[(0.0, 1.0)]);
+    let b = moving(&[
+        ("Open", one("DOOR", ALONE, at())),
+        ("Close", one("Post", ALONE, at())),
+    ]);
+    let c = clip("Close", None, vec![turns("Door", 2.0, 1.0)]);
+    assert_eq!(told(&done(&b, vec![c])), Vec::<String>::new());
+    // A path of the node, in other letters.
+    let mut b = b;
+    let at = header(&b).offsets()[blocks(&b, "NiControllerSequence")[0]] + 12;
+    b[at..at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+    let c = clip("Open", None, vec![turns("Door", 2.0, 1.0)]);
+    assert!(refused(&b, c).contains("a track of a kind"));
+}
+
+#[test]
+fn notes_stay_short() {
+    let names: Vec<String> = (0..12)
+        .map(|i| format!("{i}{}", "x".repeat(1000)))
+        .collect();
+    let all = names
+        .iter()
+        .map(|n| clip(n, Some(1.0), vec![turns("Door", 1.0, 1.0)]));
+    let mut b = done(&moving(&[]), all.collect()).bytes;
+    let half = names
+        .iter()
+        .take(6)
+        .map(|n| clip(n, None, vec![turns("Post", 1.0, 1.0)]));
+    let c = done(&b, half.collect());
+    assert_eq!(told(&c).len(), 1);
+    let note = &told(&c)[0];
+    assert!(note.len() < 3_000, "{}", note.len());
+    // Five clips on each side.
+    assert_eq!(note.matches(", ").count(), 9);
+    b = c.bytes;
+    let sounds = (0..12).map(|i| (Num(0.5 + i as f32 / 100.0), Some(format!("Sound: {i}"))));
+    let c = Clip {
+        text_keys: Some(sounds.collect()),
+        ..clip(&names[0], None, vec![])
+    };
+    let c = done(
+        &done(&b, vec![c]).bytes,
+        vec![clip(&names[0], Some(0.25), vec![])],
+    );
+    assert_eq!(told(&c)[0].matches("Sound: ").count(), 5, "{}", told(&c)[0]);
 }
 
 /// Each file of the game with clips: its own export changes no byte, and a clip that is taken out and made again from
