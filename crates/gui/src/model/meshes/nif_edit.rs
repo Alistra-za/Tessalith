@@ -4299,7 +4299,7 @@ impl MeshesModel {
             e.anim_last = now;
         }
         let in_game = self.edit.as_ref().is_some_and(|e| e.in_game.is_some());
-        let shown = self.v3.look.effects;
+        let shown = self.v3.draws_effects();
         let range = match self.edit.as_ref() {
             Some(e) if shown && !e.solo && e.has_particles() && !e.anim_invalid() => {
                 Some(e.anim_range().unwrap_or(PARTICLES_RANGE))

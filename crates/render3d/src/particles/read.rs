@@ -502,7 +502,7 @@ fn system(
                 | "NiPSysRotationModifier"
                 | "BSPSysSubTexModifier"
         );
-        if plain && on == Curve::from(0.0) {
+        if plain && !ever(&on) {
             continue;
         }
         let force = |push| Force {

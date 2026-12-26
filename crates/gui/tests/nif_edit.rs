@@ -11304,6 +11304,10 @@ fn particles_play_with_the_clip_clock() {
     m.tick_anim(0.0);
     assert_eq!(m.v3.clock, None);
     m.v3.look.effects = true;
+    m.v3.set_debug(sdc_gui::model::viewport3d::DebugView::Normals);
+    m.tick_anim(0.0);
+    assert_eq!(m.v3.clock, None, "a debug view draws no particles");
+    m.v3.set_debug(sdc_gui::model::viewport3d::DebugView::Lit);
     m.edit.as_mut().unwrap().solo = true;
     m.tick_anim(0.0);
     assert_eq!(m.v3.clock, None);

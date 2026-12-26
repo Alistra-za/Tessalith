@@ -1471,6 +1471,11 @@ impl Viewport3d {
         }
     }
 
+    /// Effects and particles are to be seen: switched on, not in a debug view, and not all failed.
+    pub fn draws_effects(&self) -> bool {
+        self.look.effects && self.debug == DebugView::Lit && self.effects != Some((0, 0))
+    }
+
     pub fn debug(&self) -> DebugView {
         self.debug
     }

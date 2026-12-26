@@ -282,6 +282,14 @@ pub(super) fn turned(m: &Mat3x4, d: V3) -> V3 {
     norm(std::array::from_fn(|r| dot([m[r][0], m[r][1], m[r][2]], d)))
 }
 
+impl Particle {
+    fn usable(&self) -> bool {
+        let numbers = self.at.iter().chain(&self.way);
+        let mut numbers = numbers.chain([&self.radius, &self.angle, &self.spin]);
+        numbers.all(|v| v.abs() < HUGE)
+    }
+}
+
 impl Sim {
     pub fn new(s: &System) -> Sim {
         Sim {
@@ -340,8 +348,10 @@ impl Sim {
         for p in &mut self.live {
             p.at = add(p.at, p.way, STEP);
         }
-        let rate = s.emitter.rate.at(now).min(MOST as f32 / STEP);
+        self.live.retain(Particle::usable);
+        let rate = s.emitter.rate.at(now);
         if rate > 0.0 && s.emitter.on.iter().all(|c| c.on(now)) {
+            let rate = rate.min(MOST as f32 / STEP);
             self.due += rate * STEP;
             while self.due >= 1.0 {
                 self.due -= 1.0;
@@ -352,14 +362,6 @@ impl Sim {
             }
         }
         // shortcut: turbulence and colliders are left out; add them when a mesh looks wrong without.
-        let usable = |p: &Particle| {
-            let numbers =
-                p.at.iter()
-                    .chain(&p.way)
-                    .chain([&p.radius, &p.angle, &p.spin]);
-            numbers.into_iter().all(|v| v.abs() < HUGE)
-        };
-        self.live.retain(usable);
     }
 
     fn birth(&mut self, s: &System, now: f32, age: f32) {
@@ -423,18 +425,19 @@ impl Sim {
             ),
             None => ((self.chance() * s.atlas.len() as f32).floor(), 0.0, 0.0),
         };
-        self.born = self.steps;
-        if life > age && radius > 0.0 {
-            self.live.push(Particle {
-                age,
-                life,
-                at: add(at, way, age),
-                way,
-                radius,
-                angle,
-                spin,
-                frame,
-            });
+        let p = Particle {
+            age,
+            life,
+            at: add(at, way, age),
+            way,
+            radius,
+            angle,
+            spin,
+            frame,
+        };
+        if life > age && radius > 0.0 && p.usable() {
+            self.born = self.steps;
+            self.live.push(p);
         }
     }
 
@@ -446,20 +449,22 @@ impl Sim {
             let age = p.age + ahead;
             let t = age / p.life;
             let c = s.look(t);
-            if t >= 1.0 || c[3] < FAINTEST {
+            // What is no number is not faint either.
+            let shown = t < 1.0 && c[3] >= FAINTEST;
+            if !shown {
                 continue;
             }
             let at = add(p.at, p.way, ahead);
             let width = 2.0 * p.radius * s.scale(t);
             let (right, up, height) = s.stretch.of(facing, p.way, p.angle + p.spin * age, width);
-            // Not a number is not below either.
-            if !(width < HUGE && height < HUGE) {
+            let sides = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
+            let corners = sides.map(|(x, y)| add(add(at, right, x * width), up, y * height));
+            if !corners.iter().flatten().all(|v| v.abs() < HUGE) {
                 continue;
             }
             let first = m.positions.len() as u16;
-            for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
-                m.positions
-                    .push(add(add(at, right, x * width), up, y * height));
+            for ((x, y), corner) in sides.into_iter().zip(corners) {
+                m.positions.push(corner);
                 m.uvs.push([x + 0.5, 0.5 - y]);
                 m.colors
                     .push(c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
@@ -477,8 +482,10 @@ impl Sim {
         let one = |p: &Particle| {
             let t = p.age / p.life;
             match s.look(t)[3] {
-                solid if solid < FAINTEST => 0.0,
-                solid => (p.radius * s.scale(t)).min(HUGE).powi(2) * solid.min(1.0),
+                solid if solid >= FAINTEST => {
+                    (p.radius * s.scale(t)).min(HUGE).powi(2) * solid.min(1.0)
+                }
+                _ => 0.0,
             }
         };
         self.live.iter().map(one).filter(|v| v.is_finite()).sum()

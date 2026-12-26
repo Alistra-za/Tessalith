@@ -366,6 +366,37 @@ fn particles_move_with_their_time_alone() {
     );
 }
 
+/// A moment without any particle leaves the rest of the picture as it is.
+#[test]
+fn no_particles_spoil_nothing() {
+    use render3d::scene::Scene;
+    let cache = tempfile::tempdir().unwrap();
+    let source = render3d::ShaderSource::Bundled;
+    let mut r = render3d::Renderer::with_source(source, cache.path().to_path_buf()).unwrap();
+    let mut p = render3d::parse(&scenes::flame(false));
+    let mut draw = |p: &render3d::ParsedNif| {
+        r.load_parsed_sync(p, &|_| None);
+        let s = Scene {
+            effects: true,
+            ..Scene::neutral()
+        };
+        r.render(&s, 96, 96).unwrap()
+    };
+    let (nothing, without) = (draw(&render3d::ParsedNif::default()), draw(&p));
+    assert_ne!(nothing, without, "premise: something is drawn");
+    let mut e = render3d::parse(&scenes::flame(false)).effects.remove(0);
+    let mut s = system();
+    s.emitter.rate = 0.0.into();
+    (e.id, e.particles) = (render3d::ShapeId(99), Some(std::sync::Arc::new(s)));
+    e.mesh = std::sync::Arc::new(nif::geom::Mesh {
+        positions: vec![[0.0; 3]; 3],
+        triangles: vec![[0, 1, 2]],
+        ..Default::default()
+    });
+    p.effects.push(e);
+    assert!(draw(&p) == without, "the others are drawn as before");
+}
+
 fn burst(until: f32) -> Curve {
     use nif::keys::{Key, KeyData, KeyGroup, KeyType};
     let key = |time, value| Key {
@@ -453,6 +484,29 @@ fn a_rate_may_start_at_nothing() {
     }
     assert!(quads(&s, 0.9).is_empty());
     assert!(!quads(&s, 1.2).is_empty());
+}
+
+/// A rate that is no number emits nothing.
+#[test]
+fn a_rate_that_is_no_number_emits_nothing() {
+    let mut s = system();
+    s.emitter.rate = f32::NAN.into();
+    assert!(quads(&s, 1.0).is_empty());
+    s.emitter.rate = 6.0.into();
+    s.emitter.colour[3] = f32::NAN;
+    assert!(quads(&s, 1.0).is_empty());
+    assert_eq!(settle(&mut [s]), [false]);
+}
+
+/// A skewed system of huge size has no usable direction on the screen: no quad, and no failed frame.
+#[test]
+fn a_facing_without_numbers_draws_nothing() {
+    let s = system();
+    let f = Facing {
+        right: [f32::NAN; 3],
+        ..FRONT
+    };
+    assert!(s.quads(&mut Sim::new(&s), 1.0, &f).positions.is_empty());
 }
 
 /// Too faint to be drawn is not there at all.

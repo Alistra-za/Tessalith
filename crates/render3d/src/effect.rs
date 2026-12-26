@@ -194,8 +194,11 @@ fn placed(p: &[f32; 3], world: &[[f32; 4]; 3], skinned: bool) -> [f32; 3] {
     }
 }
 
-/// The bounding sphere of a shape; `None` when its place is no finite number.
+/// The bounding sphere of a shape; `None` when it has no vertex, or its place is no finite number.
 pub fn sphere(mesh: &Mesh, world: &[[f32; 4]; 3], skinned: bool) -> Option<([f32; 3], f32)> {
+    if mesh.positions.is_empty() {
+        return None;
+    }
     let at = |p: &[f32; 3]| placed(p, world, skinned);
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for q in mesh.positions.iter().map(at) {
