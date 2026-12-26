@@ -7,9 +7,10 @@ use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 
 /// What looks into a folder; tests put a slow or a failing one here.
-type Look = fn(&Path) -> std::io::Result<()>;
+type Look = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
 
 /// Why a folder can't be opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,9 @@ pub struct RecentFolders {
     look: Look,
     /// How many looks were started; the last one's number.
     pub looks: u32,
+    /// Tests: the recent archives' answers that came after a newer look or an open, and changed nothing.
+    #[cfg(feature = "test-hooks")]
+    pub late: u32,
 }
 
 impl Default for RecentFolders {
@@ -68,8 +72,10 @@ impl Default for RecentFolders {
             opening: None,
             tx,
             rx,
-            look: |p| std::fs::read_dir(p).map(|_| ()),
+            look: Arc::new(|p| std::fs::read_dir(p).map(|_| ())),
             looks: 0,
+            #[cfg(feature = "test-hooks")]
+            late: 0,
         }
     }
 }
@@ -78,10 +84,10 @@ impl RecentFolders {
     /// For the recent archives: a look at a file.
     pub(super) fn archives() -> Self {
         RecentFolders {
-            look: |p| match p.is_file() {
+            look: Arc::new(|p| match p.is_file() {
                 true => Ok(()),
                 false => Err(std::io::ErrorKind::NotFound.into()),
-            },
+            }),
             ..Default::default()
         }
     }
@@ -96,8 +102,23 @@ impl RecentFolders {
     }
 
     #[cfg(feature = "test-hooks")]
-    pub fn set_look(&mut self, look: Look) {
-        self.look = look;
+    pub fn set_look(
+        &mut self,
+        look: impl Fn(&Path) -> std::io::Result<()> + Send + Sync + 'static,
+    ) {
+        self.look = Arc::new(look);
+    }
+
+    /// Tests: waits until `n` answers are in for the next frame to take.
+    #[cfg(feature = "test-hooks")]
+    pub fn wait_for_answers(&self, n: usize) {
+        let wait = std::time::Duration::from_secs(60);
+        let answers: Vec<_> = (0..n)
+            .map(|_| self.rx.recv_timeout(wait).expect("an answer"))
+            .collect();
+        for a in answers {
+            self.tx.send(a).expect("the receiver is in self");
+        }
     }
 
     /// Starts a look into `p` and returns its number.
@@ -105,7 +126,12 @@ impl RecentFolders {
         self.looks += 1;
         let n = self.looks;
         self.asked.insert(p.to_path_buf(), n);
-        let (tx, ctx, look, p) = (self.tx.clone(), ctx.clone(), self.look, p.to_path_buf());
+        let (tx, ctx, look, p) = (
+            self.tx.clone(),
+            ctx.clone(),
+            self.look.clone(),
+            p.to_path_buf(),
+        );
         let failed = (self.tx.clone(), p.clone());
         let started = std::thread::Builder::new()
             .name("recent folder".into())
@@ -153,8 +179,14 @@ impl AppModel {
             }
         }
         while let Ok((n, p, fault)) = self.recent_archives.rx.try_recv() {
-            let last = self.recent_archives.asked.get(&p) == Some(&n);
-            if !last || fault != Some(Fault::Gone) {
+            if self.recent_archives.asked.get(&p) != Some(&n) {
+                #[cfg(feature = "test-hooks")]
+                {
+                    self.recent_archives.late += 1;
+                }
+                continue;
+            }
+            if fault != Some(Fault::Gone) {
                 continue;
             }
             // A save that merges another window's list can bring it back: it is looked at again then.
