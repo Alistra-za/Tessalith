@@ -435,6 +435,7 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
     settle(&mut m);
     assert_eq!(game(&m, pack), before);
     follows(&m, HELM, 8, pack, "ungrouped");
+    written(&mut m, "ungrouped");
     assert!(m.reorder_set(two, 0));
     settle(&mut m);
     assert_eq!(game(&m, pack), r"textures\pbr\c\two_rmaos.dds");
@@ -2144,7 +2145,8 @@ fn a_frame_that_waits_for_a_look_builds_no_request() {
     let waiting = five_polls(&mut m);
     drop(hung);
     settle(&mut m);
-    assert_eq!(waiting, five_polls(&mut m));
+    let settled = five_polls(&mut m);
+    assert_eq!((waiting, settled), ((0, 0), (0, 0)));
 }
 
 /// An answer about a path is void once another path took its place, also when the first one comes back: the file is gone
