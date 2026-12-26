@@ -816,6 +816,40 @@ fn info(status: ShapeStatus) -> ShapeInfo {
     }
 }
 
+/// Note KM: a mesh that is effects alone has no `Shapes` to wait for; the wait ends with its effects.
+#[test]
+fn effects_keep_the_panel_waiting_until_they_draw() {
+    let (_d, mut v, cmds) = confirmed();
+    let nif = Arc::new(render3d::ParsedNif::default());
+    v.set_content(Some(parsed(1, &nif, &[])), false);
+    v.request_frame(64, 64);
+    let Ok(v3::V3Cmd::LoadParsed { id, .. }) = cmds.try_recv() else {
+        panic!("load")
+    };
+    let report = render3d::LoadReport {
+        shapes: 1,
+        pending: 1,
+        ..Default::default()
+    };
+    loaded(&mut v, id, report);
+    assert_eq!(v.compiling(), 1);
+    let effects = |drawing, waiting| v3::V3Reply::Effects { drawing, waiting };
+    v.handle(effects(0, 1));
+    v.handle(v3::V3Reply::Shapes(vec![]));
+    assert!(v.compiling() == 1 && v.busy());
+    v.handle(effects(1, 0));
+    v.handle(v3::V3Reply::Shapes(vec![]));
+    assert!(v.compiling() == 0 && !v.busy());
+    // Every ordinary shape hidden: the effects still show, but not beside one shape alone.
+    v.handle(v3::V3Reply::Shapes(vec![info(ShapeStatus::Hidden)]));
+    v.solo = true;
+    v.request_frame(64, 64);
+    assert!(cmds.try_recv().is_err());
+    v.solo = false;
+    v.request_frame(64, 64);
+    assert!(matches!(cmds.try_recv(), Ok(v3::V3Cmd::Render { .. })));
+}
+
 #[test]
 fn a_stale_material_reply_does_not_touch_the_new_contents_edits() {
     let (_d, mut v, cmds) = confirmed();

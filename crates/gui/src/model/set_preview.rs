@@ -1557,7 +1557,9 @@ fn load_nif(path: &Path, c: &Candidate) -> Result<LoadedNif, String> {
     let mut parsed = render3d::parse(&bytes);
     parsed.head_part = store.is_head_part_mesh(&p).unwrap_or(false); // shading only: a failed lookup is body
     let mut vfs = HashMap::new();
-    for t in parsed.shapes.iter().flat_map(|s| s.material.slots.iter()) {
+    let lit = parsed.shapes.iter().flat_map(|s| s.material.slots.iter());
+    let fx = parsed.effects.iter().map(|e| &e.effect);
+    for t in lit.chain(fx.flat_map(|e| [&e.source, &e.greyscale])) {
         if t.norm.is_empty() || vfs.contains_key(&t.norm) {
             continue;
         }

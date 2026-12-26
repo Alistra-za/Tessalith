@@ -17,6 +17,7 @@ ENTRIES = [
     "Lighting.hlsl",
     "DeferredCompositeCS.hlsl",
     "DynamicCubemaps/SpecularIrradianceCS.hlsl",
+    "Effect.hlsl",
     "SubsurfaceScattering/DiffuseExtractionCS.hlsl",
     "SubsurfaceScattering/SeparableSSSCS.hlsl",
 ]

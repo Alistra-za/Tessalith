@@ -134,7 +134,7 @@ pub fn toolbar(ui: &mut egui::Ui, v: &mut Viewport3d) {
     // The View menu holds sliders, a hex box and the colour popup: it keeps its own open state, so the popup does
     // not close it (Note GK).
     super::columns::combo_menu(ui, "viewport3d-view", VIEW_MENU, |ui| look_controls(ui, v))
-        .on_hover_text("Debug view, background, lights, deferred and Reset view");
+        .on_hover_text("Debug view, background, lights, deferred, effects and Reset view");
     let copy = ui
         .add_enabled(v.frame.is_some(), egui::Button::new("Copy image"))
         .on_hover_text(format!(
@@ -264,6 +264,8 @@ fn look_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
             {
                 v.set_deferred(on);
             }
+            ui.checkbox(&mut v.look.effects, "Effects")
+                .on_hover_text("Smoke, haze, glow and flame shapes, standing still. Particles are never drawn.");
             let file = v.hdri_file().map(std::path::Path::to_path_buf);
             let picker = v.picker.clone();
             // A background choice made this frame: a chosen file still decoding then leaves the mode alone (Note IH2).
@@ -347,6 +349,7 @@ fn look_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
             {
                 *l = Look {
                     deferred: l.deferred,
+                    effects: l.effects,
                     ..Look::default()
                 };
                 v.orbit.reset();

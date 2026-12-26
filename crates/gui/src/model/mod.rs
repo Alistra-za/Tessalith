@@ -40,6 +40,7 @@ pub mod messages;
 pub mod nav;
 pub mod new_set_note;
 mod normal_follow;
+pub mod old_names;
 pub mod out_size;
 mod pack;
 pub mod pack_fills;
@@ -418,13 +419,15 @@ pub enum Hot {
     RecordVisits,
     /// The values `project_clean` looks at.
     CleanedValues,
+    /// `AppModel::look_at_old_names`, which goes through every old file.
+    OldNameChecks,
     /// `AppModel::slot_command_off`, for which the caller has to find the set's view.
     SlotOffAsks,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 22] = const { [const { std::cell::Cell::new(0) }; 22] };
+    static HOT: [std::cell::Cell<u64>; 23] = const { [const { std::cell::Cell::new(0) }; 23] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1486,6 +1489,8 @@ pub struct AppModel {
     pub marker_note: Option<(messages::Severity, String)>,
     /// The Pack dialog's draft, its job and the result (Note IK9).
     pub pack: pack::PackModel,
+    /// Note RF: the Files tab's **Old names**; it outlives the export (`ExportModel`).
+    pub old_names: old_names::OldNames,
     /// F3b D4: the rename dialog's last applied recipe, offered again on the next open (this session only).
     pub last_recipe: rename::Recipe,
     /// The Copy JSON settings clipboard (SM-R1): kept across opening another project, never saved.
@@ -1978,6 +1983,7 @@ impl AppModel {
             marker: Default::default(),
             marker_note: None,
             pack: Default::default(),
+            old_names: Default::default(),
             last_recipe: Default::default(),
             json_clip: None,
             expanded: None,
@@ -3054,6 +3060,7 @@ impl AppModel {
             || self.non_plan_busy()
             || !self.currency.workers.is_empty()
             || self.currency.pending.is_some()
+            || self.old_names_looking()
     }
 
     /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note
@@ -3175,6 +3182,7 @@ impl AppModel {
         self.request_currency();
         // Last, so a plan that landed above is checked in this poll (K1).
         changed |= self.refresh_checks();
+        changed |= self.poll_old_names();
         changed
     }
 
@@ -3960,6 +3968,7 @@ impl AppModel {
         }
         self.export.set_not_written();
         self.export.revision_at_end = Some(self.project_revision());
+        self.old_names_exported();
         if self.export.error.is_some() {
             return;
         }
@@ -4976,6 +4985,7 @@ impl AppModel {
             .collect();
         // One still waits only when this export was asked for before it.
         self.drop_queued_overwrite(dropped::EXPORT);
+        self.old_names_for_export();
         self.export = export::ExportModel {
             primary_keys: self
                 .primary_items()
@@ -5491,6 +5501,7 @@ impl AppModel {
         self.suffix_aliases = view.suffix_aliases;
         self.skipped_user_presets = view.skipped_user_presets;
         self.plan_skipped = view.skipped.into();
+        self.old_names.planned = view.planned;
         if let Some(presets) = self.presets.as_mut() {
             presets.follow_folder();
         }

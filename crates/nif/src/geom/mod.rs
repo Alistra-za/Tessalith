@@ -24,6 +24,9 @@ pub struct Mesh {
     pub bone_indices: Vec<[u8; 4]>,
     pub eye: Vec<f32>,
     pub triangles: Vec<[u16; 3]>,
+    /// The middle of the stored bounding sphere, in the space of `positions`: the game sorts see-through shapes by it,
+    /// and authors move it to win that sort. `None` for a shape without one (radius 0, or a kind that keeps it elsewhere).
+    pub centre: Option<[f32; 3]>,
     /// The shape's local (parent-space) transform as a 3×4 row-major matrix: `p' = R·(s·p) + t`, where row r
     /// is `[s·R[r][0], s·R[r][1], s·R[r][2], t[r]]` and R's rows are the file's consecutive float triples
     /// (nifly `Matrix3::rows`, `MatTransform::ApplyTransform`). Parent NiNode transforms are not applied.
@@ -43,6 +46,7 @@ impl Default for Mesh {
             bone_indices: vec![],
             eye: vec![],
             triangles: vec![],
+            centre: None,
             transform: [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],

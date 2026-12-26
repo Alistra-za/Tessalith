@@ -505,12 +505,7 @@ pub fn write_material(
         "ExtraShaderDescriptor",
         &[1 | if m.blend() { 1 << 8 } else { 0 }],
     );
-    // Identity bones for all 240 rows (P0 bind pose); the camera-relative shift is BonesPivot (Scene).
-    let bones: Vec<f32> = (0..80)
-        .flat_map(|_| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-        .collect();
-    w.set("Bones", &bones);
-    w.set("PreviousBones", &bones);
+    write_bones(w);
     // Last: it replaces MaterialObjectRGBScale and ORs into PBRFlags.
     if let Some((l, model, srgb)) = projected.filter(|_| projected_eligible(m)) {
         write_projected(w, l, pbr, model);
@@ -521,6 +516,15 @@ pub fn write_material(
             w.or_u32("ExtraShaderDescriptor", 1 << 12); // ProjectedTextureIsSRGB
         }
     }
+}
+
+/// Identity bones for all 240 rows (P0 bind pose); the camera-relative shift is BonesPivot (Scene).
+pub(crate) fn write_bones(w: &mut CbWriter) {
+    let bones: Vec<f32> = (0..80)
+        .flat_map(|_| [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+        .collect();
+    w.set("Bones", &bones);
+    w.set("PreviousBones", &bones);
 }
 
 /// How a material change reaches the screen (03 §1.2).

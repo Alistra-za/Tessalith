@@ -13,7 +13,7 @@ use sdc_gui::model::sets::{set_views, SlotFill, SlotKind};
 use sdc_gui::model::AppModel;
 use sdc_gui::sets_doc::HashTable;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::{export_through, idle_long, opened_as_the_app};
@@ -372,16 +372,18 @@ fn a_failed_texture_elsewhere_changes_nothing() {
     }
 }
 
-/// The export is cancelled once the switched normal is on disk, with other textures still to come.
+/// The export is cancelled once the switched normal is on disk, with other textures still to come. The others are held
+/// before they are converted, one on each thread of the engine's pool but one, until the cancel is given. The normal waits
+/// for that and then runs alone: a free thread could help in its parallel work, take a held texture there and stop it.
 #[test]
 fn a_cancel_after_the_normal_still_writes_it() {
-    // More textures than threads, so some have not started when the first ones are held.
-    let more = 4 * std::thread::available_parallelism().map_or(8, |n| n.get());
+    // One for each thread of the pool, which has at most as many files in work: some are still to come.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     for packed in [true, false] {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("textures");
         textures(&root.join("a"), "x", true);
-        for i in 0..more {
+        for i in 0..threads {
             support::colour(&root.join(format!("z/t{i}.png")), i as u8);
         }
         let mut m = open(d.path(), &root, &entries("a/", "x", !packed));
@@ -389,38 +391,44 @@ fn a_cancel_after_the_normal_still_writes_it() {
         pack(&mut m, "a/x_flow.png", packed);
         m.set_reencode_all(true);
         idle_long(&mut m);
-        let output = |key: &str| m.item(key).unwrap().job.as_ref().unwrap().output.clone();
-        let normal = output("a/x_n.png");
-        let (written, go) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let held = {
-            let go = go.clone();
-            move || {
-                let end = Instant::now() + Duration::from_secs(120);
-                while !go.load(Ordering::SeqCst) && Instant::now() < end {
-                    std::thread::sleep(Duration::from_millis(2));
-                }
+        let input = |key: &str| m.item(key).unwrap().input.clone();
+        let normal = m.item("a/x_n.png").unwrap().job.as_ref().unwrap();
+        let wait = |done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(120);
+            while !done() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(2));
             }
         };
+        let holding = Arc::new(AtomicUsize::new(0));
+        let go = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
         let mut hooks = vec![];
-        for i in 0..more {
-            let (written, held) = (written.clone(), held.clone());
-            let path = output(&format!("z/t{i}.png"));
-            hooks.push(engine::publish::on_after_publish(&path, move || {
-                if written.load(Ordering::SeqCst) {
-                    held();
+        let mut others: Vec<String> = (0..threads).map(|i| format!("z/t{i}.png")).collect();
+        others.push("a/x.png".into());
+        // Packed, the flow is a source of the normal alone.
+        others.extend((!packed).then(|| "a/x_flow.png".into()));
+        for key in others {
+            let (holding, go) = (holding.clone(), go.clone());
+            // The source's hash is the conversion's first step, and the cancel is looked at right after it.
+            hooks.push(engine::publish::on_hash(&input(&key), move || {
+                // The last thread stays free for the normal.
+                if holding.fetch_add(1, Ordering::SeqCst) + 1 < threads {
+                    wait(&|| go.load(Ordering::SeqCst));
                 }
             }));
         }
-        hooks.push(engine::publish::on_after_publish(&normal, move || {
-            written.store(true, Ordering::SeqCst);
-            let _ = tx.lock().unwrap().send(());
-            held();
+        hooks.push(engine::publish::on_hash(&normal.input, move || {
+            wait(&|| holding.load(Ordering::SeqCst) + 1 >= threads);
         }));
+        let gone = go.clone();
+        hooks.push(engine::publish::on_after_publish(
+            &normal.output,
+            move || {
+                let _ = tx.lock().unwrap().send(());
+                wait(&|| gone.load(Ordering::SeqCst));
+            },
+        ));
         export_through(&mut m);
         rx.recv_timeout(Duration::from_secs(120))
             .expect("the normal is written");
