@@ -4269,6 +4269,7 @@ The owner asked for particles, approved the design, and wants them still by defa
 Backlog item of SDC Main's review ("Old names", t2 F12). The question is an agent ruling.
 
 - **KO1 The window's close is an end of the session like the others** (E6-C, `MeshesModel::may_end_edit`): it saves the open NIF edit once more, to the project's draft or else to the autosave.
-- **KO2 When no save works, the window stays open and asks,** last of the close's questions, with the reason. **Close without saving** loses the edit and holds for that one close. **Keep open**, Enter and Esc keep the window.
+- **KO2 When no save works, the window stays open and asks,** last of the close's questions, with the reason. **Close without saving** loses that edit as it is then and writes nothing more; a later change is asked about again. **Keep open**, Enter and Esc keep the window.
+- **KO3 After a lost graphics device nobody can be asked:** the edit is saved if it can be, then the app restarts as before (Note DN).
 - Closed edits that wait for an export are not asked about: a session only ends when its edits are saved.
-- Test: `closing_the_window_asks_when_a_nif_edit_cannot_be_saved`.
+- Tests: `closing_the_window_asks_when_a_nif_edit_cannot_be_saved`, `a_close_during_a_waiting_project_switch_keeps_its_reason`. KO3 has none.

@@ -451,16 +451,15 @@ impl SdcApp {
             crate::ui::header::set_archives_view(ctx, true);
             return true;
         }
-        let lose = std::mem::take(&mut self.model.lose_nif_edit);
         if !self.model.request_close() {
             return true;
         }
-        match self.meshes.may_close() {
-            Err(why) if !lose => {
-                self.model.dialog = Some(crate::model::Dialog::NifUnsaved(why));
+        match self.meshes.may_close(self.model.lose_nif_edit) {
+            Ok(()) => false,
+            Err((why, edit)) => {
+                self.model.dialog = Some(crate::model::Dialog::NifUnsaved { why, edit });
                 true
             }
-            _ => false,
         }
     }
 
@@ -487,7 +486,7 @@ impl SdcApp {
             self.model.dialog,
             Some(
                 Dialog::CloseUnsaved
-                    | Dialog::NifUnsaved(_)
+                    | Dialog::NifUnsaved { .. }
                     | Dialog::ReloadUnsaved
                     | Dialog::OpenUnsaved(_)
                     | Dialog::ExportRunning(_)
@@ -577,6 +576,8 @@ impl eframe::App for SdcApp {
         if crate::crash_log::device_lost() {
             // DN3: eframe's own on_exit will not run, so the layout is saved (after the recovery files) here.
             let folder = self.model.root.clone();
+            // Nobody can be asked: the open NIF edit is saved if it can be (Note KO).
+            let _ = self.meshes.may_close(None);
             crate::crash_log::close_after_device_loss(folder.as_deref(), || {
                 eframe::App::on_exit(self)
             });

@@ -6633,6 +6633,33 @@ fn another_project_never_loads_a_kept_autosave_that_is_not_its_own() {
     assert_eq!(std::fs::read(kept(&d, &id)).unwrap(), a_kept);
 }
 
+/// Note KO: a close tried while a project switch waits is judged as that switch, and leaves its reason as it was.
+#[test]
+fn a_close_during_a_waiting_project_switch_keeps_its_reason() {
+    let (d, mut m) = export_session();
+    let (a, b) = (project_folder(&d, "a"), project_folder(&d, "b"));
+    m.set_project_root(Some(&a));
+    m.open_edit();
+    gloss(&mut m, 12.5);
+    let blocker = d.path().join("nif-edits");
+    std::fs::write(&blocker, b"a file where the autosave folder goes").unwrap();
+    std::fs::remove_dir_all(&a).unwrap();
+    m.set_project_root(Some(&b));
+    let block = |m: &MeshesModel| m.edit.as_ref().unwrap().export_block().unwrap();
+    let before = block(&m);
+    assert!(before.contains("while changing the project"), "{before}");
+    let (why, edit) = m.may_close(None).unwrap_err();
+    assert!(!why.contains("still open"), "{why}");
+    assert_eq!(block(&m), before);
+    let tries = m.switch_save_attempts_for_test();
+    assert_eq!(m.may_close(Some(edit)), Ok(()));
+    assert_eq!(
+        m.switch_save_attempts_for_test(),
+        tries,
+        "nothing is written after that answer"
+    );
+}
+
 /// Ruling r3-3, r4-2: both saves fail, so the edit stays open and blocked; nothing is retried per frame, only by the
 /// next edit.
 #[test]
@@ -16620,7 +16647,7 @@ fn closing_the_window_asks_when_a_nif_edit_cannot_be_saved() {
     gloss(&mut h.state_mut().meshes, 33.5);
     assert!(!closes(&mut h), "the close is held");
     let asked = h.state().model.dialog.clone();
-    let Some(Dialog::NifUnsaved(why)) = asked else {
+    let Some(Dialog::NifUnsaved { why, .. }) = asked else {
         panic!("{asked:?}");
     };
     assert!(
@@ -16634,20 +16661,21 @@ fn closing_the_window_asks_when_a_nif_edit_cannot_be_saved() {
     h.run_steps(3);
     assert_eq!(h.state().model.dialog, None);
     assert!(h.state().meshes.edit.is_some());
-    // The answer holds for one close.
+    // The answer is for this edit as it is, whatever else holds the close in between.
     assert!(!closes(&mut h));
     h.run_steps(2);
     h.get_by_label("Close without saving").click();
     h.run_steps(2);
     assert_eq!(h.state().model.dialog, None);
-    assert!(closes(&mut h), "it closes now");
-    assert!(!closes(&mut h), "asked again");
+    assert!(closes(&mut h) && closes(&mut h), "it closes now");
+    gloss(&mut h.state_mut().meshes, 34.5);
+    assert!(!closes(&mut h), "a later edit is asked about again");
     // Writable again: the retry saves it.
     h.state_mut().model.dialog = None;
     std::fs::remove_dir(&at).unwrap();
     assert!(closes(&mut h));
     assert_eq!(h.state().model.dialog, None);
-    assert_eq!(doc_values(&at).last(), Some(&33.5));
+    assert_eq!(doc_values(&at).last(), Some(&34.5));
 }
 
 /// Ruling C11 (Note IQ4): a close from the taskbar while minimized, once Review's export has ended but before any frame
