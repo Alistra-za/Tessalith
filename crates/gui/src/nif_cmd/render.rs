@@ -1,10 +1,9 @@
 //! `render`: pictures of NIFs by the app's own renderer, lit so that a material shows how it reflects (Note KJ).
-mod textures;
-
 use super::files::{collect, Input};
 use super::out::{kept, no_clash, real_output, usage, write, Looked, WriteTo};
 use super::rows::{Done, PictureRow, Row, SetState, Usage};
-use super::{guarded, Tally};
+use super::sources::Sources;
+use super::{guarded, Lookup, Tally};
 use crate::model::code_text::counted;
 use crate::model::viewport3d::{BgMode, Look};
 use engine::api::CancelToken;
@@ -24,7 +23,6 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use textures::Textures;
 
 /// Words are checked before anything is drawn.
 #[derive(Debug, Clone, Default)]
@@ -39,11 +37,8 @@ pub struct RenderRequest {
     pub at: Vec<f32>,
     /// All files are one model.
     pub together: bool,
-    /// Folders laid out like the game's Data folder, the one that wins first.
-    pub data: Vec<PathBuf>,
-    /// An MO2 instance, looked in after `data`.
-    pub mo2: Option<PathBuf>,
-    pub profile: Option<String>,
+    /// Where textures, and meshes named by their game path, are looked for. None: textures beside each mesh.
+    pub lookup: Lookup,
     /// A `.hdr` file in place of the built-in studio.
     pub hdri: Option<PathBuf>,
     /// Turns the light further than the camera, degrees.
@@ -393,7 +388,7 @@ fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, Str
             1 => e,
             _ => format!("{}: {e}", f.path.display()),
         };
-        let bytes = std::fs::read(&f.path).map_err(|e| why(e.to_string()))?;
+        let bytes = f.read().map_err(why)?;
         let mut p = render3d::parse(&bytes);
         if p.le_mesh {
             return Err(why(
@@ -465,10 +460,7 @@ fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, Str
         for id in p.effects.iter_mut().map(|e| &mut e.id) {
             *id = ids[id];
         }
-        // Named from inside its folder, a file doesn't say that it is a face.
-        let full = std::path::absolute(&f.path).unwrap_or_else(|_| f.path.clone());
-        let mesh = nif::path::canon_model(full.to_string_lossy().as_bytes());
-        model.head_part &= nif::path::is_facegen(&mesh);
+        model.head_part &= nif::path::is_facegen(&f.game_path());
         model.shapes.extend(p.shapes);
         model.effects.extend(p.effects);
         model.warnings.extend(p.warnings.into_iter().map(&why));
@@ -591,16 +583,15 @@ fn failed(r: &Renderer, problems: &mut Vec<String>) {
 fn load(
     stage: &mut Stage,
     files: &[Input],
-    textures: &Textures,
+    textures: &Sources,
     req: &RenderRequest,
     at: &[Option<f32>],
 ) -> Result<Loaded, String> {
     let whole = read(files, !req.no_effects, req.clip.as_deref())?;
     let unread = RefCell::new(vec![]);
-    let nifs: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
     let rep = stage
         .r
-        .load_parsed_sync(&whole.parsed, &textures.of(&nifs, &unread));
+        .load_parsed_sync(&whole.parsed, &textures.of(files, &unread));
     let mut problems = rep.errors;
     problems.extend(rep.compile_errors);
     problems.extend(unread.into_inner());
@@ -611,7 +602,10 @@ fn load(
     let missing = rep.missing_textures;
     if !missing.is_empty() {
         let n = counted(missing.len(), "texture", "textures");
-        let text = format!("{n} not found; a missing colour is drawn magenta");
+        let mut text = format!("{n} not found; a missing colour is drawn magenta");
+        if !textures.any() && files.iter().any(|f| f.packed.is_some()) {
+            text.push_str("; --mo2 or --data names the load order to look in");
+        }
         match req.allow_missing {
             true => notes.push(text),
             false => problems.push(text),
@@ -704,8 +698,8 @@ pub fn render(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let plan = plan(req)?;
-    let textures = Textures::new(&req.data, req.mo2.as_deref(), req.profile.as_deref())?;
-    let (files, unread) = collect(inputs, recursive)?;
+    let textures = Sources::new(&req.lookup)?;
+    let (files, unread) = collect(inputs, recursive, &textures)?;
     let out = real_output(&to.out, inputs)?;
     let jobs: Vec<&[Input]> = match req.together {
         // A folder that can't be read may hold a part of the model.
@@ -717,11 +711,11 @@ pub fn render(
         .iter()
         .flat_map(|job| plan.pictures().map(|(v, at)| (&job[0], v, at)))
         .map(|(f, v, at)| Input {
-            path: f.path.clone(),
             rel: picture_of(f, v, req.clip.as_deref(), at),
+            ..f.clone()
         })
         .collect();
-    no_clash(&to.out, &out, &pictures, &files)?;
+    no_clash(&to.out, &out, &pictures, &files, &textures)?;
 
     let mut tally = Tally::default();
     for r in unread {
@@ -769,7 +763,7 @@ struct Job<'a> {
     /// One per view and time.
     pictures: &'a [Input],
     plan: &'a Plan,
-    textures: &'a Textures,
+    textures: &'a Sources,
     req: &'a RenderRequest,
     to: &'a WriteTo,
     out: &'a Path,
@@ -826,10 +820,9 @@ impl Job<'_> {
                     )?),
                 };
                 r.problems.clone_from(&l.problems);
-                let nifs: Vec<&Path> = self.files.iter().map(|f| f.path.as_path()).collect();
                 // Its texture lines were told by the load.
                 let told = RefCell::new(vec![]);
-                let of = self.textures.of(&nifs, &told);
+                let of = self.textures.of(self.files, &told);
                 r.at = l.pose(&mut stage.r, at, &of, &mut r.problems)?;
                 let (w, h) = self.plan.size;
                 let px = stage

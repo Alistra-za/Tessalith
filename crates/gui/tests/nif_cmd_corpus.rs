@@ -5,7 +5,7 @@
 use engine::api::CancelToken;
 use nif::edit::assign;
 use sdc_gui::nif_cmd::rows::{BlockChange, Row, SetState};
-use sdc_gui::nif_cmd::{check, info, set, SetRequest};
+use sdc_gui::nif_cmd::{check, info, set, Lookup, SetRequest};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -97,8 +97,12 @@ fn one(file: &Path, out: &Path, c: &mut Counts) {
     let inputs = [file.to_path_buf()];
     let cancel = CancelToken::default();
     let mut rows = vec![];
-    let _ = info(&inputs, false, &cancel, &mut |r| rows.push(r));
-    let _ = check(&inputs, false, &cancel, &mut |r| rows.push(r));
+    let _ = info(&inputs, false, &Lookup::default(), &cancel, &mut |r| {
+        rows.push(r)
+    });
+    let _ = check(&inputs, false, &Lookup::default(), &cancel, &mut |r| {
+        rows.push(r)
+    });
     for r in rows {
         match r {
             Row::Info(i) => {

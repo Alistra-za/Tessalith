@@ -216,6 +216,8 @@ mod msn_source;
 mod nif_cmd;
 #[path = "../nif_cmd_corpus.rs"]
 mod nif_cmd_corpus;
+#[path = "../nif_sources.rs"]
+mod nif_sources;
 #[path = "../no_codes.rs"]
 mod no_codes;
 #[path = "../no_rnm_ui.rs"]
