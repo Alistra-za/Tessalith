@@ -110,6 +110,10 @@ fn result(
     if matches!(end, Err(Stop::Changed)) {
         r = nothing_yet(req);
         end = attempt(&mut r);
+        if matches!(end, Err(Stop::Changed)) {
+            // What this try found is of files that are gone too.
+            r = nothing_yet(req);
+        }
     }
     if !matches!(end, Err(Stop::Cancelled)) {
         // A run that was cancelled still says what changed under it.

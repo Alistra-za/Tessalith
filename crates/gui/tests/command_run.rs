@@ -13,7 +13,7 @@ use engine::manifest::{output_key, Manifest};
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::presets::AlsoTarget;
 use engine::publish::sha256_hex;
-use sdc_gui::model::command::export;
+use sdc_gui::model::command::{export, nothing_yet};
 use sdc_gui::model::cs_pbr::Statics;
 use sdc_gui::model::history::record_key;
 use sdc_gui::model::set_groups::GroupTarget;
@@ -863,6 +863,44 @@ fn a_dry_run_looks_again_when_a_toml_file_changes() {
         r.planned.iter().all(|f| f.output.starts_with(&other)),
         "{r:#?}"
     );
+}
+
+/// The files change again at the second try: the plan of that try is of no file as it is now. Catches a rejected plan that
+/// stays in the result.
+#[test]
+fn a_second_change_leaves_no_plan_in_the_result() {
+    let d = tempfile::tempdir().unwrap();
+    let to = |name: &str| project("export_folder", &d.path().join(name), "");
+    for dry_run in [true, false] {
+        let root = small(&d.path().join(dry_run.to_string()), "", &to("a"));
+        let (mut tries, mut last) = (0, None);
+        let req = ExportRequest {
+            dry_run,
+            ..request(&root)
+        };
+        let r = told(&req, &mut |said| {
+            if let FromProgram::Progress { phase, .. } = said {
+                let before = last.replace(*phase);
+                if *phase == RunPhase::Checking && before != Some(*phase) {
+                    tries += 1;
+                    let name = ["b", "c"][tries - 1];
+                    std::fs::write(root.join("sdc-project.toml"), to(name)).unwrap();
+                }
+            }
+        });
+        assert_eq!((r.exit_code, tries), (1, 2), "{r:#?}");
+        assert_eq!(r.changed_on_disk, [root.join("sdc-project.toml")]);
+        let said = r.message.clone().unwrap();
+        assert!(said.contains("again at the second try"), "{said}");
+        let bare = ExportResult {
+            message: r.message.clone(),
+            exit_code: 1,
+            changed_on_disk: r.changed_on_disk.clone(),
+            ..nothing_yet(&req)
+        };
+        assert_eq!(r, bare);
+        assert!(!["a", "b", "c"].iter().any(|n| d.path().join(n).exists()));
+    }
 }
 
 /// Note PX53: the folder of an output, and of a borrowed copy, is a link back into the project, to a texture of the same
