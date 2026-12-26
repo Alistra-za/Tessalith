@@ -1480,3 +1480,14 @@ fn a_duplicate_that_changes_no_document_leaves_no_trace() {
     assert_eq!(text(&m), before);
     assert_eq!((m.history.undo.len(), m.history.redo.len()), (steps, 1));
 }
+
+/// Note RU1: an `[inputs]` name the plan refused, here because another file has it, says nothing about the copy.
+#[test]
+fn a_duplicate_ignores_a_name_the_plan_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[inputs.\"a/iron_n.png\"]\nas = \"a/iron_g.png\"\n";
+    rgb(&d.path().join("textures"), "a/iron_g.png", [90, 60, 10]);
+    let mut m = iron_and_gold(d.path(), toml);
+    assert_eq!(planned(&m, "a/iron_n.png"), Subtype::Normal, "premise");
+    duplicate_normal(&mut m);
+}

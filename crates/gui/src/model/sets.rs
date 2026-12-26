@@ -5168,10 +5168,10 @@ impl AppModel {
         if self.is_packed(item) {
             return Err(PACKED_DUPLICATE.into());
         }
-        let src = self
-            .item(item)
-            .map(|i| i.input.clone())
-            .ok_or("no such texture")?;
+        let source = self.item(item).ok_or("no such texture")?;
+        // The name it is read as says what it is, the one on disk may not.
+        let read = read_name(self, source);
+        let src = source.input.clone();
         let root = self.root.clone().ok_or("no folder open")?;
         // The slots whose names count only in the sets of some shaders.
         let joined = matches!(
@@ -5186,8 +5186,6 @@ impl AppModel {
         let typed = self.copied_type(item, joined);
         // A DDS that isn't converted fills no slot.
         let reencode = self.item(item).is_some_and(|i| i.job.is_some()) && self.reencode_on(item);
-        // The name it is read as says what it is, the one on disk may not.
-        let read = self.read_as_of(item).unwrap_or_else(|| item.to_string());
         let stem = Path::new(&read)
             .file_stem()
             .unwrap_or_default()
