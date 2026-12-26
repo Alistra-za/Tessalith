@@ -8,7 +8,7 @@ use super::{
 };
 use crate::also::SetNote;
 use crate::analyse::Analysis;
-use crate::api::{FailedFile, SkippedFile};
+use crate::api::{BatchRequest, FailedFile, SkippedFile};
 use crate::codes::{Code, Warning};
 use crate::config::AlphaPolicy;
 use crate::discover::InputFile;
@@ -26,6 +26,7 @@ use crate::policy::{
     SubtypeDecision,
 };
 use crate::presets::Provenance;
+use crate::sets::set_key;
 use crate::shader::{mesh_key, Shader, ShaderOrigin, ShaderPick};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,14 +148,14 @@ fn derive_job(kind: DeriveKind, set: &DeriveSet, d: &DeriveRequest, anchor: &Pat
 }
 
 /// Replaces the jobs of every set in `d` (and of `d.drop`) with derived candidates (DECISIONS Note CN). Jobs whose
-/// input or packed source is a member are removed, with the members' `PACK-CONFLICT` skips. A set that cannot be
+/// input is a member and the packed jobs of these sets are removed, with the members' `PACK-CONFLICT` skips. A set that cannot be
 /// derived becomes a `SkippedFile` (`DERIVE-DDS-SOURCE`, `DERIVE-NO-ALBEDO`) or error jobs (`PACK-SIZE-MISMATCH`,
 /// `DERIVE-PATH-CONFLICT`), pushed here; the caller adds their target provenance. A set with a member that failed
 /// to load (in `failed`) is not derived: the failure is already reported.
 pub fn plan_derived(
     ctx: &ResolveCtx,
     d: &DeriveRequest,
-    mesh_shaders: &BTreeMap<String, Vec<Shader>>,
+    req: &BatchRequest,
     files: &[InputFile],
     jobs: &mut Vec<ResolvedJob>,
     skipped: &mut Vec<SkippedFile>,
@@ -212,12 +213,15 @@ pub fn plan_derived(
         }
     };
     let kept = |j: &ResolvedJob| holds(&keep, j);
+    // A packed job goes by its own set: its sources can be a helper another set shares with it (Note HH).
+    let ids = d.sets.iter().map(|s| &s.id).chain(d.left_out.ids.iter());
+    let gone_sets: BTreeSet<String> = ids.map(|id| set_key(&req.output_root, id)).collect();
     jobs.retain(|j| {
         kept(j)
-            || !(gone.contains(j.input.as_path())
-                || j.pack
-                    .as_ref()
-                    .is_some_and(|p| p.sources.iter().any(|s| gone.contains(s.path.as_path()))))
+            || match j.pack {
+                None => !gone.contains(j.input.as_path()),
+                Some(_) => !gone_sets.contains(&j.set_key),
+            }
     });
     for j in jobs.iter_mut().filter(|j| kept(j)) {
         j.output = vanilla_rel(&j.output, &j.game_path);
@@ -368,7 +372,7 @@ pub fn plan_derived(
                     let mesh = vanilla_game_path(&mesh_key(&anchor.game_path, &stem));
                     // No scan, or no scanned mesh with the Environment Map shader: no env _m, silently (Note FM).
                     if d.scanned
-                        && mesh_shaders
+                        && (req.mesh_shaders)
                             .get(&mesh)
                             .is_some_and(|v| v.contains(&Shader::Envmap))
                     {

@@ -1025,6 +1025,57 @@ fn a_derived_set_with_a_shared_map_keeps_its_own_key() {
     }
 }
 
+/// A specular lent by a PBR set to a set that isn't one: that set's packed `_m` stays, whether the lender is derived or
+/// left out, and the specular ends once. The lender's own packed jobs go.
+#[test]
+fn a_helper_lent_by_a_pbr_set_leaves_the_other_sets_pack_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let inp = d.path().join("in");
+    for f in [
+        "arm/steel",
+        "arm/steel_roughness",
+        "arm/steel_metallic",
+        "arm/steel_specular",
+        "misc/trim",
+    ] {
+        let at = inp.join(format!("textures/{f}.png"));
+        png(&at, 16, 16, [120, 120, 120, 255]);
+    }
+    for f in ["arm/steel_n", "misc/trim_n"] {
+        let at = inp.join(format!("textures/{f}.png"));
+        png(&at, 16, 16, [128, 128, 255, 255]);
+    }
+    let share = engine::sets::SetEdit::Share {
+        file: "textures/arm/steel_specular.png".into(),
+        to: "textures/misc/trim".into(),
+    };
+    for left_out in [false, true] {
+        let out = d.path().join(format!("out-{left_out}"));
+        let tweak = |r: &mut BatchRequest, d: Option<&mut DeriveRequest>| {
+            r.set_edits = vec![share.clone()];
+            let Some(d) = d.filter(|_| left_out) else {
+                return;
+            };
+            let s = d.sets.remove(0);
+            d.drop = s.members;
+            d.left_out.ids = [s.id].into();
+        };
+        let (p, _) = cs_then(DeriveMode::Vanilla, &inp, &out, tweak);
+        let packs: Vec<String> = (p.jobs.iter())
+            .filter(|j| j.pack.is_some())
+            .map(|j| slash(j.output.strip_prefix(&p.request.output_root).unwrap()))
+            .collect();
+        assert_eq!(packs, ["textures/misc/trim_m.dds"], "left out: {left_out}");
+        let (_, ev) = plan_and_run(DeriveMode::Vanilla, &inp, &out, tweak);
+        // The `trim_m.dds` it is packed into is done under its path too: that is the output's end.
+        let ends = ev.iter().filter(|e| {
+            let of = |p: &String| p.ends_with("/steel_specular.png");
+            e.path.as_ref().is_some_and(of) && matches!(e.kind, EventKind::FileSkipped { .. })
+        });
+        assert_eq!(ends.count(), 1, "left out: {left_out}");
+    }
+}
+
 /// The derived `_m` is named after the set's outputs, as the diffuse and the `_n` beside it, and not after the source.
 #[test]
 fn a_derived_m_has_the_name_of_the_sets_outputs() {

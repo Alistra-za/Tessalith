@@ -4639,15 +4639,7 @@ impl Engine {
         let mut left_out: Vec<InputFile> = vec![];
         let mut lost_sets = vec![];
         let derived = req.derive.as_ref().map(|d| {
-            crate::derive::plan::plan_derived(
-                &ctx,
-                d,
-                &req.mesh_shaders,
-                files,
-                &mut jobs,
-                &mut skipped,
-                &failed,
-            )
+            crate::derive::plan::plan_derived(&ctx, d, req, files, &mut jobs, &mut skipped, &failed)
         });
         if let Some(dp) = derived {
             // The derived jobs resolve under their derived pick.
