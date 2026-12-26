@@ -250,7 +250,7 @@ impl Messages {
         self.queue.retain(stays);
     }
 
-    /// Takes the crash restore's toast off the screen and out of the queue: the folder it was for is closed.
+    /// Takes the crash restore's toast off the screen and out of the queue: the load it was for is over.
     pub(super) fn crash_restore_gone(&mut self) {
         let stays = |t: &Toast| t.action != Some(ToastAction::UndoCrashRestore);
         self.shown.retain(stays);

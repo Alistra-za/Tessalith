@@ -7204,6 +7204,8 @@ impl AppModel {
         use crate::crash_log::{discard_chosen, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
+        // Its notice names no folder: left on screen, its Undo would take back the restore made below.
+        self.messages.crash_restore_gone();
         self.recovery_unread.clear();
         // Each unread path and the document it was looked for; the folder is named once for both documents.
         let mut unread: std::collections::BTreeMap<PathBuf, PathBuf> = Default::default();
