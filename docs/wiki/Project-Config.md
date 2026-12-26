@@ -81,7 +81,7 @@ A texture's final settings (its profile) are built from layers. Later layers ove
 4. The project config: `[defaults]`, then `[subtypes.<id>]`.
 5. Rules: from the preset chain, then the user config, then the project config. In each source, every rule that matches the file applies, in file order: a later rule overrides only the fields it sets, and the earlier rules' other fields stay. A field's provenance names the rule that last set it.
 6. Facts from analysing the image, such as a High-confidence alpha policy (no alpha channel means `remove`).
-7. The set shader's member settings, and alpha from scanned meshes (GUI only).
+7. The set shader's member settings, and alpha from scanned meshes (not in `sdc convert`).
 8. Facts from the file's suffix.
 9. Accepted suggestions (always in the GUI; on the command line you opt in, see [CLI reference](CLI-Reference.md#why-you-usually-want---accept-suggestions-high)). A suggestion only picks the type, never a field value. In that choice it ranks below command-line overrides, `[files]`, rules and a shader you chose for the set.
 10. The file's `[files]` entry.

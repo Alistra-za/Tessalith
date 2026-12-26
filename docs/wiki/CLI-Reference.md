@@ -78,7 +78,7 @@ Point `sdc convert --recursive` at the folder. Expect files under `Not converted
 
 ## For agents and scripts
 
-For an AI agent, or anyone running `sdc` from another program. Work in this order:
+For an AI agent, or anyone running `sdc` from another program. A project that was edited in the GUI, or that needs a PGPatcher JSON, goes through [`sdc export`](#sdc-export). For a folder of loose textures, work in this order:
 
 1. **Look.** `sdc inspect <folder> --recursive --accept-suggestions high` prints a summary and writes nothing. Give it the mod folder, not single files: a texture's type depends on the other maps of its set.
 2. **Decide.** Write what the summary asks for into `sdc.toml` in that folder:
@@ -111,7 +111,7 @@ For an AI agent, or anyone running `sdc` from another program. Work in this orde
 - **A file stays under `Not converted`:** `--accept-suggestions high` settles only the sure types. The others, such as an unknown suffix, need an entry in `sdc.toml` or a `--set` ([why](#why-you-usually-want---accept-suggestions-high)).
 - **A setting has no effect:** the output says `matches no file` or `matches no input file`. `[files]` keys are exact paths; a pattern goes in `[[rules]]` ([messages](#entries-that-match-nothing)).
 - **A DDS file has no details:** the summary checks a DDS it finds in a folder by little more than its header ([what it reads](#sdc-inspect)). Name the file on the command line for the full report.
-- **The set has no PGPatcher JSON:** only the GUI writes one ([what stays in the GUI](#does-the-cli-use-my-gui-edits)).
+- **The set has no PGPatcher JSON:** `sdc convert` writes none. Run [`sdc export`](#sdc-export) on the project.
 
 ### Example: export a PBR set with its PGPatcher JSON
 
@@ -224,6 +224,7 @@ Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Wo
 | Command | What it does |
 |---|---|
 | [`convert`](#sdc-convert) | Convert images or folders to DDS. |
+| [`export`](#sdc-export) | Export a whole project as the GUI does, with its JSON files. |
 | [`inspect`](#sdc-inspect) | Show what `convert` would do, and check DDS files. Writes nothing. |
 | [`validate`](#sdc-validate) | Check existing DDS files against a target's rules. |
 | [`presets`](#sdc-presets) | List and show presets; print JSON schemas. |
@@ -236,7 +237,7 @@ Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Wo
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` prints its summary on stderr and `inspect` prints one on stdout; with `--verbose` both print a line per file there instead. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr. With `--json`, stdout carries only JSON.
+- `convert` and `export` print their summary on stderr and `inspect` prints one on stdout; with `--verbose` they print a line per file there instead. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -578,6 +579,84 @@ sdc convert src --recursive --accept-suggestions high --on-existing overwrite --
 # Acknowledge a texture under 4 pixels
 sdc convert src --recursive --accept-suggestions high --allow DIM-SMALL
 ```
+
+## sdc export
+
+```text
+sdc export [OPTIONS] <FOLDER>
+```
+
+Does what **Export** does in the GUI, for the whole project: the DDS files, the PGPatcher JSON and every other JSON file. <!-- D:PX50 --> Use it for a project you edited in the GUI, or one that needs a JSON file. `sdc convert` reads neither `sdc-project.toml` nor the mod scan, and writes no JSON.
+
+1. **Save** the project if it's open in the GUI: `sdc export` reads the files on the disk.
+2. Run `sdc export C:\Work\OakBeam --dry-run`. Answer what it lists under `Questions` and `Blocks`; each row says what to write in which file.
+3. Run `sdc export C:\Work\OakBeam`.
+
+`<FOLDER>` is the folder you open in the GUI. For a project that has never been in the GUI, follow [the example](#example-export-a-pbr-set-with-its-pgpatcher-json).
+
+Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it without a window. <!-- D:PX43 --> The GUI can stay open meanwhile.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-o, --output <dir>` | the folder saved in the project | Export folder for this run. With [Also export](Set-Shaders.md#also-export-as-vanilla-and-cm) on, the folder the PBR, Vanilla and CM folders go in. <!-- D:PX20 --> |
+| `--dry-run` | off | Write nothing, and say what the export would do with each file ([below](#dry-run-of-an-export)). |
+| `--accept-questions` | off | Export although questions are open ([below](#questions-and-blocks)). |
+| `--overwrite-foreign` | off | Also replace the files in the way that aren't Tessalith's, DDS and JSON. Without it they are kept and listed under [Not written](#not-written). |
+| `--ev` (alias `--encoder-version`) | off | Also encode again the outputs of an older encode version ([after an update](#re-encoding-after-an-update)). Without it they are kept, and the `done` line counts them. <!-- D:PX49 --> |
+| `--verbose` | off | A line per file, and every list in full. |
+| `--json` | off | [Events and the result](#json-event-stream) on stdout. Not together with `--verbose`. |
+
+There is no flag for a setting: those come from `sdc.toml` and `sdc-project.toml`, as in the GUI.
+
+### What an export reads and writes
+
+- **The textures and JSON files** go into `-o`, or into the export folder saved in the project ([layout](Validation-and-Output.md#where-the-files-go)). With neither, `sdc` exits 2.
+- **In the project** only `_sdc\generated.json` and its lock file change. They hold the hashes of the JSON files. `sdc.toml` and `sdc-project.toml` are never written. <!-- D:PX19 -->
+- **Types and other settings Tessalith picks by itself** count for this run and are listed under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml`.
+- **The mod scan** is the last one the GUI made; the output ends with its date. Reading it can leave `scan.db-wal` and `scan.db-shm` in `%LOCALAPPDATA%\sdc`. They belong to the scan database, so leave them there.
+- **A GUI that had the project open** doesn't know the new hashes. Open the project again before you export from it, or it can list the new JSON files under **Not written**. <!-- D:PX3 -->
+
+### Questions and blocks
+
+Both lists name the set or file, what is wrong, and a `Fix:` you can paste:
+
+```text
+Questions (1):
+  landscape/odd.png: DIM-SMALL: base dimension below 4 px
+    Fix: In sdc.toml, in [files."landscape/odd.png"], write allow = ["DIM-SMALL"] (sdc presets schema config lists the words); or pass --accept-questions, which leaves the texture out
+```
+
+- **A block** stops the export until you fix it. Two files on one path is one, or a set that borrows from a texture that is gone.
+- **A question** stops it until you answer it or pass `--accept-questions`. That flag leaves out each texture without a decision, so the exit code stays 1, and writes a PGPatcher entry you were asked about as it is.
+- **A slot path without a file** is a question when the mod scan knows no such file and this project writes one of that name somewhere else. PGPatcher would skip every mesh that needs it. The `Fix:` has two answers: the right path for `slot8`, or a line for `intended` in `[project]` when yours is right. `--accept-questions` keeps your path. <!-- D:PX48 -->
+- **A setting of `sdc-project.toml` that Tessalith can't use** is skipped and listed under `Settings skipped`. One that decides which files are written, where, or what belongs to a set stops the export with exit 2. <!-- D:PX27 -->
+
+### Dry run of an export
+
+`--dry-run` looks at every file that is there, unlike [that of `convert`](#sdc-convert), and ends with the exit code the export would have, as far as it can tell. <!-- D:PX39 --> `--verbose` adds the files that are fine and each PGPatcher entry.
+
+| List | It means |
+|---|---|
+| `To create`, `To replace`, `Up to date` | What you'd expect. An output of an older encode version is up to date too, unless you add `--ev`. |
+| `Would be kept` | The file there isn't Tessalith's ([Not written](#not-written)). |
+| `Would not be made`, `Would fail` | With the reason. |
+| `Decided by the run` | Nobody can know before: a skin or hair JSON is made from the finished texture, and a file with the read-only flag is fine only if its bytes are already right. <!-- D:PX38 --> |
+
+### Stopping an export
+
+- **The first Ctrl-C** lets the files being written finish, starts no more, and exits 1. What is written is recorded, and the next export does the rest. A Ctrl-C that comes when everything is written changes nothing. <!-- D:PX35 -->
+- **A second Ctrl-C** exits 3 at once. Closing the console or ending `sdc.exe` does the same without a code. No file is left half-written, and nothing runs on. <!-- D:PX52 -->
+- **After such a hard stop** the export folder can hold `.sdc-*.tmp` files, which you can delete. A DDS that was finished in that moment can lack its record: the next export lists it under [Not written](#not-written) and leaves its set out of the PGPatcher JSON. Check the list, then run once with `--overwrite-foreign`.
+
+### Limits of an export
+
+The first four hold for the GUI's **Export** too.
+
+- **Run one export of a project at a time.** Of two at once the last one's hashes count, so the next export can list a file under `Not written`.
+- **`--overwrite-foreign` also replaces a DDS that another program puts there while the export runs.** A JSON file that changes in that time is kept.
+- **Don't edit sources or presets while an export starts.** One that is added in that moment is exported unchecked.
+- **A link to another folder inside the export folder is followed.** Two paths that lead to one file through links aren't noticed.
+- **Mesh edits aren't exported,** and crash backups are left for the GUI. Both are listed.
 
 ## sdc inspect
 
@@ -1001,14 +1080,16 @@ An existing marker of any colour is replaced. Any other file there is kept and l
 
 ## Does the CLI use my GUI edits?
 
-Partly. **Copy CLI command** (Files tab, [Review and Export](GUI-Review-and-Export.md#the-files-tab)) gives the `sdc convert` line for this export: the same folder with `--recursive`, the same output and thread count, and `--accept-suggestions high`. Export saved `sdc.toml` first, so the command writes the same manifest records and DDS bytes for everything `sdc.toml` decides. That includes the types and alpha meanings the GUI wrote from scan evidence, and the `[inputs]` aliases from an input rename. A GUI edit reaches `sdc convert` only after you **Save**.
+`sdc export` uses every edit you **saved**, the mod scan included ([what it reads](#what-an-export-reads-and-writes)). The rest of this section is about `sdc convert`, which uses a part of them.
 
-| Stays in the GUI | Why it differs on the CLI |
+**Copy CLI command** (Files tab, [Review and Export](GUI-Review-and-Export.md#the-files-tab)) gives the `sdc convert` line for this export: the same folder with `--recursive`, the same output and thread count, and `--accept-suggestions high`. Export saved `sdc.toml` first, so the command writes the same manifest records and DDS bytes for everything `sdc.toml` decides. That includes the types and alpha meanings the GUI wrote from scan evidence, and the `[inputs]` aliases from an input rename. A GUI edit reaches `sdc convert` only after you **Save**.
+
+| Not in `sdc convert` | What it does instead |
 |---|---|
-| `sdc-project.toml`: moved files, created sets, borrows, set renames, output names, set shaders, texture set record mappings and fills | The CLI doesn't read it, so those sets come out differently: an `_rfaos` bakes without the shared normal, and a shared set's maps type as `normal` and `backlight_tint`. A `_fuzz` or `_sheen` map in a set whose picked shader reads no fuzz map, such as **Glow**, is listed unused in the GUI but converted as `<base>_f.dds` by `sdc convert`. <!-- D:JQ13 --> The `[project] target_mod` it holds isn't read either. |
-| The mod scan: mesh and grass evidence | The CLI doesn't read the scan database. A mesh **Remove** and the `_m` that Also export derives from meshes stay GUI-only. |
-| The PGPatcher JSON | Only the GUI writes it, after a complete export. `sdc` never does, so a set exported with `sdc` has no entry in it. |
-| The [hair normal's JSON](Texture-Packing.md#what-the-json-says) | `sdc` packs a hair flow but neither writes nor corrects the `_n.json`. After a switch, export once from the GUI. <!-- D:PP9 --> |
+| `sdc-project.toml`: moved files, created sets, borrows, set renames, output names, set shaders, texture set record mappings and fills | It doesn't read the file, so those sets come out differently: an `_rfaos` bakes without the shared normal, and a shared set's maps type as `normal` and `backlight_tint`. A `_fuzz` or `_sheen` map in a set whose picked shader reads no fuzz map, such as **Glow**, is listed unused in the GUI but converted as `<base>_f.dds`. <!-- D:JQ13 --> |
+| The mod scan: mesh and grass evidence | It doesn't read the scan database, so it knows no mesh **Remove** and makes no `_m` from meshes in an Also export. |
+| The PGPatcher JSON | It writes none, so a set it converted has no entry. |
+| The [hair normal's JSON](Texture-Packing.md#what-the-json-says) | It packs a hair flow but neither writes nor corrects the `_n.json`. After a switch, export once from the GUI or with `sdc export`. <!-- D:PP9 --> |
 
 ## Troubleshooting on the command line
 
@@ -1037,6 +1118,12 @@ That is an error that stops a run, exit 2 or 3: see [Error messages](#error-mess
 | 4 | Every file was handled, but at least one file checked this run failed validation (written, or checked in place). |
 
 When several apply, the highest wins: 3, then 2, then 1, then 4, then 0. Intentional skips, up-to-date files and raw maps consumed by packing never cause exit 1.
+
+[`sdc export`](#sdc-export) has the same codes, for the JSON files too. It also exits with: <!-- D:PX34 -->
+
+- **1** when a block or an open question stopped it before it wrote anything, when a failure left a set out of its JSON, when the hash of a JSON file wasn't recorded, and when a file or folder of the project couldn't be read;
+- **2** when there is no export folder, or `tessalith.exe` is missing or from another release;
+- **3** when `tessalith.exe` crashed or gave no answer.
 
 A value outside its range, such as `alpha.threshold = 0`, fails only the files it reaches: `CFG-INVALID`, exit 1. A value the key can't hold at all, such as `alpha.threshold = 256`, stops the run with exit 2 in `--set`; in `sdc.toml`, the user config and a preset [it is skipped](#settings-sdc-cant-use).
 
@@ -1165,6 +1252,8 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 - `convert`'s summary, or its lines with `--verbose`, and the `still working:` lines.
 
 After an error that stops the command, the last line of stdout is [an error object](#error-messages). It is no event: it has no `seq`, and no `batch_done` comes after it.
+
+**`export --json`** writes the same events, then one last line with `"kind": "result"`: everything its text says, as data. <!-- D:PX45 --> Read that line first. `exit_code` and `message` say how it ended, `blocks` and `questions` what to fix, `files` what became of each file, and in a dry run `planned` and `entries` what would. Without a result the last line is the error object.
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.

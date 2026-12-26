@@ -42,7 +42,7 @@ Download the zip from [Releases](https://github.com/Alistra-za/Tessalith/release
 - Fields, shader flags, controllers, a key editor and clip playback with an in-game preview.
 
 **Command line**
-- Batch convert, inspect and validate. See the [CLI reference](docs/wiki/CLI-Reference.md).
+- Batch convert, inspect and validate, or export a whole project with its JSON files. See the [CLI reference](docs/wiki/CLI-Reference.md).
 
 **What sets it apart.** It starts from what the file is: suffix and folder give a type, and the type sets format, tag, alpha and mips. Unclear files are skipped until you decide them. It blocks combinations Skyrim mishandles, such as `_SRGB` outside TruePBR colour under `cs`, or BC4/BC5 on a normal map. A manifest lets re-runs redo only what changed.
 
