@@ -104,7 +104,7 @@ Each click is one undo step. <!-- D:JO4 -->
 
 ### Go to set
 
-**Go to set** opens the set in the [Set editor](GUI-Set-Editor.md). With **Preview** off, a missing or unused map scrolls to its slot or file and outlines it for two seconds if the editor draws that row. Whole-set rows, and all rows with **Preview** on, open the set without an outline. <!-- D:JO8,JO14 -->
+**Go to set** opens the set in the [Set editor](GUI-Set-Editor.md). Where the set shows its slots, a missing or unused map scrolls to its slot or file and outlines it for two seconds if the editor draws that row. Whole-set rows, and all rows while the set shows on a mesh, open the set without an outline. <!-- D:JO8,JO14 -->
 
 ### Unmatched [files] entries
 

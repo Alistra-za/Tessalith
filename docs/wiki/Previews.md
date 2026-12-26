@@ -12,7 +12,7 @@ Press **Preview** in the upper right corner of the centre. Press it again to tur
 | A tile in the Textures column | The texture's settings | The source beside the encoded result, with the settings |
 | A picture on a set's card | The set's slots | The mesh stays, and the texture's settings open in the settings window <!-- D:RA3 --> |
 | The same picture with **Shift** | The texture's settings | As without **Shift** |
-| The same picture with **Ctrl** | Adds the set to your selection | Adds the set to your selection |
+| The same picture with **Ctrl** | [Adds or removes the set](GUI-Bulk-and-Rename.md#selecting-several) | [Adds or removes the set](GUI-Bulk-and-Rename.md#selecting-several) |
 
 - **On from the Textures column:** double-click a tile, or select it and press **Enter** or **Space**. The arrow keys then move from tile to tile, and the picture follows. <!-- D:RA10 -->
 - **Off again:** press **Esc**, or double-click in a texture's picture.
