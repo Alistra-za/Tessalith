@@ -5267,7 +5267,7 @@ impl AppModel {
         let side = d.record_changes(&changes);
         let changed = changed || before.is_some_and(|t| t != d.text());
         self.settle_carried(&side, &changes);
-        self.after_record(side, changed, was_dirty);
+        self.after_record(side, &changes, changed, was_dirty);
     }
 
     /// FS-C59: a record written to the sidecar resolves the carried `Sidecar` rows of this export path by path: each
@@ -5301,31 +5301,47 @@ impl AppModel {
     fn after_record(
         &mut self,
         side: std::io::Result<crate::sets_doc::SideWrite>,
+        changes: &crate::sets_doc::SideChanges,
         changed: bool,
         was_dirty: bool,
     ) {
         if !changed {
             if !matches!(side, Ok(crate::sets_doc::SideWrite::Unchanged)) {
-                self.note_side(side);
+                self.note_side(side, changes);
             }
             return;
         }
-        if self.note_side(side) {
+        if self.note_side(side, changes) {
             return;
         }
-        self.save_hash_record(was_dirty);
+        self.save_hash_record(changes, was_dirty);
     }
 
     /// What a write of `_sdc/generated.json` says to the user (Task 13): a note, and for a refusal one `Sidecar` row of
     /// the export's list, which carries what is still to be recorded (a second refusal of the same export adds its
-    /// changes to that row). Returns whether there is no saved copy to make: `sdc-project.toml` is read-only, or the lock
-    /// timed out, which recorded nothing in it (FS-C55).
-    fn note_side(&mut self, side: std::io::Result<crate::sets_doc::SideWrite>) -> bool {
+    /// changes to that row). `changes` is what was to be recorded: with no file that took it, an error gets a row too (Note
+    /// RS1). Returns whether there is no saved copy to make: `sdc-project.toml` is read-only, or the lock timed out, which
+    /// recorded nothing in it (FS-C55).
+    fn note_side(
+        &mut self,
+        side: std::io::Result<crate::sets_doc::SideWrite>,
+        changes: &crate::sets_doc::SideChanges,
+    ) -> bool {
         use crate::sets_doc::SideWrite;
         let Some(d) = self.sets_doc.as_ref() else {
             return false;
         };
         let read_only = d.read_only();
+        let blocked = d.unrecorded(changes).filter(|_| !read_only);
+        let side = match side {
+            Err(e) if blocked.is_some() => Ok(SideWrite::Refused {
+                reason: engine::publish::NotWrittenReason::Unreadable(e.to_string()),
+                observation: engine::publish::Observation::Unreadable(e.to_string()),
+                pending: changes.clone(),
+                staged_left: None,
+            }),
+            side => side,
+        };
         let locked = matches!(side, Ok(SideWrite::Locked));
         let path = d.sidecar_path();
         let note = |notes: &mut Vec<String>, text: String| {
@@ -5345,12 +5361,15 @@ impl AppModel {
                 pending,
                 staged_left,
             }) => {
-                let text = if read_only {
-                    SIDECAR_KEPT_READ_ONLY
-                } else {
-                    SIDECAR_KEPT
+                let text = match blocked {
+                    Some(place) => {
+                        let why = file_tables::unusable_in(&place, DocKind::Project.file());
+                        format!("hash not recorded: _sdc/generated.json was not written. {why}")
+                    }
+                    None if read_only => SIDECAR_KEPT_READ_ONLY.into(),
+                    None => SIDECAR_KEPT.into(),
                 };
-                note(&mut self.export.notes, text.into());
+                note(&mut self.export.notes, text);
                 let entry = engine::publish::NotWritten {
                     path,
                     reason,
@@ -5410,17 +5429,19 @@ impl AppModel {
         let side = d.record_changes(&changes);
         self.settle_carried(&side, &changes);
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
-        if self.note_side(side) {
+        if self.note_side(side, &changes) {
             return;
         }
-        self.save_hash_record(was_dirty);
+        self.save_hash_record(&changes, was_dirty);
     }
 
     /// Saves `sdc-project.toml` after a hash was recorded, unless it already held unsaved edits (set edits and
     /// Undo stay live while an export runs; Note BD2): those are the user's to save or discard, so the record waits
     /// for the next Save. The hash is also recorded at write time, so the next export does not ask (Note FC11).
-    fn save_hash_record(&mut self, was_dirty: bool) {
-        if self.save_record(was_dirty) {
+    fn save_hash_record(&mut self, changes: &crate::sets_doc::SideChanges, was_dirty: bool) {
+        let doc = self.sets_doc.as_ref();
+        let held = doc.is_some_and(|d| d.unrecorded(changes).is_none());
+        if self.save_record(was_dirty) && held {
             const NOTE: &str = "hash recorded; written with the next Save";
             // One hash record per JSON kind and export: one note.
             if !self.export.notes.iter().any(|n| n == NOTE) {
@@ -9707,7 +9728,7 @@ mod tests {
     /// writable-document note on a read-only one, and an overwrite that waits for a document it cannot save.
     #[test]
     fn the_read_only_note_says_hash_not_recorded() {
-        use crate::sets_doc::SetsDoc;
+        use crate::sets_doc::{SetsDoc, SideChanges};
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[[sets]\nbroken").unwrap();
         let mut m = bare_model();
@@ -9722,7 +9743,10 @@ mod tests {
             &[("a.json".to_string(), "1".to_string())].into(),
             &BTreeSet::new(),
         );
-        assert!(m.note_side(written), "the document is read-only");
+        assert!(
+            m.note_side(written, &SideChanges::default()),
+            "the document is read-only"
+        );
         assert_eq!(
             m.export.notes,
             [SIDECAR_KEPT_READ_ONLY],
@@ -9937,12 +9961,13 @@ mod tests {
         let mut m = bare_model();
         m.sets_doc = Some(SetsDoc::open(d.path()));
         let left = d.path().join("_sdc").join(".sdc-staged.tmp");
-        m.note_side(Ok(SideWrite::Refused {
+        let refused = SideWrite::Refused {
             reason: engine::publish::NotWrittenReason::ChangedDuringExport,
             observation: engine::publish::Observation::Present { sha256: "h".into() },
             pending: SideChanges::default(),
             staged_left: Some(left.clone()),
-        }));
+        };
+        m.note_side(Ok(refused), &SideChanges::default());
         m.finish_export_result();
         let [row] = &m.export.not_written[..] else {
             panic!("one row: {:?}", m.export.not_written);
@@ -9960,13 +9985,14 @@ mod tests {
     /// that stops the save only for a read-only document.
     #[test]
     fn a_lock_timeout_makes_no_saved_copy() {
-        use crate::sets_doc::{SetsDoc, SideWrite};
+        use crate::sets_doc::{SetsDoc, SideChanges, SideWrite};
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[project]\n").unwrap();
         let mut m = bare_model();
         m.sets_doc = Some(SetsDoc::open(d.path()));
         assert!(!m.sets_doc.as_ref().unwrap().read_only(), "guard");
-        assert!(m.note_side(Ok(SideWrite::Locked)), "no saved copy");
+        let locked = m.note_side(Ok(SideWrite::Locked), &SideChanges::default());
+        assert!(locked, "no saved copy");
         assert_eq!(m.export.notes, [SIDECAR_LOCKED]);
     }
 

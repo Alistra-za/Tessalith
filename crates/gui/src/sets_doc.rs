@@ -1499,20 +1499,37 @@ impl SetsDoc {
         written
     }
 
+    /// The keys of `[project]` that `changes` names, each with whether this document's copy holds what they record.
+    fn held_kinds<'a>(&'a self, changes: &'a SideChanges) -> impl Iterator<Item = (&'a str, bool)> {
+        let tables = changes.tables.iter().filter(|(_, d)| !d.is_empty());
+        let tables = tables.map(|(kind, delta)| {
+            let held = self.doc_shas(kind);
+            let same = delta.iter().all(|(p, sha)| held.get(p) == sha.as_ref());
+            (kind.as_str(), same)
+        });
+        let last = changes.last_json_sha256.iter();
+        tables.chain(last.map(|sha| (LAST_SHA, self.project_str(LAST_SHA) == *sha)))
+    }
+
+    /// The first key of `[project]` whose text keeps a hash of `changes` out of this document (Note RS1).
+    pub(crate) fn unrecorded(&self, changes: &SideChanges) -> Option<String> {
+        let (key, _) = self.held_kinds(changes).find(|(_, held)| !held)?;
+        Some(format!("project.{key}"))
+    }
+
     /// A record the sidecar did not take is read from the document's copy: dropped from the in-memory sidecar when the
-    /// document is writable, which holds it.
+    /// document is writable and holds it.
     fn forget_in_side(&mut self, changes: &SideChanges) {
         if self.read_only() {
             return;
         }
+        let held: Vec<String> = (self.held_kinds(changes))
+            .filter(|(_, held)| *held)
+            .map(|(key, _)| key.to_string())
+            .collect();
         let side = Arc::make_mut(&mut self.side);
-        for (kind, delta) in &changes.tables {
-            if !delta.is_empty() {
-                side.remove(kind);
-            }
-        }
-        if changes.last_json_sha256.is_some() {
-            side.remove(LAST_SHA);
+        for key in &held {
+            side.remove(key);
         }
         self.f.rev = next_rev();
     }
