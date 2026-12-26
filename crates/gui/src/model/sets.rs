@@ -465,6 +465,8 @@ pub struct SetView {
     /// Item keys of every member, packed outputs and raw sources included.
     pub members: Vec<String>,
     pub slots: BTreeMap<SlotKind, SlotFill>,
+    /// The set's own items whose slot a borrow fills, with that slot: they are written all the same (Note RL10).
+    pub displaced: Vec<(SlotKind, String)>,
     /// A TruePBR JSON set: the diffuse resolves to `pbr_albedo`. Not `skin_albedo` since AG90 (owner: Advanced skin
     /// sets get no PGPatcher JSON); the engine's PBR follow-ons still use [`is_pbr_diffuse`].
     pub pbr: bool,
@@ -863,12 +865,19 @@ impl SetView {
         spelled.or(self.derived_match.as_deref()).unwrap_or("")
     }
 
+    /// `item` is the set's own file for `slot`, also while a borrow fills that.
+    fn holds(&self, slot: SlotKind, item: &str) -> bool {
+        matches!(self.slots.get(&slot), Some(SlotFill::Own { item: own }) if own == item)
+            || (self.displaced.iter()).any(|(k, own)| *k == slot && own == item)
+    }
+
     pub(crate) fn new(key: String, id: String, members: Vec<String>) -> SetView {
         SetView {
             key,
             id,
             members,
             slots: BTreeMap::new(),
+            displaced: vec![],
             pbr: false,
             json: false,
             own_prefix: false,
@@ -2224,8 +2233,10 @@ fn entry_view(
         let hit = lent_file(from, *slot, &own, &lender_borrow, &mut vec![fold_id(id)]);
         match hit {
             Ok((kind, item, owner)) => {
-                v.slots
-                    .insert(kind, SlotFill::Borrowed { from: owner, item });
+                let lent = SlotFill::Borrowed { from: owner, item };
+                if let Some(SlotFill::Own { item }) = v.slots.insert(kind, lent) {
+                    v.displaced.push((kind, item));
+                }
             }
             Err(empty) => v.missing.push(Missing::Borrow {
                 slot: *slot,
@@ -2529,8 +2540,13 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
     // The outputs whose users may have changed: every item the rebuilt views used before or use now.
     let mut touched: HashSet<String> = HashSet::new();
     for (&i, v) in affected.iter().zip(&rebuilt) {
-        for f in views[i].slots.values().chain(v.slots.values()) {
-            touched.extend(f.item().map(str::to_string));
+        for v in [&views[i], v] {
+            touched.extend(
+                v.slots
+                    .values()
+                    .filter_map(|f| f.item().map(str::to_string)),
+            );
+            touched.extend(v.displaced.iter().map(|(_, item)| item.clone()));
         }
     }
     for (&i, v) in affected.iter().zip(rebuilt) {
@@ -2562,7 +2578,9 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
 /// For each used output item: (item, the ids of the sets using it in display order) → the owner id, the first set among
 /// them whose prefix may name it (spec §3.3), or `None`. A set with a PBR albedo names a file it borrows too; one
 /// without names only its own (Note RL3), so a map borrowed from a set that isn't PBR stays where that set reads it.
-/// Its own diffuse is no PBR texture and stays where the mesh has it (Note RL9).
+/// Its own diffuse is no PBR texture and stays where the mesh has it (Note RL9). It names an own file
+/// a borrow displaced too (Note RL10), unless its diffuse is borrowed: its prefix is the lender's then. A set with a PBR
+/// albedo names no displaced file, for it may name the borrowed one at the same path.
 type Ownership = Vec<((String, Vec<String>), Option<String>)>;
 
 fn owners(views: &[SetView]) -> Ownership {
@@ -2583,6 +2601,18 @@ fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool) -> Ownership {
                     .entry(item.to_string())
                     .or_default()
                     .push((v.id.clone(), v.pbr || (v.own_prefix && own)));
+            }
+        }
+        let lent_diffuse = matches!(
+            v.slots.get(&SlotKind::Diffuse),
+            Some(SlotFill::Borrowed { .. })
+        );
+        if v.own_prefix && !v.pbr && !lent_diffuse {
+            for (_, item) in v.displaced.iter().filter(|(_, item)| keep(item)) {
+                users
+                    .entry(item.clone())
+                    .or_default()
+                    .push((v.id.clone(), true));
             }
         }
     }
@@ -3122,11 +3152,9 @@ pub fn output_candidates(m: &AppModel, views: &[SetView]) -> Vec<(String, Output
             let source = users
                 .iter()
                 .find(|id| {
-                    by_id.get(id.as_str()).is_some_and(|vs| {
-                        vs.iter().any(|(_, v)| {
-                            matches!(v.slots.get(&slot), Some(SlotFill::Own { item }) if *item == item_key)
-                        })
-                    })
+                    by_id
+                        .get(id.as_str())
+                        .is_some_and(|vs| vs.iter().any(|(_, v)| v.holds(slot, &item_key)))
                 })
                 .cloned()
                 .unwrap_or(owner.clone());
@@ -3232,10 +3260,9 @@ pub(crate) mod linear {
                 let source = users
                     .iter()
                     .find(|id| {
-                        views.iter().any(|v| {
-                            &v.id == *id
-                                && matches!(v.slots.get(&slot), Some(SlotFill::Own { item }) if *item == item_key)
-                        })
+                        views
+                            .iter()
+                            .any(|v| &v.id == *id && v.holds(slot, &item_key))
                     })
                     .cloned()
                     .unwrap_or(owner.clone());

@@ -9,8 +9,11 @@ use sdc_gui::model::bottom::problems;
 use sdc_gui::model::bulk::MenuAction;
 use sdc_gui::model::cs_pbr::{Kind, Statics};
 use sdc_gui::model::known_paths::TxstRecord;
+use sdc_gui::model::pbr_export::export_blocks;
 use sdc_gui::model::rename::RenameMode;
-use sdc_gui::model::sets::{engine_inputs, views, DropChoice, DropOutcome, SetView, SlotCommand};
+use sdc_gui::model::sets::{
+    engine_inputs, views, DropChoice, DropOutcome, SetView, SlotCommand, SlotFill, SlotKind,
+};
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::sets_doc::TxstMap;
 use sdc_gui::worker::WorkerMsg;
@@ -486,11 +489,18 @@ fn borrowing_from_a_set_that_is_not_pbr_moves_none_of_its_files() {
 /// The fast re-plan and the full plan behind it send the same paths and show the same views.
 #[test]
 fn the_fast_replan_and_the_full_plan_give_the_same_paths() {
+    both_plans_agree("");
+    // The set's own normal, under a borrowed one (Note RL10).
+    both_plans_agree("[sets.borrow]\nslot2 = \"textures/arch/x/other\"");
+}
+
+fn both_plans_agree(settings: &str) {
     let d = tempfile::tempdir().unwrap();
-    let mut m = gate(d.path(), "");
+    let lender = ("textures/arch/x/other", &["", "_n"] as &[&str], "");
+    let mut m = cape_project(d.path(), &[(GATE, PARTS, settings), lender]);
     let paths = |m: &AppModel| -> Vec<PathBuf> { engine_inputs(m).1.into_values().collect() };
     let before = paths(&m);
-    assert_eq!(before.len(), 2, "{before:?}");
+    assert_eq!(before.len(), 4, "{before:?}");
     m.hold_plan_results = true;
     m.decide(
         &format!("{GATE}_n.png"),
@@ -712,4 +722,64 @@ fn an_output_name_of_a_grass_texture_leaves_the_shader_alone() {
         settle(&mut m);
     }
     export(&mut m);
+}
+
+/// A borrow that takes a slot over leaves the set's own file in the set's folder: it is still written, **Rename >
+/// Outputs** moves it along, and another file at its place blocks the export.
+#[test]
+fn an_own_file_a_borrow_displaces_stays_in_the_sets_folder() {
+    const LENDER: &str = "textures/arch/x/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, PARTS, ""), (LENDER, &["", "_n"], "")]);
+    borrow_normal(&mut m, Some(LENDER));
+    assert_eq!(planned(&m, GATE), NEW, "displaced, and still in place");
+    export(&mut m);
+    assert!(m.export_root().join(NEW[0]).is_file());
+    assert!(!m.export_root().join(OLD[0]).exists());
+    m.set_output_name(GATE, Some("rip")).unwrap();
+    settle(&mut m);
+    let rip = ["n", "rmaos"].map(|t| format!("textures/pbr/arch/gate/rip_{t}.dds"));
+    assert_eq!(planned(&m, GATE), rip);
+    // Another set that is given the same name writes the same normal.
+    let same = r"pbr\arch\gate\rip";
+    m.set_output_name(LENDER, Some(same)).unwrap();
+    settle(&mut m);
+    let blocks = export_blocks(&m);
+    assert!(
+        blocks.iter().any(|b| b.text.contains("rip_n.dds")),
+        "{blocks:?}"
+    );
+    m.set_output_name(LENDER, None).unwrap();
+    m.set_output_name(GATE, None).unwrap();
+    borrow_normal(&mut m, None);
+    assert_eq!(planned(&m, GATE), NEW);
+}
+
+/// A set with an albedo names the normal it borrows when it comes before the lender. Its own normal at that path too
+/// would block an export that worked.
+#[test]
+fn a_displaced_file_of_an_albedo_set_stays_out_of_the_borrowed_ones_way() {
+    const LENDER: &str = "textures/arch/x/other";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[(GATE, &["", "_n"], ""), (LENDER, &["", "_n"], "")],
+    );
+    borrow_normal(&mut m, Some(LENDER));
+    assert!(view(&m, GATE).pbr, "premise");
+    assert_eq!(planned(&m, LENDER)[0], NEW[0], "premise: named by Gate");
+    let albedo = "textures/pbr/arch/gate/Gate.dds";
+    assert_eq!(planned(&m, GATE), [OLD[0], albedo]);
+    export(&mut m);
+}
+
+fn borrow_normal(m: &mut AppModel, from: Option<&str>) {
+    m.edit_docs("Borrow", None, true, |_, s| s.set_borrow(GATE, 2, from));
+    settle(m);
+    let normal = &view(m, GATE).slots[&SlotKind::Normal];
+    assert_eq!(
+        matches!(normal, SlotFill::Borrowed { .. }),
+        from.is_some(),
+        "premise"
+    );
 }
