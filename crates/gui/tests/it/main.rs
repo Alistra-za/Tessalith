@@ -216,6 +216,8 @@ mod msn_source;
 mod nif_cmd;
 #[path = "../nif_cmd_corpus.rs"]
 mod nif_cmd_corpus;
+#[path = "../nif_collision.rs"]
+mod nif_collision;
 #[path = "../nif_npz.rs"]
 mod nif_npz;
 #[path = "../nif_sources.rs"]

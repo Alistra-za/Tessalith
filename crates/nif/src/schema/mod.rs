@@ -6,7 +6,7 @@ mod set;
 mod walk;
 
 pub(crate) use set::changed;
-pub use set::{leaves, plain, set, text, NoPath, SetError};
+pub use set::{leaves, material, plain, set, text, NoPath, SetError};
 pub use walk::{links, read, Link, Links, List, Node, Raw, Value};
 
 /// A step of an expression in postfix order.

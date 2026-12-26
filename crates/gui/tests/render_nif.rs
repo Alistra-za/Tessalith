@@ -8,8 +8,11 @@ use builder::scenes;
 use engine::api::CancelToken;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 use mo2::{bsa, instance_fixture, put};
+use sdc_gui::nif_cmd::npz;
 use sdc_gui::nif_cmd::rows::*;
-use sdc_gui::nif_cmd::{render, set, Lookup, RenderRequest, SetRequest, WriteTo};
+use sdc_gui::nif_cmd::{
+    collision, render, set, CollisionRequest, Lookup, RenderRequest, SetRequest, WriteTo,
+};
 use std::path::{Path, PathBuf};
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -759,6 +762,167 @@ fn a_hidden_node_isnt_drawn() {
     assert!(share(&rows[1].out, GREEN) > 50);
 }
 
+/// Gives a node of `file` a shape of wood, in place.
+fn solid(file: &Path, node: &str, for_use: &str, shape: (&str, &str), from: Option<PathBuf>) {
+    let req = CollisionRequest {
+        node: node.into(),
+        for_use: for_use.into(),
+        shapes: vec![(shape.0.into(), shape.1.into())],
+        materials: vec!["WOOD".into()],
+        from,
+        ..CollisionRequest::default()
+    };
+    let out = tempfile::tempdir().unwrap();
+    let to = WriteTo {
+        out: out.path().into(),
+        ..WriteTo::default()
+    };
+    let mut rows = vec![];
+    let done = collision(file, &req, &Lookup::default(), &to, &mut |r| rows.push(r));
+    assert_eq!(done.unwrap().exit_code, 0, "{rows:?}");
+    std::fs::copy(out.path().join(file.file_name().unwrap()), file).unwrap();
+}
+
+/// The door with a box around its leaf on the node that turns, and one around the post on the root.
+fn solid_doors(leaf: &str) -> (tempfile::TempDir, PathBuf) {
+    let (d, file) = doors(&["Open"], false);
+    solid(&file, "Door", leaf, ("box", "Leaf"), None);
+    solid(&file, "Root", "static", ("box", "Post"), None);
+    (d, file)
+}
+
+/// How many pixels are more red than blue, and more blue than red, in the left half (0) and the right one (1).
+fn tints(file: &str) -> [[usize; 2]; 2] {
+    let image = image::open(file).unwrap().to_rgb8();
+    let mut out = [[0; 2]; 2];
+    for (x, _, p) in image.enumerate_pixels() {
+        let [r, _, b] = p.0.map(i32::from);
+        let side = usize::from(x >= image.width() / 2);
+        out[0][side] += usize::from(r > b + 30);
+        out[1][side] += usize::from(b > r + 30);
+    }
+    out
+}
+
+/// Note KW: what follows its node goes with the leaf, what stands still doesn't, or a door that blocks its own way
+/// would look right.
+#[test]
+fn collision_goes_with_a_clip() {
+    let with = |leaf: &str| {
+        let (_d, file) = solid_doors(leaf);
+        let mut req = clip("Open", &[0.0, 1.0]);
+        req.collision = Some("only".into());
+        let (_out, rows) = pictures(&file, &req);
+        assert!(rows[0].missing_textures.is_empty());
+        ([0, 1].map(|i| tints(&rows[i].out)), rows[0].notes.clone())
+    };
+    let ([shut, open], notes) = with("animated");
+    let [orange, blue] = shut;
+    assert!(orange[0] > 100 && orange[1] < 10, "{shut:?}");
+    // Its edge may lie on the middle.
+    assert!(blue[1] > 100 && blue[0] < 40, "{shut:?}");
+    assert!(open[0][0] < 10, "{open:?}");
+    assert!(open[1][1] > 100, "{open:?}");
+    let told = "collision: 1 stands still (blue), 1 follows its node (orange)".to_string();
+    assert!(notes.contains(&told), "{notes:?}");
+    let ([shut, open], _) = with("static");
+    assert!(shut[1][0] > 100 && shut == open, "{shut:?} {open:?}");
+}
+
+#[test]
+fn collision_is_drawn_over_the_model_or_alone() {
+    let (d, file) = solid_doors("animated");
+    let all = |collision: Option<&str>| {
+        let (_out, rows) = pictures(
+            &file,
+            &RenderRequest {
+                collision: collision.map(String::from),
+                ..small()
+            },
+        );
+        (std::fs::read(&rows[0].out).unwrap(), rows[0].notes.clone())
+    };
+    let [bare, over, only] = [None, Some("over"), Some("Only")].map(all);
+    assert!(bare.0 != over.0 && over.0 != only.0 && bare.0 != only.0);
+    assert_eq!(bare.1, Vec::<String>::new());
+
+    // The frame holds a body that reaches far past the model.
+    put(d.path(), "meshes/one/door.nif", &scenes::door(&[], false));
+    let one = d.path().join("meshes/one/door.nif");
+    let corner = |i: usize| [0, 1, 2].map(|a| if i >> a & 1 == 1 { 40.0 } else { -40.0 });
+    let big = npz::Array {
+        name: "Big_v".into(),
+        shape: vec![8, 3],
+        data: npz::Data::F32((0..8).flat_map(corner).collect()),
+    };
+    let from = d.path().join("big.npz");
+    std::fs::write(&from, npz::write(&[big]).unwrap()).unwrap();
+    solid(&one, "Root", "static", ("box", "Big"), Some(from));
+    let edge = |c: Option<&str>| {
+        let req = RenderRequest {
+            collision: c.map(String::from),
+            ..small()
+        };
+        let (_out, rows) = pictures(&one, &req);
+        let image = image::open(&rows[0].out).unwrap().to_rgb8();
+        let (w, h) = image.dimensions();
+        let rim = |x: u32, y: u32| x == 0 || y == 0 || x == w - 1 || y == h - 1;
+        let blue = |p: &image::Rgb<u8>| i32::from(p.0[2]) > i32::from(p.0[0]) + 30;
+        let all = image.enumerate_pixels().filter(|(_, _, p)| blue(p));
+        let all: Vec<bool> = all.map(|(x, y, _)| rim(x, y)).collect();
+        (all.len() > 500, all.contains(&true))
+    };
+    assert_eq!([edge(Some("over")), edge(Some("only"))], [(true, false); 2]);
+}
+
+#[test]
+fn a_body_that_cant_be_read_is_not_counted() {
+    let (_d, file) = solid_doors("animated");
+    let mut b = std::fs::read(&file).unwrap();
+    let h = nif::header::Header::parse(&b).unwrap();
+    // The post's object: its body is no body.
+    let object = (0..h.sizes.len()).rfind(|i| h.kind(*i) == b"bhkCollisionObject");
+    let at = h.offsets()[object.unwrap()] + 6;
+    b[at..at + 4].copy_from_slice(&0i32.to_le_bytes());
+    std::fs::write(&file, b).unwrap();
+    let mut req = small();
+    req.collision = Some("over".into());
+    let (_out, rows) = pictures(&file, &req);
+    let told = [
+        "collision: 1 follows its node (orange)",
+        "collision: a NiNode",
+    ];
+    assert_eq!(rows[0].notes, told);
+}
+
+#[test]
+fn a_file_without_collision_says_so() {
+    let (_d, file) = doors(&[], false);
+    let mut req = small();
+    req.collision = Some("over".into());
+    let (_out, rows) = pictures(&file, &req);
+    assert!(rows[0].notes.contains(&"it has no collision".into()));
+    assert!(share(&rows[0].out, RED) > 100);
+    req.collision = Some("only".into());
+    let out = tempfile::tempdir().unwrap();
+    let r = run(std::slice::from_ref(&file), &req, out.path());
+    match &r.rows[..] {
+        [Row::Failed { why, .. }] => assert_eq!(why, "no collision to draw"),
+        r => panic!("{r:?}"),
+    }
+    // Beside a file that has some, it is a part without.
+    let (_e, solid) = solid_doors("animated");
+    req.together = true;
+    let r = run(&[file.clone(), solid], &req, out.path());
+    assert_eq!(r.done.exit_code, 0, "{:?}", r.rows);
+    assert!(tints(&picture(&r.rows[0]).out)[1][1] > 100);
+
+    req.collision = Some("under".into());
+    let to = WriteTo::default();
+    let why = run_to(&[file], &req, &to).err().unwrap();
+    assert_eq!(why.known, ["over", "only"]);
+}
+
 #[test]
 fn a_time_needs_a_clip_and_is_a_number() {
     let (_d, file) = doors(&["Open"], false);
@@ -834,6 +998,7 @@ fn render_real_meshes() {
         },
         hdri: text("hdri").map(PathBuf::from),
         show: text("show"),
+        collision: text("collision"),
         size: text("size"),
         ..RenderRequest {
             cache: small().cache,
