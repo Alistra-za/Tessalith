@@ -1139,3 +1139,31 @@ fn preview_keys_wait_while_a_docked_view_is_in_front() {
     assert_eq!(h.state().0.expanded, Some(k(2)));
     assert_eq!(h.state().0.centre_front(), CentreTab::Presets);
 }
+
+/// A column hidden or shown from the keyboard in Settings leaves the focus on its tick, so Space takes it back. Catches a
+/// hidden column that gives its auto id to the centre.
+#[test]
+fn space_hides_and_shows_a_column_without_losing_the_focus() {
+    let hidden = |m: &AppModel| [m.settings.textures_hidden, m.settings.sets_hidden];
+    for (n, name) in ["Textures column", "Sets column"].into_iter().enumerate() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        m.open_settings_tab();
+        let mut h = app_harness(m);
+        h.run();
+        let tick = |h: &Harness<'static, AppModel>| {
+            h.get_by_role_and_label(egui::accesskit::Role::CheckBox, name)
+                .is_focused()
+        };
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, name)
+            .focus();
+        h.run();
+        assert!(tick(&h), "premise: {name}");
+        for want in [true, false] {
+            h.key_press(Key::Space);
+            h.run_steps(3);
+            assert_eq!(hidden(h.state())[n], want, "{name}");
+            assert!(tick(&h), "{name}, hidden {want}: the focus is gone");
+        }
+    }
+}

@@ -1,5 +1,7 @@
+use crate::support::{self, flat_fixture, idle};
 use engine::codes::Code;
 use engine::config::Target;
+use sdc_gui::model::AppModel;
 use sdc_gui::project::*;
 use serde_json::json;
 
@@ -705,4 +707,72 @@ fn an_extension_less_hand_written_key_is_found_and_reused() {
     assert_eq!(files.len(), 1, "no twin table");
     doc.remove_file_entry("landscape/rock01_n.png");
     assert!(doc.file_keys().is_empty());
+}
+
+/// Another program lets `sdc-project.toml` be written but not replaced. Catches a save of a rename that has written the new
+/// names to `sdc.toml` when it finds that out, with the settings still under the old ids.
+#[cfg(windows)]
+#[test]
+fn a_rename_is_not_saved_by_half_beside_a_file_that_cannot_be_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_WRITE: u32 = 3;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["x.png"], "");
+    let step = |m: &mut AppModel, name: &str, shader| {
+        m.edit_docs("rename", None, true, |p, s| {
+            p.set_read_as("x.png", Some(name));
+            s.set_shader("x", Some(shader));
+        });
+        idle(m);
+    };
+    step(&mut m, "y.png", engine::shader::Shader::Default);
+    m.save().unwrap();
+    step(&mut m, "z.png", engine::shader::Shader::Pbr);
+    let files = ["sdc.toml", "sdc-project.toml"].map(|f| d.path().join(f));
+    let on_disk = || {
+        files
+            .each_ref()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+    };
+    let before = on_disk();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(READ_WRITE)
+        .open(&files[1])
+        .unwrap();
+    assert!(m.save().is_err());
+    assert_eq!(on_disk(), before);
+    drop(held);
+    m.dialog = None;
+    m.save().unwrap();
+    assert!(on_disk()[0].contains("z.png"));
+}
+
+/// `files` is one inline table. Catches a redone duplicate whose entry goes to the table's end, behind a type recorded
+/// while it was undone, so that a saved project reads as unsaved.
+#[test]
+fn a_redone_duplicate_stays_clean_in_an_inline_files_table() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let toml = "files = { \"iron.png\" = { subtype = \"diffuse\" }, \"iron_n.png\" = { subtype = \"normal\" }, \"gold.png\" = { subtype = \"diffuse\" } }\n";
+    let files = ["iron.png", "iron_n.png", "gold.png"];
+    let mut m = flat_fixture(d.path(), &files, toml);
+    m.save().unwrap();
+    support::accept_drop(&mut m, "iron_n.png", "gold", DropChoice::Duplicate).unwrap();
+    m.save().unwrap();
+    idle(&mut m);
+    let text = |m: &AppModel| m.project.as_ref().unwrap().text();
+    let copy = "\"gold_n.png\" = ";
+    assert!(text(&m).contains(copy) && !m.unsaved(), "{}", text(&m));
+    m.undo();
+    idle(&mut m);
+    assert!(!text(&m).contains(copy), "{}", text(&m));
+    support::flat_png(d.path(), "zinc_n.png", [128, 128, 255]);
+    m.reload_changed();
+    idle(&mut m);
+    assert!(text(&m).contains("\"zinc_n.png\" = "), "{}", text(&m));
+    m.redo();
+    idle(&mut m);
+    assert!(text(&m).contains(copy), "{}", text(&m));
+    assert!(!m.unsaved(), "{}", text(&m));
 }

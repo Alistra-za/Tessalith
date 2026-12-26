@@ -94,9 +94,10 @@ pub mod paint_counts {
         FoldedGroups,
         FoldedItemLookups,
         DropPosition,
+        PanelSize,
     }
 
-    thread_local! { static BUILDS: Cell<[usize; 11]> = const { Cell::new([0; 11]) }; }
+    thread_local! { static BUILDS: Cell<[usize; 12]> = const { Cell::new([0; 12]) }; }
 
     impl Work {
         pub(super) fn built(self) {
@@ -261,7 +262,7 @@ pub fn draw_with_scan(
             .filter(|&p| sets_column::strip_owner_at(&previous_strip, p).is_none());
         sets_column::FileDrop { paths, pos }
     });
-    run_deferred(model);
+    run_deferred(ui.ctx(), model);
     if model.before_click.is_some() {
         let left = ui.ctx().options(|o| o.input_options.max_double_click_delay)
             - f64::from(ui.input(|i| i.pointer.time_since_last_click()));
@@ -295,14 +296,26 @@ pub fn draw_with_scan(
     // Note FB7: a new selection (or preview) brings the selection back to the front of the centre.
     let changed = ui.data_mut(|d| {
         let prev = d.get_temp_mut_or_insert_with(egui::Id::unique("centre-tab-seen"), || {
-            (model.selection.clone(), model.expanded.clone())
+            let set = selected_set_id(model);
+            (model.selection.clone(), model.expanded.clone(), set)
         });
         if prev.0 == model.selection && prev.1 == model.expanded {
             false
         } else {
+            // A plan can give the selected set another key: that is no new selection. A set that gets its first file
+            // or loses its last one counts as one: its editor starts anew.
+            let set = selected_set_id(model);
+            let both_keyed = matches!(
+                (&prev.0, &model.selection),
+                (Selection::Set(_), Selection::Set(_))
+            );
+            let same_set = both_keyed
+                && matches!((&prev.2, &set), (Some(a), Some(b)) if engine::sets::same_id(a, b));
+            let changed = !same_set || prev.1 != model.expanded;
             prev.0.clone_from(&model.selection);
             prev.1.clone_from(&model.expanded);
-            true
+            prev.2 = set;
+            changed
         }
     });
     if changed {
@@ -382,6 +395,16 @@ pub fn draw_with_scan(
     model.reveal_centre = false;
 }
 
+/// The id of the selected set, when a set is selected and there.
+fn selected_set_id(model: &AppModel) -> Option<String> {
+    let active = model.resolved_selection();
+    let set = matches!(active.selection, Selection::Set(_) | Selection::SetId(_));
+    active
+        .index
+        .filter(|_| set)
+        .map(|i| active.views[i].id.clone())
+}
+
 /// Whether the centre shows a set on its mesh, for the selection as it is now.
 fn mesh_up(model: &AppModel, s: &crate::model::set_preview::SetPreview) -> bool {
     let shown = if model.in_bulk() {
@@ -396,22 +419,38 @@ fn mesh_up(model: &AppModel, s: &crate::model::set_preview::SetPreview) -> bool 
 /// commits on its focus loss when it draws this frame) and runs `f` first thing next frame. One click or key, never a
 /// second: the deferral is one frame, for a press and release that landed in one frame (a touchpad tap, a slow frame,
 /// Ctrl+S), so the field's commit lands before the save, the export or the new selection (supersedes CA14/BS7/BS14's
-/// refusal; BN3's deferral).
+/// refusal; BN3's deferral). The field may be in another window of the app (Note RT1).
 pub(crate) fn after_commit(
     ctx: &egui::Context,
     model: &mut AppModel,
     f: impl FnOnce(&mut AppModel) + 'static,
 ) {
-    if !ctx.egui_wants_keyboard_input() && !actions::focused_at_start(ctx) {
+    if !ctx.egui_wants_keyboard_input()
+        && !actions::focused_at_start(ctx)
+        && !centre_tabs::field_anywhere(ctx)
+    {
         return f(model);
     }
-    ctx.memory_mut(|m| m.stop_text_input());
-    model.after_commit.push(Box::new(f));
-    ctx.request_repaint();
+    commit_first(ctx, model, f);
 }
 
-/// Note FC8: what waited last frame for a text field to commit; the field drew since, so it has.
-pub(crate) fn run_deferred(model: &mut AppModel) {
+/// Ends the typing in every window and runs `f` in the main window's first frame after all of it has committed.
+fn commit_first(
+    ctx: &egui::Context,
+    model: &mut AppModel,
+    f: impl FnOnce(&mut AppModel) + 'static,
+) {
+    centre_tabs::end_typing(ctx);
+    model.after_commit.push(Box::new(f));
+    ctx.request_repaint_of(egui::ViewportId::ROOT);
+}
+
+/// Note FC8: what waited for a text field to commit; the field drew since, so it has. Called at the start of the main
+/// window's frame.
+pub(crate) fn run_deferred(ctx: &egui::Context, model: &mut AppModel) {
+    if !centre_tabs::main_starts(ctx) {
+        return;
+    }
     for f in std::mem::take(&mut model.after_commit) {
         f(model);
     }
@@ -847,6 +886,8 @@ fn column_panel(
         (*h, *c)
     };
     if hidden {
+        // The panel's or the strip's auto id, so what the centre draws keeps its own (and the keyboard focus).
+        ui.skip_ahead_auto_ids(1);
         return;
     }
     // Too narrow a window: the minimum wins, and egui caps the column at the width left (never below zero).

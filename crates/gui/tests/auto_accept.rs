@@ -4,7 +4,7 @@
 use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
-use engine::config::{AlphaPolicy, Subtype, Target};
+use engine::config::{AlphaPolicy, Format, Subtype, Target};
 use engine::presets::ConfigFile;
 use engine::shader::{MeshAlpha, Shader};
 use image::{ImageBuffer, Rgb, Rgba};
@@ -616,6 +616,131 @@ fn values_row_folder(dir: &Path) -> AppModel {
     assert_eq!(value(&m, "a/wall.png", "alpha.threshold"), Some(json!(100)));
     assert_eq!(m.history.undo.len(), steps, "the mesh verdict adds no step");
     m
+}
+
+/// `a/wall.png` and `a/wall.tga`, which `[files."a/wall"]` with `shared` in it names, and the meshes want another alpha of
+/// each. The text of `sdc.toml` too.
+fn one_entry_for_two(dir: &Path, shared: &str) -> (AppModel, String) {
+    let root = dir.join("textures");
+    varying(&root, "a/wall.png");
+    varying(&root, "a/wall.tga");
+    let toml =
+        format!("[inputs.\"a/wall.tga\"]\nas = \"a/stone.tga\"\n\n[files.\"a/wall\"]\n{shared}\n");
+    std::fs::write(root.join("sdc.toml"), &toml).unwrap();
+    let mut m = support::opened_as_the_app(root, dir.join("export"));
+    // Neither is what a diffuse gets without a verdict.
+    let verdict = |blend| {
+        vec![MeshAlpha {
+            blend,
+            test: !blend,
+            threshold: 90,
+        }]
+    };
+    m.mesh_alpha = [
+        ("textures/a/wall".to_string(), verdict(false)),
+        ("textures/a/stone".to_string(), verdict(true)),
+    ]
+    .into();
+    m.scan_store_unsettled = true;
+    m.replan();
+    assert!(m.wait_idle(WAIT));
+    (m, toml)
+}
+
+/// The alpha of both walls, which is what `sdc convert` plans from the text.
+fn both_alphas(m: &AppModel) -> [engine::config::AlphaSpec; 2] {
+    let cli = cli_plan(m.root.as_deref().unwrap(), &text(m));
+    ["wall.png", "wall.tga"].map(|name| {
+        let job = m.item(&format!("a/{name}")).unwrap().job.clone().unwrap();
+        assert_eq!(
+            job.profile.alpha,
+            cli_job(&cli, name).profile.alpha,
+            "{name}"
+        );
+        job.profile.alpha
+    })
+}
+
+/// Catches a verdict written to the entry of both, and one that is planned and can't be kept.
+#[test]
+fn a_mesh_alpha_verdict_is_not_written_for_two_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, toml) = one_entry_for_two(d.path(), "subtype = \"diffuse\"");
+    assert_eq!(text(&m), toml);
+    both_alphas(&m);
+}
+
+/// An edit gives one of the two an entry of its own. Catches an alpha, or a type, that is recorded there and put into the
+/// shared entry of the state that Undo brings back.
+#[test]
+fn undo_of_a_private_edit_leaves_the_entry_of_two_textures_alone() {
+    let mut failed = vec![];
+    for shared in ["subtype = \"diffuse\"", "mips.levels = 2"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, toml) = one_entry_for_two(d.path(), shared);
+        let first = both_alphas(&m);
+        m.set_field("a/wall.png", "mips.levels", json!(3));
+        assert!(m.wait_idle(WAIT));
+        let edited = format!("{toml}\n[files.\"a/wall.png\"]\nmips.levels = 3\n");
+        let mut check = |m: &AppModel, what: &str, want: &str| {
+            if text(m) != want || both_alphas(m) != first {
+                failed.push(format!("{shared}, {what}: {}", text(m)));
+            }
+        };
+        check(&m, "the edit", &edited);
+        undo_redo_undo_reload(&mut m, |m, what| {
+            check(m, what, if what == "Redo" { &edited } else { &toml })
+        });
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Undo, Redo, Undo, then Save and a fresh open, with `check` after each.
+fn undo_redo_undo_reload(m: &mut AppModel, mut check: impl FnMut(&AppModel, &str)) {
+    for what in ["Undo", "Redo", "second Undo", "reload"] {
+        match what {
+            "Redo" => m.redo(),
+            "reload" => {
+                m.save().unwrap();
+                m.open_folder(m.root.clone().unwrap());
+            }
+            _ => m.undo(),
+        }
+        assert!(m.wait_idle(WAIT));
+        check(m, what);
+    }
+}
+
+/// The PNG's full name is the TGA's without its extension, so the PNG's own entry is `a/wall`, which only the edited state
+/// has. Catches a type recorded there that the replay puts under the name both files read.
+#[test]
+fn a_type_recorded_in_a_private_entry_is_replayed_into_that_entry() {
+    const TGA: &str = "a/Wall.png.tga";
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    varying(&root, "a/wall.png");
+    varying(&root, TGA);
+    let toml = format!("[files.\"{TGA}\"]\nsubtype = \"gray\"\n");
+    std::fs::write(root.join("sdc.toml"), &toml).unwrap();
+    let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
+    let mut failed = vec![];
+    let mut check = |m: &AppModel, what: &str| {
+        let shown = m.item(TGA).unwrap().job.as_ref().unwrap().profile.format;
+        let cli = cli_job(&cli_plan(&root, &text(m)), "Wall.png.tga")
+            .profile
+            .format;
+        if [shown, cli] != [Format::Bc4; 2] || text(m).contains("[files.\"a/wall.png\"]") {
+            failed.push(format!("{what}: {shown:?}, {cli:?}\n{}", text(m)));
+        }
+    };
+    check(&m, "the open");
+    m.set_field("a/wall.png", "mips.levels", json!(3));
+    assert!(m.wait_idle(WAIT));
+    let recorded = "[files.\"a/wall\"]\nmips.levels = 3\nsubtype = ";
+    assert!(text(&m).contains(recorded), "premise: {}", text(&m));
+    check(&m, "the edit");
+    undo_redo_undo_reload(&mut m, check);
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// A batch of three typed files and one file with a type and an alpha verdict: four distinct names (the file with

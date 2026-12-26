@@ -1800,6 +1800,8 @@ pub struct RecentRow {
     pub path: PathBuf,
     pub name: String,
     pub folder: String,
+    /// The last look at it has answered (`RecentFolders::answered`).
+    pub answered: bool,
 }
 
 impl RecentRow {
@@ -1809,6 +1811,7 @@ impl RecentRow {
             path: path.to_path_buf(),
             name: text(path.file_name()).unwrap_or_else(|| path.to_string_lossy().into_owned()),
             folder: text(path.parent().map(Path::as_os_str)).unwrap_or_default(),
+            answered: false,
         }
     }
 }
@@ -1992,13 +1995,6 @@ impl ArchivesModel {
             return;
         }
         self.recent = recent.iter().map(|p| RecentRow::new(p)).collect();
-    }
-
-    /// A click on recent archive `i`, which opens it.
-    pub fn open_recent(&mut self, i: usize) {
-        if let Some(path) = self.recent.get(i).map(|r| r.path.clone()) {
-            self.open(path);
-        }
     }
 
     /// Tests: the flag that tells the open worker to stop; a newer open has its own.

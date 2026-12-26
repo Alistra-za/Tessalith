@@ -145,6 +145,8 @@ pub struct Scene {
     pub effects: bool,
     /// Seconds the particles have run since their still picture (Note KN).
     pub particles: f32,
+    /// Collision is drawn over the picture (Note KW).
+    pub collision: bool,
 }
 
 pub(crate) fn norm(v: [f32; 3]) -> [f32; 3] {
@@ -213,6 +215,7 @@ impl Scene {
             particles: 0.0,
             shadows: false,
             effects: true,
+            collision: false,
         }
     }
 }

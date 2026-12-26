@@ -762,7 +762,7 @@ fn dump_permutations() {
         println!("(b) skipped: set SDC_ACHERUS");
     }
 
-    // (c) The built-in compute, backdrop, shadow-mask, gradient and floor shaders (builtin.rs and hdri.rs compile nothing). The
+    // (c) The built-in compute, backdrop, shadow-mask, gradient, floor and collision shaders (builtin.rs and hdri.rs compile nothing). The
     // readback conversion's compute shader (convert.rs, Note IF) came after the compile trial and is not in this list.
     let cs: Vec<String> = std::iter::once("CSHADER".to_string())
         .chain(features.iter().cloned())
@@ -778,6 +778,8 @@ fn dump_permutations() {
     perms.add("c", "gradient.hlsl", "ps_5_0", "ps", vec![]);
     perms.add("c", "floor.hlsl", "vs_5_0", "vs", vec![]);
     perms.add("c", "floor.hlsl", "ps_5_0", "ps", vec![]);
+    perms.add("c", "collision.hlsl", "vs_5_0", "vs", vec![]);
+    perms.add("c", "collision.hlsl", "ps_5_0", "ps", vec![]);
 
     let mut texts: HashMap<String, Result<String, String>> = HashMap::new();
     let mut written = 0;
@@ -794,6 +796,8 @@ fn dump_permutations() {
                     Ok(render3d::background::GRADIENT_SOURCE.to_string())
                 } else if rel == "floor.hlsl" {
                     Ok(render3d::floor::source())
+                } else if rel == "collision.hlsl" {
+                    Ok(render3d::collision::SOURCE.to_string())
                 } else {
                     set.get(Path::new(rel)).map(|s| s.text.to_string())
                 }

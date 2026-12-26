@@ -82,6 +82,10 @@ mod color_fields;
 mod column_stats;
 #[path = "../column_widths.rs"]
 mod column_widths;
+#[path = "../command_check.rs"]
+mod command_check;
+#[path = "../command_run.rs"]
+mod command_run;
 #[path = "../complex_grass.rs"]
 mod complex_grass;
 #[path = "../contrast.rs"]
@@ -126,8 +130,14 @@ mod export_drawer;
 mod export_folder;
 #[path = "../export_layout.rs"]
 mod export_layout;
+#[path = "../export_mode.rs"]
+mod export_mode;
+#[path = "../export_parity.rs"]
+mod export_parity;
 #[path = "../export_shell.rs"]
 mod export_shell;
+#[path = "../export_stops.rs"]
+mod export_stops;
 #[path = "../export_undecided.rs"]
 mod export_undecided;
 #[path = "../fast_replan.rs"]
@@ -152,6 +162,8 @@ mod gui_tweaks;
 mod hair_json;
 #[path = "../header_layout.rs"]
 mod header_layout;
+#[path = "../headless.rs"]
+mod headless;
 #[path = "../heatmap_job.rs"]
 mod heatmap_job;
 #[path = "../heel_height.rs"]
@@ -216,6 +228,8 @@ mod msn_source;
 mod nif_cmd;
 #[path = "../nif_cmd_corpus.rs"]
 mod nif_cmd_corpus;
+#[path = "../nif_collision.rs"]
+mod nif_collision;
 #[path = "../nif_npz.rs"]
 mod nif_npz;
 #[path = "../nif_sources.rs"]
@@ -300,6 +314,10 @@ mod problems_notes;
 mod problems_rows;
 #[path = "../project.rs"]
 mod project;
+#[path = "../project_clean.rs"]
+mod project_clean;
+#[path = "../project_schema.rs"]
+mod project_schema;
 #[path = "../rdo_setting.rs"]
 mod rdo_setting;
 #[path = "../recovery.rs"]

@@ -284,6 +284,9 @@ impl AppModel {
     /// Store (or clear) the target mod in `sdc-project.toml`, saved at once like the export folder. `Err` leaves the
     /// file as it was.
     pub fn set_target_mod(&mut self, p: Option<PathBuf>) -> Result<(), &'static str> {
+        if self.saves_nothing() {
+            return Err(super::export_mode::SAVES_NOTHING);
+        }
         if let Some(p) = &p {
             // As for the whole project, whatever Review is open.
             if self.with_whole_view(|| self.export_overlaps(p)) {

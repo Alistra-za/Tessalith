@@ -3,6 +3,7 @@ pub mod builtin;
 mod bundled;
 pub mod cache;
 pub mod cbuffer;
+pub mod collision;
 pub mod compile;
 pub mod composite;
 mod convert;
@@ -40,7 +41,7 @@ pub use includes::ShaderSource;
 pub use material::{
     classify, pbr_bit_meaning, pbr_flags, Bound, EditKind, Glint, Pipe, ProjectedLayer,
 };
-pub use parse::{parse, parse_again, ParsedEffect, ParsedNif, ParsedShape, ShapeId};
+pub use parse::{parse, parse_again, ParsedBody, ParsedEffect, ParsedNif, ParsedShape, ShapeId};
 pub use pool::{run_job, CompileDone, CompileJob, CompilePool};
 #[cfg(feature = "test-hooks")]
 pub use replay::{load_fixture, Replay, ReplayOut};
@@ -138,6 +139,8 @@ pub struct LoadReport {
     /// Shapes that are drawing or will draw (waiting for a program counts: an async first load of an uncached
     /// mesh has none drawing yet, and the GUI must still send a camera, 03 §1.4).
     pub shapes: usize,
+    /// Collision bodies that can be drawn ([`Scene::collision`]).
+    pub collision: usize,
     /// Of `shapes`, how many are waiting for a background compile.
     pub pending: usize,
     /// Texture paths (canonical `textures/…`) the resolver did not return; their registers get defaults.
@@ -214,7 +217,7 @@ struct ShapeState {
     compile_failed: bool,
 }
 
-/// Where a loaded shape or effect is for a while, from [`places::Rig::places`].
+/// Where a loaded shape, effect or collision body is for a while, from [`places::Rig::places`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Place {
     pub id: ShapeId,
@@ -588,6 +591,9 @@ pub struct Renderer {
     draw_order: Vec<ShapeId>,
     effects: Vec<EffectState>,
     effect_states: Option<EffectStates>,
+    /// The collision of the model, and what draws it.
+    solids: Vec<collision::Solid>,
+    collision: Option<collision::Pass>,
     /// Where every shape of a load that has effects is, for the far-to-near order.
     centres: HashMap<ShapeId, [f32; 3]>,
     /// Textures resolved or swapped in since the last load, by canonical path.
@@ -917,6 +923,8 @@ impl Renderer {
             draw_order: vec![],
             effects: vec![],
             effect_states: None,
+            solids: vec![],
+            collision: None,
             centres: HashMap::new(),
             tex_cache: HashMap::new(),
             evicted_missing: HashSet::new(),
@@ -1582,6 +1590,12 @@ impl Renderer {
     /// chain × the shape's own transform, or the place of a skin). Material edits do not move it.
     pub fn bounds(&self) -> Option<([f32; 3], f32)> {
         self.bounds
+    }
+
+    /// The sphere around the collision, where it is now.
+    pub fn collision_bounds(&self) -> Option<([f32; 3], f32)> {
+        let all = self.solids.iter().map(|s| s.sphere);
+        all.reduce(collision::both)
     }
 
     /// [`Renderer::bounds`] of the shapes named `name` alone, or `None` when none of that name draws.
@@ -2398,6 +2412,9 @@ impl Renderer {
         self.shapes.clear();
         self.draw_order.clear();
         self.effects.clear();
+        self.solids = (parsed.collision.iter())
+            .filter_map(collision::Solid::new)
+            .collect();
         self.centres.clear();
         self.tex_cache.clear();
         self.evicted_missing.clear();
@@ -2412,6 +2429,7 @@ impl Renderer {
         self.head_part = parsed.head_part;
         let mut rep = LoadReport {
             le_mesh: parsed.le_mesh,
+            collision: self.solids.len(),
             errors: parsed.errors.clone(),
             warnings: parsed.warnings.clone(),
             ..LoadReport::default()
@@ -2504,7 +2522,8 @@ impl Renderer {
             all.max_by(|a, b| a.1.total_cmp(&b.1))
         };
         let shown = shown.map(|b| b.0).or_else(effects);
-        self.bounds = shown.or_else(|| self.compute_bounds(true, |_| true).map(|b| b.0));
+        self.bounds = (shown.or_else(|| self.compute_bounds(true, |_| true).map(|b| b.0)))
+            .or_else(|| self.collision_bounds());
         // The check needs every shape's program: with some still pending, the last landing runs it (`apply_compiled`).
         if self.any_pending() {
             self.fields_checked = false;
@@ -3240,7 +3259,7 @@ impl Renderer {
         })
     }
 
-    /// Puts loaded shapes and effects elsewhere, hides them or bends their skins, until the next call or load (Note
+    /// Puts loaded shapes, effects and collision elsewhere, hides them or bends their skins, until the next call or load (Note
     /// KU). Those that `places` doesn't name stand where they were loaded. The camera and the floor stay.
     pub fn set_places(&mut self, places: &[Place]) {
         let by: HashMap<ShapeId, &Place> = places.iter().map(|p| (p.id, p)).collect();
@@ -3263,6 +3282,9 @@ impl Renderer {
             if let Some(c) = self.centres.get_mut(id) {
                 *c = effect::sort_centre(&s.mesh, &s.stand.world, s.stand.bones()).unwrap_or(*c);
             }
+        }
+        for s in &mut self.solids {
+            s.place(by.get(&s.id).map(|p| &p.world));
         }
         for e in &mut self.effects {
             if !e.stand.take(by.get(&e.parsed.id).copied()) {
@@ -3568,6 +3590,12 @@ impl Renderer {
             // Not updated while they are off: the next frame that draws them writes everything.
             let draws = self.effects.iter_mut().filter_map(|e| e.draw.as_mut());
             draws.for_each(|d| d.stale = true);
+        }
+        if scene.collision && !self.solids.is_empty() {
+            view = view.holding(self.solids.iter().map(|s| s.sphere));
+            if self.collision.is_none() {
+                self.collision = Some(collision::Pass::new(&self.gpu)?);
+            }
         }
         let shapes: Vec<Item> = self.draw_order.iter().map(|id| Item::Shape(*id)).collect();
         // With effects, everything see-through is drawn far to near, as in game; without, in the file's order as ever.
@@ -4037,6 +4065,10 @@ impl Renderer {
             if soft {
                 // The depth copy, like the views below.
                 ctx.PSSetShaderResources(effect::DEPTH_REGISTER, Some(&[None]));
+            }
+            if let (true, Some(p)) = (scene.collision, &self.collision) {
+                ctx.OMSetRenderTargets(Some(&[Some(target.rtv.clone())]), &target.dsv);
+                p.draw(gpu, &mut self.solids, &view, !self.encode_srgb)?;
             }
             ctx.OMSetBlendState(None, None, 0xffff_ffff);
             ctx.OMSetDepthStencilState(None, 0);

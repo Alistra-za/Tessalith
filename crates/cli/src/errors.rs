@@ -82,17 +82,14 @@ pub fn wants_json(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
         .any(|a| a == "--json")
 }
 
-/// The error as one JSON line on stdout, after any events.
-pub fn object(exit_code: i32, message: &str) {
-    out!(
-        "{}",
-        serde_json::json!({
-            "schema": engine::reports::REPORT_SCHEMA,
-            "kind": "error",
-            "exit_code": exit_code,
-            "message": message,
-        })
-    );
+/// The error as the one JSON line that is on stdout after any events.
+pub fn object(exit_code: i32, message: &str) -> serde_json::Value {
+    serde_json::json!({
+        "schema": engine::reports::REPORT_SCHEMA,
+        "kind": "error",
+        "exit_code": exit_code,
+        "message": message,
+    })
 }
 
 #[cfg(test)]

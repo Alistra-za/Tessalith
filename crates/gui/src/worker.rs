@@ -7,7 +7,7 @@ use engine::api::{BatchRequest, BatchSummary, CancelToken, EngineError, PlanProg
 use engine::events::{EngineEvent, EventSink, Reporter, VecSink};
 use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{Session, Thumbnail};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
@@ -151,19 +151,49 @@ impl EventSink for ChannelSink {
     }
 }
 
+/// Tests: also gets every event of an export into one of these output roots, straight from the engine.
+#[cfg(feature = "test-hooks")]
+pub static EVENT_TAPS: std::sync::Mutex<Vec<(PathBuf, Arc<VecSink>)>> =
+    std::sync::Mutex::new(vec![]);
+
+/// Hands each event to the tap before the sink under test sees it.
+#[cfg(feature = "test-hooks")]
+struct Tapped(Option<Arc<VecSink>>, ChannelSink);
+
+#[cfg(feature = "test-hooks")]
+impl EventSink for Tapped {
+    fn emit(&self, ev: &EngineEvent) {
+        if let Some(tap) = &self.0 {
+            tap.emit(ev);
+        }
+        self.1.emit(ev);
+    }
+}
+
 /// How often the plan ticker reports.
 const PLAN_TICK: Duration = Duration::from_millis(100);
+
+/// Tests: the ticker thread of a plan of one of these folders can't start.
+#[cfg(feature = "test-hooks")]
+pub static NO_PLAN_TICKER: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(vec![]);
 
 /// AG91: the planner counts each planned file (cache hits included) in the request's `PlanProgress`, and nothing
 /// else; this ticker reports those counters until `stop` is dropped. Each plan has its own counters, so a cancelled
 /// plan still draining never moves the next plan's bar.
 fn plan_ticker(
     tx: Sender<WorkerMsg>,
+    root: &Path,
     progress: PlanProgress,
     generation: u64,
     stop: Receiver<()>,
-) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(feature = "test-hooks")]
+    if NO_PLAN_TICKER.lock().unwrap().iter().any(|p| p == root) {
+        return Err(std::io::Error::other("no thread"));
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    let _ = root;
+    std::thread::Builder::new().spawn(move || {
         let mut last = None;
         while let Err(RecvTimeoutError::Timeout) = stop.recv_timeout(PLAN_TICK) {
             let total = progress.total.load(Ordering::Relaxed);
@@ -183,7 +213,7 @@ fn plan_ticker(
     })
 }
 
-pub(crate) fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
     p.downcast_ref::<&str>()
         .map(|s| s.to_string())
         .or_else(|| p.downcast_ref::<String>().cloned())
@@ -299,10 +329,16 @@ pub fn spawn_export(
     cancel: CancelToken,
 ) {
     spawn_guarded(tx, "export", move |tx| {
-        let rep = Reporter::new(
-            Arc::new(ChannelSink(tx.clone())),
-            engine::events::new_batch_id(),
-        );
+        let sink = ChannelSink(tx.clone());
+        #[cfg(feature = "test-hooks")]
+        let tap = {
+            let taps = EVENT_TAPS.lock().unwrap();
+            let mine = taps.iter().find(|(root, _)| *root == req.output_root);
+            mine.map(|(_, tap)| tap.clone())
+        };
+        #[cfg(feature = "test-hooks")]
+        let sink = Tapped(tap, sink);
+        let rep = Reporter::new(Arc::new(sink), engine::events::new_batch_id());
         // The export's token is its own: a re-plan never cancels it, so its skeleton must not replace the edit's.
         match session.export_listed(req, &rep, &cancel) {
             Ok((summary, lines)) => {
@@ -420,7 +456,18 @@ pub fn spawn_plan(
         req.plan_progress = Some(progress.clone());
         let events = Arc::new(VecSink::default());
         let (stop, stop_rx) = std::sync::mpsc::channel();
-        let ticker = plan_ticker(tx.clone(), progress, generation, stop_rx);
+        let ticker = plan_ticker(tx.clone(), &root, progress, generation, stop_rx);
+        let ticker = match ticker {
+            Ok(ticker) => ticker,
+            Err(e) => {
+                let result = Err(PlanFailure {
+                    exit_code: 3,
+                    message: format!("could not start planning: {e}"),
+                });
+                let _ = tx.send(WorkerMsg::Planned { generation, result });
+                return;
+            }
+        };
         let rep = Reporter::new(events.clone(), engine::events::new_batch_id());
         let result = plan_result(|| {
             // Note FL3: the one storing call; `replan` cancels this token before the next edit's plan starts.
@@ -839,6 +886,7 @@ mod tests {
     }
 
     /// The lines are `convert`'s, in its order: a fill that can't land, a key and a `--set` glob that match nothing.
+    /// `convert` prints them before it starts, so a run that can't make its output folder has them too.
     #[test]
     fn a_plain_export_keeps_the_lines_convert_prints() {
         let d = tempfile::tempdir().unwrap();
@@ -858,6 +906,9 @@ mod tests {
         ]
         .map(|s| parse_set(s).unwrap())
         .to_vec();
+        let mut blocked = req.clone();
+        blocked.output_root = d.path().join("file");
+        std::fs::write(&blocked.output_root, b"no folder").unwrap();
         let (detail, done) = ended(req, None, false);
         assert_eq!(detail.exit_code(), 0);
         let Some(RunDetail::Plain { summary, lines }) = detail.run else {
@@ -868,6 +919,12 @@ mod tests {
         assert!(lines[0].starts_with("helper x_mask.png: n.a not filled: "));
         assert_eq!(lines[1], engine::api::unmatched_key_line("textures/a/none"));
         assert!(lines[2].contains("file:**/nope.png"), "{}", lines[2]);
+
+        let (detail, done) = ended(blocked, None, false);
+        assert!(detail.run.is_none() && done.is_err(), "{detail:?}");
+        let failed = detail.failed.unwrap();
+        assert!(!failed.unmade.is_empty(), "it stopped after its plan");
+        assert_eq!(failed.lines, lines);
     }
 
     #[test]

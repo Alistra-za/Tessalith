@@ -458,6 +458,8 @@ pub struct Look {
     pub deferred: bool,
     /// Shapes with an effect shader are drawn: smoke, haze, glow (Note KM).
     pub effects: bool,
+    /// Collision is drawn over the model (Note KW), until the app closes.
+    pub collision: bool,
 }
 
 impl Look {
@@ -485,6 +487,7 @@ impl Look {
             // Always on in the preview (Note IH3); `Scene::neutral` keeps them off for the renderer's pins.
             shadows: true,
             effects: self.effects,
+            collision: self.collision,
             ..Scene::neutral()
         };
         let [x, y, z] = s.dir_light.direction;
@@ -526,6 +529,7 @@ impl Look {
             sun_yaw: s.sun_yaw.unwrap_or(d.sun_yaw),
             deferred: s.deferred.unwrap_or(d.deferred),
             effects: s.effects.unwrap_or(d.effects),
+            collision: d.collision,
         }
     }
 }
@@ -558,6 +562,7 @@ impl Default for Look {
             sun_yaw: 0.0,
             deferred: true,
             effects: true,
+            collision: false,
         }
     }
 }
@@ -1614,6 +1619,7 @@ impl Viewport3d {
         let camera = self.orbit.camera(self.bounds);
         let mut look = self.look;
         look.effects &= !self.solo;
+        look.collision &= !self.solo;
         let (time, particles) = self.clock.map_or((1.0, 0.0), |c| (c.t, c.particles));
         let want = (camera, w, h, loaded, look, (time, particles));
         let env = match look.mode {
@@ -1665,7 +1671,11 @@ impl Viewport3d {
     /// Something may be drawn. Parsed/Builtin content follows the current shapes: any not Hidden (a Failed shape keeps its old draw or draws nothing, and a compile failure must never freeze the panel); an edit can un-hide or repair the
     /// only shape); until the first `Shapes` reply the load report decides. Mesh: the load report.
     fn renderable(&self) -> bool {
-        let n = self.report.as_ref().map_or(0, |r| r.shapes);
+        let report = self.report.as_ref();
+        if self.look.collision && !self.solo && report.is_some_and(|r| r.collision > 0) {
+            return true;
+        }
+        let n = report.map_or(0, |r| r.shapes);
         match self.content {
             Some(Content::Parsed { .. } | Content::Builtin { .. }) if !self.shapes.is_empty() => {
                 let effects = self.effects.is_some_and(|(d, w)| d + w > 0);
