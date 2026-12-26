@@ -153,12 +153,12 @@ pub fn draw(
         ui.advance_cursor_after_rect(room);
     });
     let height = panel.response.rect.height();
-    // A drag that ends at a limit the panel already had is the user's height too. Any other height than the given one
-    // is a drag's or an AccessKit resize's.
-    let released = super::panel_ids::panel_id(ui.ctx(), PANEL)
-        .and_then(|p| ui.read_response(super::panel_ids::resize_id(p)))
-        .is_some_and(|r| r.drag_stopped());
-    if released || (height - given).abs() > 1.0 {
+    // A drag that ends at a limit the panel already had is the user's height too; until it ends, its height is nobody's
+    // (Note RB4). With no drag, any other height than the given one is an AccessKit resize's.
+    let edge = super::panel_ids::panel_id(ui.ctx(), PANEL)
+        .and_then(|p| ui.read_response(super::panel_ids::resize_id(p)));
+    let (dragged, released) = edge.map_or((false, false), |r| (r.dragged(), r.drag_stopped()));
+    if released || (!dragged && (height - given).abs() > 1.0) {
         restore_height(ui.ctx(), height);
     }
     let (pass, top) = (ui.ctx().cumulative_pass_nr(), panel.response.rect.top());

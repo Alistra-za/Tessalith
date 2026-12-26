@@ -215,6 +215,82 @@ fn a_drag_on_one_tab_holds_on_every_tab() {
     }
 }
 
+/// What gui.toml would get for the panel's height if it were written now.
+fn height_to_save(h: &Harness<'static, AppModel>) -> Option<f32> {
+    let m = h.state();
+    sdc_gui::layout::capture(
+        &h.ctx,
+        &Default::default(),
+        &m.filter,
+        &m.prefs,
+        &m.sets_filter,
+        &m.view,
+        (&Default::default(), &Default::default()),
+    )
+    .bottom_height
+}
+
+/// Note RB4: an edge held in mid-drag is not the user's height yet, so a save in that moment keeps the one before; the
+/// release takes the new one. Catches a height taken from each frame of the drag.
+#[test]
+fn an_edge_held_in_mid_drag_saves_no_height() {
+    let d = tempfile::tempdir().unwrap();
+    for before in [None, Some(320.0)] {
+        let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 900.0), BottomTab::Files);
+        if let Some(b) = before {
+            sdc_gui::ui::bottom::restore_height(&h.ctx, b);
+        }
+        h.run_steps(4);
+        let panel = outer(&h, "bottom");
+        let from = egui::pos2(600.0, panel.top());
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        h.event(egui::Event::PointerMoved(from));
+        h.run_steps(2);
+        h.event(button(from, true));
+        h.run_steps(2);
+        let edge = h.get_by_label("▼").rect().top();
+        for dy in [-60.0, -120.0] {
+            let to = from + egui::vec2(0.0, dy);
+            h.event(egui::Event::PointerMoved(to));
+            h.run_steps(3);
+            let moved = h.get_by_label("▼").rect().top() - edge;
+            assert!((moved - dy).abs() <= 2.0, "premise: it follows: {moved}");
+            assert_eq!(height_to_save(&h), before, "held at {dy}");
+        }
+        h.event(button(from + egui::vec2(0.0, -120.0), false));
+        h.run_steps(4);
+        let got = height_to_save(&h).expect("the release takes it");
+        assert!((got - panel.height() - 120.0).abs() <= 2.0, "{got}");
+        assert!((outer(&h, "bottom").height() - got).abs() <= 1.0);
+    }
+}
+
+/// A screen reader's resize has no drag to end: it is the user's height at once.
+#[test]
+fn an_accesskit_resize_is_the_users_height() {
+    use egui::accesskit::{Action, ActionRequest, TreeId};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 900.0), BottomTab::Files);
+    h.run_steps(4);
+    let before = outer(&h, "bottom").height();
+    let panel = sdc_gui::ui::panel_ids::panel_id(&h.ctx, "bottom").unwrap();
+    h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+        action: Action::Increment,
+        target_tree: TreeId::ROOT,
+        target_node: sdc_gui::ui::panel_ids::resize_id(panel).accesskit_id(),
+        data: None,
+    }));
+    h.run_steps(4);
+    let got = height_to_save(&h).expect("kept");
+    assert!(got > before + 5.0, "{before} -> {got}");
+    assert!((outer(&h, "bottom").height() - got).abs() <= 1.0);
+}
+
 /// Notes RB4, RB7: the height the user chose outlives windows too low for it, a save and a restart in one of them.
 #[test]
 fn the_users_height_survives_a_low_window_and_a_restart() {
