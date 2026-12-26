@@ -1098,3 +1098,75 @@ fn auto_leaves_the_comments_of_the_last_record() {
     support::idle(&mut m);
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), noted, "one Undo");
 }
+
+/// Note BM16: a glint edit of the PGPatcher settings reaches a material object that follows the texture set, and no other.
+#[test]
+fn a_glint_edit_reaches_the_material_object_that_follows() {
+    use sdc_gui::model::cs_pbr::{Kind, Template};
+    const ID: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let file = d.path().join("sdc-project.toml");
+    let blocks = |glint: &str, more: &str| {
+        format!(
+            "[[sets]]\nid = \"{ID}\"\n[sets.cs_txst]\nedids = []\nglintParameters = {{ enabled = true }}\n\
+             [sets.cs_mato]\nedids = []\n{glint}{more}"
+        )
+    };
+    let open = |m: &mut sdc_gui::model::AppModel, text: &str| {
+        std::fs::write(&file, text).unwrap();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+    };
+    let glint = |m: &sdc_gui::model::AppModel, kind| {
+        let b = m.cs_block(ID, kind).unwrap();
+        b.values.get("glintParameters").cloned()
+    };
+    let same = "glintParameters = { enabled = true } # mine\n";
+    open(&mut m, &blocks(same, ""));
+    let steps = m.history.undo.len();
+    m.set_json_from_control(
+        ID,
+        vec![("glint.screen_space_scale".into(), Some(json!(2.5)))],
+    );
+    let want = Some(json!({"enabled": true, "screenSpaceScale": 2.5}));
+    assert_eq!(glint(&m, Kind::Txst), want);
+    assert_eq!(glint(&m, Kind::Mato), want);
+    assert!(m.sets_doc.as_ref().unwrap().text().contains("# mine"));
+    assert_eq!(m.history.undo.len(), steps + 1);
+    m.set_json_value(ID, "glint.screen_space_scale", None);
+    m.set_json_value(ID, "glint_on", None);
+    assert_eq!((glint(&m, Kind::Txst), glint(&m, Kind::Mato)), (None, None));
+    while m.history.undo.len() > steps {
+        m.undo();
+    }
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), blocks(same, ""));
+
+    // A template of the texture set writes the same value.
+    let t = Template {
+        name: "t".into(),
+        kind: Kind::Txst,
+        edids: vec![],
+        values: map(json!({"glintParameters": {"enabled": true, "screenSpaceScale": 4.0}})),
+    };
+    let s = m.sets_doc.as_mut().unwrap();
+    s.apply_cs_template(ID, &t);
+    assert_eq!(
+        glint(&m, Kind::Mato),
+        Some(t.values["glintParameters"].clone())
+    );
+
+    // One with a value of its own, one the user took out of the sync, and one whose value can't be used.
+    for (own, more) in [
+        ("glintParameters = { enabled = false }\n", ""),
+        (same, "unsynced = [\"glintParameters\"]\n"),
+        ("glintParameters = { enabled = \"yes\" }\n", ""),
+    ] {
+        let text = blocks(own, more);
+        open(&mut m, &text);
+        m.set_json_value(ID, "glint.screen_space_scale", Some(json!(2.5)));
+        m.sets_doc.as_mut().unwrap().apply_cs_template(ID, &t);
+        let now = m.sets_doc.as_ref().unwrap().text();
+        let mato = &text[text.find("[sets.cs_mato]").unwrap()..];
+        assert!(now.ends_with(mato), "{now}");
+    }
+}

@@ -3531,11 +3531,13 @@ impl SetsDoc {
         if t.get(Kind::Txst.key()).is_some_and(Item::is_table_like) {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
                 let mut hit = write_path(t, key, None);
-                if let Some(b) = sub_table(t, Kind::Txst.key(), || Item::Table(Table::new())) {
-                    hit |= match &cv {
+                let follows = mato_follows(t, cs.split('.').next().unwrap_or(cs));
+                for kind in [Some(Kind::Txst), follows.then_some(Kind::Mato)] {
+                    let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());
+                    hit |= b.is_some_and(|b| match &cv {
                         Some(x) => write_json(b, cs, x),
                         None => write_path(b, cs, None),
-                    };
+                    });
                 }
                 if hit {
                     self.f.touch();
@@ -3763,7 +3765,8 @@ impl SetsDoc {
     }
 
     /// Design §4: the template's values replace the block's known fields (unknown keys stay) and it is recorded as
-    /// `template`; a block with no EDIDs takes the template's (plan ruling R8).
+    /// `template`; a block with no EDIDs takes the template's (plan ruling R8). A material object that follows the texture
+    /// set takes the shared fields too (Note BM16).
     pub fn apply_cs_template(&mut self, id: &str, t: &Template) {
         if self.read_only() {
             return;
@@ -3772,6 +3775,19 @@ impl SetsDoc {
         let Some(tbl) = self.table_mut(id) else {
             return;
         };
+        let shared = cs_pbr::SHARED_FIELDS.into_iter();
+        let shared: Vec<&str> = shared
+            .filter(|f| t.kind == Kind::Txst && mato_follows(tbl, f))
+            .collect();
+        let mato = tbl.get_mut(Kind::Mato.key());
+        if let Some(b) = mato.and_then(Item::as_table_like_mut) {
+            for f in shared {
+                b.remove(f);
+                if let Some(v) = t.values.get(f) {
+                    write_json(b, f, v);
+                }
+            }
+        }
         let Some(b) = sub_table(tbl, t.kind.key(), || Item::Table(Table::new())) else {
             return;
         };
@@ -3896,6 +3912,20 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
             remove(t, &parts)
         }
     }
+}
+
+/// Note BM16: whether the material object of set table `t` follows its texture set in the block field `field`, so that a
+/// write of the one goes to both. A value that can't be used in either is left out of it.
+fn mato_follows(t: &Table, field: &str) -> bool {
+    let block = |k: Kind| Some(block_of(t.get(k.key())?.as_table_like()?, k));
+    let (Some(txst), Some(mato)) = (block(Kind::Txst), block(Kind::Mato)) else {
+        return false;
+    };
+    let usable = |b: &CsBlock| !b.bad.iter().any(|k| k == field);
+    cs_pbr::SHARED_FIELDS.contains(&field)
+        && cs_pbr::mato_synced(Some(&txst), &mato, field)
+        && usable(&txst)
+        && usable(&mato)
 }
 
 /// `write_path` for a value that may be a JSON object (a block's `glintParameters`): its keys go one level down.
