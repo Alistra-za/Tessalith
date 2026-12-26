@@ -642,7 +642,7 @@ enum Check {
 type Append<'a> = &'a mut dyn FnMut(&[u8], Vec<u8>) -> Result<u32, Refused>;
 
 /// The block of a search tree over `shape`.
-fn tree(shape: u32, code: &Code) -> Vec<u8> {
+pub(super) fn tree(shape: u32, code: &Code) -> Vec<u8> {
     let mut d = shape.to_le_bytes().to_vec();
     d.extend([0; 12]);
     d.extend(1.0f32.to_le_bytes());
@@ -686,9 +686,10 @@ fn whole_mesh(
     let code = compile(&keyed).map_err(bad)?;
     let kb = (built.data.len() + code.bytes.len()).div_ceil(1024);
     let told = format!(
-        "{name}: a mesh of {} triangles in {} chunks, {kb} KB",
+        "{name}: a mesh of {} triangles in {} chunk{}, {kb} KB",
         keyed.len(),
-        built.chunks
+        built.chunks,
+        if built.chunks == 1 { "" } else { "s" }
     );
     let data = append(b"bhkCompressedMeshShapeData", built.data)?;
     let mut d = root.to_le_bytes().to_vec();

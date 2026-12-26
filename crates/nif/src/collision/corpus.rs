@@ -142,3 +142,37 @@ fn the_games_meshes_can_be_made_again() {
     assert_eq!(told["shapes"], 8188);
     assert_eq!(told["triangles"], 2_712_790);
 }
+
+/// The NIF in `SDC_NIF` with nothing but its search trees made new, written below the folder in `SDC_OUT`: it shows in
+/// the game whether the engine takes our trees.
+#[test]
+#[ignore = "needs SDC_NIF and SDC_OUT"]
+fn only_the_tree() {
+    let from = PathBuf::from(std::env::var("SDC_NIF").unwrap());
+    let to = PathBuf::from(std::env::var("SDC_OUT").unwrap()).join(from.file_name().unwrap());
+    assert!(!to.exists(), "{} is there already", to.display());
+    let b = std::fs::read(&from).unwrap();
+    let h = Header::parse(&b).unwrap();
+    let is = |i: &usize| h.kind(*i) == b"bhkMoppBvTreeShape";
+    let blocks: Vec<usize> = (0..h.sizes.len()).filter(is).collect();
+    let trees = trees(&h, &b);
+    assert!(!trees.is_empty() && trees.len() == blocks.len());
+    let mut doc = crate::write::NifDoc::open(&b).unwrap();
+    for (i, (theirs, data)) in blocks.into_iter().zip(trees) {
+        let t = triangles(data, usize::MAX).unwrap().unwrap();
+        let t: Vec<(u32, Triangle)> = t.iter().map(|t| (t.key, t.corners)).collect();
+        let code = compile(&t).unwrap();
+        prove(&code, &t).unwrap();
+        let shape = Raw(body(&h, &b, i)).i32(0).unwrap();
+        doc.set_block(i as u32, super::build::tree(shape as u32, &code));
+        let (n, was) = (code.bytes.len(), theirs.bytes.len());
+        println!("block {i}: {} triangles, {n} bytes for {was}", t.len());
+    }
+    let out = doc.bytes();
+    let changed = crate::write::block_diff(&b, &out).unwrap();
+    assert!(
+        changed.iter().all(|c| c.contains("bhkMoppBvTreeShape")),
+        "{changed:?}"
+    );
+    std::fs::write(&to, out).unwrap();
+}
