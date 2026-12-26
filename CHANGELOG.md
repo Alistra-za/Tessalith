@@ -151,6 +151,14 @@
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 - Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.
   - An older `ui_sky` or `hdr_sky` file is kept until you ask for it: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date. If its size isn't a multiple of 4, delete the DDS and export again.
+- Fixed: text you were typing in a popped-out window (Presets, PGPatcher JSON or Settings) was left out when you pressed **Save** in the main window, and **Save** stayed grey if it was the only change. A click or a shortcut in any window now keeps what you typed in the others.
+- Fixed: the X of a popped-out window dropped the text you were typing in it. It is now kept, as with **Close**.
+- Fixed: Ctrl+S, Ctrl+Z, Ctrl+K and the other global shortcuts did nothing in a popped-out window.
+- Fixed: in **Meshes**, a folder dropped on the window while a dialog or the command palette was open was opened anyway. It is now ignored, as in the other views.
+- Fixed: a new export folder could bring the selection to the front while you worked in **Presets**, **PGPatcher JSON** or **Settings**.
+- Fixed: Ctrl+C in a text field could copy a label you had selected instead of the field's text.
+- Fixed: Tessalith took long to start when a recent archive was on a network share that is offline.
+- Fixed: the keyboard focus was lost when you hid or showed a column with Space in **Settings**.
 
 ## 3.6.0
 

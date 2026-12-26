@@ -163,7 +163,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/preview.rs` - preview state machine for the expanded texture (requests, timing via `tick`, wanted results); `PreviewModel`, `SourceState`, `EncodedState`, `PreviewOut`.
 - `src/model/readout.rs` - pixel readout under the cursor from CPU images; `PixelReadout`, `texel_readout`, `normal_readout`, `compare_sides`, `preview_texel`.
 - `src/model/reencode.rs` - re-encoding a DDS input (the `reencode` selector); `set_reencode`, `reencode_on`, `reencode_blocker`.
-- `src/model/recent.rs` - which Recent folders are gone, looked for off-thread, and the click that opens one; `RecentFolders`, `open_recent`, `remove_recent`.
+- `src/model/recent.rs` - which Recent folders are gone, looked for off-thread, and the click that opens one; `RecentFolders`, `open_recent`, `remove_recent`; the same looks for the recent archives, `drop_gone_archives`.
 - `src/model/rename.rs` - rename dialog model (Inputs aliases, Outputs base names); `RenameDialog`, `RenameMode`, `RenamePlan`, `Recipe`, `can_apply`.
 - `src/model/review.rs` - Review tab: the pre-export gate (blockers, header answers, JSON kinds, disk state); `Review`, `HeaderAnswer`, `JsonKind`, `DiskState`, `disk_state`, `row_state`.
 - `src/model/sections.rs` - delete sections (`[[pgp_sections]]`, PGPatcher entries without a set); `add_section`, `remove_section`, `delete_hits`, `TexMatch`.
@@ -218,7 +218,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - `src/ui/archives.rs` - the whole Archives view (full centre page: Browse and extract tab, Create tab, extract job rows, status band); `show`, `mark_color`, `progress_text`, `question_keys`.
 - `src/ui/bottom.rs` - bottom panel tab strip and body host (Problems, Review, Messages, Files); `draw`, `open_top`.
 - `src/ui/bulk_panel.rs` - centre panel when 2+ textures or sets are selected; `draw`.
-- `src/ui/centre_tabs.rs` - strip of centre tabs (Selection, Presets, JSON, Settings) with Pop out / Dock; `strip`, `controls`, `popped`.
+- `src/ui/centre_tabs.rs` - strip of centre tabs (Selection, Presets, JSON, Settings) with Pop out / Dock, and the text being typed in each window (Note RT1); `strip`, `controls`, `popped`, `end_typing`, `field_elsewhere`.
 - `src/ui/cm_card.rs` - set editor card "PGPatcher complex material"; `section`.
 - `src/ui/color.rs` - shared colour input (swatch and #RRGGBB box); `color_field`, `parse_hex`, `format_hex`.
 - `src/ui/columns.rs` - left Textures column (thumbnail tiles, filters, search, stats) and its strip/collapse; `textures`, `column_stats`, `collapse_arrow`, `strip_button`.
@@ -240,7 +240,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - `src/ui/motion.rs` - reduced-motion switch (OS setting read once); `reduced`, `install`, `force_reduced`.
 - `src/ui/number_input.rs` - number widgets that commit once per gesture (set editor fill value, cube, Review, Settings); `take`, `typed`, `arrow`, `arrow_held`.
 - `src/ui/pack_dialog.rs` - "Pack textures into BSAs" dialog and its close question; `draw`, `close_question`.
-- `src/ui/panel_ids.rs` - single constructor point for every egui panel and its id/rect/resize handle; `left`, `right`, `top`, `bottom`, `panel_id`, `panel_rect`, `resize_id`, `chosen_width_id`, `restore_size`.
+- `src/ui/panel_ids.rs` - single constructor point for every egui panel and its id/rect/resize handle; `left`, `right`, `top`, `bottom`, `panel_id`, `panel_rect`, `resize_id`, `chosen_width_id`, `bottom_at`, `restore_size`.
 - `src/ui/path_picker.rs` - searchable known-paths list inside a menu or popup; `list`, `menu`, `cached`.
 - `src/ui/pgp_fields.rs` - PGPatcher (TruePBR) main groups and "Advanced TruePBR settings" controls in the set editor; `panel`, `context_builds`.
 - `src/ui/presets.rs` - Preset creator, a centre tab or popped-out window; `view`, `value_of`, `field_options`.
