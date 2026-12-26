@@ -282,12 +282,15 @@ impl ShapeDraw {
     /// Another place, or other bones. `up`: a projected layer lies on the shape, which follows.
     pub fn place(&mut self, world: &Mat3x4, bones: Option<std::sync::Arc<Vec<Mat3x4>>>, up: bool) {
         (self.model, self.bones) = (*world, bones);
-        for cb in self.vs_cbs.iter_mut().chain(self.ps_cbs.iter_mut()) {
+        self.stale = true;
+        // The next frame writes the place itself. Hundreds of shapes can move at once: no name is looked up for nothing.
+        let skinned = self.skinned;
+        let cbs = self.vs_cbs.iter_mut().chain(self.ps_cbs.iter_mut());
+        for cb in cbs.filter(|_| skinned || up) {
             let bones = self.bones.as_deref().map(|b| &b[..]);
-            cb.dirty |= write_bones(&mut cb.writer, world, bones);
+            cb.dirty |= skinned && write_bones(&mut cb.writer, world, bones);
             cb.dirty |= up && write_up(&mut cb.writer, world);
         }
-        self.stale = true;
     }
 
     /// Only the shadow bits of `PixelShaderDescriptor` for `shadows` (Note IH3), by this draw's own blend and depth
