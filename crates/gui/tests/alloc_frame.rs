@@ -2281,8 +2281,9 @@ fn a_set_with_many_members_under_its_rows_asks_for_each_a_few_times() {
 // Measured 2026-12-25, 5 frames: 17,565 lookups (about 7 a member and frame); 1,270,065 with each member compared with all
 // the others. 17565 * 1.10 = 19322, rounded up to two significant figures.
 const MANY_MEMBERS_LOOKUPS: usize = 20_000;
-// Measured 2026-12-25: 8 calls for each entry; 1,544 with the set's view copied for each. One more for margin.
-const REMOVE_ENTRY_CALLS: usize = 9;
+// Measured 2026-12-26: 6 to 10 calls for each entry, because it is the small difference of two frames of 1.8 million calls;
+// 1,544 with the set's view copied for each, which is what this limit has to catch.
+const REMOVE_ENTRY_CALLS: usize = 50;
 
 /// A Meshes frame's own harness: the view alone, with the system fonts as the app has them.
 fn meshes_harness(
