@@ -129,6 +129,7 @@
 - While a set shows on a mesh, a click on a picture of a set's card keeps the mesh and opens that texture's settings in the settings window. The button of that window names what it opens, such as **eye.png settings…**, and is filled while the window is closed.
 - Fixed: with a relative export folder (`export_folder = "out"`, `-o out`) and a project opened inside a `textures` folder, an export could replace a file that isn't Tessalith's. It took the record of another file, which 3.6 or earlier had written beside the project's own output folder, for the record of that one. Where such an old record can mean two files, both are now kept and listed under **Not written**, and **Overwrite** replaces one that is yours.
 - Fixed: with **Straight alpha** on for an EXR normal map, the roughness (or `_m` gloss) baked from it got rougher in the distance where the map's alpha was below 1. `if-changed` writes those files again.
+- Fixed: `packing.prefer = "raw"` failed in the GUI for a PBR set that already lies in `textures\pbr` and has both a finished `_rmaos` and loose maps. The packed file was refused with `IN-DUPLICATE`, the old `_rmaos` was converted in its place, and **Export** could stop because the sets kept changing. The loose maps are packed now, as `sdc convert` did.
 
 ## 3.6.0
 
