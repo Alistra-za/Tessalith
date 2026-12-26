@@ -68,7 +68,7 @@ pub struct NodeGraph {
 }
 
 /// `a · b` for 3×4 affine matrices (the implicit fourth row is 0 0 0 1).
-fn mul(a: &Mat3x4, b: &Mat3x4) -> Mat3x4 {
+pub fn mul(a: &Mat3x4, b: &Mat3x4) -> Mat3x4 {
     let mut r = [[0.0f32; 4]; 3];
     for (i, row) in r.iter_mut().enumerate() {
         for (j, v) in row.iter_mut().enumerate() {

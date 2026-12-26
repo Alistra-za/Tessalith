@@ -31,3 +31,30 @@ fn a_files_subtype_on_a_suffixless_file_measures_it_again() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(curl(&m), Some(false), "and back");
 }
+
+/// So does the image a helper filled the alpha of: the statistics shown for the file are the filled image's.
+#[test]
+fn a_typed_normal_with_a_filled_alpha_is_measured_as_a_normal() {
+    let d = tempfile::tempdir().unwrap();
+    let folder = d.path().join("textures/a");
+    std::fs::create_dir_all(&folder).unwrap();
+    image::RgbImage::from_fn(16, 16, |x, y| {
+        image::Rgb([120 + x as u8, 120 + y as u8, 250])
+    })
+    .save(folder.join("odd.png"))
+    .unwrap();
+    image::GrayImage::from_fn(16, 16, |x, _| image::Luma([x as u8 * 9]))
+        .save(folder.join("odd_specular.png"))
+        .unwrap();
+    let mut m = sdc_gui::model::AppModel::new(Default::default(), None, session());
+    m.open_folder(d.path().join("textures"));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let odd = m.items.iter().find(|i| i.name == "odd.png");
+    let odd = odd.unwrap().key.clone();
+    m.decide(&odd, Answer::Subtype(Subtype::Normal));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let item = m.item(&odd).unwrap();
+    assert!(item.job.as_ref().unwrap().fill.is_some(), "premise");
+    let checks = item.analysis.as_ref().unwrap().checks.as_ref().unwrap();
+    assert!(checks.curl.is_some(), "the green check has its numbers");
+}

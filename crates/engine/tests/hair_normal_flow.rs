@@ -307,6 +307,56 @@ fn a_packed_exr_is_read_as_stored() {
     }
 }
 
+/// What is shown for a packed EXR is what the export reads: the statistics and the thumbnail are of the stored pixels, in
+/// a cold plan, after the type was given or taken back, and from the store on disk. Another type keeps the divided ones.
+#[test]
+fn a_packed_exr_is_shown_as_stored() {
+    use engine::session::{make_thumbnail, Session};
+    let d = tempfile::tempdir().unwrap();
+    // Alpha 0.25 to 0.75, so dividing by it moves every colour.
+    let px = |x: u32, y: u32| Rgba([0.2, y as f32 / 80.0, 0.3, 0.25 + x as f32 / 126.0]);
+    let exr = ImageBuffer::from_fn(64, 64, px);
+    put(
+        d.path(),
+        "textures/a/x_n.exr",
+        DynamicImage::ImageRgba32F(exr),
+    );
+    let file = d.path().join("in/textures/a/x_n.exr");
+    let read = |straight: bool| {
+        let (img, info) = engine::load::load_image_as(&file, straight).unwrap();
+        let of = engine::analyse::analyse(&img, &info).channels;
+        (of, make_thumbnail(&img, &info))
+    };
+    let (stored, divided) = (read(true), read(false));
+    let session = || {
+        let store = d.path().join("cache");
+        Session::new().unwrap().with_disk_cache(store, 1 << 30)
+    };
+    let shown = |s: &Session, sets: &[&str]| {
+        let rep = Reporter::new(Arc::new(NullSink), "hair-normal-flow");
+        let req = request(d.path(), Target::Cs, sets);
+        let plan = s.plan(req, &rep, &CancelToken::default()).unwrap();
+        let job = &plan.jobs[0];
+        let of = s.cache().analysis(job).unwrap().channels;
+        (of, (*s.thumbnail(job).unwrap()).clone())
+    };
+    let cold = session();
+    // The store keeps a thumbnail as BC7.
+    let same = |got: &(_, engine::session::Thumbnail), want: &(_, engine::session::Thumbnail)| {
+        let codes = got.1.rgba.iter().zip(&want.1.rgba);
+        got.0 == want.0 && codes.map(|(a, b)| a.abs_diff(*b)).max() < Some(16)
+    };
+    assert!(!same(&stored, &divided), "premise");
+    assert_eq!(shown(&cold, &[TYPE]), stored, "cold");
+    assert_eq!(shown(&cold, &[]), divided, "the type taken back");
+    assert!(same(&shown(&cold, &[TYPE]), &stored), "and given again");
+    assert_eq!(cold.cache().loads(), 2, "one load for each reading");
+    let next = session();
+    assert!(same(&shown(&next, &[TYPE]), &stored), "from the disk");
+    assert!(same(&shown(&next, &[]), &divided), "from the disk");
+    assert_eq!(next.cache().loads(), 0);
+}
+
 #[test]
 fn settings_the_type_refuses_are_errors() {
     let d = tempfile::tempdir().unwrap();

@@ -23,6 +23,7 @@ pub mod mesh;
 pub mod parse;
 pub mod particles;
 pub mod permutation;
+pub mod places;
 pub mod pool;
 #[cfg(feature = "test-hooks")]
 pub mod replay;
@@ -53,6 +54,7 @@ use material::{
     perm_material, pipe, projected_eligible, shadow_receiver, write_bones, write_material,
     write_skin_flags,
 };
+use nif::graph::Mat3x4;
 use nif::material::{MaterialState, SkinPreview};
 use permutation::{defines, Defines, Stage};
 pub use scene::Background;
@@ -201,7 +203,7 @@ pub struct ShapeInfo {
 struct ShapeState {
     name: Arc<str>,
     mesh: Arc<nif::geom::Mesh>,
-    world: [[f32; 4]; 3],
+    stand: Stand,
     material: MaterialState,
     draw: Option<ShapeDraw>,
     status: ShapeStatus,
@@ -210,6 +212,57 @@ struct ShapeState {
     /// `Failed` because the program did not compile (a `LoadReport::compile_errors` line), not for a mesh or
     /// GPU error (an `errors` line).
     compile_failed: bool,
+}
+
+/// Where a loaded shape or effect is for a while, from [`places::Rig::places`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Place {
+    pub id: ShapeId,
+    pub world: Mat3x4,
+    /// Not drawn while it is so; the shape's status and material stay.
+    pub hidden: bool,
+    /// Where each bone of a skin holds its vertices, in the order the vertices count them; `world` counts without.
+    pub bones: Option<Bones>,
+}
+
+type Bones = Arc<Vec<Mat3x4>>;
+
+/// Where a shape or an effect is now, and where it was loaded.
+struct Stand {
+    rest: Mat3x4,
+    world: Mat3x4,
+    bones: Option<Bones>,
+    hidden: bool,
+}
+
+impl Stand {
+    fn at(rest: Mat3x4) -> Stand {
+        Stand {
+            rest,
+            world: rest,
+            bones: None,
+            hidden: false,
+        }
+    }
+
+    fn bones(&self) -> Option<&[Mat3x4]> {
+        self.bones.as_deref().map(|b| &b[..])
+    }
+
+    /// Takes the place it is given, or its own; hidden where no camera can look. False when it was there.
+    fn take(&mut self, p: Option<&Place>) -> bool {
+        let (world, bones, hidden) = match p {
+            Some(p) => (p.world, p.bones.clone(), p.hidden),
+            None => (self.rest, None, false),
+        };
+        // A clip's keys can hold anything. Room for the vertices, and for a camera that squares distances.
+        let near = |m: &Mat3x4| m.as_flattened().iter().all(|v| v.abs() < 1e12);
+        let all = bones.iter().flat_map(|b| b.iter());
+        let hidden = hidden || (p.is_some() && !all.chain([&world]).all(near));
+        let same = (world, hidden) == (self.world, self.hidden) && bones == self.bones;
+        (self.world, self.bones, self.hidden) = (world, bones, hidden);
+        !same
+    }
 }
 
 /// A permutation as the compile pool needs it: its pair key, the shared expanded source, both define sets.
@@ -243,6 +296,7 @@ enum Item {
 /// A loaded effect shape (Note KM).
 struct EffectState {
     parsed: ParsedEffect,
+    stand: Stand,
     sphere: ([f32; 3], f32),
     draw: Option<ShapeDraw>,
     wanted: Option<Wanted>,
@@ -548,6 +602,10 @@ pub struct Renderer {
     /// The bounding sphere of the shapes that draw now and their lowest vertex's world Z: what the Gradient floor and
     /// the sun's fit use (Note IH4). Taken again when that set of shapes changes (`sort_draw_order`).
     scene_bounds: Option<(([f32; 3], f32), f32)>,
+    /// `scene_bounds` with every shape where it was loaded: the floor stays when they move.
+    rest_bounds: Option<(([f32; 3], f32), f32)>,
+    /// [`Renderer::set_places`] moved something.
+    moved: bool,
     /// The shapes `scene_bounds` was taken from; `None` after a load, so the next `sort_draw_order` takes it.
     scene_shapes: Option<Vec<ShapeId>>,
     sampler: ID3D11SamplerState,
@@ -865,6 +923,8 @@ impl Renderer {
             load_variant: Variant::Source,
             bounds: None,
             scene_bounds: None,
+            rest_bounds: None,
+            moved: false,
             scene_shapes: None,
             sampler: s.ok_or("no sampler")?,
             raster: r.ok_or("no rasterizer state")?,
@@ -1526,8 +1586,10 @@ impl Renderer {
 
     /// [`Renderer::bounds`] of the shapes named `name` alone, or `None` when none of that name draws.
     pub fn bounds_of(&self, name: &str) -> Option<([f32; 3], f32)> {
-        self.compute_bounds(|s| s.status != ShapeStatus::Hidden && &*s.name == name)
-            .map(|b| b.0)
+        self.compute_bounds(true, |s| {
+            s.status != ShapeStatus::Hidden && &*s.name == name
+        })
+        .map(|b| b.0)
     }
 
     /// Linear Lighting on in the preview: the `ENABLE_LL` define, or on an old-LL build the cbuffer flag that
@@ -1798,7 +1860,7 @@ impl Renderer {
                     .map(|l| (l, world, self.projected_srgb)),
                 receives,
             );
-            write_bones(&mut cb.writer, world);
+            write_bones(&mut cb.writer, world, None);
             scene::write_static(&mut cb.writer, &fv);
             write_skin_flags(&mut cb.writer, m, &bound);
         }
@@ -1813,6 +1875,7 @@ impl Renderer {
             reads_depth: draw::reads_depth(&program.ps.reflection),
             samplers: program.ps.reflection.samplers.iter().map(|s| s.1).collect(),
             model: *world,
+            bones: None,
             blend: m.blend(),
             pipe: if self.fixed_pipeline {
                 Pipe::FIXED
@@ -1912,12 +1975,20 @@ impl Renderer {
     /// Replaces shape `id`'s draw with one built for `m` on `p`, only on success (03 §1.3 `swap_program`):
     /// on error the old draw stays and the status becomes `Failed { showing_previous: true }`.
     fn swap(&mut self, id: ShapeId, p: &Program, m: &MaterialState, rep: &mut LoadReport) {
-        let (name, mesh, world) = match self.shapes.get(&id) {
-            Some(s) => (s.name.clone(), s.mesh.clone(), s.world),
+        let (name, mesh, world, bones) = match self.shapes.get(&id) {
+            Some(s) => (
+                s.name.clone(),
+                s.mesh.clone(),
+                s.stand.world,
+                s.stand.bones.clone(),
+            ),
             None => return,
         };
         match self.build_draw(&name, &mesh, &world, m, p, rep) {
-            Ok(d) => {
+            Ok(mut d) => {
+                if bones.is_some() {
+                    d.place(&world, bones, false);
+                }
                 if let Some(s) = self.shapes.get_mut(&id) {
                     s.draw = Some(d);
                     s.status = ShapeStatus::Drawing;
@@ -2020,8 +2091,11 @@ impl Renderer {
     fn swap_effect(&mut self, i: usize, p: &Program) {
         let parsed = self.effects[i].parsed.clone();
         match self.build_effect(&parsed, p) {
-            Ok(d) => {
+            Ok(mut d) => {
                 let e = &mut self.effects[i];
+                if e.stand.bones.is_some() {
+                    d.place(&e.stand.world, e.stand.bones.clone(), false);
+                }
                 e.draw = Some(d);
                 e.wanted = None;
                 if let Some(m) = &mut e.moving {
@@ -2051,6 +2125,7 @@ impl Renderer {
             reads_depth: false,
             samplers: p.ps.reflection.samplers.iter().map(|s| s.1).collect(),
             model: e.world,
+            bones: None,
             blend: e.state.blend(),
             pipe: material::pipe(&e.state),
             deferred: false,
@@ -2115,11 +2190,12 @@ impl Renderer {
     fn write_effect(&self, d: &mut ShapeDraw, e: &ParsedEffect) {
         let fv = cs_settings::feature_data(&self.settings, &d.fields, self.features_on, false);
         let ll = self.linear_lighting();
+        let bones = d.bones.clone();
         for cb in d.vs_cbs.iter_mut().chain(&mut d.ps_cbs) {
             cb.writer.zero();
             scene::write_static(&mut cb.writer, &fv);
             effect::write(&mut cb.writer, e, ll);
-            write_bones(&mut cb.writer, &e.world);
+            write_bones(&mut cb.writer, &d.model, bones.as_deref().map(|b| &b[..]));
             cb.dirty = true;
         }
         d.stale = true;
@@ -2327,6 +2403,8 @@ impl Renderer {
         self.evicted_missing.clear();
         self.bounds = None;
         self.scene_bounds = None;
+        self.rest_bounds = None;
+        self.moved = false;
         self.scene_shapes = None;
         self.fields_checked = true;
         self.late_warnings.clear();
@@ -2348,7 +2426,7 @@ impl Renderer {
                 ShapeState {
                     name: s.name.clone(),
                     mesh: s.mesh.clone(),
-                    world: s.world,
+                    stand: Stand::at(s.world),
                     material: s.material.clone(),
                     draw: None,
                     status: if hidden {
@@ -2367,7 +2445,7 @@ impl Renderer {
             }
         }
         for e in &parsed.effects {
-            let Some(sphere) = effect::sphere(&e.mesh, &e.world) else {
+            let Some(sphere) = effect::sphere(&e.mesh, &e.world, None) else {
                 rep.warnings.push(format!(
                     "{}: not drawn, its transform puts it too far away",
                     nif::text::label(&e.name)
@@ -2381,6 +2459,7 @@ impl Renderer {
             }
             self.effects.push(EffectState {
                 parsed: e.clone(),
+                stand: Stand::at(e.world),
                 sphere,
                 draw: None,
                 wanted: None,
@@ -2399,7 +2478,7 @@ impl Renderer {
             let fx = fx.map(|e| (e.id, &e.mesh, &e.world));
             self.centres = lit
                 .chain(fx)
-                .filter_map(|(id, m, w)| Some((id, effect::sort_centre(m, w)?)))
+                .filter_map(|(id, m, w)| Some((id, effect::sort_centre(m, w, None)?)))
                 .collect();
         }
         self.begin_effects();
@@ -2419,13 +2498,13 @@ impl Renderer {
         }
         // Effects don't count for the framing: a wide haze would make the model small. Alone, they are the model.
         // Hidden shapes come last: an edit can show one, and the camera needs a place for it.
-        let shown = self.compute_bounds(|s| s.status != ShapeStatus::Hidden);
+        let shown = self.compute_bounds(true, |s| s.status != ShapeStatus::Hidden);
         let effects = || {
             let all = self.effects.iter().map(|e| e.sphere);
             all.max_by(|a, b| a.1.total_cmp(&b.1))
         };
         let shown = shown.map(|b| b.0).or_else(effects);
-        self.bounds = shown.or_else(|| self.compute_bounds(|_| true).map(|b| b.0));
+        self.bounds = shown.or_else(|| self.compute_bounds(true, |_| true).map(|b| b.0));
         // The check needs every shape's program: with some still pending, the last landing runs it (`apply_compiled`).
         if self.any_pending() {
             self.fields_checked = false;
@@ -3130,39 +3209,94 @@ impl Renderer {
     }
 
     /// The bounding sphere (box centre, farthest vertex) and the lowest vertex's world Z of the shapes that hold a draw
-    /// or wait for their first program, of those `keep` passes.
-    fn compute_bounds(&self, keep: impl Fn(&ShapeState) -> bool) -> Option<(([f32; 3], f32), f32)> {
-        let points = || {
-            self.shapes
-                .values()
-                .filter(|s| {
-                    let waits =
-                        matches!(s.status, ShapeStatus::Pending { .. } | ShapeStatus::Hidden);
-                    s.draw.is_some() || waits
-                })
-                .filter(|s| keep(s))
-                .flat_map(|s| {
-                    let at = |p: &[f32; 3]| effect::placed(p, &s.world);
-                    s.mesh.positions.iter().map(at)
-                })
-        };
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        let mut any = false;
-        for q in points() {
-            any = true;
-            for k in 0..3 {
-                lo[k] = lo[k].min(q[k]);
-                hi[k] = hi[k].max(q[k]);
+    /// or wait for their first program, of those `keep` passes: where they were loaded (`rest`), or where they are.
+    fn compute_bounds(
+        &self,
+        rest: bool,
+        keep: impl Fn(&ShapeState) -> bool,
+    ) -> Option<(([f32; 3], f32), f32)> {
+        let points = self
+            .shapes
+            .values()
+            .filter(|s| {
+                let waits = matches!(s.status, ShapeStatus::Pending { .. } | ShapeStatus::Hidden);
+                s.draw.is_some() || waits
+            })
+            .filter(|s| keep(s))
+            .flat_map(|s| {
+                let (world, bones) = match rest {
+                    true => (&s.stand.rest, None),
+                    false => (&s.stand.world, s.stand.bones()),
+                };
+                effect::points(&s.mesh, world, bones)
+            });
+        effect::around(points)
+    }
+
+    /// The bounds of the shapes that draw, where they are now.
+    fn moved_bounds(&self) -> Option<(([f32; 3], f32), f32)> {
+        self.compute_bounds(false, |s| {
+            s.status != ShapeStatus::Hidden && !s.stand.hidden
+        })
+    }
+
+    /// Puts loaded shapes and effects elsewhere, hides them or bends their skins, until the next call or load (Note
+    /// KU). Those that `places` doesn't name stand where they were loaded. The camera and the floor stay.
+    pub fn set_places(&mut self, places: &[Place]) {
+        let by: HashMap<ShapeId, &Place> = places.iter().map(|p| (p.id, p)).collect();
+        let was = std::mem::replace(&mut self.moved, !places.is_empty());
+        if !was && !self.moved {
+            return;
+        }
+        let layer = self.projected.is_some();
+        let mut hidden = false;
+        for (id, s) in &mut self.shapes {
+            hidden |= s.stand.hidden;
+            if !s.stand.take(by.get(id).copied()) {
+                continue;
+            }
+            hidden |= s.stand.hidden;
+            if let Some(d) = s.draw.as_mut() {
+                let up = layer && projected_eligible(&d.built);
+                d.place(&s.stand.world, s.stand.bones.clone(), up);
+            }
+            if let Some(c) = self.centres.get_mut(id) {
+                *c = effect::sort_centre(&s.mesh, &s.stand.world, s.stand.bones()).unwrap_or(*c);
             }
         }
-        if !any {
-            return None;
+        for e in &mut self.effects {
+            if !e.stand.take(by.get(&e.parsed.id).copied()) {
+                continue;
+            }
+            e.parsed.world = e.stand.world;
+            if let Some(d) = e.draw.as_mut() {
+                d.place(&e.stand.world, e.stand.bones.clone(), false);
+            }
+            if let Some(m) = e.moving.as_mut() {
+                m.drawn = None;
+            }
+            let (mesh, bones) = (&e.parsed.mesh, e.stand.bones());
+            match effect::sphere(mesh, &e.stand.world, bones) {
+                Some(s) => {
+                    let c = effect::sort_centre(mesh, &e.stand.world, bones).unwrap_or(s.0);
+                    e.sphere = s;
+                    self.centres.insert(e.parsed.id, c);
+                }
+                None => e.stand.hidden = true,
+            }
         }
-        let c = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
-        let r = points()
-            .map(|p| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2) + (p[2] - c[2]).powi(2)).sqrt())
-            .fold(0.0f32, f32::max);
-        Some(((c, r), lo[2]))
+        if hidden {
+            self.sort_draw_order();
+        }
+        self.scene_bounds = match self.moved {
+            true => self.moved_bounds(),
+            false => self.rest_bounds,
+        };
+    }
+
+    /// Everything back to where it was loaded.
+    pub fn clear_places(&mut self) {
+        self.set_places(&[]);
     }
 
     /// `scene_bounds` taken again when the shapes that draw (not hidden, holding a draw or waiting for their first
@@ -3187,7 +3321,11 @@ impl Renderer {
                     .map(|(id, _)| *id)
                     .collect(),
             );
-            self.scene_bounds = self.compute_bounds(|s| s.status != ShapeStatus::Hidden);
+            self.rest_bounds = self.compute_bounds(true, |s| s.status != ShapeStatus::Hidden);
+            self.scene_bounds = match self.moved {
+                true => self.moved_bounds(),
+                false => self.rest_bounds,
+            };
         }
     }
 
@@ -3229,7 +3367,7 @@ impl Renderer {
         let mut order: Vec<(bool, ShapeId)> = self
             .shapes
             .iter()
-            .filter(|(_, s)| s.status != ShapeStatus::Hidden)
+            .filter(|(_, s)| s.status != ShapeStatus::Hidden && !s.stand.hidden)
             .filter_map(|(id, s)| s.draw.as_ref().map(|d| (d.blend, *id)))
             .collect();
         order.sort_by_key(|(blend, _)| *blend);
@@ -3391,9 +3529,12 @@ impl Renderer {
             }
         }
         let mut view = View::new(&scene.camera, self.bounds, w, h);
+        if let Some((b, _)) = self.scene_bounds.filter(|_| self.moved) {
+            view = view.around(b);
+        }
         let effects: Vec<usize> = match scene.effects && self.debug == DebugOutput::Lit {
             true => (0..self.effects.len())
-                .filter(|i| self.effects[*i].draw.is_some())
+                .filter(|i| self.effects[*i].draw.is_some() && !self.effects[*i].stand.hidden)
                 .collect(),
             false => vec![],
         };
@@ -3412,7 +3553,7 @@ impl Renderer {
                 mesh::refill(&self.gpu, &mut d.mesh, &quads, &m.inputs)?;
                 m.drawn = Some(now);
                 // They wander: the camera's range and the draw order follow.
-                if let Some(s) = effect::sphere(&quads, &e.parsed.world) {
+                if let Some(s) = effect::sphere(&quads, &e.parsed.world, None) {
                     e.sphere = s;
                     self.centres.insert(e.parsed.id, s.0);
                 }
@@ -3528,7 +3669,7 @@ impl Renderer {
                 self.floor = Some(made);
             }
             plane = self
-                .scene_bounds
+                .rest_bounds
                 .map(|(b, min_z)| floor::Plane::under(b, min_z))
                 .filter(|p| p.seen_from(view.eye));
         }

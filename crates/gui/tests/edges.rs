@@ -696,3 +696,71 @@ fn a_mesh_evidence_read_error_warns_and_keeps_the_evidence() {
         .count();
     assert_eq!(n, 1);
 }
+
+/// A second question that is still open when the stopped export ends takes the first answer with it: a later export ends
+/// with the window open and the same folder. Catches an answer that stays armed for the next export.
+#[test]
+fn a_question_dropped_at_the_exports_end_leaves_no_answer_armed() {
+    let d = tempfile::tempdir().unwrap();
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    for first in [AfterExport::Close, AfterExport::Open(other.clone())] {
+        let mut m = opened(d.path());
+        let root = m.root.clone();
+        fake_running(&mut m);
+        m.request_close();
+        m.resolve_export_running(first.clone(), true);
+        assert!(!m.request_close());
+        assert!(
+            matches!(m.dialog, Some(Dialog::ExportRunning(_))),
+            "premise"
+        );
+        finish_export(&mut m);
+        assert_eq!(m.dialog, None, "{first:?}");
+        assert!(!m.take_close_ready(), "{first:?}");
+        fake_running(&mut m);
+        finish_export(&mut m);
+        assert!(
+            !m.take_close_ready(),
+            "{first:?}: a later export closed the window"
+        );
+        assert_eq!(m.root, root, "{first:?}: a later export opened the folder");
+    }
+}
+
+/// Note NW10, for the mesh evidence: a scan that PGPatcher paused before it touched the database reads what its start
+/// dropped, whether the read was out or was asked for meanwhile. A cancelled one left the database empty, so it reads
+/// nothing. Catches evidence kept from the folder before until some later plan.
+#[test]
+fn a_paused_scan_reads_the_mesh_evidence_its_start_dropped() {
+    for (out_before, untouched) in [(true, true), (false, true), (true, false)] {
+        let what = format!("out before the scan {out_before}, untouched {untouched}");
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _) = known_model(d.path());
+        let held = (
+            "textures/a/wall".to_string(),
+            vec![engine::shader::Shader::PbrGrass],
+        );
+        m.mesh_votes = [held].into();
+        if out_before {
+            m.refresh_mesh_votes(false);
+            assert!(m.votes_pending(), "{what}: premise");
+        }
+        m.scan_started();
+        if !out_before {
+            m.refresh_mesh_votes(false);
+        }
+        assert!(
+            !m.votes_pending() && m.mesh_votes.len() == 1,
+            "{what}: kept meanwhile"
+        );
+        m.scan_finished(false, untouched);
+        assert_eq!(m.votes_pending(), untouched, "{what}");
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(
+            m.mesh_votes.is_empty(),
+            untouched,
+            "{what}: the database has none"
+        );
+    }
+}

@@ -3,8 +3,8 @@
 use engine::api::*;
 use engine::codes::Code;
 use engine::config::{
-    AlphaPolicy, Bc1Search, Effort, Format, MipFilter, PresetCategory, SearchRadius, Subtype,
-    Target,
+    AlphaPolicy, Bc1Search, ColorTag, Effort, Format, MipFilter, PresetCategory, SearchRadius,
+    Subtype, Target,
 };
 use engine::events::*;
 use engine::overrides::parse_set;
@@ -905,4 +905,105 @@ fn max_is_an_opt_in_cs_preset() {
         engine::presets::default_preset_for(Target::Cs),
         "cs-quality"
     );
+}
+
+/// The rule's `color.tag = "n/a"` belongs to its BC6H: a format the user sets in its place gets the tag it has without
+/// the rule. A tag of the user's own, and a format that has no other tag, keep what is set.
+#[test]
+fn a_users_format_replaces_the_rules_tag_too() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "pbr/x.png", rgb16(16));
+    put(d.path(), "pbr/x_g.png", rgb16(16));
+    put(d.path(), "a/wall.png", rgb16(16));
+    let set = |preset, sets: &[&str], name| {
+        let p = plan(d.path(), Some(preset), sets);
+        let j = job(&p, name);
+        let tag = j.provenance.get("color.tag").cloned();
+        (j.profile.format, j.profile.color.tag, tag, j.status.clone())
+    };
+    for (name, scoped) in [
+        ("x_g.png", "subtype:pbr_emissive.format=bc7"),
+        ("x.png", "subtype:pbr_albedo.format=bc7"),
+        ("wall.png", "file:**/wall.png.format=bc7"),
+    ] {
+        for sets in [&["format=bc7"][..], &[scoped]] {
+            let max = set("cs-max", sets, name);
+            assert_eq!(max, set("cs-quality", sets, name), "{name} {sets:?}");
+            assert_eq!((max.0, max.3), (Format::Bc7, JobStatus::Ready), "{name}");
+        }
+        let (format, tag, _, status) = set("cs-max", &[], name);
+        assert_eq!((format, status), (Format::Bc6hUf16, JobStatus::Ready));
+        assert_eq!(tag, ColorTag::NotApplicable, "{name}");
+        let (_, tag, _, status) = set("cs-max", &["format=bc7", "color.tag=n/a"], name);
+        assert_eq!(tag, ColorTag::NotApplicable, "{name}");
+        assert!(matches!(status, JobStatus::Error { .. }), "{name}");
+    }
+    let (format, tag, _, status) = set("cs-max", &["format=rgba16f"], "x_g.png");
+    assert_eq!((format, tag), (Format::Rgba16f, ColorTag::NotApplicable));
+    assert_eq!(status, JobStatus::Ready);
+}
+
+/// Only the rule's own pair of an HDR format and `n/a` goes, and only where another kind of format wins in the end: a
+/// format in between doesn't take the tag from a later HDR one, and another tag of a rule stays.
+#[test]
+fn the_rules_tag_goes_only_with_its_hdr_format() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "a/wall.png", rgb16(16));
+    let set = |preset, sets: &[&str]| {
+        let p = plan(d.path(), Some(preset), sets);
+        let j = job(&p, "wall.png");
+        let tag = j.provenance.get("color.tag").cloned();
+        (j.profile.format, j.profile.color.tag, tag, j.status.clone())
+    };
+    let hdr = "subtype:diffuse.format=bc6h_uf16";
+    let (format, tag, from, status) = set("cs-max", &["format=bc7", hdr]);
+    assert_eq!((format, status), (Format::Bc6hUf16, JobStatus::Ready));
+    assert_eq!(tag, ColorTag::NotApplicable);
+    assert_eq!(from, set("cs-max", &[]).2, "the rule's");
+
+    let rule = "[[rules]]\nmatch = { min_bit_depth = 16 }\n\
+                overrides = { format = \"bc6h_uf16\", color = { tag = \"srgb\" } }\n";
+    std::fs::write(d.path().join("in/sdc.toml"), rule).unwrap();
+    let (format, tag, from, _) = set("cs-quality", &["format=bc7"]);
+    assert_eq!((format, tag), (Format::Bc7, ColorTag::Srgb), "{from:?}");
+}
+
+/// The first rule of a preset that is named `project` and the project's own first rule are both `project#0`. The tag that
+/// the project's rule sets is still a later layer's, and stays.
+#[test]
+fn a_tag_of_a_rule_with_the_same_name_stays() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "pbr/x.png", rgb16(16));
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let preset = r#"
+schema_version = 1
+id = "project"
+version = "1.0.0"
+base = "cs-quality"
+[subtypes.pbr_albedo]
+color = { tag = "unorm" }
+[[rules]]
+match = { min_bit_depth = 16 }
+overrides = { format = "bc6h_uf16", color = { tag = "n/a" } }
+"#;
+    std::fs::write(presets.join("project.toml"), preset).unwrap();
+    let config = r#"
+[[rules]]
+match = { min_bit_depth = 16 }
+overrides = { format = "bc7", color = { tag = "srgb" } }
+"#;
+    let mut req = request(d.path(), Some("project"), &[]);
+    req.user_presets = Some(presets);
+    req.project_config_inline =
+        Some(engine::presets::ConfigFile::parse(config, "sdc.toml").unwrap());
+    let p = plan_req(req);
+    let j = job(&p, "x.png");
+    let from = j.provenance.get("color.tag").map(ToString::to_string);
+    assert_eq!(from.as_deref(), Some("rule:project#0"), "premise");
+    let out = j.output.clone();
+    assert_eq!(j.status, JobStatus::Ready);
+    run(p);
+    let f = engine::dds::read_dds(&std::fs::read(out).unwrap()).unwrap();
+    assert_eq!(f.format, engine::dds::DdsPixelFormat::Bc7 { srgb: true });
 }

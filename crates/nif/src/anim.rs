@@ -47,6 +47,23 @@ pub fn ctrl_time(t: f32, freq: f32, phase: f32, start: f32, stop: f32, flags: u1
     ct
 }
 
+/// How long until a controller has shown everything, in scene time: a cycle (both legs of a Reverse one), or the wait and
+/// the one run of a clamped one. 0 or less when it holds still, and no finite number when one of its times is none.
+pub fn cycle_end(freq: f32, phase: f32, start: f32, stop: f32, flags: u16) -> f32 {
+    let span = stop - start;
+    if freq == 0.0 || span <= 0.0 {
+        return 0.0;
+    }
+    if !span.is_finite() {
+        return span;
+    }
+    match (flags >> 1) & 3 {
+        1 => 2.0 * span / freq.abs(),
+        2 | 3 if freq > 0.0 => (stop - phase) / freq,
+        _ => span / freq.abs(),
+    }
+}
+
 fn hermite<const N: usize>(
     v1: [f32; N],
     v2: [f32; N],
@@ -93,6 +110,12 @@ fn kb<T, const N: usize>(
     std::array::from_fn(|j| a * prev[j] + e * next[j])
 }
 
+/// The last key with a time up to `t`. By halves: a small file can name a long list of keys from very many tracks. Times
+/// that fall give any key.
+pub(crate) fn at_or_before<T>(k: &[Key<T>], t: f32) -> Option<usize> {
+    k.partition_point(|x| x.time <= t).checked_sub(1)
+}
+
 fn sample<T, const N: usize>(
     g: &KeyGroup<T>,
     t: f32,
@@ -107,7 +130,7 @@ fn sample<T, const N: usize>(
         return Some(arr(&last.value));
     }
     // the largest i with time <= t (the later key on duplicate times); last.time <= t is false here, so i + 1 exists
-    let i = k.iter().rposition(|x| x.time <= t)?;
+    let i = at_or_before(k, t)?;
     let j = i + 1;
     let (vi, vj) = (arr(&k[i].value), arr(&k[j].value));
     let d = k[j].time - k[i].time;

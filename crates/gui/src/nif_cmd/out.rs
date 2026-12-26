@@ -2,6 +2,7 @@
 //! already stays unless it may be replaced (Notes KB5, KB6).
 use super::files::{linked_below, record_of, resolved, Input};
 use super::rows::{SetState, Usage};
+use super::sources::Sources;
 use crate::ui::header::display_path;
 use engine::publish::{link_at, observe, path_key, publish, Claim, Observation, Outcome};
 use std::collections::{HashMap, HashSet};
@@ -57,21 +58,32 @@ pub(super) fn real_output(given: &Path, inputs: &[PathBuf]) -> Result<PathBuf, U
     Ok(out)
 }
 
-/// Refuses two of `files` for one output, and an output that is one of `inputs`. Names that differ in case only are
-/// one name.
+/// Refuses two of `files` for one output, and an output that is one of `inputs` or in a mod of the load order that one
+/// was found in. Names that differ in case only are one name.
 pub(super) fn no_clash(
     given: &Path,
     out: &Path,
     files: &[Input],
     inputs: &[Input],
+    sources: &Sources,
 ) -> Result<(), Usage> {
+    let looked_up = inputs.iter().any(|f| f.found);
+    if let Some(root) = looked_up.then(|| sources.holds(out)).flatten() {
+        return usage(format!(
+            "{}: the output is in {}, a part of the load order; choose a folder outside it",
+            given.display(),
+            root.display()
+        ));
+    }
     // An input that is a link counts at its own place too.
     let own = |f: &Input| {
         let full = std::path::absolute(&f.path).ok()?;
         Some(resolved(full.parent()?).ok()?.join(full.file_name()?))
     };
     let real = |f: &Input| std::fs::canonicalize(&f.path).ok();
-    let places = inputs.iter().flat_map(|f| [own(f), real(f)]).flatten();
+    // No output can lie in an archive.
+    let loose = inputs.iter().filter(|f| f.packed.is_none());
+    let places = loose.flat_map(|f| [own(f), real(f)]).flatten();
     let inputs: HashSet<String> = places.map(|p| path_key(&p)).collect();
     let mut taken: HashMap<String, &Input> = HashMap::new();
     for f in files {

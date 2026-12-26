@@ -1494,7 +1494,7 @@ fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) {
                 });
                 ui.add_space(CARD_GAP);
                 // Note GN: the Advanced Skin card under a FaceGen / FaceGen RGB tint shape's card.
-                if let Some(s) = view.filter(|s| has_skin_card(s.shader_kind, s.shader_type)) {
+                if let Some(s) = view.filter(|s| has_skin_card(s)) {
                     card(ui, false, |ui| {
                         if let Some(a) = skin_preview::body(ui, m, s) {
                             skin_act = Some((s.block, a));

@@ -1,24 +1,28 @@
 //! `render`: pictures of NIFs by the app's own renderer, lit so that a material shows how it reflects (Note KJ).
-mod textures;
-
 use super::files::{collect, Input};
 use super::out::{kept, no_clash, real_output, usage, write, Looked, WriteTo};
 use super::rows::{Done, PictureRow, Row, SetState, Usage};
-use super::{guarded, Tally};
+use super::sources::Sources;
+use super::{guarded, Lookup, Tally};
 use crate::model::code_text::counted;
 use crate::model::viewport3d::{BgMode, Look};
 use engine::api::CancelToken;
-use nif::anim::{apply_anim, free_tracks_in, Track};
+use nif::anim::{apply_anim, clip_tracks_in, free_tracks_in, Track};
+use nif::ctrl::Sequence;
 use nif::header::Header;
-use nif::model::read_model;
+use nif::material::MaterialState;
+use nif::model::{read_model, NifModel};
+use nif::motion::Motion;
+use render3d::effect::{around, points};
 use render3d::hdri::{self, Environment};
+use render3d::places::Rig;
 use render3d::scene::{srgb_to_linear, Background, Camera, Scene, AUTO_DISTANCE, AUTO_YAW};
-use render3d::{DebugOutput, ParsedNif, ParsedShape, Renderer, ShapeId, ShapeStatus};
+use render3d::{DebugOutput, ParsedNif, Place, Renderer, ShapeId, ShapeStatus};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use textures::Textures;
 
 /// Words are checked before anything is drawn.
 #[derive(Debug, Clone, Default)]
@@ -27,13 +31,14 @@ pub struct RenderRequest {
     pub views: Vec<String>,
     /// The shapes of this name fill the picture.
     pub look_at: Option<String>,
+    /// The mesh as this clip of its own has it: an opening door.
+    pub clip: Option<String>,
+    /// The times in the clip, seconds; none for its start.
+    pub at: Vec<f32>,
     /// All files are one model.
     pub together: bool,
-    /// Folders laid out like the game's Data folder, the one that wins first.
-    pub data: Vec<PathBuf>,
-    /// An MO2 instance, looked in after `data`.
-    pub mo2: Option<PathBuf>,
-    pub profile: Option<String>,
+    /// Where textures, and meshes named by their game path, are looked for. None: textures beside each mesh.
+    pub lookup: Lookup,
     /// A `.hdr` file in place of the built-in studio.
     pub hdri: Option<PathBuf>,
     /// Turns the light further than the camera, degrees.
@@ -88,6 +93,8 @@ struct View {
 /// A checked [`RenderRequest`].
 struct Plan {
     views: Vec<View>,
+    /// The times in the clip; one `None` when none is asked for.
+    at: Vec<Option<f32>>,
     size: (u32, u32),
     show: DebugOutput,
     env: Arc<Environment>,
@@ -183,6 +190,23 @@ fn plan(req: &RenderRequest) -> Result<Plan, Usage> {
         }
         views.push(v);
     }
+    if req.clip.is_none() && !req.at.is_empty() {
+        return usage("--at is a time in a clip: name it with --clip".to_string());
+    }
+    let mut at: Vec<Option<f32>> = vec![];
+    for t in &req.at {
+        if !t.is_finite() {
+            return usage(format!("{t}: a time is a number of seconds"));
+        }
+        // -0 is 0.
+        let t = Some(t + 0.0);
+        if !at.contains(&t) {
+            at.push(t);
+        }
+    }
+    if at.is_empty() {
+        at.push(None);
+    }
     if !req.turn.is_finite() {
         return usage(format!("{}: the turn is a number of degrees", req.turn));
     }
@@ -206,6 +230,7 @@ fn plan(req: &RenderRequest) -> Result<Plan, Usage> {
     };
     Ok(Plan {
         views,
+        at,
         size: match &req.size {
             None => (1024, 1024),
             Some(s) => size(s)?,
@@ -224,6 +249,12 @@ fn plan(req: &RenderRequest) -> Result<Plan, Usage> {
 type Sphere = ([f32; 3], f32);
 
 impl Plan {
+    /// The pictures of one model.
+    fn pictures(&self) -> impl Iterator<Item = (&View, Option<f32>)> {
+        let times = |v| self.at.iter().map(move |at| (v, *at));
+        self.views.iter().flat_map(times)
+    }
+
     /// `v` of what `framed` holds. The light turns with the camera, so that the back is lit like the front.
     fn scene(&self, v: &View, model: Sphere, framed: Sphere) -> Scene {
         let (w, h) = self.size;
@@ -285,53 +316,89 @@ impl Stage {
 
 /// Every material as its controllers have it [`MOMENT`] seconds after the mesh appears. They run by themselves in the
 /// game, and a glow is often stored as 0.
-fn animate(p: &mut ParsedNif, bytes: &[u8]) {
-    // A file whose controllers can't be read is drawn as it is stored.
-    let (Ok(h), Ok(m)) = (Header::parse(bytes), read_model(bytes)) else {
-        return;
-    };
+fn animate(p: &mut ParsedNif, h: &Header, m: &NifModel, bytes: &[u8]) {
     for s in &mut p.shapes {
-        let Some(shape) = m.shape(s.id.0) else {
-            continue;
-        };
-        let props = [shape.shader, shape.alpha].into_iter().flatten();
-        let tracks: Vec<Track> = props
-            .flat_map(|prop| free_tracks_in(&m, &h, bytes, prop))
-            .collect();
+        let tracks = tracks(m, s.id, |prop| free_tracks_in(m, h, bytes, prop));
         if !tracks.is_empty() {
             s.material = apply_anim(&s.material, &tracks, MOMENT);
         }
     }
 }
 
-/// Whether the shape is somewhere a camera can look: a transform can hold anything, NaN too.
-fn in_reach(s: &ParsedShape) -> bool {
+/// What `of` finds for the blocks a shape's material is made of.
+fn tracks(m: &NifModel, id: ShapeId, of: impl Fn(u32) -> Vec<Track>) -> Vec<Track> {
+    let props = m.shape(id.0).map(|s| [s.shader, s.alpha]);
+    props.into_iter().flatten().flatten().flat_map(of).collect()
+}
+
+/// Whether the points are somewhere a camera can look: a transform can hold anything, NaN too.
+fn in_reach(mut points: impl Iterator<Item = [f32; 3]>) -> bool {
     // Room for the camera, which stands up to thousands of radii away and squares its distance.
-    let near = |v: f32| v.abs() < 1e15;
-    let row = |p: &[f32; 3], t: &[f32; 4]| t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3];
-    let at = |p: &[f32; 3]| s.world.iter().all(|t| near(row(p, t)));
-    s.mesh.positions.iter().all(at)
+    points.all(|p| p.iter().all(|v| v.abs() < 1e15))
+}
+
+/// What the asked clip does to one of the files.
+struct Moves {
+    rig: Rig,
+    motion: Motion,
+    /// The numbers of the shapes: in the file, in the model.
+    ids: HashMap<ShapeId, ShapeId>,
+    /// The materials outside the clip, and what the clip does to them.
+    looks: Vec<(ShapeId, MaterialState, Vec<Track>)>,
+}
+
+impl Moves {
+    fn places(&self, t: f32) -> Vec<Place> {
+        let pose = self.motion.pose(&self.rig.graph, t);
+        let mut places = self.rig.places(&pose);
+        for p in &mut places {
+            p.id = self.ids[&p.id];
+        }
+        places
+    }
+}
+
+/// The clip of this name, and how many have it. By case first.
+fn find<'a>(m: &'a NifModel, name: &str) -> Option<(&'a Sequence, usize)> {
+    let of = |same: &dyn Fn(&str) -> bool| {
+        let mut all = m.sequences.iter();
+        let mut all = all.by_ref().filter(|s| s.name.as_deref().is_some_and(same));
+        all.next().map(|s| (s, 1 + all.count()))
+    };
+    of(&|n| n == name).or_else(|| of(&|n| n.eq_ignore_ascii_case(name)))
 }
 
 /// The files as one model.
-fn read(files: &[Input], effects: bool) -> Result<ParsedNif, String> {
+struct Model {
+    parsed: ParsedNif,
+    /// Of the files that have the clip.
+    moves: Vec<Moves>,
+}
+
+fn read(files: &[Input], effects: bool, clip: Option<&str>) -> Result<Model, String> {
     let mut model = ParsedNif {
         head_part: true,
         ..ParsedNif::default()
     };
+    let mut moves: Vec<Moves> = vec![];
+    let mut clips: Vec<String> = vec![];
+    let mut next = 0;
     for f in files {
         let why = |e: String| match files.len() {
             1 => e,
             _ => format!("{}: {e}", f.path.display()),
         };
-        let bytes = std::fs::read(&f.path).map_err(|e| why(e.to_string()))?;
+        let bytes = f.read().map_err(why)?;
         let mut p = render3d::parse(&bytes);
         if p.le_mesh {
             return Err(why(
                 "a Skyrim LE mesh, which the 3D view doesn't draw".into()
             ));
         }
-        for s in p.shapes.extract_if(.., |s| !in_reach(s)) {
+        for s in p
+            .shapes
+            .extract_if(.., |s| !in_reach(points(&s.mesh, &s.world, None)))
+        {
             let name = nif::text::label(&s.name);
             p.errors.push(format!(
                 "{name}: its transform puts it too far away to draw"
@@ -344,22 +411,128 @@ fn read(files: &[Input], effects: bool) -> Result<ParsedNif, String> {
             let first = p.errors.into_iter().chain(p.warnings).next();
             return Err(why(first.unwrap_or("no shape to draw".into())));
         }
-        animate(&mut p, &bytes);
-        // Named from inside its folder, a file doesn't say that it is a face.
-        let full = std::path::absolute(&f.path).unwrap_or_else(|_| f.path.clone());
-        let mesh = nif::path::canon_model(full.to_string_lossy().as_bytes());
-        model.head_part &= nif::path::is_facegen(&mesh);
+        // A file whose controllers can't be read is drawn as it is stored.
+        let whole = Header::parse(&bytes).ok().zip(read_model(&bytes).ok());
+        if let Some((h, m)) = &whole {
+            animate(&mut p, h, m, &bytes);
+        }
+        let lit = p.shapes.iter().map(|s| s.id);
+        let ids = lit.chain(p.effects.iter().map(|e| e.id));
+        let ids: HashMap<ShapeId, ShapeId> = ids.zip((next..).map(ShapeId)).collect();
+        next += ids.len() as u32;
+        let named = whole.as_ref().zip(clip);
+        if let Some(((h, m), (s, n))) = named.and_then(|(w, c)| Some((w, find(&w.1, c)?))) {
+            let rig = Rig::new(h, &bytes, &p);
+            let motion = nif::motion::clip(h, &bytes, m, s.block);
+            if n > 1 {
+                let name = nif::text::label(s.name.as_deref().unwrap_or_default());
+                p.warnings.push(format!(
+                    "{n} clips have the name {name}: the first is shown"
+                ));
+            }
+            p.warnings.extend(motion.left_out.iter().cloned());
+            p.warnings.extend(rig.notes.iter().cloned());
+            let looks = p.shapes.iter().filter_map(|shape| {
+                let of = |prop| clip_tracks_in(m, h, &bytes, s.block, prop);
+                let tracks = tracks(m, shape.id, of);
+                (!tracks.is_empty()).then(|| (ids[&shape.id], shape.material.clone(), tracks))
+            });
+            moves.push(Moves {
+                looks: looks.collect(),
+                rig,
+                motion,
+                ids: ids.clone(),
+            });
+        } else if let Some(name) = clip {
+            let own = whole.iter().flat_map(|(_, m)| &m.sequences);
+            for n in own.filter_map(|s| s.name.as_deref()) {
+                let n = nif::text::label(n).into_owned();
+                if !clips.contains(&n) {
+                    clips.push(n);
+                }
+            }
+            p.warnings
+                .push(format!("it has no clip {name} and stays as it is"));
+        }
+        for id in p.shapes.iter_mut().map(|s| &mut s.id) {
+            *id = ids[id];
+        }
+        for id in p.effects.iter_mut().map(|e| &mut e.id) {
+            *id = ids[id];
+        }
+        model.head_part &= nif::path::is_facegen(&f.game_path());
         model.shapes.extend(p.shapes);
         model.effects.extend(p.effects);
         model.warnings.extend(p.warnings.into_iter().map(&why));
         model.errors.extend(p.errors.into_iter().map(&why));
     }
-    let lit = model.shapes.iter_mut().map(|s| &mut s.id);
-    let fx = model.effects.iter_mut().map(|e| &mut e.id);
-    for (i, id) in lit.chain(fx).enumerate() {
-        *id = ShapeId(i as u32);
+    if let Some(name) = clip.filter(|_| moves.is_empty()) {
+        return Err(match clips.is_empty() {
+            true => format!("no clip {name}: it has no clips"),
+            false => {
+                let first = clips[..clips.len().min(10)].join(", ");
+                format!("no clip {name}; there are {first}")
+            }
+        });
     }
-    Ok(model)
+    Ok(Model {
+        parsed: model,
+        moves,
+    })
+}
+
+/// How many moments of a clip the camera is set up for.
+const SWEEP: usize = 17;
+
+/// The spheres around the shapes that draw, and around those named `look_at`, wherever the clip takes them. `None` for
+/// a sphere without a shape.
+fn sweep<'a>(
+    model: &Model,
+    drawn: &HashSet<ShapeId>,
+    at: &[Option<f32>],
+    look_at: Option<&'a str>,
+) -> Result<[Option<Sphere>; 2], String> {
+    let mut all: Vec<Place> = vec![];
+    for m in &model.moves {
+        let (start, stop) = (m.motion.start, m.motion.stop);
+        let step = |i: usize| start + (stop - start) * i as f32 / (SWEEP - 1) as f32;
+        let times = (0..SWEEP).map(step).chain(at.iter().flatten().copied());
+        all.extend(times.filter(|t| t.is_finite()).flat_map(|t| m.places(t)));
+    }
+    let moved: HashSet<ShapeId> = all.iter().map(|p| p.id).collect();
+    let p = &model.parsed;
+    let lit = p.shapes.iter().map(|s| (s.id, &s.name, &s.mesh, s.world));
+    let fx = p.effects.iter().map(|e| (e.id, &e.name, &e.mesh, e.world));
+    let lit = lit.filter(|s| drawn.contains(&s.0));
+    // As in the 3D view, effects count when there is nothing else.
+    let parts: Vec<_> = match drawn.is_empty() {
+        true => fx.collect(),
+        false => lit.collect(),
+    };
+    all.extend(
+        parts
+            .iter()
+            .filter(|s| !moved.contains(&s.0))
+            .map(|s| Place {
+                id: s.0,
+                world: s.3,
+                hidden: false,
+                bones: None,
+            }),
+    );
+    let mesh: HashMap<ShapeId, _> = parts.iter().map(|s| (s.0, (s.1, s.2))).collect();
+    let (all, mesh) = (&all, &mesh);
+    let of = |name: Option<&'a str>| {
+        let shown = all.iter().filter(|p| !p.hidden).filter_map(move |p| {
+            let (own, mesh) = mesh.get(&p.id)?;
+            name.is_none_or(|n| n == &***own).then_some((*mesh, p))
+        });
+        shown.flat_map(|(m, p)| points(m, &p.world, p.bones.as_ref().map(|b| &b[..])))
+    };
+    if !in_reach(of(None)) {
+        return Err("the clip moves it too far away to draw".into());
+    }
+    Ok([around(of(None)), look_at.and_then(|n| around(of(Some(n))))].map(|s| s.map(|s| s.0)))
 }
 
 /// What is true of every picture of one model.
@@ -369,37 +542,70 @@ struct Loaded {
     missing: Vec<String>,
     problems: Vec<String>,
     notes: Vec<String>,
+    moves: Vec<Moves>,
 }
 
-fn load(
-    stage: &mut Stage,
-    files: &[Input],
-    textures: &Textures,
-    req: &RenderRequest,
-) -> Result<Loaded, String> {
-    let model = read(files, !req.no_effects)?;
-    let unread = RefCell::new(vec![]);
-    let nifs: Vec<&Path> = files.iter().map(|f| f.path.as_path()).collect();
-    let rep = stage
-        .r
-        .load_parsed_sync(&model, &textures.of(&nifs, &unread));
-    let mut problems = rep.errors;
-    problems.extend(rep.compile_errors);
-    problems.extend(unread.into_inner());
-    let mut notes = rep.warnings;
-    notes.extend(stage.r.take_late_warnings());
-    for s in stage.r.shapes() {
+impl Loaded {
+    /// Puts the model as the clip has it at `at`, or at its start, and gives that time. What fails goes to `problems`.
+    fn pose(
+        &self,
+        r: &mut Renderer,
+        at: Option<f32>,
+        textures: &dyn Fn(&str) -> Option<Vec<u8>>,
+        problems: &mut Vec<String>,
+    ) -> Result<Option<f32>, String> {
+        let Some(first) = self.moves.first() else {
+            return Ok(None);
+        };
+        let start = Some(first.motion.start).filter(|t| t.is_finite());
+        let t = at.or(start).unwrap_or(0.0);
+        let places: Vec<Place> = self.moves.iter().flat_map(|m| m.places(t)).collect();
+        r.set_places(&places);
+        for (id, still, tracks) in self.moves.iter().flat_map(|m| &m.looks) {
+            r.set_material(*id, apply_anim(still, tracks, t), textures)?;
+        }
+        failed(r, problems);
+        Ok(Some(t))
+    }
+}
+
+/// Adds the shapes that couldn't be drawn, unless `problems` tells of them already.
+fn failed(r: &Renderer, problems: &mut Vec<String>) {
+    for s in r.shapes() {
         if let ShapeStatus::Failed { error, .. } = &s.status {
             if !problems.iter().any(|p| p.contains(error)) {
                 problems.push(format!("{}: {error}", nif::text::label(&s.name)));
             }
         }
     }
+}
+
+fn load(
+    stage: &mut Stage,
+    files: &[Input],
+    textures: &Sources,
+    req: &RenderRequest,
+    at: &[Option<f32>],
+) -> Result<Loaded, String> {
+    let whole = read(files, !req.no_effects, req.clip.as_deref())?;
+    let unread = RefCell::new(vec![]);
+    let rep = stage
+        .r
+        .load_parsed_sync(&whole.parsed, &textures.of(files, &unread));
+    let mut problems = rep.errors;
+    problems.extend(rep.compile_errors);
+    problems.extend(unread.into_inner());
+    let mut notes = rep.warnings;
+    notes.extend(stage.r.take_late_warnings());
+    failed(&stage.r, &mut problems);
     let why = problems.iter().chain(&notes).next().cloned();
     let missing = rep.missing_textures;
     if !missing.is_empty() {
         let n = counted(missing.len(), "texture", "textures");
-        let text = format!("{n} not found; a missing colour is drawn magenta");
+        let mut text = format!("{n} not found; a missing colour is drawn magenta");
+        if !textures.any() && files.iter().any(|f| f.packed.is_some()) {
+            text.push_str("; --mo2 or --data names the load order to look in");
+        }
         match req.allow_missing {
             true => notes.push(text),
             false => problems.push(text),
@@ -427,7 +633,20 @@ fn load(
             format!("no shape {name} to look at; there are {first}")
         })?,
     };
+    let [model, framed] = match whole.moves.is_empty() {
+        true => [model, framed],
+        false => {
+            let all = stage.r.shapes().into_iter();
+            let drawn = all.filter(|s| s.status == ShapeStatus::Drawing);
+            let drawn = drawn.map(|s| s.id).collect();
+            let look_at = req.look_at.as_deref();
+            let [all, named] = sweep(&whole, &drawn, at, look_at)?;
+            let model = all.unwrap_or(model);
+            [model, named.unwrap_or(model)]
+        }
+    };
     Ok(Loaded {
+        moves: whole.moves,
         model,
         framed,
         missing,
@@ -452,10 +671,19 @@ fn png(rgba: &[u8], (w, h): (u32, u32)) -> Result<Vec<u8>, String> {
     Ok(out.into_inner())
 }
 
-/// `<name>_<view>.png` beside where the file itself would go.
-fn picture_of(f: &Input, v: &View) -> PathBuf {
+/// `<name>_<view>.png` beside where the file itself would go, or `<name>_<view>_<clip>.png`,
+/// with `_<time>` behind it when times were asked for.
+fn picture_of(f: &Input, v: &View, clip: Option<&str>, at: Option<f32>) -> PathBuf {
     let mut name = OsString::from(f.rel.file_stem().unwrap_or_default());
-    name.push(format!("_{}.png", v.name));
+    name.push(format!("_{}", v.name));
+    if let Some(clip) = clip {
+        let refused = |c: char| c.is_control() || r#"<>:"/\|?*"#.contains(c);
+        name.push(format!("_{}", clip.replace(refused, "_")));
+    }
+    if let Some(t) = at {
+        name.push(format!("_{t}"));
+    }
+    name.push(".png");
     f.rel.with_file_name(name)
 }
 
@@ -470,8 +698,8 @@ pub fn render(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let plan = plan(req)?;
-    let textures = Textures::new(&req.data, req.mo2.as_deref(), req.profile.as_deref())?;
-    let (files, unread) = collect(inputs, recursive)?;
+    let textures = Sources::new(&req.lookup)?;
+    let (files, unread) = collect(inputs, recursive, &textures)?;
     let out = real_output(&to.out, inputs)?;
     let jobs: Vec<&[Input]> = match req.together {
         // A folder that can't be read may hold a part of the model.
@@ -481,13 +709,13 @@ pub fn render(
     };
     let pictures: Vec<Input> = jobs
         .iter()
-        .flat_map(|job| plan.views.iter().map(|v| (&job[0], v)))
-        .map(|(f, v)| Input {
-            path: f.path.clone(),
-            rel: picture_of(f, v),
+        .flat_map(|job| plan.pictures().map(|(v, at)| (&job[0], v, at)))
+        .map(|(f, v, at)| Input {
+            rel: picture_of(f, v, req.clip.as_deref(), at),
+            ..f.clone()
         })
         .collect();
-    no_clash(&to.out, &out, &pictures, &files)?;
+    no_clash(&to.out, &out, &pictures, &files, &textures)?;
 
     let mut tally = Tally::default();
     for r in unread {
@@ -495,7 +723,7 @@ pub fn render(
         row(r);
     }
     let mut stage: Option<Stage> = None;
-    for (job, pictures) in jobs.iter().zip(pictures.chunks(plan.views.len())) {
+    for (job, pictures) in jobs.iter().zip(pictures.chunks(plan.pictures().count())) {
         if cancel.is_cancelled() {
             tally.0.cancelled = true;
             break;
@@ -532,10 +760,10 @@ pub fn render(
 /// The pictures of one model.
 struct Job<'a> {
     files: &'a [Input],
-    /// One per view.
+    /// One per view and time.
     pictures: &'a [Input],
     plan: &'a Plan,
-    textures: &'a Textures,
+    textures: &'a Sources,
     req: &'a RenderRequest,
     to: &'a WriteTo,
     out: &'a Path,
@@ -552,7 +780,7 @@ impl Job<'_> {
         row: &mut dyn FnMut(Row),
     ) -> Result<bool, String> {
         let mut loaded: Option<Loaded> = None;
-        for (v, picture) in self.plan.views.iter().zip(self.pictures) {
+        for ((v, at), picture) in self.plan.pictures().zip(self.pictures) {
             if cancel.is_cancelled() {
                 return Ok(true);
             }
@@ -565,6 +793,7 @@ impl Job<'_> {
                     .map(|f| f.path.display().to_string())
                     .collect(),
                 view: v.name.clone(),
+                at,
                 out: self.to.out.join(&picture.rel).display().to_string(),
                 state: SetState::Unchanged,
                 light: self.plan.light.clone(),
@@ -582,8 +811,19 @@ impl Job<'_> {
                 };
                 let l = match &loaded {
                     Some(l) => l,
-                    None => loaded.insert(load(stage, self.files, self.textures, self.req)?),
+                    None => loaded.insert(load(
+                        stage,
+                        self.files,
+                        self.textures,
+                        self.req,
+                        &self.plan.at,
+                    )?),
                 };
+                r.problems.clone_from(&l.problems);
+                // Its texture lines were told by the load.
+                let told = RefCell::new(vec![]);
+                let of = self.textures.of(self.files, &told);
+                r.at = l.pose(&mut stage.r, at, &of, &mut r.problems)?;
                 let (w, h) = self.plan.size;
                 let px = stage
                     .r
@@ -591,7 +831,6 @@ impl Job<'_> {
                 r.state = write(self.to, &dest, looked, &png(&px, (w, h))?, false)?;
                 r.adapter = Some(stage.r.gpu().adapter.clone());
                 r.missing_textures.clone_from(&l.missing);
-                r.problems.clone_from(&l.problems);
                 r.problems.extend(stage.problems());
                 r.notes.clone_from(&l.notes);
             }

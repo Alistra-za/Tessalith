@@ -318,6 +318,12 @@ pub fn inverse4(m: &Mat4) -> Mat4 {
     out
 }
 
+/// Near and far for a model of `radius` at `dist` from the eye.
+fn depth_range(dist: f32, radius: f32) -> (f32, f32) {
+    let near = (dist - 2.0 * radius).max(dist * 0.01).max(0.01);
+    (near, (dist + 2.0 * radius).max(near * 2.0))
+}
+
 impl View {
     /// This view with its depth range opened up to hold the spheres too.
     pub(crate) fn holding(mut self, spheres: impl Iterator<Item = ([f32; 3], f32)>) -> View {
@@ -332,6 +338,14 @@ impl View {
         (self.proj[2][2], self.proj[2][3]) = (q, -q * self.near);
         self.view_proj = mul4(&self.proj, &self.view);
         self
+    }
+
+    /// This view with its depth range opened up to the one [`View::new`] would give it around `bounds`.
+    pub(crate) fn around(mut self, (centre, radius): ([f32; 3], f32)) -> View {
+        let d = sub(self.eye, centre);
+        let (near, far) = depth_range(dot(d, d).sqrt(), radius.max(1e-3));
+        (self.near, self.far) = (self.near.min(near), self.far.max(far));
+        self.holding(std::iter::empty())
     }
 
     /// `bounds` = (centre, radius) of the loaded model; `None` (nothing loaded) looks at the origin.
@@ -374,8 +388,7 @@ impl View {
             [0.0, 0.0, 0.0, 1.0],
         ];
         let dist = dot(sub(eye, centre), sub(eye, centre)).sqrt();
-        let near = (dist - 2.0 * radius).max(dist * 0.01).max(0.01);
-        let far = (dist + 2.0 * radius).max(near * 2.0);
+        let (near, far) = depth_range(dist, radius);
         // Left-handed D3D projection, depth 0 at near, 1 at far (captured CameraProj rows 2–3).
         let ys = 1.0 / (50f32.to_radians() / 2.0).tan();
         let xs = ys * height.max(1) as f32 / width.max(1) as f32;
