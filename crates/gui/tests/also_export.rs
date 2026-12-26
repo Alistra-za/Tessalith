@@ -43,6 +43,85 @@ pub fn project(d: &Path) -> AppModel {
     support::opened_as_the_app(m, d.join("out"))
 }
 
+/// Note LY: a project opened inside `textures` has outputs beside the manifest's folder: its PBR files, or the Vanilla
+/// files of one opened inside `textures/pbr`. A new window knows them as Tessalith's: it writes none again, replaces
+/// those of a changed source and keeps an edited one. Catches a record looked up only below the manifest's folder.
+#[test]
+fn a_new_window_knows_the_outputs_beside_the_manifests_folder() {
+    use engine::config::Subtype;
+    use sdc_gui::model::Answer;
+    let dates = |out: &Path| -> std::collections::BTreeMap<PathBuf, std::time::SystemTime> {
+        let files = support::tree_hashes(&[out]).into_keys();
+        files
+            .filter(|p| p.extension().is_some_and(|e| e == "dds"))
+            .map(|p| {
+                (
+                    p.clone(),
+                    std::fs::metadata(&p).unwrap().modified().unwrap(),
+                )
+            })
+            .collect()
+    };
+    // What the walk at the export's end calls not written.
+    fn left(m: &AppModel) -> Vec<&String> {
+        let notes = m.export.notes.iter();
+        notes
+            .filter(|n| n.contains(engine::also::NOT_WRITTEN))
+            .collect()
+    }
+    for (at, also) in [
+        ("textures/armor", false),
+        ("textures/armor", true),
+        ("textures/pbr/armor", true),
+    ] {
+        let case = format!("{at}, also {also}");
+        let d = tempfile::tempdir().unwrap();
+        let (root, out) = (d.path().join("mods/Mod").join(at), d.path().join("out"));
+        png(&root.join("iron.png"), [200, 200, 200, 255]);
+        png(&root.join("iron_n.png"), [128, 128, 255, 255]);
+        png(&root.join("iron_rmaos.png"), [128, 255, 200, 255]);
+        let mut m = support::opened_as_the_app(root.clone(), out.clone());
+        m.decide("iron.png", Answer::Subtype(Subtype::PbrAlbedo));
+        if also {
+            tick(&mut m, AlsoTarget::Vanilla);
+        }
+        idle_long(&mut m);
+        export(&mut m);
+        assert_eq!(left(&m), Vec::<&String>::new(), "{case}: first");
+        let first = dates(&out);
+        let beside = |p: &PathBuf| {
+            let below = p.strip_prefix(&out).unwrap().to_string_lossy();
+            let below = below.replace('\\', "/");
+            !below.contains(at)
+        };
+        let beside: Vec<_> = first.keys().filter(|p| beside(p)).cloned().collect();
+        assert!(!beside.is_empty(), "guard: {case}: {first:?}");
+        drop(m);
+
+        let mut m = support::opened_as_the_app(root.clone(), out.clone());
+        export(&mut m);
+        let kept: Vec<_> = m.export.not_written.iter().map(|r| &r.entry.path).collect();
+        assert!(kept.is_empty(), "{case}: {kept:?} {:?}", m.export.notes);
+        assert_eq!(dates(&out), first, "{case}: nothing is written again");
+        assert_eq!(left(&m), Vec::<&String>::new(), "{case}: unchanged");
+
+        png(&root.join("iron.png"), [90, 60, 30, 255]);
+        m.replan();
+        idle_long(&mut m);
+        let file = beside.iter().find(|p| p.ends_with("iron.dds")).unwrap();
+        let old = std::fs::read(file).unwrap();
+        export(&mut m);
+        assert!(m.export.not_written.is_empty(), "{case}");
+        assert_ne!(std::fs::read(file).unwrap(), old, "{case}: replaced");
+        assert_eq!(left(&m), Vec::<&String>::new(), "{case}: changed");
+
+        std::fs::write(file, b"edited").unwrap();
+        let mut m = support::opened_as_the_app(root.clone(), out.clone());
+        export(&mut m);
+        assert_eq!(std::fs::read(file).unwrap(), b"edited", "{case}");
+    }
+}
+
 /// Export as a user would through Review: Export, acknowledge, Review's Export, wait.
 fn export(m: &mut AppModel) {
     support::export_through(m);
