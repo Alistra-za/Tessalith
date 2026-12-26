@@ -302,10 +302,15 @@ pub fn draw_with_scan(
         if prev.0 == model.selection && prev.1 == model.expanded {
             false
         } else {
-            // A plan can give the selected set another key: that is no new selection.
+            // A plan can give the selected set another key: that is no new selection. A set that gets its first file
+            // or loses its last one counts as one: its editor starts anew.
             let set = selected_set_id(model);
-            let same_set =
-                matches!((&prev.2, &set), (Some(a), Some(b)) if engine::sets::same_id(a, b));
+            let both_keyed = matches!(
+                (&prev.0, &model.selection),
+                (Selection::Set(_), Selection::Set(_))
+            );
+            let same_set = both_keyed
+                && matches!((&prev.2, &set), (Some(a), Some(b)) if engine::sets::same_id(a, b));
             let changed = !same_set || prev.1 != model.expanded;
             prev.0.clone_from(&model.selection);
             prev.1.clone_from(&model.expanded);
