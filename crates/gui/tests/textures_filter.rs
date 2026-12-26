@@ -758,3 +758,29 @@ fn the_changed_files_row_keeps_the_search_focus() {
     assert!(h.query_by_label("1 changed on disk").is_none());
     assert_eq!(search(&mut h, "k"), (true, Some("rock".into())));
 }
+
+/// Note HF3: a texture in no set asks nothing and warns of nothing, so Sort by Status puts it with the ready ones.
+#[test]
+fn a_no_set_texture_sorts_with_the_ready_ones() {
+    let d = tempfile::tempdir().unwrap();
+    // Two that wait for a type and a colour map, in name order: a_mask, b, c_mask.
+    let mut m = textures_fixture(d.path(), &["a_mask.png", "b.png", "c_mask.png"], "");
+    m.prefs.sort = SortKey::Status;
+    assert_eq!(shown(&m), ["a_mask.png", "c_mask.png", "b.png"]);
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_no_set("a_mask.png", true);
+    });
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert!(m.is_no_set("a_mask.png"));
+    assert_eq!(
+        m.item("a_mask.png").unwrap().status,
+        ItemStatus::NeedsDecision,
+        "premise: it still has no type"
+    );
+    assert_eq!(shown(&m), ["c_mask.png", "a_mask.png", "b.png"]);
+    // Its warnings count for nothing either.
+    let n = m.items.iter().position(|i| i.key == "a_mask.png").unwrap();
+    m.items[n].warnings = vec![engine::codes::Warning::new(Code::ChanNotGray, "w")];
+    m.invalidate_views();
+    assert_eq!(shown(&m), ["c_mask.png", "a_mask.png", "b.png"]);
+}

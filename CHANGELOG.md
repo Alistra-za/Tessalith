@@ -169,6 +169,7 @@
 - Fixed: a cubemap DDS that is kept as it is could be tiled with **Tile 3×3** in its preview, and the names of its faces couldn't be turned off.
 - Fixed: the **Lens** was squashed near the edge of the window and magnified a spot beside the pointer.
 - Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
+- Fixed: **Sort: Status** listed textures that are in no set among the undecided ones and those with warnings.
 
 ## 3.6.0
 
