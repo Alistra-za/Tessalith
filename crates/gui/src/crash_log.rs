@@ -798,14 +798,15 @@ pub fn discard_chosen(found: &RecoveryFound) -> Vec<String> {
     discard(&found.file, &chosen)
 }
 
-/// Takes the record of `found.chosen` out of the index, for a text that can't be restored (Note RS3): the file is the
-/// user's from then on, so no Save of this session or a later one removes it. False when the index could not be written.
-pub fn release_chosen(found: &RecoveryFound) -> bool {
-    let Some(mut index) = Indexed::load(&found.file) else {
+/// Takes the record `sha256` of a recovery of `file` out of the index, for a text that can't be restored (Note RS3): the
+/// recovery is the user's from then on, so no Save of this session or a later one removes it. False when the index could
+/// not be written.
+pub fn release(file: &Path, sha256: &str) -> bool {
+    let Some(mut index) = Indexed::load(file) else {
         return false;
     };
-    index.record(Op::Drop(found.chosen_sha256().to_string()));
-    index.save(&found.file).is_ok()
+    index.record(Op::Drop(sha256.to_string()));
+    index.save(file).is_ok()
 }
 
 /// What [`discard_on_save`] removes: every candidate of `file`, whatever its age.

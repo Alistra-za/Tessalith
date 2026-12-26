@@ -1198,6 +1198,9 @@ pub struct AppModel {
     /// restores nothing. Save and Overwrite leave those documents' recoveries alone, and Review lists no
     /// removal for them, until the next `apply_recovery` (an open or `reload_documents`) looks again.
     recovery_unread: std::collections::BTreeSet<PathBuf>,
+    /// Note RS3: a document → the hashes of its recoveries that can't be restored and are still in the index, which could
+    /// not be written. Each load tries them again, and the document stays in `recovery_unread` while one is left.
+    unreleased: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
     /// Bumped by `open_folder`: the UI then drops its Sets column modal and Slot commands (trace-debug #52).
@@ -1845,6 +1848,7 @@ impl AppModel {
             crash_restore: None,
             held_recovery: Default::default(),
             recovery_unread: Default::default(),
+            unreleased: Default::default(),
             drawer_epoch: 0,
             folder_epoch: 0,
             user_config: None,
@@ -7268,7 +7272,8 @@ impl AppModel {
             let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
-            let mut still_recorded = false;
+            let mut unreleased = self.unreleased.remove(&path).unwrap_or_default();
+            unreleased.retain(|sha256| !crash_log::release(&path, sha256));
             let mut missed = first.unread;
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
@@ -7307,11 +7312,9 @@ impl AppModel {
                             break;
                         };
                         unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
-                        if !crash_log::release_chosen(&rec) {
-                            // Held, or a reload would pass over it as older than the document and lift the protection.
-                            let sha256 = rec.chosen_sha256().to_string();
-                            self.held_recovery.insert(path.clone(), sha256);
-                            still_recorded = true;
+                        let sha256 = rec.chosen_sha256();
+                        if !crash_log::release(&path, sha256) {
+                            unreleased.insert(sha256.to_string());
                         }
                     }
                     Recovery::Empty => {
@@ -7331,12 +7334,17 @@ impl AppModel {
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // this session's Save keeps them all and Messages names it.
-            if !missed.is_empty() || still_recorded {
-                for p in missed {
-                    unread.entry(p).or_insert_with(|| path.clone());
-                }
-                self.recovery_unread.insert(path);
-            } else {
+            let read_all = missed.is_empty();
+            for p in missed {
+                unread.entry(p).or_insert_with(|| path.clone());
+            }
+            if !read_all || !unreleased.is_empty() {
+                self.recovery_unread.insert(path.clone());
+            }
+            if !unreleased.is_empty() {
+                self.unreleased.insert(path.clone(), unreleased);
+            }
+            if read_all {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
                 // not offer it, and the next Save would delete it unseen.

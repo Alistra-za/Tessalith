@@ -1638,35 +1638,42 @@ fn a_recovery_that_cannot_be_restored_does_not_hide_an_older_one() {
 }
 
 /// Catches a protection that rests on the index alone: while another program keeps it from being written, the record stays,
-/// and a reload after a save would pass over the file as older than the document.
+/// and a reload after a save would pass over the file as older than the document. Two of them: catches one that is
+/// remembered in the place of the other, and so deleted by the first Save after the index is free.
 #[cfg(windows)]
 #[test]
-fn a_recovery_that_stays_recorded_is_kept_by_the_session() {
+fn recoveries_that_stay_recorded_are_kept_by_the_session() {
     use std::os::windows::fs::OpenOptionsExt;
     let d = tempfile::tempdir().unwrap();
     let root = mod_folder(d.path());
     let file = root.join("sdc-project.toml");
     std::fs::write(&file, REPAIRED).unwrap();
     age(&file, 86_400);
-    let rec = crash(&file, "sets = 7\n");
+    let texts = ["[project]\norder = 7\n", "[project]\norder = 8\n"];
+    for text in texts {
+        crash(&file, text);
+    }
+    let kept = || texts.map(|t| holding(&root, t).len());
+    assert_eq!(kept(), [1, 1], "guard");
     let index = file.with_file_name("sdc-project.toml.recovery.index.json");
     let held = std::fs::File::options()
         .read(true)
         .share_mode(1)
         .open(&index)
         .unwrap();
-    let mut m = open(root);
+    let mut m = open(root.clone());
     edit_sets(&mut m);
     m.save().unwrap();
-    assert!(rec.exists(), "the save after the load");
-    m.reload_documents();
-    assert!(m.wait_idle(Duration::from_secs(60)));
-    m.edit_docs("an edit", None, false, |_, s| {
-        s.set_json_name(Some("later"))
-    });
-    m.save().unwrap();
-    assert!(rec.exists(), "the save after a reload");
+    assert_eq!(kept(), [1, 1], "the save after the load");
+    let again = |m: &mut AppModel, name: &str| {
+        m.reload_documents();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.edit_docs("an edit", None, false, |_, s| s.set_json_name(Some(name)));
+        m.save().unwrap();
+        assert_eq!(kept(), [1, 1], "the save after the reload {name}");
+    };
+    again(&mut m, "locked");
     drop(held);
-    m.reload_documents();
+    again(&mut m, "free");
     assert!(!index.exists(), "let go of once the index can be written");
 }
