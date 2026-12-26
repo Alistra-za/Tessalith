@@ -1859,9 +1859,9 @@ fn format_combo(
 ) {
     let current = requested_pair(&job.profile);
     let marked = job.profile.stores_bc3_colour_as_bc1();
-    // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
+    // Note FS1: behind a plan `current` is the format before the edit, so a pick back to it would read as no change.
     let lock = model
-        .toml_read_only_reason()
+        .fix_off()
         .or(field_lock(model.target, &job.profile, "format")
             .or_else(|| model.row_owns(&i.key).format_off)
             .map(str::to_string));
@@ -2679,16 +2679,17 @@ fn cached_helpers(
 }
 
 /// The source picker of one channel: "Source: <file>" or "Source: value", listing the set's greyscale helpers and
-/// "Value". A pick other than the current source becomes `Act::ChannelHelper`.
+/// "Value". A pick other than the current source becomes `Act::ChannelHelper`; it waits for the plan, whose source it is
+/// compared with (Note FS1).
 fn source_picker(
     ui: &mut egui::Ui,
     model: &AppModel,
     packed: &str,
     label: &RoleLabel,
     current: Option<(&str, &str)>,
-    why: Option<&str>,
     acts: &mut Vec<Act>,
 ) -> egui::Response {
+    let off = model.fix_off();
     let channel = model
         .item(packed)
         .and_then(|i| i.job.as_ref()?.pack.as_ref())
@@ -2716,7 +2717,7 @@ fn source_picker(
         )
     });
     let w = if current.is_some() { SOURCE_W } else { VALUE_W };
-    let r = super::helper_panel::combo(ui, ("fill-source", packed, &label.id), painted, w, |ui| {
+    let open = |ui: &mut egui::Ui| {
         let now = current.map(|(k, _)| k);
         let helpers = cached_helpers(ui.ctx(), model, packed);
         // Review I1: only a helper's `helper.fills` can give the channel up; a file the engine does not
@@ -2746,7 +2747,13 @@ fn source_picker(
                 acts.push(Act::ChannelHelper(packed.into(), c as u8, None));
             }
         }
-    });
+    };
+    let r = ui
+        .add_enabled_ui(off.is_none(), |ui| {
+            let id = ("fill-source", packed, &label.id);
+            super::helper_panel::combo(ui, id, painted, w, open)
+        })
+        .inner;
     super::helper_panel::named(&r, egui::Role::ComboBox, &label.source, Some(&shown));
     // Every picker has the whole name on hover; a disabled one says the name, then why it is off (A2-6).
     let name = if current.is_some() {
@@ -2760,7 +2767,7 @@ fn source_picker(
         ui.set_max_width(ui.spacing().tooltip_width);
         ui.label(name);
     });
-    match why {
+    match off {
         Some(why) => r.on_disabled_hover_ui(|ui| {
             ui.set_max_width(ui.spacing().tooltip_width);
             ui.label(format!("{name}\n{why}"));
@@ -2834,7 +2841,7 @@ fn fill_controls(
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
-                    source_picker(ui, model, key, &label, Some((&src, &file)), why, acts);
+                    source_picker(ui, model, key, &label, Some((&src, &file)), acts);
                 });
             }
             FillRow::Value {
@@ -2847,7 +2854,7 @@ fn fill_controls(
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
-                    source_picker(ui, model, key, &label, None, why, acts);
+                    source_picker(ui, model, key, &label, None, acts);
                     let mut v = shown;
                     // The lines run past the scope that `packed_controls` disables them under, so the box and Reset
                     // each answer for themselves with the reason (a scope's response covers the box, as a DragValue's
@@ -2903,7 +2910,7 @@ fn unslotted(
     if v.members.iter().all(|m| shown.contains(&m.as_str())) {
         return;
     }
-    let why = model.toml_read_only_reason();
+    let (why, wait) = (model.toml_read_only_reason(), model.fix_off());
     let members: Vec<&TextureItem> = v.members.iter().filter_map(|m| model.item(m)).collect();
     let mut named: HashMap<&str, usize> = HashMap::new();
     for i in &members {
@@ -2965,13 +2972,15 @@ fn unslotted(
             if let Some(f) = &parallax {
                 ui.horizontal(|ui| {
                     let mut on = f.value.as_bool().unwrap_or(false);
+                    // Note FS1: behind a plan the box still shows the value before the edit.
+                    let off = wait.as_deref().or(f.lock);
                     let r = ui
                         .add_enabled(
-                            f.lock.is_none(),
+                            off.is_none(),
                             egui::Checkbox::new(&mut on, "Enable parallax"),
                         )
                         .on_hover_text(PARALLAX_HOVER)
-                        .on_disabled_hover_text(f.lock.unwrap_or_default());
+                        .on_disabled_hover_text(off.unwrap_or_default());
                     if r.changed() {
                         acts.push(Act::Parallax(item.key.clone(), on));
                     }

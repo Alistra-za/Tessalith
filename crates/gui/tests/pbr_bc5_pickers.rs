@@ -326,17 +326,15 @@ fn a_two_channel_pick_waits_for_the_plan() {
                 .is_some_and(|l| l.ends_with(" format") && l.contains("ormal"))
         })
         .expect("the Normal slot's format");
+    // Note FS1: the whole list waits, so the pick is out of reach.
+    assert!(combo.accesskit_node().is_disabled());
     combo.click();
-    h.step();
-    h.step();
-    let label = bc5_label();
-    let option = h.get_by_label(&label);
-    assert!(option.accesskit_node().is_disabled());
-    option.hover();
+    combo.hover();
     for _ in 0..4 {
         h.step();
     }
     assert!(h.query_by_label("Wait for the plan to finish").is_some());
+    assert!(h.query_by_label(&bc5_label()).is_none());
 
     let m = h.state_mut();
     m.hold_plan_results = false;
