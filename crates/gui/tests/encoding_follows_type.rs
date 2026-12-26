@@ -203,6 +203,42 @@ fn a_step_undone_before_the_plan_lands_keeps_its_redo() {
     );
 }
 
+/// Note RQ3: with a mark still on the type change, the fix joins the mark's step, so Redo stays. The note then offers no
+/// Undo: it would take back the mark, and the fix would land again in the type change.
+#[test]
+fn a_fix_that_joins_a_step_it_did_not_come_from_offers_no_undo() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, set) = grass_with(d.path(), Some(LINEAR));
+    m.set_shader(&set, Some(Shader::Pbr));
+    for row in ["one", "two"] {
+        let mark = sdc_gui::sets_doc::IntendedKey {
+            code: "x".into(),
+            subject: "project".into(),
+            sentence: row.into(),
+        };
+        m.mark_intended(mark, true, row);
+    }
+    m.undo();
+    idle(&mut m);
+    assert_eq!(file(&m, "format"), None, "the cleanup ran");
+    assert_eq!(m.redo_label(), Some("Mark as intended: two"));
+    assert_eq!(m.undo_label(), Some("Mark as intended: one"));
+    let rows = sdc_gui::model::bottom::problems(&m);
+    let note = rows.iter().find(|p| p.text.contains("format reset"));
+    assert_eq!(note.expect("the note").fix, None, "no Undo on the note");
+
+    m.undo();
+    idle(&mut m);
+    assert_eq!(file(&m, "format"), None, "the type change has the fix now");
+    assert_eq!(m.undo_label(), Some("Shader"));
+    assert_eq!(m.redo_label(), Some("Mark as intended: one"));
+    m.redo();
+    m.redo();
+    idle(&mut m);
+    assert_eq!(m.undo_label(), Some("Mark as intended: two"));
+    assert_eq!(file(&m, "format"), None, "Redo keeps the cleanup");
+}
+
 #[test]
 fn the_cleanup_costs_one_extra_plan() {
     let flip = |e| {

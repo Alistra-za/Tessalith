@@ -13,7 +13,8 @@ use std::collections::HashMap;
 /// resolved sub-type and its requested pair.
 pub type Judged = (String, Subtype, (Format, ColorTag));
 
-/// `type_cause` between an Undo or Redo and its settled plan; `History::pushes` is 1 or more once a step was recorded.
+/// `type_cause` from an Undo, Redo, open or reload to the next settled plan: no step made this chain. `History::pushes`
+/// is 1 or more once a step was recorded.
 const STEPPED: u64 = 0;
 
 /// What a cleanup did, waiting for the plan that shows the new formats.
@@ -181,8 +182,8 @@ impl AppModel {
     pub(super) fn settle_types(&mut self) -> bool {
         let base = self.type_base.take().unwrap_or_default();
         let prev = self.type_pending.take();
-        // After an Undo a step of its own would drop Redo, and the state is the top step's: its plan had not settled yet
-        // when a later step was made.
+        let stepped = self.type_cause == Some(STEPPED);
+        // Note RQ3: with steps on Redo, a step of its own would drop them, so the cleanup joins the top step.
         let cause = match self.type_cause.take() {
             Some(STEPPED) => self.history.can_redo(),
             step => step == Some(self.history.pushes),
@@ -283,7 +284,8 @@ impl AppModel {
             }
         }
         if round == 1 {
-            pending.undo = fold;
+            // The top step need not be the one that made the pair invalid, so the note does not offer its Undo.
+            pending.undo = fold && !stepped;
         }
         match self.history.undo.last_mut() {
             // One undo restores the edit, the cleanup and its follow-ups.
