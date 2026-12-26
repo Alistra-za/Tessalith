@@ -893,7 +893,8 @@ pub(super) fn popped_keys(ctx: &egui::Context, model: &mut AppModel) {
             }
         }
         // What it opened is in the main window and takes the keyboard there.
-        if m.dialog.is_some() || m.nav.palette.is_some() || m.nav.sheet {
+        let messages = a.id == "messages" && m.messages.is_open();
+        if m.dialog.is_some() || m.nav.palette.is_some() || m.nav.sheet || messages {
             main.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
         }
     });

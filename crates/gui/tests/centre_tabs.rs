@@ -784,6 +784,30 @@ fn copying_in_a_popped_out_window_copies_the_boxes_text() {
     assert_eq!(w.copied.take(), [TYPED]);
 }
 
+/// Ctrl+M in a popped-out window opens Messages in the main window and brings that forward; the press that closes
+/// Messages leaves the windows as they are.
+#[test]
+fn messages_opened_from_a_popped_out_window_brings_the_main_window_forward() {
+    use egui::{Key, Modifiers, ViewportCommand, ViewportId};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.settings_tab_popped = true;
+    m.open_settings_tab();
+    let (mut h, all) = two_windows(m);
+    let w = window(&all, "Settings");
+    for opens in [true, false] {
+        w.key(Modifiers::COMMAND, Key::M);
+        let mut focused = false;
+        for _ in 0..4 {
+            h.run_steps(1);
+            let root = &h.output().viewport_output[&ViewportId::ROOT];
+            focused |= root.commands.contains(&ViewportCommand::Focus);
+        }
+        assert_eq!(h.state().messages.is_open(), opens, "premise");
+        assert_eq!(focused, opens);
+    }
+}
+
 const TYPED_MATCH: &str = "landscape\\typed_rock";
 
 /// A project ready to export and the rock set's Match path being typed, in the popped-out JSON editor or a docked one.
