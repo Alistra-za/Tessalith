@@ -14,34 +14,10 @@ use sdc_gui::model::{AppModel, SetTarget};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use support::idle_long;
+use support::projects::also::png;
+pub(crate) use support::projects::also::project;
 
 const WAIT: Duration = Duration::from_secs(120);
-
-fn png(path: &Path, px: [u8; 4]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    ImageBuffer::from_pixel(16, 16, Rgba(px))
-        .save(path)
-        .unwrap();
-}
-
-/// `<tmp>/mods/Mod`: a PBR set `textures/pbr/arm/steel`, a plain set `textures/clutter/cup` and a complex-material
-/// candidate `textures/clutter/iron` (+ `_m`); exports go to `<tmp>/out`. Opened as the app opens a folder.
-pub fn project(d: &Path) -> AppModel {
-    let m = d.join("mods/Mod");
-    let t = m.join("textures");
-    png(&t.join("pbr/arm/steel.png"), [200, 200, 200, 255]);
-    png(&t.join("pbr/arm/steel_n.png"), [128, 128, 255, 255]);
-    png(&t.join("pbr/arm/steel_rmaos.png"), [128, 255, 200, 255]);
-    let c = t.join("clutter");
-    std::fs::create_dir_all(&c).unwrap();
-    ImageBuffer::from_fn(16, 16, |x, y| {
-        Rgb([(x * 16) as u8, (y * 16) as u8, ((x + y) * 8) as u8])
-    })
-    .save(c.join("cup.png"))
-    .unwrap();
-    png(&c.join("cup_n.png"), [128, 128, 255, 255]);
-    support::opened_as_the_app(m, d.join("out"))
-}
 
 /// Note LY: a project opened inside `textures` has outputs beside the manifest's folder: its PBR files, or the Vanilla
 /// files of one opened inside `textures/pbr`. A new window knows them as Tessalith's: it writes none again, replaces

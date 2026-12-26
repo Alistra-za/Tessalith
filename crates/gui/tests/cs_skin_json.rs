@@ -5,7 +5,7 @@ use eframe::egui;
 use eframe::egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
-use image::{ImageBuffer, Luma, Rgb};
+use image::{ImageBuffer, Luma};
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::{set_views, DropChoice, SetView, SlotFill, SlotKind};
 use sdc_gui::model::AppModel;
@@ -13,6 +13,8 @@ use sdc_gui::settings::GuiSettings;
 use std::path::Path;
 use std::time::Duration;
 use support::idle;
+pub(crate) use support::projects::cs_skin::skin_project;
+use support::projects::cs_skin::{colour, opened_skin, opened_skin_at};
 use support::session;
 
 #[test]
@@ -102,12 +104,6 @@ fn a_skin_set_warns_only_for_the_slots_its_material_reads() {
 
 fn grey(dir: &Path, name: &str) {
     ImageBuffer::from_fn(64, 64, |x, _| Luma([(x * 3) as u8]))
-        .save(dir.join(name))
-        .unwrap();
-}
-
-fn colour(dir: &Path, name: &str) {
-    ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 90u8]))
         .save(dir.join(name))
         .unwrap();
 }
@@ -471,37 +467,6 @@ use sdc_gui::model::cs_skin_json::{
 use sdc_gui::model::review::{DiskState, JsonKind};
 use serde_json::{json, Value as Json};
 use std::path::PathBuf;
-
-/// Advanced skin sets `bases` (diffuse, `_rfaos`, `_wet`, `_detail_n`, all colour) under `<dir>/<folder>`, exported to
-/// `<dir>/export`.
-pub(crate) fn skin_project(dir: &Path, folder: &str, bases: &[&str]) -> AppModel {
-    let r = dir.join(folder);
-    std::fs::create_dir_all(&r).unwrap();
-    for base in bases {
-        for s in ["", "_rfaos", "_wet", "_detail_n"] {
-            colour(&r, &format!("{base}{s}.png"));
-        }
-    }
-    opened_skin(dir)
-}
-
-fn opened_skin(dir: &Path) -> AppModel {
-    opened_skin_at(dir, dir)
-}
-
-/// The project at `root` (under `dir`), exported to `<dir>/export`.
-fn opened_skin_at(dir: &Path, root: &Path) -> AppModel {
-    let settings = GuiSettings {
-        export_folder: Some(dir.join("export")),
-        ..GuiSettings::default()
-    };
-    let mut m = AppModel::new(settings, None, session());
-    m.open_folder(root.to_path_buf());
-    idle(&mut m);
-    support::choose_export(&mut m, dir.join("export"));
-    assert_eq!(m.target, engine::config::Target::Cs);
-    m
-}
 
 fn id_of(m: &AppModel, key_end: &str) -> String {
     let v = set_views(m)

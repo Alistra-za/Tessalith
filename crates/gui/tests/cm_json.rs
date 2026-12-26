@@ -5,6 +5,8 @@ use sdc_gui::sets_doc::{HashTable, SetsDoc};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use support::idle;
+pub(crate) use support::projects::cm::fixture;
+use support::projects::cm::open;
 
 fn doc(text: &str) -> (tempfile::TempDir, SetsDoc) {
     let d = tempfile::tempdir().unwrap();
@@ -164,13 +166,12 @@ fn model_edits_are_undoable_and_never_reach_the_pgpatcher_json() {
 
 use engine::config::{Subtype, Target};
 use engine::shader::Shader;
-use image::{ImageBuffer, Luma, Rgb, Rgba};
+use image::{ImageBuffer, Luma};
 use sdc_gui::model::cm_json::*;
 use sdc_gui::model::history::record_key;
 use sdc_gui::model::sets::{set_views, SetView};
 use sdc_gui::model::AppModel;
 use sdc_gui::pgp::validate::validate_cm;
-use sdc_gui::settings::GuiSettings;
 use serde_json::{Map, Value as Json};
 use std::path::Path;
 use std::time::Duration;
@@ -184,49 +185,6 @@ fn obj(v: Json) -> Map<String, Json> {
 
 fn lines(l: &[&str]) -> String {
     l.join("\n")
-}
-
-/// Opens `<dir>/src` (exports under `<dir>/export`), High suggestions accepted, under `target`.
-fn open(dir: &Path, target: Target) -> AppModel {
-    let settings = GuiSettings {
-        export_folder: Some(dir.join("export")),
-        ..GuiSettings::default()
-    };
-    let mut m = AppModel::new(settings, None, support::session());
-    m.accept = engine::policy::AcceptSuggestions::High;
-    m.open_folder(dir.join("src"));
-    idle(&mut m);
-    support::choose_export(&mut m, dir.join("export"));
-    if target != Target::Cs {
-        m.set_target(target);
-        idle(&mut m);
-    }
-    m
-}
-
-/// `iron`: diffuse + `_m` with a varying (height) alpha. `bolt`: diffuse + RGB-only `_m`. `axe`: diffuse + `_em` with
-/// a varying alpha. Colourful RGB, so no VAL-M-GRAYSCALE.
-pub(crate) fn fixture(dir: &Path, target: Target) -> AppModel {
-    let r = dir.join("src/m");
-    std::fs::create_dir_all(&r).unwrap();
-    let rgb = |x: u32, y: u32| [(x * 4) as u8, (y * 4) as u8, 90u8];
-    for base in ["iron", "bolt", "axe"] {
-        ImageBuffer::from_fn(64, 64, |x, y| Rgb(rgb(x, y)))
-            .save(r.join(format!("{base}.png")))
-            .unwrap();
-    }
-    for name in ["iron_m.png", "axe_em.png"] {
-        ImageBuffer::from_fn(64, 64, |x, y| {
-            let [a, b, c] = rgb(x, y);
-            Rgba([a, b, c, (40 + x * 2) as u8])
-        })
-        .save(r.join(name))
-        .unwrap();
-    }
-    ImageBuffer::from_fn(64, 64, |x, y| Rgb(rgb(x, y)))
-        .save(r.join("bolt_m.png"))
-        .unwrap();
-    open(dir, target)
 }
 
 fn view(m: &AppModel, key_end: &str) -> SetView {
