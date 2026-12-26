@@ -3,6 +3,7 @@
 //! closes and Enter does nothing (Note FC5: Pack writes, so it needs a pointer or AccessKit click, never Enter or
 //! Space on its focused button); while running only Cancel acts (it stops the job, the dialog stays until it ends, and Cancel is off once
 //! Pack is stopping);
+//! the question about archives of an earlier Pack (Note RQ2) takes Enter and Esc as Don't replace;
 //! once done Enter and Esc close, which acknowledges the result.
 use super::dialogs::{dialog, footer_dialog, Footer, Role, DIALOG_LIST_SHARE};
 use crate::model::code_text::counted;
@@ -40,6 +41,7 @@ fn described<'a>(
 enum Act {
     Close,
     Pack,
+    Keep,
     Cancel,
     OpenFolder,
     Pick { input: bool },
@@ -49,6 +51,26 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     let mut act = None;
     match model.pack_state() {
         PackState::Editing => editing(ctx, model, &mut act),
+        PackState::Asking(found) => {
+            let replace = format!("Replace {}", counted(found.len(), "archive", "archives"));
+            let buttons = [
+                (replace.as_str(), Role::Destructive, true),
+                ("Don't replace", Role::Default, true),
+            ];
+            let (k, clicked) = dialog(ctx, "pack", false, WIDTH, TITLE, &buttons, |ui| {
+                let rows = found.iter().map(|a| {
+                    let when = a.modified.and_then(vfs::local_date_time);
+                    let when = when.as_deref().unwrap_or("no date");
+                    format!("{}  {}  {when}", a.name, vfs::human(a.bytes))
+                });
+                question_body(ui, &model.pack.draft.dest, rows);
+            });
+            if clicked == Some(0) {
+                act = Some(Act::Pack);
+            } else if clicked == Some(1) || k.cancel || k.enter {
+                act = Some(Act::Keep);
+            }
+        }
         PackState::Running { progress, pace } => {
             let line = if model.pack.stopping() {
                 "Stopping: Pack ends at its next file, or once it has put the archives in place."
@@ -101,6 +123,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     match act {
         Some(Act::Close) => model.close_pack_result(),
         Some(Act::Pack) => model.pack_clicked(),
+        Some(Act::Keep) => model.keep_packed(),
         Some(Act::Cancel) => model.cancel_pack(),
         Some(Act::OpenFolder) => model.open_pack_folder(),
         Some(Act::Pick { input }) => {
@@ -268,6 +291,38 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
     } else if let Some(input) = pick {
         *act = Some(Act::Pick { input });
     }
+}
+
+/// The question about the archives of an earlier Pack in `dest`, one row each (Note RQ2).
+fn question_body(
+    ui: &mut egui::Ui,
+    dest: &std::path::Path,
+    rows: impl ExactSizeIterator<Item = String>,
+) {
+    ui.label(format!(
+        "{} already holds {} that Tessalith packed under this name:",
+        dest.display(),
+        counted(rows.len(), "archive", "archives")
+    ));
+    let height = ui.ctx().content_rect().height() * DIALOG_LIST_SHARE;
+    ui.scope(|ui| {
+        // ui-rules 3.2: a bar drawn without hover.
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
+        egui::ScrollArea::vertical()
+            .id_salt("pack-question")
+            .max_height(height)
+            // As in `result_body`: the area does not grow over the next frames.
+            .min_scrolled_height(height)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for row in rows {
+                    ui.label(row);
+                }
+            });
+    });
+    ui.label(
+        "They can be another mod's. Pack replaces them, and removes one this folder no longer needs.",
+    );
 }
 
 /// The whole result in one scroll area at most `height` tall, so the footer stays on screen whatever the report

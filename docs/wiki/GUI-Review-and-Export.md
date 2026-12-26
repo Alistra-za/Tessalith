@@ -112,7 +112,7 @@ Or click **Keep these n files**: the list clears and the files stay as they are.
 
 1. Click **Pack…**. **Pack textures into BSAs** opens with your export folder, its folder name as **Name**, and a `<folder> packed` folder beside it as **Destination**.
 2. Change what you need. **Choose…** picks another folder or destination; a **Name** and **Destination** you didn't change follow the folder. <!-- D:RQ1 --> **Max size** takes what [`--max-size`](CLI-Reference.md#sdc-pack) takes. **Leave `<Name>.bsa` free for meshes and scripts** and **Add a loader plugin (`<Name>.esp`)** match `--keep-main-bsa-free` and `--loader-plugin`.
-3. Click **Pack**. Enter and Space don't start it, because Pack writes files. If the Archives page has an archive in the destination open, Pack closes it first so it can replace the archive. The dialog counts the files as they go in.
+3. Click **Pack**. Enter and Space don't start it, because Pack writes files. If the Archives page has an archive in the destination open, Pack closes it first so it can replace the archive. If an earlier pack left archives with that name there, the dialog lists them and asks first: **Replace n archives** goes on, **Don't replace** goes back to the form. <!-- D:RQ2 --> Then it counts the files as they go in.
 4. Read the result: each archive with its size and file count, the plugins written, the files removed, warnings, and every loose file Pack scanned, with its reason. **Open folder** opens the destination. The result stays until you click **Close**, even if another dialog hid it: **Pack…** shows it again.
 
 ![The Pack textures into BSAs dialog with its folder, name, destination and size fields.](../img/gui/GUI-Review-and-Export/pack-dialog.png)

@@ -489,6 +489,83 @@ fn nothing_to_pack_shows_reasons() {
     );
 }
 
+/// Note RQ2: Pack replaces the archives of an earlier run only after the user said so. Enter keeps them, and an archive
+/// that changed while the question was up is asked about again.
+#[test]
+fn a_second_pack_asks_before_it_replaces_the_archives() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let bsa = dest.join("X - Textures.bsa");
+    let mut h = harness(ready(&input, &dest));
+    let click = |h: &mut H, label: &str| {
+        h.get_by_role_and_label(Role::Button, label).click();
+        h.run_steps(1);
+        run_until(h, label, |m| !m.pack.running());
+        h.run();
+    };
+    click(&mut h, "Pack");
+    assert!(is_done(h.state()), "the first pack finds nothing to ask");
+    h.get_by_role_and_label(Role::Button, "Close").click();
+    h.run();
+    let first = std::fs::read(&bsa).unwrap();
+
+    // Another mod's textures, under the same name into the same folder.
+    add(&input, r"textures\l\00.dds", &noise(102_400, 99));
+    h.state_mut().open_pack_dialog();
+    h.state_mut().pack.draft.dest = dest.clone();
+    h.state_mut().pack.draft.name = "x".into();
+    h.run();
+    click(&mut h, "Pack");
+    assert!(std::fs::read(&bsa).unwrap() == first, "nothing yet");
+    let row = h.query_all_by_label_contains("X - Textures.bsa").count();
+    assert_eq!(row, 1, "the question names the archive");
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert!(matches!(h.state().pack_state(), PackState::Editing));
+    assert_eq!(h.state().pack.draft.name, "x", "the form is as it was");
+    assert!(std::fs::read(&bsa).unwrap() == first, "Enter keeps it");
+
+    click(&mut h, "Pack");
+    let changed = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let file = std::fs::File::options().write(true).open(&bsa).unwrap();
+    file.set_modified(changed).unwrap();
+    drop(file);
+    click(&mut h, "Replace 1 archive");
+    assert!(std::fs::read(&bsa).unwrap() == first, "asked again");
+    click(&mut h, "Replace 1 archive");
+    assert!(
+        matches!(h.state().pack_state(), PackState::Done(Ok(_))),
+        "{:?}",
+        h.state().pack_state()
+    );
+    assert!(std::fs::read(&bsa).unwrap() != first, "replaced");
+}
+
+/// A cancel that comes before the question lands ends the job; no question comes up after it.
+#[test]
+fn a_cancel_before_the_question_ends_the_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    m.start_pack();
+    poll_until(&mut m, "the first pack", is_done);
+    m.close_pack_result();
+    m.open_pack_dialog();
+    dest.clone_into(&mut m.pack.draft.dest);
+    m.pack.draft.name = "X".into();
+    m.start_pack();
+    assert!(!m.request_close(), "a running Pack asks first");
+    m.resolve_pack_running(true);
+    poll_until(&mut m, "the cancel", |m| !m.pack.running());
+    let PackState::Done(Err(f)) = m.pack_state() else {
+        panic!("{:?}", m.pack_state())
+    };
+    assert_eq!(f.message, "cancelled");
+    assert!(m.take_close_ready(), "the window closes");
+}
+
 /// A failure keeps its own text in the body, in red, and Open folder stays on for a destination that is there.
 #[test]
 fn a_foreign_file_stops_the_pack_and_open_folder_stays() {

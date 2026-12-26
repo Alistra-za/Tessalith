@@ -131,6 +131,7 @@
 - One **Preview** button, in the upper right corner of the centre, replaces a set's **2D | 3D** switch and **✕ Close** on a texture's preview. On, a set shows on a mesh and a texture as its source beside the encoded result. Off, you get the slots or the settings. It stays as you left it for the next set or texture, and after a restart. **Esc** turns it off, and the arrow keys, **F2** and **Ctrl+A** work while it is on.
 - While a set shows on a mesh, a click on a picture of a set's card keeps the mesh and opens that texture's settings in the settings window. The button of that window names what it opens, such as **eye.png settings…**, and is filled while the window is closed.
 - Fixed: after another folder was chosen in the **Pack…** dialog, **Name** and **Destination** stayed those of the first one, so one mod could be packed over another mod's archives. Both now follow the folder, unless you changed them.
+- Fixed: **Pack…** replaced the archives of an earlier pack without a question. It now lists them and asks first, also when you pack the same mod again. `sdc pack` works as before.
 
 ## 3.6.0
 
