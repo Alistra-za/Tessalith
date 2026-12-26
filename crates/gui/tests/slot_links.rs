@@ -3811,7 +3811,7 @@ fn a_height_from_a_folder_in_capitals_is_named_where_it_is_written() {
         assert!(export.join(slot).is_file(), "{name}");
         assert_eq!(slot, want, "{name}");
     };
-    check(&mut m, "unmapped", r"textures\pbr\armor\rock_p.dds");
+    check(&mut m, "unmapped", r"textures\pbr\Armor\rock_p.dds");
     map_without_a_height(&mut m);
     check(&mut m, "mapped", r"textures\armor\rock_p.dds");
 }

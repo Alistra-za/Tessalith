@@ -499,6 +499,9 @@ pub struct SetView {
     /// Slots whose finished output this set owns while another set borrows it.
     pub owns: Vec<SlotKind>,
     pub derived_match: Option<String>,
+    /// Note RL7: `derived_match` as the set's own files spell it, where it is the set's base path. It names the outputs
+    /// only (`path_match`).
+    pub spelled_match: Option<String>,
     /// The output prefix, or why there is none (shown, and an export block for a PBR set on CS).
     pub prefix: Option<String>,
     pub prefix_error: Option<String>,
@@ -854,6 +857,12 @@ impl SetView {
         })
     }
 
+    /// The match the output prefix is made of when no `matchN` is typed.
+    pub(super) fn path_match(&self) -> &str {
+        let spelled = self.spelled_match.as_deref();
+        spelled.or(self.derived_match.as_deref()).unwrap_or("")
+    }
+
     pub(crate) fn new(key: String, id: String, members: Vec<String>) -> SetView {
         SetView {
             key,
@@ -877,6 +886,7 @@ impl SetView {
             shared_helpers: vec![],
             owns: vec![],
             derived_match: None,
+            spelled_match: None,
             prefix: None,
             prefix_error: None,
             settings: Settings::new(),
@@ -2259,6 +2269,30 @@ fn set_match(v: &mut SetView, diffuse: Option<&str>) {
     v.match_from = from;
 }
 
+/// The id of `v` as its own files spell it when they agree, else as it is: an id has the folded name, and a diffuse that
+/// joins the set must not respell its files, which the exports' record goes by (LY19, Note RL7).
+fn spelled_id(m: &AppModel, v: &SetView) -> String {
+    let spelled = |key: &String| {
+        let item = m.item(key).filter(|i| i.kind != ItemKind::Packed)?;
+        let read = read_name(m, item);
+        let stem = Path::new(&read).file_stem()?.to_string_lossy();
+        let term = split_vocab(&stem).map(|(base, _)| base);
+        let suffix = engine::group::split_suffix_with(&stem, &m.suffix_aliases).base;
+        let dir = dir_of(&read);
+        (term.into_iter().chain([suffix]))
+            .map(|base| match dir {
+                "" => base,
+                dir => format!("{dir}/{base}"),
+            })
+            .find(|at| same_id(at, &v.id))
+    };
+    let mut all = v.members.iter().filter_map(spelled);
+    match all.next() {
+        Some(first) if all.all(|x| x == first) => first,
+        _ => v.id.clone(),
+    }
+}
+
 /// `v` as the next plan gives it with the setting `key` at `value` and its own diffuse read as `read`: the settings, the
 /// derived match and the output prefix.
 pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: &str) -> SetView {
@@ -2273,6 +2307,7 @@ pub(super) fn proposed_view(v: &SetView, key: &str, value: Option<Value>, read: 
 /// `v` with the match and the output prefix it derives from its diffuse once that is read as `read`.
 fn view_read_as(mut v: SetView, read: &str) -> SetView {
     set_match(&mut v, Some(read));
+    v.spelled_match = None;
     set_prefix(&mut v);
     v
 }
@@ -2287,7 +2322,7 @@ fn set_prefix(v: &mut SetView) {
             || crate::pgp::prefix::matches_nothing(&v.settings, derived)
     };
     v.own_prefix = v.pbr || (v.json && v.txst.is_none() && v.output_name.is_none() && !no_entry(v));
-    let prefix = prefix_of(&v.settings, derived);
+    let prefix = prefix_of(&v.settings, v.path_match());
     v.prefix_error = prefix.as_ref().err().map(|e| e.0.clone());
     v.prefix = prefix.ok();
 }
@@ -2354,6 +2389,8 @@ fn finish_view(m: &AppModel, v: &mut SetView) {
         crate::pgp::settings::grass_view(&mut v.settings);
     }
     set_match(v, diffuse.map(|i| read_name(m, i)).as_deref());
+    v.spelled_match =
+        (v.match_from == Some(MatchFrom::BasePath)).then(|| match_of_path(&spelled_id(m, v)));
     set_prefix(v);
     // Output files shows the plan's exact spelling, which view_reads compares even for equivalent paths.
     v.outputs.clear();
@@ -2893,7 +2930,7 @@ pub fn renamed_output(job_key: &str, name: &str, tails: Tails) -> Option<PathBuf
 pub fn renamed_prefix(v: &SetView, rename: &str) -> Result<String, String> {
     let mut s = v.settings.clone();
     s.insert("rename".into(), Value::String(rename.to_string()));
-    prefix_of(&s, v.derived_match.as_deref().unwrap_or("")).map_err(|e| e.0)
+    prefix_of(&s, v.path_match()).map_err(|e| e.0)
 }
 
 /// The `rename` PBR set `v` stores for `typed` (Note HJ5, HJ6): its last component alone when that gives the same

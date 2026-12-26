@@ -23,12 +23,12 @@ const GATE: &str = "textures/arch/gate/Gate";
 const GATE_MATCH: &str = r"arch\gate\Gate.dds";
 const PARTS: &[&str] = &["_n", "_roughness", "_ao"];
 const NEW: [&str; 2] = [
-    "textures/pbr/arch/gate/gate_n.dds",
-    "textures/pbr/arch/gate/gate_rmaos.dds",
+    "textures/pbr/arch/gate/Gate_n.dds",
+    "textures/pbr/arch/gate/Gate_rmaos.dds",
 ];
 const OLD: [&str; 2] = [
-    "textures/arch/gate/gate_n.dds",
-    "textures/arch/gate/gate_rmaos.dds",
+    "textures/arch/gate/Gate_n.dds",
+    "textures/arch/gate/Gate_rmaos.dds",
 ];
 
 fn gate(dir: &Path, settings: &str) -> AppModel {
@@ -41,36 +41,48 @@ fn view(m: &AppModel, id: &str) -> SetView {
     found.unwrap_or_else(|| panic!("no set {id}")).clone()
 }
 
-/// Every DDS under `root`, relative to it: `/`, lower case, sorted.
+/// Every DDS under `root`, relative to it: `/`, as spelled on disk, sorted.
 fn dds_in(root: &Path) -> Vec<String> {
     let files = walkdir::WalkDir::new(root).into_iter().flatten();
     let mut out: Vec<String> = files
         .filter(|e| e.path().extension().is_some_and(|x| x == "dds"))
         .map(|e| {
             let rel = e.path().strip_prefix(root).unwrap().to_string_lossy();
-            rel.replace('\\', "/").to_lowercase()
+            rel.replace('\\', "/")
         })
         .collect();
     out.sort();
     out
 }
 
-/// Where the plan writes the files of set `id`: under the export folder, `/`, lower case, sorted.
+/// Where the plan writes the files of set `id`: under the export folder, `/`, spelled as planned (the exports' record goes
+/// by the exact spelling, LY19), sorted.
 fn planned(m: &AppModel, id: &str) -> Vec<String> {
     let mut out: Vec<String> = (view(m, id).outputs.iter())
         .map(|(_, _, p)| {
             let rel = p.strip_prefix(m.output_root()).unwrap().to_string_lossy();
-            rel.replace('\\', "/").to_lowercase()
+            rel.replace('\\', "/")
         })
         .collect();
     out.sort();
     out
 }
 
+#[track_caller]
 fn export(m: &mut AppModel) -> engine::api::BatchSummary {
     export_through(m);
     idle_long(m);
+    let kept: Vec<_> = m.export.not_written.iter().map(|r| &r.entry.path).collect();
+    assert!(kept.is_empty(), "not written: {kept:?}");
     (m.export.summary.clone()).unwrap_or_else(|| panic!("no export: {:?}", problems(m)))
+}
+
+/// Paints `file` in one colour.
+fn paint(file: &Path, rgb: [u8; 3]) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    image::RgbImage::from_pixel(64, 64, image::Rgb(rgb))
+        .save(file)
+        .unwrap();
 }
 
 fn json_doc(m: &AppModel) -> Value {
@@ -97,7 +109,6 @@ fn slot(e: &Value, n: u8) -> String {
     let path = e[format!("slot{n}")].as_str();
     path.unwrap_or_else(|| panic!("no slot{n} in {e}"))
         .replace('\\', "/")
-        .to_lowercase()
 }
 
 /// PGPatcher run on entry `e` of `doc` patches a shape whose slot 1 is `diffuse`. The files that exist are the ones the
@@ -125,7 +136,7 @@ fn patches(m: &AppModel, doc: &Value, e: &Value, diffuse: &str, theirs: &[&str])
 
 /// Exports as before the update did: a stored output name of the set's own name keeps its files at the normal path.
 fn export_at_the_old_place(m: &mut AppModel) {
-    seed_output_name(m, GATE, "gate");
+    seed_output_name(m, GATE, "Gate");
     let done = export(m);
     assert_eq!(
         (done.converted, dds_in(&m.output_root())),
@@ -172,9 +183,7 @@ fn with_nothing_in_slot_1_the_mesh_keeps_its_own_diffuse() {
     assert_eq!([slot(&e, 2), slot(&e, 6)], NEW);
     patches(&m, &doc, &e, MESH, &[MESH]);
     let rows = problems(&m);
-    let says = |p: &&sdc_gui::model::bottom::Problem| {
-        p.text.to_lowercase().contains(&format!("keeps {MESH}."))
-    };
+    let says = |p: &&sdc_gui::model::bottom::Problem| p.text.contains(&format!("keeps {MESH}."));
     assert_eq!(rows.iter().filter(says).count(), 1, "{rows:?}");
 }
 
@@ -222,7 +231,7 @@ fn a_whole_path_keeps_the_set_at_the_old_place() {
     export_at_the_old_place(&mut m);
     export(&mut m);
     assert_eq!(planned(&m, GATE), NEW, "premise: it moved");
-    m.set_output_name(GATE, Some(r"arch\gate\gate")).unwrap();
+    m.set_output_name(GATE, Some(r"arch\gate\Gate")).unwrap();
     settle(&mut m);
     assert_eq!(planned(&m, GATE), OLD);
     assert_eq!(export(&mut m).up_to_date, 2);
@@ -319,7 +328,7 @@ fn record(slots: &[(u8, &str)]) -> TxstMap {
 /// set with no entry, by its match or by its statics, and every set outside the cs mode.
 #[test]
 fn a_set_placed_otherwise_or_without_an_entry_stays() {
-    let mapped = ["textures/arch/gate/gate_rmaos.dds", "textures/z/a_n.dds"];
+    let mapped = [OLD[1], "textures/z/a_n.dds"];
     let based = ["textures/z/b_n.dds", "textures/z/b_rmaos.dds"];
     let named = [
         "textures/arch/gate/rip_n.dds",
@@ -553,8 +562,8 @@ fn the_also_folders_keep_the_normal_paths() {
     idle_long(&mut m);
     export(&mut m);
     let [pbr, vanilla, cm] = m.also_folders();
-    assert_eq!(dds_in(&vanilla), ["textures/arch/gate/gate_n.dds"]);
-    assert_eq!(dds_in(&cm), ["textures/arch/gate/gate_m.dds"]);
+    assert_eq!(dds_in(&vanilla), ["textures/arch/gate/Gate_n.dds"]);
+    assert_eq!(dds_in(&cm), ["textures/arch/gate/Gate_m.dds"]);
     assert_eq!(dds_in(&pbr), NEW);
 }
 
@@ -569,6 +578,39 @@ fn a_typed_old_path_is_offered_the_new_one() {
     settle(&mut m);
     let hints = sdc_gui::model::slot_paths::path_hints(&m);
     let of: Vec<_> = hints.values().flat_map(|h| h.values()).collect();
-    let now: Vec<String> = of.iter().map(|h| h.now.to_lowercase()).collect();
+    let now: Vec<&str> = of.iter().map(|h| h.now.as_str()).collect();
     assert_eq!(now, [NEW[1].replace('/', "\\")]);
+}
+
+/// The folders and names of the sources are the spelling of the set's paths, with a diffuse and without: the exports'
+/// record goes by it (LY19), so a diffuse that joins or leaves makes no file foreign. Every export writes, copies or
+/// keeps each file.
+#[test]
+fn a_diffuse_that_joins_and_leaves_makes_no_file_foreign() {
+    const DIFFUSE: &str = "textures/arch/gate/Gate.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    assert_eq!(export(&mut m).converted, 2);
+    assert_eq!(dds_in(&m.export_root()), NEW);
+    paint(&d.path().join(DIFFUSE), [90, 80, 70]);
+    m.replan();
+    settle(&mut m);
+    m.decide(DIFFUSE, Answer::Subtype(Subtype::PbrAlbedo));
+    settle(&mut m);
+    let done = export(&mut m);
+    assert_eq!(
+        (done.converted, done.up_to_date),
+        (1, 2),
+        "the diffuse alone"
+    );
+    let with = ["textures/pbr/arch/gate/Gate.dds", NEW[0], NEW[1]];
+    assert_eq!(dds_in(&m.export_root()), with);
+    assert_eq!(planned(&m, GATE), with);
+    std::fs::remove_file(d.path().join(DIFFUSE)).unwrap();
+    m.replan();
+    settle(&mut m);
+    assert!(!view(&m, GATE).pbr, "premise: no albedo any more");
+    let done = export(&mut m);
+    assert_eq!((done.converted, done.up_to_date), (0, 2));
+    assert_eq!(planned(&m, GATE), NEW);
 }

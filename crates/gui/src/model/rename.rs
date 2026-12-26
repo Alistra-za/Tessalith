@@ -502,8 +502,7 @@ fn output_rows(
             .map(|(i, v)| {
                 let mut v = v.clone();
                 if refused.contains(&i) && v.settings.remove("rename").is_some() {
-                    let derived = v.derived_match.clone().unwrap_or_default();
-                    v.prefix = prefix_of(&v.settings, &derived).ok();
+                    v.prefix = prefix_of(&v.settings, v.path_match()).ok();
                 }
                 v
             })
