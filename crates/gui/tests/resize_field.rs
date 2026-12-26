@@ -233,11 +233,17 @@ fn resize_pick_waits_for_the_plan_then_writes() {
 
 /// `textures/` with one flat square diffuse per (name, side).
 fn squares(dir: &Path, files: &[(&str, u32)]) -> AppModel {
+    let sized: Vec<_> = files.iter().map(|&(n, side)| (n, side, side)).collect();
+    diffuses(dir, &sized, "")
+}
+
+/// `textures/` with one flat diffuse per (name, width, height), under the rules `rules`.
+fn diffuses(dir: &Path, files: &[(&str, u32, u32)], rules: &str) -> AppModel {
     let r = dir.join("textures");
     std::fs::create_dir_all(&r).unwrap();
-    let mut toml = String::new();
-    for (n, side) in files {
-        RgbImage::from_pixel(*side, *side, Rgb([90, 80, 70]))
+    let mut toml = String::from(rules);
+    for (n, w, h) in files {
+        RgbImage::from_pixel(*w, *h, Rgb([90, 80, 70]))
             .save(r.join(n))
             .unwrap();
         let _ = write!(toml, "\n[files.\"{n}\"]\nsubtype = \"diffuse\"\n");
@@ -319,6 +325,68 @@ fn the_bulk_resize_row_says_when_the_floor_stops_every_texture() {
     h.state_mut().click_item("d.png", true, false);
     h.run();
     assert_eq!(count(&h, "no effect: "), 0, "d.png gets smaller");
+}
+
+/// Note RJ16: the note's floor is the one in force, here a rule's, and its size the longer side the engine halves: after
+/// the power-of-two step, or as it is with no mips. Catches a fixed 512 px, the width alone, and the source's own size
+/// where the engine starts from another. The plan of an opened folder is the full one, with no fast one before it.
+#[test]
+fn the_floor_note_has_the_rules_floor_and_the_engines_first_size() {
+    let d = tempfile::tempdir().unwrap();
+    let rules = "[[rules]]\nmatch = { subtypes = ['diffuse'] }\noverrides = { resize = 'half', resize_floor = 256 }\n";
+    let mut m = diffuses(
+        d.path(),
+        &[("tall.png", 100, 300), ("menu.png", 100, 300)],
+        rules,
+    );
+    m.set_field("menu.png", "mips.levels", serde_json::json!("none"));
+    assert!(m.wait_idle(WAIT));
+    m.select_item("tall.png");
+    let mut h = harness(m);
+    h.run();
+    let shown = |h: &Harness<'static, AppModel>, t: &str| h.query_all_by_label(t).count() > 0;
+    assert_eq!(engine::resize::pot_dims((100, 300)).1, 256, "premise");
+    assert!(shown(
+        &h,
+        "no effect: half of 256 px is under the 256 px size floor"
+    ));
+    h.state_mut().select_item("menu.png");
+    h.run();
+    assert!(shown(
+        &h,
+        "no effect: half of 300 px is under the 256 px size floor"
+    ));
+}
+
+/// Note RJ16, and CODING_STANDARDS, "The fast re-plan keeps what the full plan keeps": a new floor is in both panels'
+/// notes after either plan alone. Until one lands the bulk row, which reads the edit from the document, has no note.
+#[test]
+fn the_floor_note_follows_the_fast_plan_and_the_full_plan_each_alone() {
+    for fast in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = squares(d.path(), &[("a.png", 128), ("b.png", 128)]);
+        resize(&mut m, &["a.png", "b.png"], "half");
+        m.click_item("a.png", false, false);
+        m.click_item("b.png", true, false);
+        m.hold_plan_results = true;
+        let mut h = harness(m);
+        h.run();
+        let count =
+            |h: &Harness<'static, AppModel>, t: &str| h.query_all_by_label_contains(t).count();
+        assert!(count(&h, "no effect: 128 px is under the 512 px size floor") > 0);
+        let floor = serde_json::json!(256);
+        h.state_mut().set_field("a.png", "resize_floor", floor);
+        h.run();
+        assert_eq!(count(&h, "no effect: "), 0, "fast {fast}: the old plan's");
+        support::land_alone(h.state_mut(), fast);
+        h.run();
+        let both = "no effect: the size floor stops it on every selected texture";
+        assert!(count(&h, both) > 0, "fast {fast}");
+        h.state_mut().select_item("a.png");
+        h.run();
+        let one = "no effect: 128 px is under the 256 px size floor";
+        assert!(count(&h, one) > 0, "fast {fast}");
+    }
 }
 
 /// Copy settings lists `resize` and `resize_floor` as ticks like any other field.

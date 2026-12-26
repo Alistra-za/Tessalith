@@ -13,6 +13,7 @@ use super::fields::{
 use super::file_tables::{is_bake, row_value, table_value, RowTables};
 use super::items::TextureItem;
 use super::labels::{green_name, UNORM_LABEL};
+use super::out_size::{floor_text, FloorStop};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
 use super::set_groups::GroupTarget;
 use super::sets::{
@@ -1054,6 +1055,8 @@ pub struct BulkField {
     /// they offer here: its label, its exact write value and the textures that write reaches (`Change::Write` of
     /// `plan_bulk_edit`). Empty for every other field.
     pub option_reach: Vec<(String, Value, usize)>,
+    /// Note RJ16, on the Resize row: the size floor stops every texture the row applies to, in words (`out_size`).
+    pub floor_stop: Option<String>,
 }
 
 impl BulkField {
@@ -1129,6 +1132,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             total: keys.len(),
             formats_differ: false,
             option_reach: vec![],
+            floor_stop: None,
         })
         .collect();
     let mut values: Vec<Vec<Value>> = vec![vec![]; fields.len()];
@@ -1195,6 +1199,8 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     };
     let dirty = m.dirty_folded();
     let (mut receives_variance, mut all_off) = (false, true);
+    // Note RJ16: what the size floor does to each texture Resize applies to, each answer once.
+    let mut floors: Vec<Option<FloorStop>> = vec![];
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
         let type_wait = m.type_wait(&dirty, k);
@@ -1263,6 +1269,14 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                 },
                 None => {
                     row.applies += 1;
+                    if row.field == "resize" {
+                        // The job of a pending edit is the one from before it: no answer yet.
+                        let landed = job.filter(|_| !m.plan_behind(&dirty, k));
+                        let stop = landed.and_then(|j| m.floor_stop(j));
+                        if !floors.contains(&stop) {
+                            floors.push(stop);
+                        }
+                    }
                     if let Some(v) = view {
                         let own = live.and_then(|p| own_value(p, tables, row.field));
                         row.edited += usize::from(!own_tables && (v.edited || own.is_some()));
@@ -1300,6 +1314,17 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
         if !row.skipped.is_empty() {
             row.hover.push('\n');
             row.hover.push_str(&row.skipped_text());
+        }
+        if row.field == "resize" {
+            row.floor_stop = match floors[..] {
+                [] => None,
+                [stop] => stop.map(floor_text),
+                _ if floors.contains(&None) => None,
+                _ => Some("no effect: the size floor stops it on every selected texture".into()),
+            };
+            if let Some(why) = &row.floor_stop {
+                row.hover = format!("{why}\n{}", row.hover);
+            }
         }
         // Note PU: first, since the column cuts the note short.
         let wait = [PLAN_WAIT, PLAN_AGAIN]
@@ -2433,7 +2458,7 @@ impl AppModel {
             }
         }
         let keys = self.bulk_targets();
-        let mut rows = bulk_fields(self, &keys);
+        let rows = bulk_fields(self, &keys);
         let sets = self.selected_sets();
         let chips = if sets.len() >= 2 {
             kind_chips(self, &sets)
@@ -2466,24 +2491,8 @@ impl AppModel {
                 .all(|j| no_effect_reason(&j.profile, "resize") == Some(why))
                 .then_some(why)
         });
-        // Note RJ16: likewise the size floor, with the numbers where they are one.
-        let floor_stops = applying.split_first().and_then(|(first, rest)| {
-            let stop = self.floor_stop(first)?;
-            let mut one = true;
-            for j in rest {
-                one &= self.floor_stop(j)? == stop;
-            }
-            Some(if one {
-                super::out_size::floor_text(stop)
-            } else {
-                "no effect: the size floor stops it on every selected texture".to_string()
-            })
-        });
-        if let (Some(why), Some(r)) = (&floor_stops, rows.iter_mut().find(|r| r.field == "resize"))
-        {
-            r.hover = format!("{why}\n{}", r.hover);
-        }
-        let size_no_effect = floor_stops.as_deref().or(size_no_effect);
+        let floor_stop = rows.iter().find_map(|r| r.floor_stop.as_deref());
+        let size_no_effect = floor_stop.or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
             BULK_GROUPS
                 .into_iter()

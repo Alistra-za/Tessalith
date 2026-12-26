@@ -715,6 +715,26 @@ fn harness(m: AppModel) -> App {
     h
 }
 
+/// Note RJ16: the bulk Resize row's floor note is about the textures the row writes. TIN takes no edit (it has no name of
+/// its own) and is not resized; IRON is, and its floor stops it. Catches a note TIN's settings take away.
+#[test]
+fn the_size_floor_note_leaves_out_a_texture_the_row_does_not_write() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), "");
+    m.set_field(IRON, "resize", json!("half"));
+    idle(&mut m);
+    m.click_item(IRON, false, false);
+    m.click_item(TIN, true, false);
+    let row = m.bulk_view();
+    let row = row.rows.iter().find(|r| r.field == "resize").unwrap();
+    assert_eq!((row.applies, row.total), (1, 2), "premise");
+    let mut h = harness(m);
+    idle(h.state_mut());
+    h.run();
+    let note = "no effect: 16 px is under the 512 px size floor";
+    assert!(h.query_all_by_label_contains(note).count() > 0);
+}
+
 const NO_NAME: &str = "sdc.toml has no name for this texture alone, so a setting made here would change another texture too.";
 
 /// The reason where the recipe is what has no name to go to.

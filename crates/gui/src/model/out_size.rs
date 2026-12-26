@@ -306,13 +306,15 @@ impl AppModel {
         let read = || self.session.as_ref()?.cache().dims(&job.input, job.source?);
         let known = self.sizes.source_of(job);
         let src = known.or_else(|| read().filter(|_| !job.assembled()))?;
-        let (w, h) = if engine::resize::pot_exempt(p) {
+        let from = if engine::resize::pot_exempt(p) {
             src
         } else {
             engine::resize::pot_dims(src)
         };
-        let side = w.max(h);
-        (side / 2 < p.resize_floor).then_some((side, p.resize_floor))
+        let floor = p.resize_floor;
+        // A 1 px side stays as it is with no floor too.
+        let stops = floor > 0 && engine::resize::shrink(from, p.resize, floor) == from;
+        stops.then_some((from.0.max(from.1), floor))
     }
 
     /// [`Self::floor_stop`] in words.

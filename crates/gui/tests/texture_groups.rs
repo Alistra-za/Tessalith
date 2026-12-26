@@ -2980,6 +2980,7 @@ fn bulk_row(
         total: 2,
         formats_differ: false,
         option_reach: vec![],
+        floor_stop: None,
     }
 }
 
