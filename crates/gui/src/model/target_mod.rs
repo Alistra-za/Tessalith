@@ -149,7 +149,7 @@ pub fn read(root: &Path) -> TargetMod {
     t.meshes = meshes.into_values().collect();
     let base = |(base, mut all): (String, Vec<(u8, String)>)| {
         // Of two names of one length the later one.
-        all.sort_by_key(|(_, p)| (p.len(), std::cmp::Reverse(p.clone())));
+        all.sort_by(|(_, a), (_, b)| a.len().cmp(&b.len()).then_with(|| b.cmp(a)));
         let (mut slots, mut more) = (BTreeMap::new(), vec![]);
         for (n, p) in all {
             match slots.entry(n) {
