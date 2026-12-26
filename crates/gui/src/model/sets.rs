@@ -2572,27 +2572,23 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         |id: &str, n: u8| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
     // Note JN1: a chain's far end reads the scope set's files too, so every hop is rebuilt (pinned by
     // fast_replan::views_after_a_partial_equal_a_fresh_build).
-    let mut borrowers: Vec<&str> = scope_ids.iter().map(String::as_str).collect();
-    loop {
-        let more: Vec<&str> = entries
-            .iter()
-            .filter(|e| !borrowers.iter().any(|b| same_id(b, &e.id)))
-            .filter(|e| {
-                e.borrow
-                    .values()
-                    .any(|f| borrowers.iter().any(|b| same_id(b, f)))
-            })
-            .map(|e| e.id.as_str())
-            .collect();
-        if more.is_empty() {
-            break;
+    let mut lends_to: HashMap<String, Vec<String>> = HashMap::new();
+    for e in entries.iter() {
+        for lender in e.borrow.values() {
+            let to = lends_to.entry(fold_id(lender)).or_default();
+            to.push(fold_id(&e.id));
         }
-        borrowers.extend(more);
+    }
+    let mut next: Vec<String> = scope_ids.iter().map(|id| fold_id(id)).collect();
+    let mut rebuild: HashSet<String> = HashSet::new();
+    while let Some(id) = next.pop() {
+        next.extend(lends_to.remove(&id).unwrap_or_default());
+        rebuild.insert(id);
     }
     let affected: Vec<usize> = (0..views.len())
         .filter(|&i| {
             let v = &views[i];
-            scope.contains(&v.key) || borrowers.iter().any(|b| same_id(b, &v.id))
+            scope.contains(&v.key) || rebuild.contains(&fold_id(&v.id))
         })
         .collect();
     let mut rebuilt = vec![];
