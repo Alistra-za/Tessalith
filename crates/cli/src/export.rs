@@ -161,7 +161,7 @@ const STILL_KEPT_HINT: &str =
 
 /// What the engine's texts say about `convert`'s flags, and what holds for this command. A row is for the texts of its
 /// code, which hold no name of a file; one without a code holds a sign that no name of a file can have.
-const WORDS: [(Option<Code>, &str, &str); 11] = [
+const WORDS: [(Option<Code>, &str, &str); 12] = [
     (
         Some(Code::SugLowConfidence),
         " or with --set; --accept-suggestions high takes the sure suggestions",
@@ -186,6 +186,12 @@ const WORDS: [(Option<Code>, &str, &str); 11] = [
         None,
         ALLOW,
         "acknowledge with allow = [\"<code>\"] in its [files] entry of sdc.toml",
+    ),
+    // The JSON files are told of apart from it.
+    (
+        None,
+        "Nothing to do: every output is up to date.",
+        "Nothing to do: every texture is up to date.",
     ),
     (Some(Code::OutKeptOlderEncode), " (--ev re-encodes)", ""),
     (
@@ -394,7 +400,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     t.list(title, r.questions.iter().map(|i| issue(i, fix)), "");
 
     let ran = r.run != RunTotals::None;
-    let planned = r.dry_run && !r.planned.is_empty();
+    let planned = has_plan(r);
     let shown = if ran {
         let shown = engine_part(a, summary, r, hint);
         t.t += &shown;
@@ -500,6 +506,11 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
 const WITHOUT_SCAN: &str =
     ". The choices it helps with were made without it: shaders, alpha, Tree Anim subsurface, entries for statics";
 
+/// Whether the dry run came to its plan, which has no file when none is due. One that was stopped before says why.
+fn has_plan(r: &ExportResult) -> bool {
+    r.dry_run && (r.message.is_none() || !r.planned.is_empty())
+}
+
 /// Why the exit code isn't 0: what stopped the export, or what it leaves out.
 fn why(r: &ExportResult) -> Option<String> {
     if r.exit_code == 0 {
@@ -566,7 +577,7 @@ fn why(r: &ExportResult) -> Option<String> {
         None => short,
         // The block itself follows.
         Some(m) if r.blocks.iter().any(|b| b.text == *m) => "Nothing was exported".into(),
-        Some(m) if r.dry_run && !r.planned.is_empty() => format!("{m}\n{short}"),
+        Some(m) if has_plan(r) => format!("{m}\n{short}"),
         Some(m) => m.clone(),
     })
 }
@@ -711,7 +722,10 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
     let states = DONE.map(|(_, state)| state).into_iter();
     let states = states.chain([BY_RUN, "kept", "not made", "failing"]);
     let count = Vec::from_iter(files.iter().map(|(f, (s, _))| (f.kind, *s)));
-    let count = tally(&count, &Vec::from_iter(states));
+    let count = match count.is_empty() {
+        true => "no files".to_string(),
+        false => tally(&count, &Vec::from_iter(states)),
+    };
     let entries = match with.len() {
         0 => String::new(),
         1 => "; 1 PGPatcher entry".to_string(),
@@ -1836,6 +1850,40 @@ mod tests {
             "{t}"
         );
         assert!(!t.contains(" more\n"), "{t}");
+    }
+    /// A project with nothing but DDS files has no file to write. Catches a plan told from its files, which printed one
+    /// empty line; and a stop before the plan is none.
+    #[test]
+    fn a_plan_without_files_is_a_plan() {
+        let mut r = dry();
+        r.planned.clear();
+        r.entries.clear();
+        assert_eq!(
+            said(&["--dry-run"], &[], &r),
+            format!("X:\\Mod: dry run, nothing was written\n\nPlan: no files\n\n{LAST}")
+        );
+        r.exit_code = 1;
+        r.message = Some(CANCELLED.into());
+        let t = said(&["--dry-run"], &[], &r);
+        assert_eq!(t, "sdc: The export was cancelled before it wrote a file\n");
+    }
+
+    /// Catches `convert`'s sentence, by which the JSON file that was kept is up to date too.
+    #[test]
+    fn current_textures_are_not_every_output() {
+        let kept = file(FileKind::PgPatcher, "Mod.json", FileState::Kept);
+        let r = ExportResult {
+            exit_code: 1,
+            files: vec![kept.because("changed since Tessalith wrote it")],
+            ..ran(plain(BatchSummary {
+                up_to_date: 9,
+                ..Default::default()
+            }))
+        };
+        let t = said(&[], &events(), &r);
+        let line =
+            "\nNothing to do: every texture is up to date.\ndone: 0 converted, 9 up to date, ";
+        assert!(t.contains(line), "{t}");
     }
     /// The code is the result's, and a text that doesn't end with 0 starts with why.
     #[test]

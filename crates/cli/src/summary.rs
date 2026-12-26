@@ -309,7 +309,8 @@ impl Summary {
         let idle = s.converted + s.checked_failed + s.kept_older_encode + s.kept_lower_target == 0;
         let whole = end.stopped.is_none() && lists.is_empty() && s.not_written.is_empty();
         if !end.dry_run && s.up_to_date > 0 && idle && end.copied == 0 && whole {
-            t.push_str("Nothing to do: every output is up to date.\n");
+            let line = (self.words)(None, "Nothing to do: every output is up to date.");
+            let _ = writeln!(t, "{line}");
         }
         if end.copied > 0 {
             let _ = writeln!(
