@@ -56,6 +56,7 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         dry_run: a.dry_run,
         accept_questions: a.accept_questions,
         overwrite_foreign: a.overwrite_foreign,
+        ev: a.ev,
     })
 }
 
@@ -161,7 +162,7 @@ const STILL_KEPT_HINT: &str =
 
 /// What the engine's texts say about `convert`'s flags, and what holds for this command. A row is for the texts of its
 /// code, which hold no name of a file; one without a code holds a sign that no name of a file can have.
-const WORDS: [(Option<Code>, &str, &str); 12] = [
+const WORDS: [(Option<Code>, &str, &str); 9] = [
     (
         Some(Code::SugLowConfidence),
         " or with --set; --accept-suggestions high takes the sure suggestions",
@@ -193,20 +194,9 @@ const WORDS: [(Option<Code>, &str, &str); 12] = [
         "Nothing to do: every output is up to date.",
         "Nothing to do: every texture is up to date.",
     ),
-    (Some(Code::OutKeptOlderEncode), " (--ev re-encodes)", ""),
-    (
-        None,
-        "kept: written by an older encode version (--ev re-encodes it)",
-        "kept: written by an older encode version",
-    ),
     (
         Some(Code::OutKeptOlderEncode),
-        "; --ev re-encodes it, --ev --property <words> only the matching ones",
-        "",
-    ),
-    (
-        Some(Code::OutKeptOlderEncode),
-        "; --ev re-encodes them, --ev --property <words> only the matching ones",
+        ", --ev --property <words> only the matching ones",
         "",
     ),
     (
@@ -643,7 +633,6 @@ fn engine_part(a: &ExportArgs, summary: &Summary, r: &ExportResult, hint: &str) 
         let done = end
             .sum
             .map(|s| done_line(r.validated, s, s.cancelled.len()));
-        let done = done.map(|line| words(Some(Code::OutKeptOlderEncode), &line).into_owned());
         let lines = end.stopped.into_iter().chain(done);
         return lists + &kept + &String::from_iter(lines.map(|line| line + "\n"));
     }
@@ -901,12 +890,14 @@ mod tests {
     #[test]
     fn each_flag_reaches_its_field() {
         for (flag, want) in [
-            ("--dry-run", [true, false, false]),
-            ("--accept-questions", [false, true, false]),
-            ("--overwrite-foreign", [false, false, true]),
+            ("--dry-run", [true, false, false, false]),
+            ("--accept-questions", [false, true, false, false]),
+            ("--overwrite-foreign", [false, false, true, false]),
+            ("--ev", [false, false, false, true]),
+            ("--encoder-version", [false, false, false, true]),
         ] {
             let r = request(&args(&[".", flag])).unwrap();
-            let got = [r.dry_run, r.accept_questions, r.overwrite_foreign];
+            let got = [r.dry_run, r.accept_questions, r.overwrite_foreign, r.ev];
             assert_eq!(got, want, "{flag}");
         }
     }
@@ -1314,6 +1305,28 @@ mod tests {
             let t = said(flags, &events(), &r);
             assert!(t.contains(&format!("Notes (1):\n  {note}\n\n")), "{t}");
         }
+    }
+
+    /// After an update of Tessalith. The window's own line names a tick, so the totals say it alone. Catches a way that is
+    /// taken out, as before the command had the flag.
+    #[test]
+    fn files_of_an_older_version_name_the_flag() {
+        let summary = BatchSummary {
+            up_to_date: 2,
+            kept_older_encode: 2,
+            ..nine()
+        };
+        let r = ExportResult {
+            notes: vec![
+                "2 kept from an older encode version: tick Re-encode every output (Tools) to encode them again".into(),
+            ],
+            ..ran(plain(summary))
+        };
+        let done = "done: 9 converted, 2 up to date, 0 skipped (0 on purpose), 0 failed, validation off, 0 cancelled, \
+                    2 kept from an older encode version (--ev re-encodes)\n";
+        assert_eq!(said(&[], &events(), &r), format!("{FIRST}{done}\n{LAST}"));
+        let t = said(&["--verbose"], &events(), &r);
+        assert!(t.contains(done), "{t}");
     }
 
     #[test]
@@ -1836,7 +1849,7 @@ mod tests {
     fn a_folder_named_like_advice_keeps_its_name() {
         let r = ExportResult {
             project: r"X:\A or --set".into(),
-            roots: vec![r"X:\out (--ev re-encodes it)".into()],
+            roots: vec![r"X:\out (--allow CFG-UNAVAILABLE)".into()],
             ..ran(plain(nine()))
         };
         let a = args(&[r"X:\A or --set"]);
@@ -1844,7 +1857,7 @@ mod tests {
         events().iter().for_each(|e| summary.emit(e));
         let t = text(&a, &summary, &r);
         assert!(t.starts_with("X:\\A or --set: 9 files"), "{t}");
-        let out = "\nExport folder: X:\\out (--ev re-encodes it)\n";
+        let out = "\nExport folder: X:\\out (--allow CFG-UNAVAILABLE)\n";
         assert!(t.contains(out), "{t}");
     }
 
@@ -2139,16 +2152,17 @@ mod tests {
         }
         let kept = BatchSummary {
             kept_older_encode: 1,
+            kept_lower_target: 1,
             ..nine()
         };
+        check(&done_line(false, &kept, 0));
         let line = Some(Code::OutKeptOlderEncode);
-        check(&words(line, &done_line(false, &kept, 0)));
         // The lines of a run after an update of Tessalith; `engine::api`'s tests pin those for more than one output.
         for (n, them) in [("1 output was", "it"), ("2 outputs were", "them")] {
             let older = format!("{n} written by an older encode version and kept (bc7 2)");
-            let ev =
-                format!("; --ev re-encodes {them}, --ev --property <words> only the matching ones");
-            assert_eq!(words(line, &(older.clone() + &ev)), older);
+            let ev = format!("; --ev re-encodes {them}");
+            let some = ", --ev --property <words> only the matching ones";
+            assert_eq!(words(line, &format!("{older}{ev}{some}")), older + &ev);
             let higher = format!("{n} encoded at a higher quality target than asked and kept");
             let again = format!("; --on-existing overwrite re-encodes {them}");
             let line = Some(Code::OutKeptLowerTarget);

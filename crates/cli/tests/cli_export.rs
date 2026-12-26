@@ -71,6 +71,8 @@ fn the_arguments_of_the_command() {
         "--dry-run",
         "--accept-questions",
         "--overwrite-foreign",
+        "--ev",
+        "--encoder-version",
         "--verbose",
         "--json",
     ] {
@@ -82,6 +84,10 @@ fn the_arguments_of_the_command() {
         (
             &["export", "a", "--set", "x=1"],
             "unexpected argument '--set'",
+        ),
+        (
+            &["export", "a", "--ev", "--property", "bc7"],
+            "unexpected argument '--property'",
         ),
         (
             &["export", "a", "--verbose", "--json"],

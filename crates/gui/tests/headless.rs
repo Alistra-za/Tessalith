@@ -159,6 +159,7 @@ fn export_of(folder: &Path) -> ExportRequest {
         dry_run: false,
         accept_questions: false,
         overwrite_foreign: false,
+        ev: false,
     }
 }
 

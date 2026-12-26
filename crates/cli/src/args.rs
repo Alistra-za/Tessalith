@@ -410,6 +410,10 @@ pub struct ExportArgs {
     /// they are kept and listed.
     #[arg(long)]
     pub overwrite_foreign: bool,
+    /// Also re-encode an output written by an older encode version (a Tessalith update that changes that type of
+    /// output). Without it such outputs are kept and counted.
+    #[arg(long, visible_alias = "encoder-version")]
+    pub ev: bool,
     /// Print a line per file, and all details, instead of the summary.
     #[arg(long, conflicts_with = "json")]
     pub verbose: bool,

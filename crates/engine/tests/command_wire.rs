@@ -186,13 +186,14 @@ fn every_message_makes_the_round_trip() {
             dry_run: true,
             accept_questions: false,
             overwrite_foreign: true,
+            ev: true,
         }),
     };
     assert_eq!(
         line(&request(Some("o"))),
         concat!(
             r#"{"request":{"protocol":1,"command":{"export":{"folder":"p q","out":"o","dry_run":true,"#,
-            r#""accept_questions":false,"overwrite_foreign":true}}}}"#,
+            r#""accept_questions":false,"overwrite_foreign":true,"ev":true}}}}"#,
             "\n"
         )
     );
@@ -320,6 +321,7 @@ fn a_cut_or_oversized_line_is_refused() {
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
+            ev: false,
         }),
     });
     let read = |bytes: &[u8], limit| {
@@ -556,6 +558,7 @@ fn a_path_that_is_not_unicode_can_be_sent() {
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
+            ev: false,
         }),
     };
     let mut out = vec![];

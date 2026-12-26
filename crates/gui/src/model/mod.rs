@@ -5031,6 +5031,9 @@ impl AppModel {
         } else {
             engine::api::OnExisting::IfChanged
         };
+        if self.export_mode.as_ref().is_some_and(|mode| mode.ev) {
+            req.ev = engine::api::EvScope::All;
+        }
         req.low_detail = if self.settings.checks.low_detail {
             engine::api::LowDetailMode::Warn
         } else {

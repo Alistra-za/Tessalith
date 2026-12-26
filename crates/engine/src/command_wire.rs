@@ -45,6 +45,8 @@ pub struct ExportRequest {
     pub dry_run: bool,
     pub accept_questions: bool,
     pub overwrite_foreign: bool,
+    /// Encode the outputs of an older encode version again (`EvScope::All`).
+    pub ev: bool,
 }
 
 /// To `sdc`: `Hello` at once, and one `Result` as the last message.

@@ -1083,6 +1083,7 @@ pub mod tests {
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
+            ev: false,
         })
     }
 

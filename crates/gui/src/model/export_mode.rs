@@ -19,6 +19,8 @@ pub struct ExportMode {
     pub events: Option<Sender<EngineEvent>>,
     /// Replace files Tessalith did not write (`OverwriteScope::Foreign`).
     pub foreign: bool,
+    /// Encode the outputs of an older encode version again (`EvScope::All`).
+    pub ev: bool,
     /// What the JSON and copy finishers may replace.
     pub approvals: Approvals,
 }

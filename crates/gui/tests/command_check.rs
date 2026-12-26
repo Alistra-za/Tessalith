@@ -55,6 +55,7 @@ fn headless(root: &Path, out: Option<&Path>) -> AppModel {
         cancel: CancelToken::default(),
         events: None,
         foreign: false,
+        ev: false,
         approvals: BTreeMap::new(),
     });
     m.open_folder(root.to_path_buf());

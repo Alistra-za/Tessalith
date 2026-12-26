@@ -3,7 +3,7 @@ use crate::command_check::{dir_link, disk, lost_hair, project, protect, saved, s
 use crate::file_outcomes::{Case, CASES};
 use crate::support;
 use engine::also::Phase;
-use engine::api::CancelToken;
+use engine::api::{BatchSummary, CancelToken};
 use engine::command_wire::{
     EntryPreview, ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals,
 };
@@ -37,6 +37,7 @@ fn request(root: &Path) -> ExportRequest {
         dry_run: false,
         accept_questions: false,
         overwrite_foreign: false,
+        ev: false,
     }
 }
 
@@ -1196,6 +1197,196 @@ fn overwrite_foreign_replaces_dds_json_and_copies() {
     assert_eq!((state(&r), r.exit_code), (FileState::Kept, 1), "{r:#?}");
     let r = run(&root, true);
     assert_eq!((state(&r), r.exit_code), (FileState::Replaced, 0), "{r:#?}");
+}
+
+const OLDER: &str = "0.9.0";
+
+/// Of each line of the manifests below `out`: the manifest, the record, and the path of its output.
+fn records(out: &Path) -> Vec<(PathBuf, serde_json::Value, PathBuf)> {
+    let all = walkdir::WalkDir::new(out).into_iter().map(Result::unwrap);
+    let manifests = all.filter(|e| e.file_name() == "manifest.jsonl");
+    let of = |manifest: PathBuf| {
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let root = manifest.ancestors().nth(2).unwrap().to_path_buf();
+        let record = move |line: &str| {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            let file = root.join(v["output"].as_str().unwrap());
+            (manifest.clone(), v, file.components().collect())
+        };
+        text.lines().map(record).collect::<Vec<_>>()
+    };
+    manifests.flat_map(|e| of(e.into_path())).collect()
+}
+
+/// Makes the records of the files `is` picks those of an older encode version.
+fn age(out: &Path, is: impl Fn(&Path) -> bool) {
+    let mut texts = BTreeMap::<PathBuf, String>::new();
+    for (manifest, mut v, file) in records(out) {
+        if is(&file) {
+            v["encode_version"] = OLDER.into();
+        }
+        let text = texts.entry(manifest).or_default();
+        text.extend([v.to_string(), "\n".into()]);
+    }
+    for (manifest, text) in texts {
+        std::fs::write(manifest, text).unwrap();
+    }
+}
+
+/// The files whose last record is of that version.
+fn older(out: &Path) -> BTreeSet<PathBuf> {
+    let last = records(out).into_iter().map(|(_, v, file)| (file, v));
+    let last: BTreeMap<_, _> = last.collect();
+    let old = last
+        .into_iter()
+        .filter(|(_, v)| v["encode_version"] == OLDER);
+    old.map(|(file, _)| file).collect()
+}
+
+/// How many files the run kept for their older encode version, and for their higher target.
+fn kept(r: &ExportResult) -> (u32, u32) {
+    let of = match &r.run {
+        RunTotals::Plain { summary, .. } => vec![summary],
+        RunTotals::Also(s) => s.phases.iter().map(|(_, s)| s).collect(),
+        other => panic!("{other:?}"),
+    };
+    let of = of.into_iter().map(|s| BatchSummary::from(s.clone()));
+    of.fold((0, 0), |(older, higher), s| {
+        (older + s.kept_older_encode, higher + s.kept_lower_target)
+    })
+}
+
+/// The same bytes come out, so the records say who was written. In an Also export `cup_n.dds` of Vanilla is a copy of the PBR
+/// file, with a record of its own. Catches a flag for the first folder alone, one that encodes every file, and a dry run
+/// that doesn't know it.
+#[test]
+fn ev_encodes_the_files_of_an_older_version_again() {
+    let is_dds = |p: &&PathBuf| p.extension().is_some_and(|e| e == "dds");
+    let copied = |out: &Path| -> BTreeSet<PathBuf> {
+        let all = records(out).into_iter();
+        let copies = all.filter(|(_, v, _)| !v["copied_from"].is_null());
+        copies.map(|(_, _, file)| file).collect()
+    };
+    for (make, only, not) in [
+        (clean as fn(&Path) -> PathBuf, "out", "steel_rmaos.dds"),
+        (also, "out", "steel_rmaos.dds"),
+        (also, "out/Mod Vanilla", "cup_n.dds"),
+        (also, "out/Mod CM", "cup_n.dds"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, out) = (make(d.path()), d.path().join("out"));
+        let req = request(&root);
+        assert_eq!(run(&req).exit_code, 0, "guard");
+        let only: PathBuf = d.path().join(only).components().collect();
+        age(&out, |f| f.starts_with(&only) && !f.ends_with(not));
+        let old = older(&out);
+        assert!(!old.is_empty(), "guard");
+        assert!(old.is_superset(&copied(&out)) || not == "cup_n.dds");
+        let current = |plan: &BTreeMap<PathBuf, OutputState>| {
+            let current = plan.iter().filter(|(_, s)| **s == OutputState::Current);
+            BTreeSet::from_iter(current.map(|(p, _)| p.clone()))
+        };
+
+        let (plan, code) = foretold(d.path(), &req);
+        assert_eq!((current(&plan), code), (made(&out), 0));
+        assert_eq!(older(&out), old);
+        assert_eq!(kept(&run(&req)), (old.len() as u32, 0));
+
+        let req = ExportRequest { ev: true, ..req };
+        let (plan, code) = foretold(d.path(), &req);
+        let rest = &made(&out) - &old;
+        assert_eq!((current(&plan), code), (rest, 0), "{only:?}: {plan:#?}");
+        assert_eq!(older(&out), BTreeSet::new(), "{only:?}");
+        assert!(old.iter().all(|f| is_dds(&f) && f.is_file()));
+
+        let (plan, _) = foretold(d.path(), &req);
+        assert_eq!(current(&plan), made(&out), "once is enough");
+    }
+
+    // The record of the copy alone. It is made of the current PBR file again, which is no encode, without the flag too.
+    for ev in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, out) = (also(d.path()), d.path().join("out"));
+        let req = ExportRequest {
+            ev,
+            ..request(&root)
+        };
+        run(&req);
+        let copies = copied(&out);
+        assert!(!copies.is_empty(), "guard");
+        age(&out, |f| copies.contains(f));
+        assert_eq!((foretold(d.path(), &req).1, older(&out)), (0, [].into()));
+    }
+}
+
+/// The lent file is encoded again, and its copy follows it. Catches a copy that is out of date, or kept, after the export.
+#[test]
+fn ev_reaches_the_borrowed_copies() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, lent, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    let out = m.export_root();
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&saved(m))
+    };
+    run(&req);
+    age(&out, |f| f.ends_with(lent.file_name().unwrap()));
+    let whole = |p: &Path| p.components().collect::<PathBuf>();
+    let (lent, copy) = (whole(&lent), whole(&copy));
+    assert_eq!(older(&out), [lent.clone()].into(), "guard");
+
+    let (plan, _) = foretold(d.path(), &req);
+    let current = &OutputState::Current;
+    assert_eq!((&plan[&lent], &plan[&copy]), (current, current));
+    let req = ExportRequest { ev: true, ..req };
+    let (plan, _) = foretold(d.path(), &req);
+    assert_eq!(plan[&lent], REPLACED);
+    assert!(matches!(plan[&copy], OutputState::DecidedByRun(_)));
+    assert_eq!(older(&out), BTreeSet::new());
+    let (plan, _) = foretold(d.path(), &req);
+    assert_eq!((&plan[&lent], &plan[&copy]), (current, current));
+}
+
+/// An edited file, and one made with a higher quality than the project asks for now. Catches a flag that overwrites, or
+/// encodes, whatever has a record.
+#[test]
+fn ev_keeps_a_foreign_file_and_a_higher_target() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, out) = (clean(d.path()), d.path().join("out"));
+    let req = ExportRequest {
+        ev: true,
+        ..request(&root)
+    };
+    run(&req);
+    age(&out, |_| true);
+    let cup = out.join("textures/clutter/cup.dds");
+    std::fs::write(&cup, b"mine").unwrap();
+    let (plan, code) = foretold(d.path(), &req);
+    assert!(matches!(of(&plan, "cup.dds"), OutputState::Kept(_)));
+    assert_eq!((of(&plan, "cup_n.dds"), code), (REPLACED, 1));
+    assert_eq!(std::fs::read(&cup).unwrap(), b"mine");
+    let theirs = ExportRequest {
+        overwrite_foreign: true,
+        ..req.clone()
+    };
+    let (plan, code) = foretold(d.path(), &theirs);
+    assert_eq!((of(&plan, "cup.dds"), code), (REPLACED, 0));
+    assert_ne!(std::fs::read(&cup).unwrap(), b"mine");
+
+    let toml = root.join("sdc.toml");
+    let had = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        format!("{had}\n[defaults.encoder]\neffort = \"ultrafast\"\n"),
+    )
+    .unwrap();
+    let (plan, code) = foretold(d.path(), &req);
+    assert!(
+        plan.values().all(|s| *s == OutputState::Current),
+        "{plan:#?}"
+    );
+    let (older, higher) = kept(&run(&req));
+    assert!((older, code) == (0, 0) && higher > 0, "{higher}");
 }
 
 /// The flag is for the bytes the look saw. Catches a flag that is an approval for the path.

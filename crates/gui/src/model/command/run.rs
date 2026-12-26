@@ -81,6 +81,7 @@ fn result(
         cancel: cancel.clone(),
         events: Some(to),
         foreign: req.overwrite_foreign,
+        ev: req.ev,
         approvals: Approvals::new(),
     });
     let mut c = Export {
