@@ -5615,12 +5615,9 @@ fn output_rename_uses_only_the_selected_borrower() {
     assert_eq!(m.rename_keys(RenameMode::Outputs), ["landscape/other"]);
     assert!(m.rename_keys(RenameMode::Inputs).is_empty());
     assert_eq!(m.selected_set_total(), 1);
-    let mut h = harness(m);
-    h.run();
-    h.key_press(egui::Key::F2);
-    h.run();
-    let Some(sdc_gui::model::Dialog::Rename(dlg)) = &h.state().dialog else {
-        panic!("F2 on the second borrower must open Rename");
+    m.run_menu(sdc_gui::model::bulk::MenuAction::RenameOutputs);
+    let Some(sdc_gui::model::Dialog::Rename(dlg)) = &m.dialog else {
+        panic!("Rename outputs on the second borrower must open Rename");
     };
     assert_eq!(dlg.mode, RenameMode::Outputs);
     assert_eq!(dlg.keys, ["landscape/other"]);

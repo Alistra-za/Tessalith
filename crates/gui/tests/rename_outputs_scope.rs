@@ -159,59 +159,122 @@ fn app(m: AppModel) -> egui_kittest::Harness<'static, AppModel> {
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m)
 }
 
-/// Note RJ15: F2 on one set that renames no outputs opens the set's own Rename dialog. Catches a dialog for another set,
-/// and a request kept after it was answered (it would open again).
+/// `pbr_opened` with leaf a PGPatcher PBR set too: rock01 and leaf rename outputs, odd does not.
+fn two_pbr_sets(dir: &std::path::Path) -> AppModel {
+    let mut m = pbr_opened(dir);
+    m.decide(LEAF, Answer::Subtype(Subtype::PbrAlbedo));
+    idle(&mut m);
+    m
+}
+
+/// Note RJ15 (owner): F2 on one set opens the set's own Rename dialog, a PGPatcher PBR set too. Catches the Rename outputs
+/// dialog, a dialog for another set, and a request kept after it was answered (it would open again).
 #[test]
-fn f2_on_a_vanilla_set_opens_its_rename_dialog() {
+fn f2_on_one_set_opens_its_rename_dialog() {
     use eframe::egui::Key;
     use egui_kittest::kittest::Queryable;
     let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    let leaf = set_id_of(&m, LEAF);
-    let key = key_of(&m, &leaf);
-    m.click_set(&key, false, false);
+    let mut m = pbr_opened(d.path());
+    let both = [(ROCK, true), (LEAF, false)].map(|(item, pbr)| {
+        let id = set_id_of(&m, item);
+        let key = key_of(&m, &id);
+        m.click_set(&key, false, false);
+        let outputs = !m.rename_keys(RenameMode::Outputs).is_empty();
+        assert_eq!(outputs, pbr, "premise: {id}");
+        (id, key)
+    });
     let mut h = app(m);
-    h.run();
-    h.key_press(Key::F2);
-    h.run();
-    h.get_by_label(&format!("Rename {leaf}"));
-    assert_eq!(h.get_by_label("New set name").value(), Some(leaf.clone()));
-    assert_eq!(h.state().dialog, None, "not the inputs or outputs dialog");
-    h.key_press(Key::Escape);
-    h.run();
-    assert!(h.query_by_label("New set name").is_none());
+    for (id, key) in both {
+        h.state_mut().click_set(&key, false, false);
+        h.run();
+        h.key_press(Key::F2);
+        h.run();
+        assert_eq!(h.state().dialog, None, "{id}: not the outputs dialog");
+        h.get_by_label(&format!("Rename {id}"));
+        assert_eq!(h.get_by_label("New set name").value(), Some(id));
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(h.query_by_label("New set name").is_none());
+    }
 }
 
-/// Note RJ15: with several such sets selected, or a project that can't be edited, F2 says why in a passing message.
+/// Note RJ15 (owner): with several sets selected, whatever their kind, or a project that can't be edited, F2 says why in a
+/// passing message. Catches a Rename outputs dialog for the PBR sets of the selection.
 #[test]
 fn f2_says_why_no_set_can_be_renamed() {
+    use eframe::egui::Key;
     use egui_kittest::kittest::Queryable;
-    let d = tempfile::tempdir().unwrap();
-    let mut m = opened(d.path());
-    let two = [set_id_of(&m, LEAF), set_id_of(&m, "landscape/odd.png")].map(|id| key_of(&m, &id));
-    m.click_set(&two[0], false, false);
-    m.click_set(&two[1], true, false);
-    let mut h = app(m);
-    h.run();
+    const ODD: &str = "landscape/odd.png";
     let toasts = |h: &egui_kittest::Harness<'static, AppModel>| -> Vec<String> {
         let shown = h.state().messages.toasts().iter();
         shown.map(|t| t.text.clone()).collect()
     };
-    h.key_press(eframe::egui::Key::F2);
-    h.run_steps(3);
-    assert!(h.query_by_label("New set name").is_none());
-    assert_eq!(toasts(&h), ["Select one set to rename it"]);
-    make_unusable(h.state_mut());
-    let one = two[0].clone();
-    h.state_mut().click_set(&one, false, false);
-    h.run_steps(3);
-    let why = h.state().sets_read_only_reason().expect("premise");
-    h.key_press(eframe::egui::Key::F2);
-    h.run_steps(3);
-    assert!(h.query_by_label("New set name").is_none());
-    assert!(toasts(&h).contains(&why), "{why}: {:?}", toasts(&h));
+    let mut opened_a_dialog = vec![];
+    // Two PBR sets, a mixed selection, and two of the others.
+    for (two, pbr) in [([ROCK, LEAF], 2), ([ODD, ROCK], 1), ([ODD, LEAF], 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = match pbr {
+            0 => pbr_opened(d.path()),
+            _ => two_pbr_sets(d.path()),
+        };
+        let keys = two.map(|item| key_of(&m, &set_id_of(&m, item)));
+        m.click_set(&keys[0], false, false);
+        m.click_set(&keys[1], true, false);
+        assert_eq!(m.rename_keys(RenameMode::Outputs).len(), pbr, "premise");
+        let mut h = app(m);
+        h.run();
+        h.key_press(Key::F2);
+        h.run_steps(3);
+        if h.state().dialog.is_some() {
+            opened_a_dialog.push(two);
+            continue;
+        }
+        assert!(h.query_by_label("New set name").is_none(), "{two:?}");
+        assert_eq!(toasts(&h), ["Select one set to rename it"], "{two:?}");
+        make_unusable(h.state_mut());
+        h.state_mut().click_set(&keys[1], false, false);
+        h.run_steps(3);
+        let why = h.state().sets_read_only_reason().expect("premise");
+        h.key_press(Key::F2);
+        h.run_steps(3);
+        assert_eq!(h.state().dialog, None, "{two:?}");
+        assert!(h.query_by_label("New set name").is_none(), "{two:?}");
+        assert!(toasts(&h).contains(&why), "{why}: {:?}", toasts(&h));
+    }
+    assert!(opened_a_dialog.is_empty(), "{opened_a_dialog:?}");
 }
 
+/// Notes HJ1, RJ15: the palette has Rename outputs for a selection with a PGPatcher PBR set, and no row for it, greyed
+/// either, for any other. Catches a palette whose only rename is F2's.
+#[test]
+fn the_palette_renames_the_outputs_of_pbr_sets() {
+    use eframe::egui::{Key, Modifiers};
+    use egui_kittest::kittest::Queryable;
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened(d.path());
+    let [rock, leaf] = [ROCK, LEAF].map(|item| key_of(&m, &set_id_of(&m, item)));
+    let mut h = app(m);
+    let ask = |h: &mut egui_kittest::Harness<'static, AppModel>, set: &str| {
+        h.state_mut().click_set(set, false, false);
+        h.run();
+        h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+        h.run();
+        h.state_mut().nav.palette.as_mut().unwrap().query = "rename outputs".into();
+        h.run();
+    };
+    ask(&mut h, &leaf);
+    assert_eq!(h.query_all_by_label_contains("Rename outputs").count(), 0);
+    h.key_press(Key::Escape);
+    h.run();
+    ask(&mut h, &rock);
+    h.key_press(Key::Enter);
+    h.run();
+    let Some(sdc_gui::model::Dialog::Rename(dlg)) = &h.state().dialog else {
+        panic!("the palette opened {:?}", h.state().dialog);
+    };
+    assert_eq!(dlg.mode, RenameMode::Outputs);
+    assert_eq!(dlg.keys, [set_id_of(h.state(), ROCK)]);
+}
 #[test]
 fn an_old_output_name_still_exports_and_clears() {
     let d = tempfile::tempdir().unwrap();

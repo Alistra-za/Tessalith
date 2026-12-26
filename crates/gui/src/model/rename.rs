@@ -753,8 +753,8 @@ impl AppModel {
         }));
     }
 
-    /// Note RJ15: F2 where neither mode has anything to rename: the Rename dialog of the one selected set, or a passing
-    /// message that says why there is none.
+    /// Note RJ15: F2 on sets, or with nothing to rename: the Rename dialog of the one selected set, or a passing message
+    /// that says why there is none.
     pub fn ask_set_rename(&mut self) {
         let views = views(self);
         let asked = match (

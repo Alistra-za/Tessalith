@@ -2695,14 +2695,13 @@ impl AppModel {
         let outputs = (no > 0).then(|| MenuEntry {
             action: MenuAction::RenameOutputs,
             label: format!(
-                "{}{}…{}",
+                "{}{}…",
                 plural(no, "Rename output", "Rename outputs"),
                 if no < self.selected_set_total() {
                     format!(" ({no})")
                 } else {
                     String::new()
-                },
-                if sets { f2.as_str() } else { "" }
+                }
             ),
             disabled: project.or_else(|| self.renaming().map(String::from)),
         });

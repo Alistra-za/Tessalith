@@ -2,6 +2,7 @@
 //! [`actions`]; a menu that shows a shortcut takes its text from here ([`keys_text`]). DECISIONS AG22-AG26.
 use crate::model::nav::{rank, Hit, Palette, Pick, SCATTERED};
 use crate::model::picker::PickerPurpose;
+use crate::model::rename::RenameMode;
 use crate::model::AppModel;
 use eframe::egui::{self, Key, Modifiers};
 use std::fmt::Write as _;
@@ -510,26 +511,29 @@ pub static ACTIONS: &[Action] = &[
     // Sets
     a(
         "rename",
-        "Rename the selected set, the outputs of the selected PGPatcher PBR sets, or the inputs of the selected textures",
+        "Rename the selected set, or the inputs of the selected textures",
         Sets,
         &[key(Key::F2)],
         |m, ctx| {
-            use crate::model::rename::RenameMode;
-            // Note LJ3: a set selection renames outputs (Note HJ1), or with no PGPatcher PBR set in it the set itself
-            // (Note RJ15). A texture selection renames inputs.
-            let mode = if m.inputs_rename_offered() {
-                RenameMode::Inputs
+            // Note RJ15 (owner): a set selection always renames the set. A texture selection renames inputs (Note LJ3).
+            if m.inputs_rename_offered() && !m.rename_keys(RenameMode::Inputs).is_empty() {
+                m.open_rename(RenameMode::Inputs);
             } else {
-                RenameMode::Outputs
-            };
-            if m.rename_keys(mode).is_empty() {
                 m.ask_set_rename();
                 // The palette runs this after the frame has drawn the set dialogs.
                 ctx.request_repaint();
-            } else {
-                m.open_rename(mode);
             }
         },
+    ),
+    when(
+        a(
+            RENAME_OUTPUTS,
+            "Rename outputs of the selected PGPatcher PBR sets",
+            Sets,
+            &[],
+            |m, _| m.open_rename(RenameMode::Outputs),
+        ),
+        |m| !m.inputs_rename_offered() && !m.rename_keys(RenameMode::Outputs).is_empty(),
     ),
     // 3D preview (ui::viewport3d handles them)
     listed(
@@ -584,6 +588,9 @@ pub static ACTIONS: &[Action] = &[
         &[key(Key::Escape)],
     ),
 ];
+
+/// The palette's Rename outputs.
+const RENAME_OUTPUTS: &str = "rename-outputs";
 
 /// The palette's own id: the one key that works from a text field.
 pub const PALETTE: &str = "palette";
@@ -864,6 +871,8 @@ fn palette_actions(
                 && a.run.is_some()
                 && live(a.area, model, meshes_view)
                 && !(archives && off_in_archives(a))
+                // Note HJ1: absent, not greyed.
+                && (a.id != RENAME_OUTPUTS || (a.enabled)(model))
         })
         .partition(|a| enabled(a, model, ctx))
 }

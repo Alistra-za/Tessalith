@@ -602,16 +602,24 @@ fn a_sets_menu_groups_its_renames_in_a_submenu_with_hover_text() {
     pill(&h, &id).click_secondary();
     h.run();
     assert!(
-        h.query_by_label("Rename outputs…  F2").is_none(),
+        h.query_by_label_contains("Rename outputs").is_none(),
         "the entries live in the submenu"
     );
     h.get_by_label_contains("Rename").click();
     h.run();
-    h.get_by_label("Rename…");
-    h.get_by_label("Rename outputs…  F2").hover();
+    // F2 renames the set (Note RJ15).
+    h.get_by_label("Rename…  F2");
+    h.get_by_label("Rename outputs…").hover();
     h.run();
     h.get_by_label_contains("Change the names of the files this set writes");
     assert!(h.query_by_label_contains("Rename inputs").is_none());
+    h.get_by_label("Rename outputs…").click();
+    h.run();
+    let Some(Dialog::Rename(dlg)) = &h.state().dialog else {
+        panic!("the entry opened {:?}", h.state().dialog);
+    };
+    assert_eq!(dlg.mode, sdc_gui::model::rename::RenameMode::Outputs);
+    assert_eq!(dlg.keys, [id]);
 }
 
 /// Note HJ1: a vanilla set's Rename submenu has no Rename outputs.
@@ -624,9 +632,8 @@ fn a_vanilla_sets_rename_submenu_has_no_rename_outputs() {
     h.run();
     h.get_by_label_contains("Rename").click();
     h.run();
-    h.get_by_label("Rename…");
+    h.get_by_label("Rename…  F2");
     assert!(h.query_by_label_contains("Rename inputs").is_none());
-    assert!(h.query_by_label("Rename outputs…  F2").is_none());
     assert!(h.query_by_label_contains("Rename outputs").is_none());
 }
 

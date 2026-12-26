@@ -47,7 +47,7 @@ Right-clicking a selected tile or set keeps the selection; right-clicking anothe
 
 ## Renaming
 
-Right-click a texture, or a PGPatcher PBR set for Outputs, or press **F2**. Inputs is offered in the Textures view only. <!-- D:LJ3 --> On any other set, **F2** renames the set itself, as **Rename…** in its menu does. <!-- D:RJ15 --> The dialog has two modes.
+Right-click a texture, or a PGPatcher PBR set for Outputs. **F2** on textures opens Inputs, which is offered in the Textures view only. <!-- D:LJ3 --> **F2** on a set renames the set itself, as **Rename…** in its menu does. <!-- D:RJ15 --> The dialog has two modes.
 
 | Mode | What it does | Saved where |
 |---|---|---|

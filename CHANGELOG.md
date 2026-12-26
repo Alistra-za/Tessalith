@@ -86,7 +86,7 @@
 - **Remove from set** and **Remove member** are grey for a packed map (`_rmaos` and the like) and say why. They looked usable and did nothing but show an error.
 - The menu of a single texture no longer lists **Copy settings from ... to 0 selected**, and the line under a packed map reads *packed on export* instead of *run*.
 - The reasons after **Not ready:** in the set editor use the room there is before they are cut, and a cut one shows its whole text on hover. They stopped at 60 characters. **Rename** on a set or a group opens with the old name selected.
-- **F2** on a set opens its **Rename** dialog, and says why when it can't. On a PGPatcher PBR set it still opens **Rename outputs**.
+- **F2** on a set opens its **Rename** dialog, and says why when it can't. On a PGPatcher PBR set it opened **Rename outputs**, which stays in the set's menu and in the command palette.
 - A **Resize** that the **Size floor** stops says so on its row, for one texture or in a bulk edit: *no effect: 128 px is under the 512 px size floor*.
 - The set editor lists a texture that no slot row shows, such as the mask of an **Environment Map** set, under the rows, with its size and format, and a diffuse with its alpha.
 - Every normal map but a model-space one has a **Green direction** row under **Format**: DirectX, or OpenGL to flip its green. It showed only when Tessalith had something to say about the map.

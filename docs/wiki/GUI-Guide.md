@@ -83,7 +83,7 @@ For Ctrl+A in Textures and Sets, see [Selecting several](GUI-Bulk-and-Rename.md#
 | Preview | 6 | Show the α-mask |
 | Preview | PageUp | Larger mip |
 | Preview | PageDown | Smaller mip |
-| Sets | F2 | Rename the selected set, the outputs of the selected PGPatcher PBR sets, or the inputs of the selected textures |
+| Sets | F2 | Rename the selected set, or the inputs of the selected textures |
 | 3D preview | Home | Recentre the 3D view (as a double-click) |
 | 3D preview | V | Next 3D debug view (Lit, Albedo, Normals, …) |
 | 3D preview | Ctrl+Shift+C | Copy the 3D view as an image |

@@ -3921,13 +3921,13 @@ fn combo_w(ui: &egui::Ui, shown: &str) -> (f32, f32) {
 /// here: it is a Textures-view command (Note LJ3).
 fn rename_entries(set: &str, outputs: bool) -> Vec<(String, &'static str, Act)> {
     let mut v = vec![(
-        "Rename…".to_string(),
+        format!("Rename…  {}", super::actions::keys_text("rename")),
         "Change the set's name only",
         Act::OpenRename(set.to_string()),
     )];
     if outputs {
         v.push((
-            format!("Rename outputs…  {}", super::actions::keys_text("rename")),
+            "Rename outputs…".to_string(),
             "Change the names of the files this set writes",
             Act::Bulk(MenuAction::RenameOutputs),
         ));
@@ -4008,7 +4008,7 @@ fn menu(
             r.on_disabled_hover_text(editing.why)
         }
     };
-    // Item 23: one "Rename" submenu; each entry says what it renames. F2 stays on Rename outputs.
+    // Item 23: one "Rename" submenu; each entry says what it renames. F2 is Rename… (Note RJ15).
     let rename = crate::look::menu_button_036(ui, "Rename", |ui| {
         for (label, hover, act) in rename_entries(&v.id, model.renames_outputs(v)) {
             let clicked = tip(ui.button(label).on_hover_text(hover)).clicked();
