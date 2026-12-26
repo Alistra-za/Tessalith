@@ -145,6 +145,31 @@ fn blend_modes_eleven_to_fifteen_read_as_one() {
     assert!(warnings(&scenes::alpha_shape(1 | (10 << 1) | (10 << 5))).is_empty());
 }
 
+/// Vanilla managers, and the controller that moves their nodes, start at the largest float and stop at the smallest:
+/// their clips have the times. Nothing else may.
+#[test]
+fn a_manager_starts_after_it_stops() {
+    let text = "Start is after stop";
+    let with = |block: usize, start: f32, stop: f32| {
+        let b = put(
+            scenes::idle_clip("Idle"),
+            block,
+            Field::StartTime,
+            fl(start),
+        );
+        warnings(&put(b, block, Field::StopTime, fl(stop)))
+    };
+    let b = scenes::idle_clip("Idle");
+    let h = Header::parse(&b).unwrap();
+    assert_eq!(h.kind(14), b"NiControllerManager");
+    assert_eq!(h.kind(15), b"NiMultiTargetTransformController");
+    for block in [14, 15] {
+        none(&with(block, f32::MAX, f32::MIN), text);
+        only(&with(block, 2.0, 1.0), text, Level::Warn);
+    }
+    only(&with(4, f32::MAX, f32::MIN), text, Level::Warn);
+}
+
 #[test]
 fn controller_rules() {
     let chain = scenes::free_chain(); // ctrls 1 (var 11) and 2 (var 20), flags 0x48, freq 1, start 0, stop 1

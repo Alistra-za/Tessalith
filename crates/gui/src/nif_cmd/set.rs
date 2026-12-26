@@ -1,10 +1,11 @@
 //! `set`: scripted edits of many NIFs into another folder. No input is ever written, and a file is changed whole or
 //! not at all.
 use super::blocks::{in_range, twice};
-use super::files::{collect, Input};
+use super::files::{collect, one as one_file, Input};
 use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
 use super::rows::{BlockRow, Done, Finding, Row, SetState, Usage};
-use super::{guarded, named_files, nodes, read, Tally};
+use super::sources::Sources;
+use super::{guarded, nodes, read, Lookup, Tally};
 use engine::api::CancelToken;
 use nif::edit::assign::{self, Assignment, Lacks, Step, What};
 use nif::edit::validate::{validate, Level};
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 pub struct SetRequest {
     pub inputs: Vec<PathBuf>,
     pub recursive: bool,
+    pub lookup: Lookup,
     pub out: PathBuf,
     /// Exact names. Without these and `nodes` every shape is meant.
     pub shapes: Vec<String>,
@@ -54,8 +56,12 @@ pub fn set(
         None => Change::Named(named(req)?),
     };
     let out = real_output(&req.out, &req.inputs)?;
-    let (files, failed) = collect(&req.inputs, req.recursive)?;
-    no_clash(&req.out, &out, &files, &files)?;
+    let sources = Sources::new(&req.lookup)?;
+    let (files, failed) = match (req.block, req.inputs.as_slice()) {
+        (Some(_), [file]) => (vec![one_file(file, &sources)?], vec![]),
+        _ => collect(&req.inputs, req.recursive, &sources)?,
+    };
+    no_clash(&req.out, &out, &files, &files, &sources)?;
     let to = WriteTo {
         out: req.out.clone(),
         dry_run: req.dry_run,
@@ -64,7 +70,7 @@ pub fn set(
     };
     if let Some(block) = req.block {
         // A file that doesn't read is a row like any other.
-        let h = std::fs::read(&files[0].path).ok();
+        let h = files[0].read().ok();
         if let Some(h) = h.and_then(|b| Header::parse(&b).ok()) {
             in_range(&files[0].path, &h, block)?;
         }
@@ -115,10 +121,9 @@ fn paths(req: &SetRequest) -> Result<Vec<(String, String)>, Usage> {
     if !req.shapes.is_empty() || !req.nodes.is_empty() {
         return usage("give a block, or shapes and nodes, not both".into());
     }
-    let [file] = req.inputs.as_slice() else {
+    if req.inputs.len() != 1 {
         return usage("a block number is for one file; name one .nif file".into());
-    };
-    named_files(&[file])?;
+    }
     let split = |a: &String| match a.split_once('=') {
         Some((path, value)) => Ok((path.trim().to_string(), value.to_string())),
         None => usage(format!("{a}: not of the form path=value")),
@@ -136,7 +141,7 @@ fn one(
     let dest = out.join(&file.rel);
     // Looked at before the edit, so that a file that appears or changes meanwhile is kept.
     let kept = kept(out, &dest, to.overwrite)?;
-    let b = std::fs::read(&file.path).map_err(|e| e.to_string())?;
+    let b = file.read()?;
     let source = read_model(&b).map_err(|e| e.to_string())?;
     let edited = match what {
         Change::Named(assignments) => edit(&b, &source, req, assignments)?,

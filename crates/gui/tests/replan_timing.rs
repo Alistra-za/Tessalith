@@ -666,3 +666,71 @@ fn scratch_drop_leaves_a_file_it_did_not_make() {
     drop(s);
     assert!(!root.exists());
 }
+
+/// With a preset switch's plan out, a bulk type change and Copy settings ask once per texture whether a follow-up of the
+/// switch writes to it: twice the textures, twice the work. Catches a walk over the switch's textures for each texture.
+#[test]
+fn asking_behind_a_waiting_preset_switch_grows_with_the_textures() {
+    use sdc_gui::model::bulk::{bulk_fields, BulkOp};
+    let _l = env_lock();
+    let _r = EnvRestore::new();
+    let folds = |n: usize| {
+        let tmp = tempfile::tempdir().unwrap();
+        fake_app_data(tmp.path());
+        let root = tmp.path().join("textures");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..n {
+            image::RgbImage::from_pixel(4, 4, image::Rgb([200, 40, i as u8]))
+                .save(root.join(format!("t{i:03}.png")))
+                .unwrap();
+        }
+        let session = engine::session::Session::new().unwrap();
+        let mut m = AppModel::new(GuiSettings::default(), None, Arc::new(session));
+        m.open_folder(root);
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        let keys: Vec<String> = m.items.iter().map(|i| i.key.clone()).collect();
+        assert_eq!(keys.len(), n);
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("diffuse")));
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        // A bulk type change while a preset switch waits for its plan.
+        m.hold_plan_results = true;
+        m.set_preset(Some("cs-quality".into()));
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("rmaos")));
+        let start = sdc_gui::model::follow_folds();
+        let rows = bulk_fields(&m, &keys);
+        let typed = sdc_gui::model::follow_folds() - start;
+        let bake = rows.iter().find(|r| r.field == "mips.variance_bake");
+        let skipped = &bake.expect("the row").skipped;
+        assert_eq!(skipped[0].1, n, "premise: all wait");
+        m.hold_plan_results = false;
+        for x in m.take_held() {
+            m.handle_held(x);
+        }
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        // Copy settings while the format resets of its targets wait for their plan.
+        let weights = "encoder.bc1_weights";
+        m.apply_bulk_edit(&keys, "format", BulkOp::Set(json!(["bc1", "unorm"])));
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        m.apply_bulk_edit(&keys, weights, BulkOp::Set(json!("channel")));
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        m.hold_plan_results = true;
+        m.apply_bulk_edit(&keys[1..], "format", BulkOp::Clear);
+        let start = sdc_gui::model::follow_folds();
+        m.apply_copy_settings(&keys[0], &keys[1..], &[weights.to_string()]);
+        let copied = sdc_gui::model::follow_folds() - start;
+        let said = m.bulk.report.clone().unwrap_or_default();
+        assert!(
+            said.contains("a plan is still running"),
+            "premise: every target waits: {said}"
+        );
+        (typed, copied)
+    };
+    let (few, many) = (folds(100), folds(200));
+    // Twice when each texture costs the same, four times with a walk for each; between them for what is there once.
+    eprintln!("bulk type change, Copy settings: {few:?} for 100 textures, {many:?} for 200");
+    assert!(few.0 > 0 && few.1 > 0, "nothing was counted");
+    assert!(
+        many.0 < 3 * few.0 && many.1 < 3 * few.1,
+        "{few:?}, then {many:?}"
+    );
+}

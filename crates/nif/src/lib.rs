@@ -16,6 +16,7 @@ pub mod header;
 pub mod keys;
 pub mod material;
 pub mod model;
+pub mod motion;
 pub mod net;
 pub mod path;
 pub mod props;

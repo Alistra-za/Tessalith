@@ -1,7 +1,9 @@
 //! NIF bytes → owned per-shape data (03 §1.1): pure, `Send`, no GPU, so a worker can parse while the render
 //! thread keeps drawing. A shape's `world` is the root..parent NiNode chain x its own transform (`Mesh.transform`, local); a block
-//! with no parent entry keeps its own transform.
+//! with no parent entry keeps its own transform. A skin's is that of its skin data ([`skin_place`]).
 use crate::particles::{Facing, Settled, Sim, System};
+use nif::graph::{Mat3x4, IDENTITY};
+use nif::header::Header;
 use nif::material::MaterialState;
 use nif::scan::Shader;
 use std::sync::Arc;
@@ -18,8 +20,8 @@ pub struct ParsedShape {
     /// The NIF name, or `"block N"` when it has none (P0's label). Shared with the NIF string table (Note GA1).
     pub name: Arc<str>,
     pub mesh: Arc<nif::geom::Mesh>,
-    /// Root … parent chain × `mesh.transform` (3×4 row-major, the `Mesh.transform` convention). The draw's model
-    /// matrix and the bounds use it. Skinned shapes carry it too, but their VS ignores World.
+    /// Root … parent chain × `mesh.transform` (3×4 row-major, the `Mesh.transform` convention), or the place of a
+    /// skin. The draw's model matrix, its bones and the bounds use it.
     pub world: [[f32; 4]; 3],
     pub material: MaterialState,
 }
@@ -59,6 +61,16 @@ pub struct ParsedNif {
     pub head_part: bool,
 }
 
+/// Where the bones hold a skin at rest: the skin data's own transform, undone. The parts of one file were often stored
+/// in places of their own, a hood above its mask (Note KU).
+fn skin_place(h: &Header, b: &[u8], block: u32) -> Result<Mat3x4, String> {
+    match nif::geom::skin_to_root(h, b, block as usize) {
+        Ok(Some(m)) if m.as_flattened().iter().all(|v| v.is_finite()) => Ok(m),
+        Ok(_) => Err("its transform is no number".into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Scans the NIF and decodes the geometry of every shape with a lighting or an effect shader, in block order.
 pub fn parse(nif_bytes: &[u8]) -> ParsedNif {
     parse_again(nif_bytes, &ParsedNif::default())
@@ -80,7 +92,7 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
         out.le_mesh = true;
         return out;
     }
-    let header = match nif::header::Header::parse(nif_bytes) {
+    let header = match Header::parse(nif_bytes) {
         Ok(h) => h,
         Err(e) => {
             out.errors.push(format!("NIF header: {e}"));
@@ -92,7 +104,9 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
         .extend(graph.problems.iter().map(|p| format!("NIF: {p}")));
     use nif::shape_head::ShapeKind::{BSStripParticleSystem, NiParticleSystem};
     let drawn = |r: &nif::scan::ShapeRow| {
-        r.head.kind == NiParticleSystem && matches!(r.shader, Shader::Effect(_))
+        r.head.kind == NiParticleSystem
+            && matches!(r.shader, Shader::Effect(_))
+            && !nif::graph::hidden(&graph, &header, nif_bytes, r.block)
     };
     let rows = scan.shapes.iter().filter(|r| drawn(r));
     let rows: Vec<u32> = rows.map(|r| r.block).collect();
@@ -131,6 +145,15 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
             out.warnings.push(why.clone());
             out.skipped.push((id, why));
             continue;
+        }
+        let hidden = nif::graph::hidden(&graph, &header, nif_bytes, row.block);
+        if hidden {
+            let why = format!("{short}: not drawn, the file hides it (the Hidden flag)");
+            out.warnings.push(why.clone());
+            if !matches!(row.shader, Shader::Lighting(..)) {
+                out.skipped.push((id, why));
+                continue;
+            }
         }
         if let (Shader::Effect(e), Some((system, world, left_out))) = (
             &row.shader,
@@ -190,17 +213,28 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
             out.skipped.push((id, why));
             continue;
         }
-        if row.block != 0 && !graph.parent.contains_key(&row.block) {
-            out.warnings.push(format!(
-                "{short}: not under any known node; placed by its own transform"
-            ));
-        }
-        let world = nif::graph::world(&graph, row.block, &mesh.transform);
+        let world = if row.head.skinned {
+            skin_place(&header, nif_bytes, row.block).unwrap_or_else(|e| {
+                out.warnings.push(format!(
+                    "{short}: its skin data can't be read ({e}), so it may stand apart from the other parts"
+                ));
+                IDENTITY
+            })
+        } else {
+            if row.block != 0 && !graph.parent.contains_key(&row.block) {
+                out.warnings.push(format!(
+                    "{short}: not under any known node; placed by its own transform"
+                ));
+            }
+            nif::graph::world(&graph, row.block, &mesh.transform)
+        };
         let mesh = Arc::new(mesh);
         match &row.shader {
             Shader::Lighting(lighting, slots) => {
-                let material = MaterialState::from_lighting(&row.head, lighting, slots, row.alpha);
-                if material.heat_haze() {
+                let mut material =
+                    MaterialState::from_lighting(&row.head, lighting, slots, row.alpha);
+                material.hidden = hidden;
+                if material.heat_haze() && !hidden {
                     out.warnings.push(format!(
                         "{short}: not drawn, it only bends what is behind it (heat haze, the Refraction flag)"
                     ));

@@ -89,6 +89,9 @@ pub struct PictureRow {
     /// More than one when the files are drawn as one model.
     pub paths: Vec<String>,
     pub view: String,
+    /// The time in the clip, seconds; none without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<f32>,
     pub out: String,
     pub state: SetState,
     /// `studio`, the HDRI file, or `none` for a picture that isn't lit.

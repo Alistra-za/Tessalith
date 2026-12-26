@@ -207,7 +207,7 @@ codes! {
     CfgSkipped = "CFG-SKIPPED" => Warning,
     CfgPresetSkipped = "CFG-PRESET-SKIPPED" => Warning,
     CfgGreenConflict = "CFG-GREEN-CONFLICT" => Warning,
-    // Note FM29: only a `mips.levels = "none"` texture keeps an odd size, and it may.
+    // Note FM29: only a `mips.levels = "none"` texture keeps a size that is no power of two, and it may.
     DimNpot = "DIM-NPOT" => Warning,
     DimSmall = "DIM-SMALL" => Blocking,
     DimFlowSmall = "DIM-FLOW-SMALL" => Warning,

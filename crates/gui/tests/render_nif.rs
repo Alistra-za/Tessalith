@@ -9,7 +9,7 @@ use engine::api::CancelToken;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 use mo2::{bsa, instance_fixture, put};
 use sdc_gui::nif_cmd::rows::*;
-use sdc_gui::nif_cmd::{render, set, RenderRequest, SetRequest, WriteTo};
+use sdc_gui::nif_cmd::{render, set, Lookup, RenderRequest, SetRequest, WriteTo};
 use std::path::{Path, PathBuf};
 
 const RED: [u8; 3] = [255, 0, 0];
@@ -57,6 +57,13 @@ fn small() -> RenderRequest {
         show: Some("albedo".into()),
         cache: Path::new(env!("CARGO_TARGET_TMPDIR")).join("render_nif-shaders"),
         ..RenderRequest::default()
+    }
+}
+
+fn mo2(instance: &Path) -> Lookup {
+    Lookup {
+        mo2: Some(instance.into()),
+        ..Lookup::default()
     }
 }
 
@@ -212,7 +219,7 @@ fn a_texture_comes_from_where_the_game_takes_it() {
     let (d, m) = (data(), profile());
     let input = [d.path().join("meshes/a.nif")];
     let mut req = RenderRequest {
-        mo2: Some(m.path().into()),
+        lookup: mo2(m.path()),
         ..small()
     };
     let colours = |req: &RenderRequest| {
@@ -234,7 +241,7 @@ fn a_texture_comes_from_where_the_game_takes_it() {
     put(x.path(), "textures/white.dds", &dds(GREEN));
     put(y.path(), "textures/white.dds", &dds(RED));
     put(y.path(), "textures/gray.dds", &dds(BLUE));
-    req.data = vec![x.path().into(), y.path().into()];
+    req.lookup.data = vec![x.path().into(), y.path().into()];
     assert_eq!(colours(&req), [false, true, true, false]);
 }
 
@@ -244,7 +251,7 @@ fn an_archive_that_cannot_be_read_is_told() {
     put(m.path(), "Game/Data/Skyrim - Textures1.bsa", b"BSA\0 cut");
     let out = tempfile::tempdir().unwrap();
     let req = RenderRequest {
-        mo2: Some(m.path().into()),
+        lookup: mo2(m.path()),
         allow_missing: true,
         ..small()
     };
@@ -318,8 +325,9 @@ fn one_shape_can_fill_the_picture() {
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
 
-/// A triangle whose glow is stored as 0 and that a controller turns up to 1 within the first second.
-fn glowing() -> Vec<u8> {
+/// A triangle whose glow is stored as 0 and that a controller turns up to 1 within the first second; with `clip`, only
+/// the clip "Glow" does.
+fn glowing(clip: bool) -> Vec<u8> {
     use builder::{scenes, Nif, W};
     let mut n = Nif::new(100);
     let name = n.string("Rune");
@@ -334,20 +342,40 @@ fn glowing() -> Vec<u8> {
     let glow = W::default().i32(3).u32(11);
     n.block(
         "BSLightingShaderPropertyFloatController",
-        scenes::ctrl_body(-1, 0x48, 1, glow),
+        scenes::ctrl_body(-1, if clip { 0x68 } else { 0x48 }, 1, glow),
     );
     n.block("NiFloatInterpolator", W::default().f(0.0).i32(4).0);
     let keys = [0.0, 0.0, 0.5, 1.0, 1.0, 1.0];
     n.block("NiFloatData", W::default().u32(3).u32(1).fs(&keys).0);
+    if clip {
+        let kind = "BSLightingShaderPropertyFloatController";
+        let names = ["Glow", "BSLightingShaderProperty", kind, "11"].map(|s| n.string(s));
+        let w = W::default().i32(names[0]).u32(1).u32(1).i32(3).i32(2);
+        let w = w.u8(0).i32(name).i32(names[1]).i32(names[2]);
+        let w = w.i32(names[3]).i32(-1).f(1.0).i32(-1).u32(2);
+        let w = w.fs(&[1.0, 0.0, 1.0]).i32(-1).i32(-1).u16(0);
+        n.block("NiControllerSequence", w.0);
+        let w = W::default().u8(0).u32(1).i32(5).i32(-1);
+        n.block("NiControllerManager", scenes::ctrl_body(-1, 0x4C, 0, w));
+    }
     n.bytes()
 }
 
 /// A weapon's runes glow in the game although the mesh says 0: its controller runs from the start.
 #[test]
 fn a_glow_that_a_controller_turns_on_is_drawn() {
+    let n = |clip, at: &[f32]| glowing_pixels(clip, at);
+    assert!(n(false, &[])[0] > 200);
+    // Note KU: a clip changes materials too, at each time.
+    let by_clip = n(true, &[1.0, 0.0]);
+    assert!(by_clip[0] > 200 && by_clip[1] == 0, "{by_clip:?}");
+}
+
+/// How many pixels glow in each picture.
+fn glowing_pixels(clip: bool, at: &[f32]) -> Vec<usize> {
     let d = tempfile::tempdir().unwrap();
     let (raw, meshes) = (d.path().join("raw/a.nif"), d.path().join("meshes"));
-    put(d.path(), "raw/a.nif", &glowing());
+    put(d.path(), "raw/a.nif", &glowing(clip));
     let red = [
         "flag.Own_Emit=on",
         "flag.Double_Sided=on",
@@ -358,14 +386,17 @@ fn a_glow_that_a_controller_turns_on_is_drawn() {
     let out = tempfile::tempdir().unwrap();
     let req = RenderRequest {
         show: None,
+        clip: clip.then(|| "Glow".into()),
+        at: at.to_vec(),
         ..small()
     };
     let r = run(&[meshes], &req, out.path());
-    let p = picture(&r.rows[0]);
-    let image = image::open(&p.out).unwrap().to_rgb8();
     let glows = |p: &&image::Rgb<u8>| p.0[0] > 100 && p.0[0] > p.0[1].saturating_mul(2);
-    let n = image.pixels().filter(glows).count();
-    assert!(n > 200, "{n} glowing pixels, {p:?}");
+    let count = |r: &Row| {
+        let image = image::open(&picture(r).out).unwrap().to_rgb8();
+        image.pixels().filter(glows).count()
+    };
+    r.rows.iter().map(count).collect()
 }
 
 #[test]
@@ -532,25 +563,252 @@ fn what_cannot_work_is_refused_before_anything_is_drawn() {
     assert!(text.contains("would both be written"), "{text}");
     refused(small(), &meshes.join("out"));
     let no_profile = RenderRequest {
-        profile: Some("Default".into()),
+        lookup: Lookup {
+            profile: Some("Default".into()),
+            ..Lookup::default()
+        },
         ..small()
     };
     assert!(refused(no_profile, out.path()).contains("--mo2"));
     let no_folder = RenderRequest {
-        data: vec![d.path().join("none")],
+        lookup: Lookup {
+            data: vec![d.path().join("none")],
+            ..Lookup::default()
+        },
         ..small()
     };
     refused(no_folder, out.path());
     let no_instance = RenderRequest {
-        mo2: Some(d.path().into()),
+        lookup: mo2(d.path()),
         ..small()
     };
     refused(no_instance, out.path());
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
 
+/// The folder of a door (see `scenes::door`) with its red and green texture.
+fn doors(clips: &[&str], skin: bool) -> (tempfile::TempDir, PathBuf) {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "meshes/door.nif", &scenes::door(clips, skin));
+    put(d.path(), "textures/red.dds", &dds(RED));
+    put(d.path(), "textures/green.dds", &dds(GREEN));
+    let file = d.path().join("meshes/door.nif");
+    (d, file)
+}
+
+fn clip(name: &str, at: &[f32]) -> RenderRequest {
+    RenderRequest {
+        clip: Some(name.into()),
+        at: at.to_vec(),
+        ..small()
+    }
+}
+
+/// The pictures of one run without a failure, and their rows.
+fn pictures(file: &Path, req: &RenderRequest) -> (tempfile::TempDir, Vec<PictureRow>) {
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&[file.into()], req, out.path());
+    assert_eq!(r.done.exit_code, 0, "{:?}", r.rows);
+    let rows = r.rows.iter().map(|r| picture(r).clone()).collect();
+    (out, rows)
+}
+
+fn name(p: &PictureRow) -> String {
+    let name = Path::new(&p.out).file_name().unwrap();
+    name.to_string_lossy().into_owned()
+}
+
+/// Which pixels have this colour.
+fn mask(file: &str, colour: [u8; 3]) -> Vec<bool> {
+    let image = image::open(file).unwrap().to_rgb8();
+    let near = |p: &image::Rgb<u8>| p.0.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 40);
+    image.pixels().map(near).collect()
+}
+
+/// Note KU: a leaf goes away from the camera's side as the clip says, and a skin goes with its bone.
+#[test]
+fn a_door_opens() {
+    for skin in [false, true] {
+        let (_d, file) = doors(&["Open"], skin);
+        let (_out, rows) = pictures(&file, &clip("Open", &[0.0, 0.5, 1.0]));
+        let red: Vec<usize> = rows.iter().map(|p| share(&p.out, RED)).collect();
+        // Seen from the front, the model's left (+X) is on the left.
+        let right = |i: usize| i % 96 >= 48;
+        let shut = mask(&rows[0].out, RED);
+        let wrong = shut.iter().enumerate().filter(|(i, m)| **m && right(*i));
+        assert!(red[0] > 100 && wrong.count() < 10, "skin {skin}: {red:?}");
+        assert!(red[1] > 50 && red[1] < red[0], "skin {skin}: {red:?}");
+        assert!(red[2] < 5, "skin {skin}: {red:?}");
+        let at: Vec<Option<f32>> = rows.iter().map(|p| p.at).collect();
+        assert_eq!(at, [Some(0.0), Some(0.5), Some(1.0)]);
+    }
+}
+
+#[test]
+fn one_camera_for_all_moments() {
+    let (_d, file) = doors(&["Open"], false);
+    for look_at in [None, Some("Leaf")] {
+        let mut req = clip("Open", &[0.0, 1.0]);
+        req.look_at = look_at.map(String::from);
+        let (_out, rows) = pictures(&file, &req);
+        let [a, b] = [0, 1].map(|i| [GREEN, RED].map(|c| mask(&rows[i].out, c)));
+        // Seen from the leaf's middle, the open leaf stands before a part of the post.
+        let free = |i: &usize| !a[1][*i] && !b[1][*i];
+        let post = (0..a[0].len()).filter(free).filter(|i| a[0][*i]);
+        assert!(post.count() > 50, "{look_at:?}");
+        let other = (0..a[0].len())
+            .filter(free)
+            .filter(|i| a[0][*i] != b[0][*i]);
+        assert_eq!(other.count(), 0, "{look_at:?}");
+        // It holds the whole clip, whichever moments are asked for.
+        req.at = vec![0.0];
+        let (_out, alone) = pictures(&file, &req);
+        let same = std::fs::read(&alone[0].out).unwrap() == std::fs::read(&rows[0].out).unwrap();
+        assert!(same, "{look_at:?}");
+    }
+}
+
+#[test]
+fn names_have_the_clip_and_the_time() {
+    let (_d, file) = doors(&["Open", "a/b:c"], false);
+    let names =
+        |req: &RenderRequest| -> Vec<String> { pictures(&file, req).1.iter().map(name).collect() };
+    // Equal times are one picture.
+    let all = names(&clip("Open", &[0.5, 1.0, 0.5, -0.0]));
+    let want = ["0.5", "1", "0"].map(|t| format!("door_front_Open_{t}.png"));
+    assert_eq!(all, want);
+    assert_eq!(names(&clip("a/b:c", &[1.0])), ["door_front_a_b_c_1.png"]);
+    // No time asked for: where the clip starts.
+    let (_out, rows) = pictures(&file, &clip("Open", &[]));
+    assert_eq!(
+        (name(&rows[0]), rows[0].at),
+        ("door_front_Open.png".into(), Some(0.0))
+    );
+}
+
+#[test]
+fn an_unknown_clip_names_the_clips() {
+    let (d, file) = doors(&["Open", "Close"], false);
+    put(d.path(), "meshes/still.nif", &scenes::door(&[], false));
+    let still = d.path().join("meshes/still.nif");
+    let why = |inputs: &[PathBuf], together: bool| {
+        let req = RenderRequest {
+            together,
+            ..clip("Opne", &[])
+        };
+        let out = tempfile::tempdir().unwrap();
+        let r = run(inputs, &req, out.path());
+        match &r.rows[..] {
+            [Row::Failed { why, .. }] => why.clone(),
+            r => panic!("{r:?}"),
+        }
+    };
+    let text = why(std::slice::from_ref(&file), false);
+    assert!(
+        text.contains("Opne") && text.contains("Open, Close"),
+        "{text}"
+    );
+    assert!(why(std::slice::from_ref(&still), false).contains("no clips"));
+    assert!(why(&[file, still], true).contains("Open, Close"));
+}
+
+/// The name counts without regard to case, a name twice is the first of them, and a part without the clip stays.
+#[test]
+fn a_clip_is_found_by_its_name() {
+    let (d, file) = doors(&["Vanish", "OPEN", "Open", "Open"], false);
+    let (_out, rows) = pictures(&file, &clip("Open", &[1.0]));
+    assert!(share(&rows[0].out, RED) < 5);
+    let twice = |p: &PictureRow| p.notes.iter().any(|n| n.contains("2 clips"));
+    assert!(twice(&rows[0]), "{:?}", rows[0].notes);
+    let (_out, rows) = pictures(&file, &clip("vanish", &[1.0]));
+    assert!(share(&rows[0].out, RED) < 5 && !twice(&rows[0]));
+
+    put(d.path(), "meshes/a/still.nif", &scenes::door(&[], false));
+    let mut req = clip("Open", &[1.0]);
+    req.together = true;
+    let out = tempfile::tempdir().unwrap();
+    let still = d.path().join("meshes/a/still.nif");
+    let r = run(&[still, file], &req, out.path());
+    let p = picture(&r.rows[0]);
+    assert!(share(&p.out, RED) > 100, "{p:?}");
+    let told = |n: &String| n.contains("still.nif") && n.contains("Open");
+    assert!(p.notes.iter().any(told), "{p:?}");
+}
+
+#[test]
+fn without_a_clip_nothing_changes() {
+    let (_d, with) = doors(&["Open", "Vanish"], false);
+    let (_e, without) = doors(&[], false);
+    let [a, b] = [with, without].map(|f| {
+        let (_out, rows) = pictures(&f, &small());
+        assert_eq!(
+            (name(&rows[0]), rows[0].at),
+            ("door_front.png".into(), None)
+        );
+        std::fs::read(&rows[0].out).unwrap()
+    });
+    assert!(a == b);
+}
+
+#[test]
+fn a_hidden_node_isnt_drawn() {
+    let (_d, file) = doors(&["Vanish"], false);
+    let (_out, rows) = pictures(&file, &clip("Vanish", &[0.0, 1.0]));
+    let red = [0, 1].map(|i| share(&rows[i].out, RED));
+    assert!(red[0] > 100 && red[1] == 0, "{red:?}");
+    assert!(share(&rows[1].out, GREEN) > 50);
+}
+
+#[test]
+fn a_time_needs_a_clip_and_is_a_number() {
+    let (_d, file) = doors(&["Open"], false);
+    let to = WriteTo::default();
+    let refused = |req: RenderRequest| run_to(std::slice::from_ref(&file), &req, &to).err();
+    let mut req = clip("Open", &[0.5]);
+    req.clip = None;
+    assert!(refused(req).unwrap().text.contains("--clip"));
+    for bad in [f32::NAN, f32::INFINITY] {
+        assert!(refused(clip("Open", &[bad])).is_some(), "{bad}");
+    }
+}
+
+/// Note KS: a mesh in an archive finds its textures loose beside the archive, in it, and in the one that belongs to it.
+#[test]
+fn a_packed_mesh_finds_its_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let nif = mesh();
+    let archive = bsa(&[
+        ("meshes\\a", "Two.nif", &nif),
+        ("textures", "white.dds", &dds(GREEN)),
+    ]);
+    put(d.path(), "Mod.bsa", &archive);
+    let other = [
+        ("textures", "gray.dds", &dds(BLUE)[..]),
+        ("textures", "white.dds", &dds(YELLOW)),
+    ];
+    put(d.path(), "Mod - Textures.bsa", &bsa(&other));
+    let input = [d.path().join("Mod.bsa/meshes/a/two.nif")];
+    let colours = || {
+        let out = tempfile::tempdir().unwrap();
+        let r = run(&input, &small(), out.path());
+        assert_eq!(r.done.exit_code, 0, "{:?}", r.rows);
+        let p = picture(&r.rows[0]);
+        assert_eq!(Path::new(&p.out), out.path().join("meshes/a/Two_front.png"));
+        [RED, GREEN, BLUE, YELLOW].map(|c| share(&p.out, c) > 100)
+    };
+    assert_eq!(colours(), [false, true, true, false]);
+    put(d.path(), "textures/white.dds", &dds(RED));
+    assert_eq!(colours(), [true, false, true, false]);
+    // What isn't there may be in the load order.
+    std::fs::remove_file(d.path().join("Mod - Textures.bsa")).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&input, &small(), out.path());
+    let told = &picture(&r.rows[0]).problems;
+    assert!(told.iter().any(|p| p.contains("--mo2")), "{told:?}");
+}
+
 /// Real meshes, for a look by eye. `SDC_RENDER` is a JSON object: `inputs`, `out`, and any of `data`, `mo2`, `views`,
-/// `hdri`, `look_at`, `together`, `show`, `size`, `recursive`. Reads the inputs alone; the rows go to `<out>/rows.json`.
+/// `clip`, `at`, `hdri`, `look_at`, `together`, `show`, `size`, `recursive`. Reads the inputs alone; the rows go to `<out>/rows.json`.
 #[test]
 #[ignore = "needs SDC_RENDER"]
 fn render_real_meshes() {
@@ -564,9 +822,16 @@ fn render_real_meshes() {
     let req = RenderRequest {
         views: list("views"),
         look_at: text("look_at"),
+        clip: text("clip"),
+        at: v["at"].as_array().map_or(vec![], |all| {
+            all.iter().map(|t| t.as_f64().unwrap() as f32).collect()
+        }),
         together: v["together"] == true,
-        data: paths("data"),
-        mo2: text("mo2").map(PathBuf::from),
+        lookup: Lookup {
+            data: paths("data"),
+            mo2: text("mo2").map(PathBuf::from),
+            profile: text("profile"),
+        },
         hdri: text("hdri").map(PathBuf::from),
         show: text("show"),
         size: text("size"),

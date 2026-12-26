@@ -580,6 +580,126 @@ fn the_also_folders_keep_the_normal_paths() {
     assert_eq!(dds_in(&pbr), NEW);
 }
 
+/// So does a set with an albedo whose sources are outside `textures\pbr`: no vanilla mesh reads that folder. What the user
+/// typed says what the meshes ask for, so it holds there too, less the `pbr` folder, and for the `_m`.
+#[test]
+fn an_albedo_set_outside_pbr_keeps_its_vanilla_and_cm_place() {
+    const WALL: &str = "textures/b/wall";
+    let d = tempfile::tempdir().unwrap();
+    let parts = &["", "_n", "_roughness", "_ao"];
+    let mut m = cape_project(d.path(), &[(WALL, parts, "")]);
+    assert!(view(&m, WALL).pbr, "premise");
+    m.set_also_tick(AlsoTarget::Cm, true);
+    let typed = |v: &str| (!v.is_empty()).then(|| json!(v));
+    for (match1, rename, pbr_base, base) in [
+        ("", "", "textures/pbr/b/wall", WALL),
+        ("", "rip", "textures/pbr/b/rip", "textures/b/rip"),
+        ("", r"kit\rip", "textures/kit/rip", "textures/kit/rip"),
+        (
+            "",
+            r"pbr\kit\rip",
+            "textures/pbr/kit/rip",
+            "textures/kit/rip",
+        ),
+        (r"b\wall", "", "textures/pbr/b/wall", WALL),
+        (
+            r"arm\iron",
+            "",
+            "textures/pbr/arm/iron",
+            "textures/arm/iron",
+        ),
+        (
+            r"arm\iron",
+            "rip",
+            "textures/pbr/arm/rip",
+            "textures/arm/rip",
+        ),
+    ] {
+        m.set_json_value(WALL, "match1", typed(match1));
+        m.set_json_value(WALL, "rename", typed(rename));
+        idle_long(&mut m);
+        let rename = (match1, rename);
+        let folders = m.also_folders();
+        for f in &folders {
+            let _ = std::fs::remove_dir_all(f);
+        }
+        export(&mut m);
+        let files = |base: &str, tails: &[&str]| -> Vec<String> {
+            tails.iter().map(|t| format!("{base}{t}.dds")).collect()
+        };
+        let [pbr, vanilla, cm] = folders.map(|f| dds_in(&f));
+        assert_eq!(pbr, files(pbr_base, &["", "_n", "_rmaos"]), "{rename:?}");
+        assert_eq!(vanilla, files(base, &["", "_n"]), "{rename:?}");
+        assert_eq!(cm, files(base, &["_m"]), "{rename:?}");
+    }
+}
+
+/// A match or a rename that gives the PBR folder the names it has anyway is typed all the same: the Vanilla folder takes
+/// it as it is spelled, and not the source's `_d` or letter case.
+#[test]
+fn a_typed_name_equal_to_the_automatic_one_holds_in_vanilla() {
+    const STEEL: &str = "textures/arm/steel";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(STEEL, &["_d", "_n", "_rmaos"], "")]);
+    m.decide(
+        "textures/arm/steel_d.png",
+        Answer::Subtype(Subtype::PbrAlbedo),
+    );
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    settle(&mut m);
+    for (key, typed, name) in [
+        ("rename", None, "steel_d"),
+        ("rename", Some("Steel"), "Steel"),
+        ("match1", Some(r"arm\steel"), "steel"),
+    ] {
+        m.set_json_value(STEEL, "rename", None);
+        m.set_json_value(STEEL, key, typed.map(|t| json!(t)));
+        idle_long(&mut m);
+        let folders = m.also_folders();
+        for f in &folders {
+            let _ = std::fs::remove_dir_all(f);
+        }
+        export(&mut m);
+        let vanilla = dds_in(&folders[1]);
+        let diffuse = format!("textures/arm/{name}.dds");
+        assert!(vanilla.contains(&diffuse), "{key} {typed:?}: {vanilla:?}");
+    }
+}
+
+/// Files an earlier export left at another place in the Vanilla and CM folders, as under `textures\pbr` before that change:
+/// the next export copies them to their place, leaves them on disk, says so for each, and the Files tab lists them.
+#[test]
+fn the_old_vanilla_and_cm_files_are_copied_kept_and_listed() {
+    const WALL: &str = "textures/b/wall";
+    let d = tempfile::tempdir().unwrap();
+    let parts = &["", "_n", "_roughness", "_ao"];
+    let mut m = cape_project(d.path(), &[(WALL, parts, "")]);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    m.set_json_value(WALL, "rename", Some(json!(r"old\b\wall")));
+    idle_long(&mut m);
+    export(&mut m);
+    let [_, vanilla, cm] = m.also_folders();
+    let old = |f: &str| format!("textures/old/b/{f}.dds");
+    let new = |f: &str| format!("textures/b/{f}.dds");
+    assert_eq!(dds_in(&vanilla), [old("wall"), old("wall_n")], "premise");
+    assert_eq!(dds_in(&cm), [old("wall_m")], "premise");
+    m.set_json_value(WALL, "rename", None);
+    idle_long(&mut m);
+    let done = export(&mut m);
+    // Three of them are the PBR folder's.
+    assert_eq!((done.converted, done.copied), (6, 6));
+    let both = |f: &str| [new(f), old(f)];
+    assert_eq!(
+        dds_in(&vanilla),
+        [new("wall"), new("wall_n"), old("wall"), old("wall_n")]
+    );
+    assert_eq!(dds_in(&cm), both("wall_m"));
+    let kept = m.export.notes.iter();
+    let kept = kept.filter(|n| n.contains("not written by this export"));
+    assert_eq!(kept.count(), 6, "{:?}", m.export.notes);
+    assert_eq!(m.old_names.rows.len(), 6);
+}
+
 /// The slot row's own path of the set's RMAOS, typed by hand at the normal place, is offered the new one.
 #[test]
 fn a_typed_old_path_is_offered_the_new_one() {
@@ -811,6 +931,127 @@ fn a_displaced_file_of_a_set_with_a_borrowed_diffuse_stays_out_of_the_lenders_wa
     );
 }
 
+/// In a project opened below `textures` too, the notes and the Files tab name the old files alone and none this export
+/// wrote: what they name may be deleted.
+#[test]
+fn a_project_opened_below_textures_lists_only_the_old_also_files() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("src/textures/armor");
+    paint(&root.join("iron.png"), [200, 200, 200]);
+    paint(&root.join("iron_n.png"), [128, 128, 255]);
+    paint(&root.join("iron_rmaos.png"), [128, 255, 200]);
+    let sets = "[[sets]]\nid = \"iron\"\nshader = \"pbr\"\nrename = 'old\\iron'\n";
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let mut m = opened_as_the_app(root, d.path().join("out"));
+    for (file, subtype) in [
+        ("iron.png", Subtype::PbrAlbedo),
+        ("iron_n.png", Subtype::PbrNormal),
+        ("iron_rmaos.png", Subtype::Rmaos),
+    ] {
+        m.decide(file, Answer::Subtype(subtype));
+    }
+    m.decide("iron_n.png", Answer::Green(GreenConvention::Directx));
+    m.set_also_tick(AlsoTarget::Cm, true);
+    settle(&mut m);
+    let notes = |m: &AppModel| -> Vec<String> {
+        let all = m.export.notes.iter();
+        all.filter(|n| n.contains("not written by this export"))
+            .cloned()
+            .collect()
+    };
+    export(&mut m);
+    let folders = m.also_folders();
+    let old: Vec<String> = (folders.iter())
+        .flat_map(|f| dds_in(f).into_iter().map(|p| f.join(p)))
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    assert_eq!(old.len(), 6, "{old:?}");
+    assert!(
+        old.iter().all(|p| p.contains("/textures/old/iron")),
+        "{old:?}"
+    );
+    assert_eq!(notes(&m), Vec::<String>::new(), "nothing is old yet");
+    m.set_json_value("iron", "rename", None);
+    settle(&mut m);
+    export(&mut m);
+    let listed = notes(&m);
+    assert!(
+        listed.len() == 6 && listed.iter().all(|n| n.contains("/textures/old/iron")),
+        "{listed:#?}"
+    );
+    assert_eq!(m.old_names.rows.len(), 6);
+}
+
+/// The scan is asked for the diffuse the Vanilla folder gets, which is what the mesh names: at a typed place, and with the
+/// `_d` the PBR folder's file loses.
+#[test]
+fn the_environment_m_follows_the_mesh_of_the_vanilla_file() {
+    for (diffuse, match1, place) in [
+        ("", r"armor\iron", "textures/armor/iron"),
+        ("_d", "", "textures/raw/steel_d"),
+    ] {
+        const STEEL: &str = "textures/raw/steel";
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(STEEL, &[diffuse, "_n", "_rmaos"], "")]);
+        let file = format!("{STEEL}{diffuse}.png");
+        m.decide(&file, Answer::Subtype(Subtype::PbrAlbedo));
+        if !match1.is_empty() {
+            m.set_json_value(STEEL, "match1", Some(json!(match1)));
+        }
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        let scan = tempfile::tempdir().unwrap();
+        let db = scan.path().join("scan.db");
+        // One mesh with the Environment Map shader.
+        let mesh = [(1, 0, 1, false, true)];
+        crate::sets_model::scan_db(&db, &format!("{place}.dds"), &mesh);
+        m.scan_db = Some(db);
+        settle(&mut m);
+        idle_long(&mut m);
+        export(&mut m);
+        let vanilla = dds_in(&m.also_folders()[1]);
+        assert!(vanilla.contains(&format!("{place}.dds")), "{vanilla:?}");
+        let env = format!("{}_m.dds", place.trim_end_matches("_d"));
+        assert!(vanilla.contains(&env), "no {env}: {vanilla:?}");
+    }
+}
+
+/// Every way to name a set reaches the Vanilla and CM folders as it reaches the PBR one: the output name, the set's own name
+/// where that names the outputs, and the input name, which takes a diffuse.
+#[test]
+fn each_way_to_name_a_set_holds_in_the_also_folders() {
+    type Name = fn(&mut AppModel) -> Result<(), String>;
+    const DOOR: &str = "textures/arch/gate/Door";
+    const WITH_DIFFUSE: &[&str] = &["", "_n", "_roughness", "_ao"];
+    let ways: [(&str, &[&str], Name); 3] = [
+        ("output name", PARTS, |m| {
+            m.set_output_name(GATE, Some("Door"))
+        }),
+        ("set name", PARTS, |m| m.rename_set(GATE, DOOR)),
+        ("input name", WITH_DIFFUSE, |m| m.set_input_name(GATE, DOOR)),
+    ];
+    for (way, parts, name) in ways {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(GATE, parts, "")]);
+        m.set_also_tick(AlsoTarget::Cm, true);
+        settle(&mut m);
+        name(&mut m).unwrap();
+        settle(&mut m);
+        export(&mut m);
+        let files = |dir: &str, tails: &[&str]| -> Vec<String> {
+            let own = parts.contains(&"").then_some("");
+            let tails = own.into_iter().chain(tails.iter().copied());
+            tails.map(|t| format!("{dir}/door{t}.dds")).collect()
+        };
+        let low =
+            |f: PathBuf| -> Vec<String> { dds_in(&f).iter().map(|p| p.to_lowercase()).collect() };
+        let [pbr, vanilla, cm] = m.also_folders().map(low);
+        let pbr_files = files("textures/pbr/arch/gate", &["_n", "_rmaos"]);
+        assert_eq!(pbr, pbr_files, "premise: {way}");
+        assert_eq!(vanilla, files("textures/arch/gate", &["_n"]), "{way}");
+        assert_eq!(cm, ["textures/arch/gate/door_m.dds"], "{way}");
+    }
+}
+
 fn borrow_normal(m: &mut AppModel, from: Option<&str>) {
     m.edit_docs("Borrow", None, true, |_, s| s.set_borrow(GATE, 2, from));
     settle(m);
@@ -822,17 +1063,19 @@ fn borrow_normal(m: &mut AppModel, from: Option<&str>) {
     );
 }
 
-/// A set with an albedo that borrows this set's normal named the file before Note RL. The Vanilla and Complex Material
-/// folders keep it where that put it, whichever of the two sets comes first.
+/// A normal two sets use goes to its own set's place in Vanilla and Complex Material, whichever of the two sets names it in
+/// the PBR folder: its source's, or the one typed for that set.
 #[test]
 fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
     const WALL: &str = "textures/b/wall";
     const LENDER: &str = "textures/a/gate";
     let lend = format!("[sets.borrow]\nslot2 = \"{LENDER}\"");
     let mut seen = vec![];
-    for order in [[LENDER, WALL], [WALL, LENDER]] {
+    let orders = [[LENDER, WALL], [WALL, LENDER]];
+    let named = [("", "gate"), ("rename = \"door\"", "door")];
+    for (order, (typed, name)) in orders.iter().flat_map(|o| named.map(|n| (*o, n))) {
         let d = tempfile::tempdir().unwrap();
-        let mut m = cape_project(d.path(), &[(LENDER, PARTS, ""), (WALL, &[""], &lend)]);
+        let mut m = cape_project(d.path(), &[(LENDER, PARTS, typed), (WALL, &[""], &lend)]);
         let order = order.map(String::from).to_vec();
         m.edit_docs("Order", None, true, move |_, s| s.set_order(&order));
         settle(&mut m);
@@ -841,13 +1084,11 @@ fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
         idle_long(&mut m);
         export(&mut m);
         let [_, vanilla, cm] = m.also_folders();
-        seen.push((dds_in(&vanilla), dds_in(&cm)));
+        seen.push((name, dds_in(&vanilla), dds_in(&cm)));
     }
-    // What Wall's own prefix gave before Note RL, whatever the order.
-    let vanilla = ["textures/pbr/b/wall.dds", "textures/pbr/b/wall_n.dds"];
-    let cm = ["textures/pbr/b/gate_m.dds", "textures/pbr/b/wall_m.dds"];
-    for (got_vanilla, got_cm) in seen {
-        assert_eq!(got_vanilla, vanilla);
-        assert_eq!(got_cm, cm);
+    for (name, got_vanilla, got_cm) in seen {
+        let own = |tail: &str| format!("textures/a/{name}_{tail}.dds");
+        assert_eq!(got_vanilla, [own("n"), "textures/b/wall.dds".into()]);
+        assert_eq!(got_cm, [own("m"), "textures/b/wall_m.dds".into()]);
     }
 }

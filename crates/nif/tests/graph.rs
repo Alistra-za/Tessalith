@@ -28,6 +28,29 @@ fn node(t: [f32; 3], kids: &[i32]) -> Vec<u8> {
     w.u32(0).0
 }
 
+/// Vanilla hides every stage of the stockade barricade; the game shows the one that fits the damage, 0 at first.
+#[test]
+fn a_hidden_node_hides_all_below_but_the_first_damage_stage_shows() {
+    let hide = |mut b: Vec<u8>| {
+        b[12] |= 1;
+        b
+    };
+    let stage = |min: u8| [hide(node([0.0; 3], &[])), vec![min, 3, 0]].concat();
+    let mut f = Nif::new(100);
+    f.block("NiNode", node([0.0; 3], &[1, 3, 4, 5]));
+    f.block("NiNode", hide(node([0.0; 3], &[2])));
+    f.block("NiNode", node([0.0; 3], &[]));
+    f.block("BSDamageStage", stage(0));
+    f.block("BSDamageStage", stage(1));
+    f.block("NiNode", node([0.0; 3], &[]));
+    let bytes = f.bytes();
+    let h = Header::parse(&bytes).unwrap();
+    let g = read_graph(&h, &bytes);
+    assert!(g.problems.is_empty(), "{:?}", g.problems);
+    let gone = |b: &u32| nif::graph::hidden(&g, &h, &bytes, *b);
+    assert_eq!((0..6).filter(gone).collect::<Vec<_>>(), [1, 2, 4]);
+}
+
 fn graph(f: &Nif) -> nif::graph::NodeGraph {
     let bytes = f.bytes();
     read_graph(&Header::parse(&bytes).unwrap(), &bytes)

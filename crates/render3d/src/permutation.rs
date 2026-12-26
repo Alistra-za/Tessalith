@@ -56,12 +56,17 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
     let mut out: Vec<&str> = vec![if ps { "PSHADER" } else { "VSHADER" }];
     let vs_cleared = matches!(m.shader_type, 2 | 3 | 4 | 5 | 6 | 13 | 14 | 15);
     if ps || !vs_cleared {
-        // CS drops the EnvMap/Parallax/MLP technique for TruePBR on both stages (captured Arch_Eye_Moisture:
-        // type 11 + SLSF2.23 → PS key 100009 and VS desc 2, technique 0). Keeping them collides with the PBR
-        // samplers (Lighting.hlsl:360-371: s4/s5 overlap, SampParallaxSampler redefinition).
+        // CS's PBR material says it is of the default type, so the technique is dropped on both stages (captured
+        // Arch_Eye_Moisture: type 11 + SLSF2.23 → PS key 100009 and VS desc 2, technique 0). Keeping these collides
+        // with the PBR samplers, and the fuzz code has no TexParallaxSampler under FACEGEN.
+        // shortcut: 5 and 6 keep theirs, which compile; drop them too if a capture shows it.
         let pbr_material = bit(m.slsf2, 23);
         out.extend(technique(m.shader_type).iter().filter(|t| {
-            !(pbr_material && matches!(**t, "ENVMAP" | "PARALLAX" | "MULTI_LAYER_PARALLAX"))
+            !(pbr_material
+                && matches!(
+                    **t,
+                    "ENVMAP" | "PARALLAX" | "MULTI_LAYER_PARALLAX" | "FACEGEN" | "EYE"
+                ))
         }));
     }
     if m.skinned {
@@ -70,8 +75,13 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
     if bit(m.slsf1, 12) {
         out.push("MODELSPACENORMALS");
     }
-    // No layer reaches a non-PBR type 11 here, and with the projection its shader reads the inner layer from t7.
-    if (bit(m.slsf1, 23) && (m.shader_type != 11 || bit(m.slsf2, 23))) || m.projected {
+    // The NIF's own flag: the shader has no TexProj for a skin or an eye. No layer reaches a non-PBR type 11 here, and
+    // with the projection its shader reads the inner layer from t7.
+    let own = bit(m.slsf1, 23)
+        && !m.skinned
+        && m.shader_type != 16
+        && (m.shader_type != 11 || bit(m.slsf2, 23));
+    if own || m.projected {
         out.push("PROJECTED_UV");
     }
     if !ps && bit(m.slsf2, 5) && m.has_vertex_colors {

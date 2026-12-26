@@ -639,6 +639,8 @@ struct Recorder {
     keys: Arc<Mutex<BTreeSet<String>>>,
     /// The output root below the folder (Note HQ1), as an output key; empty for none.
     prefix: String,
+    /// The folder as an output key: an output outside the output root has a key with its whole path.
+    folder: String,
 }
 
 impl EventSink for Recorder {
@@ -652,9 +654,11 @@ impl EventSink for Recorder {
                 }
         );
         if let (true, Some(k)) = (done, &ev.job) {
-            let k = match self.prefix.as_str() {
-                "" => k.clone(),
-                p => format!("{p}/{k}"),
+            let whole = k.strip_prefix(&self.folder);
+            let k = match (whole.and_then(|k| k.strip_prefix('/')), &*self.prefix) {
+                (Some(k), _) => k.to_owned(),
+                (None, "") => k.clone(),
+                (None, p) => format!("{p}/{k}"),
             };
             crate::api::lock(&self.keys).insert(k);
         }
@@ -1151,17 +1155,11 @@ pub fn start_also_listed(
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = req.dry_run;
     // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
+    let folders = folders(spec, &project_name(&req.inputs)?);
+    let key = |p: &Path| output_key(Path::new(""), p);
     let prefix = match req.inputs.first().filter(|p| p.is_dir()) {
-        Some(root) => output_key(
-            Path::new(""),
-            // The PBR folder's, which the other two share (they sit beside it).
-            &crate::discover::root_prefix(
-                root,
-                &project_name(&req.inputs)
-                    .map(|n| folders(spec, &n)[0].clone())
-                    .unwrap_or_else(|_| spec.location.clone()),
-            ),
-        ),
+        // The PBR folder's, which the other two share (they sit beside it).
+        Some(root) => key(&crate::discover::root_prefix(root, &folders[0])),
         None => String::new(),
     };
     let recorder = |i: usize, inner: Arc<dyn EventSink>| -> Arc<dyn EventSink> {
@@ -1169,6 +1167,7 @@ pub fn start_also_listed(
             inner,
             keys: keys[i].clone(),
             prefix: prefix.clone(),
+            folder: key(&folders[i]),
         })
     };
     // The PBR phase's reporter; the later phases' batch-level warnings go out under its batch.
@@ -1512,19 +1511,32 @@ fn run_phases(
                 // TA25: only a current twin is copied, so a failed or stale PBR output is encoded instead. A twin
                 // `if-changed` kept (older encode version, lower target; Note JA) is not copied either: this job
                 // then goes through the run's verdict on its own record, which the run judges by the twin's record
-                // and job when it is already a copy of a kept twin (Notes NS20, PC5).
+                // and job when it is already a copy of a kept twin (Notes NS20, PC5). So is a current twin that an encode
+                // wouldn't write today (Note RE8).
                 let now = currency(e, t, &encoders, &bc6h, ev_covers(&vreq, e, t));
-                if let Currency::Kept { older_encode, .. } = now {
-                    if keeps_copy(older_encode) && e.output_sha256.is_some() {
-                        let twin = ResolvedJob {
-                            output: j.output.clone(),
-                            ..(*t).clone()
-                        };
-                        let kept = &mut vplan.kept_twins.0;
-                        kept.insert(j.output.clone(), (e.clone(), twin));
-                    }
+                // Only a block-compressed texture without mips can have such a size, so no other twin is opened here. One
+                // that can't be read now may be readable when it is copied, so its size must be known.
+                let outdated = || {
+                    let loads = |dims| crate::resize::loads(dims, &t.profile);
+                    crate::reuse::is_unchecked_cross(t, e)
+                        || crate::resize::pot_exempt(&t.profile)
+                            && t.profile.format.is_block()
+                            && !crate::load::image_size(&t.output).is_ok_and(loads)
+                };
+                let kept = match now {
+                    Currency::Kept { older_encode, .. } => Some(older_encode),
+                    Currency::Current => outdated().then_some(false),
+                    Currency::Stale => None,
+                };
+                if kept.is_some_and(keeps_copy) && e.output_sha256.is_some() {
+                    let twin = ResolvedJob {
+                        output: j.output.clone(),
+                        ..(*t).clone()
+                    };
+                    let twins = &mut vplan.kept_twins.0;
+                    twins.insert(j.output.clone(), (e.clone(), twin));
                 }
-                (now == Currency::Current && !own_stands(&j)).then(|| Copy {
+                (now == Currency::Current && kept.is_none() && !own_stands(&j)).then(|| Copy {
                     job: j.clone(),
                     twin: e.clone(),
                     twin_output: t.output.clone(),

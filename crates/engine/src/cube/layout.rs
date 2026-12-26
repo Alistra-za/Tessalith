@@ -84,8 +84,10 @@ fn flip(src: &Rgba32F, how: FaceFlip) -> Rgba32F {
     out
 }
 
-/// True when every channel of the `n` x `n` cell at (`x0`, `y0`) varies by at most 2/255 (an unused cross corner).
-fn flat(img: &Rgba32F, x0: u32, y0: u32, n: u32) -> bool {
+/// True when every channel of the `n` x `n` cell at (`x0`, `y0`) varies by at most 2/255 (an unused cross corner). The
+/// spread is taken to the nearest 1/65535, so an integer source's codes decide it, not how they round to `f32`. `alpha`:
+/// whether alpha counts.
+fn flat(img: &Rgba32F, x0: u32, y0: u32, n: u32, alpha: bool) -> bool {
     let (mut lo, mut hi) = ([f32::MAX; 4], [f32::MIN; 4]);
     for y in y0..y0 + n {
         for x in x0..x0 + n {
@@ -95,11 +97,35 @@ fn flat(img: &Rgba32F, x0: u32, y0: u32, n: u32) -> bool {
             }
         }
     }
-    (0..4).all(|c| hi[c] - lo[c] <= 2.0 / 255.0)
+    let channels = if alpha { 4 } else { 3 };
+    (0..channels).all(|c| ((hi[c] - lo[c]) * 65535.0).round() <= 514.0)
 }
 
-/// Cut the six faces out of a cross or strip image. `auto` (the layout was guessed from the aspect ratio) refuses a
-/// cross whose unused cells are not flat: a 4:3 photo is not a cubemap.
+/// An error for a cross whose unused cells are not flat: a 4:3 photo is not a cubemap. `img` holds the values of the
+/// file, not decoded ones: decoding widens a light cell's spread and narrows a dark one's (DS7). For a layout guessed
+/// from the aspect ratio. `alpha`: whether the cube reads the file's alpha.
+pub(crate) fn refuse_picture(img: &Rgba32F, layout: CubeLayout, alpha: bool) -> Result<(), String> {
+    let (w, h) = (img.width, img.height);
+    let (cols, rows) = match layout {
+        CubeLayout::Hcross => (4, 3),
+        CubeLayout::Vcross => (3, 4),
+        _ => return Ok(()),
+    };
+    let Some((n, at)) = cells(layout, w, h) else {
+        return Ok(());
+    };
+    let mut unused = (0..rows)
+        .flat_map(|r| (0..cols).map(move |c| (c, r)))
+        .filter(|cell| !at.contains(cell));
+    if unused.any(|(c, r)| !flat(img, c * n, r * n, n, alpha)) {
+        return Err(format!(
+            "{w}x{h} looks like a picture, not a cross: set cubemap.layout for this file if it is one"
+        ));
+    }
+    Ok(())
+}
+
+/// Cut the six faces out of a cross or strip image. `auto` asks [`refuse_picture`] first.
 pub fn import_raw(
     img: &Rgba32F,
     layout: CubeLayout,
@@ -114,20 +140,8 @@ pub fn import_raw(
             format!("{w}x{h} is not a {layout:?} layout: set cubemap.layout for this file")
         });
     };
-    if auto && matches!(layout, CubeLayout::Hcross | CubeLayout::Vcross) {
-        let (cols, rows) = if layout == CubeLayout::Hcross {
-            (4, 3)
-        } else {
-            (3, 4)
-        };
-        let unused = (0..rows)
-            .flat_map(|r| (0..cols).map(move |c| (c, r)))
-            .filter(|cell| !at.contains(cell));
-        if unused.into_iter().any(|(c, r)| !flat(img, c * n, r * n, n)) {
-            return Err(format!(
-                "{w}x{h} looks like a picture, not a cross: set cubemap.layout for this file if it is one"
-            ));
-        }
+    if auto {
+        refuse_picture(img, layout, true)?;
     }
     Ok(std::array::from_fn(|k| {
         let (c, r) = at[k];

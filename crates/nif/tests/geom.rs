@@ -55,6 +55,60 @@ fn skin_to_root_inverts_the_skin_transform() {
     }
 }
 
+/// Two bones: the skin data lists the vertices of each, which have to be passed over.
+#[test]
+fn a_skin_has_its_bones_and_what_is_wrong_with_them() {
+    use builder::{scenes, Nif, W};
+    let file = |bones: &[i32], count: u32, listed: u32| {
+        let mut n = Nif::new(100);
+        let w = scenes::avobj(scenes::net(-1)).fs(&[0.0; 4]).i32(1);
+        let w = w.i32(-1).i32(-1).u64(0).u16(0).u16(0).u32(0).u32(0);
+        n.block("BSTriShape", w.0);
+        let w = W::default().i32(2).i32(-1).i32(-1).u32(count);
+        n.block("NiSkinInstance", bones.iter().fold(w, |w, b| w.i32(*b)).0);
+        let turn = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let w = W::default().fs(&[0.0; 13]).u32(listed).u8(1);
+        let bone = |w: W, x: f32| {
+            let w = w.fs(&turn).fs(&[x, 2.0, 3.0]).f(2.0).fs(&[9.0; 4]);
+            w.u16(1).u16(7).f(1.0)
+        };
+        n.block("NiSkinData", bone(bone(w, 1.0), 5.0).0);
+        let b = n.bytes();
+        nif::geom::read_skin(&Header::parse(&b).unwrap(), &b, 0)
+    };
+    let skin = file(&[4, 7], 2, 2).unwrap().unwrap();
+    assert_eq!(skin.bones, [4, 7]);
+    let want = |x: f32| {
+        [
+            [0.0, -2.0, 0.0, x],
+            [2.0, 0.0, 0.0, 2.0],
+            [0.0, 0.0, 2.0, 3.0],
+        ]
+    };
+    assert_eq!(skin.to_bone, [want(1.0), want(5.0)]);
+    assert!(file(&[4, 7], u32::MAX, 2).is_err());
+    assert!(file(&[4, 7], 2, 1).is_err());
+    assert!(file(&[4, 7, 8], 3, 3).is_err(), "the data ends");
+}
+
+#[test]
+fn bones_move_a_vertex_by_their_weights() {
+    let m = nif::geom::Mesh {
+        positions: vec![[1.0, 0.0, 0.0]],
+        bone_weights: vec![[0.75, 0.25, 0.0, 0.0]],
+        bone_indices: vec![[1, 0, 0, 0]],
+        ..Default::default()
+    };
+    let up = |z: f32| {
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, z],
+        ]
+    };
+    assert_eq!(nif::geom::bend(&m, 0, &[up(4.0), up(8.0)]), [1.0, 0.0, 7.0]);
+}
+
 fn read(f: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/fixtures/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }

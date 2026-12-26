@@ -135,7 +135,7 @@ pub struct MaterialState {
     pub slots: Vec<TexPath>,
     pub skinned: bool,
     pub has_vertex_colors: bool,
-    /// PGPatcher `delete: true`: the shape is not drawn.
+    /// PGPatcher `delete: true`, or hidden by the file itself (Note KU): the shape is not drawn.
     pub hidden: bool,
     /// The Meshes view's Advanced Skin card (Note GN): preview-only inputs, never in the NIF. The renderer keeps
     /// them across material edits (`Renderer::set_skin_preview`). None = the shape as loaded; boxed, as most shapes

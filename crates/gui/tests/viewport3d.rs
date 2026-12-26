@@ -2223,6 +2223,79 @@ fn a_texture_swap_reaches_the_render_thread() {
     assert!(v.report.is_some(), "the device was rebuilt");
 }
 
+/// Note KU: places reach the picture, outlast a lost device, and end with their content.
+#[test]
+fn places_reach_the_render_thread_and_outlast_a_lost_device() {
+    let standin = PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../render3d/tests/fixtures/standin"
+    ));
+    let cache = tempfile::tempdir().unwrap();
+    let mut v = Viewport3d::new();
+    v.use_shader_folder(standin);
+    v.cache_dir = Some(cache.path().to_path_buf());
+    let mut material = MaterialState::builtin_default();
+    // DO_ALPHA_TEST: the stand-in refuses the other permutations.
+    material.alpha = Some(nif::props::Alpha {
+        flags: 0x200,
+        threshold: 0,
+    });
+    let sphere = |key: u64| v3::Content::Builtin {
+        key,
+        shape: render3d::builtin::Builtin::Sphere,
+        material: material.clone(),
+        textures: Arc::default(),
+    };
+    v.set_content(Some(sphere(1)), false);
+    // Drawn as often as it takes; the picture of the last request once nothing waits.
+    let settle = |v: &mut Viewport3d| -> Vec<u8> {
+        let t = std::time::Instant::now();
+        let mut same = 0;
+        let mut last: Option<Vec<u8>> = None;
+        while same < 5 {
+            v.request_frame(64, 64);
+            v.poll();
+            let now = v.frame.as_ref().map(|f| f.rgba.clone());
+            same = match now.is_some() && now == last && !v.busy() {
+                true => same + 1,
+                false => 0,
+            };
+            last = now;
+            assert!(t.elapsed().as_secs() < 60, "{:?}", v.render_error);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        last.unwrap()
+    };
+    let rest = settle(&mut v);
+    let place = |hidden| render3d::Place {
+        id: ShapeId(0),
+        world: [
+            [1.0, 0.0, 0.0, 0.5],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.3],
+        ],
+        hidden,
+        bones: None,
+    };
+    assert!(v.set_places(vec![place(false)]));
+    let moved = settle(&mut v);
+    assert!(moved != rest);
+    v.report = None;
+    v.lose_device_for_test();
+    v.orbit.drag(10.0, 0.0);
+    settle(&mut v);
+    v.orbit.drag(-10.0, 0.0);
+    assert!(settle(&mut v) == moved, "the device was rebuilt");
+    assert!(v.report.is_some());
+    assert!(v.set_places(vec![place(true)]));
+    assert!(settle(&mut v) != moved);
+    // They go with their content.
+    assert!(v.set_places(vec![place(false)]));
+    v.set_content(Some(sphere(2)), true);
+    assert!(!v.set_places(vec![place(true)]), "no load sent yet");
+    assert!(settle(&mut v) == rest);
+}
+
 fn frame_reply(v: &mut Viewport3d, id: u64) {
     v.handle(v3::V3Reply::Frame {
         frame: Arc::new(v3::Frame {

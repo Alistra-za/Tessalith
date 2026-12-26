@@ -13,7 +13,7 @@ use render3d::scene::{Background, Camera, PointLight, Scene, AUTO_DISTANCE, AUTO
 #[cfg(feature = "test-hooks")]
 use render3d::FrameTiming;
 use render3d::{
-    Availability, CompileDone, CompilePool, DebugOutput, EditKind, LoadReport, ParsedNif,
+    Availability, CompileDone, CompilePool, DebugOutput, EditKind, LoadReport, ParsedNif, Place,
     ProjectedLayer, Renderer, ShapeId, ShapeInfo, ShapeStatus, Variant,
 };
 use std::cell::RefCell;
@@ -652,6 +652,11 @@ pub enum V3Cmd {
         id: ShapeId,
         material: MaterialState,
     },
+    /// Where the shapes are now (`Renderer::set_places`, Note KU); none for where they were loaded.
+    SetPlaces {
+        content: u64,
+        places: Vec<Place>,
+    },
     /// New DDS bytes for a texture path as one variant (`Renderer::replace_texture`); empty bytes drop that copy.
     /// Applied after the load it follows; a later load in the same batch drops it.
     SwapTexture {
@@ -1216,6 +1221,21 @@ impl Viewport3d {
             return None;
         }
         self.thread.clone()
+    }
+
+    /// Where the shapes of the current content are now; none for where they were loaded. False as in
+    /// [`Viewport3d::set_material`].
+    pub fn set_places(&mut self, places: Vec<Place>) -> bool {
+        let content = self.loaded.or(self.pending_load);
+        let (Some(t), Some(content)) = (self.content_thread(), content) else {
+            return false;
+        };
+        let sent = t.send(V3Cmd::SetPlaces { content, places }).is_ok();
+        if sent {
+            // The next request_frame draws them.
+            self.last_sent = None;
+        }
+        sent
     }
 
     /// New DDS bytes for `path` as `variant` on the current content (empty bytes drop that copy), applied by the
@@ -2034,14 +2054,15 @@ enum TexCmd {
     },
 }
 
-/// [`load`] with the texture state and the skin card's picks: the load variant first, the picks and the logged swaps
-/// and flips after.
+/// [`load`] with the texture state, the skin card's picks and the places: the load variant first, the picks, the logged
+/// swaps and flips and the places after.
 fn load_all(
     r: &mut Renderer,
     c: &Content,
     edits: &BTreeMap<ShapeId, MaterialState>,
     tex: &TexState,
     skins: &SkinPreviews,
+    places: &[Place],
 ) -> LoadReport {
     r.set_load_variant(tex.load);
     let mut rep = load(r, c, edits);
@@ -2049,6 +2070,7 @@ fn load_all(
         rep.errors.extend(apply_skin(r, c, *id, Some(e)));
     }
     tex.replay(r);
+    r.set_places(places);
     rep
 }
 
@@ -2171,7 +2193,8 @@ fn render_loop(
                    last: &Option<(u64, Content)>,
                    edits: &BTreeMap<ShapeId, MaterialState>,
                    tex: &TexState,
-                   skins: &SkinPreviews|
+                   skins: &SkinPreviews,
+                   places: &[Place]|
      -> Result<(), String> {
         r.rebuild_device_on(Gpu::new()?)?;
         send(V3Reply::Ready {
@@ -2179,7 +2202,7 @@ fn render_loop(
             warp: r.gpu().warp,
         });
         if let Some((id, c)) = last {
-            let report = load_all(r, c, edits, tex, skins);
+            let report = load_all(r, c, edits, tex, skins, places);
             loaded(r, *id, report);
         }
         Ok(())
@@ -2187,6 +2210,8 @@ fn render_loop(
     let mut last: Option<(u64, Content)> = None;
     // Material edits applied to `last` since its load.
     let mut edits: BTreeMap<ShapeId, MaterialState> = BTreeMap::new();
+    // The places last set on `last`.
+    let mut placed: Vec<Place> = vec![];
     let mut tex = TexState::default();
     // The last camera, size and look drawn: what a compile-triggered refresh renders with.
     let mut view: Option<DrawnView> = None;
@@ -2213,6 +2238,7 @@ fn render_loop(
         let mut restyled = false;
         let mut debug_changed = false;
         let mut pending: Vec<(u64, ShapeId, MaterialState)> = vec![];
+        let mut moved: Option<(u64, Vec<Place>)> = None;
         let mut tex_cmds: Vec<TexCmd> = vec![];
         for c in std::iter::once(first).chain(rx.try_iter()) {
             let content = match c {
@@ -2277,6 +2303,10 @@ fn render_loop(
                     material,
                 } => {
                     pending.push((content, id, material));
+                    None
+                }
+                V3Cmd::SetPlaces { content, places } => {
+                    moved = Some((content, places));
                     None
                 }
                 V3Cmd::SetLoadVariant(v) => {
@@ -2345,6 +2375,8 @@ fn render_loop(
                 // content are keyed by program, not by shape: they only warm the memo.
                 last = Some(c);
                 edits.clear();
+                placed.clear();
+                moved = None;
                 pending.clear();
                 tex_cmds.clear();
                 tex.clear_log();
@@ -2383,11 +2415,11 @@ fn render_loop(
         }
         if reload {
             if let Some((id, c)) = &last {
-                let report = load_all(&mut r, c, &edits, &tex, &skins);
+                let report = load_all(&mut r, c, &edits, &tex, &skins, &placed);
                 if r.gpu().is_removed() {
                     // Lost during the load: rebuild and load again now; with no shapes no Render would follow to
                     // trigger the rebuild.
-                    if let Err(e) = rebuild(&mut r, &last, &edits, &tex, &skins) {
+                    if let Err(e) = rebuild(&mut r, &last, &edits, &tex, &skins, &placed) {
                         return send(V3Reply::Failed(e));
                     }
                 } else {
@@ -2409,6 +2441,12 @@ fn render_loop(
                     send(V3Reply::MaterialSet { content, result });
                 }
                 send_shapes(&r);
+            }
+        }
+        if let (Some((content, places)), Some((lid, _))) = (moved, &last) {
+            if content == *lid {
+                r.set_places(&places);
+                placed = places;
             }
         }
         let swapped = !tex_cmds.is_empty();
@@ -2479,7 +2517,7 @@ fn render_loop(
         if let Err(e) = &result {
             if e.starts_with(render3d::device::DEVICE_REMOVED) {
                 // Device lost (TDR, driver update): a new device (maybe WARP), the content again, one retry.
-                if let Err(e) = rebuild(&mut r, &last, &edits, &tex, &skins) {
+                if let Err(e) = rebuild(&mut r, &last, &edits, &tex, &skins, &placed) {
                     return send(V3Reply::Failed(e));
                 }
                 backdrop_told = None;

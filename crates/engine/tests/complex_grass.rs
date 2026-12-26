@@ -648,3 +648,24 @@ fn a_varying_specular_raises_no_val_coverage() {
         .collect();
     assert!(!codes.contains(&Code::ValCoverage), "{codes:?}");
 }
+
+/// Note RM1: the halves are built one by one, so a tiny atlas without mips is written at twice a multiple of 4. The size
+/// that the plan and the GUI's estimate name is the file's.
+#[test]
+fn a_tiny_atlas_without_mips_has_the_planned_size() {
+    for (w, side) in [(1, 4), (2, 4), (4, 4), (8, 8)] {
+        let d = tempfile::tempdir().unwrap();
+        put(&d, "g.png", &grass(w));
+        let sets = [TAG, CUTOUT, "mips.levels=none"];
+        let mut r = req(&d, Target::Cs, &sets);
+        r.validate = false;
+        r.allow = GRASS_CODES.into();
+        let p = plan_req(r.clone());
+        let planned = engine::resize::target_dims((w, 2 * w), &job(&p, "g.png").profile);
+        assert_eq!(planned, (side, 2 * side), "{w}");
+        let (events, s) = run_req(r);
+        assert_eq!(s.converted, 1, "{w}: {events:?}");
+        let f = out(&d);
+        assert_eq!((f.width, f.height), planned, "{w}");
+    }
+}

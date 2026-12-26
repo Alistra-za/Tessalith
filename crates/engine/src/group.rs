@@ -61,7 +61,7 @@ pub fn split_suffix(stem: &str) -> (String, Option<String>) {
 /// `stem` without a trailing `_<term>` (ASCII `term`, compared case-insensitively), or `None` when `stem` does not
 /// end so or nothing would be left before the `_` (a stem that is only `_n` stays whole). Compares bytes, so it
 /// allocates nothing.
-fn cut_tail<'a>(stem: &'a str, term: &str) -> Option<&'a str> {
+pub(crate) fn cut_tail<'a>(stem: &'a str, term: &str) -> Option<&'a str> {
     let (s, t) = (stem.as_bytes(), term.as_bytes());
     let cut = s.len().checked_sub(t.len() + 1)?;
     // The byte at `cut` is `_`, which is ASCII and so never inside a multi-byte char: the slice is on a boundary.
@@ -291,9 +291,17 @@ pub struct TextureSet {
     pub shares: Vec<usize>,
 }
 
-/// A path compared case-insensitively: '/'-separated and lower-cased.
+/// A path compared case-insensitively: '/'-separated and lower-cased, without the empty and `.` parts that an export folder
+/// typed as `out/.` has.
 pub(crate) fn fold(p: &std::path::Path) -> String {
-    p.to_string_lossy().replace('\\', "/").to_lowercase()
+    let text = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    let own = text(p);
+    // A share's or a Unix path starts with separators that count.
+    let inner = own.trim_start_matches('/');
+    if inner.contains("//") || inner.contains("/./") || inner.ends_with("/.") {
+        return text(&p.components().collect::<std::path::PathBuf>());
+    }
+    own
 }
 
 /// Groups inputs into texture sets and reports duplicate groups: two or more inputs that map
@@ -328,6 +336,8 @@ pub(crate) fn group_only_with(
             .into_owned();
         let SuffixSplit { base, suffix, .. } = split_suffix_with(&stem, aliases);
         let dir = f.output.parent().map(fold).unwrap_or_default();
+        // As `sets::set_key`: the path of a drive or a share ends in a separator.
+        let dir = dir.trim_end_matches('/');
         let key = format!("{dir}/{}", base.to_lowercase());
         if suffix.is_none() {
             if let Some(d) = split_detail(&stem) {

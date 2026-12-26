@@ -1,5 +1,5 @@
 //! Batch manifest (spec §3.6): one JSON Lines file per output root, last record per output wins.
-use crate::api::BatchRequest;
+use crate::api::{record_age, BatchRequest, RecordAge};
 use crate::config::{NormalMips, Profile, RawMap, Subtype};
 use crate::encode::Bc7Route;
 use crate::overrides::absolute_or_same;
@@ -36,7 +36,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.6.0";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). `ui_sky` and `hdr_sky` move too: menu and sky art has no mips, and in a block format its sides are now multiples of 4 (Note RM1). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -60,11 +60,12 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
         // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
         // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
-        // Every sub-type that can write BC6H is on the 3.5.0 arm (Notes NS17, NU6), so a
+        // Every sub-type that can write BC6H is on the 3.5.0 arm or a later one (Notes NS17, NU6, RM1), so a
         // format = "bc6h_uf16" from before 3.5 reads as an older encode on all of them.
         // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
         // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
-        Subtype::HdrSky => "3.5.0",
+        // 3.7: one without mips is written at a multiple of 4 (Note RM1).
+        Subtype::HdrSky => "3.7.0",
         // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
         // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
         // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
@@ -80,7 +81,6 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         Subtype::PbrEmissive
         | Subtype::Diffuse
         | Subtype::PbrAlbedo
-        | Subtype::UiSky
         | Subtype::SkinAlbedo
         | Subtype::LandscapeDiffuse
         | Subtype::Glow
@@ -88,6 +88,9 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         | Subtype::BacklightTint
         | Subtype::PbrSubsurface
         | Subtype::PbrFuzz => "3.5.0",
+        // As the other colour types until 3.5. 3.7: BC7 without mips, its own default, is written at a multiple of 4
+        // (Note RM1).
+        Subtype::UiSky => "3.7.0",
         // 3.5: a varying-alpha complex grass is a built-in cutout (X12), and the alpha-0 fill became smooth (Note
         // NQ11).
         Subtype::ComplexGrass => "3.5.0",
@@ -543,6 +546,11 @@ impl ManifestEntry {
         Subtype::from_id(self.raw.get("profile")?.get("subtype")?.as_str()?)
     }
 
+    /// Not known to be of an encode by 3.7.0 or later: a version that can't be read counts too.
+    pub(crate) fn is_through_3_6(&self) -> bool {
+        record_age(&self.engine_version, [3, 6, u32::MAX]) != RecordAge::New
+    }
+
     fn uses_legacy_spelling(&self) -> bool {
         // A spelling mode this reader does not understand must never grant a folded match.
         self.raw.get("spelling").is_none()
@@ -587,7 +595,7 @@ impl ManifestEntry {
 
 /// `path` with / separators and no empty or `.` part. One or two separators in front stay: they alone tell the root of a
 /// Unix path and a share (`//server`) from a relative path, and only one of the three may own a file (Note PX24). A
-/// manifest from before this rule has them stripped, and such a record reads as relative.
+/// manifest from before this rule has them stripped, and such a record reads as relative (see [`may_name_two`]).
 fn normalize_spelling(path: &str) -> String {
     let front = path.bytes().take_while(|b| matches!(b, b'\\' | b'/'));
     let mut out = "/".repeat(front.take(2).count());
@@ -628,7 +636,8 @@ pub(crate) fn record_path(output_root: &Path, output: &Path) -> String {
     }
 }
 
-/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records.
+/// LY19: match exact paths and fall back to the 3.2 lowercase key for legacy records. Whether the record may own the file
+/// is [`own_record`]'s to say.
 pub(crate) fn output_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
     output_root: &Path,
@@ -646,6 +655,30 @@ pub(crate) fn output_record<'a>(
     })
 }
 
+/// [`output_record`], less a record that may be the one of a file beside `output_root` (Note RL8). `below_export`: the root
+/// lies below its export folder, so a file can be beside it.
+fn own_record<'a>(
+    entries: &'a BTreeMap<String, ManifestEntry>,
+    output_root: &Path,
+    output: &Path,
+    below_export: bool,
+) -> Option<&'a ManifestEntry> {
+    output_record(entries, output_root, output)
+        .filter(|entry| !(below_export && may_name_two(entry)))
+}
+
+/// Whether the path of `entry` can be the one an engine through 3.6 recorded for a file beside its output root: that path
+/// as typed, from the working directory, or a share's or Unix path without its first separators. Such a file was put at a
+/// game path below the export folder, so its record has a `textures` folder. What the export folder is called now says
+/// nothing: it can have moved since. Nor does the source's path, which can repeat the export folder's names.
+// shortcut: a copy (Notes NL5, RE) keeps the engine version of the record it came from, so its path reads as an old one;
+// and an old output root that is now an export folder itself isn't recognised. Record how the path was written if either
+// shows up.
+fn may_name_two(entry: &ManifestEntry) -> bool {
+    let mut parts = entry.output.split('/');
+    entry.is_through_3_6() && parts.any(|part| part.eq_ignore_ascii_case("textures"))
+}
+
 /// The record `record_path` stored by its full path, for an `output` outside `root`. Its exact spelling alone counts.
 fn outside_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
@@ -659,7 +692,7 @@ fn outside_record<'a>(
     (Path::new(&key).is_absolute() && !key.contains('\u{fffd}')).then(|| entries.get(&key))?
 }
 
-/// [`output_record`] for an output `req` plans. One can lie beside the output root and still in the export folder, as
+/// [`own_record`] for an output `req` plans. One can lie beside the output root and still in the export folder, as
 /// the PBR files of a project opened inside `textures` do (Note PX24); its record has the full path.
 pub(crate) fn planned_record<'a>(
     entries: &'a BTreeMap<String, ManifestEntry>,
@@ -667,7 +700,8 @@ pub(crate) fn planned_record<'a>(
     output: &Path,
 ) -> Option<&'a ManifestEntry> {
     let normal = |c| matches!(c, std::path::Component::Normal(_));
-    output_record(entries, &req.output_root, output).or_else(|| {
+    let below_export = req.export_root.is_some();
+    own_record(entries, &req.output_root, output, below_export).or_else(|| {
         let below = output.strip_prefix(req.export_root.as_ref()?).ok()?;
         (below.components().all(normal))
             .then(|| outside_record(entries, &req.output_root, output))?
@@ -684,7 +718,9 @@ pub fn written_subtype(
     root: &Path,
     output: &Path,
 ) -> io::Result<Option<Subtype>> {
-    let Some((st, sha)) = output_record(entries, root, output)
+    // Only `root` is known here, and one below its export folder has a `textures` folder in its path.
+    let below_export = root.iter().any(|f| f.eq_ignore_ascii_case("textures"));
+    let Some((st, sha)) = own_record(entries, root, output, below_export)
         .or_else(|| outside_record(entries, root, output))
         .and_then(|e| Some((e.subtype()?, e.output_sha256.as_deref()?)))
     else {
@@ -884,6 +920,8 @@ fn write_raw_record(
             "profile_sha256" => profile_members[1],
             _ => None,
         };
+        // Note NK9: only while the caller passes the value the stored bytes hold.
+        let original = original.filter(|_| entry.raw.get(key) == Some(value));
         if let Some(member) = original {
             line.extend_from_slice(member);
         } else {
@@ -1100,15 +1138,15 @@ mod tests {
     }
 
     /// Note PB2: 3.6 moves no mark. 3.7 moves the four types that bake a normal's variance (Note PS2), and
-    /// `hair_normal_flow` is new in it (Note PP); every other sub-type stays on 3.5.0. The RDO ID is separate: 3.7 moves
-    /// it, so an RDO output of 3.6 is an older encode.
+    /// `hair_normal_flow` is new in it (Note PP), and the two of menu and sky art, which has no mips (Note RM1); every
+    /// other sub-type stays on 3.5.0. The RDO ID is separate: 3.7 moves it, so an RDO output of 3.6 is an older encode.
     #[test]
     fn the_baked_types_and_hair_normal_flow_are_marked_3_7_0() {
         use Subtype::*;
         for st in Subtype::ALL {
             let want = if matches!(
                 st,
-                HairNormalFlow | CoatNormal | Rmaos | SkinRfaos | ComplexMaterial
+                HairNormalFlow | CoatNormal | Rmaos | SkinRfaos | ComplexMaterial | UiSky | HdrSky
             ) {
                 "3.7.0"
             } else {
@@ -1469,6 +1507,36 @@ mod tests {
         }
     }
 
+    /// Note NK9: the stored bytes of `profile` and `profile_sha256` stand while the caller passes them unchanged, a number
+    /// spelled its own way included; a member the caller changed is written as passed.
+    #[test]
+    fn a_raw_append_writes_a_changed_profile_member() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        let line =
+            r#"{"schema":2,"output":"a.dds","profile": {"t":1.50e0},"profile_sha256": "old"}"#;
+        write_manifest(&m, format!("{line}\n").as_bytes());
+        let last = || {
+            let text = std::fs::read_to_string(m.path()).unwrap();
+            text.lines().last().unwrap().to_owned()
+        };
+        let entry = m.read().unwrap().remove("a.dds").unwrap();
+        let mut fields = entry.raw.as_object().unwrap().clone();
+        fields.insert("ts".into(), "now".into());
+        m.append_raw(&entry, &fields).unwrap();
+        let kept = [r#""profile": {"t":1.50e0}"#, r#""profile_sha256": "old""#];
+        assert!(kept.iter().all(|part| last().contains(part)), "{}", last());
+
+        fields.insert("profile".into(), serde_json::json!({"t": 2.0}));
+        m.append_raw(&entry, &fields).unwrap();
+        assert!(last().contains(r#""profile":{"t":2.0}"#), "{}", last());
+        assert!(last().contains(kept[1]), "{}", last());
+
+        fields.insert("profile_sha256".into(), "new".into());
+        m.append_raw(&entry, &fields).unwrap();
+        assert!(last().contains(r#""profile_sha256":"new""#), "{}", last());
+    }
+
     /// Note PX24: only a planned output in the export folder is found by its full path, in the spelling recorded.
     #[test]
     fn a_planned_output_beside_the_output_root_is_found_in_the_export_folder_only() {
@@ -1519,13 +1587,14 @@ mod tests {
             ],
             false => &[("/srv/mods", "srv/mods", false), ("mods", "mods", false)],
         };
-        let line = |output: &str| {
+        let line_of = |engine: &str, output: &str| {
             let v = serde_json::json!({
                 "schema": MANIFEST_SCHEMA, "output": output, "spelling": "exact",
-                "profile": {"subtype": "normal"}, "output_sha256": "x",
+                "engine_version": engine, "profile": {"subtype": "normal"}, "output_sha256": "x",
             });
             format!("{v}\n")
         };
+        let line = |output: &str| line_of(ENGINE_VERSION, output);
         let mut wrong = vec![];
         for &(export, unmarked, told) in cases {
             let d = tempfile::tempdir().unwrap();
@@ -1539,12 +1608,12 @@ mod tests {
                 write_manifest(&m, text.as_bytes());
                 let e = m.read().unwrap();
                 let planned = planned_record(&e, &req, output).map(|e| e.output.clone());
-                let any =
-                    output_record(&e, &root, output).or_else(|| outside_record(&e, &root, output));
+                let any = own_record(&e, &root, output, true)
+                    .or_else(|| outside_record(&e, &root, output));
                 assert_eq!(any.map(|e| e.output.clone()), planned, "both lookups agree");
                 planned
             };
-            let old = line(&format!("{unmarked}/{REST}"));
+            let old = line_of("3.6.0", &format!("{unmarked}/{REST}"));
             if owner(&old, &outside).is_some() != told {
                 wrong.push(format!("{export:?}: the unmarked record"));
             }
@@ -1554,6 +1623,9 @@ mod tests {
             }
             // A drive's name can't be a folder's, so no file lies there.
             if !told {
+                if owner(&old, &inside).is_some() {
+                    wrong.push(format!("{export:?}: the unmarked record, inside"));
+                }
                 let relative = record_path(&root, &inside);
                 let both = line(&relative) + &line(&own);
                 if owner(&both, &inside).as_ref() != Some(&relative)
@@ -1565,6 +1637,28 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Note RL8: an old record whose path has a `textures` folder is still its own file's where nothing can lie beside the
+    /// output root.
+    #[test]
+    fn an_old_record_only_its_own_file_can_have_still_owns_it() {
+        let d = tempfile::tempdir().unwrap();
+        let export = d.path().join("textures/out");
+        let mut req = BatchRequest::new(vec![], export.clone(), Target::Cs);
+        let output = "a/textures/pbr/arch/x.dds";
+        let owns = |req: &BatchRequest| {
+            let line = serde_json::json!({
+                "schema": MANIFEST_SCHEMA, "output": output, "spelling": "exact", "engine_version": "3.6.0",
+            });
+            let entry = ManifestEntry::from_value(line, b"").unwrap();
+            let entries = [(output.to_owned(), entry)].into();
+            planned_record(&entries, req, &req.output_root.join(output)).is_some()
+        };
+        assert!(owns(&req), "a folder of mods");
+        req.output_root = export.join("textures/all");
+        req.export_root = Some(export);
+        assert!(!owns(&req));
     }
 
     /// Note PP: `record_path` stores an output outside `root` by its full path, and `written_subtype` finds it there.

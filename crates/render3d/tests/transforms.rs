@@ -182,8 +182,7 @@ fn furniture_shapes_sit_under_the_raised_node() {
     assert!((rad - lr).abs() < 0.01 * lr.max(1.0), "{rad} vs {lr}");
 }
 
-/// Identity node chains leave world == local exactly, so these fixtures draw as before (the skinned VS ignores
-/// World anyway).
+/// Identity node chains leave world == local exactly; a skin has the place of its skin data (Note KU).
 #[test]
 fn identity_chains_leave_world_equal_to_local() {
     let mut n = 0;
@@ -192,8 +191,12 @@ fn identity_chains_leave_world_equal_to_local() {
         "TestNifFile_Skinned_Dynamic_SE.nif",
         "TestNifFile_Optimize_LE_to_SE.nif",
     ] {
-        for s in parse(&fixture(f)).shapes {
-            assert_eq!(s.world, s.mesh.transform, "{f} {}", s.name);
+        let b = fixture(f);
+        let h = Header::parse(&b).unwrap();
+        for s in parse(&b).shapes {
+            let skin = nif::geom::skin_to_root(&h, &b, s.id.0 as usize).unwrap();
+            assert_eq!(skin.is_some(), s.material.skinned);
+            assert_eq!(s.world, skin.unwrap_or(s.mesh.transform), "{f} {}", s.name);
             n += 1;
         }
     }

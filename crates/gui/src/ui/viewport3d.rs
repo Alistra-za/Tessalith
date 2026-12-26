@@ -89,7 +89,7 @@ pub fn clock_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
         } else {
             (
                 "Play",
-                "Play the shader and alpha controllers and the particles",
+                "Play the moving parts, the shader and alpha controllers and the particles",
             )
         };
         if ui.button(label).on_hover_text(hover).clicked() {

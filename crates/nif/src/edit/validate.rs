@@ -421,7 +421,13 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
             let t = "Frequency ≤ 0 freezes the controller";
             push(Level::Warn, fld(block, Field::Frequency), t, None);
         }
-        if c.start > c.stop {
+        // The controllers of clips start at the largest float and stop at the smallest: the clips have the times.
+        let of_clips = matches!(
+            &*c.class,
+            "NiControllerManager" | "NiMultiTargetTransformController"
+        );
+        let no_time = of_clips && c.start == f32::MAX && c.stop == f32::MIN;
+        if c.start > c.stop && !no_time {
             push(
                 Level::Warn,
                 fld(block, Field::StartTime),

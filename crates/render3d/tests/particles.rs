@@ -596,6 +596,39 @@ fn nonsense_draws_nothing_or_little() {
     }
 }
 
+/// Note KU: the game doesn't draw a shape with the hidden flag, or below a node with it. A note names it.
+#[test]
+fn a_hidden_shape_isnt_drawn() {
+    let note = |name: &str| format!("{name}: not drawn, the file hides it (the Hidden flag)");
+    let hide = |b: &[u8], block: usize| {
+        let mut b = b.to_vec();
+        let at = nif::header::Header::parse(&b).unwrap().offsets[block] + 12;
+        assert_eq!(b[at..at + 4], 14u32.to_le_bytes());
+        b[at] |= 1;
+        render3d::parse(&b)
+    };
+    // The shape, and the node above it.
+    let shoe = scenes::heel_tri([0.0, 0.0, 5.0], 0.0);
+    let cache = common::shared_cache().to_path_buf();
+    let mut r = render3d::Renderer::with_source(render3d::ShaderSource::Bundled, cache).unwrap();
+    for block in [1, 0] {
+        let p = hide(&shoe, block);
+        assert_eq!(p.warnings, [note("Shoe")]);
+        assert_eq!(p.shapes.len(), 1, "the app still lists it");
+        assert_eq!(r.load_parsed_sync(&p, &|_| None).shapes, 0);
+        assert!(r.bounds().is_some());
+    }
+    // Shapes with an effect shader and particle systems are in no list.
+    let p = hide(&scenes::effect_tri(), 0);
+    assert_eq!(p.warnings, [note("Haze")]);
+    assert!(p.effects.is_empty() && p.skipped.len() == 1);
+    for block in [1, 0] {
+        let p = hide(&scenes::flame(false), block);
+        assert_eq!(p.warnings, [note("Flame")]);
+        assert!(p.effects.is_empty());
+    }
+}
+
 /// Note KP: heat haze is a lighting shape with the Refraction flag. The note names it, and the view is framed without
 /// it. Fire Refraction alone is an ordinary surface.
 #[test]
