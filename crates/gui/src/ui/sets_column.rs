@@ -2297,6 +2297,12 @@ pub fn draw(
             model.clear_sets_filter();
         }
     }
+    // Either button cleared the filter in this frame: what shows now decides where the list scrolls to (Note HP5).
+    let visible = if filtering && !model.sets_filter_active() {
+        model.visible_sets()
+    } else {
+        visible
+    };
     let blocked: std::collections::HashSet<String> = export_blocks(model)
         .iter()
         .map(|i| i.set_id.clone())

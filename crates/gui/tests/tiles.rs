@@ -208,3 +208,46 @@ fn two_long_suffixes_stay_apart_on_the_tiles() {
     let apart: std::collections::BTreeSet<_> = shown.iter().collect();
     assert_eq!(apart.len(), 6, "{shown:?}");
 }
+
+/// The card of set `i` of `support::many_sets`, whole inside the Sets column's view.
+fn card_shown(h: &Harness<'static, AppModel>, i: usize) -> bool {
+    let at = format!(", position {} of ", i + 1);
+    let r = h
+        .query_all_by_label_contains(&at)
+        .next()
+        .expect("a card or its stand-in")
+        .rect();
+    in_sets_column(h, r) && r.min.y > 60.0 && r.max.y < 800.0
+}
+
+/// T44 (Note HP5): both **Clear filter** buttons do what any other filter change does: the open set is scrolled to, and
+/// with none open the list starts at its top. Catches the cards that matched before kept at the top of the view.
+#[test]
+fn clear_filter_scrolls_to_the_open_set_or_the_top() {
+    let d = tempfile::tempdir().unwrap();
+    // The search, the set that is open, and the one that must show afterwards.
+    let cases = [
+        ("leaf004", Some(10), 10),
+        ("leaf004", Some(80), 80),
+        ("zzz", Some(80), 80),
+        ("zzz", None, 0),
+    ];
+    for (search, open, shows) in cases {
+        let mut m = many_sets(d.path(), 100);
+        match open {
+            Some(i) => {
+                let key = sdc_gui::model::sets::views(&m)[i].key.clone();
+                m.select_set(&key);
+            }
+            None => m.selection = sdc_gui::model::Selection::None,
+        }
+        m.sets_filter.search = search.into();
+        let mut h = harness(m);
+        h.run();
+        assert_eq!(h.state().visible_sets().is_empty(), search == "zzz");
+        h.get_by_label("Clear filter").click();
+        h.run();
+        assert!(!h.state().sets_filter_active(), "premise");
+        assert!(card_shown(&h, shows), "{search}, {open:?}");
+    }
+}
