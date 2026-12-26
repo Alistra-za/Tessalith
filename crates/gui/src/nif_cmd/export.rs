@@ -278,6 +278,16 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         return Ok((b.to_vec(), notes));
     }
     let g = read_graph(&h, b);
+    let mut take = HashSet::new();
+    for (block, key) in &keys {
+        if let Some([c, eye]) = wanted.get(block) {
+            let kinds = [("v", true), ("c", *c), ("eye", *eye)];
+            let kinds = kinds.iter().filter(|k| k.1);
+            take.extend(kinds.map(|k| format!("{key}_{}", k.0)));
+        }
+    }
+    let arrays = npz::read(npz, &|n| take.contains(n)).map_err(bad)?;
+    let arrays: HashMap<&str, &Array> = arrays.iter().map(|a| (&a.name[..], a)).collect();
     let mut values: HashMap<(u32, usize), Values> = HashMap::new();
     let mut changed = vec![];
     for (block, kinds) in wanted {
@@ -288,14 +298,13 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         let n = has.positions.len();
         let one = |kind: &str, shape: &[usize]| -> Result<Vec<f32>, String> {
             let name = format!("{key}_{kind}");
-            let a = npz::read(npz, &|n| n == name).map_err(bad)?.pop();
-            let a = a.ok_or_else(|| {
+            let a = arrays.get(&name[..]).ok_or_else(|| {
                 format!(
                     "the npz has no {name}, which shows that its values belong to these vertices"
                 )
             })?;
-            match a.data {
-                Data::F32(v) if a.shape == shape => Ok(v),
+            match &a.data {
+                Data::F32(v) if a.shape == shape => Ok(v.clone()),
                 Data::F32(_) => Err(format!(
                     "{name}: its shape is {:?}, wanted is {shape:?}",
                     a.shape
@@ -358,4 +367,75 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         }
     }
     Ok((bytes, notes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Every mesh below `SDC_MESHES` goes out and comes back as it was; an LE mesh and one without a shape that can be
+    /// exported are told.
+    #[test]
+    #[ignore = "needs SDC_MESHES"]
+    fn real_meshes_come_back_as_they_were() {
+        let root = PathBuf::from(std::env::var("SDC_MESHES").unwrap());
+        let sources = Sources::new(&Lookup::default()).unwrap();
+        let (files, _) = collect(&[root], true, &sources).unwrap();
+        let paths: Vec<PathBuf> = files.into_iter().map(|f| f.path).collect();
+        let start = std::time::Instant::now();
+        let (next, told) = (Mutex::new(paths.iter()), Mutex::new(vec![]));
+        // Files, arrays of colours, of eye data, bytes.
+        let sum = Mutex::new([0usize; 4]);
+        let slow = Mutex::new((0u128, String::new()));
+        let one = |p: &PathBuf| -> Result<(), String> {
+            let (b, at) = (std::fs::read(p).unwrap(), std::time::Instant::now());
+            let (npz, _, skipped) = arrays(&b)?;
+            let m = read_model(&b).map_err(|e| e.to_string())?;
+            let (back, _) = import(&b, &m, &npz)?;
+            let took = (at.elapsed().as_millis(), p.display().to_string());
+            let mut slow = slow.lock().unwrap();
+            if took > *slow {
+                *slow = took;
+            }
+            let count = |end: &str| {
+                let n = RefCell::new(0);
+                let see = |x: &str| {
+                    *n.borrow_mut() += usize::from(x.ends_with(end));
+                    false
+                };
+                npz::read(&npz, &see).unwrap();
+                n.into_inner()
+            };
+            let add = [1, count("_c"), count("_eye"), npz.len()];
+            let mut sum = sum.lock().unwrap();
+            (0..4).for_each(|i| sum[i] += add[i]);
+            match back == b {
+                false => Err("CHANGED".into()),
+                true if skipped.is_empty() => Ok(()),
+                true => Err(skipped.join("; ")),
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| loop {
+                    let Some(p) = next.lock().unwrap().next() else {
+                        return;
+                    };
+                    if let Err(e) = guarded(|| one(p)) {
+                        told.lock().unwrap().push(format!("{}: {e}", p.display()));
+                    }
+                });
+            }
+        });
+        let (sum, told) = (sum.into_inner().unwrap(), told.into_inner().unwrap());
+        println!("{} files, {sum:?}, {:?}", paths.len(), start.elapsed());
+        println!(
+            "slowest: {:?}; told {}:",
+            slow.into_inner().unwrap(),
+            told.len()
+        );
+        told.iter().take(40).for_each(|t| println!("{t}"));
+        assert!(sum[0] > 0 && !told.iter().any(|t| t.ends_with("CHANGED")));
+    }
 }

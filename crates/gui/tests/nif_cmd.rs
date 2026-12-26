@@ -94,6 +94,7 @@ fn paths(rows: &[Row]) -> Vec<String> {
             Row::Check { path, .. } | Row::Failed { path, .. } => path.clone(),
             Row::Diff { new, .. } => new.clone(),
             Row::Picture(p) => p.paths[0].clone(),
+            Row::Export { path, .. } => path.clone(),
             Row::Set { path, .. } | Row::Block { path, .. } | Row::Blocks { path, .. } => {
                 path.clone()
             }
@@ -457,6 +458,13 @@ fn every_row_makes_the_json_round_trip() {
     let named = set_one(&two, &["name=C"], both).1;
     assert_eq!(notes(&named).len(), 1);
     rows.push(named);
+    let (none, cancel) = (Lookup::default(), CancelToken::default());
+    let file = [d.path().join("two/a.nif")];
+    nif_cmd::export(&file, false, &none, &to, &cancel, &mut |r| rows.push(r)).unwrap();
+    assert!(matches!(
+        rows.last(),
+        Some(Row::Export { .. } | Row::Failed { .. })
+    ));
     assert!(rows.len() > 60);
     for r in rows {
         let text = serde_json::to_string(&r).unwrap();

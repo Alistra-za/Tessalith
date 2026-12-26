@@ -4,7 +4,7 @@ mod blocks;
 mod dump;
 pub mod export;
 mod files;
-mod npz;
+pub mod npz;
 mod out;
 mod read;
 mod render;

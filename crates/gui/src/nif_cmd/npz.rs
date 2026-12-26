@@ -180,12 +180,9 @@ fn directory(b: &[u8]) -> Option<Vec<Entry<'_>>> {
         let raw = b.get(at + 46..at + 46 + name)?;
         let local = n(42, 4)?;
         let l = b.get(local..local.checked_add(30)?)?;
-        let body = local + 30 + number(l, 26, 2)? + number(l, 28, 2)?;
-        if !l.starts_with(b"PK\x03\x04") || b.get(local + 30..body)?.get(..name)? != raw {
-            return None;
-        }
-        // The local name isn't longer either.
-        if number(l, 26, 2)? != name {
+        let named = local + 30..local + 30 + number(l, 26, 2)?;
+        let body = named.end + number(l, 28, 2)?;
+        if !l.starts_with(b"PK\x03\x04") || b.get(named)? != raw {
             return None;
         }
         let packed = body..body.checked_add(n(20, 4)?)?;
@@ -254,8 +251,8 @@ fn unpack(e: &Entry) -> Result<(Vec<usize>, Data), String> {
     if crc.sum() != e.crc {
         return Err("it is damaged".into());
     }
-    let four = || v.chunks_exact(4).map(|x| [x[0], x[1], x[2], x[3]]);
-    let eight = || v.chunks_exact(8).filter_map(|x| x.try_into().ok());
+    let four = || v.as_chunks().0.iter().copied();
+    let eight = || v.as_chunks().0.iter().copied();
     let turn = |shape: &[usize]| fortran && shape.len() > 1;
     let data = match descr.as_str() {
         "<f4" => Data::F32(four().map(f32::from_le_bytes).collect()),
@@ -268,8 +265,8 @@ fn unpack(e: &Entry) -> Result<(Vec<usize>, Data), String> {
         }
         _ => {
             let one = |t: &[u8]| -> Option<String> {
-                let c = t.chunks_exact(4).map(|x| [x[0], x[1], x[2], x[3]]);
-                let t: Option<String> = c.map(|x| char::from_u32(u32::from_le_bytes(x))).collect();
+                let c = t.as_chunks().0.iter();
+                let t: Option<String> = c.map(|x| char::from_u32(u32::from_le_bytes(*x))).collect();
                 Some(t?.trim_end_matches('\0').to_string())
             };
             let n = count.unwrap_or(0);
@@ -496,6 +493,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_changed_value_is_an_error() {
+        let mut b = FILES[0].to_vec();
+        let ones = 1f32.to_le_bytes();
+        let at = b.windows(4).position(|w| w == ones).unwrap();
+        b[at] = 1;
+        assert!(read(&b, &known).unwrap_err().contains("damaged"));
     }
 
     #[test]

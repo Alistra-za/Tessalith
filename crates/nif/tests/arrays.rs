@@ -161,6 +161,20 @@ fn le_values_are_the_blocks_own() {
     assert_eq!(a.colors.concat(), want("Vertex Colors"));
 }
 
+#[test]
+fn an_old_shape_leaves_out_triangles_past_its_vertices() {
+    let mut b = fixture("TestNifFile_Animated_LE.nif");
+    let whole = one(&b, 50).unwrap().triangles;
+    let raw: Vec<u8> = whole
+        .iter()
+        .flatten()
+        .flat_map(|i| (*i as u16).to_le_bytes())
+        .collect();
+    let at = find(&b, &raw);
+    b[at + 1] = 0xFF;
+    assert_eq!(one(&b, 50).unwrap().triangles, whole[1..]);
+}
+
 /// Vanilla SE files hold such shapes beside the new ones.
 #[test]
 fn an_old_shape_in_an_se_file() {

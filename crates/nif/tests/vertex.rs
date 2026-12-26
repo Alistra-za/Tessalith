@@ -252,8 +252,39 @@ fn a_shape_says_whether_it_has_the_channel() {
     let b = file(SKINNED);
     let red = Channel::Color([1, 1, 1]);
     assert!(!nif::edit::vertex::has(&b, 3, &red));
-    let new = change(&b, 3, red).unwrap();
+    let new = change(&b, 3, red.clone()).unwrap();
     assert!(nif::edit::vertex::has(&new, 3, &red));
     assert!(!nif::edit::vertex::has(&new, 9, &red));
     assert!(!nif::edit::vertex::has(&new, 3, &Channel::Eye(Eye::Sides)));
+}
+
+#[test]
+fn each_vertex_gets_its_own_value() {
+    let se = file("TestNifFile_Skinned_SE.nif");
+    let had = change(&se, 9, Channel::Color([1, 2, 3])).unwrap();
+    let of = |i: usize| [i as u8, (2 * i) as u8, (3 * i) as u8, 255 - i as u8];
+    let colors: Vec<[u8; 4]> = (0..136).map(of).collect();
+    for b in [&se, &had] {
+        let out = change(b, 9, Channel::Colors(colors.clone())).unwrap();
+        assert_eq!(mesh(&out, 9).colors, colors);
+        assert_eq!(rest(mesh(&out, 9)), rest(mesh(b, 9)));
+        assert_eq!(mesh(&out, 3), mesh(b, 3));
+    }
+    let dynamic = file("TestNifFile_Skinned_Dynamic_SE.nif");
+    let b = with_eyes(&dynamic, 3);
+    let eyes: Vec<f32> = (0..136).map(|i| i as f32 / 7.0).collect();
+    let out = change(&b, 3, Channel::Eye(Eye::Each(eyes.clone()))).unwrap();
+    assert_eq!(mesh(&out, 3).eye, eyes);
+}
+
+#[test]
+fn a_list_of_another_length_is_refused() {
+    let b = file("TestNifFile_Skinned_SE.nif");
+    for n in [0, 135, 137] {
+        let e = refused(change(&b, 3, Channel::Colors(vec![[0; 4]; n])));
+        assert!(
+            e.contains("136") && e.contains(&format!("values for {n}")),
+            "{e}"
+        );
+    }
 }

@@ -93,18 +93,14 @@ impl<'a> Block<'a> {
     }
 
     fn floats<const N: usize>(&self, name: &str) -> Vec<[f32; N]> {
-        rows(&floats(self.raw(field(&self.fields, name))))
+        let v = floats(self.raw(field(&self.fields, name)));
+        v.as_chunks().0.to_vec()
     }
 }
 
 fn floats(b: &[u8]) -> Vec<f32> {
-    let four = b.chunks_exact(4).map(|x| [x[0], x[1], x[2], x[3]]);
-    four.map(f32::from_le_bytes).collect()
-}
-
-fn rows<T: Copy + Default, const N: usize>(v: &[T]) -> Vec<[T; N]> {
-    let row = |x: &[T]| std::array::from_fn(|i| x[i]);
-    v.chunks_exact(N).map(row).collect()
+    let four = b.as_chunks().0;
+    four.iter().map(|x| f32::from_le_bytes(*x)).collect()
 }
 
 fn whole(m: &Mat3x4) -> Mat4 {
@@ -208,11 +204,10 @@ fn old_shape(h: &Header, b: &[u8], shape: u32) -> Result<ShapeArrays, String> {
     let n = positions.len();
     let mut uvs = d.floats::<2>("UV Sets");
     uvs.truncate(n);
-    let indices = d.raw(field(&d.fields, "Triangles")).chunks_exact(2);
-    let indices: Vec<i32> = indices
-        .map(|x| u16::from_le_bytes([x[0], x[1]]).into())
-        .collect();
-    let mut triangles = rows::<i32, 3>(&indices);
+    let indices = d.raw(field(&d.fields, "Triangles")).as_chunks().0;
+    let indices = indices.iter().map(|x| u16::from_le_bytes(*x).into());
+    let indices: Vec<i32> = indices.collect();
+    let mut triangles = indices.as_chunks::<3>().0.to_vec();
     triangles.retain(|t| t.iter().all(|i| (*i as usize) < n));
     let skin = match int(&s.fields, "Skin Instance").filter(|s| *s >= 0) {
         None => None,
@@ -220,10 +215,10 @@ fn old_shape(h: &Header, b: &[u8], shape: u32) -> Result<ShapeArrays, String> {
             let from = skin_blocks(h, b, i)?;
             let mut each = vec![];
             for (bone, f) in items(&from.1.fields, "Bone List").enumerate() {
-                for w in from.1.raw(field(f, "Vertex Weights")).chunks_exact(6) {
-                    let v = u16::from_le_bytes([w[0], w[1]]);
-                    let w = f32::from_le_bytes([w[2], w[3], w[4], w[5]]);
-                    each.push((usize::from(v), bone, w));
+                let of = from.1.raw(field(f, "Vertex Weights"));
+                for [v, v2, w @ ..] in of.as_chunks::<6>().0 {
+                    let v = u16::from_le_bytes([*v, *v2]);
+                    each.push((usize::from(v), bone, f32::from_le_bytes(*w)));
                 }
             }
             Some(skinned(h, &from, b, n, each)?)
@@ -261,8 +256,8 @@ fn skinned(
     vertices: usize,
     each: Vec<(usize, usize, f32)>,
 ) -> Result<SkinArrays, String> {
-    let named = s.raw(field(&s.fields, "Bones")).chunks_exact(4);
-    let named = named.map(|x| i32::from_le_bytes([x[0], x[1], x[2], x[3]]));
+    let named = s.raw(field(&s.fields, "Bones")).as_chunks().0.iter();
+    let named = named.map(|x| i32::from_le_bytes(*x));
     let name = |block: i32| {
         let net = crate::net::read_net(h, b, usize::try_from(block).ok()?).ok()?;
         h.string(net.name).map(lossy)

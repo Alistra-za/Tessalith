@@ -19,7 +19,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, RB, RC, RG
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE, RL
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG, RL
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS, KR
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI, RL, RA
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO, KU
@@ -30,7 +30,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
@@ -4379,3 +4379,19 @@ The owner approved it with the plans of 2026-12-26: a mesh had to be unpacked by
 - **KS6 `render` finds a packed mesh's textures** beside its archive, in it, then in `<name> - Textures.bsa`. With `data` or `mo2` only the load order counts.
 - Names are Windows-1252, as in the archive. A letter with an accent counts its case in an archive, not on disk. LE archives (version 104) are refused, as everywhere.
 - Tests: `nif_sources::*`, of which `real_archives_give_the_rows_of_the_extracted_files` (ignored) compares the game's archives with their extracted folder; `render_nif::a_packed_mesh_finds_its_textures`.
+
+## Note KR - NIF commands: export to npz, and colours back from one (owner, 2026-12-26)
+
+The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye data; positions, normals, UVs and weights are work for a 3D editor. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+- **KR1 `export` writes one `.npz` per NIF** at the same place below the output folder, which `numpy.load` opens without pickle. Equal input gives equal bytes. The reader and writer are our own on `flate2` (`nif_cmd::npz`), byte for byte what numpy writes for an array.
+- **KR2 The arrays** have the names the owner's scripts use. `<s>` is a shape's entry in `names`: its name with `\` as `/`, and `#` and the block number behind it when it has none or isn't the only one.
+  - `names`, `blocks`; `nodes`, `nodeparents` (index into `nodes`, -1 for none), `nodeworld`; `source`, the SHA-256 of the NIF.
+  - `<s>_v _uv _n _tan _bit _t _c _world _tex`, `<s>_eye`, and for a skin `<s>_W` (vertices x bones, dense), `_bones _skin2bone _root2skin _part`.
+- **KR3 Values are as stored,** float32 and int32, colours 0 to 1 with alpha last. No transform is applied; matrices are row by row, `p' = M[:3,:3] @ p + M[:3,3]`. `_world` is where a static shape stands; a skinned one follows its bones. The tangent runs along V and the bitangent along U, as the file names them. An array the shape lacks is left out.
+- **KR4 Weights come from the vertex records,** never from NiSkinData, which differs in one of twelve vanilla shapes. LE shapes have only NiSkinData, and no `_part`: their partitions count triangles in another order.
+- **KR5 `set --npz` takes `<s>_c` and `<s>_eye` alone.** `<s>_v` must be there and equal the mesh's vertices bit for bit: that proves that the values belong to them. Two shapes with the same vertices need the same values. What is as it was is left alone, so an export given back changes nothing.
+  - A mesh that changed since the export gets a note, not a refusal: the vertices are the proof.
+  - An LE mesh is refused, and so is a new value for a shape of the old kind (`NiTriShape`) in an SE file.
+- Known limits: two vertices at one place that are swapped in the npz go unnoticed; a shape made of strips and one without vertices are named and left out; at most 64 million values per array.
+- Tests: `nif` tests `arrays`, `vertex::each_vertex_gets_its_own_value`; `nif_npz::*`; `nif_cmd::npz::tests`, against files that numpy 2.5.3 wrote; `nif_cmd::export::tests::real_meshes_come_back_as_they_were` (ignored, `SDC_MESHES`): all 22,047 vanilla meshes in 11 s, 63,498 colour and 3,233 eye arrays, none changed.
