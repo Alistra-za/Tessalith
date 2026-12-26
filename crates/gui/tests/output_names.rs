@@ -731,3 +731,28 @@ fn a_packed_key_with_a_dot_in_its_base_takes_no_other_name() {
     let kept = p.effective_value(V2, "packing.fill.metallic");
     assert_eq!(kept, Some(json!(9)));
 }
+
+/// Note RU4: a set without a diffuse packs a map from another folder, whose role was set by hand: the packed file is
+/// beside that map with and without an output name.
+#[test]
+fn an_output_name_leaves_a_packed_file_in_its_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"b/gray_x.png\"]\nhelper.role = \"roughness\"\n";
+    let files = ["a/wall_ao.png", "b/gray.png", "b/gray_x.png"];
+    let mut m = textures_fixture(d.path(), &files, toml);
+    accept_drop(&mut m, "b/gray_x.png", "a/wall", DropChoice::Move).unwrap();
+    m.set_target(Target::Vanilla);
+    idle(&mut m);
+    complex_material(&mut m, "a/wall");
+    let packed = |m: &AppModel| {
+        let mut jobs = m.items.iter().filter_map(|i| i.job.as_ref());
+        let job = jobs.find(|j| j.pack.is_some()).expect("a packed output");
+        job.output.to_string_lossy().replace('\\', "/")
+    };
+    assert!(packed(&m).ends_with("/b/wall_m.dds"), "{}", packed(&m));
+    seed_output_name(&mut m, "a/wall", "maple");
+    assert!(packed(&m).ends_with("/b/maple_m.dds"), "{}", packed(&m));
+    m.set_output_name("a/wall", None).unwrap();
+    idle(&mut m);
+    assert!(packed(&m).ends_with("/b/wall_m.dds"), "{}", packed(&m));
+}

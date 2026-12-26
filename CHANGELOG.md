@@ -168,6 +168,7 @@
 - Fixed: when planning had failed after you moved a texture to another set, **Clear** on the slot it left could leave a set that shares the slot without a texture.
 - Fixed: after **Replace**, nothing said so when another file of the set filled the slot instead of the one you dropped, for example in a set with a `_msn` and a `_n`. A message now names both.
 - Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.
+- Fixed: in a set without a diffuse that has an old `output_name`, a packed file went to another folder than without the name when one of its maps came from another folder.
 
 ## 3.6.0
 

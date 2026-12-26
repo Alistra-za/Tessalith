@@ -3001,7 +3001,8 @@ impl<'a> DefaultOutputs<'a> {
             let first = self
                 .files
                 .get(first.to_string_lossy().replace('\\', "/").as_str())?;
-            // Note HS2: a joined helper's output is named after the set's member it stands in for.
+            // Note HS2: a joined helper's output is named after the set's member it stands in for, in the folder of the
+            // first source, where the engine writes it without a name (Note RU4).
             let stem = files_stem(job, pk.kind).to_lowercase();
             let named = |f: &&engine::discover::InputFile| {
                 virtual_stem(&f.rel, pk.kind).to_lowercase() == stem
@@ -3010,7 +3011,8 @@ impl<'a> DefaultOutputs<'a> {
                 .filter(named)
                 .or_else(|| members.iter().filter_map(|k| self.files.get(k)).find(named))
                 .unwrap_or(first);
-            virtual_input(anchor, pk.kind).output
+            let name = virtual_input(anchor, pk.kind).output;
+            (virtual_input(first, pk.kind).output).with_file_name(name.file_name()?)
         } else {
             self.files.get(&item.key)?.output.clone()
         })
