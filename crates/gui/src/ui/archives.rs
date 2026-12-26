@@ -27,6 +27,9 @@ pub const EMPTY_LINE: &str =
 pub const OPEN_BUTTON: &str = "Open archive…";
 /// The same button on the block a failed open leaves.
 pub const OPEN_ANOTHER: &str = "Open another…";
+/// Why a recent archive's link is off while a Create runs.
+pub const RECENT_WAITS: &str =
+    "Tessalith is still looking for this archive. You can open it after that, or once Create has ended.";
 /// What the page says while the reader opens the archive.
 pub const OPENING_TEXT: &str = "Reading the archive…";
 /// The filter box's accessible name.
@@ -278,6 +281,7 @@ fn browse_page(
     filter: &mut Option<String>,
 ) {
     let (recent, picking) = (&m.recent, m.picker.busy());
+    let creating = matches!(m.job, Job::Creating { .. });
     match &mut m.browse {
         Browse::Open(o) => {
             // Rule 2.1: the footer before the tree, so it spans the page.
@@ -300,7 +304,7 @@ fn browse_page(
             // Rule 2.6: the footer and the tree are not drawn; keep the ids after them where they were.
             ui.skip_ahead_auto_ids(2);
             egui::CentralPanel::default().show(ui, |ui| match other {
-                Browse::Empty => empty_state(ui, recent, picking, act),
+                Browse::Empty => empty_state(ui, recent, creating, picking, act),
                 Browse::Opening(_) => {
                     ui.label(OPENING_TEXT);
                 }
@@ -375,8 +379,15 @@ fn open_button(ui: &mut egui::Ui, text: &str, picking: bool, act: &mut Option<Ac
 }
 
 /// No archive yet (Note IN14): the drop target, Open archive…, what the page is for, then the recent archives, each
-/// as the file's name with its folder beside it.
-fn empty_state(ui: &mut egui::Ui, recent: &[RecentRow], picking: bool, act: &mut Option<Act>) {
+/// as the file's name with its folder beside it. While a Create runs (`creating`), `ArchivesModel::open` looks at the
+/// archive's folder on the window's thread, so a link whose archive may be on an offline share is off then.
+fn empty_state(
+    ui: &mut egui::Ui,
+    recent: &[RecentRow],
+    creating: bool,
+    picking: bool,
+    act: &mut Option<Act>,
+) {
     drop_block(ui, |ui| {
         ui.label(egui::RichText::new(DROP_HEADING).heading());
         ui.add_space(ui.spacing().item_spacing.y);
@@ -393,8 +404,14 @@ fn empty_state(ui: &mut egui::Ui, recent: &[RecentRow], picking: bool, act: &mut
                 let id = egui::Id::unique(("recent-archive", &row.path));
                 ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
                     ui.horizontal(|ui| {
-                        let link = ui.link(&row.name);
-                        if link.on_hover_text(row.path.to_string_lossy()).clicked() {
+                        let on = row.answered || !creating;
+                        let link = ui.add_enabled(on, egui::Link::new(&row.name));
+                        let link = if on {
+                            link.on_hover_text(row.path.to_string_lossy())
+                        } else {
+                            super::disabled_reason(link, RECENT_WAITS)
+                        };
+                        if link.clicked() {
                             *act = Some(Act::OpenRecent(row.path.clone()));
                         }
                         ui.add(

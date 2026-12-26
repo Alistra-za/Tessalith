@@ -4,7 +4,7 @@
 //! at the same way, once each when the Archives page shows; one that is gone leaves the list.
 use super::{AppModel, Dialog};
 use eframe::egui;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -51,6 +51,8 @@ pub struct RecentFolders {
     /// The number of the last look at each folder: an older one's answer sets no mark.
     asked: HashMap<PathBuf, u32>,
     faults: HashMap<PathBuf, Fault>,
+    /// The recent archives whose last look has answered.
+    answered: HashSet<PathBuf>,
     /// The one look whose answer opens a folder, by its number.
     opening: Option<(u32, PathBuf, Then)>,
     tx: Sender<(u32, PathBuf, Option<Fault>)>,
@@ -69,6 +71,7 @@ impl Default for RecentFolders {
         RecentFolders {
             asked: HashMap::new(),
             faults: HashMap::new(),
+            answered: HashSet::new(),
             opening: None,
             tx,
             rx,
@@ -94,6 +97,11 @@ impl RecentFolders {
 
     pub fn fault(&self, p: &Path) -> Option<&Fault> {
         self.faults.get(p)
+    }
+
+    /// Whether the last look at the recent archive `p` has answered, so another look won't wait long.
+    pub fn answered(&self, p: &Path) -> bool {
+        self.answered.contains(p)
     }
 
     /// The clicked folder that has not answered yet.
@@ -152,6 +160,7 @@ impl RecentFolders {
         self.opening = None;
         self.asked.remove(root);
         self.faults.remove(root);
+        self.answered.remove(root);
     }
 
     /// The question about the unsaved edits was taken back.
@@ -187,6 +196,7 @@ impl AppModel {
                 continue;
             }
             if fault != Some(Fault::Gone) {
+                self.recent_archives.answered.insert(p);
                 continue;
             }
             // A save that merges another window's list can bring it back: it is looked at again then.

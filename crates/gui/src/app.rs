@@ -797,6 +797,9 @@ impl eframe::App for SdcApp {
         }
         self.archives
             .set_recent(&self.model.settings.archives.recent);
+        for row in &mut self.archives.recent {
+            row.answered = self.model.recent_archives.answered(&row.path);
+        }
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
         if self.archives.take_close_ready() {

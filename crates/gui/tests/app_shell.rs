@@ -1156,6 +1156,42 @@ fn enter_opens_the_focused_recent_archive_as_one_above_it_goes() {
     assert_eq!(archive_shown(&h), Some(a));
 }
 
+/// While a Create runs, an open compares the archive's folder with the destination on the window's thread, which an
+/// offline share would hold up. So a recent archive opens then only after the look at it has answered.
+#[test]
+fn a_recent_archive_waits_for_its_look_while_a_create_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let bsa = small_archive(d.path());
+    let (mut h, started) = recent_archives_app(std::slice::from_ref(&bsa));
+    let (_, answer) = look_started(&started);
+    let name = bsa.file_name().unwrap().to_str().unwrap();
+    let off = |h: &app_harness::H| {
+        let link = h.get_by_label(name);
+        let node = link.accesskit_node();
+        node.is_disabled()
+            .then(|| node.description().unwrap_or_default())
+    };
+    assert_eq!(off(&h), None, "with no Create the open has its own thread");
+    let release = held_create(&mut h, d.path(), false);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Browse);
+    h.run_steps(2);
+    let why = sdc_gui::ui::archives::RECENT_WAITS;
+    assert_eq!(off(&h).as_deref(), Some(why));
+    h.get_by_label(name).click();
+    h.run_steps(3);
+    assert_eq!(archive_shown(&h), None, "a click opens nothing yet");
+    answer.send(true).unwrap();
+    h.state().model.recent_archives.wait_for_answers(1);
+    h.run_steps(1);
+    assert_eq!(off(&h), None, "in the frame that takes the answer");
+    h.get_by_label(name).click();
+    h.run_steps(3);
+    assert_eq!(archive_shown(&h), Some(bsa));
+    drop(release);
+}
+
 /// The project's edited document, as a test reads it.
 fn project_text(m: &AppModel) -> String {
     std::fs::read_to_string(m.root.as_ref().unwrap().join("sdc.toml")).unwrap_or_default()
