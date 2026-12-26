@@ -165,6 +165,7 @@
 - Fixed: **Duplicate the source for this set** could give the copy a name whose DDS another file already writes (`bar_n.tga` beside `bar_n.png`), so neither was converted.
 - Fixed: Undo of **Duplicate the source for this set** said it was done but left the copy in the folder when another program had it open. It now stops with the reason, and works once the file is free.
 - Fixed: with two `[[sets]]` entries for one set in `sdc-project.toml`, for example after a merge by hand, the export used the shader and output name of the last one, while the GUI showed and changed the first. The first one now counts everywhere.
+- Fixed: when planning had failed after you moved a texture to another set, **Clear** on the slot it left could leave a set that shares the slot without a texture.
 
 ## 3.6.0
 

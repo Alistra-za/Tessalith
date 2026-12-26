@@ -6439,3 +6439,67 @@ fn the_plan_reads_the_same_entry_of_a_doubled_id_as_the_card() {
     }
     assert!(wrong.is_empty(), "the plan takes: {wrong:#?}");
 }
+
+/// The plan of the last edit fails.
+fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            exit_code: 3,
+        }),
+    });
+    m.dialog = None;
+    assert!(!m.full_plan_pending(), "premise: no plan is out");
+}
+
+/// Note JN4 (B2-12): after a failed plan the documents say which files rock01 has, not the plan before it. Its normal
+/// has gone to odd, to no set, or come back from odd: a Clear of rock01's line then passes leaf on only while rock01 has
+/// no normal of its own to lend.
+#[test]
+fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file() {
+    type Edit = fn(&mut sdc_gui::model::AppModel, &str);
+    let to_odd: Edit = |m, normal| {
+        let out = m.drop_choice(normal, "landscape/odd", DropChoice::Move);
+        assert_eq!(out, DropOutcome::Joined);
+    };
+    let to_no_set: Edit = |m, normal| m.remove_member("landscape/rock01", normal).unwrap();
+    let back: Edit = |m, _| m.undo();
+    for (n, (first, then, lender)) in [
+        (None, to_odd, "landscape/rock02"),
+        (None, to_no_set, "landscape/rock02"),
+        (Some(to_odd), back, "landscape/rock01"),
+        (Some(to_no_set), back, "landscape/rock01"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = displaced_normal_chain(d.path());
+        let normal = key_of(&m, "rock01_normal.png");
+        if let Some(first) = first {
+            first(&mut m, &normal);
+            idle(&mut m);
+        }
+        m.hold_plan_results = true;
+        then(&mut m, &normal);
+        fail_the_plan(&mut m);
+        m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear)
+            .unwrap();
+        assert_eq!(borrow_of(&m, "landscape/rock01", 2), None);
+        let leaf = borrow_of(&m, "landscape/leaf", 2);
+        assert_eq!(leaf.as_deref(), Some(lender), "case {n}");
+        m.hold_plan_results = false;
+        m.replan();
+        idle(&mut m);
+        let views = set_views(&m);
+        assert!(
+            matches!(
+                view(&views, "landscape/leaf").slots.get(&SlotKind::Normal),
+                Some(SlotFill::Borrowed { from, .. }) if from == lender
+            ),
+            "case {n}"
+        );
+    }
+}

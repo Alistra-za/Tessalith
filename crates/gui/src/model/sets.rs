@@ -4295,10 +4295,48 @@ impl AppModel {
     /// slot number `n`: the sets sharing that slot from `v` read the file through that line, so dropping it passes
     /// them on there. `None` when `v` owns a file in that slot number or has no such line.
     fn passed_on(&self, v: &SetView, n: u8) -> Option<String> {
-        if self.own_slot_numbers(v).contains(&n) {
-            return None;
-        }
-        self.borrow_line(&v.id, n)
+        let owns = if self.plan_failed {
+            self.owns_by_documents(v, n)
+        } else {
+            self.own_slot_numbers(v).contains(&n)
+        };
+        (!owns).then(|| self.borrow_line(&v.id, n)).flatten()
+    }
+
+    /// `own_slot_numbers` after a failed plan: `line_wait` lets a Clear through then, and the sets of the last plan can be
+    /// older than the documents.
+    // shortcut: a file whose type changed since that plan counts with its old slot; upgrade if a plan that fails after a
+    // type change turns up.
+    fn owns_by_documents(&self, v: &SetView, n: u8) -> bool {
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return false;
+        };
+        let entries = doc.entries();
+        let names = |keys: &[String], k: &str| keys.iter().any(|f| path_key_matches(f, k));
+        let moved = |k: &str| {
+            (self.landed_membership.iter())
+                .any(|e| matches!(e, SetEdit::Move { file, .. } if path_key_matches(file, k)))
+        };
+        let in_set = |k: &String| {
+            if self.is_no_set(k) {
+                return false;
+            }
+            if let Some(e) = entries.iter().rfind(|e| names(&e.add, k)) {
+                return same_id(&e.id, &v.id);
+            }
+            let named = same_id(&auto_id(k), &v.id);
+            !entries.iter().any(|e| names(&e.remove, k))
+                && (named || v.members.contains(k) && !moved(k))
+        };
+        (self.items.iter())
+            .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
+            .any(|i| {
+                if i.kind == ItemKind::Packed {
+                    v.members.contains(&i.key)
+                } else {
+                    in_set(&i.key)
+                }
+            })
     }
 
     /// The set that set `id`'s own share line for slot `n` names.
