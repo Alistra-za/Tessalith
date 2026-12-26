@@ -4,7 +4,7 @@ use crate::command_check::{disk, saved};
 use crate::command_run::{age, older, records};
 use crate::export_mode::{copy_tree, window};
 use crate::file_outcomes::CASES;
-use crate::support::{self, idle_long};
+use crate::support::{self, exes::Started, idle_long};
 use engine::command_wire::{ExportResult, RunTotals};
 use engine::inventory::OutputState;
 use engine::outcome::{FileKind, FileState};
@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// A temp folder by its long name: a CI runner's `TEMP` can be a short path (`RUNNER~1`).
-fn long(d: &Path) -> PathBuf {
+pub(crate) fn long(d: &Path) -> PathBuf {
     let at = std::fs::canonicalize(d).unwrap();
     at.to_str().unwrap().strip_prefix(r"\\?\").unwrap().into()
 }
@@ -36,7 +36,7 @@ fn command(exe: &Path, at: &Path, app: &Path, args: &[&str]) -> Command {
     c
 }
 
-fn sdc(at: &Path, app: &Path, args: &[&str]) -> Command {
+pub(crate) fn sdc(at: &Path, app: &Path, args: &[&str]) -> Command {
     command(&support::exes::stage_exes().join("sdc.exe"), at, app, args)
 }
 
@@ -48,7 +48,7 @@ fn ended(o: std::process::Output) -> (i32, String, String) {
 
 /// The result of a `--json` run, whose exit code is that of the process.
 #[track_caller]
-fn result(o: std::process::Output) -> ExportResult {
+pub(crate) fn result(o: std::process::Output) -> ExportResult {
     let (code, out, err) = ended(o);
     let last = out
         .lines()
@@ -127,16 +127,16 @@ fn told_from(v: Value, at: &str) -> Value {
 
 /// Two copies of one project, `<at>/<side>/Mod/<name>`, each with `<at>/<side>/out` to export to: `w` is the window's and
 /// `h` the command's. Below `Mod`, because a project can be a `textures` folder or in one.
-struct Pair {
+pub(crate) struct Pair {
     _d: tempfile::TempDir,
-    at: PathBuf,
+    pub(crate) at: PathBuf,
     /// The project from the folder the first copy was made in.
     name: String,
 }
 
 impl Pair {
     /// The automatic choices are not saved, and the command's copy keeps the export folder of the project it was made from.
-    fn new(open: impl FnOnce(&Path) -> AppModel) -> Pair {
+    pub(crate) fn new(open: impl FnOnce(&Path) -> AppModel) -> Pair {
         let d = tempfile::tempdir().unwrap();
         let at = long(d.path());
         let first = at.join("made");
@@ -153,21 +153,24 @@ impl Pair {
         p
     }
 
-    fn root(&self, side: &str) -> PathBuf {
+    pub(crate) fn root(&self, side: &str) -> PathBuf {
         self.at.join(side).join("Mod").join(&self.name)
     }
 
-    fn out(&self, side: &str) -> PathBuf {
+    pub(crate) fn out(&self, side: &str) -> PathBuf {
         self.at.join(side).join("out")
     }
 
-    /// `sdc export`, started beside `Mod`, with relative folders.
-    #[track_caller]
-    fn export(&self, more: &[&str]) -> ExportResult {
+    /// `sdc export` of a side, started beside its `Mod`, with relative folders.
+    pub(crate) fn command(&self, side: &str, more: &[&str]) -> Command {
         let root = format!("Mod/{}", self.name);
         let args = [&["export", &root, "--json"], more].concat();
-        let at = self.at.join("h");
-        result(sdc(&at, &self.at.join("app"), &args).output().unwrap())
+        sdc(&self.at.join(side), &self.at.join("app"), &args)
+    }
+
+    #[track_caller]
+    pub(crate) fn export(&self, more: &[&str]) -> ExportResult {
+        result(self.command("h", more).output().unwrap())
     }
 
     /// The export folder of a side and the project's hash records, by path; of a manifest the last record of each file.
@@ -199,7 +202,7 @@ impl Pair {
 
     /// Both sides hold the same files with the same bytes.
     #[track_caller]
-    fn same(&self) {
+    pub(crate) fn same(&self) {
         let (theirs, ours) = (self.files("w"), self.files("h"));
         let names = |f: &BTreeMap<String, Vec<u8>>| f.keys().cloned().collect::<Vec<_>>();
         assert_eq!(names(&ours), names(&theirs), "left: the command's");
@@ -215,14 +218,14 @@ impl Pair {
     }
 
     /// The files an export made on a side, below its export folder and without Tessalith's own.
-    fn made(&self, side: &str) -> BTreeSet<String> {
+    pub(crate) fn made(&self, side: &str) -> BTreeSet<String> {
         let all = self.files(side).into_keys();
         let all = all.filter_map(|p| Some(p.strip_prefix("out/")?.to_string()));
         all.filter(|p| !p.contains("_sdc/")).collect()
     }
 
     /// Of paths in the command's export folder, those below it.
-    fn below<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) -> BTreeSet<String> {
+    pub(crate) fn below<'a>(&self, paths: impl Iterator<Item = &'a PathBuf>) -> BTreeSet<String> {
         let out = self.out("h");
         let below = |p: &PathBuf| {
             let p: PathBuf = p.components().collect();
@@ -333,7 +336,7 @@ fn case(kind: FileKind) -> impl FnOnce(&Path) -> AppModel {
     }
 }
 
-fn also(d: &Path) -> AppModel {
+pub(crate) fn also(d: &Path) -> AppModel {
     let mut m = support::projects::also::project(d);
     m.set_also_tick(AlsoTarget::Vanilla, true);
     m.set_also_tick(AlsoTarget::Cm, true);
@@ -519,7 +522,7 @@ fn outputs_of_an_older_version() {
 
 /// Waits until the program held at `<folder>/reached` is there.
 #[track_caller]
-fn reached(folder: &Path) {
+pub(crate) fn reached(folder: &Path) {
     let since = Instant::now();
     while !folder.join("reached").exists() {
         assert!(since.elapsed() < Duration::from_secs(120), "never reached");
@@ -561,12 +564,12 @@ fn a_window_beside_it() {
     idle_long(&mut m);
     let mut held = sdc(&at, &app, &args);
     held.env("SDC_TEST_HOLD", format!("convert:{}", hooks.display()));
-    let held = held.spawn().unwrap();
+    let mut held = Started::new(&mut held);
     reached(&hooks);
     support::export_through(&mut m);
     assert!(m.export.running.is_some(), "{}", m.status_line);
     std::fs::write(hooks.join("go"), "").unwrap();
-    let r = result(held.wait_with_output().unwrap());
+    let r = result(held.ended());
     idle_long(&mut m);
     assert!(m.export_finished() && r.run != RunTotals::None, "{r:#?}");
     assert_eq!(r.changed_on_disk, [root.join("sdc-project.toml")]);
@@ -596,13 +599,6 @@ fn a_window_beside_it() {
 /// `sdc` alone, one that is lost, and one that ends well.
 #[test]
 fn a_cancelled_export_ends_with_1() {
-    use std::os::windows::process::CommandExt;
-    const NEW_GROUP: u32 = 0x200;
-    const CTRL_BREAK: u32 = 1;
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
-    }
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
     let (app, hooks) = (at.join("app"), at.join("hooks"));
@@ -611,12 +607,10 @@ fn a_cancelled_export_ends_with_1() {
     let args = ["export", root.to_str().unwrap()];
     let mut c = sdc(&at, &app, &args);
     c.env("SDC_TEST_HOLD", format!("convert:{}", hooks.display()));
-    let child = c.creation_flags(NEW_GROUP).spawn().unwrap();
+    let mut held = Started::new(&mut c);
     reached(&hooks);
-    // SAFETY: it takes two numbers; the group is that of a child which has not been waited for.
-    let sent = unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK, child.id()) };
-    assert_ne!(sent, 0, "{}", std::io::Error::last_os_error());
-    let (code, out, err) = ended(child.wait_with_output().unwrap());
+    held.ctrl_break();
+    let (code, out, err) = ended(held.ended());
     assert_eq!((code, &*out), (1, ""), "{err}");
     assert!(err.contains("sdc: The export was cancelled"), "{err}");
     assert!(!at.join("out/textures").exists());

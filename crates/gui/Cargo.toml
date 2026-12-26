@@ -136,9 +136,9 @@ crc32fast.workspace = true
 lz4f.workspace = true
 rusqlite.workspace = true
 
-# `tests/headless.rs` reads the version resource of `tessalith.exe`.
+# `tests/headless.rs` reads the version resource of `tessalith.exe`; `tests/support/exes.rs` holds processes in a job.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "=0.61.2", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [lints]
 workspace = true

@@ -170,7 +170,7 @@ fn model(notes: &mut Vec<String>) -> Result<AppModel, String> {
 }
 
 /// `SDC_TEST_HOLD=<convert|finish|walk|result>:<folder>`: the export stops before that part, or with its result, with the
-/// process id in `<folder>/reached`, until `<folder>/go` exists or it is cancelled.
+/// process id in `<folder>/reached`, until `<folder>/go` exists or it is cancelled. After `<part>!` a cancel doesn't end it.
 #[cfg(feature = "test-hooks")]
 fn held() -> Option<(String, std::path::PathBuf)> {
     let v = std::env::var("SDC_TEST_HOLD").ok()?;
@@ -180,7 +180,7 @@ fn held() -> Option<(String, std::path::PathBuf)> {
 
 #[cfg(feature = "test-hooks")]
 fn wait(m: &AppModel) {
-    let (_, folder) = held().expect("SDC_TEST_HOLD");
+    let (place, folder) = held().expect("SDC_TEST_HOLD");
     // Whole once it is there.
     let part = folder.join("reached.part");
     std::fs::write(&part, std::process::id().to_string()).expect("SDC_TEST_HOLD's folder");
@@ -189,14 +189,17 @@ fn wait(m: &AppModel) {
         let mode = m.export_mode.as_ref();
         mode.is_some_and(|mode| mode.cancel.is_cancelled())
     };
-    while !folder.join("go").exists() && !cancelled() {
+    while !folder.join("go").exists() && (place.ends_with('!') || !cancelled()) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
 #[cfg(feature = "test-hooks")]
 fn hold(m: &mut AppModel) {
-    match held().as_ref().map(|(place, _)| place.as_str()) {
+    match held()
+        .as_ref()
+        .map(|(place, _)| place.trim_end_matches('!'))
+    {
         None | Some("result") => {}
         Some("convert") => m.before_export_worker = Some(wait),
         Some("finish") => m.before_finishers = Some(Box::new(wait)),

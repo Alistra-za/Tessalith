@@ -136,6 +136,8 @@ mod export_mode;
 mod export_parity;
 #[path = "../export_shell.rs"]
 mod export_shell;
+#[path = "../export_stops.rs"]
+mod export_stops;
 #[path = "../export_undecided.rs"]
 mod export_undecided;
 #[path = "../fast_replan.rs"]
