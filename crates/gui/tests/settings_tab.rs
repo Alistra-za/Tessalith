@@ -666,7 +666,59 @@ fn the_old_mode_can_be_picked_again_while_the_plan_is_out() {
     h.state_mut().undo();
     h.run_steps(3);
     assert_eq!(target(&h), None, "premise");
+    // The Mode that comes back is no edit, and the one that goes is.
+    let all = |h: &H| {
+        let (m, text) = (h.state(), h.state().project.as_ref().unwrap().text());
+        (text, m.history.undo.len(), m.history.redo.len())
+    };
+    let undone = all(&h);
+    pick_mode(&mut h, "vanilla", "cs");
+    assert_eq!(all(&h), undone);
     pick_mode(&mut h, "vanilla", "vanilla");
     land(&mut h);
     assert_eq!(h.state().target, Target::Vanilla);
+}
+
+/// While the plan of another edit is out, a pick of the Mode the project has anyway is no edit: from the built-in one, a
+/// user config and the project's preset. Catches a pick that counts because some plan is out, and so ends Redo.
+#[test]
+fn the_mode_in_effect_picked_again_behind_another_plan_is_no_edit() {
+    use engine::config::{RdoLevel, Target};
+    for (from, mode) in [("", "cs"), ("user", "vanilla"), ("preset", "vanilla")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        match from {
+            "user" => {
+                let file = d.path().join("user.toml");
+                std::fs::write(&file, "target = \"vanilla\"\n").unwrap();
+                m.user_config = Some(file);
+                m.replan();
+            }
+            "preset" => m.set_preset(Some("vanilla-quality".into())),
+            _ => {}
+        }
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        let mut h = harness(m, 1400.0);
+        open_from_header(&mut h);
+        h.state_mut().set_rdo(RdoLevel::Light);
+        settle(&mut h);
+        h.state_mut().hold_plan_results = true;
+        h.state_mut().undo();
+        h.run_steps(3);
+        let all = |h: &H| {
+            let (m, text) = (h.state(), h.state().project.as_ref().unwrap().text());
+            (text, m.history.undo.len(), m.history.redo.len())
+        };
+        let undone = all(&h);
+        assert!(undone.2 == 1 && !undone.0.contains("target"), "premise");
+        assert!(h.state().full_plan_pending(), "premise");
+        pick_mode(&mut h, mode, mode);
+        assert_eq!(all(&h), undone, "{from}");
+        let other = if mode == "cs" { "vanilla" } else { "cs" };
+        pick_mode(&mut h, mode, other);
+        assert_eq!(all(&h).1, undone.1 + 1, "{from}: the other one is");
+        h.state_mut().hold_plan_results = false;
+        settle(&mut h);
+        assert_ne!(h.state().target == Target::Cs, mode == "cs", "{from}");
+    }
 }

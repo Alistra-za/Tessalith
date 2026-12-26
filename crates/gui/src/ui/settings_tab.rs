@@ -200,14 +200,8 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
             "The project's target in sdc.toml is used before the preset's Target (sdc.exe does the same).",
         );
     });
-    // The Mode shown is the landed plan's: while one is out, only the document says which Mode is set.
-    let named = (model.project.as_ref()).and_then(crate::project::ProjectDoc::target);
-    let set = match named {
-        Some(t) => Some(t),
-        None => (!model.full_plan_pending()).then_some(model.target),
-    };
     // Note PV: while the Mode needs a choice, a click on the one shown is the choice.
-    picked.filter(|_| picked != set || model.choice_open(ChoiceId::Target))
+    picked.filter(|t| *t != model.mode_now() || model.choice_open(ChoiceId::Target))
 }
 
 /// The project's preset: the header's Preset menu (`header::preset_entries`), without Presets…. Off while sdc.toml
