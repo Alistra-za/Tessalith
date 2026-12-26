@@ -40,6 +40,11 @@ fn select_quotes_the_path_alone() {
             "D:/fée ünï/ロック.dds",
             "/select,\"D:\\fée ünï\\ロック.dds\"",
         ),
+        (
+            r"\\?\UNC\server\My Share\x.dds",
+            r#"/select,"\\server\My Share\x.dds""#,
+        ),
+        (r"\\?\C:\My Mods\x.dds", r#"/select,"C:\My Mods\x.dds""#),
     ] {
         let got = command_line(&ShellRequest::Reveal(file.into()));
         assert_eq!(got, OsString::from(line), "{file}");
@@ -56,9 +61,40 @@ fn open_quotes_the_folder() {
         (r"\\nas\mods\out dir\", r#""\\nas\mods\out dir""#),
         (r"\\nas\my mods\", r#""\\nas\my mods""#),
         (r"D:\", r"D:\"),
+        // The shell refuses every `\\?\` path (SHParseDisplayName answers E_INVALIDARG).
+        (r"\\?\UNC\server\My Share\", r#""\\server\My Share""#),
+        (
+            r"\\?\UNC\server\My Share\out, x",
+            r#""\\server\My Share\out, x""#,
+        ),
+        (r"\\?\C:\out dir", r#""C:\out dir""#),
+        (r"\\?\D:\", r"D:\"),
     ] {
         let got = command_line(&ShellRequest::Open(dir.into()));
         assert_eq!(got, OsString::from(line), "{dir}");
+    }
+}
+
+/// A program started as Explorer is gets `command_line` byte for byte; `Command::arg` would quote the whole of it.
+/// `cmd /c echo` answers with the rest of its own command line, so no Explorer window opens.
+#[cfg(windows)]
+#[test]
+fn the_started_program_gets_the_command_line_as_it_is() {
+    use std::os::windows::process::CommandExt;
+    for req in [
+        ShellRequest::Reveal(r"C:\My Mods\a, b.dds".into()),
+        ShellRequest::Open(r"C:\My Mods\out, x".into()),
+    ] {
+        let mut echo = std::process::Command::new("cmd.exe");
+        echo.raw_arg("/d /c echo");
+        let out = sdc_gui::model::shell::with_request(echo, &req)
+            .stdout(std::process::Stdio::piped())
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim_end(),
+            command_line(&req).to_str().unwrap()
+        );
     }
 }
 

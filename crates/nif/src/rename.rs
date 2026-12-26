@@ -1,7 +1,7 @@
 //! Renames shapes and nodes together with what names them in the same file (Note KD).
 use crate::blocks::{all_links, name_of, Refused};
 use crate::header::Header;
-use crate::schema::{self, is_a, leaves, read, Node, SetError};
+use crate::schema::{self, is_a, leaves, read, Links, Node, SetError};
 use crate::text::{lossy, win1252};
 use crate::write::NifDoc;
 use crate::NifError;
@@ -193,6 +193,41 @@ pub fn rename(b: &[u8], blocks: &[u32], new: &str) -> Result<Renamed, NameRefuse
         }
     }
     Ok(Renamed { bytes, notes })
+}
+
+/// A block that finds a shape or node by the name `name`, whatever its case, as a clip or a palette does, or a skin with one of `objects`.
+pub(crate) fn user_of(
+    h: &Header,
+    b: &[u8],
+    links: &[Links],
+    name: &[u8],
+    objects: &[usize],
+) -> Option<u32> {
+    // Many blocks can name one long string.
+    let is = |s: &[u8]| s.eq_ignore_ascii_case(name);
+    let strings: Vec<bool> = h.strings.iter().map(|s| is(s)).collect();
+    let named = |v: &Node| match &v.value {
+        schema::Value::Str(i) => usize::try_from(*i).is_ok_and(|i| strings.get(i) == Some(&true)),
+        schema::Value::Struct(v) => {
+            matches!(v.last().map(|v| &v.value), Some(schema::Value::Bytes(b)) if is(b))
+        }
+        _ => false,
+    };
+    let uses_it = |&i: &usize| {
+        if is_a(h.kind(i), "NiSkinInstance") {
+            let bones = links[i].refs.iter();
+            let mut bones = bones.filter(|r| r.field == "Bones" || r.field == "Skeleton Root");
+            return bones.any(|r| usize::try_from(r.to).is_ok_and(|t| objects.contains(&t)));
+        }
+        if !GO_BY_NAME.iter().any(|k| is_a(h.kind(i), k)) {
+            return false;
+        }
+        let nodes = read(h, b, i, usize::MAX).unwrap_or_default();
+        let mut places = vec![];
+        uses(&nodes, "", &mut places);
+        places.iter().any(|p| named(p.name))
+    };
+    (0..links.len()).find(uses_it).map(|i| i as u32)
 }
 
 /// A place that holds the name of a shape or node.

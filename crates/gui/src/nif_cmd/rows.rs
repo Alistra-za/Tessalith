@@ -75,6 +75,15 @@ pub enum Row {
         /// The errors the change adds.
         findings: Vec<Finding>,
     },
+    /// One NIF as arrays.
+    Export {
+        path: String,
+        out: String,
+        state: SetState,
+        shapes: Vec<ExportShape>,
+        /// Shapes that are not in it, and why.
+        skipped: Vec<String>,
+    },
     /// One picture of `render`.
     Picture(Box<PictureRow>),
     /// A file or folder that couldn't be done; the others go on.
@@ -82,6 +91,15 @@ pub enum Row {
         path: String,
         why: String,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportShape {
+    /// What its arrays are called: `<name>_v` and so on.
+    pub name: String,
+    pub block: u32,
+    pub vertices: usize,
+    pub triangles: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

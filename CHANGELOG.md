@@ -7,6 +7,7 @@
 - The 3D view draws shapes with an effect shader: smoke, haze, glow and flame, standing still. Turn them off with **Effects** in **View ▾**; that hides particles too.
 - Fixed: in the 3D view the parts of some clothes and armour stood apart, for example a hood above its mask or shoes above the ankles. They now stand together, as in game.
 - The 3D view no longer shows shapes that the mesh file hides (the *Hidden* flag), as in game. A note names them.
+- Fixed: the 3D view showed nothing of a few skinned meshes from mods, which keep an empty copy of their vertices beside the real ones.
 - Fixed: the 3D view left out heads and eyes with the TruePBR flag, and skinned meshes with the *Projected UV* flag.
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
@@ -171,6 +172,11 @@
 - Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
 - Fixed: **Sort: Status** listed textures that are in no set among the undecided ones and those with warnings.
 - Fixed: **Open in Textures** was missing for a DDS of the open folder that is kept as it is.
+- Fixed: after another folder was chosen in the **Pack…** dialog, **Name** and **Destination** stayed those of the first one, so one mod could be packed over another mod's archives. Both now follow the folder, unless you changed them.
+- Fixed: **Pack…** replaced the archives of an earlier pack without a question. It now lists them and asks first when the Name or Destination isn't the folder's own default. Packing the same folder again with both defaults asks nothing, and `sdc pack` works as before.
+- Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.
+- Fixed: **Open folder…** froze the window, for a minute or more, when the last project was on a network drive that doesn't answer. The window now keeps working, and the file dialog opens after about 2 seconds without that start folder.
+- Fixed: **Used by** kept the list and the alpha marks of a texture's old file name after its output got a new one.
 
 ## 3.6.0
 
