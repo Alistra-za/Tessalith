@@ -1074,6 +1074,12 @@ const LAST_SHA: &str = "last_json_sha256";
 
 /// Flatten a table into `prefix.key` paths; values only (nested tables recurse).
 fn flatten(t: &dyn TableLike, prefix: &str, out: &mut Settings) {
+    use crate::pgp::schema::{spec, KeyKind};
+    // Note NW10: a colour without channels is a value the writer leaves out, not an unset one.
+    let colour = |k: &str| spec(k).is_some_and(|s| matches!(s.kind, KeyKind::Rgb | KeyKind::Rgba));
+    if t.is_empty() && colour(prefix) {
+        out.insert(prefix.to_string(), Json::Object(Default::default()));
+    }
     for (k, item) in t.iter() {
         let path = if prefix.is_empty() {
             k.to_string()
