@@ -631,6 +631,7 @@ fn nothing_moves_in_real_meshes() {
                 Note::NameTwice(_) => "name",
                 Note::Stays { .. } => "collision stays",
                 Note::Skinned(_) => "skinned",
+                Note::Told(_) => "told",
             })
             .collect();
         kinds.dedup();
