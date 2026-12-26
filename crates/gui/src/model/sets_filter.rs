@@ -25,12 +25,13 @@ pub enum Part {
     Shader(Shader),
 }
 
-/// A copy of `f` with `p` switched on: the filter a click on that part would leave (the parts combine with AND).
+/// A copy of `f` with `p` switched on: the filter a click on that part leaves (the parts combine with AND). No set is
+/// ready and not ready, so each of the two switches the other off (Note RJ11).
 pub fn with_part(f: &SetsFilter, p: Part) -> SetsFilter {
     let mut f = f.clone();
     match p {
-        Part::Attention => f.attention = true,
-        Part::Ready => f.ready = true,
+        Part::Attention => (f.attention, f.ready) = (true, false),
+        Part::Ready => (f.attention, f.ready) = (false, true),
         Part::NoJson => f.no_json = true,
         Part::Shader(s) => f.shader = Some(s),
     }

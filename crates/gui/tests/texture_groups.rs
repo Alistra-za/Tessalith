@@ -2007,6 +2007,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                         analysis: None,
                         retype: sdc_gui::model::format_rule::Retype::No,
                         mips: None,
+                        floor_stop: None,
                         ack_off: None,
                     };
                     let mut acts = vec![];
@@ -3029,6 +3030,7 @@ fn bulk_row(
         total: 2,
         formats_differ: false,
         option_reach: vec![],
+        floor_stop: None,
     }
 }
 
@@ -4175,20 +4177,353 @@ fn changed_follows_the_resets_on_both_panels() {
     assert_eq!(resets(&h), 0, "no bulk row reaches a texture, so no ↺");
 }
 
-/// Press `label` the way a pointer does: settle on it first, because egui hit-tests against the previous frame.
-fn press_green(h: &mut Harness<'static, AppModel>, label: &str) {
-    h.get_by_label(label).hover();
+/// The Green direction row's dropdown (Note RJ18).
+fn green_row<'a>(h: &'a Harness<'_, AppModel>) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::ComboBox, "Green direction")
+}
+
+/// Picks `entry` in the Green direction row and waits for its plan.
+fn pick_green(h: &mut Harness<'static, AppModel>, entry: &str) {
+    green_row(h).click();
     h.run();
-    h.get_by_label(label).click();
+    h.get_by_role_and_label(Role::Button, entry).click();
     h.run();
     assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     h.run();
 }
 
-/// Note NS8: on one texture "Treat as DirectX" writes DirectX, as the bulk button does, so it beats an OpenGL that a
+/// The Green direction row's ↺, by the name a screen reader says.
+fn green_reset<'a>(h: &'a Harness<'static, AppModel>) -> Option<egui_kittest::Node<'a>> {
+    h.query_by_label("Reset Green direction")
+}
+
+/// Note RJ18 (owner): a normal has its green direction under Format with nothing set and no check message, a vanilla one
+/// and a PBR one; a model-space normal and a colour map have none. A pick flips and is one undo step, ↺ takes it back.
+/// Catches a row that waits for a message, one drawn for every normal, and a pick that writes the default as well.
+#[test]
+fn a_normal_always_has_its_green_direction() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.decide("g/b_n.png", Answer::Subtype(Subtype::PbrNormal));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut h = harness(m, 1280.0, 800.0);
+    for k in ["g/a_n.png", "g/b_n.png"] {
+        let m = h.state_mut();
+        let job = m.item(k).unwrap().job.as_ref().unwrap();
+        assert!(
+            job.warnings.iter().all(|w| w.code != Code::InGreenUnstated)
+                && m.check_warnings(k).is_empty(),
+            "premise: {k} has no message about its green"
+        );
+        m.select_item(k);
+        h.run();
+        let (format, green) = (
+            h.get_by_role_and_label(Role::ComboBox, "Format").rect(),
+            green_row(&h).rect(),
+        );
+        assert_eq!(green.left(), format.left(), "{k}");
+        assert_eq!(green.width(), format.width(), "{k}");
+        let gap = green.top() - format.bottom();
+        assert!((0.0..12.0).contains(&gap), "{k}: {gap} px under Format");
+        h.get_by_label("Help: Green direction");
+        assert_eq!(green_row(&h).value().as_deref(), Some("DirectX"), "{k}");
+        assert!(
+            green_reset(&h).is_none(),
+            "{k}: nothing of its own to reset"
+        );
+
+        let steps = h.state().history.undo.len();
+        pick_green(&mut h, "OpenGL (flip green)");
+        assert_eq!(green_of(h.state(), k), Some(json!("opengl")));
+        let flips = |h: &Harness<'static, AppModel>| {
+            let job = h.state().item(k).unwrap().job.as_ref().unwrap();
+            job.profile.channels.flip_green
+        };
+        assert!(flips(&h), "{k}");
+        assert_eq!(h.state().history.undo.len(), steps + 1);
+        green_reset(&h).expect("the ↺").click();
+        h.run();
+        assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+        h.run();
+        assert_eq!(green_of(h.state(), k), None);
+        assert!(!flips(&h), "{k} after ↺");
+    }
+    for k in ["g/c_msn.png", "g/plain.png"] {
+        h.state_mut().select_item(k);
+        h.run();
+        h.get_by_role_and_label(Role::ComboBox, "Format");
+        assert!(
+            h.query_by_label("Green direction").is_none(),
+            "{k} has no green to turn"
+        );
+    }
+}
+
+/// Note RJ18: the row waits as Format does, while a plan runs and while sdc.toml can't be edited. Catches a row drawn
+/// outside the disabled rows.
+#[test]
+fn the_green_direction_waits_as_format_does() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.select_item("g/a_n.png");
+    m.hold_plan_results = true;
+    m.set_field("g/a_n.png", "resize", json!("half"));
+    assert!(m.fix_off().is_some(), "premise: a plan is out");
+    let h = harness(m, 1280.0, 800.0);
+    let both_off = |h: &Harness<'static, AppModel>, on: bool| {
+        for l in ["Format", "Green direction"] {
+            let c = h.get_by_role_and_label(Role::ComboBox, l);
+            assert_eq!(c.accesskit_node().is_disabled(), !on, "{l}");
+        }
+    };
+    both_off(&h, false);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
+    both_off(&h, true);
+    support::make_unusable(h.state_mut());
+    let why = h.state().toml_read_only_reason().expect("premise");
+    h.run();
+    both_off(&h, false);
+    support::instant_tips(&h.ctx);
+    green_row(&h).hover();
+    h.run_steps(4);
+    h.get_by_label_contains(&why);
+}
+
+/// CODING_STANDARDS, "The fast re-plan keeps what the full plan keeps": a normal that becomes a diffuse loses the row, and
+/// one that a diffuse becomes gets it, after either plan alone.
+#[test]
+fn the_green_direction_follows_the_type_through_each_plan_alone() {
+    for fast in [true, false] {
+        for (key, to, normal) in [
+            ("g/a_n.png", Subtype::Diffuse, false),
+            ("g/plain.png", Subtype::Normal, true),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = normals_and_others(d.path());
+            m.select_item(key);
+            m.hold_plan_results = true;
+            let mut h = harness(m, 1280.0, 800.0);
+            let there = |h: &Harness<'static, AppModel>| {
+                h.query_by_role_and_label(Role::ComboBox, "Green direction")
+                    .is_some()
+            };
+            assert_eq!(there(&h), !normal, "premise: {key}");
+            h.state_mut().decide(key, Answer::Subtype(to));
+            support::land_alone(h.state_mut(), fast);
+            h.run();
+            assert_eq!(there(&h), normal, "{key}, fast {fast}");
+        }
+    }
+}
+
+/// Note RJ18: in a small window, with the panel scrolled by the wheel, real clicks pick the direction and take it back.
+/// Catches a control the floating scroll bar takes the click of.
+#[test]
+fn the_green_direction_works_in_a_small_window() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.select_item("g/a_n.png");
+    support::open_texture_groups(&mut m);
+    let mut h = harness(m, 960.0, 600.0);
+    h.run();
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    let top = green_row(&h).rect().top();
+    let up = h
+        .get_by_role_and_label(Role::ComboBox, "Format")
+        .rect()
+        .top();
+    let band = (centre.top(), up);
+    support::wheel_to(&mut h, centre.center(), band, "Green direction", |h| {
+        Some(green_row(h).rect())
+    });
+    assert!(green_row(&h).rect().top() < top, "premise: it scrolled");
+    pick_green(&mut h, "OpenGL (flip green)");
+    assert_eq!(green_of(h.state(), "g/a_n.png"), Some(json!("opengl")));
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    assert_eq!(green_of(h.state(), "g/a_n.png"), None);
+}
+
+/// Note RJ18: DirectX picked over the DirectX that is only assumed is the user's own answer, so it is written, with its
+/// ↺; picked again it changes nothing. Catches a dropdown that drops every pick equal to what it shows.
+#[test]
+fn a_directx_pick_over_the_assumed_one_is_written() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
+    assert_eq!(green_row(&h).value().as_deref(), Some("DirectX"));
+    pick_green(&mut h, "DirectX");
+    assert_eq!(green_of(h.state(), "g/a_n.png"), Some(json!("directx")));
+    let steps = h.state().history.undo.len();
+    pick_green(&mut h, "DirectX");
+    assert_eq!(h.state().history.undo.len(), steps, "nothing to change");
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    assert_eq!(green_of(h.state(), "g/a_n.png"), None);
+    assert!(green_reset(&h).is_none());
+}
+
+/// Notes RJ18, PU11: the ↺ is there when it has something to take back: a convention in the table a reset clears. Here it
+/// is in the entry without the extension, beside one with it. Catches a mark read from where the plan got its value.
+#[test]
+fn the_green_reset_shows_only_where_it_clears_something() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"g/a_n\"]\nchannels.green_convention = \"opengl\"\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
+    let mut m = normals_in(d.path(), Some(toml), false);
+    assert_eq!(green_read(&m, "g/a_n.png"), GreenConvention::Opengl);
+    m.select_item("g/a_n.png");
+    let mut h = harness(m, 1280.0, 800.0);
+    let opengl = "OpenGL (flip green)";
+    assert_eq!(green_row(&h).value().as_deref(), Some(opengl));
+    assert!(green_reset(&h).is_none(), "nothing of its own to clear");
+    pick_green(&mut h, "DirectX");
+    assert_eq!(green_row(&h).value().as_deref(), Some("DirectX"));
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    assert_eq!(green_row(&h).value().as_deref(), Some(opengl));
+    assert!(green_reset(&h).is_none());
+}
+
+/// Note RJ18: a `flip_green` that a setting forces decides whatever the convention says (CFG-GREEN-CONFLICT), so the row
+/// shows the flip and takes no pick from the start, also where the two agree now; the bulk row's label reads the flip
+/// too, and its buttons still write (LQ13). Catches a row off only once a pick has contradicted the flip, a label that
+/// reads the convention, and a row off where the convention itself brought the flip.
+#[test]
+fn a_forced_flip_decides_the_green_direction() {
+    use GreenConvention::{Directx, Opengl};
+    for (channels, forced, shown) in [
+        ("flip_green = false", true, Directx),
+        (
+            "flip_green = false, green_convention = 'opengl'",
+            true,
+            Directx,
+        ),
+        ("flip_green = true", true, Opengl),
+        (
+            "flip_green = true, green_convention = 'opengl'",
+            true,
+            Opengl,
+        ),
+        ("green_convention = 'opengl'", false, Opengl),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = format!("[[rules]]\nmatch = {{ subtypes = ['normal'] }}\noverrides = {{ channels = {{ {channels} }} }}\n");
+        let mut m = normals_in(d.path(), Some(&toml), false);
+        m.select_item("g/a_n.png");
+        let mut h = harness(m, 1280.0, 800.0);
+        let c = green_row(&h);
+        let (value, bulk) = match shown {
+            Directx => ("DirectX", "Green: DirectX"),
+            Opengl => ("OpenGL (flip green)", "Green: OpenGL"),
+        };
+        assert_eq!(c.value().as_deref(), Some(value), "{channels}");
+        assert_eq!(c.accesskit_node().is_disabled(), forced, "{channels}");
+        let why = h.query_all_by_label("set by channels.flip_green");
+        assert_eq!(why.count() > 0, forced, "{channels}");
+        let keys = select(h.state_mut(), &["g/a_n.png", "g/b_n.png"]);
+        h.run();
+        h.get_by_label(bulk);
+        let hover = h.state_mut().bulk_view().green.hover.clone();
+        let line = "set by channels.flip_green on 2 of 2";
+        assert_eq!(hover.contains(line), forced, "{channels}: {hover}");
+        if forced {
+            let to = if shown == Directx { Opengl } else { Directx };
+            assert_eq!(h.state_mut().decide_many_green(&keys, to), Ok(2));
+            assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+            h.run();
+            assert_eq!(green_of(h.state(), "g/b_n.png"), Some(json!(to)));
+            h.get_by_label(bulk);
+        }
+    }
+}
+
+/// Note RJ18: the row fits where Format does: the centre at 960 and 1100 px, the settings beside the picture and the
+/// settings window. With OpenGL set, so the ↺ is there too. Catches a row left out of the strip and one wider than it.
+#[test]
+fn the_green_direction_fits_every_surface() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.select_item("g/a_n.png");
+    m.decide("g/a_n.png", Answer::Green(GreenConvention::Opengl));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut h = harness(m, 1280.0, 800.0);
+    for w in [960.0, 1100.0] {
+        h.set_size(egui::vec2(w, 800.0));
+        h.run_steps(4);
+        let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+        for r in [green_row(&h).rect(), green_reset(&h).expect("the ↺").rect()] {
+            assert!(centre.contains_rect(r), "{w}: {r:?} in {centre:?}");
+        }
+    }
+    // The strip beside the picture, its last column held by a ↺ on both rows: one past the edge scrolls it sideways.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    m.decide("g/a_n.png", Answer::Green(GreenConvention::Opengl));
+    m.set_format("g/a_n.png", Format::Rgba8, ColorTag::Unorm);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.expand("g/a_n.png");
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let h = harness(m, 1600.0, 800.0);
+    let strip = support::panel(&h.ctx, "preview-settings");
+    let format = h.get_by_role_and_label(Role::ComboBox, "Format").rect();
+    let green = green_row(&h).rect();
+    assert_eq!(green.x_range(), format.x_range(), "strip");
+    assert!(strip.contains_rect(green), "{green:?} in {strip:?}");
+    let mut resets: Vec<egui::Rect> = h
+        .query_all_by_label("↺")
+        .map(|n| n.rect())
+        .filter(|r| strip.contains(r.center()))
+        .collect();
+    assert_eq!(resets.len(), 1, "Format's ↺");
+    resets.push(green_reset(&h).expect("the ↺").rect());
+    for r in resets {
+        assert!(
+            green.right() <= r.left() && r.right() <= strip.right(),
+            "strip: ↺ {r:?} beside {green:?} in {strip:?}"
+        );
+    }
+    // The settings window beside the 3D view.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = normals_and_others(d.path());
+    let set = m.item("g/a_n.png").and_then(|i| i.set_key.clone());
+    m.pick_card_picture(SetTarget::Key(set.expect("its set")), "g/a_n.png");
+    m.settings.set_view_3d = true;
+    let state = sdc_gui::ui::State {
+        set3d: sdc_gui::model::set_preview::SetPreview::new(
+            None,
+            sdc_gui::model::set_preview::DEFAULT_CAP,
+        ),
+        ..Default::default()
+    };
+    let mut h = Harness::builder()
+        .with_context_setup(install_fonts)
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, (m, s): &mut (AppModel, sdc_gui::ui::State)| sdc_gui::ui::draw_with(ui, m, s),
+            (m, state),
+        );
+    h.run_steps(6);
+    let id = sdc_gui::ui::set_preview::settings_window_id();
+    let win = h.ctx.memory(|m| m.area_rect(id)).expect("the window");
+    let green = h
+        .get_by_role_and_label(Role::ComboBox, "Green direction")
+        .rect();
+    assert!(win.contains_rect(green), "{green:?} in {win:?}");
+}
+
+/// Notes NS8, RJ18: DirectX picked on one texture writes DirectX, as the bulk button does, so it beats an OpenGL that a
 /// `[[rules]]` entry gives (a Clear would leave it).
 #[test]
-fn treat_as_directx_on_one_texture_writes_directx_over_a_rule_opengl() {
+fn a_directx_pick_on_one_texture_beats_a_rule_opengl() {
     let d = tempfile::tempdir().unwrap();
     let mut m = normals_in(
         d.path(),
@@ -4206,8 +4541,12 @@ fn treat_as_directx_on_one_texture_writes_directx_over_a_rule_opengl() {
     m.select_item("g/a_n.png");
     let mut h = harness(m, 1280.0, 800.0);
     h.run();
-    h.get_by_label("Green: OpenGL (flipped)");
-    press_green(&mut h, "Treat as DirectX");
+    assert_eq!(
+        green_row(&h).value().as_deref(),
+        Some("OpenGL (flip green)")
+    );
+    h.get_by_label_contains("from rule ");
+    pick_green(&mut h, "DirectX");
     let m = h.state();
     assert_eq!(green_of(m, "g/a_n.png"), Some(json!("directx")));
     assert_eq!(green_read(m, "g/a_n.png"), GreenConvention::Directx);
@@ -4314,11 +4653,12 @@ fn copy_settings_writes_no_green_while_a_plan_runs() {
     );
 }
 
-/// Note NS8: an own DirectX shows as set here, and Clear removes it.
+/// Notes NS8, RJ18: an own DirectX reads as the texture's own on the row, its ↺ clears it, and the check's guess stands
+/// under the row once.
 #[test]
 fn an_explicit_directx_shows_and_clears() {
     let d = tempfile::tempdir().unwrap();
-    // A bumpy map stored OpenGL: CHK-GREEN-GUESS fires beside the user's DirectX, and Clear must stay.
+    // A bumpy map stored OpenGL: CHK-GREEN-GUESS fires beside the user's DirectX.
     let r = d.path().join("textures/g");
     std::fs::create_dir_all(&r).unwrap();
     image::RgbImage::from_fn(64, 64, |x, y| {
@@ -4344,11 +4684,16 @@ fn an_explicit_directx_shows_and_clears() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     let mut h = harness(m, 1280.0, 800.0);
     h.run();
-    h.get_by_label("Treat as OpenGL (flip green)");
-    h.get_by_label("Green: DirectX (set here)");
-    press_green(&mut h, "Clear");
+    assert_eq!(green_row(&h).value().as_deref(), Some("DirectX"));
+    let guess = h.get_by_label("Looks OpenGL (curl test)").rect();
+    let row = green_row(&h).rect();
+    assert!(guess.top() >= row.bottom() && guess.top() < row.bottom() + 12.0);
+    green_reset(&h).expect("the ↺").click();
+    h.run();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
     assert_eq!(green_of(h.state(), "g/a_n.png"), None);
-    assert!(h.query_by_label_contains("set here").is_none());
+    assert!(green_reset(&h).is_none());
 }
 
 /// LQ5: a texture selected while a plan is pending draws its last job, which may not have the plan's problems yet; the

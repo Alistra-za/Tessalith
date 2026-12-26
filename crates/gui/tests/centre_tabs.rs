@@ -213,9 +213,18 @@ fn the_tab_strip_keeps_later_auto_ids() {
     assert_eq!(next_id(false), next_id(true));
 }
 
-/// A leaf with two edited fields (Note JI3: both in the texture panel): its rows carry a hint and a ↺ each.
+/// A leaf with two edited fields (Note JI3: both in the texture panel): its rows carry a hint and a ↺ each. It is large
+/// enough for Half to make it smaller: under the size floor the Resize row's hint is the reason (Note RJ16).
 fn edited_leaf(dir: &std::path::Path) -> AppModel {
     let mut m = opened(dir);
+    let leaf = m.root.as_ref().unwrap().join("landscape/leaf.png");
+    let large =
+        image::open(&leaf)
+            .unwrap()
+            .resize_exact(1024, 1024, image::imageops::FilterType::Nearest);
+    large.save(&leaf).unwrap();
+    m.replan();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     open_texture_groups(&mut m); // groups default to closed; this test reads rows inside them
     m.select_item("landscape/leaf.png");
     m.set_field(

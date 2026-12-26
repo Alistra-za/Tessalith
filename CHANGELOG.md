@@ -2,10 +2,13 @@
 
 ## Unreleased
 
-- The 3D view draws shapes with an effect shader: smoke, haze, glow and flame, standing still. Turn them off with **Effects** in **View ▾**. Particles are still not drawn.
+- The 3D view draws particles: flames, smoke, sparks. They stand still until you press **Play** under the 3D view of the NIF editor. Ribbon-like trails are not drawn.
+- The 3D view draws shapes with an effect shader: smoke, haze, glow and flame, standing still. Turn them off with **Effects** in **View ▾**; that hides particles too.
+- The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
 - The 3D view shows Community Shaders' Subsurface Scattering on skin.
 - The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
 - An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
+- Fixed: closing the window lost a NIF edit that couldn't be saved, without a word, for example with the project folder gone. Tessalith now tries once more and then asks.
 - Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
 - `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.
 - BSAs that Tessalith packs (**Pack…**, Archives **Create**, `sdc pack` and `sdc bsa create`) use a new compression setting. In a benchmark of compressed files from archives, files compressed this way unpacked about 10 % faster (one thread, from memory), were about 0.8 % larger and took about 1.5x as long to compress. Tessalith still recognises an archive that an older version packed, as long as the `_sdc` folder beside it is there and the archive has not been changed since. **Create** asks before it replaces an archive, as before.
@@ -79,6 +82,15 @@
 - A folder in **Recent** that is gone or can't be read is grey, and a click on it says why and offers **Remove from Recent**. It opened an empty project with an error.
 - An open folder without textures says so and lists the file types Tessalith reads. **Export** in Review is off there, unless a NIF edit or a JSON file waits.
 - The window can't be made smaller than 960 x 600, the start screen scrolls when **Recent** is long, and column lines no longer run through the bottom panel.
+- The **Deleted set** message goes when the delete is undone, also with **Ctrl+Z**.
+- **Ready** and **Not ready** above the sets turn each other off, and each shows how many sets a click on it lists. With both on, the list was empty.
+- **Remove from set** and **Remove member** are grey for a packed map (`_rmaos` and the like) and say why. They looked usable and did nothing but show an error.
+- The menu of a single texture no longer lists **Copy settings from ... to 0 selected**, and the line under a packed map reads *packed on export* instead of *run*.
+- The reasons after **Not ready:** in the set editor use the room there is before they are cut, and a cut one shows its whole text on hover. They stopped at 60 characters. **Rename** on a set or a group opens with the old name selected.
+- **F2** on a set opens its **Rename** dialog, and says why when it can't. On a PGPatcher PBR set it opened **Rename outputs**, which stays in the set's menu and in the command palette.
+- A **Resize** that the **Size floor** stops says so on its row, for one texture or in a bulk edit: *no effect: 128 px is under the 512 px size floor*.
+- The set editor lists a texture that no slot row shows, such as the mask of an **Environment Map** set, under the rows, with its size and format, and a diffuse with its alpha.
+- Every normal map but a model-space one has a **Green direction** row under **Format**: DirectX, or OpenGL to flip its green. It showed only when Tessalith had something to say about the map.
 - Grey, amber, red and link text is easier to read in both themes: at least 4.5:1 against the window.
 - New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
 - Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.

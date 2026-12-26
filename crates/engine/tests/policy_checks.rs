@@ -3542,6 +3542,8 @@ fn an_explicit_flip_green_against_the_convention_warns_and_wins() {
     ] {
         let j = n(sets);
         assert!(!codes(&j).contains(&Code::CfgGreenConflict), "{sets:?}");
+        // Note RJ18: a flip that agrees is still told from one the convention brought.
+        assert_eq!(j.flip_green_forced, sets.len() == 2, "{sets:?}");
     }
     assert!(
         n(&["channels.green_convention=opengl"])

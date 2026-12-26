@@ -50,6 +50,7 @@ fn fx(slsf1: u32, slsf2: u32, alpha: Option<Alpha>, params: EffectParams) -> Par
         id: ShapeId(9),
         name: "haze".into(),
         mesh: Arc::new(mesh),
+        particles: None,
         world: common::IDENT,
         effect: Arc::new(Effect {
             name: None,

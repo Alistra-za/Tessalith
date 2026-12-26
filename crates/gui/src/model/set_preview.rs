@@ -717,7 +717,7 @@ fn rebuilt_paths<'a>(
         .iter()
         .any(|d| d == "CS_SKIN");
     let (mut rebuilt, mut stored) = (HashSet::new(), HashSet::new());
-    for m in materials.into_iter().filter(|m| !m.hidden) {
+    for m in materials.into_iter().filter(|m| m.drawn()) {
         let Some(normal) = m.slots.get(1).filter(|t| !t.norm.is_empty()) else {
             continue;
         };

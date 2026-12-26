@@ -17,10 +17,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// W19: the status line when F2 is pressed over sets and none of them can rename outputs (Note LJ3).
-pub const INPUTS_IN_TEXTURES: &str =
-    "Rename inputs in the Textures view: select the textures there and press F2";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RenameMode {
     /// `[inputs]` aliases: the files are read under the new names.
@@ -755,6 +751,24 @@ impl AppModel {
             recipe: self.last_recipe.clone(),
             ..RenameDialog::default()
         }));
+    }
+
+    /// Note RJ15: F2 on sets, or with nothing to rename: the Rename dialog of the one selected set, or a passing message
+    /// that says why there is none.
+    pub fn ask_set_rename(&mut self) {
+        let views = views(self);
+        let asked = match (
+            self.sets_read_only_reason(),
+            &self.selected_set_views(&views)[..],
+        ) {
+            (Some(why), _) => Err(why),
+            (None, [v]) => Ok(v.id.clone()),
+            _ => Err("Select one set to rename it".into()),
+        };
+        match asked {
+            Ok(id) => self.rename_set = Some(id),
+            Err(why) => self.messages.notify(super::messages::Severity::Info, why),
+        }
     }
 
     /// `plan_rename(self, d)` for drawing: the last plan again while the dialog and everything the plan reads are as

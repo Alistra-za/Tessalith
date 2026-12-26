@@ -17,27 +17,33 @@ pub const PALETTE_REGISTER: u32 = 4;
 // `ShaderCache::EffectShaderFlags`, the engine's technique bits.
 const VC: u32 = 1 << 0;
 const TEXCOORD: u32 = 1 << 1;
+const ATLAS_INDEX: u32 = 1 << 2;
 const SKINNED: u32 = 1 << 3;
 const NORMALS: u32 = 1 << 4;
 const TEXTURE: u32 = 1 << 6;
+const ATLAS: u32 = 1 << 7;
 const FALLOFF: u32 = 1 << 8;
 const ADD_BLEND: u32 = 1 << 10;
 const MULT_BLEND: u32 = 1 << 11;
+const PARTICLES: u32 = 1 << 12;
 const BLOOD: u32 = 1 << 14;
 const LIGHTING: u32 = 1 << 16;
 const SOFT: u32 = 1 << 18;
 const GREY_TO_COLOUR: u32 = 1 << 19;
 const GREY_TO_ALPHA: u32 = 1 << 20;
 
-const NAMES: [(u32, &str); 13] = [
+const NAMES: [(u32, &str); 16] = [
     (VC, "VC"),
     (TEXCOORD, "TEXCOORD"),
+    (ATLAS_INDEX, "TEXCOORD_INDEX"),
     (SKINNED, "SKINNED"),
     (NORMALS, "NORMALS"),
     (TEXTURE, "TEXTURE"),
+    (ATLAS, "INDEXED_TEXTURE"),
     (FALLOFF, "FALLOFF"),
     (ADD_BLEND, "ADDBLEND"),
     (MULT_BLEND, "MULTBLEND"),
+    (PARTICLES, "PARTICLES"),
     (BLOOD, "BLOOD"),
     (LIGHTING, "LIGHTING"),
     (SOFT, "SOFT"),
@@ -54,6 +60,7 @@ pub fn descriptor(e: &ParsedEffect) -> u32 {
     let (f1, f2) = (e.effect.slsf1, e.effect.slsf2);
     let falloff = bit(f1, 6) && !e.mesh.normals.is_empty();
     let blend = pipe(&e.state).blend;
+    let atlas = e.particles.as_ref().is_some_and(|p| !p.atlas.is_empty());
     [
         (bit(f2, 5) && e.state.has_vertex_colors, VC),
         (true, TEXCOORD),
@@ -63,7 +70,10 @@ pub fn descriptor(e: &ParsedEffect) -> u32 {
         (blend == Some((6, 0)), ADD_BLEND),
         (blend == Some((4, 1)), MULT_BLEND),
         (bit(f2, 17), BLOOD),
-        (bit(f2, 30), LIGHTING),
+        // The game leaves it off for particles, whatever their flag says.
+        (bit(f2, 30) && e.particles.is_none(), LIGHTING),
+        (e.particles.is_some(), PARTICLES),
+        (atlas, ATLAS_INDEX | ATLAS),
         (bit(f1, 30), SOFT),
         (bit(f1, 4), GREY_TO_COLOUR),
         (bit(f1, 5), GREY_TO_ALPHA),
@@ -130,6 +140,9 @@ pub fn write(w: &mut CbWriter, e: &ParsedEffect, linear_lighting: bool) {
     let [u, v] = p.uv_offset;
     w.set("TexcoordOffset", &[u, v, p.uv_scale[0], p.uv_scale[1]]);
     w.set("FalloffData", &p.falloff);
+    if let Some(s) = &e.particles {
+        w.set("IndexedTexCoord", s.atlas.as_flattened());
+    }
     w.set("SoftMateralVSParams", &[soft_depth(e), 0.0, 0.0, 0.0]);
     // The game has 1 / 1.2 here, for effects and surfaces alike; the preview scales neither.
     w.set("FogNearColor", &[0.0, 0.0, 0.0, 1.0]);
@@ -181,8 +194,11 @@ fn placed(p: &[f32; 3], world: &[[f32; 4]; 3], skinned: bool) -> [f32; 3] {
     }
 }
 
-/// The bounding sphere of a shape; `None` when its place is no finite number.
+/// The bounding sphere of a shape; `None` when it has no vertex, or its place is no finite number.
 pub fn sphere(mesh: &Mesh, world: &[[f32; 4]; 3], skinned: bool) -> Option<([f32; 3], f32)> {
+    if mesh.positions.is_empty() {
+        return None;
+    }
     let at = |p: &[f32; 3]| placed(p, world, skinned);
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     for q in mesh.positions.iter().map(at) {

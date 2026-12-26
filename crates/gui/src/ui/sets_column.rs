@@ -22,6 +22,7 @@ use crate::model::sets::{
     BorrowOutcome, DropChoice, DropOutcome, FillProposal, Missing, SetView, SlotFill, SlotKind,
     SlotLink, SlotShown, EDIT_MATCH_OFF,
 };
+use crate::model::sets_filter::{with_part, Part};
 use crate::model::target_mod::{FileBase, MeshPath};
 use crate::model::txst_map::TargetPick;
 use crate::model::{AppModel, Selection, SetTarget};
@@ -1182,6 +1183,13 @@ fn slot_box_menu(
     *member_menu |= open.is_some();
 }
 
+/// Note RJ12: why member `mk` can't be taken out of `v`, for the entries that do it.
+fn remove_off(model: &AppModel, v: &SetView, mk: &str) -> Option<String> {
+    model
+        .sets_read_only_reason()
+        .or_else(|| model.member_stays(v, mk))
+}
+
 /// A card thumbnail opens its set unless Shift is held. A row in the overflow list (no `card`) opens its texture
 /// directly. With `mesh` both open the texture's settings beside the set's mesh (Note RA3).
 #[allow(
@@ -1208,7 +1216,7 @@ fn member_acts(
                 slot_menu_ui(ui, model, v, k, acts);
             }
             if remove {
-                let off = model.sets_read_only_reason();
+                let off = remove_off(model, v, mk);
                 let b = ui.add_enabled(off.is_none(), egui::Button::new("Remove from set"));
                 let b = super::off_hover(b, off.as_deref());
                 if b.clicked() {
@@ -1666,22 +1674,26 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
     let c = model.set_counts();
     ui.horizontal_wrapped(|ui| {
         let f = &mut model.sets_filter;
+        let mut turned_on = None;
         // The hover is (lead, what ready means), joined only when it shows.
-        for (on, text, n, hover) in [
+        for (on, part, text, n, hover) in [
             (
                 &mut f.attention,
+                Part::Attention,
                 format!("Not ready {}", c.attention),
                 c.attention,
                 ("Only sets that are not ready.", Some(NOT_READY_MEANS)),
             ),
             (
                 &mut f.ready,
+                Part::Ready,
                 format!("Ready {}", c.ready),
                 c.ready,
                 ("Only sets that are ready.", Some(READY_MEANS)),
             ),
             (
                 &mut f.no_json,
+                Part::NoJson,
                 format!("No JSON {}", c.no_json),
                 c.no_json,
                 ("Only sets that write no JSON", None),
@@ -1708,7 +1720,11 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
                 .clicked()
             {
                 *on = !*on;
+                turned_on = on.then_some(part);
             }
+        }
+        if let Some(p) = turned_on {
+            *f = with_part(f, p);
         }
         let (text, name) = match f.shader {
             None => ("Filter ▾", "Filter, Sets shader filter".to_string()),
@@ -3948,13 +3964,13 @@ fn combo_w(ui: &egui::Ui, shown: &str) -> (f32, f32) {
 /// here: it is a Textures-view command (Note LJ3).
 fn rename_entries(set: &str, outputs: bool) -> Vec<(String, &'static str, Act)> {
     let mut v = vec![(
-        "Rename…".to_string(),
+        format!("Rename…  {}", super::actions::keys_text("rename")),
         "Change the set's name only",
         Act::OpenRename(set.to_string()),
     )];
     if outputs {
         v.push((
-            format!("Rename outputs…  {}", super::actions::keys_text("rename")),
+            "Rename outputs…".to_string(),
             "Change the names of the files this set writes",
             Act::Bulk(MenuAction::RenameOutputs),
         ));
@@ -4035,7 +4051,7 @@ fn menu(
             r.on_disabled_hover_text(editing.why)
         }
     };
-    // Item 23: one "Rename" submenu; each entry says what it renames. F2 stays on Rename outputs.
+    // Item 23: one "Rename" submenu; each entry says what it renames. F2 is Rename… (Note RJ15).
     let rename = crate::look::menu_button_036(ui, "Rename", |ui| {
         for (label, hover, act) in rename_entries(&v.id, model.renames_outputs(v)) {
             let clicked = tip(ui.button(label).on_hover_text(hover)).clicked();
@@ -4058,8 +4074,10 @@ fn menu(
     let remove = crate::look::menu_button_036(ui, "Remove member", |ui| {
         for mk in &v.members {
             let name = model.item(mk).map_or(mk.as_str(), |i| i.name.as_str());
-            let clicked = ui.button(name).clicked();
-            click_act(ui, clicked, acts, || {
+            let off = remove_off(model, v, mk);
+            let r = ui.add_enabled(off.is_none(), egui::Button::new(name));
+            let r = super::off_hover(r, off.as_deref());
+            click_act(ui, r.clicked(), acts, || {
                 Act::RemoveMember(v.id.clone(), mk.clone())
             });
         }
@@ -4478,8 +4496,9 @@ enum NameAnswer {
 
 /// The dialog of Rename and of the group names: one text box named `field_name`, the refusal `error` under it in red,
 /// Cancel and OK. The box takes focus when it has none, and Enter in it submits only after it lost focus, so the
-/// Enter that opened the dialog does not answer it. Only Esc or Cancel cancels: a click outside could lose the typed
-/// name (AG11). The caller says what a submit does.
+/// Enter that opened the dialog does not answer it. It opens with the text selected, so typing replaces an old name (Note
+/// RJ14). Only Esc or Cancel cancels: a click outside could lose the typed name (AG11). The caller says what a submit
+/// does.
 fn name_prompt(
     ctx: &egui::Context,
     id: &str,
@@ -4492,11 +4511,25 @@ fn name_prompt(
     let mut submit = false;
     // The field's own Enter accepts, so no button is the Default.
     let buttons = [("Cancel", Role::Plain, true), ("OK", Role::Plain, true)];
+    // Not on a later frame that gives the box its focus back: the user may be in the middle of the name.
+    let pass = ctx.cumulative_pass_nr();
+    let drawn = ctx.data_mut(|d| {
+        let last = d.get_temp_mut_or_default::<u64>(egui::Id::unique(("name-prompt-drawn", id)));
+        std::mem::replace(last, pass)
+    });
+    let opened = drawn + 1 < pass;
     let (keys, clicked) = super::dialogs::dialog(ctx, id, false, 420.0, title, &buttons, |ui| {
         let field = super::name_input(
             crate::look::text_box(ui, egui::TextEdit::singleline(text)),
             field_name,
         );
+        if opened {
+            use egui::text::{CCursor, CCursorRange};
+            let all = CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()));
+            let mut state = egui::TextEdit::load_state(ctx, field.id).unwrap_or_default();
+            state.cursor.set_char_range(Some(all));
+            state.store(ctx, field.id);
+        }
         if !field.has_focus() && !field.lost_focus() {
             field.request_focus();
         }

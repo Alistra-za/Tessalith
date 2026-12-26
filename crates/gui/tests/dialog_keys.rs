@@ -3,6 +3,7 @@ use crate::support;
 use eframe::egui::{self, Key};
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
+use sdc_gui::model::history::History;
 use sdc_gui::model::set_json_copy::{JsonGroup, JsonRow};
 use sdc_gui::model::{AppModel, Dialog, DocKind};
 use serde_json::json;
@@ -309,6 +310,10 @@ fn esc_closes_the_dialogs_that_use_the_shared_modal() {
     for dialog in [
         Dialog::Error("boom".into()),
         Dialog::CloseUnsaved,
+        Dialog::NifUnsaved {
+            why: "why".into(),
+            edit: 1,
+        },
         Dialog::ReloadUnsaved,
         Dialog::RenameConflict,
         Dialog::ConfirmResetAll(vec![]),
@@ -533,6 +538,59 @@ fn delete_set_has_no_dialog_and_undoes() {
     assert_eq!(h.state().history.undo.len(), before);
 }
 
+/// Note RJ10: the "Deleted set" toast goes with its step, whichever Undo takes it back, and stays while the step does.
+/// Catches a match on `history.pushes` (a later edit moved it on) and one on any delete toast (the edit's Undo would drop
+/// it).
+#[test]
+fn the_deleted_set_toast_goes_when_its_step_is_undone() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, id) = with_a_created_set(d.path());
+    let toasts = |m: &AppModel| {
+        let deleted = |t: &&sdc_gui::model::messages::Toast| t.text.starts_with("Deleted set");
+        m.messages.toasts().iter().filter(deleted).count()
+    };
+    m.delete_set_with_toast(&id);
+    assert_eq!(toasts(&m), 1, "premise");
+    m.edit_docs("Another edit", None, true, |_, s| s.create_set("new/other"));
+    m.undo();
+    assert_eq!(toasts(&m), 1, "the delete still stands");
+    m.undo();
+    assert!(has_set(&m, &id), "premise: the delete is undone");
+    assert_eq!(toasts(&m), 0);
+    let line = |e: &sdc_gui::model::messages::Entry| e.text.starts_with("Deleted set");
+    assert!(m.messages.entries().any(line), "the log keeps the line");
+}
+
+/// Note RJ10, at the step limit: a new step pushes the oldest off, so the delete's place on the stack becomes the new
+/// step's. Catches a toast found by that place, in either order of two deletes.
+#[test]
+fn a_full_undo_list_keeps_each_deleted_sets_toast_with_its_own_step() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, id) = with_a_created_set(d.path());
+    m.edit_docs("Another set", None, true, |_, s| s.create_set("new/other"));
+    let mut filler = m.history.undo.last().cloned().unwrap();
+    filler.before = filler.after.clone();
+    while m.history.undo.len() < History::LIMIT - 1 {
+        m.history.push(filler.clone());
+    }
+    let toasts = |m: &AppModel| -> Vec<String> {
+        let texts = m.messages.toasts().iter().map(|t| t.text.clone());
+        texts.filter(|t| t.starts_with("Deleted set")).collect()
+    };
+    m.delete_set_with_toast(&id);
+    assert_eq!(m.history.undo.len(), History::LIMIT, "premise");
+    m.delete_set_with_toast("new/other");
+    assert_eq!(m.history.undo.len(), History::LIMIT, "premise: one went");
+    assert_eq!(toasts(&m).len(), 2, "premise");
+    m.undo();
+    assert!(!has_set(&m, &id), "premise: this delete still stands");
+    let left = toasts(&m);
+    assert!(matches!(&left[..], [t] if t.contains(&id)), "{left:?}");
+    m.undo();
+    assert!(has_set(&m, &id), "premise: undone");
+    assert!(toasts(&m).is_empty());
+}
+
 #[test]
 fn a_sets_menu_groups_its_renames_in_a_submenu_with_hover_text() {
     let d = tempfile::tempdir().unwrap();
@@ -544,16 +602,24 @@ fn a_sets_menu_groups_its_renames_in_a_submenu_with_hover_text() {
     pill(&h, &id).click_secondary();
     h.run();
     assert!(
-        h.query_by_label("Rename outputs…  F2").is_none(),
+        h.query_by_label_contains("Rename outputs").is_none(),
         "the entries live in the submenu"
     );
     h.get_by_label_contains("Rename").click();
     h.run();
-    h.get_by_label("Rename…");
-    h.get_by_label("Rename outputs…  F2").hover();
+    // F2 renames the set (Note RJ15).
+    h.get_by_label("Rename…  F2");
+    h.get_by_label("Rename outputs…").hover();
     h.run();
     h.get_by_label_contains("Change the names of the files this set writes");
     assert!(h.query_by_label_contains("Rename inputs").is_none());
+    h.get_by_label("Rename outputs…").click();
+    h.run();
+    let Some(Dialog::Rename(dlg)) = &h.state().dialog else {
+        panic!("the entry opened {:?}", h.state().dialog);
+    };
+    assert_eq!(dlg.mode, sdc_gui::model::rename::RenameMode::Outputs);
+    assert_eq!(dlg.keys, [id]);
 }
 
 /// Note HJ1: a vanilla set's Rename submenu has no Rename outputs.
@@ -566,9 +632,8 @@ fn a_vanilla_sets_rename_submenu_has_no_rename_outputs() {
     h.run();
     h.get_by_label_contains("Rename").click();
     h.run();
-    h.get_by_label("Rename…");
+    h.get_by_label("Rename…  F2");
     assert!(h.query_by_label_contains("Rename inputs").is_none());
-    assert!(h.query_by_label("Rename outputs…  F2").is_none());
     assert!(h.query_by_label_contains("Rename outputs").is_none());
 }
 

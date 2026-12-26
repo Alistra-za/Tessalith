@@ -594,3 +594,22 @@ fn render_real_meshes() {
     )
     .unwrap();
 }
+
+/// Note KP: a mesh of heat haze alone fails with the note that says why.
+#[test]
+fn a_mesh_of_heat_haze_says_why_it_is_empty() {
+    let mut b = scenes::heel_tri([0.0, 0.0, 5.0], 0.0);
+    let at = nif::header::Header::parse(&b).unwrap().offsets[2] + 16;
+    b[at..at + 4].copy_from_slice(&(1u32 << 15).to_le_bytes());
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "meshes/haze.nif", &b);
+    let out = tempfile::tempdir().unwrap();
+    let r = run(&[d.path().join("meshes/haze.nif")], &small(), out.path());
+    let Row::Failed { why, .. } = &r.rows[0] else {
+        panic!("{:?}", r.rows);
+    };
+    assert!(
+        why.contains("Shoe: not drawn") && why.contains("heat haze"),
+        "{why}"
+    );
+}

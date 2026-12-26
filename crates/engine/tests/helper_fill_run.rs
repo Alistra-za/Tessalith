@@ -2102,6 +2102,10 @@ fn a_convention_on_the_normals_type_reaches_the_packed_normal() {
                 "{text} {key}"
             );
         }
+        for p in [&p, &plain] {
+            let forced = job(p, "x_normal.png").flip_green_forced;
+            assert_eq!(forced, text.contains("flip_green"), "{text}");
+        }
     }
 }
 

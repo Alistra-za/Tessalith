@@ -625,6 +625,42 @@ fn the_pills_show_their_counts_and_the_shader_popup_filters() {
     assert!(h.state().sets_filter.ready);
 }
 
+/// Note RJ11: no set is both, so turning on Ready or Not ready turns the other off, and each count says what its click
+/// shows. Catches a click that swaps the two while the counts still add them (Not ready would read 0 under Ready).
+#[test]
+fn ready_and_not_ready_turn_each_other_off() {
+    let d = tempfile::tempdir().unwrap();
+    let m = project_with(d.path(), &["a", "b"], &["w"]);
+    let c = m.set_counts();
+    assert_eq!((c.ready, c.attention), (2, 1), "premise");
+    let (ready, not) = (
+        format!("Ready {}", c.ready),
+        format!("Not ready {}", c.attention),
+    );
+    let mut h = harness(m);
+    h.run();
+    for (click, on, shown) in [
+        (&ready, (true, false), c.ready),
+        (&not, (false, true), c.attention),
+        (&ready, (true, false), c.ready),
+    ] {
+        h.get_by_label(click).click();
+        h.run();
+        let f = &h.state().sets_filter;
+        assert_eq!((f.ready, f.attention), on, "after {click}");
+        assert_eq!(h.state().visible_sets().len(), shown, "after {click}");
+        let now = h.state().set_counts();
+        let want = (c.ready, c.attention);
+        assert_eq!((now.ready, now.attention), want, "after {click}");
+    }
+    h.get_by_label(&ready).click();
+    h.run();
+    assert!(
+        !h.state().sets_filter_active(),
+        "a second click turns it off"
+    );
+}
+
 #[test]
 fn the_set_panel_stays_while_its_set_is_hidden() {
     // K23: filters hide, the editor stays.

@@ -896,9 +896,7 @@ fn compact_controls_have_one_width() {
 }
 
 /// The scroll-bar margin `hint_and_reset` keeps (Note JI3) also applies in the strip, whose last cell is narrow: an
-/// edited row's ↺ stays clear of the row's combo.
-// shortcut: at 1600 px the strip's ↺ ends ~4 px past the strip's edge (it ended ~14 px past before the margin); the
-// strip's label formula leaves the last cell 18 px for a 19 px ↺. Pin `r.max.x <= strip.max.x` once that is fixed.
+/// edited row's ↺ stays clear of the row's combo and inside the strip (Note RJ18).
 #[test]
 fn a_strip_reset_stays_beside_its_combo() {
     let d = tempfile::tempdir().unwrap();
@@ -925,6 +923,7 @@ fn a_strip_reset_stays_beside_its_combo() {
         combo.max.x <= r.min.x,
         "↺ {r:?} overlaps its combo {combo:?}"
     );
+    assert!(r.max.x <= strip.max.x, "↺ {r:?} in the strip {strip:?}");
 }
 
 /// A pin: the strip never showed the colour rows, and now they are in Compression, which it shows.

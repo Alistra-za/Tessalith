@@ -6,6 +6,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::AppModel;
 use serde_json::json;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 use support::idle;
@@ -1082,6 +1083,214 @@ fn the_narrowest_one_line_rows_leave_room_for_the_file_names() {
         (100.0..=110.0).contains(&file),
         "the File cell is {file} px wide"
     );
+}
+
+/// The steel set, selected, with an Environment Map mask and a second diffuse: two members no slot row shows.
+fn steel_with_extras(dir: &Path) -> AppModel {
+    steel_with(dir, &["armor/worn.png"])
+}
+
+/// The steel set, selected, with an Environment Map mask and the diffuses `extra`.
+fn steel_with(dir: &Path, extra: &[&str]) -> AppModel {
+    let mut files = vec!["armor/steel.png", "armor/steel_n.png", "armor/steel_m.png"];
+    files.extend(extra);
+    let mut toml = String::from("[files.\"armor/steel_m.png\"]\nsubtype = \"envmask\"\n");
+    for f in extra {
+        let _ = write!(toml, "[files.\"{f}\"]\nsubtype = \"diffuse\"\n");
+    }
+    let mut m = textures_fixture(dir, &files, &toml);
+    m.edit_docs("t", None, true, |_, s| {
+        for f in extra {
+            s.add_member("armor/steel", f);
+        }
+    });
+    idle(&mut m);
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "armor/steel")
+        .expect("the steel set");
+    assert_eq!(v.members.len(), files.len(), "premise: {:?}", v.members);
+    m.select_set(&v.key);
+    m
+}
+
+/// Note RJ17: a member no slot row shows (the Environment Map mask, a second diffuse) has its Size and Format under the
+/// rows, a diffuse its Alpha too, and they write that texture. Catches a list of the packed members only, controls that
+/// write the slot row's texture, and a shown member listed again.
+#[test]
+fn a_member_without_a_slot_row_has_its_controls_under_the_rows() {
+    const MASK: &str = "armor/steel_m.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness_at(steel_with_extras(d.path()), 1600.0);
+    let combos = |h: &Harness<'static, AppModel>, part: &str| -> Vec<String> {
+        h.query_all_by_role(Role::ComboBox)
+            .filter_map(|n| n.accesskit_node().label())
+            .filter(|l| l.contains(part))
+            .collect()
+    };
+    assert_eq!(
+        combos(&h, " size"),
+        [
+            "Diffuse size",
+            "Normal size",
+            "steel_m.png size",
+            "worn.png size"
+        ]
+    );
+    assert_eq!(
+        combos(&h, " format"),
+        [
+            "Diffuse format",
+            "Normal format",
+            "steel_m.png format",
+            "worn.png format"
+        ]
+    );
+    let alpha = combos(&h, " alpha type: ");
+    assert_eq!(alpha.len(), 2, "{alpha:?}");
+    assert!(alpha[1].starts_with("worn.png alpha type: "), "{alpha:?}");
+    h.state_mut()
+        .set_field(MASK, "resize_floor", serde_json::json!(16));
+    idle(h.state_mut());
+    h.run_steps(3);
+    assert_eq!(pick(&mut h, "steel_m.png size", "Half · 32×32"), 1);
+    assert_eq!(own(h.state(), MASK), Some(json!("half")));
+    assert_eq!(own(h.state(), "armor/steel.png"), None);
+    h.get_by_label("Reset steel_m.png size").click();
+    h.step();
+    idle(h.state_mut());
+    assert_eq!(own(h.state(), MASK), None);
+}
+
+/// The dropdown whose name begins with `start`.
+fn combo_from<'a>(h: &'a Harness<'_, AppModel>, start: &str) -> egui_kittest::Node<'a> {
+    h.query_all_by_role(Role::ComboBox)
+        .find(|n| {
+            let name = n.accesskit_node().label();
+            name.is_some_and(|l| l.starts_with(start))
+        })
+        .unwrap_or_else(|| panic!("no dropdown {start}"))
+}
+
+/// Note RJ17: the Format and Alpha of a second diffuse under the rows write that texture, and Alpha's reset takes back that
+/// texture's, not the one in the Diffuse row. In a small window, where the centre scrolls and its bar floats over the
+/// right edge: the wheel brings the controls up and a real click opens each. Catches a control wired to the slot's own
+/// texture and a click the bar takes.
+#[test]
+fn a_second_diffuses_controls_write_it_in_a_small_window() {
+    const WORN: &str = "armor/worn.png";
+    const STEEL: &str = "armor/steel.png";
+    let d = tempfile::tempdir().unwrap();
+    // Three more above it, so that it starts below the window.
+    let extra = [
+        "armor/tint1.png",
+        "armor/tint2.png",
+        "armor/tint3.png",
+        WORN,
+    ];
+    let mut h = harness_at(steel_with(d.path(), &extra), 960.0);
+    h.set_size(egui::vec2(960.0, 600.0));
+    h.run_steps(4);
+    let text = |h: &Harness<'static, AppModel>| h.state().project.as_ref().unwrap().text();
+    let own = |h: &Harness<'static, AppModel>, key: &str, f: &str| {
+        h.state().project.as_ref().unwrap().file_value(key, f)
+    };
+    let before = text(&h);
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    let format = "worn.png format";
+    let at = combo_from(&h, format).rect();
+    assert!(
+        at.bottom() > centre.bottom(),
+        "premise: scrolled off {at:?}"
+    );
+    for (field, start, entry, value, reset) in [
+        ("format", format, "RGB8 ", json!("rgb8"), None),
+        (
+            "alpha.policy",
+            "worn.png alpha type: ",
+            "Cutout",
+            json!("cutout"),
+            Some("Reset worn.png alpha"),
+        ),
+    ] {
+        // Room below for the reset the pick brings.
+        let band = (centre.top(), centre.bottom() - 40.0);
+        support::wheel_to(&mut h, centre.center(), band, start, |h| {
+            Some(combo_from(h, start).rect())
+        });
+        combo_from(&h, start).click();
+        h.run_steps(4);
+        h.query_all_by_role(Role::Button)
+            .find(|n| {
+                let name = n.accesskit_node().label();
+                name.is_some_and(|l| l.starts_with(entry))
+            })
+            .unwrap_or_else(|| panic!("no {entry} in the list"))
+            .click();
+        h.run_steps(4);
+        idle(h.state_mut());
+        h.run_steps(4);
+        assert_eq!(own(&h, WORN, field), Some(value), "{start}");
+        assert_eq!(own(&h, STEEL, field), None, "{start}");
+        match reset {
+            Some(name) => h.get_by_label(name).click(),
+            // A set's Format has no reset, on a slot row either.
+            None => h.state_mut().undo(),
+        }
+        h.run_steps(4);
+        idle(h.state_mut());
+        h.run_steps(4);
+        assert_eq!(text(&h), before, "{start}");
+    }
+}
+
+/// Note RJ17: a raw map packed into a member writes no file, so it is not listed. Catches a list of every member that
+/// no slot row shows.
+#[test]
+fn a_raw_map_is_not_listed_under_the_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    idle(&mut m);
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "landscape/rock01")
+        .expect("the rock01 set");
+    let raw: Vec<String> = v
+        .members
+        .iter()
+        .filter_map(|k| m.item(k))
+        .filter(|i| matches!(i.status, sdc_gui::model::items::ItemStatus::PackedInto(_)))
+        .map(|i| i.name.clone())
+        .collect();
+    assert!(!raw.is_empty(), "premise: {:?}", v.members);
+    m.select_set(&v.key);
+    let h = harness_at(m, 1600.0);
+    combo(&h, "Diffuse size");
+    for name in raw {
+        let size = format!("{name} size");
+        assert!(h.query_by_label(&size).is_none(), "{size}");
+    }
+}
+
+/// Note RJ17: at every width those controls stay inside the centre, left of its scroll bar.
+#[test]
+fn the_controls_under_the_rows_fit_the_centre() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness_at(steel_with_extras(d.path()), 1600.0);
+    for w in [960.0, 1100.0, 1280.0, 1600.0] {
+        h.set_size(egui::vec2(w + 16.0, 1200.0));
+        h.run_steps(4);
+        let centre = sdc_gui::ui::centre_rect(&h.ctx)
+            .unwrap()
+            .intersect(h.ctx.content_rect());
+        for name in ["steel_m.png size", "steel_m.png format", "worn.png format"] {
+            let r = combo(&h, name).rect();
+            assert!(
+                r.min.x >= centre.min.x && r.max.x <= centre.max.x - 10.0,
+                "{w} px: {name} {r:?} in {centre:?}"
+            );
+        }
+    }
 }
 
 fn slot_alpha(h: &Harness<'static, AppModel>) -> egui::Rect {

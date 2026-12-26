@@ -579,6 +579,11 @@ pub enum Dialog {
     /// [`Self::ExternalChange`] of either project file while an unsaved rename is in both (Note PZ9).
     RenameConflict,
     CloseUnsaved,
+    /// Closing would lose the open NIF edit, which could not be saved (Note KO). `edit` is its `rev`.
+    NifUnsaved {
+        why: String,
+        edit: u64,
+    },
     /// Opening this folder would drop unsaved edits to the current `sdc.toml`.
     OpenUnsaved(PathBuf),
     /// The banner's Reload would drop unsaved edits and undo (trace-debug #10).
@@ -1488,6 +1493,8 @@ pub struct AppModel {
     /// still is). Note NC13: a row shows only while the file's own pair is still the pinned one.
     pub pin_note: Option<(Vec<PinLine>, u64)>,
     pub dialog: Option<Dialog>,
+    /// The answer to [`Dialog::NifUnsaved`]: a close may lose this edit, as long as it is not changed.
+    pub lose_nif_edit: Option<u64>,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
@@ -1583,6 +1590,8 @@ pub struct AppModel {
     pub choose_preset: Option<u64>,
     /// Note RH2: the palette asked for the header's MO2… menu, at this `Context::cumulative_pass_nr`.
     pub open_mo2: Option<u64>,
+    /// Note RJ15: F2 asked for the Rename dialog of the set with this id; the next frame opens it.
+    pub rename_set: Option<String>,
     /// The most recent automatic recording, shown under Notes.
     pub(crate) auto_note: Option<auto_record::AutoNote>,
     /// Fuzz-8: the settled plan after an open clears a `skin_albedo` recorded only because of a fuzz map. On by
@@ -1979,6 +1988,7 @@ impl AppModel {
             banner_logged: vec![],
             encoding_note: None,
             dialog: None,
+            lose_nif_edit: None,
             marker: Default::default(),
             marker_note: None,
             pack: Default::default(),
@@ -2058,6 +2068,7 @@ impl AppModel {
             nif_tab_request: None,
             choose_preset: None,
             open_mo2: None,
+            rename_set: None,
             auto_note: None,
             switch_fuzz_on_open: true,
             fuzz_switch: None,
@@ -6496,6 +6507,7 @@ impl AppModel {
             follow,
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
+            id: 0,
         });
         self.auto_replans = 0;
         self.doc_edits += 1;
@@ -7037,6 +7049,7 @@ impl AppModel {
                 .take_if(|n| n.lines.iter().any(|l| l.starts_with(&line)));
         }
         self.apply_snapshot(&c, false);
+        self.messages.delete_undone(c.id);
         self.history
             .follow_held
             .extend(c.auto_fixed.iter().cloned());

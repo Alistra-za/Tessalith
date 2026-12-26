@@ -30,7 +30,7 @@ The card's right-click menu holds **Export set** ([Exporting part of the project
 
 ## Finding a set
 
-The search box matches a set's id or label, never its key. The pills *Not ready*, *Ready* and *No JSON* and **Filter ▾** (by shader) narrow the list, and they combine. Hover *Ready* or *Not ready* for what Ready means. A filter only hides: the selection, the editor and the bulk panel stay. **Go to set** from Problems on a hidden set tells you it is hidden and offers **Clear filter**. Only the shader is remembered in `gui.toml`; the pills and the search start off each time Tessalith starts. <!-- D:LM12 -->
+The search box matches a set's id or label, never its key. The pills *Not ready*, *Ready* and *No JSON* and **Filter ▾** (by shader) narrow the list, and they combine, except that *Ready* and *Not ready* turn each other off. <!-- D:RJ11 --> Hover *Ready* or *Not ready* for what Ready means. A filter only hides: the selection, the editor and the bulk panel stay. **Go to set** from Problems on a hidden set tells you it is hidden and offers **Clear filter**. Only the shader is remembered in `gui.toml`; the pills and the search start off each time Tessalith starts. <!-- D:LM12 -->
 
 ## Groups
 
@@ -71,11 +71,11 @@ Clearing the last regular share can take back the automatic **Data**; if the own
 
 Drag the **≡** handle, or use **Move up** and **Move down**. They are off while a Sets filter is on, because a hidden set would shift the numbers. **Move to…** stays on and takes a position or a name; it opens on the set's own place, and Enter waits until you type or press an arrow key. <!-- D:RH4 --> While you drag, the mouse wheel scrolls the list. <!-- D:JL6 -->
 
-**Delete set** works on every set and asks nothing: it is one undo step, and the toast (`Deleted set {name} (3 textures now in no set)`) has an **Undo** button. The textures go to *no set*, and the automatic set stays gone after a new plan or a reopen. A set with no files left just goes. A texture other sets share goes to the first of them in the column that can take it, as its own, and the others share it from there; the toast says where it went. A set is passed over when its slot is locked, it already has a file there, or it has no files and you didn't create it. If none can take it, it goes to *no set* (a packed map leaves with its raw maps), and the toast names the sets left with an empty slot. <!-- D:HF1,JN4,JN5 -->
+**Delete set** works on every set and asks nothing: it is one undo step, and the toast (`Deleted set {name} (3 textures now in no set)`) has an **Undo** button and goes when the step is undone. The textures go to *no set*, and the automatic set stays gone after a new plan or a reopen. A set with no files left just goes. A texture other sets share goes to the first of them in the column that can take it, as its own, and the others share it from there; the toast says where it went. A set is passed over when its slot is locked, it already has a file there, or it has no files and you didn't create it. If none can take it, it goes to *no set* (a packed map leaves with its raw maps), and the toast names the sets left with an empty slot. <!-- D:HF1,JN4,JN5,RJ10 -->
 
 ## Textures in no set
 
-**Remove member** puts a texture in no set, however it got into the set, even the only one in it. A texture other sets share goes to the first of them that can take it instead, as Delete set does, unless the set still has another file in that slot. A packed map can't be removed, because it follows its raw maps. <!-- D:HF1,JN5 -->
+**Remove member** puts a texture in no set, however it got into the set, even the only one in it. A texture other sets share goes to the first of them that can take it instead, as Delete set does, unless the set still has another file in that slot. A packed map is greyed there: it follows its raw maps, so remove those. <!-- D:HF1,JN5,RJ12 -->
 
 - A no-set texture is on no card and Tessalith writes nothing for it. Use it for a stray `_f`, `_ao` or `_mask` file.
 - It stays in the Textures column, and its row reads **No set** where a type would be. Its warnings and questions count for nothing: no Problems row, Review row or status-bar number, and Export doesn't stop to ask.

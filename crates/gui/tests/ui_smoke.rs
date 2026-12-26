@@ -210,8 +210,9 @@ fn selecting_a_texture_shows_its_decisions_and_groups() {
         0
     );
     h.get_by_label("Undecided");
-    // egui 0.37 also names the tile with its hover text, which holds the message; the Info line is the shown one.
-    assert_eq!(shown_containing(&h, unstated.as_str()).len(), 1);
+    // Note RJ18: the message is on the hover of the Green direction row's note.
+    assert_eq!(shown_containing(&h, unstated.as_str()).len(), 0);
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Green direction");
     // Exact labels: "Input content" and "DDS tag" also name their `?` ("Help: Input content", Note HI9).
     for label in ["Input content", "DDS tag"] {
         h.get_by_label(label);
@@ -253,8 +254,8 @@ fn selecting_a_set_shows_its_recipe() {
     model.select_set(&key);
     let mut h = harness(model);
     h.run();
-    // The recipe line names the packed output and its status; the Sets column's pill says only "rmaos: run".
-    h.get_by_label_contains("rock01_rmaos.dds: run");
+    // Note RJ13: the recipe line says what happens to the packed output, not the plan's word for it.
+    h.get_by_label("rock01_rmaos.dds: packed on export");
 }
 
 fn settle(h: &mut Harness<'static, AppModel>) {
@@ -270,15 +271,25 @@ fn press(h: &mut Harness<'static, AppModel>, label: &str) {
     h.run();
 }
 
+/// Picks `entry` in the Green direction row (Note RJ18).
+fn pick_green(h: &mut Harness<'static, AppModel>, entry: &str) {
+    use eframe::egui::accesskit::Role;
+    h.get_by_role_and_label(Role::ComboBox, "Green direction")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::Button, entry).click();
+    h.run();
+    settle(h);
+}
+
 #[test]
-fn the_opengl_button_on_the_unstated_green_line_writes_an_explicit_value() {
+fn an_opengl_pick_on_an_unstated_normal_writes_an_explicit_value() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.select_item("landscape/rock01_normal.png");
     let mut h = harness(model);
     h.run();
-    press(&mut h, "Treat as OpenGL (flip green)");
-    settle(&mut h);
+    pick_green(&mut h, "OpenGL (flip green)");
     let item = h.state().item("landscape/rock01_normal.png").unwrap();
     let job = item.job.as_ref().unwrap();
     assert_eq!(
@@ -286,9 +297,7 @@ fn the_opengl_button_on_the_unstated_green_line_writes_an_explicit_value() {
         Some(engine::config::GreenConvention::Opengl)
     );
     assert!(h.state().is_dirty());
-    // The assumption line and its button are gone; the sub-type question is still open, so the box stays.
-    assert!(h.query_by_label("Treat as OpenGL (flip green)").is_none());
-    h.get_by_label("Undecided");
+    h.get_by_label("Undecided"); // the sub-type question is still open
 }
 
 fn green_of(h: &Harness<'static, AppModel>) -> Option<engine::config::GreenConvention> {
@@ -297,36 +306,30 @@ fn green_of(h: &Harness<'static, AppModel>) -> Option<engine::config::GreenConve
 }
 
 #[test]
-fn undo_takes_the_opengl_button_back() {
+fn undo_takes_the_opengl_pick_back() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.select_item("landscape/rock01_normal.png");
     let mut h = harness(model);
     h.run();
-    press(&mut h, "Treat as OpenGL (flip green)");
-    settle(&mut h);
+    pick_green(&mut h, "OpenGL (flip green)");
     assert!(green_of(&h).is_some());
     h.state_mut().undo();
     settle(&mut h);
     assert_eq!(green_of(&h), None);
-    h.get_by_label("Treat as OpenGL (flip green)");
 }
 
 #[test]
-fn the_treat_as_directx_button_writes_directx_over_an_own_opengl() {
+fn a_directx_pick_writes_directx_over_an_own_opengl() {
     let d = tempfile::tempdir().unwrap();
     let mut model = opened(d.path());
     model.select_item("landscape/rock01_normal.png");
     let mut h = harness(model);
     h.run();
-    press(&mut h, "Treat as OpenGL (flip green)");
-    settle(&mut h);
-    h.get_by_label_contains("Green: OpenGL (flipped)");
-    press(&mut h, "Treat as DirectX");
-    settle(&mut h);
+    pick_green(&mut h, "OpenGL (flip green)");
+    assert_eq!(green_of(&h), Some(engine::config::GreenConvention::Opengl));
+    pick_green(&mut h, "DirectX");
     assert_eq!(green_of(&h), Some(engine::config::GreenConvention::Directx));
-    assert!(h.query_by_label_contains("Green: OpenGL").is_none());
-    h.get_by_label("Green: DirectX (set here)");
 }
 
 #[test]

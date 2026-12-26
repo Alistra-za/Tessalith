@@ -2247,7 +2247,7 @@ impl NifEdit {
                 }
             }
         }
-        self.parsed = Arc::new(render3d::parse(&self.patched));
+        self.parsed = Arc::new(render3d::parse_again(&self.patched, &self.parsed));
         // A clip the edits or a source reload removed: back to the free chains (with the last sequence gone, the
         // Preview selector is gone too). Another name at its block is another clip a revert moved there (Note CU1).
         if let Playing::Clip(seq) = self.playing {
@@ -3315,6 +3315,10 @@ impl NifEdit {
             .map(|e| (0.0, e))
     }
 
+    fn has_particles(&self) -> bool {
+        self.parsed.effects.iter().any(|e| e.particles.is_some())
+    }
+
     /// A controller's times are not finite (+inf, NaN): playback is off and the panel says so.
     pub fn anim_invalid(&self) -> bool {
         self.anim_end().is_some_and(|e| !e.is_finite())
@@ -3701,6 +3705,9 @@ pub fn block_check_count() -> usize {
     CHECKS.with(std::cell::Cell::get)
 }
 
+/// The Time slider of a mesh that moves nothing but particles, in seconds.
+const PARTICLES_RANGE: (f32, f32) = (0.0, 10.0);
+
 /// How many times `tick_anim` ran its departure and restoration pass on this thread (H14's test: a settled
 /// animation runs none).
 #[cfg(feature = "test-hooks")]
@@ -3812,6 +3819,21 @@ impl MeshesModel {
         if !self.reopen_keeping_selection(to.as_deref()) {
             self.pending_root = Some(to);
         }
+    }
+
+    /// Note KO: the window may close: the open edit is saved, or would be found again, or is `lose`, the one that may
+    /// be lost. Otherwise the reason and the edit's `rev`.
+    pub fn may_close(&mut self, lose: Option<u64>) -> Result<(), (String, u64)> {
+        let may_go = lose.is_some() && lose == self.edit.as_ref().map(|e| e.rev);
+        if may_go || self.may_end_edit(self.pending_root.is_some()) {
+            return Ok(());
+        }
+        // Read now: the check above ends an open drag.
+        let edit = self.edit.as_ref().map_or(0, |e| e.rev);
+        let why = self.error.as_deref().unwrap_or_default();
+        // The rest of the line is advice for a session that goes on.
+        let why = why.split(" They are still open here.").next();
+        Err((why.unwrap_or_default().to_string(), edit))
     }
 
     /// Ruling E6-C, the one check before any session ends (another NIF, Close edit, the Edit toggle, a project
@@ -4292,7 +4314,15 @@ impl MeshesModel {
             e.anim_last = now;
         }
         let in_game = self.edit.as_ref().is_some_and(|e| e.in_game.is_some());
-        let Some(range) = self.edit.as_ref().and_then(NifEdit::anim_range) else {
+        let shown = self.v3.draws_effects();
+        let range = match self.edit.as_ref() {
+            Some(e) if shown && !e.solo && e.has_particles() && !e.anim_invalid() => {
+                Some(e.anim_range().unwrap_or(PARTICLES_RANGE))
+            }
+            Some(e) => e.anim_range(),
+            None => None,
+        };
+        let Some(range) = range else {
             self.v3.clock = None;
             // C-P34 (b): a zero-length range (held values only) has no clock, but its values still show.
             let held = self
@@ -4310,7 +4340,7 @@ impl MeshesModel {
             c.t = c.t.clamp(range.0, range.1);
         }
         // In game (simulated) shows static PGPatcher materials (F21): the clock pauses there.
-        if !self.v3.nif_view || in_game {
+        if !self.v3.nif_view || !self.view_source || in_game {
             c.playing = false;
             return;
         }

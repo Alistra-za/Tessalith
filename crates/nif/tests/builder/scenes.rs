@@ -1196,6 +1196,127 @@ pub fn effect_tri() -> Vec<u8> {
     n.bytes()
 }
 
+/// Root (0) with "Flame" (1), a particle system: a red-hot flame of 2 x 2 atlas frames, 40 particles a second that live
+/// 1 s, rise with 10 and are pushed up by 5. Its emitter is moved up by 3. With `clip`, only the sequence "Burn" (13)
+/// makes it emit, from 0 to 1 s and not after; "Still" (11), listed before it, doesn't.
+pub fn flame(clip: bool) -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let names = [
+        "",
+        "Root",
+        "Flame",
+        "Emitter:0",
+        "Age",
+        "Gravity",
+        "Burn",
+        "Still",
+    ]
+    .map(|s| n.string(s));
+    n.block("NiNode", node(names[1], &[], &[1, 10]));
+    let w = avobj(W::default().i32(names[2]).u32(0).i32(5))
+        .fs(&[0.0; 4])
+        .i32(-1)
+        .i32(2);
+    let w = w
+        .i32(3)
+        .u64((1026 << 44) | 0x51)
+        .u16(0)
+        .u16(0)
+        .u16(0)
+        .u16(0)
+        .i32(4);
+    n.block("NiParticleSystem", w.u8(1).u32(3).i32(7).i32(8).i32(9).0);
+    n.block("BSEffectShaderProperty", effect("textures\\white.dds", ""));
+    // Added to what is behind it: SRC_ALPHA, ONE.
+    n.block(
+        "NiAlphaProperty",
+        W::default().raw(&net(0).0).u16(1 | 6 << 1).u8(0).0,
+    );
+    let w = W::default()
+        .i32(0)
+        .u16(200)
+        .u8(0)
+        .u8(0)
+        .u8(1)
+        .u16(0)
+        .u32(0)
+        .u8(0)
+        .fs(&[0.0; 4]);
+    let w = w
+        .u8(1)
+        .u16(0)
+        .i32(-1)
+        .u8(1)
+        .u16(0)
+        .u8(1)
+        .u8(0)
+        .u8(0)
+        .u8(0)
+        .u8(1)
+        .u32(4);
+    let w = [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5], [0.5, 0.5]]
+        .iter()
+        .fold(w, |w, [u, v]| w.fs(&[*u, 0.5, *v, 0.5]));
+    n.block("NiPSysData", w.f(1.0).u16(0).fs(&[0.0; 3]).u8(0).0);
+    let flags = 0x48 | if clip { 0x20 } else { 0 };
+    let w = W::default()
+        .i32(-1)
+        .u16(flags)
+        .fs(&[1.0, 0.0, 0.0, 1.0])
+        .i32(1);
+    n.block("NiPSysEmitterCtlr", w.i32(6).i32(names[3]).i32(-1).0);
+    n.block("NiFloatInterpolator", W::default().f(40.0).i32(-1).0);
+    let head = |name, order| W::default().i32(name).u32(order).i32(1).u8(1);
+    let w = head(names[3], 1000)
+        .fs(&[10.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .fs(&[1.0; 4]);
+    n.block(
+        "NiPSysSphereEmitter",
+        w.fs(&[2.0, 0.0, 1.0, 0.0]).i32(10).f(0.5).0,
+    );
+    n.block("NiPSysPositionModifier", head(names[4], 6000).0);
+    let w = head(names[5], 4000)
+        .i32(-1)
+        .fs(&[0.0, 0.0, 1.0, 0.0, 5.0])
+        .u32(0);
+    n.block("NiPSysGravityModifier", w.fs(&[0.0, 1.0]).u8(0).0);
+    let up = W::default().raw(&net(0).0).u32(14).fs(&[0.0, 0.0, 3.0]);
+    let up = up
+        .fs(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0])
+        .i32(-1);
+    n.block("NiNode", up.u32(0).u32(0).0);
+    if clip {
+        let sequence = |name, interpolator: i32| {
+            let w = W::default()
+                .i32(name)
+                .u32(1)
+                .u32(1)
+                .i32(interpolator)
+                .i32(5)
+                .u8(0);
+            let w = w
+                .i32(-1)
+                .i32(-1)
+                .i32(-1)
+                .i32(-1)
+                .i32(-1)
+                .f(1.0)
+                .i32(-1)
+                .u32(2);
+            w.fs(&[1.0, 0.0, 1.0]).i32(-1).i32(-1).u16(0).0
+        };
+        n.block("NiControllerSequence", sequence(names[7], 12));
+        n.block("NiFloatInterpolator", W::default().f(0.0).i32(-1).0);
+        n.block("NiControllerSequence", sequence(names[6], 14));
+        n.block("NiFloatInterpolator", W::default().f(f32::MIN).i32(15).0);
+        n.block(
+            "NiFloatData",
+            W::default().u32(2).u32(5).fs(&[0.0, 40.0, 0.9, 0.0]).0,
+        );
+    }
+    n.bytes()
+}
+
 /// Root (0) with "A" (1) and "B" (2), which share one effect shader (3), and "C" (4) with a lighting shader (5).
 pub fn effects(bsver: u32) -> Vec<u8> {
     let mut n = Nif::new(bsver);

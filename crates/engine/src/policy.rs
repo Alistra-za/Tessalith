@@ -854,6 +854,7 @@ type Layered = (
     Option<(MipFilter, &'static str)>,
     Option<Peak>,
     bool,
+    bool,
     Option<bool>,
     &'static str,
     Vec<(String, Value, Provenance)>,
@@ -1312,9 +1313,10 @@ fn layered_profile_with(
     float_source_is_linear(ctx, &mut profile, &mut prov, f);
     // Spec §3.2, §5.4: a stated OpenGL convention is flipped to DirectX in Preprocess (Task 28 reads flip_green). An
     // explicit `flip_green` wins; `resolve_decided` reports a contradiction as CFG-GREEN-CONFLICT (carried fix 4).
+    let flip_green_forced = field_explicit(ctx, &prov, "channels.flip_green");
     if takes_green(st)
         && profile.channels.green_convention == Some(GreenConvention::Opengl)
-        && !field_explicit(ctx, &prov, "channels.flip_green")
+        && !flip_green_forced
     {
         profile.channels.flip_green = true;
         if let Some(src) = prov.get("channels.green_convention").cloned() {
@@ -1367,6 +1369,7 @@ fn layered_profile_with(
         dropped,
         range,
         sources.format_from_preset,
+        flip_green_forced,
         bc1_alpha_before_storage,
         filter_from.map_or(FILTER_KEY, |(key, _)| key),
         dropped_inherited,
@@ -2040,6 +2043,11 @@ pub struct ResolvedJob {
     /// (a preset may be named `project` or `user`). Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub format_from_preset: bool,
+    /// Note RJ18: an explicit layer set `channels.flip_green`, so it decides the green direction whatever
+    /// `green_convention` says. Recorded before a stated OpenGL sets the flip itself. Not serialised: the JSON stays as it
+    /// was.
+    #[serde(skip)]
+    pub flip_green_forced: bool,
     /// The destination's layered 1-bit-alpha flag before BC3 storage forced it off (Note NH6).
     #[serde(skip)]
     pub bc1_alpha_before_storage: Option<bool>,
@@ -2150,6 +2158,7 @@ impl ResolvedJob {
             entries: vec![],
             unknown_suffix: false,
             format_from_preset: false,
+            flip_green_forced: false,
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
             hdr_source: false,
@@ -3706,6 +3715,7 @@ fn resolve_unhinted(
         dropped_filter,
         range_peak,
         format_from_preset,
+        mut flip_green_forced,
         bc1_alpha_before_storage,
         filter_key,
         dropped_inherited,
@@ -3734,6 +3744,7 @@ fn resolve_unhinted(
     };
     if let Inherit::Filled(normal) = inherit {
         take_source_normal(&mut profile, &mut provenance, normal);
+        flip_green_forced = normal.flip_green_forced;
     }
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
@@ -3864,6 +3875,7 @@ fn resolve_unhinted(
         suffix_alias,
         unknown_suffix,
         format_from_preset,
+        flip_green_forced,
         bc1_alpha_before_storage,
         hdr_source,
         opaque_alpha,
@@ -4140,6 +4152,7 @@ mod tests {
             assert!(j.cube.is_none() && j.fill.is_none());
             assert!(j.bc1_alpha_before_storage.is_none());
             assert!(!j.unknown_suffix && !j.read_by_non_pbr && !j.hdr_source && !j.opaque_alpha);
+            assert!(!j.flip_green_forced);
         }
 
         let registry = PresetRegistry::builtin().unwrap();

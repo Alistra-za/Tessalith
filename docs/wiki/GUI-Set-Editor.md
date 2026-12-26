@@ -14,7 +14,7 @@ Readiness stays above the slot rows as you scroll. See [what counts against Read
 
 - "Ready: nothing in this set needs you." with a green dot.
 - "Ready: left out of the PGPatcher JSON, as intended." for a set that [matches nothing](GUI-PGPatcher-JSON.md#matching) and that you marked.
-- "Not ready:" with an amber dot, up to three reasons as buttons, then "+k more in Problems" for the rest.
+- "Not ready:" with an amber dot, up to three reasons as buttons, then "+k more in Problems" for the rest. A reason longer than two lines is cut; hover it for the whole text. <!-- D:RJ14 -->
 - A red dot instead means the set blocks the export, as on its card. <!-- D:JO7 -->
 - "Not ready: this set has no files yet." with no reason buttons, for a set you created that has nothing in it yet. A set whose entries match no file lists what is wrong instead, such as "No file matches …". <!-- D:JO7 -->
 
@@ -46,7 +46,7 @@ Remove the share or the own file, or drop the borrow. If a mesh or another mod u
 - Slot 7 holds the set's `_cnr` or `_f`. With both, the row turns red, lists each with a ✕ to take one out, and export warns "_cnr and _f both use slot 7", because PGPatcher has one slot 7. A `_g` and an `_sk` on slot 3 clash the same way.
 - An empty slot 3 reads **Emissive** in a PBR set and **Skin** in an Advanced Skin set; either kind can be dropped on it. <!-- D:NZ5 -->
 - Slot 8 of a PBR set reads **Subsurface / Coat diffuse**. A `_coat` in it reads **Coat colour + strength**. <!-- D:NZ6 -->
-- A complex `_m` has no row. Its **Enable parallax** box is under the rows ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
+- A texture with no row, such as an environment mask, a complex `_m` or a second diffuse, is listed under the rows with its Size and Format, and a diffuse with its Alpha. <!-- D:RJ17 --> A complex `_m` also has its **Enable parallax** box there ([Texture settings](GUI-Texture-Panel.md#changing-a-setting)).
 
 Drop a file from Explorer on a row to fill it. It must be a texture of the open folder and fit the slot; files are never copied, and the row says why if it refuses. The **Shader** dropdown lists the Mode's shaders, **Auto** clears your pick, and how a shader is chosen is on [Set shaders](Set-Shaders.md#how-the-shader-is-picked).
 

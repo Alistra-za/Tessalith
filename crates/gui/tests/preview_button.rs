@@ -258,15 +258,10 @@ fn window(h: &H) -> egui::Rect {
 /// The settings window's title.
 fn title(h: &H) -> String {
     let w = window(h);
-    let mut found: Vec<_> = h
-        .query_all_by_label_contains(" settings")
-        .filter(|n| w.contains(n.rect().center()) && n.rect().top() < w.top() + 30.0)
-        .filter_map(|n| n.accesskit_node().label().or(n.accesskit_node().value()))
-        .collect();
-    found.sort();
-    found.dedup();
-    assert_eq!(found.len(), 1, "one title: {found:?}");
-    found.remove(0)
+    h.query_all_by_role(Role::Window)
+        .find(|n| n.rect() == w)
+        .and_then(|n| n.accesskit_node().label())
+        .expect("the window's title")
 }
 
 /// The Mipmaps tick is on every texture's settings panel, and on nothing else.
@@ -2592,6 +2587,7 @@ fn a_long_file_name_is_cut_and_keeps_its_name() {
 fn no_button_when_there_is_nothing_to_open() {
     let d = tempfile::tempdir().unwrap();
     let mut m = on_mesh(d.path(), false);
+    m.settings.layout.settings_window = None;
     m.set_target(engine::config::Target::Vanilla);
     idle(&mut m);
     let mut h = harness(m, 1400.0);
@@ -2602,8 +2598,10 @@ fn no_button_when_there_is_nothing_to_open() {
     // A picture on its card has settings.
     chip(&h, ROCK, "D").click();
     rest(&mut h);
-    assert!(h.query_by_label("rock01.png settings…").is_some());
     assert_eq!(title(&h), "rock01.png settings");
+    // Three long reasons push the button down (Note RJ14); the window opens under it all the same (Note RA6).
+    let button = h.get_by_label("rock01.png settings…").rect();
+    assert!(window(&h).top() >= button.bottom(), "{button:?}");
 }
 
 // ---- the table of Note RA ----

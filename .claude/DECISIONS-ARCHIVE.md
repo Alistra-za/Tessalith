@@ -1965,6 +1965,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
   - **A slot reason** runs Go to set with that slot (JO8) and gives keyboard focus to the slot's **Assign…**; clicked in the 3D view it first switches the editor to 2D, saved as the 2D | 3D switch saves it (ledger).
 - **JO8 Go to set lands on its slot.** A Problems row's **Go to set** calls `AppModel::go_to_target(target, slot)` with the row's `SetTarget`. When the row names a slot or member, the editor receives a `model::nav::RevealSlot` with `set: SetTarget` and `target: SlotTarget`. The slot target is `Slot(kind)` for SHADER-MISSING-MAP (`sets::slot_for_shader_map` of `data.map`: albedo, diffuse and skin_albedo to Diffuse, the rest through `map_slot`, 2 Normal, 3 Emissive, 4 Height, 6 RMAOS, else none; ledger), `Item(member)` for SHADER-EXTRA-MAP when `data.member` names one (with none the row has no target for the outline: **Change shader…** is its only fix, and **Go to set** still shows), and none for every other row. With a texture preview expanded, `go_to_target` collapses it first, so the editor draws and the reveal runs at once (final fix wave A2). The plan table's DERIVE-NO-ALBEDO row (to the Diffuse slot) does not occur today: no producer reaches that arm, which is kept with a comment (ledger).
 
+ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
+  - **Reasons.** `bottom::cached_set_reasons` takes the resolved view and reads the set's and its members' rows that count against Ready (JO5), hidden kinds included, in list order; a ready set scans no row. A SHADER-MISSING-MAP whose slot row the editor draws for the set (`sets::editor_cells`) reads "no {slot label} (Assign…)" and goes to the slot (`ReasonGo::Slot`); any other row reads its code sentence up to " — ", or a codeless row's text cut at 60 characters with "…", and goes to its Problems row (ledger). Two shown reasons with one text each add their subject, "{text} ({subject})", in the text, the accessible name and the hover (ledger); the name is "{text} — go to the fix", the hover "Go to the control that fixes this." plus "This kind is hidden; this shows it again." on a hidden kind's row. A codeless text cut at 60 characters keeps its whole sentence in the accessible name ("{full} — go to the fix") and as the hover's first line (final fix wave R1). A slot label with its own brackets loses them in a reason: "no Emissive / Skin, slot 3 (Assign…)", not "no Emissive / Skin (slot 3) (Assign…)" (`unnested`, A11). The editor caches reasons in `ViewCache` by the problems Arc, the resolved view's canonical document id and the hidden kinds. A change of views clears the cache (JV1).
+
 ## Note JE — Advanced Skin re-types untouched recorded members (owner, 2026-11-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note JQ, 2026-11-18)
@@ -2660,6 +2663,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IZ, 2026-12-22)
 
 ARCHIVED (superseded by Note IZ, 2026-12-22)
 - **HJ4 A plain rename keeps `match_diffuse` + `rename` (agent ruling).** Existing JSON doesn't change for no reason: `Key` form writes the same bytes as before (pinned by `a_plain_rename_keeps_its_json`), and AF8's pitfall still applies to it. Cost if wrong: two JSON shapes for one feature; switching every rename to slots would be a one-line change in `rename_form`.
+
+ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
+- **HJ1 Rename outputs is for PGPatcher PBR sets only (owner).** `AppModel::renames_outputs` (`v.pbr` on the Community Shaders target, the old `record_ignored`) decides it. The Outputs entry is absent, not greyed, from the set menu, the texture menu and the palette when no selected set qualifies; a mixed selection lists the qualifying sets with their count in the label. F2 on a texture selection opens Inputs mode, and the mode switch hides Outputs when no selected set qualifies; F2 on a set selection with no qualifying set opens no dialog and says where to rename inputs (LJ3, W19). `set_output_name` refuses a name on any other set ("output names are for PGPatcher PBR sets"); only `None` clears.
 
 ## Note LH - Rust audit follow-ups (main team, 2026-11-22)
 
@@ -3527,6 +3533,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PC, 2026-12-16)
 ARCHIVED (wording before the edit; superseded in part by Note PU, 2026-12-23)
   - **Bake identity (branch review C2).** `BakeJob::identity_sha256` also holds the `_n`'s `mips.filter`, `mips.kaiser_width`, `mips.edge`, `edge_evidence` and `resize_reference`, each only when not the default (`box`, 3, `wrap`, none, none) as FM29 does for `resize_floor`, so a companion re-bakes when only the `_n`'s enlarge or resize changes. A bake with all five at the default keeps its identity (`a_no_layer_bake_keeps_its_identity`); a `cs-compact` bake (its `_n` has a slot-1 reference) moves once.
 
+ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
+- **NS8 Treat as DirectX writes DirectX on one texture too, and Copy settings carries the green convention (amends LQ13, its A3-2 and Z5).** The panel shows "Green: OpenGL (flipped)" for an OpenGL from any layer, and its **Treat as DirectX** writes `directx`, which a preset or rule cannot override. A DirectX the texture sets itself reads "Green: DirectX (set here)" with **Clear**. The OpenGL line gives way to `IN-GREEN-UNSTATED` and `CHK-GREEN-GUESS`, which have a line and button of their own. The DirectX line and its **Clear** stay beside `CHK-GREEN-GUESS`, which can still fire on a DirectX the user wrote.
+
 ## Note JN — A borrow follows its texture (owner addition B2; main team, 2026-11-17)
 
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
@@ -3562,6 +3571,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note PZ, 2026-12-24)
 - **LJ2 Edit match… opens Matching.** It uses the Fix path focus request (FC3) inside the deferred card callback (JV1), with the set's first match, or brings the Matching group into view when there is none. It is off with W18 ("This set has no PGPatcher JSON settings, so it has no match rules") on a set without the JSON panel, by the same predicate (`shows_json_panel`) the set editor uses to draw that group. Amends JV1. Tests: `set_cards::edit_match_opens_matching_and_focuses_the_first_match`, `edit_match_with_no_match_row_opens_the_group_in_view`, `edit_match_is_off_with_its_reason_on_a_set_without_json`, `edit_match_waits_for_a_focused_field_and_uses_the_view_after_it`.
+
+ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
+- **LJ3 Rename inputs only from the Textures view (owner: "it's very destructive"; SM-O4, SM-O5).** The card submenu, the multi-set menu, F2 and the dialog's mode switch offer no Inputs over a set selection; F2 over sets with no PGPatcher PBR set opens no dialog and says where (W19). Clear input alias and the set editor's Input name box stay. SM-O6, SM-R2: a Textures-view rename of one member keeps its set's settings and borrows (G1, AB1, HF4, HS13). Both tests passed on the base code, so they are pins, with no fix commit: the loss the owner saw came from the Sets-view route this note removes. They are `rename::a_textures_view_rename_of_one_member_keeps_the_sets_settings_and_borrows` (a diffuse renamed alone: its entry, borrows and format follow it) and `a_textures_view_rename_of_a_non_diffuse_member_keeps_the_sets_settings_and_borrows`. An input rename from the rename dialog moves the set's Also export opt-out with its entry, as the Input name box does (extends FT1 to `apply_rename`). The whole rename mapping is applied once to the original skip list, so a chain moves each opt-out once, and a skip rename edits the `skip` elements in place, keeping `[export]` comments (the Input name box and the set rename too). Tests `rename::open_rename_refuses_inputs_over_a_set_selection`, `rename::a_textures_view_rename_moves_the_also_opt_out`, `rename::a_rename_chain_moves_each_opt_out_once`, `backlog_b4_input_name::an_input_rename_keeps_the_export_comments`. Supersedes AG13 in part (Rename inputs under the set menu's Rename submenu); amends HJ1 and JV1.
 
 ## Note NA - A PBR feature switched on starts visible (main team, 2026-11-25)
 
@@ -3872,6 +3884,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RC, 2026-12-24)
 ARCHIVED (wording before the edit; superseded in part by Note KH, 2026-12-25)
 - **RJ9 Text has a contrast of 4.5:1 or more on the window of its theme.** `look::readable_text` sets the weak colour (135 dark, 100 light), the light link colour, and `warn_fg_color` and `error_fg_color` from `status::text_colours`; text in amber or red takes those two, never `AMBER` or `RED`, which stay for dots, borders and tiles (JU11). Text that is `small()` is not also `weak()`; the check badge keeps the weak colour (CL5, the owner's) on a button's fill, 3.1:1 in the dark theme: a fill of its own draws the eye more than the warning beside it. A group heading under the pointer takes the hovered text colour for its count and tag. JL2's pinned sizes and `Widgets` don't change. Exempt: text of a control that is off, and a Sets pill that would show nothing (HP4, the owner's). In the dark theme weak text is close to the 140 of plain labels: no darker grey passes. `ui/meshes*`, `ui/archives.rs` and `ui/viewport3d.rs` are the NIF team's and still name the constants for text. Tests `contrast::{the_main_window_text_is_readable_in_both_themes, a_hovered_group_is_readable_in_both_themes}`, `look::tests::status_text_and_small_text_take_the_readable_colours`.
 
+ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
+- A texture whose green convention is unstated is DirectX; the settings panel's info line offers one **Treat as OpenGL (flip green)** button that writes `channels.green_convention = "opengl"`. [AW5, AW6]
+
 ## Note GT — Bundled Community Shaders source (owner, 2026-11-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
@@ -3914,6 +3929,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 
 ## Note KJ - NIF command: render (owner, 2026-12-25)
 
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+  - Particles, and a shape without a shader, aren't drawn, as in the 3D view: a note names each. Effects are drawn (Note KM).
+
 ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
 
@@ -3929,3 +3947,8 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
 - **JX2** On a focused thumbnail, Enter or Space opens the set. Holding Shift with either key opens the texture. Both routes wait for a focused edit to commit (FC8). The thumbnail's hover and accessible description give the Shift+click hint.
 - **JX3** Dragging a thumbnail still uses its usual payload (JW4). Double-click expands the texture with or without Shift. Right-click opens the slot or member menu. A plain click in the Textures column selects the texture. Go to set in Problems opens the indicated set.
 - **JX4** Clicking a helper in the open `+` list opens that texture without Shift (JW7).
+
+## Note KM - Effect shader shapes in the 3D view (owner, 2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
+- Known limits: particle systems are not drawn; an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's.

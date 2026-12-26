@@ -286,7 +286,7 @@ pub const SCREENS: &[Screen] = &[
         open: |h| model(h).select_item("architecture/stone/stonewall.png"),
         steps: &[r#"{"op":"right_click","at":{"label":"stonewall.png","index":1}}"#],
         act: None,
-        marker: &[has("Copy settings from stonewall.png to 0 selected…")],
+        marker: &[has("Reset all settings for 1 selected…")],
         transient: true,
         dialog: false,
     },
