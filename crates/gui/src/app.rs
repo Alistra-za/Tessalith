@@ -444,14 +444,24 @@ impl SdcApp {
         ]
     }
 
-    /// The close guard's checks (IL4's archive job first, then `AppModel::request_close`): true when something holds
-    /// the close, after raising its question or showing its report.
+    /// The close guard's checks (IL4's archive job first, then `AppModel::request_close`, then the open NIF edit, Note
+    /// KO): true when something holds the close, after raising its question or showing its report.
     fn close_held(&mut self, ctx: &egui::Context) -> bool {
         if self.archives.blocks_close() {
             crate::ui::header::set_archives_view(ctx, true);
             return true;
         }
-        !self.model.request_close()
+        let lose = std::mem::take(&mut self.model.lose_nif_edit);
+        if !self.model.request_close() {
+            return true;
+        }
+        match self.meshes.may_close() {
+            Err(why) if !lose => {
+                self.model.dialog = Some(crate::model::Dialog::NifUnsaved(why));
+                true
+            }
+            _ => false,
+        }
     }
 
     fn pack_dialog_up(&self) -> bool {
@@ -477,6 +487,7 @@ impl SdcApp {
             self.model.dialog,
             Some(
                 Dialog::CloseUnsaved
+                    | Dialog::NifUnsaved(_)
                     | Dialog::ReloadUnsaved
                     | Dialog::OpenUnsaved(_)
                     | Dialog::ExportRunning(_)

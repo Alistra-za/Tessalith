@@ -555,6 +555,8 @@ pub enum Dialog {
     /// [`Self::ExternalChange`] of either project file while an unsaved rename is in both (Note PZ9).
     RenameConflict,
     CloseUnsaved,
+    /// Closing would lose the open NIF edit, which could not be saved; the text says why (Note KO).
+    NifUnsaved(String),
     /// Opening this folder would drop unsaved edits to the current `sdc.toml`.
     OpenUnsaved(PathBuf),
     /// The banner's Reload would drop unsaved edits and undo (trace-debug #10).
@@ -1462,6 +1464,8 @@ pub struct AppModel {
     /// still is). Note NC13: a row shows only while the file's own pair is still the pinned one.
     pub pin_note: Option<(Vec<PinLine>, u64)>,
     pub dialog: Option<Dialog>,
+    /// The answer to [`Dialog::NifUnsaved`]: the next close may lose the edit.
+    pub lose_nif_edit: bool,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
@@ -1946,6 +1950,7 @@ impl AppModel {
             banner_logged: vec![],
             encoding_note: None,
             dialog: None,
+            lose_nif_edit: false,
             marker: Default::default(),
             marker_note: None,
             pack: Default::default(),

@@ -16583,6 +16583,73 @@ fn export_from_review(h: &mut AppH) {
     h.run_steps(4);
 }
 
+/// Note KO: the window's close saves the open NIF edit once more. When no save works it asks, and only
+/// "Close without saving" loses the edit.
+#[test]
+fn closing_the_window_asks_when_a_nif_edit_cannot_be_saved() {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
+    use sdc_gui::model::Dialog;
+    let (_t, d, mut h) = review_app();
+    // Whether the window may close: the harness draws only, so eframe's own pass is run here.
+    let closes = |h: &mut AppH| {
+        let events = vec![ViewportEvent::Close];
+        let info = ViewportInfo {
+            events,
+            ..Default::default()
+        };
+        let mut raw = egui::RawInput::default();
+        raw.viewports.insert(ViewportId::ROOT, info);
+        let (ctx, mut frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
+        let out = ctx.run_logic(&raw, |ctx| {
+            eframe::App::logic(h.state_mut(), ctx, &mut frame)
+        });
+        let sent = out.viewport_commands.get(&ViewportId::ROOT);
+        !sent.is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
+    };
+    assert!(closes(&mut h), "it is saved: nothing to ask");
+    assert_eq!(h.state().model.dialog, None);
+    // Neither the project's draft nor the autosave can be written.
+    let at = draft(h.state().model.root.as_deref().unwrap());
+    std::fs::remove_file(&at).unwrap();
+    std::fs::create_dir_all(&at).unwrap();
+    let autosaves = d.path().join("nif-edits");
+    if autosaves.is_dir() {
+        std::fs::remove_dir_all(&autosaves).unwrap();
+    }
+    std::fs::write(&autosaves, b"a file where the autosave folder goes").unwrap();
+    gloss(&mut h.state_mut().meshes, 33.5);
+    assert!(!closes(&mut h), "the close is held");
+    let asked = h.state().model.dialog.clone();
+    let Some(Dialog::NifUnsaved(why)) = asked else {
+        panic!("{asked:?}");
+    };
+    assert!(
+        why.starts_with("Could not save the edits of meshes\\x.nif: "),
+        "{why}"
+    );
+    assert!(!why.contains("still open"), "{why}");
+    // Enter keeps the window.
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().model.dialog, None);
+    assert!(h.state().meshes.edit.is_some());
+    // The answer holds for one close.
+    assert!(!closes(&mut h));
+    h.run_steps(2);
+    h.get_by_label("Close without saving").click();
+    h.run_steps(2);
+    assert_eq!(h.state().model.dialog, None);
+    assert!(closes(&mut h), "it closes now");
+    assert!(!closes(&mut h), "asked again");
+    // Writable again: the retry saves it.
+    h.state_mut().model.dialog = None;
+    std::fs::remove_dir(&at).unwrap();
+    assert!(closes(&mut h));
+    assert_eq!(h.state().model.dialog, None);
+    assert_eq!(doc_values(&at).last(), Some(&33.5));
+}
+
 /// Ruling C11 (Note IQ4): a close from the taskbar while minimized, once Review's export has ended but before any frame
 /// took that end, waits for the NIF write that only a drawn frame does. The window comes back, the edit is written,
 /// then the app closes once by itself.

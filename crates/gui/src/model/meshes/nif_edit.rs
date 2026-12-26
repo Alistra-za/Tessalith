@@ -3821,6 +3821,17 @@ impl MeshesModel {
         }
     }
 
+    /// Note KO: the window may close: the open edit is saved, or would be found again. Otherwise the reason.
+    pub fn may_close(&mut self) -> Result<(), String> {
+        if self.may_end_edit(false) {
+            return Ok(());
+        }
+        let why = self.error.as_deref().unwrap_or_default();
+        // The rest of the line is advice for a session that goes on.
+        let why = why.split(" They are still open here.").next();
+        Err(why.unwrap_or_default().to_string())
+    }
+
     /// Ruling E6-C, the one check before any session ends (another NIF, Close edit, the Edit toggle, a project
     /// switch, a scan's reload): true only when the next open would load its ops (`NifEdit::durable_leaving`, rulings
     /// E6-G, E6-K), asked before and again after the saves (the draft, then the kept autosave; with no project the

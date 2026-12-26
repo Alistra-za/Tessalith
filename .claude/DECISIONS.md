@@ -22,7 +22,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG
-- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN
+- GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RH, RG, KK, KL, KM, KN
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RH, RF, RG, KI
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI
@@ -4263,3 +4263,12 @@ The owner asked for particles, approved the design, and wants them still by defa
 - **KN6 At most 5,000 particles a system,** and never more than the file allows. An edit simulates again only when a particle system changed (`parse_again`), so a slider drag stays quick.
 - Left out: strips of particles (176 in vanilla), mesh particles (3), particles that other particles spawn (35), colliders and turbulence. A note names a system that isn't drawn and a modifier that is skipped; not for turbulence and spawning.
 - Tests: `render3d` test `particles`, `nif_edit::particles_play_with_the_clip_clock`.
+
+## Note KO - Closing the window asks about a NIF edit that can't be saved (2026-12-25)
+
+Backlog item of SDC Main's review ("Old names", t2 F12). The question is an agent ruling.
+
+- **KO1 The window's close is an end of the session like the others** (E6-C, `MeshesModel::may_end_edit`): it saves the open NIF edit once more, to the project's draft or else to the autosave.
+- **KO2 When no save works, the window stays open and asks,** last of the close's questions, with the reason. **Close without saving** loses the edit and holds for that one close. **Keep open**, Enter and Esc keep the window.
+- Closed edits that wait for an export are not asked about: a session only ends when its edits are saved.
+- Test: `closing_the_window_asks_when_a_nif_edit_cannot_be_saved`.

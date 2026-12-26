@@ -309,6 +309,7 @@ fn esc_closes_the_dialogs_that_use_the_shared_modal() {
     for dialog in [
         Dialog::Error("boom".into()),
         Dialog::CloseUnsaved,
+        Dialog::NifUnsaved("why".into()),
         Dialog::ReloadUnsaved,
         Dialog::RenameConflict,
         Dialog::ConfirmResetAll(vec![]),
