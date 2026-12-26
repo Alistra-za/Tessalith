@@ -26,5 +26,7 @@ fn main() {
         "tessalith",
         "Tessalith texture converter",
         "assets/tessalith.ico",
+        // `engine::command_wire::PROTOCOL`; `the_resource_names_the_protocol` holds the two together.
+        Some(1),
     );
 }

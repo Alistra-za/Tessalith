@@ -106,7 +106,8 @@ pub fn export(
     r
 }
 
-fn nothing_yet(req: &ExportRequest) -> ExportResult {
+/// The result of an export that ended (exit 3) before it had anything to say.
+pub fn nothing_yet(req: &ExportRequest) -> ExportResult {
     ExportResult {
         schema: RESULT_SCHEMA,
         command: "export".into(),

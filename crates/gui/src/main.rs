@@ -1,8 +1,11 @@
 #![windows_subsystem = "windows"]
 //! `tessalith.exe`.
+mod headless;
+
 use engine::session::Session;
 use sdc_gui::model::{AppModel, Dialog};
 use sdc_gui::{app::SdcApp, fonts, layout, render, settings};
+use std::process::ExitCode;
 use std::sync::Arc;
 
 fn build_model() -> AppModel {
@@ -69,7 +72,21 @@ fn open_startup_folder(
     }
 }
 
-fn main() -> eframe::Result {
+fn main() -> ExitCode {
+    // First: this mode writes no crash log and makes no window.
+    if headless::asked() {
+        return headless::run();
+    }
+    match window() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn window() -> eframe::Result {
     sdc_gui::crash_log::install();
     // Note FC4: a restart after a lost graphics device reopens the folder that was open.
     let reopen = sdc_gui::crash_log::after_device_loss_folder(std::env::args_os().skip(1));

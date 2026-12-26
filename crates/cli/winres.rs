@@ -21,8 +21,9 @@ fn rc_exe() -> Option<PathBuf> {
 }
 
 /// Builds the resource file for `name`.exe (`desc` is its file description, `ico` the icon path relative to the
-/// crate) and links it into the crate's binaries.
-pub fn embed(name: &str, desc: &str, ico: &str) {
+/// crate) and links it into the crate's binaries. `headless`: the `command_wire::PROTOCOL` of a program that `sdc` can run
+/// without a window, which `sdc` reads from the resource before it starts it.
+pub fn embed(name: &str, desc: &str, ico: &str, headless: Option<u32>) {
     println!("cargo:rerun-if-changed={ico}");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
         || env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
@@ -43,6 +44,9 @@ pub fn embed(name: &str, desc: &str, ico: &str) {
     let mut n: Vec<&str> = ver.split(['.', '-', '+']).take(3).collect();
     n.resize(3, "0");
     let commas = format!("{},0", n.join(","));
+    let headless = headless.map_or(String::new(), |protocol| {
+        format!("\n      VALUE \"TessalithHeadless\", \"{protocol}\"")
+    });
     let rc_text = format!(
         r#"1 ICON "{ico}"
 1 VERSIONINFO
@@ -61,7 +65,7 @@ BEGIN
       VALUE "ProductVersion", "{ver}"
       VALUE "OriginalFilename", "{name}.exe"
       VALUE "InternalName", "{name}"
-      VALUE "LegalCopyright", "Licensed under GPL-3.0-or-later"
+      VALUE "LegalCopyright", "Licensed under GPL-3.0-or-later"{headless}
     END
   END
   BLOCK "VarFileInfo"

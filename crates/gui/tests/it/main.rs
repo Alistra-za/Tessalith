@@ -158,6 +158,8 @@ mod gui_tweaks;
 mod hair_json;
 #[path = "../header_layout.rs"]
 mod header_layout;
+#[path = "../headless.rs"]
+mod headless;
 #[path = "../heatmap_job.rs"]
 mod heatmap_job;
 #[path = "../heel_height.rs"]
