@@ -880,6 +880,8 @@ fn column_panel(
         (*h, *c)
     };
     if hidden {
+        // The panel's or the strip's auto id, so what the centre draws keeps its own (and the keyboard focus).
+        ui.skip_ahead_auto_ids(1);
         return;
     }
     // Too narrow a window: the minimum wins, and egui caps the column at the width left (never below zero).
