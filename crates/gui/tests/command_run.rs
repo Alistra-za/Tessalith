@@ -1303,7 +1303,8 @@ fn ev_encodes_the_files_of_an_older_version_again() {
         assert_eq!(current(&plan), made(&out), "once is enough");
     }
 
-    // The record of the copy alone. It is made of the current PBR file again, which is no encode, without the flag too.
+    // The record of the copy alone: its bytes are those of the current PBR file, so the record is written again and the
+    // file is up to date, without the flag too (Note PC5).
     for ev in [false, true] {
         let d = tempfile::tempdir().unwrap();
         let (root, out) = (also(d.path()), d.path().join("out"));
