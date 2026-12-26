@@ -354,6 +354,13 @@ pub fn prefix_of(s: &Settings, derived: &str) -> Result<String, PrefixError> {
     })
 }
 
+/// Whether the user typed what [`prefix_of`] takes: a `rename`, or the `matchN` it goes by.
+pub fn prefix_is_typed(s: &Settings, derived: &str) -> bool {
+    let first = matches_of(s, derived).next();
+    text(s, "rename").is_some()
+        || first.is_some_and(|(n, _)| s.contains_key(MATCH_KEYS[usize::from(n) - 1]))
+}
+
 /// The prefix before any rename: the lowest active `matchN`, else the derived path (DECISIONS V3).
 fn matched_prefix(s: &Settings, derived: &str) -> Result<String, PrefixError> {
     let matches = active_matches(s, derived);

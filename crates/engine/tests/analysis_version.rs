@@ -257,16 +257,19 @@ fn observed() -> String {
             bands: true,
             curl: true,
             steps: None,
+            ..Default::default()
         },
         AnalyseHints {
             bands: true,
             curl: false,
             steps: Some(0),
+            ..Default::default()
         },
         AnalyseHints {
             bands: true,
             curl: false,
             steps: Some(3),
+            ..Default::default()
         },
     ];
     let mut h = Sha256::new();

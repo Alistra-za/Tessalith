@@ -639,6 +639,8 @@ struct Recorder {
     keys: Arc<Mutex<BTreeSet<String>>>,
     /// The output root below the folder (Note HQ1), as an output key; empty for none.
     prefix: String,
+    /// The folder as an output key: an output outside the output root has a key with its whole path.
+    folder: String,
 }
 
 impl EventSink for Recorder {
@@ -652,9 +654,11 @@ impl EventSink for Recorder {
                 }
         );
         if let (true, Some(k)) = (done, &ev.job) {
-            let k = match self.prefix.as_str() {
-                "" => k.clone(),
-                p => format!("{p}/{k}"),
+            let whole = k.strip_prefix(&self.folder);
+            let k = match (whole.and_then(|k| k.strip_prefix('/')), &*self.prefix) {
+                (Some(k), _) => k.to_owned(),
+                (None, "") => k.clone(),
+                (None, p) => format!("{p}/{k}"),
             };
             crate::api::lock(&self.keys).insert(k);
         }
@@ -1151,17 +1155,11 @@ pub fn start_also_listed(
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = req.dry_run;
     // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
+    let folders = folders(spec, &project_name(&req.inputs)?);
+    let key = |p: &Path| output_key(Path::new(""), p);
     let prefix = match req.inputs.first().filter(|p| p.is_dir()) {
-        Some(root) => output_key(
-            Path::new(""),
-            // The PBR folder's, which the other two share (they sit beside it).
-            &crate::discover::root_prefix(
-                root,
-                &project_name(&req.inputs)
-                    .map(|n| folders(spec, &n)[0].clone())
-                    .unwrap_or_else(|_| spec.location.clone()),
-            ),
-        ),
+        // The PBR folder's, which the other two share (they sit beside it).
+        Some(root) => key(&crate::discover::root_prefix(root, &folders[0])),
         None => String::new(),
     };
     let recorder = |i: usize, inner: Arc<dyn EventSink>| -> Arc<dyn EventSink> {
@@ -1169,6 +1167,7 @@ pub fn start_also_listed(
             inner,
             keys: keys[i].clone(),
             prefix: prefix.clone(),
+            folder: key(&folders[i]),
         })
     };
     // The PBR phase's reporter; the later phases' batch-level warnings go out under its batch.

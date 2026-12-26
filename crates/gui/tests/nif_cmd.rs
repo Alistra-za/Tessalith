@@ -6,8 +6,56 @@ use builder::{scenes, Nif, W};
 use engine::api::CancelToken;
 use nif::edit::assign;
 use sdc_gui::nif_cmd::rows::*;
-use sdc_gui::nif_cmd::{check, copy, diff, dump, info, remove, set, SetRequest, WriteTo};
+use sdc_gui::nif_cmd::{self, set, Lookup, SetRequest, WriteTo};
 use std::path::{Path, PathBuf};
+
+// The commands without a load order.
+fn info(
+    inputs: &[PathBuf],
+    recursive: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    nif_cmd::info(inputs, recursive, &Lookup::default(), cancel, row)
+}
+
+fn check(
+    inputs: &[PathBuf],
+    recursive: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    nif_cmd::check(inputs, recursive, &Lookup::default(), cancel, row)
+}
+
+fn diff(old: &Path, new: &Path, row: &mut dyn FnMut(Row)) -> Result<Done, Usage> {
+    nif_cmd::diff(old, new, &Lookup::default(), row)
+}
+
+fn dump(
+    file: &Path,
+    block: Option<u32>,
+    full: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    nif_cmd::dump(file, block, full, &Lookup::default(), cancel, row)
+}
+
+fn remove(file: &Path, block: u32, to: &WriteTo, row: &mut dyn FnMut(Row)) -> Result<Done, Usage> {
+    nif_cmd::remove(file, block, &Lookup::default(), to, row)
+}
+
+fn copy(
+    from: &Path,
+    block: u32,
+    into: &Path,
+    under: &str,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    nif_cmd::copy(from, block, into, under, &Lookup::default(), to, row)
+}
 
 /// `b` with `text` set on its first shape.
 fn with(b: &[u8], text: &str) -> Vec<u8> {

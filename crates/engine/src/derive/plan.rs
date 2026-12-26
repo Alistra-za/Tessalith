@@ -3,12 +3,12 @@
 //! assembles, analyses and resolves each with [`finish_derived`] under pass 2's admission.
 use super::recipe::nif_glossiness;
 use super::{
-    vanilla_game_path, vanilla_rel, DeriveJob, DeriveKind, DeriveMode, DeriveRequest, DeriveSet,
-    DeriveSource,
+    vanilla_file_path, vanilla_game_path, vanilla_rel, DeriveJob, DeriveKind, DeriveMode,
+    DeriveRequest, DeriveSet, DeriveSource,
 };
 use crate::also::SetNote;
 use crate::analyse::Analysis;
-use crate::api::{FailedFile, SkippedFile};
+use crate::api::{BatchRequest, FailedFile, SkippedFile};
 use crate::codes::{Code, Warning};
 use crate::config::AlphaPolicy;
 use crate::discover::InputFile;
@@ -26,6 +26,7 @@ use crate::policy::{
     SubtypeDecision,
 };
 use crate::presets::Provenance;
+use crate::sets::set_key;
 use crate::shader::{mesh_key, Shader, ShaderOrigin, ShaderPick};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,14 +148,14 @@ fn derive_job(kind: DeriveKind, set: &DeriveSet, d: &DeriveRequest, anchor: &Pat
 }
 
 /// Replaces the jobs of every set in `d` (and of `d.drop`) with derived candidates (DECISIONS Note CN). Jobs whose
-/// input or packed source is a member are removed, with the members' `PACK-CONFLICT` skips. A set that cannot be
+/// input is a member and the packed jobs of these sets are removed, with the members' `PACK-CONFLICT` skips. A set that cannot be
 /// derived becomes a `SkippedFile` (`DERIVE-DDS-SOURCE`, `DERIVE-NO-ALBEDO`) or error jobs (`PACK-SIZE-MISMATCH`,
 /// `DERIVE-PATH-CONFLICT`), pushed here; the caller adds their target provenance. A set with a member that failed
 /// to load (in `failed`) is not derived: the failure is already reported.
 pub fn plan_derived(
     ctx: &ResolveCtx,
     d: &DeriveRequest,
-    mesh_shaders: &BTreeMap<String, Vec<Shader>>,
+    req: &BatchRequest,
     files: &[InputFile],
     jobs: &mut Vec<ResolvedJob>,
     skipped: &mut Vec<SkippedFile>,
@@ -198,29 +199,45 @@ pub fn plan_derived(
             .chain(s.kept_maps.iter().map(PathBuf::as_path))
             .collect()
     }
-    let keep: BTreeSet<&Path> = d
-        .sets
-        .iter()
-        .filter(|s| d.keeps_landscape(s))
-        .flat_map(kept_of)
-        .collect();
-    let holds = |keep: &BTreeSet<&Path>, j: &ResolvedJob| match &j.pack {
-        None => keep.contains(j.input.as_path()),
-        Some(p) => {
-            p.kind == crate::pack::RecipeKind::Parallax
-                && p.sources.iter().any(|s| keep.contains(s.path.as_path()))
+    let id_key = |s: &DeriveSet| set_key(&req.output_root, &s.id);
+    let mut keep: BTreeMap<&Path, BTreeSet<String>> = BTreeMap::new();
+    for s in d.sets.iter().filter(|s| d.keeps_landscape(s)) {
+        for p in kept_of(s) {
+            keep.entry(p).or_default().insert(id_key(s));
+        }
+    }
+    // For a set that is not in `lost`. A `_p` packed from a height is its own set's alone: another set can share the height.
+    let holds = |lost: &BTreeSet<String>, j: &ResolvedJob| {
+        let by = |p: &Path| keep.get(p).into_iter().flatten();
+        match &j.pack {
+            None => by(&j.input).any(|k| !lost.contains(k)),
+            Some(p) => {
+                p.kind == crate::pack::RecipeKind::Parallax
+                    && !lost.contains(&j.set_key)
+                    && (p.sources.iter()).any(|s| by(&s.path).any(|k| *k == j.set_key))
+            }
         }
     };
-    let kept = |j: &ResolvedJob| holds(&keep, j);
+    let kept = |j: &ResolvedJob| holds(&BTreeSet::new(), j);
+    // A packed job goes by its own set: its sources can be a helper another set shares with it (Note HH).
+    let left_out = d.left_out.ids.iter();
+    let left_out = left_out.map(|id| set_key(&req.output_root, id));
+    let gone_sets: BTreeSet<String> = d.sets.iter().map(id_key).chain(left_out).collect();
     jobs.retain(|j| {
         kept(j)
-            || !(gone.contains(j.input.as_path())
-                || j.pack
-                    .as_ref()
-                    .is_some_and(|p| p.sources.iter().any(|s| gone.contains(s.path.as_path()))))
+            || match j.pack {
+                None => !gone.contains(j.input.as_path()),
+                Some(_) => !gone_sets.contains(&j.set_key),
+            }
     });
+    // Below the export folder, where an explicit path starts.
+    let root = req.export_root.as_ref().unwrap_or(&req.output_root);
+    let place = |output: &Path, game_path: &str| match output.strip_prefix(root) {
+        Ok(rel) => root.join(vanilla_rel(rel, game_path)),
+        Err(_) => vanilla_rel(output, game_path),
+    };
     for j in jobs.iter_mut().filter(|j| kept(j)) {
-        j.output = vanilla_rel(&j.output, &j.game_path);
+        j.output = place(&j.output, &j.game_path);
         j.game_path = vanilla_game_path(&j.game_path);
     }
     skipped.retain(|s| !(s.code == Some(Code::PackConflict) && gone.contains(s.path.as_path())));
@@ -352,7 +369,12 @@ pub fn plan_derived(
                     kinds.push(LegacyN);
                 }
                 if metal_source && object {
-                    // TA13: the vote at the vanilla mesh key of the colour member.
+                    // TA13: the vote for the file the Vanilla folder gets for the colour member, which the mesh names.
+                    let file = place(&anchor.output, &anchor.game_path);
+                    let file = vanilla_file_path(
+                        file.strip_prefix(root).unwrap_or(&file),
+                        &anchor.game_path,
+                    );
                     let stem = anchor
                         .output
                         .file_stem()
@@ -365,10 +387,10 @@ pub fn plan_derived(
                     } else {
                         crate::group::split_suffix(&stem).0
                     };
-                    let mesh = vanilla_game_path(&mesh_key(&anchor.game_path, &stem));
+                    let mesh = mesh_key(&file, &stem);
                     // No scan, or no scanned mesh with the Environment Map shader: no env _m, silently (Note FM).
                     if d.scanned
-                        && mesh_shaders
+                        && (req.mesh_shaders)
                             .get(&mesh)
                             .is_some_and(|v| v.contains(&Shader::Envmap))
                     {
@@ -415,6 +437,12 @@ pub fn plan_derived(
                 .into(),
             });
         }
+        if normal.is_none() && grass && d.mode == DeriveMode::Cm {
+            out.lost.push(SetNote {
+                id: set.id.clone(),
+                why: "no _n, so the CM folder has no complex-grass texture".into(),
+            });
+        }
         // TA11: members that feed no slot are reported once, on the Vanilla plan.
         if d.mode == DeriveMode::Vanilla {
             let used: BTreeSet<&Path> = reads(set).collect();
@@ -430,6 +458,15 @@ pub fn plan_derived(
             }
         }
 
+        // The anchor's name without its own suffix. What else that ends in is the set's name (`iron_metal`).
+        let stem = anchor.output.file_stem().unwrap_or_default();
+        let stem = stem.to_string_lossy();
+        let own = match albedo {
+            Some(_) => &["d"][..],
+            None => &["n", "msn"],
+        };
+        let base = own.iter().find_map(|s| crate::group::cut_tail(&stem, s));
+        let base = base.unwrap_or(&stem);
         let first_cand = out.candidates.len();
         let any = !kinds.is_empty();
         for kind in kinds {
@@ -437,11 +474,16 @@ pub fn plan_derived(
             let mut input = match kind {
                 VanillaDiffuse | CmDiffuse | GrassStack => anchor.clone(),
                 LegacyN => normal.unwrap_or(anchor).clone(),
-                CmM | EnvM => virtual_input_as(anchor, "m"),
+                CmM | EnvM => {
+                    let mut m = virtual_input_as(anchor, "m");
+                    // Explicit paths can rename the outputs, and the `_m` belongs to the diffuse and the `_n` beside it.
+                    m.output.set_file_name(format!("{base}_m.dds"));
+                    m
+                }
             };
             let source_file = input.clone();
             let own = input.output.clone();
-            input.output = vanilla_rel(&input.output, &input.game_path);
+            input.output = place(&input.output, &input.game_path);
             input.game_path = vanilla_game_path(&input.game_path);
             input.path.clone_from(&job.sources[0].path);
             // Note PT: here, not only where the candidate is resolved, which one refused below never is.
@@ -525,15 +567,14 @@ pub fn plan_derived(
     // Final review M4b: a kept `_p` follows its set. A set with no derived candidate (a failed member, only error
     // jobs) drops it, and `report_unread` ends it as not converted.
     let derived: BTreeSet<&str> = out.candidates.iter().map(|c| c.set_key.as_str()).collect();
-    let lost: BTreeSet<&Path> = d
+    let lost: BTreeSet<String> = d
         .sets
         .iter()
         .zip(&set_keys)
         .filter(|(_, k)| k.as_deref().is_none_or(|k| !derived.contains(k)))
-        .flat_map(|(s, _)| kept_of(s))
-        .filter(|p| keep.contains(p))
+        .map(|(s, _)| id_key(s))
         .collect();
-    jobs.retain(|j| !holds(&lost, j));
+    jobs.retain(|j| !kept(j) || holds(&lost, j));
     out
 }
 
