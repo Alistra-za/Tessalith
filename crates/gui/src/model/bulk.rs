@@ -230,7 +230,8 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
             .filter(|j| j.flip_green_forced)
             .count();
         if forced > 0 {
-            r.hover += &format!("\n{GREEN_FORCED} on {forced} of {}", keys.len());
+            let line = format!("\n{GREEN_FORCED} on {forced} of {}", keys.len());
+            r.hover.push_str(&line);
         }
     }
     r

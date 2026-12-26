@@ -6,6 +6,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::AppModel;
 use serde_json::json;
+use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 use support::idle;
@@ -1095,7 +1096,7 @@ fn steel_with(dir: &Path, extra: &[&str]) -> AppModel {
     files.extend(extra);
     let mut toml = String::from("[files.\"armor/steel_m.png\"]\nsubtype = \"envmask\"\n");
     for f in extra {
-        toml += &format!("[files.\"{f}\"]\nsubtype = \"diffuse\"\n");
+        let _ = write!(toml, "[files.\"{f}\"]\nsubtype = \"diffuse\"\n");
     }
     let mut m = textures_fixture(dir, &files, &toml);
     m.edit_docs("t", None, true, |_, s| {

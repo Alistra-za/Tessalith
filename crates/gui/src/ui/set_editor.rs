@@ -1135,7 +1135,7 @@ fn rows(
         d.insert_temp(others_id, widths);
         d.insert_temp(base_id, base_widths);
     });
-    link_only_rows_ui(ui, model, v, &cells, acts);
+    link_only_rows_ui(ui, model, v, cells, acts);
 }
 
 /// The label of a column of the slot rows.

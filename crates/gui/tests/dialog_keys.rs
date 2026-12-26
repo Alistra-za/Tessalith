@@ -584,7 +584,7 @@ fn a_full_undo_list_keeps_each_deleted_sets_toast_with_its_own_step() {
     assert!(matches!(&left[..], [t] if t.contains(&id)), "{left:?}");
     m.undo();
     assert!(has_set(&m, &id), "premise: undone");
-    assert_eq!(toasts(&m), [String::new(); 0]);
+    assert!(toasts(&m).is_empty());
 }
 
 #[test]
