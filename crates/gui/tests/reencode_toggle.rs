@@ -321,6 +321,39 @@ fn bulk_reencode_passes_over_a_dds_that_cannot_be_edited() {
     hover_shows(&mut h, "(1 left out)", "iron.dds: ");
 }
 
+/// Note FI3: bulk Re-encode waits for the plan of the last one, as the texture panel's button does. Catches a second click
+/// that takes the twin of a file whose re-encode is still being planned.
+#[test]
+fn bulk_reencode_waits_for_the_plan_of_the_last_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |r| {
+        bc1_dds(&r.join("iron.dds"));
+        bc1_dds(&r.join("iron_basecolor.dds"));
+    });
+    m.click_item("iron.dds", false, false);
+    m.click_item("iron_basecolor.dds", true, false);
+    m.click_item("a.dds", true, false);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Re-encode 2 DDS files").click();
+    // No poll in these frames, so the plan is still out.
+    h.run();
+    h.state_mut().click_item("iron.dds", true, false);
+    h.run();
+    let b = h.get_by_label("Re-encode 2 DDS files");
+    let off = b.accesskit_node().is_disabled();
+    b.click();
+    idle(&mut h);
+    assert_eq!(toml(h.state()).matches("reencode = true").count(), 2);
+    assert!(off, "off while the plan is out");
+    assert!(
+        !problems(h.state())
+            .iter()
+            .any(|p| p.code == Some(engine::codes::Code::InDuplicate)),
+        "no IN-DUPLICATE row"
+    );
+}
+
 /// Ledger (Task 3 deferred): the bulk row is off while `sdc.toml` is read-only, and says why.
 #[test]
 fn bulk_reencode_is_off_when_read_only() {

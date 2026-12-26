@@ -157,7 +157,8 @@ fn reencode_row(
     if k == 0 && j == 0 {
         return;
     }
-    let read_only = model.toml_read_only_reason();
+    // As the texture panel's button: while the last edit is planned, the split does not know its files.
+    let off = model.fix_off();
     let (left_out, names) = if refused.is_empty() {
         let text = format!("{j} left out: another file already writes them");
         (text, blocked.join("\n"))
@@ -178,7 +179,7 @@ fn reencode_row(
             ("Re-encode DDS files".to_string(), Some(why))
         } else {
             let s = if k == 1 { "" } else { "s" };
-            (format!("Re-encode {k} DDS file{s}"), read_only)
+            (format!("Re-encode {k} DDS file{s}"), off)
         };
         let r = ui
             .add_enabled(off.is_none(), egui::Button::new(text))
