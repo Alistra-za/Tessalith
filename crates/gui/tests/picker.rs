@@ -512,6 +512,20 @@ fn open_folder_with_no_recent_has_no_start() {
     );
 }
 
+/// Note RJ6: the window's thread never looks at the parent, which can be on a share that takes a minute to answer.
+#[test]
+fn open_folder_leaves_the_look_at_the_recent_parent_to_the_worker() {
+    let d = tempfile::tempdir().unwrap();
+    let gone = d.path().join("gone");
+    let m = AppModel::placeholder(GuiSettings {
+        recent: vec![gone.join("proj")],
+        ..GuiSettings::default()
+    });
+    let spec = m.open_folder_spec();
+    assert_eq!(spec.start_candidates, [gone]);
+    assert_eq!(spec.start, None);
+}
+
 /// Polls until the Save report worker has answered.
 fn settle_report(m: &mut AppModel) {
     let end = std::time::Instant::now() + Duration::from_secs(30);

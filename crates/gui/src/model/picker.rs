@@ -92,12 +92,6 @@ impl PickerSpec {
             start_candidates: Vec::new(),
         }
     }
-
-    /// Start the dialog in `p`.
-    pub fn start_in(mut self, p: PathBuf) -> Self {
-        self.start = Some(p);
-        self
-    }
 }
 
 /// The seam tests replace: shows the dialog (blocking the calling thread) and returns the choice.
@@ -357,10 +351,7 @@ impl AppModel {
                 spec.start_candidates = [
                     chosen,
                     self.settings.last_export_folder.clone(),
-                    self.root
-                        .as_deref()
-                        .or_else(|| self.settings.recent.first()?.parent())
-                        .map(std::path::Path::to_owned),
+                    self.project_start(),
                 ]
                 .into_iter()
                 .flatten()
@@ -380,22 +371,22 @@ impl AppModel {
         self.picker.request(ctx, purpose, scope, spec)
     }
 
+    /// Unchecked: the parent can be on a share that is slow to answer, so only the picker's thread looks at it (Note
+    /// RJ6).
+    fn recent_parent(&self) -> Option<PathBuf> {
+        Some(self.settings.recent.first()?.parent()?.to_path_buf())
+    }
+
     fn project_start(&self) -> Option<PathBuf> {
-        self.root.clone().or_else(|| self.open_folder_spec().start)
+        self.root.clone().or_else(|| self.recent_parent())
     }
 
     /// The Open folder dialog: it starts in the parent of the most recent project, when that parent still exists
     /// (Note FI10), so the next mod is usually one click away.
     pub fn open_folder_spec(&self) -> PickerSpec {
-        match self
-            .settings
-            .recent
-            .first()
-            .and_then(|p| p.parent())
-            .filter(|p| p.is_dir())
-        {
-            Some(parent) => PickerSpec::folder().start_in(parent.to_path_buf()),
-            None => PickerSpec::folder(),
+        PickerSpec {
+            start_candidates: self.recent_parent().into_iter().collect(),
+            ..PickerSpec::folder()
         }
     }
 

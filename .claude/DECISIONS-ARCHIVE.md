@@ -2638,6 +2638,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
   - **Preview (3c-121, 126, 129 to 131).** A cancellable worker checks the effective destination, scope, policy and settings. Discard a stale reply. While pending, show `checking which changed…` and conditional writes. On failure keep the conditional list and Export available. On success group **Will be written**, **Up to date**, **Kept** and **Protected** by path. A WillWrite is definite only with an existing directory parent and an absent, non-link destination. Check cancellation per destination. Neither currency nor planning adds a disabled reason to Export. A key mismatch requests one reconcile replan per Review opening. Reload, edits and plan landings do not renew that allowance. Input changes still refresh the preview. A second mismatch keeps the settled list until Review reopens.
 
+ARCHIVED (wording before the edit; superseded in part by Note RQ, 2026-12-26)
+- **JY14 Folder picker starts (3c-149, 150).** The Export folder worker takes the first existing directory among the chosen project destination, the last accepted export pick (`gui.toml`'s `last_export_folder`) and the project root or most recent project's parent. Dispatch passes unchecked candidates. A current accepted pick wins even if equal to this instance's baseline, preserving unrelated concurrent settings edits. Cancelled, stale, refused and programmatic choices leave last-pick memory alone. Also location, Target mod and Save report start at the project or recent parent. Save report retains its filename and filters. Open folder keeps FI10. The app-wide destination still serves GH8. Test `export_folder::the_export_picker_starts_in_the_last_export_folder_then_the_project`.
+
 ## Note JT — Checks for rules that were prose only (main team, 2026-11-18)
 
 ARCHIVED (superseded by Note LH, 2026-11-22)
