@@ -9,6 +9,7 @@ use engine::quantize::EncoderInput;
 use engine::rdo::{self, Level, RdoClass, Row};
 use engine::session::Session;
 use image::{Rgba, RgbaImage};
+use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -179,11 +180,26 @@ fn install_table() {
     rdo::set_test_table(&TEST_TABLE);
 }
 
+/// The two exports are of one build, so a change both share shows only against the recorded hash of the pixel data. BC7's
+/// is of an AMD CPU on AVX2 (Notes HZ3, JC2).
 #[test]
 fn rdo_off_writes_todays_bytes() {
     install_table();
     let fixture = Fixture::new(&repeated(64, 64));
-    for format in ["bc1", "bc3", "bc7"] {
+    for (format, sha256) in [
+        (
+            "bc1",
+            "6756dd418d83ade515b06dc87b71a42896f63e2f2820a1404727d0be34c5ea27",
+        ),
+        (
+            "bc3",
+            "a181feb9286fd21def48345cb8ba9f18075db154229a93ce7e0693bfca88b983",
+        ),
+        (
+            "bc7",
+            "4b790bf3cbea1ea33dc7031476de94562e7c260167e01b93d396be23a9cd1325",
+        ),
+    ] {
         let omitted = fixture.export(fixture.plan(
             &format!("{format}-omitted"),
             &colour_config(format, None),
@@ -195,6 +211,13 @@ fn rdo_off_writes_todays_bytes() {
             1,
         ));
         assert!(omitted == off, "{format}: explicit Off changed the DDS");
+        let isa = engine::manifest::dispatched_isa();
+        if format == "bc7" && (encoders_sys::skip_byte_pins() || isa != "avx2") {
+            eprintln!("skipped: the BC7 hash is an AMD AVX2 one, this is {isa}");
+            continue;
+        }
+        let written = hex::encode(Sha256::digest(&read_dds(&off).unwrap().data));
+        assert_eq!(written, sha256, "{format}: the bytes without RDO changed");
     }
 }
 
