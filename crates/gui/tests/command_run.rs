@@ -690,7 +690,14 @@ fn a_cancel_before_the_start_starts_nothing() {
     let before = disk(d.path());
     let (mut m, cancel) = (model(), CancelToken::default());
     cancel.cancel();
+    let read = Arc::new(AtomicBool::new(false));
+    let hooks = ["sdc.toml", "sdc-project.toml"].map(|name| {
+        let read = read.clone();
+        engine::publish::on_read(&root.join(name), move || read.store(true, Ordering::SeqCst))
+    });
     let r = export(&mut m, &req, cancel, &mut |said| panic!("{said:?}"));
+    drop(hooks);
+    assert!(!read.load(Ordering::SeqCst), "a toml file was read");
     assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None), "{r:#?}");
     assert!(m.root.is_none());
     assert_eq!(disk(d.path()), before);

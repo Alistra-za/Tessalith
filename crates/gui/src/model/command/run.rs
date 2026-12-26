@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
+const CANCELLED: &str = "The export was cancelled before it wrote a file";
+
 /// Why an attempt started no run.
 enum Stop {
     Cancelled,
@@ -43,6 +45,8 @@ pub fn export(
         Some((3, "not built yet".to_string()))
     } else if !req.folder.is_dir() {
         Some((2, format!("There is no folder {}", req.folder.display())))
+    } else if cancel.is_cancelled() {
+        Some((1, CANCELLED.to_string()))
     } else {
         None
     };
@@ -84,7 +88,7 @@ pub fn export(
         Err(stop) => {
             let (code, why) = match stop {
                 Stop::Refused(code, why) => (code, why),
-                Stop::Cancelled => (1, "The export was cancelled before it wrote a file".into()),
+                Stop::Cancelled => (1, CANCELLED.into()),
                 Stop::Changed => (
                     1,
                     "Nothing was exported: the project's files changed while the export started, and again at the \
