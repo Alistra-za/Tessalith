@@ -4925,6 +4925,7 @@ impl AppModel {
             (None, _) => BTreeMap::new(),
         };
         req.overwrite = overwrite;
+        req.folder_guard = command::check::folder_guard(self);
         self.reencode_all = false;
         self.nif_export_queued = None;
         let also = self.also_runs();

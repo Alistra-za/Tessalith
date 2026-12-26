@@ -5,7 +5,7 @@ use super::super::review::{is_link, look_at, DiskState};
 use super::super::{
     cm_json, cs_pbr_export, cs_skin_json, hair_json, history, pbr_export, xpmf_json, AppModel,
 };
-use super::check::{outside, resolve, stops_for, target};
+use super::check::{may_write, stops_for, target};
 use super::refusals::{refusal, Foreseen};
 use crate::sets_doc::SetsDoc;
 use crate::worker::PlanFailure;
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
 pub struct Inspected {
-    /// The folder of a JSON file or a copy may not be written to (exit 2). Then nothing else is listed.
+    /// The folder of a file may not be written to (exit 2). Then nothing else is listed.
     pub usage: Option<String>,
     pub outputs: Vec<PlannedOutput>,
     pub json: Vec<ObservedFile>,
@@ -42,7 +42,7 @@ pub struct ObservedFile {
     pub in_the_way: Option<PathBuf>,
 }
 
-/// Why the look at the JSON files ends early.
+/// Why the look at the files ends early.
 enum Halt {
     Cancelled,
     Usage(String),
@@ -112,6 +112,11 @@ fn json(
         json,
     };
     look.go_on()?;
+    use OutputState::{Duplicate, NotMade};
+    for o in (outputs.iter()).filter(|o| !matches!(o.state, NotMade { .. } | Duplicate(_))) {
+        look.parent(&o.output)
+            .map_err(|why| Halt::Usage(stops_for(why)))?;
+    }
     if let Some(p) = pbr_export::prepare_for(m, true) {
         refused.extend(foreseen.pgpatcher(&p));
         // Delete sections alone make no file.
@@ -229,7 +234,7 @@ impl Look<'_> {
             return Ok(());
         };
         if file_on_the_way(folder).is_none() {
-            outside(Some(target), folder, &resolve(folder)?)?;
+            may_write(target, folder)?;
         }
         self.outside.insert(folder.to_path_buf());
         Ok(())

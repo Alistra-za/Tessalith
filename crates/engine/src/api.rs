@@ -246,6 +246,28 @@ pub struct BatchRequest {
     /// Note PX: the plan also keeps which files lost one path or one slot together (`Plan::lost_cubes`, `lost_details`).
     /// Only `inventory::inventory` reads that and turns this on. Left out of `sig_without_files`.
     pub keep_lost: bool,
+    /// Note PX29: asked about each folder the run is about to write outputs to. The run plans the project again (Note
+    /// NW8), so it can have one that no check before it saw. `None` (`convert`, the window) asks nothing. Left out of
+    /// `sig_without_files`.
+    pub folder_guard: Option<FolderGuard>,
+}
+
+/// See [`BatchRequest::folder_guard`]. `Err`: why nothing may be written to the folder; the run stops with exit 2.
+#[derive(Clone)]
+pub struct FolderGuard(Arc<AskFolder>);
+
+type AskFolder = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
+
+impl FolderGuard {
+    pub fn new(may_write: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(may_write))
+    }
+}
+
+impl std::fmt::Debug for FolderGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderGuard")
+    }
 }
 
 /// What a run does with a texture whose mip 0 adds little detail over mip 1 (`CHK-LOW-DETAIL`).
@@ -317,6 +339,7 @@ impl BatchRequest {
             write_only: None,
             overwrite: OverwriteScope::None,
             keep_lost: false,
+            folder_guard: None,
         };
         r.set_export(export);
         r
@@ -338,6 +361,19 @@ impl BatchRequest {
         let holds_root = root.is_some_and(|r| crate::discover::holds(&export, r));
         self.skip_root = (moved && !holds_root).then(|| export.clone());
         self.export_root = moved.then_some(export);
+    }
+
+    /// Asks `folder_guard` about the folder of each of `outputs`, once each.
+    pub(crate) fn guard_folders<'a>(
+        &self,
+        outputs: impl Iterator<Item = &'a Path>,
+    ) -> Result<(), EngineError> {
+        let Some(FolderGuard(may_write)) = &self.folder_guard else {
+            return Ok(());
+        };
+        let folders: BTreeSet<&Path> = outputs.filter_map(Path::parent).collect();
+        let mut asked = folders.into_iter().map(|folder| may_write(folder));
+        asked.try_for_each(|a| a).map_err(EngineError::Usage)
     }
 
     /// A hash of every field except the `[files]` table of `project_config_inline` and `plan_progress` (live
@@ -408,6 +444,7 @@ impl BatchRequest {
             // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
             overwrite: _,
             keep_lost: _,
+            folder_guard: _,
         } = self;
         let fields: [&dyn std::fmt::Debug; 38] = [
             inputs,
@@ -5728,6 +5765,7 @@ impl Engine {
         encoders_sys::init();
         let manifest = Manifest::at(&req.output_root);
         let start = || {
+            req.guard_folders(plan.ready_jobs().map(|j| j.output.as_path()))?;
             std::fs::create_dir_all(&req.output_root).map_err(|e| {
                 EngineError::Fatal(format!("output root {}: {e}", req.output_root.display()))
             })?;

@@ -1,5 +1,5 @@
 //! Note PX: `sdc export` from its request to its result. Every test runs the whole command and looks at the disk too.
-use crate::command_check::{dir_link, disk, lost_hair, project, saved, small};
+use crate::command_check::{dir_link, disk, lost_hair, project, protect, saved, small};
 use crate::file_outcomes::{Case, CASES};
 use crate::support;
 use engine::api::CancelToken;
@@ -415,6 +415,38 @@ fn an_idle_model_is_not_a_success() {
     assert!(r.files.is_empty());
     assert_eq!(made(&root), before);
     assert_eq!(made(&elsewhere), BTreeSet::new());
+}
+
+/// The run plans again when it starts, and a texture added since the check brings a folder nobody asked about: a link into
+/// the target mod. In the Vanilla folder it is one the engine copies. Catches a question asked before the run alone.
+#[test]
+fn a_folder_the_runs_own_plan_brings_is_asked_too() {
+    for (make, linked) in [
+        (clean as fn(&Path) -> PathBuf, "textures/new"),
+        (also, "Mod Vanilla/textures/new"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, out) = (make(d.path()), d.path().join("out"));
+        let target = d.path().join("Target");
+        std::fs::create_dir_all(&target).unwrap();
+        protect(&root, &target);
+        let link = out.join(linked);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        dir_link(&link, &target);
+        let mut m = model();
+        m.before_export_worker =
+            Some(|m| support::flat(&m.root.as_ref().unwrap().join("textures/new/x_n.png")));
+        let r = export(&mut m, &request(&root), CancelToken::default(), &mut |_| {});
+        assert_eq!(made(&target), BTreeSet::new(), "{linked}: {r:#?}");
+        assert_eq!(r.exit_code, 2, "{linked}: {r:#?}");
+        let why = r.message.unwrap();
+        assert!(why.contains("is the target mod, lies in it"), "{why}");
+        let files = made(&out);
+        assert!(
+            files.iter().all(|f| f.starts_with(out.join("Mod PBR"))),
+            "{files:#?}"
+        );
+    }
 }
 
 /// What another program does to a file: its path, and its new text (`None`: gone).

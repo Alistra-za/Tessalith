@@ -1731,6 +1731,12 @@ fn run_phases(
             return Ok(s);
         }
     }
+    if let Err(e) = vreq.guard_folders(copies.iter().map(|c| c.job.output.as_path())) {
+        vplan.jobs.extend(copies.into_iter().map(|c| c.job));
+        failed(&mut s, Phase::Vanilla, e, &[]);
+        s.unmade = vplan.not_run();
+        return Ok(s);
+    }
     // Review M2: the copies first, so their events come before the phase's `batch_done` (whose counts still leave
     // them out; they are in this phase's summary).
     let mut vsum = BatchSummary::default();

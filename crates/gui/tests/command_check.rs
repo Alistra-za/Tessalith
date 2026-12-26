@@ -406,10 +406,7 @@ fn a_json_or_copy_linked_into_the_target_mod_stops_it() {
         for folder in [&target, &out] {
             std::fs::create_dir_all(folder).unwrap();
         }
-        let toml = root.join("sdc-project.toml");
-        let text = std::fs::read_to_string(&toml).unwrap();
-        let named = project("target_mod", &target, "");
-        std::fs::write(&toml, text.replacen("[project]\n", &named, 1)).unwrap();
+        protect(&root, &target);
         let (_, said) = look(d.path(), &root, Some(&out));
         assert_eq!((said.usage, said.blocks), (None, vec![]), "{linked}");
         let below = if linked == "landscape" {
@@ -428,6 +425,64 @@ fn a_json_or_copy_linked_into_the_target_mod_stops_it() {
                 "Correct target_mod",
             ],
         );
+    }
+}
+
+/// A `target_mod` line added to the saved project `root`.
+pub(crate) fn protect(root: &Path, target: &Path) {
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    assert!(text.contains("[project]\n"), "guard: {text}");
+    let named = project("target_mod", target, "");
+    std::fs::write(&toml, text.replacen("[project]\n", &named, 1)).unwrap();
+}
+
+/// The folder a DDS file goes to can be a link below an export folder that is fine, in each folder of an Also export too.
+/// One that does not exist yet counts as its nearest parent. Catches a check of the roots alone, of the PBR folder alone,
+/// and one that asks only for folders that are there.
+#[test]
+fn a_dds_linked_into_the_target_mod_stops_it() {
+    let plain = |d: &Path| {
+        let out = project("export_folder", &d.join("out"), "");
+        small(d, "", &out)
+    };
+    let also = |d: &Path| {
+        let mut m = crate::also_export::project(d);
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        m.set_also_tick(AlsoTarget::Cm, true);
+        saved(m)
+    };
+    for (make, linked) in [
+        (&plain as &dyn Fn(&Path) -> PathBuf, "textures"),
+        (&plain, "textures/a"),
+        (&also, "Mod PBR/textures/pbr"),
+        // The engine copies `cup` from the PBR folder.
+        (&also, "Mod Vanilla/textures/clutter"),
+        (&also, "Mod CM/textures"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = make(d.path());
+        let (target, other) = (d.path().join("Target"), d.path().join("other"));
+        for folder in [&target.join("textures"), &other] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        protect(&root, &target);
+        let link = d.path().join("out").join(linked);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        // A link to somewhere else is the user's own affair.
+        dir_link(&link, &other);
+        let (_, said) = look(d.path(), &root, None);
+        assert_eq!((said.usage, said.blocks), (None, vec![]), "{linked}");
+        std::fs::remove_dir(&link).unwrap();
+        dir_link(&link, &target.join("textures"));
+        // An output's path can have both separators.
+        let stop = || stop(d.path(), &root, None).replace('/', "\\");
+        let text = stop();
+        let place = own(&link).display().to_string().replace('/', "\\");
+        has(&text, &[&place, "is the target mod, lies in it"]);
+        // Where a dead link leads to, nobody can say.
+        std::fs::remove_dir(target.join("textures")).unwrap();
+        has(&stop(), &[&place, "can't be resolved"]);
     }
 }
 

@@ -10,6 +10,7 @@ use super::super::target_mod::{overlaps, resolve_review_directory};
 use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, AppModel};
 use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
+use engine::api::FolderGuard;
 use engine::codes::Code;
 use engine::command_wire::{Issue, ScanState};
 use engine::inventory::{file_on_the_way, OutputState, PlannedOutput};
@@ -118,8 +119,23 @@ pub(super) fn target(m: &AppModel) -> Result<Option<PathBuf>, String> {
     target.as_deref().map(resolve).transpose()
 }
 
+/// `folder`, as it resolves, is no part of the `target` mod.
+pub(super) fn may_write(target: &Path, folder: &Path) -> Result<(), String> {
+    outside(Some(target), folder, &resolve(folder)?)
+}
+
+/// `may_write` for the folders the run finds when it plans again. `None` in the window, and without a target mod.
+pub(in super::super) fn folder_guard(m: &AppModel) -> Option<FolderGuard> {
+    m.export_mode.as_ref()?;
+    let target = target(m).transpose()?;
+    Some(FolderGuard::new(move |folder| {
+        let asked = target.clone().and_then(|t| may_write(&t, folder));
+        asked.map_err(stops_for)
+    }))
+}
+
 /// `p`, which resolves to `real`, is no part of the `target` mod.
-pub(super) fn outside(target: Option<&Path>, p: &Path, real: &Path) -> Result<(), String> {
+fn outside(target: Option<&Path>, p: &Path, real: &Path) -> Result<(), String> {
     if target.is_some_and(|t| overlaps(t, real)) {
         return Err(format!(
             "{} is the target mod, lies in it or holds it (target_mod in [project] of sdc-project.toml). Correct \
