@@ -13,6 +13,7 @@ use crate::clips::{
 };
 use crate::collision;
 use crate::ctrl::{read_ctrl, read_manager, Manager, TimeCtrl};
+use crate::edit::validate::{Level, Target, Warning};
 use crate::geom::av::read_av_head;
 use crate::geom::skin_partition::block_cursor;
 use crate::graph::read_graph;
@@ -1089,4 +1090,97 @@ fn known(c: &Clip) -> Result<(), Refused> {
             label(&c.name)
         )),
     }
+}
+
+/// What is wrong with the clips of a file, for `check` alone (Note KV7).
+pub fn check(h: &Header, b: &[u8], m: &NifModel) -> Vec<Warning> {
+    let mut out = vec![];
+    let mut push = |block: u32, text: String| {
+        out.push(Warning {
+            level: Level::Warn,
+            target: Target::Block { block },
+            text,
+            fix: None,
+        })
+    };
+    let mut names: HashMap<Vec<u8>, Vec<i32>> = HashMap::new();
+    for i in (0..h.sizes.len()).filter(|i| is_a(h.kind(*i), "NiAVObject")) {
+        let name = read_net(h, b, i).ok().and_then(|n| h.string(n.name));
+        let name = name.unwrap_or_default().to_ascii_lowercase();
+        names.entry(name).or_default().push(i as i32);
+    }
+    for &manager in m.managers.keys() {
+        let Ok(man) = read_manager(h, b, manager as usize) else {
+            continue;
+        };
+        let next = usize::try_from(man.ctrl.next).ok();
+        let next = next.filter(|n| *n < h.sizes.len() && h.kind(*n) == TARGETS);
+        let targets = next.and_then(|n| read_mttc(h, b, n).ok());
+        let targets: BTreeSet<i32> = targets
+            .map(|t| t.1.into_iter().collect())
+            .unwrap_or_default();
+        let palette = usize::try_from(man.palette).ok();
+        let palette = palette.and_then(|p| read_palette(h, b, p).ok());
+        let palette: Option<BTreeSet<Vec<u8>>> =
+            palette.map(|p| p.1.into_iter().map(|o| o.0.to_ascii_lowercase()).collect());
+        let mut told: BTreeSet<&[u8]> = BTreeSet::new();
+        let of = |s: &&crate::ctrl::Sequence| man.sequences.contains(&(s.block as i32));
+        for s in m.sequences.iter().filter(of) {
+            let clip = label(s.name.as_deref().unwrap_or_default());
+            for word in ["start", "end"] {
+                let is = |t: &[u8]| t.eq_ignore_ascii_case(word.as_bytes());
+                if !s.text_keys.iter().any(|t| t.1.as_deref().is_some_and(is)) {
+                    push(
+                        s.block,
+                        format!("The clip {clip} has no text key \"{word}\""),
+                    );
+                }
+            }
+            for cb in &s.blocks {
+                let moves = cb.ctrl_type.as_deref() == Some(TRANSFORM);
+                let Some(raw) = cb.node.as_deref().filter(|_| moves) else {
+                    continue;
+                };
+                if !told.insert(raw) {
+                    continue;
+                }
+                let (key, name) = (raw.to_ascii_lowercase(), lossy(raw));
+                let name = label(&name);
+                let Some(node) = names.get(&key) else {
+                    push(
+                        s.block,
+                        format!("The clip {clip} moves {name}, which isn't in the file"),
+                    );
+                    continue;
+                };
+                if !node.iter().any(|n| targets.contains(n)) {
+                    push(
+                        manager,
+                        format!("{name} moves in {clip} and isn't in the target list of the clips"),
+                    );
+                }
+                if palette.as_ref().is_none_or(|p| !p.contains(&key)) {
+                    push(
+                        manager,
+                        format!(
+                            "{name} moves in {clip} and isn't in the name palette of the clips"
+                        ),
+                    );
+                }
+            }
+        }
+        let flags = m.root_net.as_ref().and_then(|n| {
+            m.extras_of(n).into_iter().find_map(|e| match e.value {
+                Some(crate::extra::ExtraValue::Bsx(v)) => Some(v),
+                _ => None,
+            })
+        });
+        if !told.is_empty() && flags.is_none_or(|v| v & 1 == 0) {
+            push(
+                manager,
+                "The mesh has clips and its BSXFlags lack Animated".into(),
+            );
+        }
+    }
+    out
 }

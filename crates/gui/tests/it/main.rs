@@ -212,6 +212,8 @@ mod mo2_button;
 mod model;
 #[path = "../msn_source.rs"]
 mod msn_source;
+#[path = "../nif_clips.rs"]
+mod nif_clips;
 #[path = "../nif_cmd.rs"]
 mod nif_cmd;
 #[path = "../nif_cmd_corpus.rs"]

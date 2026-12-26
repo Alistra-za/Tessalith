@@ -162,9 +162,9 @@ fn blocks(b: &[u8], kind: &str) -> Vec<usize> {
     all.filter(|i| h.kind(*i) == kind.as_bytes()).collect()
 }
 
-fn told(c: &Changed) -> Vec<&str> {
-    let of = |n| match n {
-        &Note::Told(ref s) => s.as_str(),
+fn told(c: &Changed) -> Vec<String> {
+    let of = |n: &'_ Note| match n {
+        Note::Told(s) => s.clone(),
         n => panic!("{n:?}"),
     };
     c.notes.iter().map(of).collect()
@@ -723,7 +723,7 @@ fn times_of_a_clip_change() {
     };
     assert_eq!(texts(&got.bytes), want(0.0, 2.0));
     assert_eq!(export_of(&got.bytes).clips[0].cycle, Some(Cycle(0)));
-    assert_eq!(told(&got), Vec::<&str>::new());
+    assert_eq!(told(&got), Vec::<String>::new());
     // The range takes its own two words along, and tells of keys left behind.
     let c = Clip {
         start: Some(Num(0.25)),
@@ -748,7 +748,7 @@ fn times_of_a_clip_change() {
             ..c
         }],
     );
-    assert_eq!(told(&got), Vec::<&str>::new());
+    assert_eq!(told(&got), Vec::<String>::new());
 }
 
 #[test]
@@ -848,7 +848,7 @@ fn a_first_clip_makes_all_it_needs() {
     assert_eq!(got.removed, vec![]);
     assert_eq!(got.added.len(), h.sizes.len() - header(&b).sizes.len());
     assert_eq!(got.added[0].0 as usize, header(&b).sizes.len());
-    assert_eq!(told(&got), Vec::<&str>::new());
+    assert_eq!(told(&got), Vec::<String>::new());
     // And it plays.
     let motion = nif::motion::clip(&h, d, &read_model(d).unwrap(), clips[0] as u32);
     assert_eq!(
@@ -899,7 +899,7 @@ fn two_new_nodes_join_at_once() {
         "{s:?}"
     );
     // Those keep the clip they had alone; the new ones are told only when another clip lacks them.
-    assert_eq!(told(&got), Vec::<&str>::new());
+    assert_eq!(told(&got), Vec::<String>::new());
 }
 
 #[test]
@@ -1067,7 +1067,7 @@ fn a_static_body_under_a_moved_node_is_told() {
     let want = "the collision of Door stands still while Door moves; `collision --node Door --use animated` makes it follow";
     assert_eq!(told(&still), [want]);
     let follows = done(&with(build::Use::Animated), both());
-    assert_eq!(told(&follows), Vec::<&str>::new());
+    assert_eq!(told(&follows), Vec::<String>::new());
 }
 
 /// Each file of the game with clips: its own export changes no byte, and a clip that is taken out and made again from
@@ -1183,4 +1183,50 @@ fn real(p: &std::path::PathBuf) -> Option<Option<(std::path::PathBuf, String)>> 
 /// The file had no flags for a clip to set.
 fn extra_flags(old: &[u8], new: &[u8]) -> bool {
     blocks(new, "BSXFlags").len() > blocks(old, "BSXFlags").len()
+}
+
+/// How many of the game's files with clips get each finding. `SDC_MESHES` names the folder.
+#[test]
+#[ignore = "reads the game's meshes"]
+fn real_clips_and_what_check_says() {
+    let Some(dir) = std::env::var_os("SDC_MESHES") else {
+        eprintln!("SDC_MESHES isn't set");
+        return;
+    };
+    let (mut files, mut kinds) = (0, std::collections::BTreeMap::new());
+    for e in walkdir::WalkDir::new(dir) {
+        let p = e.unwrap().into_path();
+        if p.extension().is_none_or(|x| !x.eq_ignore_ascii_case("nif")) {
+            continue;
+        }
+        let b = std::fs::read(&p).unwrap();
+        if !b.windows(20).any(|w| w == b"NiControllerSequence") {
+            continue;
+        }
+        files += 1;
+        let said = nif::edit::clips::check(&header(&b), &b, &read_model(&b).unwrap());
+        let words = [
+            "\"start\"",
+            "\"end\"",
+            "isn't in the file",
+            "target list",
+            "palette",
+            "BSXFlags",
+        ];
+        for w in words {
+            if let Some(t) = said.iter().find(|s| s.text.contains(w)) {
+                let all = kinds.entry(w).or_insert_with(Vec::new);
+                all.push(format!("{}: {}", p.display(), t.text));
+            }
+        }
+    }
+    println!("{files} files");
+    let mut often = false;
+    for (w, all) in kinds {
+        println!("{} x {w}", all.len());
+        all.iter().take(4).for_each(|t| println!("    {t}"));
+        // More than one file in a hundred: the game's own way, and no finding.
+        often |= all.len() * 100 > files;
+    }
+    assert!(!often);
 }
