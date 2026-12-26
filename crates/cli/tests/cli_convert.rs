@@ -673,6 +673,25 @@ fn suffix_alias_names_the_output_after_the_canonical_suffix() {
     assert!(fx.mip_count("textures/a/floor_n.dds") > 1);
 }
 
+/// Catches a project looked for among the inputs only, and `--config`'s empty parent, which is the current folder.
+#[test]
+fn an_output_folder_never_takes_the_place_of_the_configs_project_files() {
+    let f = Fx::new();
+    f.normal("iron_n.png");
+    f.project_config("");
+    for dry in [&[][..], &["--dry-run"]] {
+        let mut c = f.sdc();
+        c.current_dir(f.p("in"))
+            .args(["convert", "textures/a/iron_n.png", "--config", "sdc.toml"])
+            .args(["-o", "sdc-project.toml/out"])
+            .args(dry);
+        let o = c.output().unwrap();
+        assert_eq!(code(&o), 2, "{dry:?}: {}", text(&o.stderr));
+        assert!(text(&o.stderr).contains("project file sdc-project.toml"));
+        assert!(!f.p("in/sdc-project.toml").exists());
+    }
+}
+
 #[test]
 fn dry_run_writes_nothing() {
     let fx = Fx::new();

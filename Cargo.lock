@@ -3221,6 +3221,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vfs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

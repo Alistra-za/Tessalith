@@ -10,18 +10,21 @@ use super::sets::{
 use super::txst_map::{record_entries, slot_path_key};
 use super::{AppModel, SetTarget, TextureItem};
 use crate::pgp::prefix::{
-    check_file_name, check_json_path, default_prefix, matches_nothing, output_rel, pitfalls,
-    subsurface_pitfalls,
+    check_file_name, check_json_path, default_prefix, matches_nothing, output_rel,
+    pitfalls_and_keys, subsurface_pitfalls,
 };
 use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
 use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, to_text, EntryInput};
+use crate::project::toml_text;
+use crate::sets_doc::{intended_line, SetEntry};
 use engine::config::Target;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::pack::plan::refused_name;
-use engine::sets::{same_id, OutputKey};
+use engine::sets::{fold_id, same_id, OutputKey};
+use engine::sources::Sources;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -33,23 +36,37 @@ pub struct ExportIssue {
     pub text: String,
     /// Note FC3: the Problems row's action (P13 `Fix path`, P26 `Turn {feature} off`).
     pub fix: Option<Fix>,
+    /// Note PX: where in `sdc-project.toml` and what to change there, for `sdc export`.
+    pub toml: String,
+    /// The other set of a clash.
+    pub other: Option<String>,
 }
 
-fn issue(v: &SetView, text: String) -> ExportIssue {
+fn issue(v: &SetView, text: String, toml: impl std::fmt::Display) -> ExportIssue {
     ExportIssue {
         set_id: v.id.clone(),
         set_key: v.key.clone(),
         text,
         fix: None,
+        toml: in_table(&v.id, toml),
+        other: None,
     }
 }
 
-fn general(text: String) -> ExportIssue {
+/// `toml` as a change of the set `id` in `sdc-project.toml`.
+pub(super) fn in_table(id: &str, toml: impl std::fmt::Display) -> String {
+    let id = toml_text(id);
+    format!("in the [[sets]] table with id = {id} (add it if there is none), {toml}")
+}
+
+fn general(text: String, toml: &str) -> ExportIssue {
     ExportIssue {
         set_id: String::new(),
         set_key: String::new(),
         text,
         fix: None,
+        toml: toml.into(),
+        other: None,
     }
 }
 
@@ -422,16 +439,18 @@ fn clash(v: &SetView, a: SlotKind, b: SlotKind) -> bool {
     json_keeps_fill(v, a) && json_keeps_fill(v, b)
 }
 
-/// The "feature is on but its texture is missing" blocks of one PBR set; `has` says whether a slot is filled.
+/// The "feature is on but its texture is missing" blocks of one PBR set, each with the setting that is on; `has` says
+/// whether a slot is filled.
 pub fn missing_texture_texts(
     id: &str,
     s: &Settings,
     has: impl Fn(SlotKind) -> bool,
-) -> Vec<String> {
+) -> Vec<(String, &'static str)> {
     let mut out = vec![];
     for (f, slot, name, what) in NEEDS {
         if feature_on(s, f) && blocked_by(s, f).is_none() && !has(slot) {
-            out.push(format!("{id}: {name} is on but the set has no {what}"));
+            let text = format!("{id}: {name} is on but the set has no {what}");
+            out.push((text, feature_key(f)));
         }
     }
     // Foliage reads the same `_s` slot 8 as Standard (AG101).
@@ -439,24 +458,27 @@ pub fn missing_texture_texts(
         && blocked_by(s, Feature::Subsurface).is_none()
         && !has(SlotKind::Subsurface)
     {
-        out.push(format!(
-            "{id}: subsurface foliage is on but the set has no subsurface texture (_s)"
+        out.push((
+            format!("{id}: subsurface foliage is on but the set has no subsurface texture (_s)"),
+            crate::pgp::settings::FOLIAGE_KEY,
         ));
     }
     if feature_on(s, Feature::Multilayer)
         && s.get("coat_normal") == Some(&Value::Bool(true))
         && !has(SlotKind::Coat)
     {
-        out.push(format!(
-            "{id}: coat normal is on but the set has no coat normal texture (_cnr)"
+        out.push((
+            format!("{id}: coat normal is on but the set has no coat normal texture (_cnr)"),
+            "coat_normal",
         ));
     }
     if feature_on(s, Feature::Fuzz)
         && s.get("fuzz.texture") == Some(&Value::Bool(true))
         && !has(SlotKind::Fuzz)
     {
-        out.push(format!(
-            "{id}: fuzz texture is on but the set has no fuzz texture (_f)"
+        out.push((
+            format!("{id}: fuzz texture is on but the set has no fuzz texture (_f)"),
+            "fuzz.texture",
         ));
     }
     out
@@ -486,12 +508,16 @@ pub(super) fn drop_blocks(m: &AppModel) {
     m.whole_cache.take();
 }
 
+/// The end of a skin value's text, for the window alone.
+pub(super) const ON_SKIN_CARD: &str = " Fix it on the skin card.";
+
 fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
     let mut out = vec![];
-    // Note HL: an export folder picked after the target mod, or a hand-edited `target_mod`, still overlaps it.
+    // Note HL: an export folder picked after the target mod, or a hand-edited `target_mod`, still overlaps it. `sdc export`
+    // checks the folders it writes as they resolve on disk, before it reads one (`command::check`).
     let target = m.sets_doc.as_ref().and_then(|d| d.target_mod());
-    if target.is_some_and(|t| m.export_overlaps(&t)) {
-        out.push(general(super::target_mod::TARGET_IS_EXPORT.into()));
+    if m.export_mode.is_none() && target.is_some_and(|t| m.export_overlaps(&t)) {
+        out.push(general(super::target_mod::TARGET_IS_EXPORT.into(), ""));
     }
     // Note HF9: a set outside the run gates nothing; the project-wide checks below still block.
     for v in set_views(m).iter().filter(|v| m.view_in_run(v)) {
@@ -501,8 +527,9 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
                 out.push(issue(
                     v,
                     format!(
-                        "Skin value {k} is {why}; CS would reject the whole material file. Fix it on the skin card."
+                        "Skin value {k} is {why}; CS would reject the whole material file.{ON_SKIN_CARD}"
                     ),
+                    format!("in [sets.skin], correct {k} or remove it"),
                 ));
             }
         }
@@ -530,18 +557,25 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
                     .filter(|v| v.json && m.pgp_entry_wanted(v) && m.view_in_run(v))
                 {
                     for text in unresolved_texts(v, &views, &paths, m) {
-                        out.push(issue(v, text));
+                        out.push(issue(
+                            v,
+                            text,
+                            "take the slot out of [sets.borrow], or name a file for it with slot1 to slot8",
+                        ));
                     }
                 }
             }
             if let Some(why) = json_name_problem(&json_name(m)) {
-                out.push(general(why));
+                out.push(general(
+                    why,
+                    "in [project], set json_name to a file name without its .json",
+                ));
             }
             if let Err(errs) = validate(&document(&entries).to_value()) {
-                out.push(general(format!(
-                    "PGPatcher JSON does not validate: {}",
-                    errs[0]
-                )));
+                out.push(general(
+                    format!("PGPatcher JSON does not validate: {}", errs[0]),
+                    "correct the key it names, in the [[sets]] or [[pgp_sections]] table that has it",
+                ));
             }
         }
     }
@@ -571,18 +605,23 @@ fn unresolved_texts(
 /// errors. Export reads them for the sets in the run, and `prepare` for the entries it keeps from outside it (3b-F7).
 fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
     let mut out = vec![];
+    const ONE_OF_TWO: &str =
+        "leave one of the two textures out: name its file in remove, or take its slot out of [sets.borrow]";
     if clash(v, SlotKind::Coat, SlotKind::Fuzz) {
-        out.push(issue(v, format!("{}: _cnr and _f both use slot 7", v.id)));
+        let text = format!("{}: _cnr and _f both use slot 7", v.id);
+        out.push(issue(v, text, ONE_OF_TWO));
     }
     if clash(v, SlotKind::Emissive, SlotKind::SkinSk) {
-        out.push(issue(v, format!("{}: _g and _sk both use slot 3", v.id)));
+        let text = format!("{}: _g and _sk both use slot 3", v.id);
+        out.push(issue(v, text, ONE_OF_TWO));
     }
     if m.target != Target::Cs || !v.json {
         return out;
     }
     let s = &v.settings;
-    for text in missing_texture_texts(&v.id, s, |k| has(v, k)) {
-        out.push(issue(v, text));
+    for (text, key) in missing_texture_texts(&v.id, s, |k| has(v, k)) {
+        let toml = format!("set {key} = false, or put the texture beside the set's others");
+        out.push(issue(v, text, toml));
     }
     for (f, _) in FEATURE_KEYS {
         if let Some(b) = feature_on(s, f).then(|| blocked_by(s, f)).flatten() {
@@ -594,25 +633,25 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
                     feature_key(b).trim_end_matches("_on")
                 );
                 // P26, owner 2026-11-04 (Note FN5): the row offers to turn off either one.
+                let toml = format!("set {} or {}", off_key(m, v, f), off_key(m, v, b));
                 out.push(ExportIssue {
                     fix: Some(Fix::FeatureClash(v.id.clone(), f, b)),
-                    ..issue(v, text)
+                    ..issue(v, text, toml)
                 });
             }
         }
     }
     // Note FC3 (P13): every path error starts with its field's key; the row goes to that field when it has a box
     // to focus, else it keeps Go to set.
-    let fix_path = |e: &str| {
-        let field = e.split_once(':').map_or(e, |(f, _)| f);
-        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the Match row.
-        crate::pgp::prefix::is_path_key(field)
-            .then(|| Fix::FixPath(SetTarget::view(v), field.to_string()))
-    };
     if let Some(e) = &v.prefix_error {
+        let field = e.split_once(':').map_or(e.as_str(), |(f, _)| f);
+        // `rename` has its box in the Advanced group, `match1`-`match8` theirs in the Match row.
+        let fix = crate::pgp::prefix::is_path_key(field)
+            .then(|| Fix::FixPath(SetTarget::view(v), field.to_string()));
+        let toml = format!("correct {field} or remove it");
         out.push(ExportIssue {
-            fix: fix_path(e),
-            ..issue(v, format!("{}: {e}", v.id))
+            fix,
+            ..issue(v, format!("{}: {e}", v.id), toml)
         });
     }
     for n in 1..=8u8 {
@@ -620,12 +659,22 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
             if !p.is_empty() {
                 if let Err(e) = check_json_path(p, &format!("slot{n}")) {
                     // Slot paths have no focusable box (the JSON editor holds them): the row offers Go to set.
-                    out.push(issue(v, format!("{}: {}", v.id, e.0)));
+                    let toml = format!("correct slot{n} or remove it");
+                    out.push(issue(v, format!("{}: {}", v.id, e.0), toml));
                 }
             }
         }
     }
     out
+}
+
+/// What turns the feature `f` of `v` off. A Community Shaders block of the set gives the entry its glint and replaces the
+/// set's own key (`cs_pbr::overlay`).
+fn off_key(m: &AppModel, v: &SetView, f: Feature) -> String {
+    if f == Feature::Glint && m.cs_block(&v.id, super::cs_pbr::Kind::Txst).is_some() {
+        return "glintParameters.enabled = false in [sets.cs_txst]".into();
+    }
+    format!("{} = false", feature_key(f))
 }
 
 fn path_lower(p: &std::path::Path) -> String {
@@ -698,6 +747,9 @@ pub(super) fn new_collision(m: &AppModel, id: &str, then: &[SetView]) -> Option<
     })
 }
 
+const OTHER_PATH: &str =
+    "a path of its own in its [[sets]] table: another rename (a file name without .dds), match1 or [sets.txst]";
+
 /// Two outputs on one path. Owned outputs are compared before `engine_inputs` drops the second, so the engine never
 /// sees the collision (Review focus 2). An owned output is also compared with the mirrored path of every output that
 /// has no explicit path: the engine does not re-check those (Task 10 review, Minor 8).
@@ -732,6 +784,8 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
                     name(k)
                 ),
                 fix: None,
+                toml: format!("give {owner} or {first_owner} {OTHER_PATH}"),
+                other: Some(first_owner.clone()),
             }),
             None => {
                 seen.insert(path_lower(p), (owner.clone(), k.clone()));
@@ -750,22 +804,52 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
                     it.key
                 ),
                 fix: None,
+                toml: format!("give {owner} {OTHER_PATH}, or rename the file {}", it.key),
+                other: None,
             });
         }
     }
     out
 }
 
-/// What an export asks: the pitfalls of every PBR set, and the slot paths with no file that have no answer (Note RL6),
-/// read from their Problems rows. Review's Export waits for the second kind alone.
+/// What an export asks: the pitfalls of every PBR set, and the slot paths with no file (Note RL6), read from their Problems
+/// rows. One the project marks as intended has its answer. Review's Export waits for the second kind alone.
 pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
-    let mut asks = pitfall_asks(m).to_vec();
+    let doc = m.sets_doc.as_ref();
+    let open = |a: &&ExportIssue| {
+        let mark = super::bottom::pitfall_row((*a).clone()).mark;
+        !doc.zip(mark).is_some_and(|(d, mark)| d.is_intended(&mark))
+    };
+    let mut asks: Vec<ExportIssue> = pitfall_asks(m).iter().filter(open).cloned().collect();
+    let entries = doc.map(|d| d.entries());
+    let links = |e: &'_ SetEntry| -> Vec<(String, u8)> {
+        (e.slot_links.keys())
+            .map(|n| (fold_id(&e.id), *n))
+            .collect()
+    };
+    let linked: HashSet<_> = entries
+        .iter()
+        .flat_map(|all| all.iter())
+        .flat_map(links)
+        .collect();
     let rows = super::bottom::problems(m);
     asks.extend(super::bottom::questions(&rows).map(|p| {
-        let mut ask = general(p.text.clone());
+        let mut ask = general(p.text.clone(), "");
         ask.fix.clone_from(&p.fix);
         if let super::bottom::At::Set { key, id } = &p.at {
             (ask.set_key, ask.set_id) = (key.clone(), id.clone());
+        }
+        if let (Some(Fix::UsePath(id, n, offer, _)), Some(mark)) = (&p.fix, &p.mark) {
+            let mut slot = format!("set slot{n} = {}", toml_text(&offer.now));
+            // It says nothing while its path is another one, and would count again.
+            if linked.contains(&(fold_id(id), *n)) {
+                slot = format!("{slot} and remove its line slot{n} from [sets.slot_links]");
+            }
+            ask.toml = format!(
+                "{}; or, when the path is right, add {} to the list intended in [project]",
+                in_table(id, slot),
+                intended_line(mark)
+            );
         }
         ask
     }));
@@ -797,13 +881,14 @@ fn build_asks(m: &AppModel) -> Vec<ExportIssue> {
         .filter(|v| v.json && m.view_in_run(v))
         .flat_map(|v| {
             let derived = v.derived_match.as_deref().unwrap_or("");
-            pitfalls(&v.settings, derived)
+            let tree_anim = crate::model::auto_flags::hint(m, v).tree_anim;
+            let subsurface = subsurface_pitfalls(&v.settings, tree_anim).into_iter();
+            const MODES: &str = "keep one of subsurface and subsurface_foliage: subsurface_foliage for meshes with \
+                                 Tree Anim, subsurface for the others";
+            pitfalls_and_keys(&v.settings, derived)
                 .into_iter()
-                .chain(subsurface_pitfalls(
-                    &v.settings,
-                    crate::model::auto_flags::hint(m, v).tree_anim,
-                ))
-                .map(move |w| issue(v, format!("{}: {w}", v.id)))
+                .chain(subsurface.map(|w| (w, MODES.to_string())))
+                .map(move |(w, toml)| issue(v, format!("{}: {w}", v.id), toml))
         })
         .collect()
 }
@@ -819,6 +904,10 @@ pub struct JsonDependency {
     pub slot: Option<(u8, String)>,
     /// Note RG2: why the texture a slot follows is no file of this export; the entry waits, whatever ran.
     pub broken: Option<String>,
+    /// A packed output whose recipe is refused (Note PY7), so no run makes it.
+    pub refused: bool,
+    /// The set names it with this `slotN` of its own, not by a borrow.
+    pub command: Option<u8>,
 }
 
 fn dependency(
@@ -843,6 +932,8 @@ fn dependency(
                 slot_file: None,
                 slot: None,
                 broken: link.broken.as_ref().map(|why| format!("slot {n}: {why}")),
+                refused: false,
+                command: Some(n),
             })
         }
     };
@@ -867,6 +958,8 @@ fn dependency(
         slot_file,
         slot,
         broken: None,
+        refused: engine::pack::plan::refused_name(job).is_some(),
+        command: number.filter(|_| matches!(f, JsonFile::Linked(..))),
     })
 }
 
@@ -915,6 +1008,8 @@ fn refused_dependencies<'a>(
             slot_file: None,
             slot: None,
             broken: None,
+            refused: true,
+            command: None,
         })
     })
 }
@@ -1111,16 +1206,58 @@ pub(super) fn dep_ok(
     output: &Path,
     slot_file: Option<&Path>,
 ) -> Result<(), String> {
-    if let Some(r) = rows.iter().find(|r| r.job_key.eq_ignore_ascii_case(key)) {
+    dep_ok_with(p, &Ran::new(rows), key, output, slot_file, &|f| f.is_file())
+}
+
+/// The rows of a run by job key, of which upper and lower case are one (ASCII). The first row of a key counts.
+pub(super) struct Ran<'a>(HashMap<String, &'a RowState>);
+
+impl<'a> Ran<'a> {
+    pub(super) fn new(rows: &'a [Row]) -> Self {
+        let mut all = HashMap::new();
+        for r in rows {
+            all.entry(folded_key(&r.job_key)).or_insert(&r.state);
+        }
+        Ran(all)
+    }
+}
+
+fn folded_key(key: &str) -> String {
+    #[cfg(feature = "test-hooks")]
+    KEY_FOLDS.with(|n| n.set(n.get() + 1));
+    key.to_ascii_lowercase()
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static KEY_FOLDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: the job keys folded on this thread so far.
+#[cfg(feature = "test-hooks")]
+pub fn key_folds() -> u64 {
+    KEY_FOLDS.with(std::cell::Cell::get)
+}
+
+/// `dep_ok` with `exists` for the files on disk: a dry run counts those the run would make.
+fn dep_ok_with(
+    p: &PendingJson,
+    ran: &Ran,
+    key: &str,
+    output: &Path,
+    slot_file: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    if let Some(state) = ran.0.get(&folded_key(key)) {
         if !matches!(
-            r.state,
+            state,
             RowState::Done { .. }
                 | RowState::Copied(_)
                 | RowState::UpToDate
                 | RowState::CheckFailed
                 | RowState::Kept
         ) {
-            return Err(r.state.label());
+            return Err(state.label());
         }
         if slot_file.is_none() {
             return Ok(());
@@ -1128,9 +1265,52 @@ pub(super) fn dep_ok(
     } else if !p.leaves_sets_out {
         return Err("not exported".into());
     }
-    (output.is_file() && slot_file.is_none_or(Path::is_file))
+    (exists(output) && slot_file.is_none_or(exists))
         .then_some(())
         .ok_or_else(|| "not exported yet".into())
+}
+
+/// Whether the texture `src` may be copied, by the row of its owner `owner_key`; one made outside the run has none.
+pub(super) fn copy_ok(
+    p: &PendingJson,
+    ran: &Ran,
+    owner_key: &str,
+    src: &Path,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    match owner_key {
+        "" => Ok(()),
+        key => dep_ok_with(p, ran, key, src, None, exists),
+    }
+}
+
+/// Whether the PGPatcher JSON gets the entry `e`, or which of its `deps` keeps it out.
+fn entry_ok(
+    p: &PendingJson,
+    ran: &Ran,
+    deps: &[JsonDependency],
+    e: &EntryInput,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Result<(), String> {
+    deps.iter().try_for_each(|d| {
+        if let Some(why) = &d.broken {
+            return Err(why.clone());
+        }
+        if let Some((n, game)) = &d.slot {
+            if !e.written_slot(*n).is_some_and(|s| same_slot_file(s, game)) {
+                return Err("not exported yet".into());
+            }
+        }
+        let slot_file = d.slot_file.as_deref();
+        dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)
+    })
+}
+
+/// The files `deps` ask for.
+pub(super) fn files_of(deps: &[JsonDependency]) -> impl Iterator<Item = &Path> {
+    deps.iter()
+        .flat_map(|d| std::iter::once(&d.output).chain(&d.slot_file))
+        .map(PathBuf::as_path)
 }
 
 /// What `copy_files` hands `publish` as the file's claim: the export's approval for this exact path, which alone
@@ -1200,18 +1380,19 @@ pub(super) fn copy_may_write(
 /// After a successful export, the vanilla borrowed-slot copies (P4, P22). A copy replaces only a file it wrote
 /// before (its hash is in `shas`, found by `history::record_for`, FS-C31), one the export's `approvals` name by hash, or
 /// one with the same bytes. Any other file is kept, with a note and a `Copy` row in `fin` (Note LY); a destination
-/// that appears late is kept the same way. `shas` gets the hash of each copy written, and `fin` each copy's outcome;
-/// returns the copies written or adopted.
+/// that appears late is kept the same way. None goes to one of the project's `sources` (Note PX53). `shas` gets the hash
+/// of each copy written, and `fin` each copy's outcome; returns the copies written or adopted.
 pub fn copy_files(
     p: &PendingJson,
     rows: &[Row],
     shas: &mut std::collections::BTreeMap<String, String>,
     approvals: &super::json_finish::Approvals,
+    sources: &Sources,
     fin: &mut Finishing,
 ) -> Vec<std::path::PathBuf> {
     use super::export::{NotWrittenRow, RowKind};
     use engine::publish::{publish, NotWrittenReason, Outcome};
-    let mut done = vec![];
+    let (ran, mut done) = (Ran::new(rows), vec![]);
     for (src, dst, owner_key, set) in &p.copies {
         let outcome = |state| FileOutcome::new(FileKind::Copy, Some(set), dst, state);
         let failed = |fin: &mut Finishing, why: String| {
@@ -1222,11 +1403,9 @@ pub fn copy_files(
             ));
             fin.files.push(outcome(FileState::Failed).because(why));
         };
-        if !owner_key.is_empty() {
-            if let Err(why) = dep_ok(p, rows, owner_key, src, None) {
-                failed(fin, why);
-                continue;
-            }
+        if let Err(why) = copy_ok(p, &ran, owner_key, src, &|f| f.is_file()) {
+            failed(fin, why);
+            continue;
         }
         let bytes = match std::fs::read(src) {
             Ok(b) => b,
@@ -1238,10 +1417,13 @@ pub fn copy_files(
         // FS-C31: only the record written for this very file grants; the export's approval for this exact path alone
         // decides (spec C9). `publish` observes the destination once and re-reads it before replacing (cost: one
         // observation and one pre-replace read per borrowed copy on every export).
-        let claim = copy_publish_claim(
-            super::json_finish::approved_for(approvals, dst),
-            super::history::record_for(shas, dst),
-        );
+        let recorded = super::history::record_for(shas, dst);
+        if let Some(why) = sources.refuses(dst, |sha| recorded == Some(sha)) {
+            failed(fin, why);
+            continue;
+        }
+        let approved = super::json_finish::approved_for(approvals, dst);
+        let claim = copy_publish_claim(approved, recorded);
         match publish(dst, &bytes, &claim, None) {
             Ok(Outcome::Done { kind, sha256, .. }) => {
                 super::history::put_record(shas, dst, sha256);
@@ -1270,12 +1452,22 @@ pub fn copy_files(
     done
 }
 
-/// The PGPatcher JSON text `finish` writes after a run with these `rows`, and its entry count. `Err` (with its note)
-/// when it writes none: why, or `None` when no set in the run was to have an entry. `omitted` gets each set left out of
-/// the text, but not those `held` back: the export has them from its start.
+/// [`entry_ok`] of each of `p.entries`, after a run with these rows. `exists`: a file is on disk by then.
+pub(super) fn entries_ok(
+    p: &PendingJson,
+    ran: &Ran,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Vec<Result<(), String>> {
+    let ok = |(_, deps, e): &(_, Vec<_>, _)| entry_ok(p, ran, deps, e, exists);
+    p.entries.iter().map(ok).collect()
+}
+
+/// The PGPatcher JSON text `finish` writes when `ok` is what became of `p.entries` ([`entries_ok`]), and its entry count.
+/// `Err` (with its note) when it writes none: why, or `None` when no set in the run was to have an entry. `omitted` gets
+/// each set left out of the text, but not those `held` back: the export has them from its start.
 pub(super) fn json_text(
     p: &PendingJson,
-    rows: &[Row],
+    ok: &[Result<(), String>],
     notes: &mut Vec<String>,
     mut omitted: Option<&mut Vec<Omission>>,
 ) -> Result<(String, usize), Option<String>> {
@@ -1289,23 +1481,9 @@ pub(super) fn json_text(
         return Err(None);
     }
     let mut kept = vec![];
-    for (id, deps, e) in &p.entries {
-        match deps
-            .iter()
-            .map(|d| {
-                if let Some(why) = &d.broken {
-                    return Err(why.clone());
-                }
-                if let Some((n, game)) = &d.slot {
-                    if !e.written_slot(*n).is_some_and(|s| same_slot_file(s, game)) {
-                        return Err("not exported yet".into());
-                    }
-                }
-                dep_ok(p, rows, &d.job_key, &d.output, d.slot_file.as_deref())
-            })
-            .find_map(Result::err)
-        {
-            None => {
+    for ((id, _, e), ok) in p.entries.iter().zip(ok) {
+        match ok {
+            Ok(()) => {
                 for key in crate::pgp::prefix::malformed_colours(&e.settings) {
                     notes.push(format!(
                         "{id}: {key} is not a colour (an array of three numbers), so it is left out of the PGPatcher JSON"
@@ -1313,13 +1491,13 @@ pub(super) fn json_text(
                 }
                 kept.push(e.clone());
             }
-            Some(why) => {
-                notes.push(left_out(id, &why));
+            Err(why) => {
+                notes.push(left_out(id, why));
                 if let Some(o) = omitted.as_deref_mut() {
                     o.push(Omission {
                         kind: FileKind::PgPatcher,
                         set: id.clone(),
-                        why,
+                        why: why.clone(),
                         failure: !p.outside.contains(id),
                     });
                 }
@@ -1366,7 +1544,9 @@ pub fn finish(
     fin: &mut Finishing,
 ) -> Finish {
     use engine::publish::{publish, Claim, Outcome};
-    let (text, kept) = match json_text(p, rows, &mut fin.notes, Some(&mut fin.omissions)) {
+    let ok = entries_ok(p, &Ran::new(rows), &|f| f.is_file());
+    let omitted = Some(&mut fin.omissions);
+    let (text, kept) = match json_text(p, &ok, &mut fin.notes, omitted) {
         Ok(t) => t,
         Err(why) => return why.map_or(Finish::Nothing, Finish::Failed),
     };
@@ -1469,26 +1649,25 @@ pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
     for i in pitfall_asks(m).iter().cloned() {
         place(i, false);
     }
-    // Note RG2: never a block, but the file does not get the entry shown.
-    for v in views
-        .iter()
-        .filter(|v| v.linked.values().any(|l| l.broken.is_some()))
-    {
-        let gone = v
-            .linked
-            .iter()
-            .filter_map(|(n, l)| Some((n, l.broken.as_ref()?)));
-        for (n, why) in gone {
-            place(
-                issue(
-                    v,
-                    format!("{}: left out of the JSON: slot {n}: {why}", v.id),
-                ),
-                false,
-            );
-        }
+    for i in views.iter().flat_map(broken_links) {
+        place(i, false);
     }
     out
+}
+
+/// Note RG2: the slots of `v` whose texture is not written. The window never blocks on one, but the file doesn't get the
+/// set's entry; a command is stopped (Note PX).
+pub(super) fn broken_links(v: &SetView) -> impl Iterator<Item = ExportIssue> + '_ {
+    v.linked.iter().filter_map(move |(n, l)| {
+        let why = l.broken.as_ref()?;
+        Some(issue(
+            v,
+            format!("{}: left out of the JSON: slot {n}: {why}", v.id),
+            format!(
+                "remove slot{n} and its line in [sets.slot_links], or name in that line a texture the export writes"
+            ),
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -1566,6 +1745,7 @@ mod tests {
             &[],
             &mut shas,
             &Default::default(),
+            &Default::default(),
             &mut fin,
         );
         let Finishing { notes, refused, .. } = fin;
@@ -1594,6 +1774,7 @@ mod tests {
             &copy_only(&src, &dst),
             &[],
             &mut shas,
+            &Default::default(),
             &Default::default(),
             &mut fin,
         );
@@ -1626,7 +1807,14 @@ mod tests {
             (vec![row(RowState::UpToDate)], "not exported yet"),
         ] {
             let (mut shas, mut fin) = (Default::default(), Finishing::default());
-            copy_files(&p, &rows, &mut shas, &Default::default(), &mut fin);
+            copy_files(
+                &p,
+                &rows,
+                &mut shas,
+                &Default::default(),
+                &Default::default(),
+                &mut fin,
+            );
             let notes = fin.notes;
             for dst in [&one, &two] {
                 let want = format!("could not copy {} → {} (", src.display(), dst.display());
@@ -1644,6 +1832,7 @@ mod tests {
             &p,
             &rows,
             &mut Default::default(),
+            &Default::default(),
             &Default::default(),
             &mut fin,
         );

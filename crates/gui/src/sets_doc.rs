@@ -12,6 +12,7 @@ use crate::project::{
     dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element, remove_key,
     set_key, set_value, sub_table, toml_to_json, SaveError, TomlFile,
 };
+use crate::project_clean::{self, Cleaned};
 use engine::config::Subtype;
 use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
 use engine::sets::{fold_id, same_id};
@@ -95,7 +96,7 @@ fn shas_value(shas: &BTreeMap<String, String>) -> Option<Value> {
 
 /// The `[project]` tables of what shader picks wrote (Note PW). `auto_skin` holds Advanced Skin's alone, as up to 3.6: the
 /// type written before ("" for none). `auto_type` holds `now` with `before`, or `inferred` where none was written.
-const SKIN_KEYS: [&str; 2] = ["auto_skin", "auto_type"];
+pub(crate) const SKIN_KEYS: [&str; 2] = ["auto_skin", "auto_type"];
 
 /// The type of a set's own diffuse before a shader pick changed it (Note PW). It counts while `[files]` still holds `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +106,11 @@ pub struct DiffuseRecord {
     pub written: bool,
     /// The type the last pick wrote.
     pub now: Subtype,
+}
+
+/// The type `word` names in a [`DiffuseRecord`]: a diffuse's, else `None`.
+pub(crate) fn diffuse_type(word: &str) -> Option<Subtype> {
+    Subtype::from_id(word).filter(|st| slot_kind(*st) == Some(SlotKind::Diffuse))
 }
 
 impl DiffuseRecord {
@@ -122,11 +128,8 @@ impl DiffuseRecord {
 
     /// Its entries in the two tables. A 3.6 that runs in between changes `auto_skin` alone, so that one decides: `auto_type`
     /// counts where both agree. `None` for anything that is no diffuse's type.
-    fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
-        let typed = |v: &Value| {
-            let st = serde_json::from_value::<Subtype>(v.as_str()?.into()).ok()?;
-            (slot_kind(st) == Some(SlotKind::Diffuse)).then_some(st)
-        };
+    pub(crate) fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
+        let typed = |v: &Value| diffuse_type(v.as_str()?);
         let facts = facts.and_then(Value::as_inline_table).and_then(|t| {
             Some(DiffuseRecord {
                 before: typed(t.get("before").or(t.get("inferred"))?)?,
@@ -141,13 +144,23 @@ impl DiffuseRecord {
             Some(DiffuseRecord {
                 before: match was {
                     "" => Subtype::Diffuse,
-                    was => typed(&was.into())?,
+                    was => diffuse_type(was)?,
                 },
                 written: !was.is_empty(),
                 now: Subtype::SkinAlbedo,
             })
         })
     }
+}
+
+/// The two tables of [`SKIN_KEYS`] in `file`, as [`DiffuseRecord::read`] takes their entries.
+pub(crate) fn records_of_picks(file: &Table) -> [toml_edit::InlineTable; 2] {
+    SKIN_KEYS.map(|name| {
+        let t = file.get("project").and_then(|p| p.get(name));
+        let v = t.cloned().and_then(|t| t.into_value().ok());
+        v.and_then(|v| v.as_inline_table().cloned())
+            .unwrap_or_default()
+    })
 }
 
 fn word(st: Subtype) -> Value {
@@ -573,7 +586,7 @@ const CS_SKIN_SHA: &str = "cs_skin_sha256";
 /// Note PP: `[project] hair_json_sha256` (and the sidecar table), absolute path as written (`history::record_key`) →
 /// hash of the `<normal>.json` sdc last wrote there.
 const HAIR_SHA: &str = "hair_json_sha256";
-const HASH_KEYS: [&str; 8] = [
+pub(crate) const HASH_KEYS: [&str; 8] = [
     COPY_SHA,
     LAST_SHA,
     PGP_SHA,
@@ -584,7 +597,7 @@ const HASH_KEYS: [&str; 8] = [
     HAIR_SHA,
 ];
 /// Keys of a `[[sets]]` table that are not JSON settings.
-const RESERVED: [&str; 18] = [
+pub(crate) const RESERVED: [&str; 18] = [
     "id",
     "created",
     "renamed_from",
@@ -635,7 +648,7 @@ pub enum PackFamily {
 }
 
 impl PackFamily {
-    const ALL: [PackFamily; 3] = [PackFamily::Rmaos, PackFamily::P, PackFamily::M];
+    pub(crate) const ALL: [PackFamily; 3] = [PackFamily::Rmaos, PackFamily::P, PackFamily::M];
 
     /// The word `[sets.slot_links]` stores.
     pub fn word(self) -> &'static str {
@@ -683,6 +696,27 @@ impl SlotSource {
 pub struct SlotRef {
     pub source: SlotSource,
     pub path: String,
+}
+
+impl SlotRef {
+    /// The line whose key `k` holds the text `text(k)`; `None` for one that names no texture or no path. What else it
+    /// holds counts for nothing.
+    pub(crate) fn read<'a>(text: impl Fn(&str) -> Option<&'a str>) -> Option<SlotRef> {
+        let source = match text("file") {
+            Some(file) => SlotSource::File(file.into()),
+            None => SlotSource::Pack {
+                set: text("set")?.into(),
+                family: PackFamily::of_suffix(text("pack")?)?,
+            },
+        };
+        let path = text("path")?.into();
+        Some(SlotRef { source, path })
+    }
+
+    pub(crate) fn of_item(line: &Item) -> Option<SlotRef> {
+        let line = line.as_table_like()?;
+        SlotRef::read(|k| line.get(k)?.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -782,12 +816,17 @@ fn fold_subject(subject: &str) -> String {
     subject.to_string()
 }
 
-fn push_intended(arr: &mut Array, key: &IntendedKey) {
+/// The line of `[project] intended` for `key`.
+pub(crate) fn intended_line(key: &IntendedKey) -> Value {
     let mut t = toml_edit::InlineTable::new();
     t.insert("code", key.code.as_str().into());
     t.insert("subject", key.subject.as_str().into());
     t.insert("sentence", key.sentence.as_str().into());
-    insert_element(arr, arr.len(), Value::InlineTable(t));
+    Value::InlineTable(t)
+}
+
+fn push_intended(arr: &mut Array, key: &IntendedKey) {
+    insert_element(arr, arr.len(), intended_line(key));
 }
 fn remove_entries(arr: &mut Array, gone: impl Fn(&Value) -> bool) {
     for i in (0..arr.len()).rev() {
@@ -965,7 +1004,7 @@ fn strip_removed_keys(doc: &mut toml_edit::DocumentMut) -> Vec<&'static str> {
 }
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
-const LAST_SHA: &str = "last_json_sha256";
+pub(crate) const LAST_SHA: &str = "last_json_sha256";
 
 /// Flatten a table into `prefix.key` paths; values only (nested tables recurse).
 fn flatten(t: &dyn TableLike, prefix: &str, out: &mut Settings) {
@@ -1001,6 +1040,19 @@ fn strings(item: Option<&Item>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The number of a slot's name in `borrow`, `txst`, `slot_links`, `lock` and `no_fill`, `slot02` included.
+pub(crate) fn slot_no(name: &str) -> Option<u8> {
+    name.strip_prefix("slot")?.parse().ok()
+}
+
+/// The entries an export reads: the first of each id, as ids compare.
+pub(crate) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .iter()
+        .filter(move |e| seen.insert(engine::sets::fold_id(&e.id)))
 }
 
 fn entry_of(t: &Table) -> Option<SetEntry> {
@@ -1039,10 +1091,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         .and_then(Item::as_table_like)
         .map(|b| {
             b.iter()
-                .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
-                    Some((n, v.as_str()?.to_string()))
-                })
+                .filter_map(|(k, v)| Some((slot_no(k)?, v.as_str()?.to_string())))
                 .collect()
         })
         .unwrap_or_default();
@@ -1061,7 +1110,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             slots: b
                 .iter()
                 .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
+                    let n = slot_no(k)?;
                     (1..=8).contains(&n).then_some((n, v.as_str()?.to_string()))
                 })
                 .collect(),
@@ -1073,18 +1122,8 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         .map(|b| {
             b.iter()
                 .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
-                    let v = v.as_table_like().filter(|_| (1..=8).contains(&n))?;
-                    let text = |k: &str| v.get(k).and_then(Item::as_str).map(str::to_string);
-                    let source = match text("file") {
-                        Some(file) => SlotSource::File(file),
-                        None => SlotSource::Pack {
-                            set: text("set")?,
-                            family: PackFamily::of_suffix(&text("pack")?)?,
-                        },
-                    };
-                    let path = text("path")?;
-                    Some((n, SlotRef { source, path }))
+                    let n = slot_no(k).filter(|n| (1..=8).contains(n))?;
+                    Some((n, SlotRef::of_item(v)?))
                 })
                 .collect()
         })
@@ -1106,12 +1145,12 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             .and_then(|s| serde_json::from_value(Json::String(s.to_string())).ok()),
         lock: strings(t.get("lock"))
             .iter()
-            .filter_map(|s| s.strip_prefix("slot")?.parse().ok())
+            .filter_map(|s| slot_no(s))
             .collect(),
         txst,
         no_fill: strings(t.get("no_fill"))
             .iter()
-            .filter_map(|s| s.strip_prefix("slot")?.parse().ok())
+            .filter_map(|s| slot_no(s))
             .collect(),
         slot_links,
         output_name: t
@@ -1191,6 +1230,16 @@ impl SetsDoc {
         self.drop_removed_keys();
     }
 
+    /// Note PX27: takes out of the document what an export can't use. The file stays as it is.
+    pub(crate) fn clean(&mut self) -> Cleaned {
+        let was = self.text();
+        let cleaned = project_clean::clean(&mut self.f.doc);
+        if self.text() != was {
+            self.f.touch();
+        }
+        cleaned
+    }
+
     /// Note IO1: remove the keys PGPatcher 2.5.0 dropped from every `[[sets]]` and `[[pgp_sections]]` table. The change
     /// is not the user's edit, so the document stays clean (as for a sidecar record) and `needs_save` makes the next
     /// Save write it. Must run after `load_sidecar`, which resets the pending-save flag.
@@ -1243,6 +1292,12 @@ impl SetsDoc {
         self.side_link
     }
 
+    /// The last read saw something at `_sdc/generated.json` that takes no record: a link, bytes that are no JSON object, or
+    /// what can't be read.
+    pub(crate) fn sidecar_refused(&self) -> bool {
+        self.side_refused
+    }
+
     /// Note FC11: read the sidecar as the writer sees it (`see_sidecar`: the link check first, then one read).
     fn load_sidecar(&mut self) {
         let seen = see_sidecar(&self.sidecar_path());
@@ -1280,13 +1335,17 @@ impl SetsDoc {
     /// A recovered `sdc-project.toml` as a restore takes it, and the removed keys it held (Note IO1): without them, and
     /// with the sidecar's hash records in place of its own, which describe the files on disk and may be newer than the
     /// crash (Note PX). Its text is `None` when it holds nothing to restore: blank, or no value beside those records
-    /// that this document lacks. `None` when it does not parse.
-    pub(crate) fn recovered_text(&self, text: &str) -> Option<(Option<String>, Vec<&'static str>)> {
+    /// that `own`, this document's text, lacks. `None` when it does not parse.
+    pub(crate) fn recovered_text(
+        &self,
+        own: &str,
+        text: &str,
+    ) -> Option<(Option<String>, Vec<&'static str>)> {
         let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
         let keys = strip_removed_keys(&mut doc);
         // Before the records go in: a table they replace loses its spelling and comments.
         let values = values_beside_records(&self.side, &doc.to_string());
-        let own = values_beside_records(&self.side, &self.text());
+        let own = values_beside_records(&self.side, own);
         let same = values.zip(own).is_some_and(|(a, b)| same_toml(&a, &b));
         if same || text.trim().is_empty() {
             return Some((None, keys));
@@ -2378,12 +2437,7 @@ impl SetsDoc {
 
     fn skin_tables(&self) -> [toml_edit::InlineTable; 2] {
         list_read();
-        SKIN_KEYS.map(|name| {
-            let t = self.f.doc.get("project").and_then(|p| p.get(name));
-            let v = t.cloned().and_then(|t| t.into_value().ok());
-            v.and_then(|v| v.as_inline_table().cloned())
-                .unwrap_or_default()
-        })
+        records_of_picks(&self.f.doc)
     }
 
     /// Note JS5 (N-17, N-27): the tangent-space normal sub-types Tessalith wrote, each with the word it wrote

@@ -88,9 +88,11 @@ How to use it: start at "Where to find" to go from a feature (a panel, a button,
 - `src/layout.rs` - window and layout memory: `initial_window`, `fit_window`, `monitors`, `cap_to_surface`, `surface_cap`, `SaveDebounce` (2 s), `panel_width`, `DEFAULT_SIZE`.
 - `src/lib.rs` - module list and `PRODUCT_NAME` ("Tessalith"); package, CLI and disk names stay `sdc`.
 - `src/look.rs` - keeps egui 0.36.2's look on 0.37: `pin_036_style`, `Combo036`, `menu_button_036`, `thin_scroll`, `TEXT_EDIT_MARGIN`, `COMPACT_HEADER_GAP`, `text_box` (every TextEdit outside the NIF team's `ui/meshes*` files goes through it; it sets the margin and the light-theme edge); also a source-scan test that no such TextEdit bypasses it.
-- `src/main.rs` - `tessalith.exe` (no console). `main`: `crash_log::install`, relaunch-after-device-loss args, `eframe::run_native`, the creator closure (font install, `watch_device`, `build_model`, `open_startup_folder`, `SdcApp::new(..).with_render_state`, `restore_ctx`).
+- `src/headless.rs` - `tessalith.exe --tessalith-headless`: one command from stdin without a window, a module of the exe (Notes PX40 to PX42); `asked`, `run`. Test headless.
+- `src/main.rs` - `tessalith.exe` (no console). `main` asks `headless::asked`, else `window`: `crash_log::install`, relaunch-after-device-loss args, `eframe::run_native`, the creator closure (font install, `watch_device`, `build_model`, `open_startup_folder`, `SdcApp::new(..).with_render_state`, `restore_ctx`).
 - `src/nif_cmd/` - the `sdc nif` commands as functions without a window or a project (Notes KB, KC, KD): `info`, `check`, `diff` in `mod.rs`, `set` in `set.rs`, `dump` in `dump.rs`, `remove` and `copy` in `blocks.rs`; the input walk in `files.rs`; where and whether a file is written in `out.rs`; the answers, serde only, in `rows.rs`. Test nif_cmd.
 - `src/project.rs` - format-preserving `sdc.toml` editing via toml_edit. `TomlFile` (open, reload, save, restore, reconcile, changed_on_disk), `SaveError`, `AutoWrite`, `apply_auto`. GUI owns only target, preset, rdo, `[files.*]`, `[inputs]`.
+- `src/project_clean.rs` - what an export can't use of `sdc-project.toml`, taken out in memory and listed (Note PX27): `clean`, `Cleaned`.
 - `src/sets_doc.rs` - `sdc-project.toml` (user sets and JSON settings), format-preserving. `FILE_NAME`, `SideChanges`, `SideWrite`, `HashTable`, `RecordPreview`, `TxstMap`, `SetEntry`; a parse failure makes set editing read-only.
 - `src/settings.rs` - GUI-only `gui.toml` under the app-data folder. `GuiSettings` (+ `ChecksSettings`, `MeshesSettings`, `ArchivesSettings`), `settings_path`, `load`, `load_hashed`, `save`, `save_merged*`, `push_recent`, `ANALYSIS_CACHE_MB`.
 - `src/worker.rs` - engine calls on their own threads, fresh `CancelToken`, panics caught at the thread edge, one channel. `WorkerMsg`, `ChannelSink`, `spawn_guarded`, `spawn_plan`, `spawn_partial`, `spawn_source`, `spawn_encode`, `spawn_export`, `spawn_export_also`, `spawn_currency`, `spawn_dds`, `spawn_dds_thumbs`, `PlanFailure`, `MeshEvidence`, `PartialEdit`.
@@ -123,12 +125,18 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/checks.rs` - artist checks (`CHK-*` warnings) from engine check stats, gated by `[checks]`; `Check`, `CheckState`, `texture_checks`, `check_warnings`, `scale_outliers`.
 - `src/model/cm_json.rs` - PGPatcher complex material JSON (`[sets.cm]`): which members get `<texture>.json`, text, warnings; `CmBlock`, `cm_block`, `set_cm_value`, `CmKind`.
 - `src/model/code_text.rs` - UI sentences for warning codes (code text only on hover and Messages log; the table is `engine::codes::Code::sentence`); `code_sentence`, `note_sentence`, `row_class`, `RowClass`, `target_label`.
+- `src/model/command/check.rs` - what stops an `sdc export` and what to change for it (Note PX28); `check`, `Checked`.
+- `src/model/command/inventory.rs` - every file an export of the settled model would write, as it is on disk; `inspect`, `Inspected`, `ObservedFile`.
+- `src/model/command/ready.rs` - what a dry run lists: each file with what the export would make of it, and the PGPatcher entries (Notes PX37 to PX39); `plan`.
+- `src/model/command/refusals.rs` - the files a writer knows before the run that it will not write, each with what to change (Note PX32).
+- `src/model/command/run.rs` - `sdc export` from its request to its result: the attempts, the run, the exit code and the list of files (Notes PX33 to PX36); `export`.
 - `src/model/cs_pbr.rs` - Community Shaders PBR texture sets and material objects: field tables, template library, per-set blocks, scan reads, EDID checks; `Field`, `FieldKind`, `Kind`, `field_label`.
 - `src/model/cs_pbr_export.rs` - writes CS runtime JSON (`PBRTextureSets` and `PBRMaterialObjects`) after a clean export; `PendingCs`, `prepare`, `finish_cs_pbr`, `edid_problem`, `refusals`.
 - `src/model/cs_skin_json.rs` - CS Advanced Skin `.csskin.json` plan and write; `skin_json_plan`, `SkinMaterial`, `material_text`, `PendingCsSkin`, `CsSkinFile`.
 - `src/model/cube_cross.rs` - cubemap as horizontal-cross image for screenshots; `cross_image`, `face_cap`.
 - `src/model/encoding_follow.rs` - "encoding follows type": fixes format and tag a sub-type does not allow on the settled plan; `Verdict`, `verdict`.
 - `src/model/export.rs` - export report rows and summary; `Row`, `RowState`, `RowKind`, `ExportSummary`, `ExportDetail`, `Finishing`, `NotWrittenRow`.
+- `src/model/export_mode.rs` - the model as `sdc export` runs it: no document saved (Note PX19); `ExportMode`, `settled`, `export_finished`, `choices_made`, `take_error`.
 - `src/model/export_scope.rs` - export scope (Export set, group, N sets), `write_only`, untouched-file check, orphan reports; `ExportScope`, `export_scope`, `export_sets`, `export_group`.
 - `src/model/fields.rs` - pure settings-panel field logic: labels, options, locks, hidden reasons, provenance; `field_views`, `field_lock`, `hides_format`, `texture_encodings`, `format_choices`, `encoding_options`, `weighting_*`, `effort_view`, `cube_views`.
 - `src/model/format_rule.rs` - the hard rule for grey maps (BC4 or R8) and allowed formats per sub-type; `allowed`, `best`, `preset_write_ok`, `fix_preset`.
@@ -163,7 +171,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/preview.rs` - preview state machine for the expanded texture (requests, timing via `tick`, wanted results); `PreviewModel`, `SourceState`, `EncodedState`, `PreviewOut`.
 - `src/model/readout.rs` - pixel readout under the cursor from CPU images; `PixelReadout`, `texel_readout`, `normal_readout`, `compare_sides`, `preview_texel`.
 - `src/model/reencode.rs` - re-encoding a DDS input (the `reencode` selector); `set_reencode`, `reencode_on`, `reencode_blocker`.
-- `src/model/recent.rs` - which Recent folders are gone, looked for off-thread, and the click that opens one; `RecentFolders`, `open_recent`, `remove_recent`.
+- `src/model/recent.rs` - which Recent folders are gone, looked for off-thread, and the click that opens one; `RecentFolders`, `open_recent`, `remove_recent`; the same looks for the recent archives, `drop_gone_archives`.
 - `src/model/rename.rs` - rename dialog model (Inputs aliases, Outputs base names); `RenameDialog`, `RenameMode`, `RenamePlan`, `Recipe`, `can_apply`.
 - `src/model/review.rs` - Review tab: the pre-export gate (blockers, header answers, JSON kinds, disk state); `Review`, `HeaderAnswer`, `JsonKind`, `DiskState`, `disk_state`, `row_state`.
 - `src/model/sections.rs` - delete sections (`[[pgp_sections]]`, PGPatcher entries without a set); `add_section`, `remove_section`, `delete_hits`, `TexMatch`.
@@ -218,7 +226,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - `src/ui/archives.rs` - the whole Archives view (full centre page: Browse and extract tab, Create tab, extract job rows, status band); `show`, `mark_color`, `progress_text`, `question_keys`.
 - `src/ui/bottom.rs` - bottom panel tab strip and body host (Problems, Review, Messages, Files); `draw`, `open_top`.
 - `src/ui/bulk_panel.rs` - centre panel when 2+ textures or sets are selected; `draw`.
-- `src/ui/centre_tabs.rs` - strip of centre tabs (Selection, Presets, JSON, Settings) with Pop out / Dock; `strip`, `controls`, `popped`.
+- `src/ui/centre_tabs.rs` - strip of centre tabs (Selection, Presets, JSON, Settings) with Pop out / Dock, and the text being typed in each window (Note RT1); `strip`, `controls`, `popped`, `end_typing`, `field_elsewhere`.
 - `src/ui/cm_card.rs` - set editor card "PGPatcher complex material"; `section`.
 - `src/ui/color.rs` - shared colour input (swatch and #RRGGBB box); `color_field`, `parse_hex`, `format_hex`.
 - `src/ui/columns.rs` - left Textures column (thumbnail tiles, filters, search, stats) and its strip/collapse; `textures`, `column_stats`, `collapse_arrow`, `strip_button`.
@@ -240,7 +248,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - `src/ui/motion.rs` - reduced-motion switch (OS setting read once); `reduced`, `install`, `force_reduced`.
 - `src/ui/number_input.rs` - number widgets that commit once per gesture (set editor fill value, cube, Review, Settings); `take`, `typed`, `arrow`, `arrow_held`.
 - `src/ui/pack_dialog.rs` - "Pack textures into BSAs" dialog and its close question; `draw`, `close_question`.
-- `src/ui/panel_ids.rs` - single constructor point for every egui panel and its id/rect/resize handle; `left`, `right`, `top`, `bottom`, `panel_id`, `panel_rect`, `resize_id`, `chosen_width_id`, `restore_size`.
+- `src/ui/panel_ids.rs` - single constructor point for every egui panel and its id/rect/resize handle; `left`, `right`, `top`, `bottom`, `panel_id`, `panel_rect`, `resize_id`, `chosen_width_id`, `bottom_at`, `restore_size`.
 - `src/ui/path_picker.rs` - searchable known-paths list inside a menu or popup; `list`, `menu`, `cached`.
 - `src/ui/pgp_fields.rs` - PGPatcher (TruePBR) main groups and "Advanced TruePBR settings" controls in the set editor; `panel`, `context_builds`.
 - `src/ui/presets.rs` - Preset creator, a centre tab or popped-out window; `view`, `value_of`, `field_options`.
@@ -287,6 +295,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 - `src/pgp/alpha.rs` - NiAlphaProperty flag bits: `AlphaFlags` (`from_raw`, `raw`), `BLEND_MODES`, `TEST_FUNCS`, `DEFAULT_FLAGS`, `DEFAULT_THRESH`.
 - `src/pgp/mod.rs` - module list.
 - `src/pgp/prefix.rs` - slot matches and the output prefix PGPatcher derives: `derive_match_diffuse`, `active_matches`, `stored_match`, `stored_set_match`, `match_toggle`, `slot_match_path`, `check_*` path validators, `PrefixError`.
+- `src/pgp/project_schema.rs` - the known keys of `sdc-project.toml`, what each takes, and the schema made from them: `keys`, `find`, `ProjectKey` (`accepts`, `stops`), `ValueKind`, `schema`.
 - `src/pgp/schema.rs` - vendored `pbr.schema.json` (`SCHEMA_JSON`), key table in schema order, `REMOVED`, `NOT_EXPOSED`, `KeyKind`, `NumRange`, `Group`, `DragSpec`.
 - `src/pgp/settings.rs` - a set's JSON settings by key path: `Settings` map, glint/fuzz/PBR defaults, mesh fallback (`is_mesh`, `mesh_fallback`), `number_default`, `rgb_default`, feature exclusion.
 - `src/pgp/validate.rs` - draft-07 subset validator over vendored schemas: `validate`, `validate_cm`, `validate_xpmf`, schema consts (`CM_SCHEMA_JSON`, `XPMF_SCHEMA_JSON`), `KEYWORDS`.
@@ -297,6 +306,8 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 
 #### Shared helpers
 - support/mod.rs - fixtures and kittest helpers used by nearly every file (`use crate::support;` in an `it` module, `mod support;` only in a standalone `[[test]]` binary, Note PF1). Project builders: `mod_folder`, `project_with`, `ready_project`, `opened`, `opened_chosen_decided`, `pbr_opened`, `pbr_ready`, `cs_opened_chosen`, `many_sets`, `no_albedo_pair*`, `auto_project`, `pbr_wall`, `dds_pbr_sets`. Image writers: `png16`, `png16_alpha`, `colour`, `flat`, `half_alpha`, `bc1_dds`, `png_4x4`. Model drivers: `set_type`, `decide_all`, `export_through`, `choose_export`, `check_close`, `wait_picker`, `recording_picker`, `accept_drop`. Export audit: `tree_hashes`, `write_snapshot`, `PendingRemovals`, `RemovalCredits`, `compare_listing`, `listing_violations`. Kittest queries: `widget`, `shown_containing`, `shapes`, `painted_in`, `painted_cut`, `painted_elided`, `filled_rects`, `slot_rect`, `panel`, `windows`, `header_*`, `instant_tips`.
+- support/projects.rs - projects with one kind of JSON or an Also export: `cs_pbr`, `cm`, `cs_skin`, `xpmf`, `hair`, `also`.
+- support/exes.rs - `stage_exes`: `sdc.exe` and `tessalith.exe` as one build made them; `Started`: a run of `sdc.exe` to stop, in a job that ends with the test.
 - support/app_data_guard.rs - captures the app-data and local-app-data `sdc` folders before any redirect and checks that no tool path touches them (included by replan_timing, doc_shots and others).
 - app_harness/mod.rs - kittest harness around the real `SdcApp`: `harness`, `plain_harness`, `plain_app_harness`, `restored_harness`, `plain_harness_no_mo2`, `demo` (generated demo project), `settle`, `quiet`, `rect_of`, `logic_only`, `redirect_app_data`, `adapter_name`.
 - doc_shots/{manifest,scenarios,compare}.rs - shots.toml manifest, one scenario fn per documentation screenshot, pixel compare.
@@ -304,7 +315,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 
 #### Groups (files are tests/<name>.rs unless noted)
 - Crash, recovery, device loss: crash_recovery (panic hook writes `.recovery`), fonts_crash_hook (caught font panic is not a crash), device_lost (lost-device restart path), recovery (a `.recovery` file restores on next open), edges (source changed on disk, worker panic, no GPU), unusable_project (an `sdc.toml` the engine can't use: no plan, no save, Undo), skipped_settings (a setting that needs a choice holds every export; its rows), app_no_local_store.
-- Export, save, reports: export, export_drawer, export_folder, export_layout, export_shell, export_undecided, partial_export, also_export, not_written, old_names, overwrite_early, file_outcomes, report_save, history, generated_sidecar, m3b_flow (build sets, block, fix, export twice), review, review_tab, review_nif_answer, pbr_export, cs_pbr_export, xpmf_export, project, sets_doc, settings, window_layout.
+- Export, save, reports: export, command_check, command_run, headless (starts the exe), export_drawer, export_folder, export_layout, export_mode, export_parity (the built `sdc.exe` against the window's Export, byte by byte), export_shell, export_stops (the built `sdc.exe` cancelled, killed and its console closed), export_undecided, partial_export, also_export, not_written, old_names, overwrite_early, file_outcomes, report_save, history, generated_sidecar, m3b_flow (build sets, block, fix, export twice), review, review_tab, review_nif_answer, pbr_export, cs_pbr_export, xpmf_export, project, project_clean, project_schema, sets_doc, settings, window_layout.
 - Sets (model and editor): sets_model, sets_filter, set_cards, set_drag, set_order, set_groups, set_groups_ui, set_cleanup, set_editor_ui, set_editor_width, side_columns, set_panel, preview_button, set_json_copy, set_preview_{layout,model,ui,mato,xpmf}, slot_{alpha,file_drop,follow,links,lock,menu,menu_ui,size}, no_set, fill_from_names, wet_assign, txst_map, view_cache, pbr_folder, pbr_members, packed_tables, packing_fills, helper_{panel,picker,share}, helpers_list.
 - Pickers, formats, encoding: picker (off-thread file pickers), type_picker, type_words, encoding_follows_type, grey_format, bc1_weighting, bc7_weighting, bc3_as_bc1, bc6h_colour_{gui,render}, pbr_bc5_pickers, effort_search, rdo_setting, channel_guard, resize_field, bake_limit, normal_alpha, msn_source, subtype_hints, unknown_suffix, subsurface_mode, parallax, reencode_toggle, texture_groups, textures_filter, tiles, texture_panel_layout, column_stats, column_widths, dds_thumbs, cube_preview, cubemap_gui, cubemap_keys_removed, out_size.
 - Bulk, copy, rename: bulk_apply, bulk_plan, bulk_selection, bulk_sets, bulk_ui, rename, rename_outputs_scope, rename_scale, rename_slots, output_names, input_name_edit, set_moves, backlog_b4_input_name, auto_accept, auto_flags, fast_replan, plan_progress, open_cancel, open_in_textures, model.

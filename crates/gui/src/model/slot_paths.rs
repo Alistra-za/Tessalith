@@ -67,6 +67,28 @@ pub type PathHints = BTreeMap<String, BTreeMap<u8, PathHint>>;
 /// A game path to look for on disk (canonical), and the folder the scan's one loose copy was in.
 type Wanted = BTreeSet<(String, Option<PathBuf>)>;
 
+/// What the rows say of the slot paths an export of the whole project writes and nobody could look up, each with its set.
+/// It is no question, because no answer would come of asking.
+pub(super) fn unchecked(m: &AppModel) -> Vec<String> {
+    let (views, hints) = (views(m), path_hints(m));
+    let answered = |mark| m.sets_doc.as_ref().is_some_and(|d| d.is_intended(&mark));
+    let mut out = vec![];
+    for v in views.iter() {
+        let Some(of_set) = hints.get(&v.id) else {
+            continue;
+        };
+        if !m.view_in_run(v) || !writes_entry(m, v) {
+            continue;
+        }
+        let open = of_set.iter().filter(|(n, h)| {
+            h.state == PathState::Unchecked && !answered(slot_path_mark(&v.id, **n, &h.stored))
+        });
+        let says = open.filter_map(|(n, h)| h.problem(*n));
+        out.extend(says.map(|text| format!("{}: {text}", v.id)));
+    }
+    out
+}
+
 /// What `answers_due` waits for, as a message to the user names it.
 pub(super) fn looked_for(m: &AppModel, scope: Option<&ExportScope>) -> String {
     let asks = built(m).asks;

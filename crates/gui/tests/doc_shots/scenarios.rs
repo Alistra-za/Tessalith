@@ -1016,7 +1016,9 @@ fn archives_empty(_dir: &Path) -> Frame {
         PathBuf::from("D:\\Mods\\StoneWork\\StoneWork.bsa"),
         PathBuf::from("D:\\Mods\\Cobble Streets\\Cobble Streets - Textures.bsa"),
     ];
-    let mut h = harness(AppModel::new(s, None, support::session()));
+    let mut m = AppModel::new(s, None, support::session());
+    m.recent_archives.set_look(|_| Ok(()));
+    let mut h = harness(m);
     settle(&mut h, 3);
     sdc_gui::ui::header::set_archives_view(&h.ctx, true);
     settle(&mut h, 6);
