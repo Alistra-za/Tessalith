@@ -1222,7 +1222,10 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             )
         });
     }
-    for b in pbr_export::export_blocks(m).iter().cloned() {
+    // The block of an unusable `sdc-project.toml` is the row above.
+    let told = m.sets_doc.as_ref().is_some_and(|d| d.read_only());
+    let blocks = pbr_export::export_blocks(m);
+    for b in blocks.iter().filter(|_| !told).cloned() {
         let at = if b.set_key.is_empty() {
             At::Project
         } else {

@@ -1017,6 +1017,115 @@ fn a_filled_inline_list_makes_the_document_read_only() {
     }
 }
 
+/// Note RS5: nothing is exported while `sdc-project.toml` can't be used, with an app-wide export folder that would take the
+/// place of the project's own neither. The same click exports after the repair.
+#[test]
+fn an_export_waits_until_the_project_file_can_be_used() {
+    use eframe::egui::{self, accesskit::Role};
+    use egui_kittest::{kittest::Queryable, Harness};
+    use engine::presets::AlsoTarget;
+    use sdc_gui::model::AppModel;
+    fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            match e.path().is_dir() {
+                true => out.extend(files(&e.path())),
+                false => out.push(e.path()),
+            }
+        }
+        out.sort();
+        out
+    }
+    let excluded = "[[groups]]\nname = \"A\"\nsets = [\"landscape/rock01\"]\nexcluded = true\n";
+    let order = format!("{excluded}[project]\norder = 3\n");
+    for (theirs, why) in [
+        (order.as_str(), "write it as a list, like order ="),
+        ("[[sets]\nbroken", "TOML parse error at line 1"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_opened_plain(d.path());
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        drop(m);
+        std::fs::write(root.join("sdc-project.toml"), theirs).unwrap();
+        let settings = sdc_gui::settings::GuiSettings {
+            export_folder: Some(d.path().join("app-wide")),
+            ..Default::default()
+        };
+        let mut m = AppModel::new(settings, None, support::session());
+        m.open_folder(root.clone());
+        support::idle(&mut m);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .build_ui_state(sdc_gui::ui::draw, m);
+        // The header's button, then Review's when that opens.
+        let export = |h: &mut Harness<'_, AppModel>| {
+            h.run();
+            let label = support::header_export_label(h);
+            h.get_by_role_and_label(Role::Button, &label).click();
+            h.run();
+            if h.state().review.is_some() {
+                h.state_mut().export_from_review();
+            }
+            support::idle_long(h.state_mut());
+            h.run();
+        };
+        let before = files(d.path());
+        export(&mut h);
+        assert_eq!(files(d.path()), before, "{theirs}");
+        let blocks = sdc_gui::model::pbr_export::export_blocks(h.state());
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert!(blocks[0].text.contains(why), "{blocks:?}");
+        let review = h.query_all_by_label(&blocks[0].text).count();
+        assert_eq!(review, 1, "Review shows the reason");
+
+        // One set alone (its menu, or Export selected), then the Also folders.
+        let m = h.state_mut();
+        m.close_review();
+        let sets = sdc_gui::model::sets::set_views(m);
+        let keys = sets.iter().map(|v| v.key.clone()).collect();
+        m.export_sets(keys, "Export set".into());
+        m.export_from_review();
+        support::idle_long(m);
+        assert_eq!(files(d.path()), before, "a set: {theirs}");
+        m.close_review();
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        support::idle_long(m);
+        assert!(m.also_runs(), "premise: {}", m.status_line);
+        support::export_through(m);
+        support::idle_long(m);
+        assert_eq!(files(d.path()), before, "Also: {theirs}");
+        m.close_review();
+        m.set_also_tick(AlsoTarget::Vanilla, false);
+        support::idle_long(m);
+
+        let own = d.path().join("own");
+        let good = format!(
+            "{excluded}[project]\nexport_folder = '{}'\norder = []\n",
+            own.display()
+        );
+        std::fs::write(root.join("sdc-project.toml"), good).unwrap();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Reload").click();
+        h.run();
+        support::idle_long(h.state_mut());
+        export(&mut h);
+        let written: Vec<String> = files(&own)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(written.iter().any(|f| f == "leaf.dds"), "{written:?}");
+        assert!(
+            !written.iter().any(|f| f.starts_with("rock01")),
+            "{written:?}"
+        );
+        assert!(!d.path().join("app-wide").exists());
+    }
+}
+
 /// A list of what Tessalith wrote, and a table of its file hashes, whose value isn't one: no automatic write replaces it.
 #[test]
 fn a_record_in_another_form_is_never_replaced() {

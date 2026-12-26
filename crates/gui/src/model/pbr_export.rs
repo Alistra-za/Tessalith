@@ -487,6 +487,13 @@ pub(super) fn drop_blocks(m: &AppModel) {
 }
 
 fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
+    // Note RS5: alone, since the document it leaves is empty and says nothing about the sets.
+    if let Some(why) = m.sets_doc.as_ref().and_then(|d| d.error()) {
+        let why = why.trim_end();
+        return vec![general(format!(
+            "sdc-project.toml can't be used: {why}\nCorrect the file, then click Reload."
+        ))];
+    }
     let mut out = vec![];
     // Note HL: an export folder picked after the target mod, or a hand-edited `target_mod`, still overlaps it.
     let target = m.sets_doc.as_ref().and_then(|d| d.target_mod());
