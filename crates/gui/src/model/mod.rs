@@ -5313,6 +5313,12 @@ impl AppModel {
 
     /// The vanilla borrowed-slot copies, and their hash records (Note BV3).
     fn copy_files(&mut self, p: &pbr_export::PendingJson) {
+        // The export planned for itself, so it knows files that the plan on screen doesn't.
+        let sources = match self.export.detail.as_ref().and_then(|d| d.run.as_ref()) {
+            Some(export::RunDetail::Plain { sources, .. }) => sources.clone(),
+            _ => Arc::new(self.dds_sources()),
+        };
+        sources.look_again();
         let mut fin = export::Finishing::default();
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
@@ -5320,7 +5326,7 @@ impl AppModel {
                 &self.export.rows,
                 &mut Default::default(),
                 &self.export.approvals,
-                &self.dds_sources(),
+                &sources,
                 &mut fin,
             );
             self.export.take_in(fin);
@@ -5335,7 +5341,7 @@ impl AppModel {
             &self.export.rows,
             &mut shas,
             &self.export.approvals,
-            &self.dds_sources(),
+            &sources,
             &mut fin,
         );
         self.export.take_in(fin);

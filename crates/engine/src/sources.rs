@@ -59,7 +59,7 @@ impl Sources {
     }
 
     /// Before a run: a folder can have changed since the plan.
-    pub(crate) fn look_again(&self) {
+    pub fn look_again(&self) {
         let mut folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
         folders.clear();
     }
