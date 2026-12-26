@@ -444,6 +444,52 @@ fn a_bc_chain_down_to_one_texel_uploads_every_mip() {
     }
 }
 
+/// The tone map is for colour: the alpha view and the alpha mask of a float texture show the alpha it holds, on both
+/// panes (T104).
+#[test]
+fn a_tone_mapped_texture_keeps_its_alpha() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let texel = |a: f32| [4.0, 4.0, 4.0, a];
+    let view = |channel: u32, display: HdrDisplay| Params {
+        channel,
+        ..params().with_display(Some(display), false)
+    };
+    for display in [HdrDisplay::ToneMap, HdrDisplay::ToneMapEncoded] {
+        for a in [0.0, 0.5, 1.0] {
+            let src = SourcePreview {
+                first_level: 0,
+                dims: vec![(1, 1)],
+                levels: vec![Rgba32F {
+                    width: 1,
+                    height: 1,
+                    px: vec![texel(a)],
+                }],
+                display: Some(display),
+            };
+            assert!(r.set_source(rs, &SourceOut::new(src)));
+            let out = encoded(Format::Rgba16f, 4, 4, &[0; 8], texel(a));
+            r.set_encoded(rs, &out);
+            for slot in [Slot::Source, Slot::Encoded] {
+                let grey = (a * 255.0f32).round() as u8;
+                near(
+                    draw(rs, &r, slot, view(4, display))[MIDDLE],
+                    [grey, grey, grey, 255],
+                );
+                // The colour is drawn whole, whatever the alpha.
+                let rgb = draw(rs, &r, slot, view(0, display))[MIDDLE];
+                assert!(rgb[0] > 200 && rgb[3] == 255, "{slot:?} {a}: {rgb:?}");
+            }
+            // The mask: a clear texel shows the checkerboard's grey (0.35 or 0.65), an opaque one the colour.
+            let mask = draw(rs, &r, Slot::Encoded, view(5, display))[MIDDLE][0];
+            assert!(
+                if a == 0.0 { mask < 170 } else { mask > 150 },
+                "{a}: {mask}"
+            );
+        }
+    }
+}
+
 /// Item 15: exposure multiplies before the tone map. EV 0 (factor 1) is the old output; EV +1 (factor 2) shows 0.5 as
 /// EV 0 shows 1.0.
 #[test]

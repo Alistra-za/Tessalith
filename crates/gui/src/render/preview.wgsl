@@ -88,7 +88,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
         // A negative value (signed or float data) is 0: x / (1 + x) would turn -2 into +2.
         let e = max(v * params.exposure, vec3<f32>(0.0));
-        c = vec4<f32>(linear_to_srgb(e / (vec3<f32>(1.0) + e)), 1.0);
+        c = vec4<f32>(linear_to_srgb(e / (vec3<f32>(1.0) + e)), c.a);
     }
     var rgb = c.rgb;
     switch params.channel {

@@ -163,6 +163,7 @@
   - An older `ui_sky` or `hdr_sky` file is kept until you ask for it: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date. If its size isn't a multiple of 4, delete the DDS and export again.
 - Fixed: in a texture's preview the heatmap of a normal map in BC5 or RG8 was white everywhere, and the readout gave an error for a channel the file doesn't have. Both now compare only the channels the format stores.
 - Fixed: a texture's preview showed a `_flow` or another two-channel map in BC5 or RG8 with a blue channel it doesn't have. Blue is now rebuilt only for normal maps, as the game's shaders do. For a DDS that is kept as it is, its name decides.
+- Fixed: in a texture's preview, **A** and **α-mask** showed an HDR texture with transparency as opaque.
 
 ## 3.6.0
 
