@@ -336,7 +336,7 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 acts.push(Act::Save);
             }
             if ui
-                .add_enabled(pm.dirty(), egui::Button::new("Revert"))
+                .add_enabled(pm.edited(), egui::Button::new("Revert"))
                 .clicked()
             {
                 acts.push(Act::Revert);
@@ -1510,9 +1510,15 @@ mod tests {
         let mut pm = PresetsModel::new(Some(dir.path().to_path_buf()), Target::Cs);
         pm.select("cs-quality");
         pm.duplicate();
-        let h = top_bar_of(pm);
-        h.get_by_label("Save preset");
-        h.get_by_label("Revert");
+        let off = |h: &egui_kittest::Harness<'_, PresetsModel>, name: &str| {
+            h.get_by_label(name).accesskit_node().is_disabled()
+        };
+        let mut h = top_bar_of(pm);
+        assert!(!off(&h, "Save preset"), "a copy is not saved yet");
+        assert!(off(&h, "Revert"), "and has no edit to take back");
+        h.state_mut().set_id("mine");
+        h.run();
+        assert!(!off(&h, "Revert"));
         assert!(!h
             .get_by_label("Reset preset")
             .accesskit_node()

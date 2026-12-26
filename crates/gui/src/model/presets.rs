@@ -440,6 +440,7 @@ impl BranchFacts<'_> {
 /// The preset being shown.
 pub struct Draft {
     pub table: toml::Table,
+    /// What Revert goes back to: the table as it was loaded, or as a new draft began.
     saved: toml::Table,
     /// The id of the loaded user preset this edits; `None` for a new preset or a duplicate.
     orig: Option<String>,
@@ -700,10 +701,10 @@ impl PresetsModel {
         self.begin_new_draft(t, vec![]);
     }
 
-    /// A draft of `table` that is a preset of its own: nothing saved, no file, no stamp and no hash to claim.
+    /// A draft of `table` that is a preset of its own: no file, no stamp and no hash to claim.
     fn begin_new_draft(&mut self, table: toml::Table, opened: Vec<Skipped>) {
         self.draft = Some(Draft {
-            saved: toml::Table::new(),
+            saved: table.clone(),
             table,
             orig: None,
             read_only: false,
@@ -1084,8 +1085,15 @@ impl PresetsModel {
         self.note.as_deref()
     }
 
-    pub fn dirty(&self) -> bool {
+    /// Whether Revert has something to take back.
+    pub fn edited(&self) -> bool {
         (self.draft.as_ref()).is_some_and(|d| !same_table(&d.table, &d.saved))
+    }
+
+    /// Whether leaving the draft loses something: a new preset or a duplicate is unsaved until its first Save, edited or not.
+    pub fn dirty(&self) -> bool {
+        let unsaved = |d: &Draft| d.orig.is_none() && !d.read_only;
+        self.edited() || self.draft.as_ref().is_some_and(unsaved)
     }
 
     /// The draft's aliases `(alias, canonical)` whose canonical suffix can name `st`.
@@ -2319,7 +2327,7 @@ mod tests {
     use super::*;
 
     fn assert_fresh(d: &Draft) {
-        assert!(d.saved.is_empty(), "a new draft has nothing saved");
+        assert!(same_table(&d.saved, &d.table), "Revert keeps the draft");
         assert!(!d.read_only);
         assert!(
             d.orig.is_none()
@@ -2364,10 +2372,10 @@ mod tests {
         let mut m = claimed();
         m.duplicate();
         assert_fresh(m.draft.as_ref().unwrap());
-        assert_eq!(m.id(), "mine-copy");
+        assert_eq!((m.id().as_str(), m.dirty()), ("mine-copy", true));
         let mut m = claimed();
         m.new_preset(Target::Cs);
         assert_fresh(m.draft.as_ref().unwrap());
-        assert_eq!(m.id(), "");
+        assert_eq!((m.id().as_str(), m.dirty()), ("", true));
     }
 }

@@ -1501,3 +1501,47 @@ fn a_changed_value_keeps_its_comments() {
     let own = pm.category_field(Color, "mips.alpha_filter.cutout");
     assert_eq!((pm.status(), own), (&Ok(()), Some(json!("tent"))));
 }
+
+/// Revert on a Duplicate or a New preset gives back the draft as it began, still unsaved and savable, and a built-in that is
+/// only shown stays saved. Catches an empty table to go back to, and one that makes the new draft count as saved.
+#[test]
+fn revert_on_an_unsaved_preset_goes_back_to_how_it_began() {
+    let table = |pm: &PresetsModel| pm.draft.as_ref().unwrap().table.clone();
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = copy_of_quality(d.path());
+    let began = table(&pm);
+    pm.set_id("renamed");
+    pm.set_field(Subtype::Normal, "resize", json!("half"));
+    assert_ne!(table(&pm), began, "premise: the edit landed");
+    pm.revert();
+    assert_eq!(table(&pm), began);
+    assert_eq!(pm.status(), &Ok(()));
+    assert!(pm.dirty(), "not saved yet");
+    pm.save().expect("saved");
+    assert!(!pm.dirty());
+
+    pm.new_preset(Target::Cs);
+    let began = table(&pm);
+    pm.set_id("fresh");
+    pm.set_field(Subtype::Normal, "resize", json!("half"));
+    pm.revert();
+    assert_eq!(table(&pm), began);
+    assert!(pm.dirty());
+    pm.set_id("fresh");
+    assert_eq!(pm.status(), &Ok(()));
+    pm.save().expect("saved");
+
+    pm.select("cs-quality");
+    assert!(!pm.dirty(), "a built-in has nothing to save");
+
+    // A copy of a file with text that can't be used, which Save writes back.
+    let mut pm = opened(d.path(), FAULTY);
+    pm.duplicate();
+    let began = table(&pm);
+    pm.reset_all();
+    pm.revert();
+    assert_eq!(table(&pm), began);
+    assert_eq!((pm.status(), pm.left_out().is_empty()), (&Ok(()), false));
+    let copy = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+    assert!(copy.contains("shiny = 1"), "{copy}");
+}
