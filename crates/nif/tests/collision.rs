@@ -255,6 +255,14 @@ fn broken_shapes_are_told_and_nothing_else_is_lost() {
     assert_eq!(b.left_out, ["block 3: a hull without a volume"]);
     let mopp = one(vec![("bhkMoppBvTreeShape", W::default().i32(-1))]);
     assert_eq!(mopp.left_out, ["a shape that isn't there"]);
+    // The body itself: its node still shows that it has one.
+    let mut m = Nif::new(100);
+    m.block("NiNode", W::default().0);
+    m.block("bhkCollisionObject", W::default().i32(0).u16(129).i32(2).0);
+    m.block("bhkRigidBody", vec![0; 40]);
+    let b = &bodies(&m.bytes())[0];
+    assert_eq!((b.node, b.object, b.solids.len()), (0, 1, 0));
+    assert_eq!(b.left_out, ["a body that can't be read"]);
     // Cut off at every length.
     for n in 0..60 {
         let mut m = mesh(2, 0, 0);
@@ -263,8 +271,6 @@ fn broken_shapes_are_told_and_nothing_else_is_lost() {
     }
 }
 
-/// The mesh's bounds are in its block, and its T body turns them by half a turn and moves them. The hull's plain body has
-/// a translation too, which doesn't count: `dump` shows both.
 /// A list can name one shape many times, and a file is read whenever it is opened.
 #[test]
 fn a_shape_that_is_slow_to_read_counts_as_more() {
@@ -285,12 +291,49 @@ fn a_shape_that_is_slow_to_read_counts_as_more() {
         (b.solids.len(), &b.left_out[..]),
         (0, &["a hull of 1025 planes".to_string()][..])
     );
+    // Few planes and many corners.
+    let (kind, _) = hull(0);
+    let w = W::default().u32(1).f(0.05).raw(&[0; 24]).u32(100_000);
+    let w = (0..100_000).fold(w, |w, i| w.fs(&[(i % 3) as f32, (i % 2) as f32, 1.0, 0.0]));
+    let planes = [
+        [0.0, 0.0, 1.0, -1.0],
+        [0.0, 0.0, -1.0, 0.0],
+        [1.0, 0.0, 0.0, -1.0],
+    ];
+    let w = planes.iter().fold(w.u32(3), |w, p| w.fs(p));
+    let b = one(vec![list(&[4; 90_000]), (kind, w)]);
+    assert!(b
+        .left_out
+        .contains(&"shapes past the limit of one file".into()));
+    // One mesh of strips that all name one corner.
+    let mut m = mesh(2, 0, 0);
+    let (n, strips) = (62 * 65_535u32, 62);
+    let d = W::default()
+        .u32(17)
+        .u32(18)
+        .u32(0)
+        .u32(0)
+        .f(0.001)
+        .raw(&[0; 34]);
+    let d = d.u32(0).u32(0).u32(0).u32(1).u32(11).u32(1).u32(0);
+    let d = d.u32(1).fs(&[0.0; 4]).fs(&HERE.1).u32(0).u32(0);
+    let d = d.u32(1).fs(&[0.0; 4]).u32(0).u16(0xFFFF).u16(0);
+    let d = d.u32(3).raw(&[0; 6]).u32(n).raw(&vec![0; 2 * n as usize]);
+    let d = (0..strips).fold(d.u32(strips), |d, _| d.u16(65_535)).u32(0);
+    m[1].1 = d;
+    let b = one(m);
+    assert_eq!(
+        (b.solids.len(), &b.left_out[..]),
+        (0, &["shapes past the limit of one file".to_string()][..])
+    );
     let [shape, (kind, data)] = <[_; 2]>::try_from(mesh(2, 0, 0)).ok().unwrap();
     let data = (kind, data.raw(&[0; 1 << 20]));
     let b = one(vec![list(&[5; 90_000]), data, shape]);
     assert!((2..=140).contains(&b.solids.len()), "{}", b.solids.len());
 }
 
+/// The mesh's bounds are in its block, and its T body turns them by half a turn and moves them. The hull's plain body has
+/// a translation too, which doesn't count: `dump` shows both.
 #[test]
 fn a_real_file() {
     let all = bodies(&fixture());

@@ -470,11 +470,12 @@ fn a_list_is_for_two_and_more() {
         let w = &c.bytes[at + 32 + 16 * row..][..4];
         assert_eq!(w, [0; 4], "the fourth numbers are 0");
     }
-    // Materials that differ: the list has none.
+    // Materials that differ: the list has that of the first.
     let mut p = p;
     p.shapes[1].2 = 5;
     let c = made(&scene(Some(130)), &p);
-    assert!(get(&c.bytes, of(&c, "bhkListShape"), "Material.Material").starts_with("0 "));
+    let list = get(&c.bytes, of(&c, "bhkListShape"), "Material.Material");
+    assert!(list.starts_with(&WOOD.to_string()), "{list}");
     p.shapes.truncate(1);
     p.shapes = vec![p.shapes[0]; 5];
     made(&scene(None), &p);
@@ -548,6 +549,16 @@ fn what_cant_have_collision() {
         assert!(why(add(&b, &p(node))).contains("scale"));
     }
     assert_eq!(add(&b, &p(3)), Err(Refused::NoBlock(3)));
+    let mut mirror = scene(None);
+    let at = header(&mirror).offsets()[2] + 12 + 4 + 12;
+    let one = &mut mirror[at..at + 4];
+    assert_eq!(*one, 1.0f32.to_le_bytes());
+    one.copy_from_slice(&(-1.0f32).to_le_bytes());
+    assert_eq!(
+        why(add(&mirror, &p(2))),
+        "Leaf is mirrored, and a body can't be"
+    );
+    add(&mirror, &p(1)).unwrap();
     let real = fixture("TestNifFile_Furniture_Col_SE.nif");
     assert!(why(add(&real, &p(9))).contains("BSTriShape"));
     let mut le = Nif::new(83);
@@ -624,6 +635,9 @@ fn bsx_follows_the_count() {
     assert!(told(&c).contains(&"BSXFlags 130 is 10 now".to_string()));
     let c = with(&c.bytes, 2, Use::Clutter);
     assert_eq!(bsx(&c), 74);
+    // What another tool set stays when nothing here changed it.
+    let still = with(&scene(Some(130 | 64)), 0, Use::Static);
+    assert_eq!(bsx(&still), 130 | 64);
     // The only one that moved doesn't any more.
     let c = change_use(&c.bytes, 2, Use::Static, None).unwrap();
     assert_eq!(bsx(&c), 10);
@@ -802,6 +816,17 @@ fn a_static_body_becomes_animated() {
     assert_eq!(body_of(&back.bytes, 3).kind, Kind::Fixed);
     assert!(why(change_use(&b, 3, Use::Clutter, None)).contains("mesh"));
     assert!(why(change_use(&b, 0, Use::Static, None)).contains("no collision yet"));
+}
+
+#[test]
+fn a_size_without_an_inertia_is_refused() {
+    let s = cuboid([1.0, 0.5, 0.25], &STILL);
+    let c = made(&scene(None), &plan(1, Use::Static, &[(Fit::Box, &s)]));
+    let mut b = c.bytes.clone();
+    let at = header(&b).offsets()[of(&c, "bhkBoxShape") as usize] + 16;
+    b[at..at + 4].copy_from_slice(&1e30f32.to_le_bytes());
+    let e = why(change_use(&b, 1, Use::Clutter, None));
+    assert_eq!(e, "its shape is too large to have an inertia");
 }
 
 #[test]

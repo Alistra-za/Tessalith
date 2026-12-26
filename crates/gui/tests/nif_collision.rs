@@ -149,6 +149,17 @@ fn what_does_not_fit_the_file_is_refused() {
         e,
         "there is no shape lid; the node has cylinder_1, cylinder_2"
     );
+    // By its number and by its name.
+    let e = refused(
+        &b,
+        &ask(
+            "",
+            "static",
+            &[("box", "#9")],
+            &["#9=ICE", "cylinder_1=WOOD"],
+        ),
+    );
+    assert_eq!(e, "cylinder_1: two materials for the same shape");
     let e = refused(
         &b,
         &ask("Constraint", "static", &[("box", "all")], &["WOOD"]),
