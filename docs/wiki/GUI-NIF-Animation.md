@@ -1,10 +1,18 @@
 # NIF animation
 
-For mod authors animating glow, colour or alpha: play a NIF's clips and edit the keys of its shader and alpha controllers. The edit preview plays the controllers of the NIF you are editing; a NIF shown without **Edit** does not animate. Opening a NIF for editing, and the **In game** simulation, are on [Editing a NIF](GUI-NIF-Edit.md). Clips can't be created, removed or renamed; the keys of the clip shown in **Preview** can be edited.
+For mod authors who check a door, a lever or a glow: play a NIF's clips and edit the keys of its shader and alpha controllers. The edit preview plays the NIF you are editing; a NIF shown without **Edit** does not animate. Opening a NIF for editing, and the **In game** simulation, are on [Editing a NIF](GUI-NIF-Edit.md). Clips can't be created, removed or renamed; the keys of the clip shown in **Preview** can be edited.
 
 ## Playback
 
-When the edited NIF has a controller that animates, or particles, two rows sit under the 3D view: **Play** (or **Pause**), **Loop** ("Start again at the end"), **Speed** (0.1× to 4×; 1× is game speed), then the **Time** slider in seconds. Moving the slider jumps to that time and pauses. Without Loop, playback stops at the end, and Play starts again from the start. The slider runs from 0 to the end of the longest controller at its frequency (twice as long for a Reverse cycle), or 10 s when only particles move. Particles run on when the time loops. A controller whose times are not numbers gets no controls, only the amber line "This animation has invalid times: playback is off." **In game** pauses the clock and hides these rows; press **Play** again after switching back to **Source**.
+When the edited NIF has moving parts, a controller that animates, or particles, two rows sit under the 3D view: **Play** (or **Pause**), **Loop** ("Start again at the end"), **Speed** (0.1× to 4×; 1× is game speed), then the **Time** slider in seconds. Moving the slider jumps to that time and pauses. Without Loop, playback stops at the end, and Play starts again from the start. The slider runs from 0 to the end of the longest controller at its frequency (twice as long for a Reverse cycle), or 10 s when only particles move. Particles run on when the time loops. A controller whose times are not numbers gets no controls, only the amber line "This animation has invalid times: playback is off." **In game** pauses the clock and hides these rows; press **Play** again after switching back to **Source**.
+
+**To see a door open:** pick its clip in **Preview** on the Controllers tab ([Clips](#clips)), then press **Play**. A mesh opens as the file stores it, and nothing moves before you press Play, move the slider or pick a clip. The keys of moving parts can't be edited.
+
+Not everything a clip does is shown. When parts are left out, a line under **Preview** counts them, and hovering it lists them:
+- Parts that follow a path, turn toward another part, or move along a spline.
+- Changes of an effect shader.
+- Particles that the clip starts. They also keep coming from where their emitter stands at rest.
+- Clothes whose bones aren't in the mesh: they stay as they are.
 
 ## The Controllers tab
 
