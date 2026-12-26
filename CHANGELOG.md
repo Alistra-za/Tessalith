@@ -157,7 +157,7 @@
 - Fixed: in **Meshes**, a folder dropped on the window while a dialog or the command palette was open was opened anyway. It is now ignored, as in the other views.
 - Fixed: a new export folder could bring the selection to the front while you worked in **Presets**, **PGPatcher JSON** or **Settings**.
 - Fixed: Ctrl+C in a text field could copy a label you had selected instead of the field's text.
-- Fixed: Tessalith took long to start when a recent archive was on a network share that is offline.
+- Fixed: Tessalith took long to start when a recent archive was on a network share that is offline. A recent archive that is gone now leaves the list on the **Archives** page instead of at the start.
 - Fixed: the keyboard focus was lost when you hid or showed a column with Space in **Settings**.
 
 ## 3.6.0
