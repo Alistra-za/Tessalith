@@ -8,7 +8,7 @@ use crate::model::code_text::{
 };
 use crate::model::items::{alpha_asked, Decision, TextureItem};
 use crate::model::meshes::nif_edit::NIF_KEPT;
-use crate::model::picker::{self, PickerPurpose, PickerSpec};
+use crate::model::picker::{PickerPurpose, PickerSpec};
 use crate::model::review::{
     nif_row_due, DiskState, JsonKind, JsonLine, ReviewWrites, LINK_TEXT, NOT_CHOSEN_ROOT,
     NO_EXPORT_FOLDER, SIDECAR_LINK_TEXT,
@@ -686,8 +686,9 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
                 r.on_hover_text(&loc);
             },
             |ui| {
+                let picking = m.picker.off();
                 let r = ui.add_enabled(
-                    !m.picker.busy(),
+                    picking.is_none(),
                     egui::Button::new("Choose where the Also folders go…"),
                 );
                 r.widget_info(|| {
@@ -699,7 +700,7 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
                 });
                 let r = r
                     .on_hover_text("Where the PBR, Vanilla and CM folders are written")
-                    .on_disabled_hover_text(off.as_deref().unwrap_or(picker::BUSY_HOVER));
+                    .on_disabled_hover_text(off.as_deref().or(picking).unwrap_or_default());
                 if r.clicked() {
                     *act = Some(Act::AlsoLocation);
                 }

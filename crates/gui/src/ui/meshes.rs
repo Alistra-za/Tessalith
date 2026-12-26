@@ -263,11 +263,11 @@ pub fn mo2_button(ui: &mut egui::Ui, m: &mut MeshesModel) -> egui::Response {
 
 /// What the "MO2…" button's popup holds.
 pub(super) fn mo2_menu(ui: &mut egui::Ui, m: &mut MeshesModel) {
-    let (idle, busy) = (!m.scanning(), m.picker.busy());
+    let (idle, off) = (!m.scanning(), m.picker.off());
     let pick = |ui: &mut egui::Ui, label: &str| {
-        let r = ui.add_enabled(idle && !busy, egui::Button::new(label));
-        (if busy {
-            r.on_disabled_hover_text(picker::BUSY_HOVER)
+        let r = ui.add_enabled(idle && off.is_none(), egui::Button::new(label));
+        (if let Some(why) = off {
+            r.on_disabled_hover_text(why)
         } else if !idle {
             r.on_disabled_hover_text(SCAN_RUNNING_HOVER)
         } else {

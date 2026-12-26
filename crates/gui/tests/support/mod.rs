@@ -183,9 +183,23 @@ pub fn recording_picker(answer: Option<PathBuf>) -> (Arc<dyn PickerBackend>, Rec
             self.0.lock().unwrap().push(spec.clone());
             self.1.clone()
         }
+
+        /// The start folder is asserted, so a loaded machine gets time to answer.
+        fn look_limit(&self) -> Duration {
+            Duration::from_secs(30)
+        }
     }
     let specs = RecordedSpecs::default();
     (Arc::new(Recorder(specs.clone(), answer)), specs)
+}
+
+/// Waits until the dialog itself is open: the look for its start folder is over.
+pub fn wait_dialog_open(p: &sdc_gui::model::picker::Picker) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while p.off() != Some(sdc_gui::model::picker::BUSY_HOVER) {
+        assert!(Instant::now() < end, "the dialog never opened");
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 pub fn wait_picker(m: &mut AppModel) {

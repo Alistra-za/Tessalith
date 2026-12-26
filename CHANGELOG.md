@@ -134,7 +134,7 @@
 - Fixed: **Pack…** replaced the archives of an earlier pack without a question. It now lists them and asks first when the Name or Destination isn't the folder's own default. Packing the same folder again with both defaults asks nothing, and `sdc pack` works as before.
 - Fixed: **Redo** was lost when you changed a texture type, took another step and undid that one before the window had finished updating.
 - Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.
-- Fixed: **Open folder…** froze the window, for a minute or more, when the last project was on a network drive that doesn't answer. The window now keeps working; the file dialog still opens only when Windows gives up on the drive.
+- Fixed: **Open folder…** froze the window, for a minute or more, when the last project was on a network drive that doesn't answer. The window now keeps working, and the file dialog opens after about 2 seconds without that start folder; **Choose export folder…** does the same.
 - Fixed: **Used by** kept the list and the alpha marks of a texture's old file name after its output got a new one.
 
 ## 3.6.0

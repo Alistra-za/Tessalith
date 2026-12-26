@@ -283,13 +283,13 @@ fn look_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
                     .clicked();
                 // With no file known the radio asks for one, so it waits while a file dialog is open; the mode
                 // switches when the file is good.
-                let free = file.is_some() || !picker.busy();
+                let off = picker.off().filter(|_| file.is_none());
                 let r = ui
                     .add_enabled(
-                        free,
+                        off.is_none(),
                         egui::RadioButton::new(l.mode == BgMode::Hdri, "HDRI file…"),
                     )
-                    .on_disabled_hover_text(picker::BUSY_HOVER);
+                    .on_disabled_hover_text(off.unwrap_or_default());
                 if r.clicked() {
                     acted = true;
                     if file.is_some() {

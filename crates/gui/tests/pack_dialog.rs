@@ -389,6 +389,8 @@ fn off_buttons_give_their_reason() {
         .set_backend(std::sync::Arc::new(Blocked(Mutex::new(wait))));
     h.get_by_label("Choose the folder to pack").click();
     h.run();
+    support::wait_dialog_open(&h.state().picker);
+    h.run();
     for b in ["Choose the folder to pack", "Choose the destination folder"] {
         assert!(disabled(&h, b), "{b}");
         assert_eq!(reason(&h, b).as_deref(), Some(BUSY_HOVER), "{b}");

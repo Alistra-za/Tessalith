@@ -3,7 +3,7 @@
 #[path = "../../vfs/tests/common/mod.rs"]
 mod bsa_fixture;
 
-use crate::support::click_with_key;
+use crate::support::{click_with_key, wait_dialog_open};
 use bsa_fixture::{build, compressible, noise, Rec};
 use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -2254,6 +2254,7 @@ fn the_extract_button_says_why_it_is_off() {
     let (_d, gate) = gated_dialogs(h.state(), vec![]);
     let ctx = h.ctx.clone();
     assert!(h.state().pick_extract_folder(&ctx));
+    wait_dialog_open(&h.state().picker);
     h.run();
     assert_eq!(off(&h, "Extract all 5 files").as_deref(), Some(BUSY_HOVER));
     drop(gate);
@@ -3456,6 +3457,7 @@ fn create_says_why_it_is_off() {
     let (_d, gate) = gated_dialogs(h.state(), vec![]);
     let ctx = h.ctx.clone();
     assert!(h.state_mut().pick_create_dest(&ctx));
+    wait_dialog_open(&h.state().picker);
     h.run();
     assert_eq!(off(&h, CREATE_BUTTON).as_deref(), Some(BUSY_HOVER));
     drop(gate);

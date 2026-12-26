@@ -2,8 +2,10 @@
 //! runs on a spawned thread (plain `rfd::FileDialog`; no executor is needed), only one is open at a time, and the
 //! result lands in an inbox the owning model drains in its `poll`, tagged with its [`PickerPurpose`].
 use eframe::egui;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// What a picker is for; the model that owns the purpose handles the result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,8 +57,14 @@ pub fn hdri_spec(start: Option<PathBuf>) -> PickerSpec {
     }
 }
 
-/// The hover text of every picker button while one is open.
+/// The hover text of every picker button while one is open ([`Picker::off`]).
 pub const BUSY_HOVER: &str = "A file dialog is already open";
+
+/// Their hover until the dialog opens, while its start folder is looked for.
+pub const LOOKING_HOVER: &str = "Looking for the folder to start in";
+
+/// How long the dialog waits for its start folder. A network drive that is off takes a minute or more to say so.
+const LOOK_LIMIT: Duration = Duration::from_secs(2);
 
 /// What to ask for.
 #[derive(Debug, Clone)]
@@ -97,6 +105,16 @@ impl PickerSpec {
 /// The seam tests replace: shows the dialog (blocking the calling thread) and returns the choice.
 pub trait PickerBackend: Send + Sync {
     fn pick(&self, spec: &PickerSpec) -> Option<PathBuf>;
+
+    /// The look at a start folder, on a thread of its own.
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
+    }
+
+    /// The dialog opens after this at the latest, whatever the looks do.
+    fn look_limit(&self) -> Duration {
+        LOOK_LIMIT
+    }
 }
 
 struct Native;
@@ -157,6 +175,29 @@ pub fn entry_refusal(probe: &std::io::Result<bool>) -> Option<String> {
     }
 }
 
+/// The first of `candidates` that is a folder. Each look has a thread of its own, so a drive that doesn't answer within
+/// the limit loses only its own folder, and its late answer goes nowhere (Note RQ4).
+fn start_folder(backend: &Arc<dyn PickerBackend>, candidates: &[PathBuf]) -> Option<PathBuf> {
+    let end = Instant::now() + backend.look_limit();
+    let looks: Vec<_> = candidates
+        .iter()
+        .map(|p| {
+            let (tx, rx) = channel();
+            let (backend, dir) = (backend.clone(), p.clone());
+            // A thread that can't start drops `tx`, which counts as no folder.
+            let _ = std::thread::Builder::new()
+                .name("picker-look".into())
+                .spawn(move || tx.send(backend.is_dir(&dir)));
+            rx
+        })
+        .collect();
+    candidates
+        .iter()
+        .zip(looks)
+        .find(|(_, rx)| rx.recv_timeout(end.saturating_duration_since(Instant::now())) == Ok(true))
+        .map(|(p, _)| p.clone())
+}
+
 /// A finished picker. `path` is `None` when the user cancelled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Picked {
@@ -173,6 +214,8 @@ pub struct Picked {
 struct State {
     backend: Arc<dyn PickerBackend>,
     open: Option<PickerPurpose>,
+    /// `open`, but its start folder is still looked for.
+    looking: bool,
     inbox: Vec<Picked>,
 }
 
@@ -199,6 +242,7 @@ impl Picker {
             Arc::new(Mutex::new(State {
                 backend: Arc::new(Native),
                 open: None,
+                looking: false,
                 inbox: vec![],
             })),
             0,
@@ -224,9 +268,16 @@ impl Picker {
         self.lock().backend = b;
     }
 
-    /// Is a dialog open? Every picker button is disabled with [`BUSY_HOVER`] meanwhile.
+    /// Is a dialog open, or about to? Every picker button is off meanwhile, with [`Picker::off`] on hover.
     pub fn busy(&self) -> bool {
         self.lock().open.is_some()
+    }
+
+    /// Why every picker button is off now, or `None`.
+    pub fn off(&self) -> Option<&'static str> {
+        let s = self.lock();
+        s.open?;
+        Some(if s.looking { LOOKING_HOVER } else { BUSY_HOVER })
     }
 
     /// A later choice than any dialog: `false` while a dialog is open, otherwise `true` after dropping this handle's
@@ -257,6 +308,7 @@ impl Picker {
                 return false;
             }
             s.open = Some(purpose);
+            s.looking = !spec.start_candidates.is_empty();
             s.backend.clone()
         };
         let (me, ctx, owner) = (self.clone(), ctx.clone(), self.1);
@@ -266,7 +318,9 @@ impl Picker {
             let (path, observed) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut spec = spec;
                 if !spec.start_candidates.is_empty() {
-                    spec.start = spec.start_candidates.iter().find(|p| p.is_dir()).cloned();
+                    spec.start = start_folder(&backend, &spec.start_candidates);
+                    me.lock().looking = false;
+                    ctx.request_repaint();
                 }
                 let path = backend.pick(&spec);
                 // shortcut: FS-T1 R4 - a file arriving between the dialog's OK and this observation is taken as the one
@@ -312,10 +366,11 @@ impl Picker {
     }
 }
 
-/// A picker button: disabled with [`BUSY_HOVER`] while a dialog is open. True when clicked and free.
+/// A picker button: disabled with [`Picker::off`] while a dialog is open. True when clicked and free.
 pub fn button(ui: &mut egui::Ui, picker: &Picker, b: egui::Button<'_>) -> bool {
-    let r = ui.add_enabled(!picker.busy(), b);
-    r.on_disabled_hover_text(BUSY_HOVER).clicked()
+    let off = picker.off();
+    let r = ui.add_enabled(off.is_none(), b);
+    r.on_disabled_hover_text(off.unwrap_or_default()).clicked()
 }
 
 impl PickerPurpose {

@@ -645,10 +645,11 @@ pub(super) fn shows_json_editor(model: &AppModel) -> Result<(), &'static str> {
 }
 
 fn marker_item(ui: &mut egui::Ui, model: &mut AppModel) {
+    let off = model.picker.off();
     if ui
-        .add_enabled(!model.picker.busy(), egui::Button::new(MAKE_MARKER))
+        .add_enabled(off.is_none(), egui::Button::new(MAKE_MARKER))
         .on_hover_text("Write a 1×1 marker cube (a solid F0 colour and roughness) that Community Shaders reads")
-        .on_disabled_hover_text(picker::BUSY_HOVER)
+        .on_disabled_hover_text(off.unwrap_or_default())
         .clicked()
     {
         model.open_marker_dialog();
@@ -1117,8 +1118,8 @@ pub fn meshes_view_active(ctx: &egui::Context) -> bool {
 /// Why the export folder cannot be chosen now, or `None`: a file dialog is open, `sdc.toml` can't be used, or an export runs (AG129: the
 /// drawer's links point at the export folder, so it stays put meanwhile). Export to ▾ and the Settings tab (Note JI1).
 pub(crate) fn export_folder_off(model: &AppModel) -> Option<&'static str> {
-    if model.picker.busy() {
-        Some(picker::BUSY_HOVER)
+    if let Some(why) = model.picker.off() {
+        Some(why)
     } else if model.export.running.is_some() {
         Some(EXPORT_RUNNING_HOVER)
     } else if model.toml_unusable() {

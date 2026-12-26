@@ -8,7 +8,6 @@
 use super::dialogs::{dialog, footer_dialog, Footer, Role, DIALOG_LIST_SHARE};
 use crate::model::code_text::counted;
 use crate::model::export::fmt_duration;
-use crate::model::picker::BUSY_HOVER;
 use crate::model::{AppModel, PackFailure, PackState};
 use eframe::egui;
 use std::fmt::Write as _;
@@ -181,7 +180,7 @@ pub(super) fn path_row(
     what: &str,
     path: &std::path::Path,
     choose: &str,
-    busy: bool,
+    off: Option<&str>,
 ) -> bool {
     let full = path.display().to_string();
     let (_, clicked) = egui::Sides::new().shrink_left().truncate().show(
@@ -195,9 +194,12 @@ pub(super) fn path_row(
             });
         },
         |ui| {
-            let r = super::name_input(ui.add_enabled(!busy, egui::Button::new("Choose…")), choose);
-            if busy {
-                super::disabled_reason(r, BUSY_HOVER);
+            let r = super::name_input(
+                ui.add_enabled(off.is_none(), egui::Button::new("Choose…")),
+                choose,
+            );
+            if let Some(why) = off {
+                super::disabled_reason(r, why);
                 false
             } else {
                 r.clicked()
@@ -222,7 +224,7 @@ pub(super) fn text_row(ui: &mut egui::Ui, label: &str, value: &mut String, hint:
 }
 
 fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
-    let busy = model.picker.busy();
+    let off = model.picker.off();
     // Pack's enabled state is read before the body: an edit shows on the next frame.
     let problem = model.pack.draft.problem();
     let mut d = std::mem::take(&mut model.pack.draft);
@@ -242,7 +244,7 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
         described(&buttons, &hovers),
         |ui| {
             let warn = ui.visuals().warn_fg_color;
-            if path_row(ui, "Folder", &d.input, "Choose the folder to pack", busy) {
+            if path_row(ui, "Folder", &d.input, "Choose the folder to pack", off) {
                 pick = Some(true);
             }
             text_row(ui, "Name", &mut d.name, "the archive name");
@@ -254,7 +256,7 @@ fn editing(ctx: &egui::Context, model: &mut AppModel, act: &mut Option<Act>) {
                 "Destination",
                 &d.dest,
                 "Choose the destination folder",
-                busy,
+                off,
             ) {
                 pick = Some(false);
             }

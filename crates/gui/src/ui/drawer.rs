@@ -140,10 +140,10 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
         if running {
             cancel = ui.button("Cancel").clicked();
         }
-        let busy = model.picker.busy();
-        let r = ui.add_enabled(!running && !busy, egui::Button::new("Save report…"));
-        save = (if busy {
-            r.on_disabled_hover_text(picker::BUSY_HOVER)
+        let off = model.picker.off();
+        let r = ui.add_enabled(!running && off.is_none(), egui::Button::new("Save report…"));
+        save = (if let Some(why) = off {
+            r.on_disabled_hover_text(why)
         } else {
             r
         })
