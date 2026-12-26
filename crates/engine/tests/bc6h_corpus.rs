@@ -783,11 +783,19 @@ fn refine_parity(
         let key = format!("{}/{}", s.set, s.image);
         assert_eq!(kernel.route, rust.route, "{key}: the two refines' routes");
         for o in [&kernel, &rust] {
-            let observed = o.blocks.as_ref().map(Vec::len);
-            assert_eq!(
-                observed,
-                Some(o.payload.len() / 16),
-                "{key}: one observation per block"
+            // Every base block that unpacks is refined and observed; one of a reserved mode is neither.
+            let bases = o.base.as_deref().unwrap_or_default().as_chunks::<16>().0;
+            let blocks = o.blocks.as_deref().unwrap_or_default();
+            let fits = |(base, seen): (&[u8; 16], &Option<Bc6hBlockObservation>)| match seen {
+                None => !rrefine::bc6h::unpacks(base),
+                Some(Bc6hBlockObservation::Value(_)) => o.route == Bc6hRoute::MaxValue,
+                Some(Bc6hBlockObservation::Peak(_)) => o.route == Bc6hRoute::MaxPeak,
+            };
+            assert!(
+                blocks.len() == o.payload.len() / 16
+                    && blocks.len() == bases.len()
+                    && bases.iter().zip(blocks).all(fits),
+                "{key}: the observations don't fit the base blocks"
             );
         }
         let kernel_base = kernel.base.as_deref().expect("captured base");
@@ -1230,11 +1238,16 @@ fn refine_parity_passes_the_repick_arm_to_both_refines() {
         };
         count.fetch_add(1, Ordering::Relaxed);
         let blocks = (s.w / 4 * (s.h / 4)) as usize;
+        // The last block has a reserved mode, which nothing refines and no arm observes.
+        let mut base = vec![0; blocks * 16];
+        base[(blocks - 1) * 16] = 0x13;
+        let mut seen = vec![Some(Bc6hBlockObservation::Value(ValueAccumulator::Grid)); blocks];
+        seen[blocks - 1] = None;
         Bc6hProbeOutput {
             route: Bc6hRoute::MaxValue,
             payload: vec![1; blocks * 16],
-            base: Some(vec![0; blocks * 16]),
-            blocks: Some(vec![None; blocks]),
+            base: Some(base),
+            blocks: Some(seen),
             phases: None,
         }
     });
@@ -1244,10 +1257,17 @@ fn refine_parity_passes_the_repick_arm_to_both_refines() {
     assert!(csv.contains("\n# arm max-repick\n"), "{csv}");
 }
 
-/// Two arms that captured no block, or only some, are equal and prove nothing.
+/// Two arms that captured no block, or only some, are equal and prove nothing. `vec![None; 4]` is what the probe starts
+/// from, and all-zero bases unpack.
 #[test]
 fn refine_parity_fails_without_an_observation_per_block() {
-    for blocks in [None, Some(vec![]), Some(vec![None; 3])] {
+    for blocks in [
+        Some(vec![None; 4]),
+        None,
+        Some(vec![]),
+        Some(vec![None; 3]),
+        Some(vec![Some(Bc6hBlockObservation::Peak(0)); 4]),
+    ] {
         let scratch = tempfile::tempdir().unwrap();
         let c = fixture_cfg(scratch.path(), "refine-parity");
         std::fs::write(&c.images, "gen odd-8x8\n").unwrap();
@@ -1263,7 +1283,7 @@ fn refine_parity_fails_without_an_observation_per_block() {
                 .expect_err("refine-parity passed without its observations");
         let text = panic_text(panic.as_ref());
         assert!(
-            text.contains("gen/odd-8x8: one observation per block"),
+            text.contains("gen/odd-8x8: the observations don't fit the base blocks"),
             "{blocks:?}: {text}"
         );
     }
