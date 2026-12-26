@@ -1,5 +1,6 @@
 //! The preset inspector (main spec §9 #3): every resolved field, where it came from, and whether it differs from
 //! the base preset's value for the same target and sub-type.
+use super::fields::unset_default;
 use engine::config::Profile;
 use engine::policy::ResolvedJob;
 use engine::presets::{leaf_paths, PresetRegistry};
@@ -32,15 +33,31 @@ fn shown(p: &Profile) -> Value {
     v
 }
 
+/// What the profile holds under `path` when it stores nothing there. Asked only for what `sdc-base` sets for a type.
+fn unset(path: &str) -> Value {
+    match path {
+        "encoder.bc7_flat_tolerance" => "default".into(),
+        path => unset_default(path),
+    }
+}
+
 pub fn inspector_rows(job: &ResolvedJob, registry: &PresetRegistry) -> Vec<InspectorRow> {
     let now = shown(&job.profile);
     let base = shown(&registry.base_profile(job.profile.target, job.profile.subtype));
     let mut paths = vec![];
     leaf_paths(&now, "", &mut paths);
+    // The profile doesn't store some defaults, which differ where the base has another value.
+    let mut of_base = vec![];
+    leaf_paths(&base, "", &mut of_base);
+    of_base.retain(|field| at(&now, field).is_none());
+    if !of_base.is_empty() {
+        paths.append(&mut of_base);
+        paths.sort_unstable();
+    }
     paths
         .into_iter()
         .map(|field| {
-            let value = at(&now, &field).cloned().unwrap_or(Value::Null);
+            let value = at(&now, &field).cloned().unwrap_or_else(|| unset(&field));
             let provenance_field = match field.as_str() {
                 "format_requested" => "format",
                 field => field,
