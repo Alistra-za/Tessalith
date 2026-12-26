@@ -1803,6 +1803,13 @@ mips.levels = 4 # four
         assert_eq!(text.matches(from).count(), 1, "premise: {from}");
         assert_eq!(saved_after(&text, edit), text.replace(from, to));
     }
+    // The text for the preview keeps no books of the document it is made with.
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), &text);
+    edits[..6].iter().for_each(|(edit, ..)| edit(&mut pm));
+    let texts = sdc_gui::project::doc_texts();
+    assert!(!pm.toml_text().contains("mips.edge"));
+    assert_eq!(sdc_gui::project::doc_texts(), texts);
     // All in one Save, with a new setting in the place of the old ones.
     let all = saved_after(&text, |pm| {
         for (edit, ..) in &edits[..6] {

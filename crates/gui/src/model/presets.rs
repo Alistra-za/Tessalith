@@ -2057,6 +2057,8 @@ fn output(d: &Draft) -> Result<String, String> {
     // The comments around a setting that goes can belong before another table, so the whole document takes it out, as
     // `sdc.toml` does.
     let mut doc = ProjectDoc::from_snapshot(&text).ok_or("the edited preset is no TOML")?;
+    // Never released: nothing asks this copy whether it is saved, and each answer would write the whole text.
+    doc.hold();
     for path in &edit.gone {
         doc.remove_written(path);
     }
