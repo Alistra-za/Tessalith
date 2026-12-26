@@ -1,0 +1,421 @@
+//! `sdc export` (Note PX): opens a project, checks it, runs the window's Export to its end and says what happened.
+use super::super::also::phase_name;
+use super::super::export::{ExportDetail, RowKind, RunDetail};
+use super::super::export_mode::ExportMode;
+use super::super::review::DiskState;
+use super::super::{AppModel, Approvals, PLAN_CHANGED};
+use super::check::{check, written};
+use super::inventory::{inspect, Inspected};
+use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE_FAILED};
+use engine::command_wire::{
+    ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals, ScanState, RESULT_SCHEMA,
+};
+use engine::events::{EngineEvent, EventKind, SkipKind};
+use engine::outcome::{FileKind, FileOutcome, FileState};
+use engine::publish::{observe, path_key};
+use engine::sets::set_id;
+use engine::unmade::Why;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+/// Why an attempt started no run.
+enum Stop {
+    Cancelled,
+    /// The project changed between the look at it and the start.
+    Changed,
+    /// The exit code, and why.
+    Refused(i32, String),
+}
+
+/// Runs `req` with `m`, a model no folder was opened in yet. `send` gets each event of the run as the engine gave it, and
+/// how far the command is. Exit code 0 needs a run that started and reached its end.
+pub fn export(
+    m: &mut AppModel,
+    req: &ExportRequest,
+    cancel: CancelToken,
+    send: &mut dyn FnMut(FromProgram),
+) -> ExportResult {
+    let mut r = nothing_yet(req);
+    let refused = if req.dry_run {
+        Some((3, "not built yet".to_string()))
+    } else if !req.folder.is_dir() {
+        Some((2, format!("There is no folder {}", req.folder.display())))
+    } else {
+        None
+    };
+    if let Some((code, why)) = refused {
+        (r.exit_code, r.message) = (code, Some(why));
+        return r;
+    }
+    let (to, events) = channel();
+    m.export_mode = Some(ExportMode {
+        out: req.out.clone(),
+        cancel: cancel.clone(),
+        events: Some(to),
+        foreign: req.overwrite_foreign,
+        approvals: Approvals::new(),
+    });
+    let mut c = Export {
+        m,
+        req,
+        cancel: &cancel,
+        events,
+        send,
+        said: None,
+    };
+    let files = ["sdc.toml", "sdc-project.toml"].map(|name| req.folder.join(name));
+    let look = || files.each_ref().map(|p| observe(p));
+    let mut read = look();
+    let mut end = c.attempt(&mut r, &|| look() == read);
+    // Once more, from the start: the choices, blocks and approvals are those of the files as they are then.
+    if matches!(end, Err(Stop::Changed)) {
+        read = look();
+        r = nothing_yet(req);
+        end = c.attempt(&mut r, &|| look() == read);
+    }
+    let changed = files.iter().zip(read.into_iter().zip(look()));
+    let changed = changed.filter(|(_, (read, now))| read != now);
+    r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
+    match end {
+        Ok(skipped) => ended(&mut r, m, skipped, &cancel),
+        Err(stop) => {
+            let (code, why) = match stop {
+                Stop::Refused(code, why) => (code, why),
+                Stop::Cancelled => (1, "The export was cancelled before it wrote a file".into()),
+                Stop::Changed => (
+                    1,
+                    "Nothing was exported: the project's files changed while the export started, and again at the \
+                     second try. Run it again when nothing else writes them"
+                        .into(),
+                ),
+            };
+            (r.exit_code, r.message) = (code, Some(why));
+        }
+    }
+    r
+}
+
+fn nothing_yet(req: &ExportRequest) -> ExportResult {
+    ExportResult {
+        schema: RESULT_SCHEMA,
+        command: "export".into(),
+        exit_code: 3,
+        message: None,
+        project: req.folder.clone(),
+        roots: vec![],
+        dry_run: req.dry_run,
+        validated: false,
+        run: RunTotals::None,
+        blocks: vec![],
+        questions: vec![],
+        files: vec![],
+        omissions: vec![],
+        record_failures: vec![],
+        planned: vec![],
+        entries: vec![],
+        choices: vec![],
+        skipped_settings: vec![],
+        notes: vec![],
+        recovery: vec![],
+        recovery_unread: vec![],
+        nif_drafts: vec![],
+        scan: ScanState::None,
+        changed_on_disk: vec![],
+    }
+}
+
+struct Export<'a> {
+    m: &'a mut AppModel,
+    req: &'a ExportRequest,
+    cancel: &'a CancelToken,
+    events: Receiver<EngineEvent>,
+    send: &'a mut dyn FnMut(FromProgram),
+    /// The last progress sent.
+    said: Option<(RunPhase, usize, usize)>,
+}
+
+impl Export<'_> {
+    /// One export from the opened folder on. `Ok`: its run started and ended, and whether it left undecided textures out.
+    /// `unchanged`: the two toml files are still as they were before this call.
+    fn attempt(
+        &mut self,
+        r: &mut ExportResult,
+        unchanged: &dyn Fn() -> bool,
+    ) -> Result<bool, Stop> {
+        self.m.open_folder(self.req.folder.clone());
+        self.m.refresh_known_paths();
+        self.settle(RunPhase::Opening)?;
+        self.m.open_review();
+        self.settle(RunPhase::Checking)?;
+        let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
+        self.check(r, &seen)?;
+        // Said before the last look at the files, so that nothing but the press follows that look.
+        self.progress(RunPhase::Converting);
+        self.go_on()?;
+        if !unchanged() {
+            return Err(Stop::Changed);
+        }
+        let skipped = self.m.undecided() > 0;
+        self.press(&seen)?;
+        // The worker has the command's token, so a cancel ends the run itself and what it wrote is recorded.
+        loop {
+            self.progress(match self.m.export.detail {
+                None => RunPhase::Converting,
+                Some(_) => RunPhase::Finishing,
+            });
+            if self.m.export_finished() {
+                return Ok(skipped);
+            }
+            self.m.poll();
+            for e in self.events.try_iter() {
+                (self.send)(FromProgram::Event(Box::new(e)));
+            }
+            if !self.m.export_finished() {
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+
+    fn go_on(&self) -> Result<(), Stop> {
+        match self.cancel.is_cancelled() {
+            true => Err(Stop::Cancelled),
+            false => Ok(()),
+        }
+    }
+
+    /// Polls until nothing is under way that could change the export.
+    fn settle(&mut self, phase: RunPhase) -> Result<(), Stop> {
+        loop {
+            self.progress(phase);
+            self.go_on()?;
+            self.m.poll();
+            // A worker that panicked may never let the model settle. `check` tells a failed plan.
+            if let Some(why) = self.m.take_error().filter(|_| !self.m.plan_failed) {
+                return Err(Stop::Refused(3, why));
+            }
+            if self.m.settled() {
+                return self.go_on();
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    fn progress(&mut self, phase: RunPhase) {
+        let (done, total) = match phase {
+            RunPhase::Opening | RunPhase::Checking => self.m.plan_progress.unwrap_or_default(),
+            RunPhase::Converting | RunPhase::Finishing => self.m.export.progress(),
+        };
+        if self.said.replace((phase, done, total)) != Some((phase, done, total)) {
+            (self.send)(FromProgram::Progress { phase, done, total });
+        }
+    }
+
+    /// What the settled model says of the project, and whether that stops the export.
+    fn check(&mut self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
+        let m = &*self.m;
+        let checked = check(m, seen);
+        // A cancelled check has a part of its lists.
+        self.go_on()?;
+        r.roots = written(m);
+        r.choices = m.choices_made();
+        // One that waits for a choice stops the export, and `usage` says it.
+        let other = m.skipped_settings();
+        let other = other.iter().filter(|s| s.ask().is_none());
+        let skipped = m.project_cleaned.skipped.iter().chain(other);
+        r.skipped_settings = skipped.map(|s| s.text()).collect();
+        r.blocks = checked.blocks;
+        r.questions = checked.questions;
+        r.recovery = checked.recovery;
+        r.recovery_unread = checked.recovery_unread;
+        r.nif_drafts = checked.nif_drafts;
+        r.scan = checked.scan;
+        let stop = |code, why: &str| Err(Stop::Refused(code, why.to_string()));
+        if let Some(why) = checked.usage {
+            return stop(2, &why);
+        }
+        if m.plan_failed {
+            let why = r.blocks.first().map_or("Planning failed", |b| &b.text);
+            return stop(m.plan_exit_code.unwrap_or(3), why);
+        }
+        if !r.blocks.is_empty() {
+            return stop(1, "Nothing was exported: correct what blocks the export");
+        }
+        if !r.questions.is_empty() && !self.req.accept_questions {
+            return stop(
+                1,
+                "Nothing was exported: questions are open. Answer them, or pass --accept-questions",
+            );
+        }
+        Ok(())
+    }
+
+    /// Review's Export. `Ok`: the run has started.
+    fn press(&mut self, seen: &Inspected) -> Result<(), Stop> {
+        if let Some(mode) = self.m.export_mode.as_mut().filter(|mode| mode.foreign) {
+            mode.approvals = approvals(seen);
+        }
+        self.m.export_from_review();
+        if self.m.export.running.is_some() {
+            return Ok(());
+        }
+        if self.m.status_note.as_deref() == Some(PLAN_CHANGED) {
+            return Err(Stop::Changed);
+        }
+        let why = self.m.take_error().or_else(|| self.m.review_gate().err());
+        let why = why.unwrap_or_else(|| self.m.status_line.clone());
+        Err(Stop::Refused(
+            1,
+            format!("Nothing was exported: the export did not start: {why}"),
+        ))
+    }
+}
+
+/// How long the loops sleep between two polls.
+const POLL: Duration = Duration::from_millis(10);
+
+/// What `--overwrite-foreign` lets the finishers replace: the bytes the look saw, at the path it saw them. The engine gets
+/// its own scope.
+fn approvals(seen: &Inspected) -> Approvals {
+    let theirs = seen.json.iter().filter(|f| f.state == DiskState::Edited);
+    let approval = theirs.filter_map(|f| {
+        let sha = f.sha256.clone()?;
+        Some((path_key(&f.path), (f.path.clone(), sha)))
+    });
+    approval.collect()
+}
+
+/// The run started and ended. `skipped`: it left undecided textures out.
+fn ended(r: &mut ExportResult, m: &mut AppModel, skipped: bool, cancel: &CancelToken) {
+    let detail = m.export.detail.take().unwrap_or_default();
+    let code = detail.exit_code();
+    r.validated = m.export.validated;
+    r.files = dds(m, &detail, &r.roots);
+    r.files.append(&mut m.export.files);
+    r.omissions = std::mem::take(&mut m.export.omissions);
+    r.record_failures = std::mem::take(&mut m.export.record_failures);
+    r.notes = std::mem::take(&mut m.export.notes);
+    r.message = match (&detail.failed, &detail.run) {
+        (Some(f), _) => Some(f.message.clone()),
+        (None, Some(RunDetail::Also(s))) => s
+            .error
+            .as_ref()
+            .map(|(phase, why, _)| format!("The {} phase failed: {why}", phase_name(*phase))),
+        _ => None,
+    };
+    // A panic of another worker while the export ran.
+    r.notes.extend(
+        m.take_error()
+            .filter(|said| r.message.as_ref() != Some(said)),
+    );
+    r.run = totals(detail);
+    let lacks = r.files.iter().any(|f| f.state.is_failure())
+        || r.omissions.iter().any(|o| o.failure)
+        || !r.record_failures.is_empty()
+        || skipped;
+    // Read last: neither the engine nor the finishers know of a cancel that came after their part.
+    let cancelled = cancel.is_cancelled();
+    if cancelled && r.message.is_none() {
+        r.message = Some("The export was cancelled".into());
+    }
+    r.exit_code = match code {
+        2 | 3 => code,
+        _ if cancelled || lacks => 1,
+        _ => code,
+    };
+}
+
+fn totals(detail: ExportDetail) -> RunTotals {
+    let also = |run| match run {
+        Some(RunDetail::Also(s)) => Some(s.into()),
+        _ => None,
+    };
+    match (detail.failed, detail.run) {
+        (Some(f), run) => RunTotals::Stopped {
+            exit_code: f.exit_code,
+            message: f.message,
+            unmade: f.unmade,
+            lines: f.lines,
+            also: also(run),
+        },
+        (None, Some(RunDetail::Plain { summary, lines })) => RunTotals::Plain {
+            summary: summary.into(),
+            lines,
+        },
+        (None, Some(RunDetail::Also(s))) => RunTotals::Also(s.into()),
+        (None, None) => RunTotals::None,
+    }
+}
+
+/// The DDS files of the run in the folders `roots`, by path. Only the events say which were written or were up to date; the
+/// engine's lists have the others. An undecided texture has no row: it is a question.
+fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> Vec<FileOutcome> {
+    let mut planned: HashMap<(&str, &str), &Path> = HashMap::new();
+    let mut set_keys: HashMap<&Path, &str> = HashMap::new();
+    let mut rows: BTreeMap<&Path, (FileState, Option<String>)> = BTreeMap::new();
+    for e in &m.export.events {
+        let Some(key) = &e.job else {
+            continue;
+        };
+        // Two folders can have one key, and each has a batch of its own.
+        let at = (e.batch.as_str(), key.as_str());
+        let (state, valid) = match &e.kind {
+            EventKind::FilePlanned { job } => {
+                planned.insert(at, &job.output);
+                set_keys.insert(&job.output, &job.set_key);
+                continue;
+            }
+            EventKind::FileDone { validation, .. } => (FileState::Written, validation.passed),
+            EventKind::FileSkipped {
+                kind: SkipKind::UpToDate,
+                reason,
+                ..
+            } => (
+                FileState::Current,
+                !reason.ends_with(CHECKED_IN_PLACE_FAILED),
+            ),
+            _ => continue,
+        };
+        // The event's own path is a text, which can't hold every name.
+        if let Some(path) = planned.get(&at) {
+            rows.insert(path, (state, (!valid).then(|| "failed validation".into())));
+        }
+    }
+    let kept = m.export.not_written.iter();
+    for row in kept.filter(|r| r.kind == RowKind::Dds) {
+        let why = row.entry.reason.to_string();
+        rows.insert(&row.entry.path, (FileState::Kept, Some(why)));
+    }
+    let (phases, stopped): (Vec<&BatchSummary>, _) = match &detail.run {
+        Some(RunDetail::Plain { summary, .. }) => (vec![summary], &[][..]),
+        Some(RunDetail::Also(s)) => (s.phases.iter().map(|(_, s)| s).collect(), &s.unmade[..]),
+        None => (vec![], &[][..]),
+    };
+    let failed = detail.failed.iter().flat_map(|f| &f.unmade);
+    let unmade = phases.iter().flat_map(|s| &s.unmade);
+    for u in unmade.chain(stopped).chain(failed) {
+        let state = match u.why {
+            Why::NotRun if u.is_cancelled() => FileState::Cancelled,
+            Why::Failed | Why::Recipe | Why::NotRun => FileState::Failed,
+            Why::Unreadable | Why::NotConverted | Why::LeftOut => continue,
+        };
+        if let Some(path) = &u.output {
+            rows.insert(path, (state, Some(u.reason.clone())));
+        }
+    }
+    for (_, path) in phases.iter().flat_map(|s| &s.cancelled_to) {
+        rows.insert(path, (FileState::Cancelled, Some("cancelled".into())));
+    }
+    let roots: Vec<PathBuf> = roots.iter().filter_map(|r| m.planned_root(r)).collect();
+    // A set's key starts with the output root of its folder.
+    let id = |key: &str| roots.iter().map(|r| set_id(r, key)).find(|id| id != key);
+    let row = |(path, (state, why)): (&Path, _)| FileOutcome {
+        kind: FileKind::Dds,
+        set: set_keys.get(path).and_then(|key| id(key)),
+        path: path.to_path_buf(),
+        state,
+        why,
+    };
+    rows.into_iter().map(row).collect()
+}

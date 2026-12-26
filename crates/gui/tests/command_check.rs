@@ -27,7 +27,7 @@ use support::idle_long;
 const ROCK: &str = "landscape/rock01";
 
 /// Every file, folder and link under `dir`, with its date and hash. A link is not followed.
-fn disk(dir: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<String>)> {
+pub(crate) fn disk(dir: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<String>)> {
     let all = walkdir::WalkDir::new(dir).into_iter().map(|e| e.unwrap());
     all.map(|e| {
         let md = e.path().symlink_metadata().unwrap();
@@ -44,7 +44,7 @@ fn own(p: &Path) -> PathBuf {
 }
 
 /// `mklink` takes a `/` in a path for a switch.
-fn dir_link(link: &Path, target: &Path) {
+pub(crate) fn dir_link(link: &Path, target: &Path) {
     crate::export_shell::dir_link(&own(link), &own(target));
 }
 
@@ -88,7 +88,7 @@ fn look(dir: &Path, root: &Path, out: Option<&Path>) -> (Inspected, Checked) {
 }
 
 /// The saved project of `m`.
-fn saved(mut m: AppModel) -> PathBuf {
+pub(crate) fn saved(mut m: AppModel) -> PathBuf {
     idle_long(&mut m);
     m.save().unwrap();
     m.root.clone().unwrap()
@@ -118,7 +118,7 @@ fn block(dir: &Path, root: &Path) -> Issue {
 
 /// A project of one texture that needs no answer, `<dir>/mods/Mod`, with the two files' texts and `<dir>/out` as its
 /// export folder when `project` names none.
-fn small(dir: &Path, toml: &str, project: &str) -> PathBuf {
+pub(crate) fn small(dir: &Path, toml: &str, project: &str) -> PathBuf {
     let root = dir.join("mods/Mod");
     support::flat(&root.join("textures/a/wall_n.png"));
     std::fs::write(root.join("sdc.toml"), toml).unwrap();
@@ -127,7 +127,7 @@ fn small(dir: &Path, toml: &str, project: &str) -> PathBuf {
 }
 
 /// `[project]` with `key` = the path `p`, and `more`.
-fn project(key: &str, p: &Path, more: &str) -> String {
+pub(crate) fn project(key: &str, p: &Path, more: &str) -> String {
     let p = toml::Value::String(p.to_string_lossy().into_owned());
     format!("[project]\n{key} = {p}\n{more}")
 }
@@ -1626,7 +1626,7 @@ fn every_file_of_the_finishers_is_looked_at() {
 
 /// A project whose packed normal of an earlier export has lost its texture and its record, so only the manifest names it,
 /// and the JSON of that normal. `sets`: more of `sdc-project.toml`.
-fn lost_hair(d: &Path, sets: &str) -> (PathBuf, PathBuf) {
+pub(crate) fn lost_hair(d: &Path, sets: &str) -> (PathBuf, PathBuf) {
     let mut m = crate::hair_json::project(d, true);
     crate::file_outcomes::export(&mut m);
     let root = saved(m);

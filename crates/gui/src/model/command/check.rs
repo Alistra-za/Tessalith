@@ -130,6 +130,18 @@ pub(super) fn outside(target: Option<&Path>, p: &Path, real: &Path) -> Result<()
     Ok(())
 }
 
+/// The folders the export writes: the export folder, or each one of an Also export.
+pub(super) fn written(m: &AppModel) -> Vec<PathBuf> {
+    match m.also_runs() {
+        true => m.also_outputs(),
+        false => m
+            .export_folder_ref()
+            .map(PathBuf::from)
+            .into_iter()
+            .collect(),
+    }
+}
+
 /// Design 6: the export's folders as they resolve on the disk. `Err`: why it may not write there.
 fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
     let export = m.export_folder_ref().ok_or(
@@ -180,13 +192,9 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
             p.display()
         ))
     };
-    let written = match also {
-        true => m.also_outputs(),
-        false => vec![export.to_path_buf()],
-    };
     let project = resolve(root)?;
     let mut roots = vec![];
-    for chosen in written {
+    for chosen in written(m) {
         // The request's own root: below `chosen` for a project opened inside `textures`.
         let planned = m.planned_root(&chosen).unwrap_or_else(|| chosen.clone());
         // Without the `\` it ends with when nothing is below `chosen`.

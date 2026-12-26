@@ -130,7 +130,7 @@ pub struct ExportResult {
     pub entries: Vec<EntryPreview>,
     /// The automatic choices of this run, which are not saved.
     pub choices: Vec<Choice>,
-    /// The settings of `sdc-project.toml` that could not be used.
+    /// The settings of the two toml files that could not be used.
     pub skipped_settings: Vec<String>,
     pub notes: Vec<String>,
     /// Crash backups that wait for the window.

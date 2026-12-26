@@ -1,0 +1,787 @@
+//! Note PX: `sdc export` from its request to its result. Every test runs the whole command and looks at the disk too.
+use crate::command_check::{dir_link, disk, lost_hair, project, saved, small};
+use crate::file_outcomes::{Case, CASES};
+use crate::support;
+use engine::api::CancelToken;
+use engine::command_wire::{ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals};
+use engine::events::{EngineEvent, EventKind};
+use engine::outcome::{FileKind, FileOutcome, FileState};
+use engine::presets::AlsoTarget;
+use sdc_gui::model::command::export;
+use sdc_gui::model::cs_pbr::Statics;
+use sdc_gui::model::set_groups::GroupTarget;
+use sdc_gui::model::sets::member_game_path;
+use sdc_gui::model::AppModel;
+use sdc_gui::sets_doc::SlotSource;
+use sdc_gui::settings::GuiSettings;
+use serde_json::json;
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use support::idle_long;
+
+fn request(root: &Path) -> ExportRequest {
+    ExportRequest {
+        folder: root.to_path_buf(),
+        out: None,
+        dry_run: false,
+        accept_questions: false,
+        overwrite_foreign: false,
+    }
+}
+
+fn model() -> AppModel {
+    AppModel::new(GuiSettings::default(), None, support::session())
+}
+
+/// `req` run to its end; `on` sees each message first.
+fn told(req: &ExportRequest, on: &mut dyn FnMut(&FromProgram)) -> ExportResult {
+    export(&mut model(), req, CancelToken::default(), &mut |said| {
+        on(&said)
+    })
+}
+
+fn run(req: &ExportRequest) -> ExportResult {
+    told(req, &mut |_| {})
+}
+
+/// Runs `req`; `at` runs between the check and the start of each attempt, with the attempt's number from 1. Also the number
+/// of attempts.
+fn at_the_start(req: &ExportRequest, mut at: impl FnMut(usize)) -> (ExportResult, usize) {
+    let (mut attempts, mut last) = (0, None);
+    let r = told(req, &mut |said| {
+        if let FromProgram::Progress { phase, .. } = said {
+            if last.replace(*phase) == Some(RunPhase::Checking) && *phase == RunPhase::Converting {
+                attempts += 1;
+                at(attempts);
+            }
+        }
+    });
+    (r, attempts)
+}
+
+/// The DDS, JSON and copied files under `out`, without Tessalith's own `_sdc` folders.
+fn made(out: &Path) -> BTreeSet<PathBuf> {
+    let all = walkdir::WalkDir::new(out)
+        .into_iter()
+        .filter_map(Result::ok);
+    let files = all
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.into_path());
+    let own = |p: &PathBuf| p.iter().any(|part| part == "_sdc");
+    files.filter(|p| !own(p)).collect()
+}
+
+/// The files `r` lists, each once, and with one of `states`.
+#[track_caller]
+fn listed(r: &ExportResult, states: &[FileState]) -> BTreeSet<PathBuf> {
+    let wrong: Vec<_> = (r.files.iter())
+        .filter(|f| !states.contains(&f.state))
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let all: BTreeSet<PathBuf> = r
+        .files
+        .iter()
+        .map(|f| f.path.components().collect())
+        .collect();
+    assert_eq!(all.len(), r.files.len(), "a file twice: {:#?}", r.files);
+    all
+}
+
+const NEW: &[FileState] = &[FileState::Written, FileState::Created];
+
+/// One PBR set with its PGPatcher JSON, a plain and a complex material set: nothing to answer.
+fn clean(d: &Path) -> PathBuf {
+    saved(crate::also_export::project(d))
+}
+
+/// `clean` that also writes a Vanilla and a complex material folder.
+fn also(d: &Path) -> PathBuf {
+    let mut m = crate::also_export::project(d);
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    saved(m)
+}
+
+/// The saved project of a case, and the path of its file.
+fn case(c: &Case, d: &Path) -> (PathBuf, PathBuf) {
+    let mut m = (c.open)(d);
+    if c.kind == FileKind::CsPbr {
+        // Without a scan the entry can't say which objects it is for.
+        m.set_cs_statics(c.set.unwrap(), Statics::Always);
+    }
+    let path = (c.path)(&m);
+    (saved(m), path)
+}
+
+/// Catches a run without files that ends well, and a dry run that writes.
+#[test]
+fn a_dry_run_and_a_missing_folder_write_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let before = disk(d.path());
+    let dry = run(&ExportRequest {
+        dry_run: true,
+        ..request(&root)
+    });
+    assert_eq!((dry.exit_code, dry.dry_run), (3, true));
+    assert_eq!(dry.message.as_deref(), Some("not built yet"));
+    let gone = d.path().join("gone");
+    let r = run(&request(&gone));
+    assert_eq!((r.exit_code, &r.run), (2, &RunTotals::None));
+    assert!(r.message.unwrap().contains(&gone.display().to_string()));
+    assert_eq!(disk(d.path()), before);
+}
+
+/// Exit 0, each file with its set, and every event as the engine gave it. The second run finds all of it up to date: what
+/// the first one wrote is recorded. Catches a list from the engine's counts alone, a row without its set, and a project
+/// file that is saved.
+#[test]
+fn a_clean_project_exits_0_and_lists_every_file() {
+    for (make, folders) in [(clean as fn(&Path) -> PathBuf, 1), (also, 3)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = make(d.path());
+        let before = disk(&root.join("textures"));
+        let toml = |name| std::fs::read(root.join(name)).unwrap();
+        let docs = [toml("sdc.toml"), toml("sdc-project.toml")];
+        let (mut phases, mut events) = (vec![], Vec::<EngineEvent>::new());
+        let r = told(&request(&root), &mut |said| match said {
+            FromProgram::Progress { phase, done, total } => {
+                assert!(done <= total);
+                if phases.last() != Some(phase) {
+                    phases.push(*phase);
+                }
+            }
+            FromProgram::Event(e) => events.push(EngineEvent::clone(e)),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(r.exit_code, 0, "{r:#?}");
+        assert_eq!(r.message, None);
+        use RunPhase::{Checking, Converting, Finishing, Opening};
+        assert_eq!(phases, [Opening, Checking, Converting, Finishing]);
+        assert_eq!(r.roots.len(), folders, "{:?}", r.roots);
+        assert_eq!(matches!(r.run, RunTotals::Also(_)), folders == 3);
+        let out = d.path().join("out");
+        assert_eq!(listed(&r, NEW), made(&out));
+        for f in r.files.iter().filter(|f| f.kind == FileKind::Dds) {
+            // The project's own id, in every folder.
+            let name = f.path.file_name().unwrap().to_string_lossy();
+            let sets = ["pbr/arm/steel", "clutter/cup", "clutter/iron"];
+            let own = |s: &&str| name.starts_with(s.rsplit('/').next().unwrap());
+            let set = sets.into_iter().find(own).map(|s| format!("textures/{s}"));
+            assert_eq!(f.set, set, "{f:?}");
+        }
+        let done = |e: &&EngineEvent| matches!(e.kind, EventKind::FileDone { .. });
+        let dds = r.files.iter().filter(|f| f.kind == FileKind::Dds).count();
+        assert_eq!(events.iter().filter(done).count(), dds);
+        assert!(events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Progress { .. })));
+        assert!(r.changed_on_disk.is_empty() && r.record_failures.is_empty());
+
+        let again = run(&request(&root));
+        assert_eq!(again.exit_code, 0, "{again:#?}");
+        assert_eq!(listed(&again, &[FileState::Current]), made(&out));
+        assert_eq!([toml("sdc.toml"), toml("sdc-project.toml")], docs);
+        assert_eq!(disk(&root.join("textures")), before);
+    }
+}
+
+/// Every JSON kind and the copies are in the list. Catches one that the finishers write and the result leaves out.
+#[test]
+fn each_kind_of_file_is_listed() {
+    for c in CASES {
+        let d = tempfile::tempdir().unwrap();
+        let (root, path) = case(&c, d.path());
+        let r = run(&ExportRequest {
+            accept_questions: true,
+            ..request(&root)
+        });
+        assert!(path.is_file(), "{:?}: {r:#?}", c.kind);
+        let own = r.files.iter().find(|f| f.path == path).unwrap();
+        assert_eq!((own.kind, own.state), (c.kind, FileState::Created));
+        assert_eq!(own.set.as_deref(), c.set);
+        assert_eq!(listed(&r, NEW), made(r.roots[0].as_path()));
+    }
+}
+
+#[test]
+fn blocks_and_questions_write_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::pbr_ready(d.path()));
+    let before = disk(d.path());
+    let r = run(&request(&root));
+    assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None));
+    assert_eq!(r.questions.len(), 1, "{:#?}", r.questions);
+    assert!(r.blocks.is_empty() && r.files.is_empty());
+    assert!(r.message.unwrap().contains("--accept-questions"));
+    assert_eq!(disk(d.path()), before);
+
+    // A manifest that can't be read is a block, which no flag lifts.
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    std::fs::create_dir_all(d.path().join("out/_sdc/manifest.jsonl")).unwrap();
+    let before = disk(d.path());
+    let r = run(&ExportRequest {
+        accept_questions: true,
+        overwrite_foreign: true,
+        ..request(&root)
+    });
+    assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None));
+    assert!(!r.blocks.is_empty() && r.files.is_empty(), "{r:#?}");
+    assert!(r.message.is_some());
+    assert_eq!(disk(d.path()), before);
+}
+
+/// The undecided textures are left out: exit 1. A question about a set that is written all the same: exit 0. Catches an
+/// accepted question that is no longer listed, and one that always makes exit 1.
+#[test]
+fn accepted_questions_are_listed_and_exit_1() {
+    let accept = |root: &Path| ExportRequest {
+        accept_questions: true,
+        ..request(root)
+    };
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::pbr_ready(d.path()));
+    let r = run(&accept(&root));
+    assert_eq!((r.exit_code, r.questions.len()), (1, 1), "{r:#?}");
+    let files = listed(&r, NEW);
+    assert_eq!(files, made(&d.path().join("export")));
+    assert!(files.iter().any(|f| f.ends_with("rock01.dds")));
+    assert!(!files.iter().any(|f| f.ends_with("odd.dds")));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::also_export::project(d.path());
+    m.set_json_value("textures/pbr/arm/steel", "match1", Some(json!("")));
+    let root = saved(m);
+    let r = run(&request(&root));
+    assert_eq!((r.exit_code, r.questions.len()), (1, 1), "guard: {r:#?}");
+    let r = run(&accept(&root));
+    assert_eq!((r.exit_code, r.questions.len()), (0, 1), "{r:#?}");
+    listed(&r, NEW);
+}
+
+/// A plan that can't be made ends with its own code and its own text. Here the texture's folder can't be read as one.
+#[test]
+fn a_failed_plan_keeps_its_code() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let moved = d.path().join("moved");
+    let (mut m, mut gone) = (model(), false);
+    // The folder goes between the documents and the plan.
+    let r = export(&mut m, &request(&root), CancelToken::default(), &mut |_| {
+        if !gone {
+            gone = true;
+            std::fs::rename(&root, &moved).unwrap();
+        }
+    });
+    let code = m.plan_exit_code.expect("guard: the plan failed");
+    assert_eq!((r.exit_code, &r.run), (code, &RunTotals::None), "{r:#?}");
+    assert_eq!(r.blocks.len(), 1, "{r:#?}");
+    assert_eq!(r.message.as_ref(), Some(&r.blocks[0].text));
+    assert!(!d.path().join("out").exists());
+}
+
+/// Bytes Tessalith didn't write stay, and the run exits 1; `--overwrite-foreign` replaces them. Catches an approval for the
+/// engine alone, one for a part of the kinds, and a kept file that exits 0.
+#[test]
+fn overwrite_foreign_replaces_dds_json_and_copies() {
+    let run = |root: &Path, overwrite_foreign| {
+        run(&ExportRequest {
+            accept_questions: true,
+            overwrite_foreign,
+            ..request(root)
+        })
+    };
+    let check = |root: &Path, path: &Path, replaced| {
+        std::fs::write(path, b"mine").unwrap();
+        let of = |r: &ExportResult| r.files.iter().find(|f| f.path == path).unwrap().state;
+        let r = run(root, false);
+        assert_eq!((of(&r), r.exit_code), (FileState::Kept, 1), "{r:#?}");
+        assert_eq!(std::fs::read(path).unwrap(), b"mine");
+        let r = run(root, true);
+        assert_eq!(of(&r), replaced, "{r:#?}");
+        assert_ne!(std::fs::read(path).unwrap(), b"mine");
+        // The rest is up to date and nobody's but Tessalith's.
+        let r = run(root, false);
+        assert_eq!(of(&r), FileState::Current, "{r:#?}");
+    };
+    for c in CASES {
+        let d = tempfile::tempdir().unwrap();
+        let (root, path) = case(&c, d.path());
+        run(&root, false);
+        check(&root, &path, FileState::Replaced);
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    run(&root, false);
+    let dds = made(&d.path().join("out"));
+    let dds = dds.iter().find(|p| p.ends_with("steel_n.dds")).unwrap();
+    check(&root, dds, FileState::Written);
+
+    // Only the manifest knows that this JSON is due.
+    let d = tempfile::tempdir().unwrap();
+    let (root, json) = lost_hair(d.path(), "");
+    std::fs::write(&json, b"mine").unwrap();
+    let r = run(&root, false);
+    let state = |r: &ExportResult| r.files.iter().find(|f| f.path == json).unwrap().state;
+    assert_eq!((state(&r), r.exit_code), (FileState::Kept, 1), "{r:#?}");
+    let r = run(&root, true);
+    assert_eq!((state(&r), r.exit_code), (FileState::Replaced, 0), "{r:#?}");
+}
+
+/// The flag is for the bytes the look saw. Catches a flag that is an approval for the path.
+#[test]
+fn a_json_or_copy_that_changes_or_appears_after_the_look_is_kept() {
+    for c in CASES {
+        for had in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (root, path) = case(&c, d.path());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            if had {
+                std::fs::write(&path, b"mine").unwrap();
+            }
+            let req = ExportRequest {
+                accept_questions: true,
+                overwrite_foreign: true,
+                ..request(&root)
+            };
+            let (r, attempts) = at_the_start(&req, |_| std::fs::write(&path, b"theirs").unwrap());
+            let what = format!("{:?}, there before: {had}: {r:#?}", c.kind);
+            assert_eq!((attempts, r.exit_code), (1, 1), "{what}");
+            let own = r.files.iter().find(|f| f.path == path).unwrap();
+            assert_eq!(own.state, FileState::Kept, "{what}");
+            assert_eq!(std::fs::read(&path).unwrap(), b"theirs", "{what}");
+        }
+    }
+}
+
+/// Catches an approval for a link, which has no bytes to be bound to.
+#[test]
+fn a_link_is_never_replaced() {
+    let check = |root: &Path, path: &Path, target: &Path| {
+        std::fs::create_dir_all(target).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        dir_link(path, target);
+        let r = run(&ExportRequest {
+            accept_questions: true,
+            overwrite_foreign: true,
+            ..request(root)
+        });
+        assert_eq!(r.exit_code, 1, "{r:#?}");
+        let link = path.symlink_metadata().unwrap();
+        assert!(!link.is_file(), "{}: {link:?}", path.display());
+        assert_eq!(path.canonicalize().unwrap(), target.canonicalize().unwrap());
+        assert_eq!(made(target), BTreeSet::new());
+        r
+    };
+    for c in CASES {
+        let d = tempfile::tempdir().unwrap();
+        let (root, path) = case(&c, d.path());
+        let r = check(&root, &path, &d.path().join("theirs"));
+        assert_ne!(r.run, RunTotals::None, "{r:#?}");
+        let own = r.files.iter().find(|f| f.path == path).unwrap();
+        assert!(own.state.is_failure(), "{own:?}");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let dds = d.path().join("out/textures/clutter/cup.dds");
+    check(&root, &dds, &d.path().join("theirs"));
+}
+
+/// Review's gate closes at the last moment: nothing starts and no dialog says so. Catches a command that takes an idle
+/// model for one that is done.
+#[test]
+fn an_idle_model_is_not_a_success() {
+    let d = tempfile::tempdir().unwrap();
+    let root = also(d.path());
+    let (link, elsewhere) = (d.path().join("link"), d.path().join("elsewhere"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    dir_link(&link, &elsewhere);
+    let req = ExportRequest {
+        out: Some(link.join("_sdc/deep")),
+        ..request(&root)
+    };
+    let before = made(&root);
+    let (r, attempts) = at_the_start(&req, |_| {
+        std::fs::remove_dir(&link).unwrap();
+        dir_link(&link, &root);
+    });
+    assert_eq!((attempts, r.exit_code), (1, 1), "{r:#?}");
+    assert_eq!(r.run, RunTotals::None);
+    let why = r.message.unwrap();
+    assert!(why.starts_with("Nothing was exported: "), "{why}");
+    assert!(r.files.is_empty());
+    assert_eq!(made(&root), before);
+    assert_eq!(made(&elsewhere), BTreeSet::new());
+}
+
+/// What another program does to a file: its path, and its new text (`None`: gone).
+type Edit = (&'static str, Option<&'static str>);
+
+const PNG: &str = "textures/a/wall_n.png";
+
+/// `small` with only the toml files `had` names.
+fn with_files(d: &Path, had: &[&str]) -> PathBuf {
+    let root = small(d, "", "");
+    for name in ["sdc.toml", "sdc-project.toml"] {
+        if !had.contains(&name) {
+            std::fs::remove_file(root.join(name)).unwrap();
+        }
+    }
+    root
+}
+
+/// `n`: another number gives another text.
+fn edit(root: &Path, (name, text): Edit, n: usize) {
+    let path = root.join(name);
+    match text {
+        // The size of the flat normal is its content here.
+        _ if name == PNG => {
+            let size = 16 * n as u32;
+            image::ImageBuffer::from_pixel(size, size, image::Rgb([128u8, 128, 255]))
+                .save(path)
+                .unwrap();
+        }
+        Some(text) => std::fs::write(path, format!("{text}# {n}\n")).unwrap(),
+        None => std::fs::remove_file(path).unwrap(),
+    }
+}
+
+const EDITS: [(&[&str], Edit); 7] = [
+    (&[], (PNG, None)),
+    (&["sdc.toml"], ("sdc.toml", Some(""))),
+    (&[], ("sdc.toml", Some(""))),
+    (&["sdc.toml"], ("sdc.toml", None)),
+    (&["sdc-project.toml"], ("sdc-project.toml", Some(""))),
+    (&[], ("sdc-project.toml", Some(""))),
+    (&["sdc-project.toml"], ("sdc-project.toml", None)),
+];
+
+/// The second attempt opens the project again and exports it as it is then; a second change ends the command with nothing
+/// written. Catches a run of the old documents, a retry of the start alone, and one without an end.
+#[test]
+fn a_change_before_the_start_is_tried_once_more() {
+    for (had, change) in EDITS {
+        let d = tempfile::tempdir().unwrap();
+        let root = with_files(d.path(), had);
+        let out = d.path().join("out");
+        let req = ExportRequest {
+            out: Some(out.clone()),
+            ..request(&root)
+        };
+        let (r, attempts) = at_the_start(&req, |n| {
+            if n == 1 {
+                edit(&root, change, 2);
+            }
+        });
+        assert_eq!((attempts, r.exit_code), (2, 0), "{change:?}: {r:#?}");
+        assert_eq!(listed(&r, NEW), made(&out), "{change:?}");
+        assert_eq!(r.changed_on_disk, Vec::<PathBuf>::new());
+        if change.0 == PNG {
+            let dds = made(&out).into_iter().next().unwrap();
+            let size = std::fs::read(dds).unwrap()[12..20].to_vec();
+            assert_eq!(size, [32, 0, 0, 0, 32, 0, 0, 0], "the changed texture");
+        }
+
+        let d = tempfile::tempdir().unwrap();
+        let root = with_files(d.path(), had);
+        let out = d.path().join("out");
+        let req = ExportRequest {
+            out: Some(out.clone()),
+            ..request(&root)
+        };
+        let (r, attempts) = at_the_start(&req, |n| match change {
+            (name, None) if name != PNG && n == 2 => edit(&root, (name, Some("")), n),
+            _ => edit(&root, change, n + 1),
+        });
+        assert_eq!((attempts, r.exit_code), (2, 1), "{change:?}: {r:#?}");
+        assert_eq!(r.run, RunTotals::None, "{change:?}");
+        let why = r.message.unwrap();
+        assert!(why.contains("changed"), "{why}");
+        assert!(r.files.is_empty());
+        assert_eq!(made(&out), BTreeSet::new(), "{change:?}");
+    }
+
+    // Choices the first attempt made, which wait to be saved, are no question when the project is opened again.
+    let d = tempfile::tempdir().unwrap();
+    let root = saved(support::pbr_ready(d.path()));
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&root)
+    };
+    let toml = root.join("sdc.toml");
+    let (r, attempts) = at_the_start(&req, |n| {
+        if n == 1 {
+            let text = std::fs::read_to_string(&toml).unwrap();
+            std::fs::write(&toml, text + "# 2\n").unwrap();
+        }
+    });
+    assert_eq!((attempts, r.exit_code), (2, 1), "{r:#?}");
+    assert!(!r.choices.is_empty(), "guard");
+    assert_eq!(listed(&r, NEW), made(&d.path().join("export")));
+
+    // The new text counts for everything the first look decided.
+    let d = tempfile::tempdir().unwrap();
+    let root = with_files(d.path(), &["sdc.toml"]);
+    let out = d.path().join("out");
+    let req = ExportRequest {
+        out: Some(out.clone()),
+        ..request(&root)
+    };
+    let bad = ("sdc.toml", Some("preset = \"nobody\"\n"));
+    let (r, attempts) = at_the_start(&req, |n| edit(&root, bad, n));
+    assert_eq!((attempts, r.exit_code), (1, 2), "{r:#?}");
+    assert!(r.message.unwrap().contains("preset = nobody"));
+    assert_eq!(made(&out), BTreeSet::new());
+}
+
+/// The run has the text it was started with. Catches a second run, a file that is saved over, and a change that is not said.
+#[test]
+fn a_toml_file_changed_during_the_run_is_reported() {
+    for (had, change) in EDITS.into_iter().filter(|(_, e)| e.0 != PNG) {
+        let d = tempfile::tempdir().unwrap();
+        let root = with_files(d.path(), had);
+        let out = d.path().join("out");
+        let req = ExportRequest {
+            out: Some(out.clone()),
+            ..request(&root)
+        };
+        let (mut events, mut opened) = (0, 0);
+        let mut last = None;
+        let r = told(&req, &mut |said| match said {
+            FromProgram::Event(_) => {
+                if events == 0 {
+                    edit(&root, change, 2);
+                }
+                events += 1;
+            }
+            FromProgram::Progress { phase, .. } => {
+                let new = last.replace(*phase) != Some(*phase);
+                opened += usize::from(new && *phase == RunPhase::Opening);
+            }
+            _ => {}
+        });
+        assert!(events > 0, "guard");
+        assert_eq!((opened, r.exit_code), (1, 0), "{change:?}: {r:#?}");
+        assert_eq!(r.changed_on_disk, [root.join(change.0)]);
+        assert_eq!(listed(&r, NEW), made(&out));
+        let now = std::fs::read_to_string(root.join(change.0)).ok();
+        assert_eq!(now, change.1.map(|text| format!("{text}# 2\n")));
+    }
+}
+
+/// A run of `root` without a cancel finds every file of the cancelled one before it as Tessalith's.
+#[track_caller]
+fn all_recorded(root: &Path, before: &BTreeSet<PathBuf>) -> ExportResult {
+    let r = run(&request(root));
+    assert_eq!(r.exit_code, 0, "{r:#?}");
+    for path in before {
+        let own = r.files.iter().find(|f| &f.path == path);
+        assert_eq!(own.unwrap().state, FileState::Current, "{r:#?}");
+    }
+    r
+}
+
+/// Exit 1 wherever the cancel comes, up to the last message, and every file that was published is recorded. Catches a cancel
+/// during the opening or the check that starts a run, a code read before the last part, and an abandoned run.
+#[test]
+fn a_cancel_is_never_lost() {
+    let (mut n, mut started, mut ended) = (0, 0, 0);
+    loop {
+        let d = tempfile::tempdir().unwrap();
+        let root = small(
+            d.path(),
+            "",
+            &project("export_folder", &d.path().join("out"), ""),
+        );
+        let (cancel, at) = (CancelToken::default(), Cell::new(0));
+        let r = export(&mut model(), &request(&root), cancel.clone(), &mut |_| {
+            if at.replace(at.get() + 1) == n {
+                cancel.cancel();
+            }
+        });
+        if !cancel.is_cancelled() {
+            assert_eq!(r.exit_code, 0, "{r:#?}");
+            break;
+        }
+        assert_eq!(r.exit_code, 1, "message {n}: {r:#?}");
+        assert!(r.message.unwrap().contains("cancelled"), "message {n}");
+        let files = made(&d.path().join("out"));
+        match r.run {
+            RunTotals::None => assert_eq!((files.len(), r.files.len()), (0, 0)),
+            _ => started += 1,
+        }
+        ended += files.len();
+        all_recorded(&root, &files);
+        n += 1;
+    }
+    assert!(started > 1 && started < n, "guard: {started} of {n}");
+    assert!(ended > 0, "guard: some cancels came after the file");
+}
+
+/// The same at the places no message marks: a file of each folder of an Also export, before the JSON, in one JSON file and
+/// before the walk.
+#[test]
+fn a_cancel_inside_the_run_is_never_lost() {
+    let after = |file: &'static str| {
+        move |out: &Path, _: &mut AppModel, cancel: &CancelToken| {
+            let cancel = cancel.clone();
+            let hook = engine::publish::on_after_publish(&out.join(file), move || cancel.cancel());
+            Box::new(hook) as Box<dyn std::any::Any>
+        }
+    };
+    type At = Box<dyn Fn(&Path, &mut AppModel, &CancelToken) -> Box<dyn std::any::Any>>;
+    let places: [(&str, At); 8] = [
+        (
+            "worker",
+            Box::new(|_, m, _| {
+                m.before_export_worker = Some(|m| m.export_mode.as_ref().unwrap().cancel.cancel());
+                Box::new(())
+            }),
+        ),
+        ("PBR", Box::new(after("Mod PBR/textures/pbr/arm/steel.dds"))),
+        (
+            "Vanilla",
+            Box::new(after("Mod Vanilla/textures/arm/steel.dds")),
+        ),
+        ("CM", Box::new(after("Mod CM/textures/arm/steel_m.dds"))),
+        ("JSON", Box::new(after("Mod PBR/PBRNIFPatcher/Mod.json"))),
+        (
+            "look",
+            Box::new(|_, m, _| {
+                m.before_look = Some(|m| m.export_mode.as_ref().unwrap().cancel.cancel());
+                Box::new(())
+            }),
+        ),
+        (
+            "finishers",
+            Box::new(|_, m, cancel| {
+                let cancel = cancel.clone();
+                m.before_finishers = Some(Box::new(move |_| cancel.cancel()));
+                Box::new(())
+            }),
+        ),
+        (
+            "walk",
+            Box::new(|_, m, cancel| {
+                let cancel = cancel.clone();
+                m.before_walk = Some(Box::new(move |_| cancel.cancel()));
+                Box::new(())
+            }),
+        ),
+    ];
+    for (place, at) in places {
+        let d = tempfile::tempdir().unwrap();
+        let root = also(d.path());
+        let out = d.path().join("out");
+        let (mut m, cancel) = (model(), CancelToken::default());
+        let _held = at(&out, &mut m, &cancel);
+        let r = export(&mut m, &request(&root), cancel.clone(), &mut |_| {});
+        assert!(cancel.is_cancelled(), "guard: {place}: {r:#?}");
+        assert_eq!(r.exit_code, 1, "{place}: {r:#?}");
+        assert_eq!(matches!(r.run, RunTotals::None), place == "look", "{r:#?}");
+        let files = made(&out);
+        let state = |f: &&FileOutcome| !f.state.is_failure();
+        let done: BTreeSet<PathBuf> = (r.files.iter().filter(state))
+            .map(|f| f.path.clone())
+            .collect();
+        assert_eq!(done, files, "{place}: {r:#?}");
+        let json = files.iter().any(|f| f.ends_with("Mod.json"));
+        assert_eq!(json, matches!(place, "JSON" | "walk"), "{place}");
+        let full = all_recorded(&root, &files);
+        if place == "PBR" {
+            // What the folder still lacked is listed as cancelled.
+            let pbr = out.join("Mod PBR");
+            let dds = |f: &&FileOutcome| f.kind == FileKind::Dds && f.path.starts_with(&pbr);
+            for f in full.files.iter().filter(dds) {
+                let own = r.files.iter().find(|o| o.path == f.path);
+                let own = own.unwrap_or_else(|| panic!("{f:?}: {r:#?}"));
+                let there = files.contains(&f.path);
+                assert_eq!(own.state == FileState::Cancelled, !there, "{own:?}");
+            }
+        }
+    }
+}
+
+/// The run's own code is 0 in this and the next two tests. Catches an exit code from the engine's totals.
+#[test]
+fn a_kept_json_alone_exits_1() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let json = d.path().join("out/PBRNIFPatcher/Mod.json");
+    std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+    std::fs::write(&json, b"mine").unwrap();
+    let r = run(&request(&root));
+    let kept: Vec<_> = r.files.iter().filter(|f| f.state.is_failure()).collect();
+    assert!(matches!(kept[..], [f] if f.path == json), "{r:#?}");
+    assert!(r.omissions.is_empty() && r.record_failures.is_empty());
+    assert!(matches!(&r.run, RunTotals::Plain { .. }));
+    assert_eq!(r.exit_code, 1);
+    std::fs::remove_file(&json).unwrap();
+    assert_eq!(run(&request(&root)).exit_code, 0, "guard");
+}
+
+/// An entry with a texture of a set outside the run, which goes while the export runs.
+#[test]
+fn a_left_out_entry_alone_exits_1() {
+    const STEEL: &str = "textures/pbr/arm/steel";
+    const BRASS: &str = "textures/pbr/arm/brass";
+    let d = tempfile::tempdir().unwrap();
+    let arm = d.path().join("mods/Mod/textures/pbr/arm");
+    std::fs::create_dir_all(&arm).unwrap();
+    // The JSON is still written, for the second set.
+    for set in ["brass", "tin"] {
+        support::flat_png(&arm, &format!("{set}.png"), [90, 80, 20]);
+        support::flat_png(&arm, &format!("{set}_rmaos.png"), [128, 255, 200]);
+    }
+    let mut m = crate::also_export::project(d.path());
+    let normal = format!("{STEEL}_n.png");
+    let path = member_game_path(&m, &normal).unwrap();
+    m.edit_docs("slot", None, true, |_, s| {
+        s.set_slot(BRASS, 2, Some(&path), Some(&SlotSource::File(normal)))
+    });
+    idle_long(&mut m);
+    crate::file_outcomes::export(&mut m);
+    m.move_to_group(&[STEEL.into()], GroupTarget::New("Out".into()))
+        .unwrap();
+    m.set_group_excluded("Out", true).unwrap();
+    let root = saved(m);
+    let r = run(&request(&root));
+    assert_eq!(r.exit_code, 0, "guard: {r:#?}");
+
+    let files = made(&d.path().join("out"));
+    let normal = files.iter().find(|p| p.ends_with("steel_n.dds"));
+    let normal = normal.unwrap_or_else(|| panic!("{files:#?}")).clone();
+    let mut m = model();
+    m.before_finishers = Some(Box::new(move |_| std::fs::remove_file(&normal).unwrap()));
+    let r = export(&mut m, &request(&root), CancelToken::default(), &mut |_| {});
+    let left: Vec<_> = r.omissions.iter().filter(|o| o.failure).collect();
+    assert!(matches!(left[..], [o] if o.set == BRASS), "{r:#?}");
+    assert!(!r.files.iter().any(|f| f.state.is_failure()), "{r:#?}");
+    assert!(r.record_failures.is_empty());
+    assert_eq!(r.exit_code, 1);
+}
+
+#[test]
+fn a_record_failure_alone_exits_1() {
+    if cfg!(not(windows)) {
+        eprintln!("skipped: `FileLock` locks on Windows only");
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    std::fs::create_dir_all(root.join("_sdc")).unwrap();
+    let lock = root.join("_sdc/generated.lock");
+    let held = engine::publish::FileLock::take(&lock, Duration::ZERO).unwrap();
+    assert!(held.is_some(), "guard: free");
+    let r = run(&request(&root));
+    listed(&r, NEW);
+    assert!(r.omissions.is_empty());
+    let [lost] = &r.record_failures[..] else {
+        panic!("{r:#?}");
+    };
+    assert!(lost.path.ends_with("Mod.json"), "{lost:?}");
+    assert_eq!(r.exit_code, 1);
+}
