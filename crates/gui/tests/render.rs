@@ -885,6 +885,26 @@ fn a_lens_over_the_edge_keeps_its_centre() {
     near(at(&px, 4, 7), [0, 255, 0, 255]);
     near(at(&px, 0, 3), [0, 0, 0, 0]);
     near(at(&px, 0, 7), [255, 0, 0, 255]);
+    // 2 over the left edge: the cut starts inside the rect.
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(-2.0, 0.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    near(at(&px, 1, 4), [255, 0, 0, 255]);
+    near(at(&px, 2, 4), [0, 255, 0, 255]);
+    near(at(&px, 0, 0), [255, 0, 0, 255]);
+    near(at(&px, 5, 0), [0, 0, 0, 0]);
+    // 3 over the top, with the colours one above the other.
+    let rgba: Vec<u8> = (0..64).flat_map(|i| half(i / 8)).collect();
+    assert!(r.set_heatmap(rs, 8, 8, &rgba));
+    let (cut, p) = lens
+        .cut_to(Rect::from_min_size(pos2(0.0, -3.0), vec2(8.0, 8.0)), window)
+        .unwrap();
+    let px = draw_in(rs, &r, Slot::Heatmap, p, cut);
+    near(at(&px, 4, 0), [255, 0, 0, 255]);
+    near(at(&px, 4, 1), [0, 255, 0, 255]);
+    near(at(&px, 0, 0), [255, 0, 0, 255]);
+    near(at(&px, 0, 4), [0, 0, 0, 0]);
     // Off the window there is nothing to draw.
     assert!(lens
         .cut_to(window.translate(vec2(9.0, 0.0)), window)
