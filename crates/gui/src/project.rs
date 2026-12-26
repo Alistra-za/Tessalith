@@ -571,6 +571,31 @@ type KeyIndex = HashMap<String, Vec<String>>;
 
 type AliasIndex = HashMap<String, Vec<(String, String)>>;
 
+/// What [`ProjectDoc::input_keys`] reads.
+pub(crate) type AliasKeys = HashMap<String, Vec<(String, Option<String>)>>;
+
+/// What one file's new name changes in `[inputs]`.
+#[derive(Default)]
+pub(crate) struct AliasEdit {
+    /// The key and its new alias.
+    pub write: Option<(String, String)>,
+    /// The keys that go.
+    pub drop: Vec<String>,
+}
+
+/// The entries of `keys`, by lower-cased key, that name file `file`, in the order the engine tries them
+/// (`discover::apply_read_as`, Note NW3).
+pub(crate) fn keys_of<'a, A: Ord>(
+    keys: &'a HashMap<String, Vec<(String, A)>>,
+    file: &str,
+) -> Vec<&'a (String, A)> {
+    let lower = file.to_lowercase();
+    let forms = [Some(lower.as_str()), without_ext(&lower)].into_iter();
+    let mut found: Vec<_> = (forms.flatten().filter_map(|f| keys.get(f)).flatten()).collect();
+    found.sort_unstable();
+    found
+}
+
 /// Each value in `v` by its keys from the top.
 fn leaves(v: &Json) -> BTreeMap<Vec<&str>, &Json> {
     fn walk<'a>(v: &'a Json, at: &mut Vec<&'a str>, out: &mut BTreeMap<Vec<&'a str>, &'a Json>) {
@@ -2062,53 +2087,16 @@ impl ProjectDoc {
         self.touch();
     }
 
-    /// The `[inputs]` keys that name file `key`, matched as the engine matches them and in the order it tries them
-    /// (`discover::apply_read_as`, Note NW3), each with whether the engine takes its alias: at most one is.
-    fn read_as_keys(&self, key: &str) -> Vec<(String, bool)> {
-        let Some(t) = self.f.doc.get("inputs").and_then(Item::as_table_like) else {
-            return vec![];
-        };
-        alias_walked();
-        let forms = engine::overrides::KeyForms::of(key);
-        let mut found: Vec<_> = t
-            .iter()
-            .filter(|(k, _)| forms.matches(k))
-            .map(|(k, v)| (k, v.get("as").and_then(Item::as_str)))
-            .collect();
-        found.sort_unstable();
-        let used = found
-            .iter()
-            .position(|(_, a)| a.is_some_and(|a| !self.alias_refused(a, key)));
-        let keys = found.into_iter().enumerate();
-        keys.map(|(i, (k, _))| (k.to_owned(), Some(i) == used))
-            .collect()
-    }
-
-    /// The `[inputs]` keys that name file `key` but whose alias the engine does not take for it.
-    pub(crate) fn spare_read_as_keys(&self, key: &str) -> Vec<String> {
-        let keys = self.read_as_keys(key).into_iter();
-        keys.filter(|(_, used)| !used).map(|(k, _)| k).collect()
-    }
-
-    /// Whether the engine refuses `alias` for file `key`: it names no place for the file, or another file is there.
-    // shortcut: a name that only another file's alias has first counts as free; upgrade to `apply_read_as` over the
-    // project's files if a file with two keys and such a first alias turns up.
-    fn alias_refused(&self, alias: &str, key: &str) -> bool {
-        let Ok(name) = engine::discover::read_as_name(alias, key) else {
-            return true;
-        };
-        name.to_lowercase() != key.to_lowercase()
-            && (self.folder()).is_some_and(|root| root.join(&name).is_file())
-    }
-
-    /// The project folder; `None` for a document that is no file's.
-    fn folder(&self) -> Option<&Path> {
-        self.f.path.parent()
-    }
-
     /// F3b: the path file `key` is read as: the first of its `[inputs]` aliases the engine takes (Note NW3), or the
     /// first one when it takes none, so a refused alias still shows.
+    // shortcut: an alias refused because another file has that name counts as taken here; `AppModel::read_as_of` asks the
+    // engine.
     pub fn read_as(&self, key: &str) -> Option<String> {
+        self.read_as_first(key).map(|(alias, _)| alias)
+    }
+
+    /// [`Self::read_as`], and whether another key names the file too.
+    pub(crate) fn read_as_first(&self, key: &str) -> Option<(String, bool)> {
         let rev = self.f.rev;
         if self.alias_cache.borrow().0 != Some(rev) {
             alias_walked();
@@ -2122,20 +2110,10 @@ impl ProjectDoc {
         if cache.1.is_empty() {
             return None;
         }
-        let lower = key.to_lowercase();
-        let forms = [Some(lower.as_str()), without_ext(&lower)];
-        let mut found: Vec<&(String, String)> = forms
-            .into_iter()
-            .flatten()
-            .filter_map(|form| cache.1.get(form))
-            .flatten()
-            .collect();
-        found.sort_unstable();
-        let first = found.first()?;
-        // Most files have one: nothing is looked up on disk for them, on any frame.
-        let used =
-            (found.iter().filter(|_| found.len() > 1)).find(|(_, a)| !self.alias_refused(a, key));
-        Some(used.unwrap_or(first).1.clone())
+        let found = keys_of(&cache.1, key);
+        let used = (found.iter()).find(|(_, a)| !engine::discover::read_as_refused(a, key));
+        let alias = used.or(found.first())?.1.clone();
+        Some((alias, found.len() > 1))
     }
 
     /// The `[inputs]` alone, to try names on.
@@ -2146,7 +2124,6 @@ impl ProjectDoc {
         }
         let mut p = Self::from_snapshot("").expect("no text is TOML");
         p.f = TomlFile::trial(doc);
-        p.f.path.clone_from(&self.f.path);
         p
     }
 
@@ -2170,76 +2147,58 @@ impl ProjectDoc {
             .collect()
     }
 
-    /// [`Self::set_read_as_beside`] for a file that shares no key.
-    pub fn set_read_as(&mut self, key: &str, alias: Option<&str>) {
-        self.set_read_as_beside(key, alias, &[]);
+    /// The `[inputs]` keys by their lower-case spelling, each with its alias, `None` for one that is no text.
+    pub(crate) fn input_keys(&self) -> AliasKeys {
+        alias_walked();
+        let mut keys = AliasKeys::new();
+        let table = self.f.doc.get("inputs").and_then(Item::as_table_like);
+        for (k, v) in table.into_iter().flat_map(TableLike::iter) {
+            let alias = v.get("as").and_then(Item::as_str).map(str::to_string);
+            let same = keys.entry(k.to_lowercase()).or_default();
+            same.push((k.to_string(), alias));
+        }
+        keys
     }
 
-    /// F3b: set file `key`'s alias to `alias`, on the key the engine reads for it, or with `None` remove that key and
-    /// every other one that names the file (an empty `[inputs]` goes too). `shared` holds the keys that name another
-    /// file too: one the engine does not read for this file is left as it is, and the alias goes on a key of its own
-    /// (Note NW3). Another file that takes its alias from the key too keeps it, on a key of its own.
-    pub(crate) fn set_read_as_beside(&mut self, key: &str, alias: Option<&str>, shared: &[String]) {
+    /// F3b: set file `key`'s alias to `alias`, on the key the engine reads for it, or with `None` remove every key that
+    /// names the file. Only for a file that shares no key: `AppModel::alias_edits` knows the others.
+    pub fn set_read_as(&mut self, key: &str, alias: Option<&str>) {
+        let keys = self.input_keys();
+        let found = keys_of(&keys, key);
+        let taken = |a: &String| !engine::discover::read_as_refused(a, key);
+        let used = found.iter().find(|(_, a)| a.as_ref().is_some_and(taken));
+        let name = used.or(found.first()).map_or(key, |(k, _)| k);
+        let edit = match alias {
+            Some(a) => AliasEdit {
+                write: Some((name.to_string(), a.to_string())),
+                ..AliasEdit::default()
+            },
+            None => AliasEdit {
+                drop: found.iter().map(|(k, _)| k.clone()).collect(),
+                ..AliasEdit::default()
+            },
+        };
+        self.edit_aliases(&[edit]);
+    }
+
+    /// Makes `edits`, whose keys are those of [`Self::input_keys`], or new ones. An empty `[inputs]` goes too.
+    pub(crate) fn edit_aliases(&mut self, edits: &[AliasEdit]) {
         if self.read_only() {
             return;
         }
-        self.split_alias(key);
-        let mut existing = self.read_as_keys(key);
-        existing.retain(|(k, used)| *used || !shared.contains(k));
-        match alias {
-            Some(a) => {
-                let used = existing.iter().find(|(_, used)| *used);
-                let name = used.or(existing.first()).map_or(key, |(k, _)| k);
-                if self.write_alias(name, a).is_none() {
-                    return;
-                }
+        let mut changed = false;
+        for e in edits {
+            if let Some((name, alias)) = &e.write {
+                changed |= self.write_alias(name, alias).is_some();
             }
-            None => {
-                if existing.is_empty() {
-                    return;
-                }
-                for (name, _) in &existing {
-                    self.take_alias(name);
-                }
+            for name in &e.drop {
+                self.take_alias(name);
+                changed = true;
             }
         }
-        self.touch();
-    }
-
-    /// Before file `key` gets another name: each other file that the key in use for it renames too gets that alias on a key
-    /// of its own, and the key goes where it is not `key`'s full name.
-    fn split_alias(&mut self, key: &str) {
-        let keys = self.read_as_keys(key).into_iter();
-        let Some(used) = keys.filter(|(_, used)| *used).map(|(k, _)| k).next() else {
-            return;
-        };
-        let alias = self.read_as_all().remove(&used).map(|a| a.path);
-        // One with an extension fits files of that extension alone, so no second one the key names.
-        let ext = |f: &str| Some(Path::new(f).extension()?.to_str()?.to_lowercase());
-        let input = |f: &str| ext(f).is_some_and(|e| engine::discover::is_input_ext(&e));
-        let (Some(alias), Some(root)) = (alias.filter(|a| !input(a)), self.folder()) else {
-            return;
-        };
-        let dir = &key[..key.rfind('/').map_or(0, |i| i + 1)];
-        let there = std::fs::read_dir(root.join(dir)).into_iter().flatten();
-        let names = there
-            .flatten()
-            .filter_map(|f| f.file_name().into_string().ok());
-        let others: Vec<String> = (names.filter(|n| input(n)))
-            .map(|n| format!("{dir}{n}"))
-            .filter(|n| n.to_lowercase() != key.to_lowercase())
-            .filter(|n| self.read_as_keys(n).contains(&(used.clone(), true)))
-            .collect();
-        for other in &others {
-            self.write_alias(other, &alias);
+        if changed {
+            self.touch();
         }
-        if others.is_empty() {
-            return;
-        }
-        if used.to_lowercase() != key.to_lowercase() {
-            self.take_alias(&used);
-        }
-        self.touch();
     }
 
     /// Writes `alias` to the `[inputs]` key `name`; `None` where there is no place for it.

@@ -260,8 +260,8 @@ pub(crate) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     }
 }
 
-/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and `input_matches` and the packing sources at that
-/// items revision.
+/// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and what is read of the landed files at that items
+/// revision.
 #[derive(Default)]
 pub(super) struct OwnCache {
     rev: (u64, u64),
@@ -269,6 +269,10 @@ pub(super) struct OwnCache {
     inputs: std::cell::OnceCell<HashMap<String, InputMatch>>,
     /// The items `pack_fills` reads as sources of each set, by set key (indices into `AppModel::items`).
     pub sources: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
+    /// `AppModel::named_files`.
+    pub named: std::cell::OnceCell<HashMap<String, Vec<String>>>,
+    /// `AppModel::read_names`, at the `sdc.toml` revision too.
+    pub read_names: std::cell::OnceCell<HashMap<String, String>>,
 }
 
 impl OwnCache {
@@ -277,6 +281,7 @@ impl OwnCache {
             *self = Self::default();
         } else if self.rev.1 != doc {
             self.rows.clear();
+            self.read_names.take();
         }
         self.rev = (items, doc);
     }

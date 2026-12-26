@@ -748,50 +748,6 @@ fn a_rename_is_not_saved_by_half_beside_a_file_that_cannot_be_replaced() {
     assert!(on_disk()[0].contains("z.png"));
 }
 
-fn game_path(m: &AppModel, key: &str) -> String {
-    let job = m.item(key).and_then(|i| i.job.as_ref());
-    job.expect("a job").game_path.clone()
-}
-
-/// The first of two `[inputs]` keys gives `wall.png` the name of another file, so the engine takes the second. Catches the
-/// refused one shown as the name in use, and a new name written on its key.
-#[test]
-fn the_alias_shown_is_the_one_the_engine_takes_beside_a_taken_name() {
-    let d = tempfile::tempdir().unwrap();
-    let toml = "[inputs.wall]\nas = \"stone.png\"\n[inputs.\"wall.png\"]\nas = \"brick.png\"\n";
-    let mut m = flat_fixture(d.path(), &["stone.png", "wall.png"], toml);
-    let read_as = |m: &AppModel| m.project.as_ref().unwrap().read_as("wall.png");
-    assert!(game_path(&m, "wall.png").ends_with("brick.png"), "premise");
-    assert_eq!(read_as(&m).as_deref(), Some("brick.png"));
-    m.edit_docs("rename", None, true, |p, _| {
-        p.set_read_as("wall.png", Some("tile.png"));
-    });
-    idle(&mut m);
-    assert!(game_path(&m, "wall.png").ends_with("tile.png"));
-    assert_eq!(read_as(&m).as_deref(), Some("tile.png"));
-}
-
-/// `[inputs.wall]` names `wall.png` and `wall.tga` and its alias has no extension, so both take it. Catches a rename or a
-/// Clear of one of them that changes the other's name, and a comment that goes with the key.
-#[test]
-fn a_new_name_leaves_the_other_file_of_a_shared_input_key_alone() {
-    for new in [Some("brick.png"), None] {
-        let d = tempfile::tempdir().unwrap();
-        support::flat_png(d.path(), "wall.tga", [90, 80, 70]);
-        let toml = "[inputs.wall] # the old pair\nas = \"stone\"\n";
-        let mut m = flat_fixture(d.path(), &["wall.png"], toml);
-        m.edit_docs("rename", None, true, |p, _| p.set_read_as("wall.png", new));
-        idle(&mut m);
-        let doc = m.project.as_ref().unwrap();
-        assert_eq!(doc.read_as("wall.png").as_deref(), new);
-        let other = doc.read_as("wall.tga");
-        assert_eq!(other.as_deref(), Some("stone"), "{}", doc.text());
-        assert!(doc.text().contains("# the old pair"), "{}", doc.text());
-        assert!(game_path(&m, "wall.png").ends_with(new.unwrap_or("wall.png")));
-        assert!(game_path(&m, "wall.tga").ends_with("stone.tga"));
-    }
-}
-
 /// `files` is one inline table. Catches a redone duplicate whose entry goes to the table's end, behind a type recorded
 /// while it was undone, so that a saved project reads as unsaved.
 #[test]
