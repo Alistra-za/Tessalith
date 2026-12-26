@@ -1867,6 +1867,8 @@ impl ProjectDoc {
             .chain(field.split('.'))
             .collect();
         let files = self.f.doc.get_mut("files");
+        // Not `Item::get_mut`, which leaves an empty place for a table that isn't there.
+        let files = files.and_then(Item::as_table_like_mut);
         let entry = files.and_then(|files| files.get_mut(table)?.as_table_like_mut());
         if let Some(t) =
             entry.filter(|t| field.starts_with("mips.") && field_value(*t, field).is_some())
