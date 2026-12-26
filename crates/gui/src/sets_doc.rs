@@ -2193,10 +2193,17 @@ impl SetsDoc {
         self.f.touch();
     }
 
-    /// Note HF4: put each of `ids` in the group `target` (`None`: in none), after taking it out of the group it was in.
-    /// A group left with no sets goes. The caller has checked the target (`Existing` exists, `New` is unused).
+    /// Note HF4: put each of `ids` in the group `target` (`None`: in none), after taking it out of the group it was in; one
+    /// that is in `target` keeps its place. A group left with no sets goes. The caller has checked the target (`Existing`
+    /// exists, `New` is unused).
     pub fn move_to_group(&mut self, ids: &[String], target: &GroupTarget) {
         let mut groups = self.groups();
+        let at = match target {
+            GroupTarget::Existing(n) => groups.iter().find(|g| same_id(&g.name, n)),
+            _ => None,
+        };
+        let there = |id: &str| at.is_some_and(|g| g.sets.iter().any(|s| same_id(s, id)));
+        let ids: Vec<String> = ids.iter().filter(|i| !there(i)).cloned().collect();
         for g in &mut groups {
             g.sets.retain(|s| !ids.iter().any(|i| same_id(i, s)));
         }
@@ -2209,7 +2216,7 @@ impl SetsDoc {
             }
             GroupTarget::New(n) => groups.push(SetGroup {
                 name: n.clone(),
-                sets: ids.to_vec(),
+                sets: ids,
                 excluded: false,
             }),
         }
