@@ -281,6 +281,7 @@ impl Export<'_> {
         r.recovery_unread = checked.recovery_unread;
         r.nif_drafts = checked.nif_drafts;
         r.scan = checked.scan;
+        r.notes = checked.notes;
         let stop = |code, why: &str| Err(Stop::Refused(code, why.to_string()));
         if let Some(why) = checked.usage {
             return stop(2, &why);
@@ -306,7 +307,8 @@ impl Export<'_> {
         let m = &*self.m;
         let stopped = || self.cancel.is_cancelled();
         (r.planned, r.entries) = ready::plan(m, seen, &stopped).ok_or(Stop::Cancelled)?;
-        r.notes = m.unreadable.iter().map(|w| w.message.clone()).collect();
+        r.notes
+            .extend(m.unreadable.iter().map(|w| w.message.clone()));
         let stays = |f: &PlannedFile| {
             use OutputState::{Current, DecidedByRun, WillWrite};
             !matches!(f.state, WillWrite { .. } | Current | DecidedByRun(_))
@@ -368,7 +370,7 @@ fn ended(r: &mut ExportResult, m: &mut AppModel, skipped: bool, cancel: &CancelT
     r.files.append(&mut m.export.files);
     r.omissions = std::mem::take(&mut m.export.omissions);
     r.record_failures = std::mem::take(&mut m.export.record_failures);
-    r.notes = std::mem::take(&mut m.export.notes);
+    r.notes.append(&mut m.export.notes);
     r.message = match (&detail.failed, &detail.run) {
         (Some(f), _) => Some(f.message.clone()),
         (None, Some(RunDetail::Also(s))) => s

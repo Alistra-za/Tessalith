@@ -1715,6 +1715,10 @@ impl AppModel {
         scope: Option<&super::export_scope::ExportScope>,
         questions: impl FnOnce() -> usize,
     ) -> Option<String> {
+        // The command has waited for the look (`settled`), and lists the questions itself (Note PX48).
+        if self.export_mode.is_some() {
+            return None;
+        }
         if answers_due(self, scope) {
             return Some(LOOKING.into());
         }

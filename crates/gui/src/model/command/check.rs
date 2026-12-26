@@ -7,7 +7,7 @@ use super::super::pbr_export::{
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
 use super::super::target_mod::{overlaps, resolve_review_directory};
-use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, AppModel};
+use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, slot_paths, AppModel};
 use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
 use engine::api::FolderGuard;
@@ -32,6 +32,8 @@ pub struct Checked {
     pub recovery_unread: Vec<PathBuf>,
     pub nif_drafts: Vec<PathBuf>,
     pub scan: ScanState,
+    /// What the user should know and nothing waits for.
+    pub notes: Vec<String>,
 }
 
 /// Of a settled model with Review open; `seen` is what `inspect` said of it. A cancelled command gets a part of the lists.
@@ -57,6 +59,7 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
         recovery_unread,
         nif_drafts,
         scan: scan(m),
+        notes: slot_paths::unchecked(m),
     }
 }
 

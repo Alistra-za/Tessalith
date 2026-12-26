@@ -899,6 +899,162 @@ fn blocks_and_questions_write_nothing() {
     assert_eq!(disk(d.path()), before);
 }
 
+/// The saved project of a set whose slot 8 names a path no file of it is written to, with a scan in `d` of a game that has
+/// `textures`.
+fn wrong_slot(d: &Path, textures: &[crate::slot_follow::Scanned]) -> ExportRequest {
+    use crate::slot_follow::{eye, store_scan, type_path, STEEL, WRONG};
+    let mut m = eye(d);
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, d, true, textures);
+    ExportRequest {
+        out: Some(d.join("export")),
+        ..request(&saved(m))
+    }
+}
+
+/// `req` with the scan in `d`.
+fn scanned(d: &Path, req: &ExportRequest) -> ExportResult {
+    let mut m = model();
+    m.scan_db = Some(d.join("scan.db"));
+    export(&mut m, req, CancelToken::default(), &mut |_| {})
+}
+
+/// The window's gate waits for an answer; here it is one question, whose fix is what the window's two buttons write. The
+/// dry run says the same. Catches a gate that stops the export although the question is accepted, and a fix that isn't
+/// one.
+#[test]
+fn a_slot_path_without_a_file_is_a_question() {
+    use crate::slot_follow::{no_file, RIGHT, STEEL, WRONG};
+    let d = tempfile::tempdir().unwrap();
+    let req = wrong_slot(d.path(), &[]);
+    let of = |dry_run: bool, accept_questions: bool| {
+        let r = scanned(
+            d.path(),
+            &ExportRequest {
+                dry_run,
+                accept_questions,
+                ..req.clone()
+            },
+        );
+        let said = r.notes.iter().any(|n| n.contains("Slot 8"));
+        assert!(r.blocks.is_empty() && !said, "{r:#?}");
+        r
+    };
+    let (open, said) = (of(false, false), of(true, false));
+    let [one] = &open.questions[..] else {
+        panic!("{:#?}", open.questions);
+    };
+    assert_eq!(
+        (&one.text, &one.sets),
+        (&no_file(d.path()), &vec![STEEL.into()])
+    );
+    assert_eq!((open.exit_code, &open.run), (1, &RunTotals::None));
+    assert!(!d.path().join("export").exists());
+    assert_eq!((said.exit_code, &said.questions), (1, &open.questions));
+
+    let said = of(true, true);
+    let r = of(false, true);
+    assert_eq!((r.exit_code, said.exit_code), (0, 0), "{r:#?}");
+    assert_eq!(
+        (&r.questions, &said.questions),
+        (&open.questions, &open.questions)
+    );
+    let slot = |r: &ExportResult| {
+        let entry = r.entries.iter().find(|e| e.set == STEEL).unwrap();
+        entry.entry.as_ref().unwrap()["slot8"].clone()
+    };
+    assert_eq!(slot(&said), json!(WRONG), "kept as typed");
+
+    // Each half of the fix, written by hand.
+    let toml = req.folder.join("sdc-project.toml");
+    let had = std::fs::read_to_string(&toml).unwrap();
+    let typed = format!("slot8 = '{WRONG}'");
+    let typed = [typed, format!("slot8 = {WRONG:?}")];
+    let typed = typed.iter().find(|t| had.contains(*t)).expect(&had);
+    let right = format!("slot8 = {RIGHT:?}");
+    assert!(one.fix.contains(&format!("set {right}")), "{}", one.fix);
+    std::fs::write(&toml, had.replace(typed, &right)).unwrap();
+    let r = of(true, false);
+    assert_eq!(
+        (r.exit_code, &r.questions, slot(&r)),
+        (0, &vec![], json!(RIGHT))
+    );
+
+    let mark = one.fix.find("{ code").unwrap()..one.fix.find(" to the list").unwrap();
+    let list = format!("intended = [{}]", &one.fix[mark]);
+    let marked = match had.contains("[project]\n") {
+        true => had.replace("[project]\n", &format!("[project]\n{list}\n")),
+        false => format!("[project]\n{list}\n{had}"),
+    };
+    std::fs::write(&toml, marked).unwrap();
+    let r = of(true, false);
+    assert_eq!(
+        (r.exit_code, &r.questions, slot(&r)),
+        (0, &vec![], json!(WRONG))
+    );
+}
+
+/// With a file at the path nothing is said, and without a scan nobody knows: a note, which stops nothing. The dry run says
+/// the same. Catches a question from the scan alone, and one that no scan can answer.
+#[test]
+fn a_slot_path_that_is_found_or_not_checked_stops_nothing() {
+    use crate::slot_follow::{unchecked, STEEL, WRONG};
+    for found in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mods = tempfile::tempdir().unwrap();
+        let listed = mods.path().join("Listed");
+        let file = listed.join(WRONG.replace('\\', "/"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"theirs").unwrap();
+        // The scan has the mod's other file, so the path itself is looked up on the disk.
+        let req = wrong_slot(d.path(), &[("textures/x.dds", &listed, false)]);
+        let notes = match found {
+            true => vec![],
+            false => {
+                std::fs::remove_file(d.path().join("scan.db")).unwrap();
+                vec![format!("{STEEL}: {}", unchecked())]
+            }
+        };
+        for dry_run in [true, false] {
+            let r = scanned(
+                d.path(),
+                &ExportRequest {
+                    dry_run,
+                    ..req.clone()
+                },
+            );
+            assert_eq!((r.exit_code, &r.questions), (0, &vec![]), "{r:#?}");
+            let said = r.notes.iter().filter(|n| n.contains("Slot 8")).cloned();
+            assert_eq!(said.collect::<Vec<_>>(), notes);
+        }
+    }
+}
+
+/// The look at the disk hangs, as on a drive that is gone, and the cancel comes with it. Catches a wait that asks the token
+/// only once the look has answered.
+#[test]
+fn a_cancel_ends_the_wait_for_a_slot_path() {
+    for dry_run in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let req = wrong_slot(d.path(), &[]);
+        let (mut m, cancel) = (model(), CancelToken::default());
+        m.scan_db = Some(d.path().join("scan.db"));
+        m.hold_slot_look = true;
+        // What the look reads first.
+        let records = d.path().join("export/_sdc/manifest.jsonl");
+        let token = cancel.clone();
+        let hook = engine::publish::on_read(&records, move || token.cancel());
+        let req = ExportRequest { dry_run, ..req };
+        let r = export(&mut m, &req, cancel, &mut |_| {});
+        drop(hook);
+        assert_eq!(m.slot_looks(), 1, "guard: it waited for a look");
+        assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None), "{r:#?}");
+        assert!(r.message.unwrap().contains("cancelled"));
+        assert!(r.questions.is_empty());
+        assert!(!d.path().join("export").exists());
+    }
+}
+
 /// The undecided textures are left out: exit 1. A question about a set that is written all the same: exit 0. Catches an
 /// accepted question that is no longer listed, and one that always makes exit 1.
 #[test]

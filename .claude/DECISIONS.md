@@ -3919,6 +3919,9 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
   - A dry run that ended has its plan in the text, also one without a file. "Nothing to do" is said of the textures alone, because the JSON files have a list of their own.
   - A dry run's file whose state is `DecidedByRun` is listed as "decided by the run", with one line on what that means.
 - **PX47 `export` names no flag it doesn't have.** The engine's advice is written for `convert` (`--set`, `--allow`, `--accept-suggestions`, `--ev`, `--on-existing`), so `export::words` replaces those phrases with the key of `sdc.toml`, or drops them where there is none: `export` can't re-encode an output that only an older encode version or a higher quality target separates. It gets a text of the engine and its code before a file's name stands beside it, never the finished text, because a folder can be called like advice. A blocked file's line under `--verbose` offers no `allow`; the list after the run does where it helps. The event lines keep the engine's text (PT6). `export::tests::no_advice_names_a_flag_the_command_lacks` reads the advice of every code.
+- **PX48 A slot path with no file (RL6) is a question of `sdc export`, never a block** (coordinator, 2026-12-26). `slot_paths_wait` answers nothing in export mode: without `--accept-questions` the row is listed and the export ends with 1, with it the entry keeps its path. The fix gives both answers of the window as text for `sdc-project.toml`: the `slotN` line and the mark for `intended`.
+  - The command answers only after the look on disk, also one that is due and has not started (`settled`). A cancel ends that wait at once, although the look itself may hang on.
+  - A path nobody could look up (no scan of a whole game, or a folder that can't be read) is a line in `notes` and changes no exit code.
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 
