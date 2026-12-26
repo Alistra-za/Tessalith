@@ -555,7 +555,7 @@ pub(crate) fn read(h: &Header, b: &[u8], m: &NifModel) -> Result<Vec<(Clip, Plac
 fn take(room: &mut usize, n: usize) -> Result<(), String> {
     *room = room
         .checked_sub(n)
-        .ok_or("its clips name the same keys too many times")?;
+        .ok_or("its clips have too many keys, or name the same ones too often")?;
     Ok(())
 }
 
