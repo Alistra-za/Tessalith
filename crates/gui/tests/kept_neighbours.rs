@@ -189,11 +189,8 @@ fn a_changed_group_keeps_its_other_settings() {
     doc.move_to_group(&["g/b".into()], &GroupTarget::Existing("N".into()));
     assert_eq!(doc.groups().len(), 1, "{}", doc.text());
 
-    // Text in the place of the groups is no list to add one to.
+    // Text in the place of the groups is no list to add one to (Note RS3).
     let text = "groups = [{ name = \"A\", sets = [\"g/a\"] }] # mine\n";
-    doc.restore(text);
-    doc.move_to_group(&["g/c".into()], &GroupTarget::New("N".into()));
-    assert_eq!(doc.text(), text);
     let mut m = ready_project(d.path(), &["a"]);
     std::fs::write(d.path().join("textures/sdc-project.toml"), text).unwrap();
     m.reload_documents();

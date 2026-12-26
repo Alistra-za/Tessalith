@@ -861,107 +861,140 @@ fn a_removal_from_a_set_without_an_entry_writes_nothing() {
     assert!(wrote.is_empty(), "{wrote:?}");
 }
 
-/// `sets` or `pgp_sections` in another form than `[[…]]` is the user's text: an edit that needs an entry there leaves the
-/// whole document as it was (Note PV). An empty list has nothing to lose.
+/// Note RS3: a value that only `[[…]]` tables or a list can stand for makes the file unusable, as broken TOML does: no edit
+/// is taken, the message says how to write it, and a reload after the repair reads it. An empty list has nothing to lose.
 #[test]
-fn entries_in_another_form_are_never_replaced() {
-    use sdc_gui::model::cs_pbr::{template, Kind};
-    use sdc_gui::sets_doc::{SlotSource, TxstMap};
-    type Edit = (&'static str, fn(&mut SetsDoc));
-    let edits: [Edit; 15] = [
-        ("create_set", |s| s.create_set("a/x")),
-        ("rename_set", |s| s.rename_set("a/x", "a/y")),
-        ("add_member", |s| s.add_member("a/x", "a/in_none.png")),
-        ("add_share", |s| s.add_share("a/x", "a/f.png")),
-        ("set_borrow", |s| s.set_borrow("a/x", 2, Some("b/y"))),
-        ("set_slot", |s| {
-            let source = SlotSource::File("a/f.png".into());
-            s.set_slot("a/x", 8, Some("f.dds"), Some(&source))
-        }),
-        ("set_lock", |s| s.set_lock("a/x", 2, true)),
-        ("set_txst", |s| s.set_txst("a/x", Some(&TxstMap::default()))),
-        ("set_shader", |s| {
-            s.set_shader("a/x", Some(engine::shader::Shader::Pbr))
-        }),
-        ("set_output_name", |s| {
-            s.set_output_name("a/x", Some("steel"))
-        }),
-        ("set_value", |s| {
-            s.set_value("a/x", "hair", Some(json!(true)))
-        }),
-        ("set_cs_value", |s| {
-            s.set_cs_value("a/x", Kind::Txst, "edids", Some(json!(["E"])))
-        }),
-        ("apply_cs_template", |s| {
-            s.apply_cs_template("a/x", template(Kind::Txst, "DefaultPBRLand").unwrap())
-        }),
-        ("set_cm_value", |s| {
-            s.set_cm_value("a/x", "export", Some(json!(false)))
-        }),
-        ("set_xpmf", |s| {
-            s.set_xpmf("a/x", Some(map(json!({"name": "n"}))))
-        }),
-    ];
-    let project = "[project]\nno_set = [\"a/in_none.png\"]\n";
-    for theirs in [
-        "sets = [{ id = \"a/x\", hair = true }] # mine\n",
-        "sets = { id = \"a/x\" }\n",
-        "sets = \"later\"\n",
+fn a_list_in_another_form_makes_the_document_read_only() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let sets = "write each entry as a [[sets]] table";
+    let groups = "write each entry as a [[groups]] table";
+    let sections = "write each entry as a [[pgp_sections]] table";
+    for (theirs, why) in [
+        ("sets = [{ id = \"a/x\", hair = true }] # mine\n", sets),
+        ("sets = [{ id = \"a/x\" }, 5]\n", sets),
+        ("sets = \"later\"\n", sets),
+        ("[sets]\nid = \"a/x\" # mine\n", sets),
+        ("groups = [{ name = \"A\", sets = [\"a/x\"] }]\n", groups),
+        ("[groups]\nname = \"A\"\n", groups),
+        ("pgp_sections = [{ delete = true }] # mine\n", sections),
+        (
+            "[project]\nno_set = \"a/b.png\"\n",
+            "no_set = [\"a/b.png\"]",
+        ),
+        ("project = { order = 3 }\n", "order = [\"a/b\"]"),
     ] {
-        let text = format!("{theirs}{project}");
-        for (name, edit) in edits {
-            let (_d, mut s) = doc(Some(&text));
-            edit(&mut s);
-            assert_eq!(s.text(), text, "{name}");
-            assert!(!s.is_dirty(), "{name}");
-        }
+        let theirs = format!("# above\n{theirs}\n[[later]]\nid = 1\n");
+        let (d, mut s) = doc(Some(&theirs));
+        assert!(s.read_only(), "{theirs}");
+        let error = s.error().unwrap().to_string();
+        assert!(
+            error.contains("sdc-project.toml") && error.contains(why),
+            "{error}"
+        );
+        s.create_set("a/x");
+        s.add_member("a/x", "a/in_none.png");
+        s.add_section(&[("delete".to_string(), json!(true))].into());
+        s.move_to_group(&["a/x".into()], &GroupTarget::New("N".into()));
+        s.set_order(&["a/x".into()]);
+        s.restore("[[sets]]\nid = \"a/y\"\n");
+        assert!(!s.is_dirty(), "{theirs}");
+        assert!(s.save(true).is_err(), "{theirs}");
+        let file = d.path().join("sdc-project.toml");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+
+        std::fs::write(&file, "[[sets]]\nid = \"a/x\"\n").unwrap();
+        s.reload();
+        assert!(!s.read_only(), "{:?}", s.error());
+        assert_eq!(s.entries().len(), 1);
     }
-    let theirs = format!("{project}[sets]\nid = \"a/x\" # mine\n");
-    let (_d, mut s) = doc(Some(&theirs));
-    s.create_set("a/x");
-    assert_eq!(s.text(), theirs);
 
-    let keys = [("delete".to_string(), json!(true))].into();
-    let theirs = "pgp_sections = [{ delete = true }] # mine\n";
-    let (_d, mut s) = doc(Some(theirs));
-    s.add_section(&keys);
-    assert_eq!((s.text().as_str(), s.is_dirty()), (theirs, false));
-
-    let (_d, mut s) = doc(Some("sets = [] # none yet\npgp_sections = []\n"));
+    let empty = "sets = [] # no set\ngroups = [] # no group\npgp_sections = [] # no section\n[project]\norder = [7]\nno_set = []\n";
+    let (_d, mut s) = doc(Some(empty));
+    assert_eq!((s.error(), s.text().as_str()), (None, empty));
     s.create_set("a/x");
-    s.add_section(&keys);
-    assert_eq!((s.entries().len(), s.sections().len()), (1, 1));
-    assert!(s.text().contains("# none yet"), "{}", s.text());
+    s.move_to_group(&["a/x".into()], &GroupTarget::New("N".into()));
+    s.add_section(&[("delete".to_string(), json!(true))].into());
+    let counts = (s.entries().len(), s.groups().len(), s.sections().len());
+    assert_eq!(counts, (1, 1, 1));
+    for kept in ["# no set\n", "# no group\n", "# no section\n"] {
+        assert_eq!(s.text().matches(kept).count(), 1, "{kept}{}", s.text());
+    }
 }
 
-/// The same through the window's commands, a rename of inputs and Undo included.
+/// Undo or a crash's text never puts such a form into a document that is in use.
 #[test]
-fn the_window_never_replaces_sets_in_another_form() {
+fn a_restored_text_in_another_form_is_not_taken() {
+    let (_d, mut s) = doc(Some("[[sets]]\nid = \"a/x\"\n"));
+    let before = s.text();
+    s.restore("sets = [{ id = \"a/y\" }]\n");
+    assert_eq!((s.text(), s.is_dirty()), (before, false));
+}
+
+/// Note RS3 in the window: with `sets` in another form neither a tick of a set nor a shader pick changes one of the two
+/// files, the reason is on screen, and both work again after the repair.
+#[test]
+fn a_click_on_a_set_of_an_unusable_file_changes_neither_file() {
+    use eframe::egui;
+    use egui_kittest::{kittest::Queryable, Harness};
     use engine::shader::Shader;
+    const ROCK: &str = "landscape/rock01";
     let d = tempfile::tempdir().unwrap();
-    let mut m = support::ready_project(d.path(), &["a", "b"]);
-    let file = d.path().join("textures/sdc-project.toml");
-    let theirs = "sets = [{ id = \"g/a\", shader = \"glow\" }] # mine\n";
-    std::fs::write(&file, theirs).unwrap();
+    let mut m = support::pbr_opened_plain(d.path());
+    m.save().unwrap();
+    let root = m.root.clone().unwrap();
+    let read = |root: &std::path::Path| {
+        ["sdc.toml", "sdc-project.toml"].map(|f| std::fs::read_to_string(root.join(f)).unwrap())
+    };
+    let theirs = format!("sets = [{{ id = \"{ROCK}\", shader = \"pbr\" }}] # mine\n");
+    std::fs::write(root.join("sdc-project.toml"), &theirs).unwrap();
+    let before = read(&root);
     m.reload_documents();
     support::idle(&mut m);
-    m.set_shader("g/a", Some(Shader::Glow));
-    support::idle(&mut m);
-    m.set_json_value("g/a", "hair", Some(json!(true)));
-    let _ = m.rename_set("g/a", "g/mine");
-    support::idle(&mut m);
-    support::rename_inputs(&mut m, &[("g/b.png", "c")]);
-    support::idle(&mut m);
-    m.undo();
-    support::idle(&mut m);
-    let text = m.sets_doc.as_ref().unwrap().text();
-    assert!(text.starts_with(theirs), "{text}");
-    assert!(!text.contains("[[sets]]"), "{text}");
-    m.save().unwrap();
-    let now = std::fs::read_to_string(&file).unwrap();
-    assert!(now.starts_with(theirs), "{now}");
-}
+    let views = sdc_gui::model::sets::set_views(&m);
+    let key = views.iter().find(|v| v.id == ROCK).unwrap().key.clone();
+    m.select_set(&key);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1600.0, 1400.0))
+        .build_ui_state(sdc_gui::ui::draw, m);
+    // A tick, a pick, then Save.
+    let click = |h: &mut Harness<'_, sdc_gui::model::AppModel>| {
+        h.run();
+        h.get_by_label("Multilayer (coat)").click();
+        h.run();
+        let combo = format!("Shader for {ROCK}");
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &combo)
+            .click();
+        h.run();
+        if let Some(glow) = h.query_by_label(Shader::Glow.label()) {
+            glow.click();
+        }
+        h.run();
+        support::idle(h.state_mut());
+        h.state_mut().save().unwrap();
+        h.run();
+    };
+    click(&mut h);
+    assert_eq!(read(&root), before);
+    let why = "write each entry as a [[sets]] table";
+    assert!(h.query_all_by_label_contains(why).next().is_some());
+    let reason = h.state().sets_read_only_reason().unwrap_or_default();
+    assert!(reason.contains(why), "{reason}");
 
+    let repaired = format!("[[sets]]\nid = \"{ROCK}\"\nshader = \"pbr\" # mine\n");
+    std::fs::write(root.join("sdc-project.toml"), &repaired).unwrap();
+    h.state_mut().reload_documents();
+    support::idle(h.state_mut());
+    click(&mut h);
+    let after = read(&root);
+    assert!(
+        after[1].contains("multilayer = true") && after[1].contains("shader = \"glow\""),
+        "{}",
+        after[1]
+    );
+}
 /// A list of what Tessalith wrote, and a table of its file hashes, whose value isn't one: no automatic write replaces it.
 #[test]
 fn a_record_in_another_form_is_never_replaced() {
