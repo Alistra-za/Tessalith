@@ -15,6 +15,7 @@ use crate::pgp::prefix::check_rel_path;
 use crate::sets_doc::{PackFamily, SetEntry, SlotSource, TxstMap};
 use engine::codes::Code;
 use engine::config::{Subtype, Target};
+use engine::manifest::output_key;
 use engine::sets::{fold_id, same_id, OutputKey};
 use engine::shader::Shader;
 use std::collections::{BTreeMap, HashMap};
@@ -1030,8 +1031,10 @@ impl AppModel {
             .is_some_and(TxstMap::is_base)
             .then(|| DefaultOutputs::new(self))
             .flatten();
-        let prefix = self.plan_prefix();
-        let at = |rel: &str| game_key(&super::export_key_in(&prefix, rel));
+        // The key of a file beside the plan's output root is its whole path (Note RL8), and a folder above the export can
+        // be named `textures` too.
+        let (out, prefix) = (self.output_root(), self.plan_prefix());
+        let at = |rel: &str| game_key(&output_key(&out, &prefix.join(rel)));
         let mut out: Vec<String> =
             v.members
                 .iter()

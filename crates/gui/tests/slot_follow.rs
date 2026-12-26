@@ -2488,6 +2488,29 @@ fn a_file_above_the_export_folder_answers_no_slot_path() {
     assert_eq!(no_file_rows(&m).len(), 1, "spelled otherwise");
 }
 
+/// The files of `a_file_above_the_export_folder_answers_no_slot_path`, with a target mod that ships one of them.
+#[test]
+fn a_file_written_beside_the_output_root_is_listed_as_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mod/textures/armor");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut m = cape_project(&root, &[("steel", PARTS, "")]);
+    let theirs = "textures/pbr/steel_rmaos.dds";
+    let target = d.path().join("target");
+    std::fs::create_dir_all(target.join("textures/pbr")).unwrap();
+    std::fs::write(target.join(theirs), b"theirs").unwrap();
+    m.set_target_mod(Some(target)).unwrap();
+    until(&mut m, "the target mod", |m| m.target().is_some());
+    for out in ["out", "textures/work/out", "TEXTURES/Work/two"] {
+        let out = d.path().join(out);
+        m.set_export_folder(out.clone());
+        settle(&mut m);
+        let (_, notes) = export(&mut m);
+        assert!(out.join(theirs).is_file(), "{notes}");
+        assert_eq!(m.target_replaces(&view(&m, "steel")), [theirs], "{out:?}");
+    }
+}
+
 /// The export folder is a mod of the MO2 instance too, under another spelling: with the other case, through a junction, or as
 /// the mod's own `textures` folder. The project's file there is not another mod's, so the path is offered the file it means.
 /// A file in another mod, and one in a mod that differs from the export folder in `\u{3c3}` alone, still is.
