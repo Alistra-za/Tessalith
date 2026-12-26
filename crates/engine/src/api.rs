@@ -1407,6 +1407,8 @@ fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             + 6 * (face * face * 16 * 3
                 + blur_chain
                 + bc6h_reference_bytes(p, face as u32, face as u32))
+            // The faces are encoded one after another.
+            + bc6h_scratch_bytes(p, (face as u32, face as u32), search_workers)
     });
     own.map_or(0, |d| bytes_at(&job.input, d))
         .max(dims.map_or(0, |(w, h)| input_bytes(w, h)))
@@ -7625,12 +7627,15 @@ mod tests {
         assert_eq!(scratch(&small), 0);
         j.profile.format = Format::Bc7;
         assert_eq!(scratch(&j), 0);
-        j.profile.format = Format::Bc6hUf16;
-        j.cube = Some(crate::cube::CubeJob {
+        // Hand value: a cube is refined face by face, each 1024 wide here: 256 blocks a row x 640 bytes x 16 workers.
+        let mut cube = png_job(d.path(), "cube.png", (6144, 1024), Subtype::Diffuse);
+        cube.profile = small.profile.clone();
+        cube.profile.encoder.effort = Effort::Max;
+        cube.cube = Some(crate::cube::CubeJob {
             layout: CubeLayout::Hstrip,
             sources: vec![],
         });
-        assert_eq!(scratch(&j), 0);
+        assert_eq!(scratch(&cube), 2_621_440);
     }
 
     /// Generic admission (kept from the Note BB layered tests): a job larger than the whole budget is admitted alone,
