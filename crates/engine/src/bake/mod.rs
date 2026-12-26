@@ -244,8 +244,8 @@ impl BakeJob {
         if np.alpha.exr_straight {
             shaping.insert("exr_straight".into(), serde_json::json!(true));
         }
-        if let Some((member, dims)) = self.fitted_exempt()? {
-            if self.exemption_is_hidden(member, dims) {
+        if let Some(dims) = self.fitted_exempt_dims()? {
+            if self.exemption_is_hidden(dims) {
                 shaping.insert("pot_exempt".into(), serde_json::json!(true));
             }
             if crate::resize::is_block_aligned(dims, np) {
@@ -274,24 +274,23 @@ impl BakeJob {
         .expect("a tuple of plain config values serialises"))
     }
 
-    /// The member's size and the source size of a fitted `_n` that is power-of-two exempt. Cost: one header read, only
-    /// for such a `_n`.
-    fn fitted_exempt(&self) -> Result<Option<((u32, u32), (u32, u32))>, String> {
-        let exempt = crate::resize::pot_exempt(&self.normal_profile);
-        let Some(member) = self.fit.filter(|_| exempt) else {
+    /// The source size of a fitted `_n` that is power-of-two exempt. Cost: one header read, only for such a `_n`.
+    fn fitted_exempt_dims(&self) -> Result<Option<(u32, u32)>, String> {
+        if self.fit.is_none() || !crate::resize::pot_exempt(&self.normal_profile) {
             return Ok(None);
-        };
+        }
         let dims = crate::load::image_size(&self.normal).map_err(|e| e.to_string())?;
-        Ok(Some((member, dims)))
+        Ok(Some(dims))
     }
 
     /// Whether the `_n`'s `mips.levels = "none"` changes the size that is fitted while `fit` and `shift` stay as they
     /// would be with `full`: a `_n` that `full` would pair with the member has no fit there.
-    fn exemption_is_hidden(&self, member: (u32, u32), dims: (u32, u32)) -> bool {
+    fn exemption_is_hidden(&self, dims: (u32, u32)) -> bool {
         use crate::resize::{target_dims, target_dims_with};
         let np = &self.normal_profile;
         let resized = target_dims_with(dims, np, false);
-        resized != target_dims(dims, np) && bake_shift(resized, member).is_err()
+        let unpaired = |member| bake_shift(resized, member).is_err();
+        resized != target_dims(dims, np) && self.fit.is_some_and(unpaired)
     }
 
     /// Decode the `_n` as its own job does and keep the footprint lengths of its unit directions (DECISIONS LA3).
