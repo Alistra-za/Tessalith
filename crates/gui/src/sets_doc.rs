@@ -1112,28 +1112,30 @@ const LAST_SHA: &str = "last_json_sha256";
 
 /// Flatten a table into `prefix.key` paths; values only (nested tables recurse).
 fn flatten(t: &dyn TableLike, prefix: &str, out: &mut Settings) {
-    use crate::pgp::schema::{spec, KeyKind};
-    // Note NW10: a colour without channels is a value the writer leaves out, not an unset one.
-    let colour = |k: &str| spec(k).is_some_and(|s| matches!(s.kind, KeyKind::Rgb | KeyKind::Rgba));
-    if t.is_empty() && colour(prefix) {
-        out.insert(prefix.to_string(), Json::Object(Default::default()));
-    }
     for (k, item) in t.iter() {
         let path = if prefix.is_empty() {
             k.to_string()
         } else {
             format!("{prefix}.{k}")
         };
-        match item.as_table_like() {
-            Some(sub) if !item.is_value() || item.as_inline_table().is_some() => {
-                flatten(sub, &path, out)
-            }
-            _ => {
-                if let Some(v) = toml_to_json(item) {
-                    out.insert(path, v);
-                }
-            }
-        }
+        flatten_item(item, &path, out);
+    }
+}
+
+/// `flatten` for the value or table at `path`.
+fn flatten_item(item: &Item, path: &str, out: &mut Settings) {
+    use crate::pgp::schema::{spec, KeyKind};
+    let before = out.len();
+    if let Some(t) = item.as_table_like() {
+        flatten(t, path, out);
+    } else if let Some(v) = toml_to_json(item) {
+        out.insert(path.to_string(), v);
+    }
+    // Note NW10: tables without a value at a colour's key are a value the writer leaves out, not an unset one.
+    let colour = |k: &str| spec(k).is_some_and(|s| matches!(s.kind, KeyKind::Rgb | KeyKind::Rgba));
+    let tables = item.is_table_like() || item.is_array_of_tables();
+    if tables && out.len() == before && colour(path) {
+        out.insert(path.to_string(), Json::Object(Default::default()));
     }
 }
 
@@ -1159,16 +1161,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         if RESERVED.contains(&k) {
             continue;
         }
-        match item.as_table_like() {
-            Some(sub) if item.as_value().is_none() || item.as_inline_table().is_some() => {
-                flatten(sub, k, &mut settings)
-            }
-            _ => {
-                if let Some(v) = toml_to_json(item) {
-                    settings.insert(k.to_string(), v);
-                }
-            }
-        }
+        flatten_item(item, k, &mut settings);
     }
     let block = |k: Kind| {
         t.get(k.key())

@@ -1597,7 +1597,7 @@ fn set_path_contains_and_nif_filter_write_backslashes() {
     assert_eq!(w["nif_filter"], json!(r"architecture\whiterun"));
 }
 
-/// Note NW10, in `sdc-project.toml`: a colour written as an empty table is malformed like one with keys, in an object, at
+/// Note NW10, in `sdc-project.toml`: a colour written as a table without a value is malformed like one with some, in an object, at
 /// the top level and under a header of its own. An empty object is no colour.
 #[test]
 fn an_empty_table_for_a_colour_is_named_and_not_written() {
@@ -1606,6 +1606,17 @@ fn an_empty_table_for_a_colour_is_named_and_not_written() {
         ("fuzz_on = true\nfuzz.color = {}\n", "fuzz.color"),
         ("fuzz_on = true\nfuzz = { color = {} }\n", "fuzz.color"),
         ("fuzz_on = true\n[sets.fuzz.color]\n", "fuzz.color"),
+        ("fuzz_on = true\nfuzz.color = { red = {} }\n", "fuzz.color"),
+        ("fuzz_on = true\n[sets.fuzz.color.red.x]\n", "fuzz.color"),
+        (
+            "fuzz_on = true\nfuzz.color = { red = 1979-05-27 }\n",
+            "fuzz.color",
+        ),
+        ("fuzz_on = true\n[[sets.fuzz.color]]\n", "fuzz.color"),
+        (
+            "multilayer = true\n[[sets.coat_color]]\nx = 1\n",
+            "coat_color",
+        ),
         ("multilayer = true\ncoat_color = {}\n", "coat_color"),
         ("emissive = true\n[sets.emissive_color]\n", "emissive_color"),
         ("fuzz_on = true\nfuzz = {}\n", ""),
