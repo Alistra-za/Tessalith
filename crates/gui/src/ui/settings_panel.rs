@@ -1614,6 +1614,16 @@ fn hint_and_reset(
     .inner
 }
 
+/// A row grid's least column width. egui's own 40 px holds from a grid's second row on: in the strip, whose last column
+/// has `RESET_W`, that is past the edge, and the strip would scroll sideways.
+fn least_col(ui: &egui::Ui, cx: &Ctx) -> f32 {
+    if cx.compact {
+        0.0
+    } else {
+        ui.spacing().interact_size.x
+    }
+}
+
 /// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
 // shortcut: the two bake rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
 pub(super) fn reset_name(field: &str) -> Option<&'static str> {
@@ -1946,6 +1956,7 @@ pub fn group_section(
     grouped(ui, cx, g, actions, |ui, actions| {
         egui::Grid::new((cx.key, g.id()))
             .num_columns(3)
+            .min_col_width(least_col(ui, cx))
             .show(ui, |ui| {
                 // Mipmaps draws its own three rows first; any other field routed to it takes the generic loop.
                 let own = [LEVELS_FIELD.0, FILTER_FIELD.0, EDGE_FIELD.0];
@@ -1990,15 +2001,9 @@ fn first_screen(
     green: Option<&FieldView>,
     actions: &mut Vec<Action>,
 ) {
-    // egui gives a column 40 px from its second row on; the strip's last one has `RESET_W`, and would scroll sideways.
-    let least = if cx.compact {
-        0.0
-    } else {
-        ui.spacing().interact_size.x
-    };
     egui::Grid::new((cx.key, "first-screen"))
         .num_columns(3)
-        .min_col_width(least)
+        .min_col_width(least_col(ui, cx))
         .show(ui, |ui| {
             // Note FK3: the rows wait.
             if cx.edit_off.is_some() {
