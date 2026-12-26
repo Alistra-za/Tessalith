@@ -1309,7 +1309,7 @@ fn path_rows(m: &AppModel) -> Vec<Problem> {
 /// The rows about a slot path that a scan and the disk have no file at.
 pub(crate) fn no_file_rows(m: &AppModel) -> Vec<String> {
     let rows = says(m).into_iter();
-    rows.filter(|t| t.starts_with("No file at")).collect()
+    rows.filter(|t| t.contains(": no file at ")).collect()
 }
 
 /// `no_file_rows` of sets the export writes an entry for: those, and no other row of their kind, are what it asks and
@@ -1327,14 +1327,18 @@ fn asked_rows(m: &AppModel) -> Vec<String> {
 /// Why Review's Export is off while one slot path has no answer.
 const ASKS: &str = "Answer 1 slot path question first";
 
-/// What a row says of `WRONG` with the scan database in `dir`.
+/// What a row says of `WRONG` in slot 8 with the scan database in `dir`.
 fn no_file(dir: &Path) -> String {
+    no_file_in(8, dir)
+}
+
+fn no_file_in(n: u8, dir: &Path) -> String {
     let at = std::fs::metadata(dir.join("scan.db")).unwrap();
     let at = at.modified().unwrap();
     let at = vfs::fmt::local_date_time(at).unwrap();
     let date = at.split(' ').next().unwrap();
     format!(
-        "No file at {WRONG}. The scan of {date} knows none, and PGPatcher skips a mesh when one texture is missing. This project writes steel_rmaos.dds at {RIGHT}."
+        "Slot {n}: no file at {WRONG}. The scan of {date} knows none, and PGPatcher skips a mesh when one texture is missing. This project writes steel_rmaos.dds at {RIGHT}."
     )
 }
 
@@ -1441,6 +1445,18 @@ fn a_path_typed_wrong_is_offered_the_one_file_of_that_name() {
     let doc = doc.unwrap_or_else(|| panic!("no JSON: {notes}"));
     let six = on_disk(m, &doc, r"armor\steel.dds", 6);
     assert_eq!(on_disk(m, &doc, r"armor\steel.dds", 8), six, "one file");
+}
+
+/// One missing path in two slots of a set makes two rows, and each says which slot its buttons are for.
+#[test]
+fn two_slots_with_one_missing_path_have_two_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    for n in [7, 8] {
+        type_path(&mut m, STEEL, n, WRONG);
+    }
+    store_scan(&mut m, d.path(), true, &[]);
+    assert_eq!(says(&m), [7, 8].map(|n| no_file_in(n, d.path())));
 }
 
 /// Two files of that name: neither is offered, scan or not.

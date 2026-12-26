@@ -53,7 +53,9 @@ impl PathHint {
             PathState::Unchecked => {
                 format!("Slot {n} names {stored}, which wasn't checked against the other mods. {SKIPS}.")
             }
-            PathState::Missing(scan) => format!("No file at {stored}. {scan}, and {SKIPS}."),
+            PathState::Missing(scan) => {
+                format!("Slot {n}: no file at {stored}. {scan}, and {SKIPS}.")
+            }
         };
         Some(format!("{what} This project writes {name} at {now}."))
     }
