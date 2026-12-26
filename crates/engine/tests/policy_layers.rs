@@ -832,3 +832,77 @@ fn helper_selectors_take_the_files_entry_below_the_command_line() {
     );
     assert_eq!(helper_requested(&ctx, &at("y.png")), HelperSel::default());
 }
+
+/// Note NR8 guard: a per-file format or tag of the source that the derived job keeps. The format is the type's own
+/// default, so only its provenance tells that it was inherited; the tag is one the kept format can't take, which stays
+/// the user's error. Neither leaves a CFG-INHERIT-DROPPED note.
+#[test]
+fn an_inherited_default_and_the_tag_of_a_kept_format_are_not_dropped() {
+    let reg = PresetRegistry::builtin().unwrap();
+    let img = Rgba32F::new(4, 4, [0.5, 0.5, 1.0, 1.0]);
+    let a = analyse(&img, &RGB8);
+    let allow = BTreeSet::new();
+    for (st, sets, tag) in [
+        (Subtype::Normal, &["format=bc7"][..], ColorTag::Unorm),
+        (
+            Subtype::Diffuse,
+            &["format=rgba8", "color.tag=srgb"],
+            ColorTag::Srgb,
+        ),
+    ] {
+        let overrides: Vec<_> = (sets.iter())
+            .map(|s| parse_set(&format!("file:**/pbr/arm/steel.png.{s}")).unwrap())
+            .collect();
+        let ctx = ResolveCtx {
+            target: Target::Vanilla,
+            registry: &reg,
+            preset: default_preset_for(Target::Vanilla),
+            user_config: None,
+            project_config: None,
+            overrides: &overrides,
+            accept: AcceptSuggestions::High,
+            allow: &allow,
+            files: &NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+        };
+        let source = input("textures/pbr/arm/steel.png");
+        let set = TextureSet {
+            key: "steel".into(),
+            members: vec![0],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        };
+        let facts = FileFacts {
+            input: &source,
+            suffix: None,
+            alias: None,
+            set: &set,
+            analysis: &a,
+            info: &RGB8,
+        };
+        let d = SubtypeDecision {
+            subtype: st,
+            provenance: Provenance::User,
+            decided: true,
+            suggestions: vec![],
+            waits: false,
+        };
+        let default = resolve_decided(
+            &ResolveCtx {
+                overrides: &[],
+                ..ctx
+            },
+            &facts,
+            d.clone(),
+        );
+        assert_eq!(default.profile.format, Format::Bc7, "premise: {st:?}");
+        let j = resolve_decided_inheriting(&ctx, &facts, d, Some(&source));
+        assert_eq!(j.provenance["format"], Provenance::User, "{st:?}");
+        assert_eq!(j.profile.color.tag, tag, "{st:?}");
+        let note = |w: &&engine::codes::Warning| w.code == engine::codes::Code::CfgInheritDropped;
+        assert_eq!(j.warnings.iter().find(note), None, "{st:?}");
+    }
+}

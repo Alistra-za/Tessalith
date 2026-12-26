@@ -32,8 +32,8 @@ const CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
 // `name` is `pack::file_name` (imported above), the file-name text used in every message of this module.
 
 /// The input of a job that writes (or will, once decided or acknowledged: not a raw input or an
-/// error), or of another recipe, that also writes `output` (case-insensitive, either separator). The recipe's own
-/// raw sources are raw inputs (Note M8). `outputs` holds every recipe's output (explicit or default), input and
+/// error), or of another recipe, that also writes `output` (case-insensitive, either separator). The jobs of `own` are
+/// no rivals: a pre-packed image this recipe reads (Note CO104) or replaces (Note M9). `outputs` holds every recipe's output (explicit or default), input and
 /// whether it writes, in planning order, collected before any recipe is planned, so a later recipe counts too
 /// (DECISIONS AF7); `me` is this recipe's index in it.
 fn other_output(
@@ -41,6 +41,7 @@ fn other_output(
     jobs: &[ResolvedJob],
     outputs: &[(PathBuf, PathBuf, bool)],
     me: usize,
+    own: impl Fn(&Path) -> bool,
 ) -> Option<PathBuf> {
     let fold = |p: &Path| slash(p).to_lowercase();
     let want = fold(output);
@@ -51,7 +52,7 @@ fn other_output(
                 JobStatus::PackingInput { .. } | JobStatus::Error { .. }
             )
         })
-        .find(|j| fold(&j.output) == want)
+        .find(|j| fold(&j.output) == want && !own(&j.input))
         .map(|j| j.input.clone())
         .or_else(|| {
             outputs
@@ -1565,11 +1566,12 @@ pub fn plan_packing(
             // Audit 2026-10-14 finding 4: an explicit packed path (GUI `OutputKey::Packed`) is set here, after
             // step 5's duplicate check ran on the files, so it is checked against every other output now. Two
             // jobs on one path would both write it (the last rename wins) and append two manifest records.
+            let pre = prepacked_member(ctx, set, files, jobs, recipe.kind);
             if explicit {
-                // A pre-packed image this recipe reads (Note CO104) is a source, not another writer.
-                let taken =
-                    other_output(&vin.output, jobs, &outputs, me).filter(|o| !sources.contains(o));
-                if let Some(other) = taken {
+                let own = |input: &Path| {
+                    sources.iter().any(|s| s == input) || pre.is_some_and(|f| f.path == input)
+                };
+                if let Some(other) = other_output(&vin.output, jobs, &outputs, me, own) {
                     report.status = RecipeStatus::Failed;
                     report.reason = Some(format!(
                         "output path {} is also written by {}",
@@ -1663,7 +1665,6 @@ pub fn plan_packing(
                 Err(_) => (None, None),
             };
             let mut kept = None;
-            let pre = prepacked_member(ctx, set, files, jobs, recipe.kind);
             // Note CO104: a pre-packed image that is a channel source of this recipe is consumed like a raw map
             // (`PackedSource`), never a conflict; on a size mismatch its own job stays, as M9 keeps one.
             if let Some(own) = pre.filter(|f| sources.contains(&f.path)) {

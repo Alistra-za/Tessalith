@@ -1,5 +1,7 @@
 //! Note RE: an output that only got a new name is copied from the file the same encode wrote under another name.
 use crate::api::{currency_of, same_sources, BatchRequest, CancelToken, Currency};
+use crate::config::CubeLayout;
+use crate::cube::CubeJob;
 use crate::manifest::{Bc6hMaxNames, EncoderVersions, ManifestEntry, SourceRef};
 use crate::policy::ResolvedJob;
 use crate::validate::always_validated;
@@ -24,6 +26,15 @@ pub(crate) struct Donor<'a> {
     pub path: PathBuf,
     pub bytes: Vec<u8>,
     pub record: &'a ManifestEntry,
+}
+
+/// Whether `record` is of a cube that 3.6 or earlier cut from a cross it took for one by its proportions. It judged the
+/// unused cells by other values, so an encode of `job` can refuse that picture (Notes RE8, RM3).
+pub(crate) fn is_unchecked_cross(job: &ResolvedJob, record: &ManifestEntry) -> bool {
+    let cross = |cube: &CubeJob| matches!(cube.layout, CubeLayout::Hcross | CubeLayout::Vcross);
+    job.profile.cubemap.layout.is_none()
+        && job.cube.as_ref().is_some_and(cross)
+        && record.is_through_3_6()
 }
 
 impl<'a> Donors<'a> {
@@ -92,7 +103,7 @@ impl<'a> Donors<'a> {
                 Some(profile_sha256),
                 || same_sources(record, source_sha256, sources),
             );
-            if current != Currency::Current {
+            if current != Currency::Current || is_unchecked_cross(job, record) {
                 continue;
             }
             // An output outside the output root is recorded by its whole path, which `join` keeps.
