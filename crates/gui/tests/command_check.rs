@@ -1347,6 +1347,68 @@ fn a_cancel_in_a_manifest_reads_no_further_one() {
     }
 }
 
+/// Cancelled while the PBR folder's one due file is read: the DDS source of the project, which the run would look up in the
+/// records, opens no manifest any more. Catches a dry run of a folder that starts after its list was cancelled.
+#[test]
+fn a_cancel_in_an_output_reads_no_further_manifest() {
+    use std::sync::{Arc, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::also_export::project(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    crate::file_outcomes::export(&mut m);
+    let root = saved(m);
+    let pbr = d.path().join("out/Mod PBR");
+    let cup = pbr.join("textures/clutter/cup.dds");
+    std::fs::copy(&cup, root.join("textures/clutter/plate.dds")).unwrap();
+    support::flat_png(&root.join("textures/clutter"), "cup.png", [10, 200, 30]);
+    let m = headless(&root, None);
+    let read = |cancels: bool| {
+        let (cancel, seen) = (CancelToken::default(), Arc::new(Mutex::new(vec![])));
+        let hooks = [(&cup, "cup"), (&pbr.join("_sdc/manifest.jsonl"), "records")];
+        let hooks = hooks.map(|(path, name)| {
+            let (cancel, seen) = (cancel.clone(), seen.clone());
+            engine::publish::on_read(path, move || {
+                seen.lock().unwrap().push(name);
+                if cancels && name == "cup" {
+                    cancel.cancel();
+                }
+            })
+        });
+        let done = inspect(&m, &cancel).is_ok();
+        drop(hooks);
+        let seen = seen.lock().unwrap().clone();
+        (done, seen)
+    };
+    let (done, all) = read(false);
+    let at = all.iter().position(|name| *name == "cup").unwrap();
+    assert!(done && all[at..].contains(&"records"), "guard: {all:?}");
+    assert_eq!(read(true), (false, all[..=at].to_vec()), "{all:?}");
+}
+
+/// With a target mod each folder of a DDS is resolved, which can take long on a share. Catches a token that is asked before
+/// the first of them alone.
+#[test]
+fn the_token_is_asked_before_each_folder_of_a_dds() {
+    use std::cell::Cell;
+    thread_local!(static LOOKS: Cell<usize> = const { Cell::new(0) });
+    let looks = |folders: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let out = project("export_folder", &d.path().join("out"), "");
+        let root = small(d.path(), "", &out);
+        for i in 1..folders {
+            support::flat(&root.join(format!("textures/a{i}/wall_n.png")));
+        }
+        protect(&root, &d.path().join("Target"));
+        let mut m = headless(&root, None);
+        m.before_look = Some(|_| LOOKS.set(LOOKS.get() + 1));
+        LOOKS.set(0);
+        let seen = inspect(&m, &CancelToken::default()).unwrap();
+        assert_eq!((seen.usage, seen.outputs.len()), (None, folders));
+        LOOKS.get()
+    };
+    assert_eq!(looks(4), looks(1) + 3);
+}
+
 /// The Vanilla folder's profile names the Vanilla file of another set, which the run leaves out and which is not there,
 /// though the PBR one is. The finisher writes no such profile. Catches a look that takes every path of the Vanilla folder
 /// for one the run writes.

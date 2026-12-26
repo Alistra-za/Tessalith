@@ -111,12 +111,13 @@ fn json(
         outside: HashSet::new(),
         json,
     };
-    look.go_on()?;
     use OutputState::{Duplicate, NotMade};
     for o in (outputs.iter()).filter(|o| !matches!(o.state, NotMade { .. } | Duplicate(_))) {
+        look.go_on()?;
         look.parent(&o.output)
             .map_err(|why| Halt::Usage(stops_for(why)))?;
     }
+    look.go_on()?;
     if let Some(p) = pbr_export::prepare_for(m, true) {
         refused.extend(foreseen.pgpatcher(&p));
         // Delete sections alone make no file.

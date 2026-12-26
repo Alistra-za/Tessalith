@@ -21,7 +21,7 @@ use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use support::idle_long;
@@ -702,25 +702,37 @@ fn a_cancel_before_the_start_starts_nothing() {
     assert!(m.root.is_none());
     assert_eq!(disk(d.path()), before);
 
-    let (cancel, armed) = (CancelToken::default(), Arc::new(AtomicBool::new(false)));
-    let hook = {
-        let (cancel, armed) = (cancel.clone(), armed.clone());
-        engine::publish::on_read(&root.join("sdc-project.toml"), move || {
-            if armed.load(Ordering::SeqCst) {
-                cancel.cancel();
+    // From the message before the run on: the cancel comes with it, or with the last look at `sdc-project.toml`.
+    for with_the_message in [true, false] {
+        let (cancel, armed) = (CancelToken::default(), Arc::new(AtomicBool::new(false)));
+        let after = Arc::new(AtomicUsize::new(0));
+        let hooks = ["sdc.toml", "sdc-project.toml"].map(|name| {
+            let (cancel, armed, after) = (cancel.clone(), armed.clone(), after.clone());
+            engine::publish::on_read(&root.join(name), move || {
+                if cancel.is_cancelled() {
+                    after.fetch_add(1, Ordering::SeqCst);
+                }
+                if armed.load(Ordering::SeqCst) && name == "sdc-project.toml" {
+                    cancel.cancel();
+                }
+            })
+        });
+        let r = export(&mut model(), &req, cancel.clone(), &mut |said| {
+            if let FromProgram::Progress { phase, .. } = said {
+                let last = phase == RunPhase::Converting;
+                armed.store(last, Ordering::SeqCst);
+                if last && with_the_message {
+                    cancel.cancel();
+                }
             }
-        })
-    };
-    let r = export(&mut model(), &req, cancel.clone(), &mut |said| {
-        if let FromProgram::Progress { phase, .. } = said {
-            armed.store(phase == RunPhase::Converting, Ordering::SeqCst);
-        }
-    });
-    drop(hook);
-    assert!(cancel.is_cancelled(), "guard: {r:#?}");
-    assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None), "{r:#?}");
-    assert_eq!(std::fs::read(&json).unwrap(), b"mine");
-    assert_eq!(disk(d.path()), before);
+        });
+        drop(hooks);
+        assert!(cancel.is_cancelled(), "guard: {r:#?}");
+        assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None), "{r:#?}");
+        assert_eq!(after.load(Ordering::SeqCst), 0, "a toml file was read");
+        assert_eq!(std::fs::read(&json).unwrap(), b"mine");
+        assert_eq!(disk(d.path()), before);
+    }
 }
 
 /// A folder of the project that can't be read is named and makes the export partial; the rest is written. Here it is a link

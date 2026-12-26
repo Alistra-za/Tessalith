@@ -80,9 +80,11 @@ pub fn export(
         r = nothing_yet(req);
         end = c.attempt(&mut r, &|| look() == read);
     }
-    let changed = files.iter().zip(read.into_iter().zip(look()));
-    let changed = changed.filter(|(_, (read, now))| read != now);
-    r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
+    if !matches!(end, Err(Stop::Cancelled)) {
+        let changed = files.iter().zip(read.into_iter().zip(look()));
+        let changed = changed.filter(|(_, (read, now))| read != now);
+        r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
+    }
     match end {
         Ok(skipped) => ended(&mut r, m, skipped, &cancel),
         Err(stop) => {
@@ -159,7 +161,10 @@ impl Export<'_> {
         self.check(r, &seen)?;
         // Said before the last look at the files, so that nothing but the press follows that look.
         self.progress(RunPhase::Converting);
-        if !unchanged() {
+        self.go_on()?;
+        let same = unchanged();
+        self.go_on()?;
+        if !same {
             return Err(Stop::Changed);
         }
         let skipped = self.m.undecided() > 0;

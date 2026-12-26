@@ -1555,6 +1555,13 @@ fn run_phases(
             return Ok(s);
         }
     }
+    // The records are read for the list alone, which a cancel ends; a run says itself what it was cancelled at.
+    let listing = list.is_some();
+    let go_on = || match listing && cancel.is_cancelled() {
+        true => Err(cancelled()),
+        false => Ok(()),
+    };
+    go_on()?;
     match engine.run_listed(pbr_plan, rep, cancel) {
         Ok(sum) => s.phases.push((Phase::Pbr, sum)),
         Err(e) => {
@@ -1624,11 +1631,8 @@ fn run_phases(
     };
     // Note PB3: an unreadable manifest fails the phase here, before it writes. Read as empty, the Vanilla one would hide
     // the files Vanilla encoded itself, and the PBR one the twins the PBR phase kept, whose copies would be encoded.
-    let listing = list.is_some();
     let records = |root: &Path| {
-        if listing && cancel.is_cancelled() {
-            return Err(cancelled());
-        }
+        go_on()?;
         let m = Manifest::at(root);
         m.read()
             .map_err(|e| EngineError::Fatal(format!("manifest {}: {e}", m.path().display())))
@@ -1758,6 +1762,7 @@ fn run_phases(
     // failure event lists them instead of a `batch_done`.
     let carried = std::mem::take(&mut vsum.not_written);
     vplan.carried_not_written.clone_from(&carried);
+    go_on()?;
     let run = engine.run_listed(vplan, &vrep, cancel);
     if let Ok(r) = &run {
         add(&mut vsum, r);
@@ -1848,6 +1853,7 @@ fn run_phases(
     if let Some(list) = list {
         list.plan(engine, Phase::Cm, &cplan, cancel)?;
     }
+    go_on()?;
     match engine.run_listed(cplan, &crep, cancel) {
         Ok(c) => s.phases.push((Phase::Cm, c)),
         Err(e) => {
