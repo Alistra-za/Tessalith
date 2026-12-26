@@ -870,13 +870,12 @@ fn a_list_in_another_form_makes_the_document_read_only() {
     let groups = "write each entry as a [[groups]] table";
     let sections = "write each entry as a [[pgp_sections]] table";
     for (theirs, why) in [
-        ("sets = [{ id = \"a/x\", hair = true }] # mine\n", sets),
         ("sets = [{ id = \"a/x\" }, 5]\n", sets),
         ("sets = \"later\"\n", sets),
         ("[sets]\nid = \"a/x\" # mine\n", sets),
-        ("groups = [{ name = \"A\", sets = [\"a/x\"] }]\n", groups),
+        ("groups = \"A\" # mine\n", groups),
         ("[groups]\nname = \"A\"\n", groups),
-        ("pgp_sections = [{ delete = true }] # mine\n", sections),
+        ("pgp_sections = 5 # mine\n", sections),
         (
             "[project]\nno_set = \"a/b.png\"\n",
             "no_set = [\"a/b.png\"]",
@@ -926,7 +925,7 @@ fn a_list_in_another_form_makes_the_document_read_only() {
 fn a_restored_text_in_another_form_is_not_taken() {
     let (_d, mut s) = doc(Some("[[sets]]\nid = \"a/x\"\n"));
     let before = s.text();
-    s.restore("sets = [{ id = \"a/y\" }]\n");
+    s.restore("sets = \"later\"\n");
     assert_eq!((s.text(), s.is_dirty()), (before, false));
 }
 
@@ -945,8 +944,7 @@ fn a_click_on_a_set_of_an_unusable_file_changes_neither_file() {
     let read = |root: &std::path::Path| {
         ["sdc.toml", "sdc-project.toml"].map(|f| std::fs::read_to_string(root.join(f)).unwrap())
     };
-    let theirs = format!("sets = [{{ id = \"{ROCK}\", shader = \"pbr\" }}] # mine\n");
-    std::fs::write(root.join("sdc-project.toml"), &theirs).unwrap();
+    std::fs::write(root.join("sdc-project.toml"), "sets = \"later\" # mine\n").unwrap();
     let before = read(&root);
     m.reload_documents();
     support::idle(&mut m);
@@ -959,6 +957,10 @@ fn a_click_on_a_set_of_an_unusable_file_changes_neither_file() {
         })
         .with_size(egui::vec2(1600.0, 1400.0))
         .build_ui_state(sdc_gui::ui::draw, m);
+    h.ctx.global_style_mut(|s| {
+        s.interaction.tooltip_delay = 0.0;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
     // A tick, a pick, then Save.
     let click = |h: &mut Harness<'_, sdc_gui::model::AppModel>| {
         h.run();
@@ -982,7 +984,17 @@ fn a_click_on_a_set_of_an_unusable_file_changes_neither_file() {
     assert!(h.query_all_by_label_contains(why).next().is_some());
     let reason = h.state().sets_read_only_reason().unwrap_or_default();
     assert!(reason.contains(why), "{reason}");
-
+    let shown = h.query_all_by_label(&reason).count();
+    h.get_by_role_and_label(
+        egui::accesskit::Role::ComboBox,
+        &format!("Shader for {ROCK}"),
+    )
+    .hover();
+    h.run_steps(8);
+    assert!(
+        h.query_all_by_label(&reason).count() > shown,
+        "the greyed shader list says why"
+    );
     let repaired = format!("[[sets]]\nid = \"{ROCK}\"\nshader = \"pbr\" # mine\n");
     std::fs::write(root.join("sdc-project.toml"), &repaired).unwrap();
     h.state_mut().reload_documents();
@@ -995,6 +1007,16 @@ fn a_click_on_a_set_of_an_unusable_file_changes_neither_file() {
         after[1]
     );
 }
+
+/// A filled list of inline tables is one of the unusable forms (Note RS3), until an export's clean-up reads it as tables.
+#[test]
+fn a_filled_inline_list_makes_the_document_read_only() {
+    for name in ["sets", "groups", "pgp_sections"] {
+        let (_d, s) = doc(Some(&format!("{name} = [{{ id = \"a/x\" }}]\n")));
+        assert!(s.read_only(), "{name}");
+    }
+}
+
 /// A list of what Tessalith wrote, and a table of its file hashes, whose value isn't one: no automatic write replaces it.
 #[test]
 fn a_record_in_another_form_is_never_replaced() {
