@@ -7,6 +7,7 @@ use super::edit_fields::{
     OUT_OF_RANGE,
 };
 use crate::look::Combo036 as _;
+use crate::model::code_text::counted;
 use crate::model::meshes::nif_edit::{NifEdit, Playing};
 use crate::model::meshes::MeshesModel;
 use crate::model::viewport3d::Clock;
@@ -146,6 +147,12 @@ fn preview(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
             act.playing = Some(pick);
         }
     });
+    let left_out = &e.motion.left_out;
+    if !left_out.is_empty() {
+        let n = counted(left_out.len(), "part of it isn't", "parts of it aren't");
+        ui.add(egui::Label::new(egui::RichText::new(format!("{n} shown")).weak()).wrap())
+            .on_hover_text(left_out[..left_out.len().min(20)].join("\n"));
+    }
 }
 
 fn chain(

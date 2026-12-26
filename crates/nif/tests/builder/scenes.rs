@@ -1246,7 +1246,7 @@ pub fn door(clips: &[&str], skin: bool) -> Vec<u8> {
         let w = avobj(net(name)).fs(&[0.0; 4]).i32(skin).i32(shader).i32(-1);
         // Vertex, and four weights and four bones for a skin.
         let (flags, size) = if skin < 0 { (0x01, 16) } else { (0x41, 28) };
-        let w = w.u64((flags << 44) | u64::from(size / 4 as u32));
+        let w = w.u64((flags << 44) | u64::from(size / 4u32));
         let w = w.u16(2).u16(3).u32(3 * size + 12);
         let at = [[x[0], 0.0, 0.0], [x[1], 0.0, 0.0], [x[0], 0.0, 10.0]];
         let w = at.iter().fold(w, |w, p| {

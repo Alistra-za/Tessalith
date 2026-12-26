@@ -11437,6 +11437,160 @@ fn the_clock_pauses_in_game_and_goes_with_the_session() {
     assert_eq!(m.v3.clock, None);
 }
 
+/// The places sent since the last call, and whether a load was.
+fn sent_places(cmds: &Receiver<V3Cmd>) -> Vec<Vec<render3d::Place>> {
+    let of = |c| match c {
+        V3Cmd::SetPlaces { places, .. } => Some(places),
+        _ => None,
+    };
+    cmds.try_iter().filter_map(of).collect()
+}
+
+/// A door (`scenes::door`) in the editor, its clip not picked.
+fn door_session(clips: &[&str]) -> (tempfile::TempDir, MeshesModel, Receiver<V3Cmd>, Playing) {
+    let (d, m, cmds) = session_on(&scenes::door(clips, false));
+    let clip = m.edit.as_ref().unwrap().model.sequences[0].block;
+    (d, m, cmds, Playing::Clip(clip))
+}
+
+/// Where the door's leaf (block 4) points: 1 along X when shut, 0 when open.
+fn leaf(places: &[render3d::Place]) -> f32 {
+    places.iter().find(|p| p.id.0 == 4).unwrap().world[0][0]
+}
+
+/// Note KU: a mesh opens as it is stored, whatever its clips do.
+#[test]
+fn opening_sends_no_places() {
+    let (_d, mut m, cmds, _) = door_session(&["Open"]);
+    m.tick_anim(0.1);
+    assert_eq!(sent_places(&cmds).len(), 0);
+    // A clip that starts by itself in the game waits for Play too.
+    let (_d, mut m, cmds, _) = door_session(&["SpecialIdle"]);
+    m.tick_anim(0.1);
+    assert!(m.v3.clock.is_some());
+    assert_eq!(sent_places(&cmds).len(), 0);
+    m.v3.clock.as_mut().unwrap().play();
+    m.tick_anim(0.5);
+    assert!(leaf(&sent_places(&cmds)[0]) < 1.0);
+}
+
+#[test]
+fn play_moves_the_nodes() {
+    let (_d, mut m, cmds, open) = door_session(&["Open"]);
+    m.edit_with(|e| e.set_playing(open));
+    m.tick_anim(0.0);
+    assert_eq!(m.v3.clock.unwrap().range, (0.0, 1.0), "node tracks alone");
+    assert_eq!(leaf(&sent_places(&cmds)[0]), 1.0, "its start");
+    m.v3.clock.as_mut().unwrap().play();
+    // A tick is never longer than a thirtieth of a second.
+    for _ in 0..24 {
+        m.tick_anim(1.0 / 30.0);
+    }
+    let sent = sent_places(&cmds);
+    let x: Vec<f32> = sent.iter().map(|p| leaf(p)).collect();
+    assert_eq!(x.len(), 24);
+    assert!(x.is_sorted_by(|a, b| a > b) && x[23] < 0.5, "{x:?}");
+    // Paused, it stays there and sends nothing more.
+    m.v3.clock.as_mut().unwrap().playing = false;
+    m.tick_anim(0.25);
+    m.tick_anim(0.25);
+    assert_eq!(sent_places(&cmds).len(), 0);
+}
+
+#[test]
+fn the_picker_switches_motion() {
+    let (_d, mut m, cmds, open) = door_session(&["Open", "Vanish"]);
+    let vanish = Playing::Clip(m.edit.as_ref().unwrap().model.sequences[1].block);
+    m.edit_with(|e| e.set_playing(open));
+    m.tick_anim(0.0);
+    m.v3.clock.as_mut().unwrap().scrub(0.75);
+    m.tick_anim(0.0);
+    let p = sent_places(&cmds).pop().unwrap();
+    assert!(leaf(&p) < 0.5 && p.iter().all(|p| !p.hidden));
+    m.edit_with(|e| e.set_playing(vanish));
+    m.tick_anim(0.0);
+    let p = sent_places(&cmds).pop().unwrap();
+    assert!(leaf(&p) == 1.0 && p.iter().any(|p| p.hidden && p.id.0 == 4));
+    // Nothing moves by itself: the mesh as it is stored.
+    m.edit_with(|e| e.set_playing(Playing::Free));
+    m.tick_anim(0.0);
+    assert_eq!(sent_places(&cmds), [vec![]]);
+    m.tick_anim(0.0);
+    assert_eq!(sent_places(&cmds).len(), 0);
+}
+
+#[test]
+fn in_game_puts_everything_back() {
+    let (_d, mut m, cmds, open) = door_session(&["Open"]);
+    m.edit_with(|e| e.set_playing(open));
+    m.tick_anim(0.0);
+    m.v3.clock.as_mut().unwrap().scrub(0.75);
+    m.tick_anim(0.0);
+    assert!(leaf(&sent_places(&cmds).pop().unwrap()) < 0.5);
+    // Both ways load the mesh anew, which starts at rest.
+    for (source, moves) in [(false, false), (true, true)] {
+        m.set_view_source(source);
+        m.v3.request_frame(64, 64);
+        let load = |c: V3Cmd| matches!(c, V3Cmd::LoadParsed { .. });
+        assert!(cmds.try_iter().any(load), "{source}");
+        m.tick_anim(0.0);
+        let p = sent_places(&cmds).pop();
+        assert_eq!(p.is_some_and(|p| leaf(&p) < 0.5), moves, "{source}");
+    }
+}
+
+/// A new texture loads the mesh anew: a paused door must not snap shut.
+#[test]
+fn an_edit_that_reloads_keeps_the_pose() {
+    let (_d, mut m, cmds, open) = door_session(&["Open"]);
+    m.edit_with(|e| e.set_playing(open));
+    m.tick_anim(0.0);
+    m.v3.clock.as_mut().unwrap().scrub(0.75);
+    m.tick_anim(0.0);
+    sent_places(&cmds);
+    assert!(m.show_edit_preview_for_test());
+    m.tick_anim(0.0);
+    assert_eq!(sent_places(&cmds).len(), 0, "no load sent yet");
+    m.v3.request_frame(64, 64);
+    let id = cmds.try_iter().find_map(|c| match c {
+        V3Cmd::LoadParsed { id, .. } => Some(id),
+        _ => None,
+    });
+    m.tick_anim(0.0);
+    let last = cmds.try_iter().find_map(|c| match c {
+        V3Cmd::SetPlaces { content, places } => Some((content, places)),
+        _ => None,
+    });
+    let (content, places) = last.unwrap();
+    assert_eq!(Some(content), id);
+    assert!(leaf(&places) < 0.5);
+}
+
+/// What a clip does that the 3D view leaves out is told beside the picker.
+#[test]
+fn the_picker_says_what_isnt_shown() {
+    let mut b = scenes::door(&["Open"], false);
+    // The node's name in the clip is one the mesh lacks.
+    let h = nif::header::Header::parse(&b).unwrap();
+    let seq = h.offsets[scenes::block_of(&h, "NiControllerSequence")];
+    let post = i32::from_le_bytes(b[h.offsets[0]..h.offsets[0] + 4].try_into().unwrap());
+    let at = seq + 4 + 4 + 4 + 4 + 4 + 1;
+    let kind = b[at + 8..at + 12].to_vec();
+    b[at..at + 4].copy_from_slice(&kind);
+    assert!(post >= 0);
+    let (_d, mut m, _cmds) = session_on(&b);
+    let clip = m.edit.as_ref().unwrap().model.sequences[0].block;
+    m.edit_with(|e| e.set_playing(Playing::Clip(clip)));
+    let notes = &m.edit.as_ref().unwrap().motion.left_out;
+    assert!(notes[0].contains("no such node"), "{notes:?}");
+    m.select_edit(Selection::Shape(4));
+    let mut h = view(m);
+    h.run_steps(3);
+    h.get_by_label("Controllers tab").click();
+    h.run_steps(3);
+    h.get_by_label_contains("1 part of it isn't shown");
+}
+
 /// The controls under the 3D view drive the clock.
 #[test]
 fn play_and_pause_buttons_drive_the_clock() {

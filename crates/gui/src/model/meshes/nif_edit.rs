@@ -23,7 +23,9 @@ use nif::fields::{Field, Value};
 use nif::keys::KeyData;
 use nif::material::{MaterialState, SLSF2_TRUE_PBR};
 use nif::model::{read_model, NifModel, ShapeModel};
+use nif::motion::Motion;
 use nif::props::LightingTrailer;
+use render3d::places::Rig;
 use render3d::{ParsedNif, ParsedShape, ShapeId};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -248,7 +250,12 @@ pub struct NifEdit {
     /// Per animated shape: its parsed material and its tracks for `playing`. Rebuilt by `reapply` and
     /// `set_playing`, never per frame (F22, F23).
     anim: Vec<(ShapeId, MaterialState, Vec<Track>)>,
-    /// The clock time whose materials the viewport shows; None after anything sent un-animated materials.
+    /// What `playing` does to the nodes, and what a pose needs of the file; `None` when nothing moves. As `anim`.
+    pub motion: Motion,
+    rig: Option<Rig>,
+    /// The viewport has places from here.
+    placed: bool,
+    /// The clock time whose materials and places the viewport shows; None after anything sent un-animated materials.
     anim_shown: Option<f32>,
     /// The last `edit_changed` store lookup failed: the next change looks every shape up again (Note GP9).
     lookup_failed: bool,
@@ -1392,6 +1399,9 @@ impl NifEdit {
             playing: Playing::Free,
             playing_name: None,
             anim: vec![],
+            motion: Motion::default(),
+            rig: None,
+            placed: false,
             anim_shown: None,
             lookup_failed: false,
             anim_last: vec![],
@@ -2261,8 +2271,7 @@ impl NifEdit {
                 self.playing = Playing::Free;
             }
         }
-        self.anim = anim_tracks(&self.model, &self.patched, &self.parsed, self.playing);
-        self.anim_shown = None;
+        self.read_anim();
         self.refresh_pg_warnings();
         self.refresh_blocked();
     }
@@ -3301,8 +3310,26 @@ impl NifEdit {
                 .and_then(|s| s.name.as_deref().map(str::to_string)),
             Playing::Free => None,
         };
-        self.anim = anim_tracks(&self.model, &self.patched, &self.parsed, p);
+        self.read_anim();
+    }
+
+    fn read_anim(&mut self) {
+        let (m, b, p) = (&self.model, &self.patched, &self.parsed);
+        self.anim = anim_tracks(m, b, p, self.playing);
         self.anim_shown = None;
+        (self.motion, self.rig) = Default::default();
+        let Ok(h) = nif::header::Header::parse(b) else {
+            return;
+        };
+        self.motion = match self.playing {
+            Playing::Free => nif::motion::free(&h, b, m),
+            Playing::Clip(seq) => nif::motion::clip(&h, b, m, seq),
+        };
+        if !self.motion.is_empty() {
+            let mut rig = Rig::new(&h, b, p);
+            self.motion.left_out.append(&mut rig.notes);
+            self.rig = Some(rig);
+        }
     }
 
     /// The Time slider's span in scene time (B-P33): from 0 to the longest cycle, `span / |freq|`, where a Reverse
@@ -3326,7 +3353,7 @@ impl NifEdit {
 
     /// The longest cycle in scene time, NaN or inf when a contributing controller's times are not finite.
     fn anim_end(&self) -> Option<f32> {
-        if self.anim.is_empty() {
+        if self.anim.is_empty() && self.motion.is_empty() {
             return None;
         }
         // freq 0 or a span <= 0 contributes nothing; a NaN span or freq passes through to the result.
@@ -3352,11 +3379,13 @@ impl NifEdit {
                 let s = self.model.sequences.iter().find(|s| s.block == seq)?;
                 fold(cycle(s.start, s.stop, s.frequency, s.cycle == 1));
             }
-            Playing::Free => self
-                .anim
-                .iter()
-                .flat_map(|(_, _, t)| t)
-                .for_each(|t| fold(cycle(t.start, t.stop, t.freq, (t.flags >> 1) & 3 == 1))),
+            Playing::Free => {
+                fold(self.motion.stop);
+                self.anim
+                    .iter()
+                    .flat_map(|(_, _, t)| t)
+                    .for_each(|t| fold(cycle(t.start, t.stop, t.freq, (t.flags >> 1) & 3 == 1)));
+            }
         }
         Some(end)
     }
@@ -3745,6 +3774,11 @@ impl NifEdit {
 }
 
 impl MeshesModel {
+    #[cfg(feature = "test-hooks")]
+    pub fn show_edit_preview_for_test(&mut self) -> bool {
+        self.show_edit_preview()
+    }
+
     /// `edit_changed` with `before` as the materials from before the change.
     #[cfg(feature = "test-hooks")]
     pub fn edit_changed_for_test(&mut self, before: Vec<(ShapeId, MaterialState)>) {
@@ -4330,7 +4364,7 @@ impl MeshesModel {
             let held = self
                 .edit
                 .as_ref()
-                .is_some_and(|e| !e.anim.is_empty() && !e.anim_invalid());
+                .is_some_and(|e| e.placed || (e.anim_end().is_some() && !e.anim_invalid()));
             if held && self.v3.nif_view && !in_game {
                 self.show_anim_frame(0.0);
             }
@@ -4352,7 +4386,8 @@ impl MeshesModel {
         }
     }
 
-    /// Sends each animated shape's material at time `t`, once per new `t`.
+    /// Sends each animated shape's material, and where the shapes are, at time `t`: once per new `t`. In the free chains
+    /// nothing moves until the user plays them (Note KU): a mesh opens as it is stored.
     fn show_anim_frame(&mut self, t: f32) {
         let Some(e) = self.edit.as_mut() else {
             return;
@@ -4366,6 +4401,17 @@ impl MeshesModel {
                 return;
             }
         }
+        let clip = matches!(e.playing, Playing::Clip(_));
+        let on = self.v3.clock.is_some_and(|c| c.playing || c.t > c.range.0);
+        let places = match e.rig.as_ref().filter(|_| clip || on) {
+            Some(rig) => rig.places(&e.motion.pose(&rig.graph, t)),
+            None => vec![],
+        };
+        let some = !places.is_empty();
+        if (some || e.placed) && !self.v3.set_places(places) {
+            return;
+        }
+        e.placed = some;
         e.anim_shown = Some(t);
     }
 
