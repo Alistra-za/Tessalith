@@ -3092,6 +3092,50 @@ fn the_plain_export_after_a_hand_edit_plans_once_and_writes_the_new_outputs() {
     );
 }
 
+/// Notes AE3, NW8: unsaved edits of `sdc-project.toml` alone don't keep a hand edit of the clean `sdc.toml` from being
+/// taken, by Export or by the return to the window. The set edits stay and are saved; Undo ends, as after any reload.
+/// Catches an export that writes with the settings the user has replaced.
+#[test]
+fn a_hand_edit_of_sdc_toml_is_taken_beside_unsaved_set_edits() {
+    for by_export in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened_chosen_decided(d.path());
+        let root = m.root.clone().unwrap();
+        let toml = root.join("sdc.toml");
+        taken_baseline(&mut m, &toml);
+        m.set_json_name("other");
+        assert!(
+            m.unsaved() && !m.project.as_ref().unwrap().is_dirty(),
+            "guard: only sdc-project.toml is unsaved"
+        );
+        move_a_by_hand(&toml);
+        if !by_export {
+            assert_eq!(m.check_sources(), 1, "the return to the window");
+            assert!(m.wait_idle(Duration::from_secs(120)));
+        }
+        let steps = m.history.undo.iter().chain(&m.history.redo);
+        assert_eq!(
+            steps.filter(|c| c.label == "JSON name").count(),
+            usize::from(by_export)
+        );
+        assert!(m.unsaved(), "the set edit waits for a save");
+        m.export_clicked();
+        assert!(m.wait_idle(Duration::from_secs(120)));
+        assert!(m.dialog.is_none(), "{by_export}: {:?}", m.dialog);
+        assert!(
+            exported(d.path(), "textures/pbr/g/a.dds") && !exported(d.path(), "textures/g/a.dds"),
+            "{by_export}: the export used the old sdc.toml"
+        );
+        let steps = m.history.undo.iter().chain(&m.history.redo);
+        assert_eq!(steps.filter(|c| c.label == "JSON name").count(), 0);
+        let sets = std::fs::read_to_string(root.join("sdc-project.toml")).unwrap();
+        assert!(
+            sets.contains("json_name = \"other\""),
+            "the set edit is saved: {sets}"
+        );
+    }
+}
+
 /// Note NW8: Review's own Export (`continue_review`) over rows a hand edit has outdated plans once and writes nothing
 /// until the user presses on the new rows.
 #[test]

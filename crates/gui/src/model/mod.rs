@@ -4877,12 +4877,13 @@ impl AppModel {
     /// `check_sources` without the replan: the number of changed items and whether a hand edit of `sdc.toml` was
     /// reloaded. The export path calls it so the one replan it makes is its own (Note NW8).
     fn read_sources(&mut self) -> (usize, bool) {
-        // A hand edit of a clean `sdc.toml` is simply taken (nothing to lose): the next plan reads it. With unsaved
-        // edits the save dialog still asks (audit 2026-10-14 finding 3). Automatic types alone are recorded again
-        // (Note FI4). Note PV: one the engine can't use is taken beside unsaved set edits too, which its Reload would drop.
-        let hand_edited = self.project.as_ref().is_some_and(|p| {
-            (!self.unsaved() || (p.read_only() && !p.needs_save())) && p.changed_on_disk()
-        });
+        // A hand edit of an `sdc.toml` with nothing to save is simply taken: the next plan reads it. Unsaved edits of
+        // `sdc-project.toml` stay beside it (Note PV). With unsaved edits in `sdc.toml` itself the save dialog still asks
+        // (audit 2026-10-14 finding 3). Automatic types alone are recorded again (Note FI4).
+        let hand_edited = self
+            .project
+            .as_ref()
+            .is_some_and(|p| (!self.unsaved() || !p.needs_save()) && p.changed_on_disk());
         if hand_edited {
             let was_unusable = self.toml_unusable();
             if let Some(p) = self.project.as_mut() {

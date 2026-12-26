@@ -80,3 +80,50 @@ fn an_automatic_save_keeps_an_unrestored_recovery_file() {
         "the recovery file is kept"
     );
 }
+
+/// `text` in `file`, a day old, and a crash's newer edits `edits` beside it.
+fn crashed(file: &std::path::Path, text: &str, edits: &str) -> std::path::PathBuf {
+    use std::time::{Duration, SystemTime};
+    std::fs::write(file, text).unwrap();
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(86_400))
+        .unwrap();
+    crash_log::write_recovery_one(file, edits).unwrap().0
+}
+
+fn unopened() -> sdc_gui::model::AppModel {
+    sdc_gui::model::AppModel::new(Default::default(), None, session())
+}
+
+fn sets_text(m: &sdc_gui::model::AppModel) -> String {
+    m.sets_doc.as_ref().unwrap().text()
+}
+
+/// A hand edit of a usable `sdc.toml` beside set edits that a crash left: they stay unsaved, and their recovery file stays
+/// until they are saved. The reload ends their Undo step, so the toast's Undo changes and deletes nothing.
+#[test]
+fn a_hand_edit_of_sdc_toml_keeps_restored_set_edits_and_their_recovery() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let toml = root.join("sdc.toml");
+    std::fs::write(&toml, "target = \"vanilla\"\n").unwrap();
+    let edits = "[project]\njson_name = \"crashed\"\n";
+    let sets = root.join("sdc-project.toml");
+    let rec = crashed(&sets, "[project]\njson_name = \"saved\"\n", edits);
+    let mut m = unopened();
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(sets_text(&m), edits, "premise");
+    std::fs::write(&toml, "target = \"cs\"\n").unwrap();
+    assert_eq!(m.check_sources(), 1, "the return to the window");
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(m.project.as_ref().unwrap().text(), "target = \"cs\"\n");
+    m.undo_crash_restore();
+    assert!(!m.can_undo());
+    assert_eq!(sets_text(&m), edits);
+    assert!(m.unsaved() && rec.exists());
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&sets).unwrap(), edits);
+    assert!(!rec.exists());
+}
