@@ -210,18 +210,20 @@ pub const MATCH_KEYS: [&str; 8] = [
 /// the derived diffuse path while the set has no `match1` key; `match1 = ""` is the diffuse toggle turned off.
 /// `match_diffuse` and `match_normal` are ignored (spec §3.3).
 pub fn active_matches(s: &Settings, derived: &str) -> Vec<(u8, String)> {
-    (1..=8u8)
-        .zip(MATCH_KEYS)
-        .filter_map(|(n, key)| {
-            let v = match s.get(key) {
-                None if n == 1 => derived,
-                Some(Value::String(v)) => v.as_str(),
-                _ => return None,
-            };
-            let v = v.trim();
-            (!v.is_empty()).then(|| (n, v.to_string()))
-        })
-        .collect()
+    let all = matches_of(s, derived);
+    all.map(|(n, v)| (n, v.to_string())).collect()
+}
+
+fn matches_of<'a>(s: &'a Settings, derived: &'a str) -> impl Iterator<Item = (u8, &'a str)> {
+    (1..=8u8).zip(MATCH_KEYS).filter_map(move |(n, key)| {
+        let v = match s.get(key) {
+            None if n == 1 => derived,
+            Some(Value::String(v)) => v.as_str(),
+            _ => return None,
+        };
+        let v = v.trim();
+        (!v.is_empty()).then_some((n, v))
+    })
 }
 
 /// What a typed `matchN` value stores: trimmed, one trailing `.dds` cut. Empty turns the match off: `match1 = ""`
@@ -310,7 +312,7 @@ pub fn pgp_locked(s: &Settings, n: u8) -> bool {
 
 /// No active `matchN` and no `path_contains`: PGPatcher would never apply the entry (DECISIONS V4).
 pub fn matches_nothing(s: &Settings, derived: &str) -> bool {
-    active_matches(s, derived).is_empty() && !matches_paths(s)
+    matches_of(s, derived).next().is_none() && !matches_paths(s)
 }
 
 /// `path_contains` is set, so the entry applies with no active `matchN` too.

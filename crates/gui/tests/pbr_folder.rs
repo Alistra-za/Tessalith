@@ -386,8 +386,11 @@ fn a_set_placed_otherwise_or_without_an_entry_stays() {
         let d = tempfile::tempdir().unwrap();
         let mut m = gate(d.path(), "");
         assert_eq!(planned(&m, GATE), NEW, "premise");
+        m.click_set(&view(&m, GATE).key, false, false);
+        assert_eq!(m.rename_keys(RenameMode::Outputs).len(), 1, "premise");
         edit(&mut m);
         settle(&mut m);
+        m.click_set(&view(&m, GATE).key, false, false);
         let got = planned(&m, GATE);
         if what == "vanilla" {
             let under = |p: &String| p.starts_with("textures/pbr/");
