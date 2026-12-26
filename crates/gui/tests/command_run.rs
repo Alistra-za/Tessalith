@@ -2,6 +2,7 @@
 use crate::command_check::{dir_link, disk, lost_hair, project, protect, saved, small};
 use crate::file_outcomes::{Case, CASES};
 use crate::support;
+use engine::also::Phase;
 use engine::api::CancelToken;
 use engine::command_wire::{
     EntryPreview, ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals,
@@ -146,8 +147,18 @@ fn dry(req: &ExportRequest) -> ExportResult {
     })
 }
 
+/// The folder of an Also export that `path` is in, by its name; `Pbr` for a plain export.
+fn phase_of(path: &Path) -> Phase {
+    let is = |name: &str| (path.iter()).any(|part| part.to_string_lossy().ends_with(name));
+    match (is(" Vanilla"), is(" CM")) {
+        (true, _) => Phase::Vanilla,
+        (_, true) => Phase::Cm,
+        _ => Phase::Pbr,
+    }
+}
+
 /// What a dry run of `req` says of each file, and its exit code. The run that follows makes of every file what was said, or
-/// was left to decide; it makes no other one and has the same exit code. The dry run leaves `dir` as it is.
+/// decides on one that was left to it; it makes no other one and has the same exit code. The dry run leaves `dir` as it is.
 #[track_caller]
 fn foretold(dir: &Path, req: &ExportRequest) -> (BTreeMap<PathBuf, OutputState>, i32) {
     let before = disk(dir);
@@ -168,7 +179,13 @@ fn foretold(dir: &Path, req: &ExportRequest) -> (BTreeMap<PathBuf, OutputState>,
         let state = own.map(|f| f.state);
         let there = before.contains_key(&path);
         let same = match &f.state {
-            OutputState::DecidedByRun(_) => true,
+            // Every project here has a file, or a text for one, wherever the plan leaves the run to decide.
+            OutputState::DecidedByRun(_) => {
+                matches!(
+                    state,
+                    Some(Written | Created | Replaced | FileState::Current)
+                )
+            }
             OutputState::WillWrite { exists: false } => {
                 !there && matches!(state, Some(Written | Created))
             }
@@ -179,14 +196,17 @@ fn foretold(dir: &Path, req: &ExportRequest) -> (BTreeMap<PathBuf, OutputState>,
             OutputState::Kept(why) => {
                 state == Some(FileState::Kept) && own.unwrap().why.as_ref() == Some(why)
             }
-            OutputState::Failed(_) => matches!(state, Some(FileState::Kept | FileState::Failed)),
+            OutputState::Failed(why) => {
+                matches!(state, Some(FileState::Kept | FileState::Failed))
+                    && own.unwrap().why.as_ref() == Some(why)
+            }
             OutputState::NotMade { failed, .. } => {
                 state == failed.then_some(FileState::Failed) && (f.kind != FileKind::Dds || !there)
             }
             OutputState::Duplicate(_) => false,
         };
         let same_set = own.is_none_or(|o| (o.kind, &o.set) == (f.kind, &f.set));
-        if !same || !same_set {
+        if !same || !same_set || f.phase != phase_of(&path) {
             wrong.push((f, own));
         }
         assert!(plan.insert(path, f.state.clone()).is_none(), "twice: {f:?}");
@@ -303,6 +323,29 @@ fn the_plan_is_what_the_run_does_in_every_folder() {
     assert_eq!(code, 1);
     let own = of(&plan, &format!("Mod PBR/{cup}"));
     assert!(matches!(own, OutputState::Kept(_)), "{own:?}");
+}
+
+/// The one JSON file that an Also export writes in its Vanilla folder too. Catches a JSON file that is always said to be in
+/// the PBR folder.
+#[test]
+fn the_plan_knows_the_folder_of_a_vanilla_profile() {
+    use crate::xpmf_export::{opened_pbr_dir, PBR_ID};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    let block = json!({"shelterFade": 40}).as_object().cloned();
+    m.sets_doc.as_mut().unwrap().set_xpmf(PBR_ID, block);
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    let root = saved(m);
+    let req = ExportRequest {
+        accept_questions: true,
+        ..request(&root)
+    };
+    let (plan, _) = foretold(d.path(), &req);
+    let profiles = plan
+        .iter()
+        .filter(|(p, _)| p.ends_with("tessalith_rock01.json"));
+    let phases: Vec<_> = profiles.map(|(p, s)| (phase_of(p), s)).collect();
+    assert_eq!(phases, [(Phase::Pbr, &MADE), (Phase::Vanilla, &MADE)]);
 }
 
 /// A texture that isn't made, or is kept as someone else's, takes the JSON along that needs it. Catches a JSON judged by the
