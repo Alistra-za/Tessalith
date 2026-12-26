@@ -1,7 +1,7 @@
 use crate::support;
 use eframe::egui_wgpu::wgpu;
 use eframe::egui_wgpu::{RenderState, RendererOptions};
-use engine::config::Format;
+use engine::config::{Format, Subtype};
 use engine::image::Rgba32F;
 use engine::ops::HdrDisplay;
 use engine::session::{PreviewResult, SourcePreview};
@@ -209,11 +209,13 @@ fn near(got: [u8; 4], want: [u8; 4]) {
     }
 }
 
-/// An encoded preview of `w` x `h` made of one mip of `block` repeated; `decoded` is what the CPU decode gives.
+/// An encoded preview of `w` x `h` made of one mip of `block` repeated, of no known type; `decoded` is what the CPU
+/// decode gives.
 fn encoded(format: Format, w: u32, h: u32, block: &[u8], decoded: [f32; 4]) -> PreviewOut {
     let blocks = (w.div_ceil(4) * h.div_ceil(4)) as usize;
     PreviewOut {
         note: None,
+        subtype: None,
         result: PreviewResult {
             rdo_skipped: false,
             source: SourcePreview {
@@ -245,7 +247,8 @@ fn bc5_shows_a_reconstructed_blue_on_both_upload_paths() {
     let block: Vec<u8> = [BC4_128, BC4_128].concat();
     let grey = 128.0 / 255.0;
     // 4x4 is a whole block: BC when the device supports it.
-    let out = encoded(Format::Bc5, 4, 4, &block, [grey, grey, 0.0, 1.0]);
+    let mut out = encoded(Format::Bc5, 4, 4, &block, [grey, grey, 0.0, 1.0]);
+    out.subtype = Some(Subtype::PbrNormal);
     let path = r.set_encoded(rs, &out);
     if r.supports_bc() {
         assert_eq!(path, UploadPath::Bc);
@@ -256,7 +259,8 @@ fn bc5_shows_a_reconstructed_blue_on_both_upload_paths() {
     let want = [128, 128, 255, 255];
     near(draw(rs, &r, Slot::Encoded, params())[MIDDLE], want);
     // 2x2 is not a multiple of 4: the CPU decode, drawn the same.
-    let out = encoded(Format::Bc5, 2, 2, &block, [grey, grey, 0.0, 1.0]);
+    let mut out = encoded(Format::Bc5, 2, 2, &block, [grey, grey, 0.0, 1.0]);
+    out.subtype = Some(Subtype::PbrNormal);
     let path = r.set_encoded(rs, &out);
     assert!(matches!(path, UploadPath::CpuDecoded(_)));
     if r.supports_bc() {
@@ -275,12 +279,43 @@ fn rg8_shows_a_reconstructed_blue_like_bc5() {
     let mut r = PreviewRenderer::new(rs);
     let grey = 128.0 / 255.0;
     // `encoded` repeats its block once per 4x4 block: 4 texels of (128, 128) each time. RG8 always takes the CPU decode.
-    let out = encoded(Format::Rg8, 4, 4, &[128; 8], [grey, grey, 0.0, 1.0]);
+    let mut out = encoded(Format::Rg8, 4, 4, &[128; 8], [grey, grey, 0.0, 1.0]);
+    out.subtype = Some(Subtype::PbrNormal);
     assert!(matches!(r.set_encoded(rs, &out), UploadPath::CpuDecoded(_)));
     near(
         draw(rs, &r, Slot::Encoded, params())[MIDDLE],
         [128, 128, 255, 255],
     );
+}
+
+/// Only a tangent-space normal has a blue to rebuild: a neutral texel of a flow map, of a two-channel data map and of a
+/// model-space normal shows the blue 0 the game samples, as the Source pane does, on both upload paths.
+#[test]
+fn a_two_channel_map_that_is_no_normal_keeps_its_blue_0() {
+    let Some(rs) = render_state() else { return };
+    let mut r = PreviewRenderer::new(rs);
+    let block: Vec<u8> = [BC4_128, BC4_128].concat();
+    let grey = 128.0 / 255.0;
+    for subtype in [
+        Some(Subtype::Flow),
+        Some(Subtype::GenericTwoChannel),
+        Some(Subtype::Msn),
+        None,
+    ] {
+        for (format, side, block) in [
+            (Format::Bc5, 4, &block[..]),
+            (Format::Bc5, 2, &block[..]),
+            (Format::Rg8, 4, &[128; 8][..]),
+        ] {
+            let mut out = encoded(format, side, side, block, [grey, grey, 0.0, 1.0]);
+            out.subtype = subtype;
+            r.set_encoded(rs, &out);
+            near(
+                draw(rs, &r, Slot::Encoded, params())[MIDDLE],
+                [128, 128, 0, 255],
+            );
+        }
+    }
 }
 
 #[test]
@@ -546,6 +581,7 @@ fn previewed_from(
     let r = s.preview(&job, 64, &CancelToken::default()).unwrap();
     PreviewOut {
         note: None,
+        subtype: Some(job.profile.subtype),
         decoded: sdc_gui::model::preview::Decoded::of(&r),
         result: r,
     }

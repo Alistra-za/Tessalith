@@ -7,9 +7,9 @@ mod upload;
 pub use upload::{block_layout, can_upload_bc, srgb_codes_rgba16f, to_rgba16f, wgpu_format};
 
 use crate::model::preview::{PreviewOut, SourceOut};
+use crate::model::view::Channels;
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
-use engine::config::Format;
 use engine::ops::HdrDisplay;
 use std::sync::Arc;
 
@@ -127,15 +127,16 @@ pub enum UploadPath {
 
 /// How the shader maps a slot's channels to colour.
 const KIND_PLAIN: u32 = 0;
-const KIND_BC4: u32 = 1;
-const KIND_BC5: u32 = 2;
+const KIND_GREY: u32 = 1;
+const KIND_REBUILT_BLUE: u32 = 2;
 
-fn kind_of(format: Format) -> u32 {
-    match format {
-        Format::Bc4 => KIND_BC4,
-        // RG8 is a two-channel normal like BC5: Z is rebuilt from X and Y.
-        Format::Bc5 | Format::Rg8 => KIND_BC5,
-        _ => KIND_PLAIN,
+fn kind_of(c: Channels) -> u32 {
+    if c.rebuilt_blue {
+        KIND_REBUILT_BLUE
+    } else if c.stored == [true, false, false, false] {
+        KIND_GREY
+    } else {
+        KIND_PLAIN
     }
 }
 
@@ -399,7 +400,7 @@ impl PreviewRenderer {
         if base.0.max(base.1) > self.max_dim {
             return UploadPath::Skipped(TOO_LARGE);
         }
-        let kind = kind_of(r.format);
+        let kind = kind_of(out.channels());
         let codes = r.display == Some(HdrDisplay::AsSrgbCodes);
         let reason = if cube {
             CUBE

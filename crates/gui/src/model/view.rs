@@ -1,5 +1,6 @@
 //! Pure maths for the expanded preview (M3a spec §6.1): pan/zoom in uv space, the difference heatmap, readouts.
 use crate::model::preview::PreviewOut;
+use engine::config::{stores_two_channels, Format, NormalFamily, Subtype};
 use engine::image::Rgba32F;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -217,16 +218,55 @@ impl ViewState {
     }
 }
 
-/// |source − decoded| of `channel` (RGB: the largest of the three), as a black → red → yellow → white ramp.
+/// What the channels of an encoded texture hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Channels {
+    /// R, G, B and A: whether the format stores it. A decode only fills in the others.
+    pub stored: [bool; 4],
+    /// Blue is not stored, and the game's shader rebuilds it from red and green.
+    pub rebuilt_blue: bool,
+}
+
+/// The one answer to what a texture's channels hold, for the heatmap, the readout and the Encoded pane. `subtype`:
+/// what it was encoded as, `None` where nothing says. Only a tangent-space normal has a blue to rebuild: a flow, a
+/// model-space or dual-vector normal and a data map show the 0 the game samples.
+pub fn channels_of(format: Format, subtype: Option<Subtype>) -> Channels {
+    let two = stores_two_channels(format);
+    Channels {
+        stored: match format {
+            Format::Bc4 | Format::R8 => [true, false, false, false],
+            _ if two => [true, true, false, false],
+            f => [true, true, true, f.has_alpha()],
+        },
+        rebuilt_blue: two
+            && matches!(
+                subtype.and_then(Subtype::normal_family),
+                Some(NormalFamily::Tangent(_))
+            ),
+    }
+}
+
+/// |source − decoded| of a texel over the channels `format` stores, 0 for the others. A BC1 texel cut by its 1-bit
+/// alpha holds no colour.
+pub fn stored_error(s: [f32; 4], d: [f32; 4], format: Format) -> [f32; 4] {
+    let mut stored = channels_of(format, None).stored;
+    if format == Format::Bc1 && d[3] == 0.0 {
+        stored = [false, false, false, true];
+    }
+    std::array::from_fn(|c| if stored[c] { (s[c] - d[c]).abs() } else { 0.0 })
+}
+
+/// [`stored_error`] of `channel` (RGB: the largest of the three), as a black → red → yellow → white ramp.
 pub fn heatmap(
     source: &Rgba32F,
     decoded: &[[f32; 4]],
+    format: Format,
     channel: Channel,
     full_scale: f32,
 ) -> (u32, u32, Vec<u8>) {
     let mut out = Vec::with_capacity(decoded.len() * 4);
     for (s, d) in source.px.iter().zip(decoded) {
-        let e: [f32; 4] = std::array::from_fn(|c| (s[c] - d[c]).abs());
+        let e = stored_error(*s, *d, format);
         let t = (channel_error(e, channel) / full_scale.max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
         out.extend(ramp(t));
         out.push(255);
@@ -264,7 +304,7 @@ pub fn heatmap_of(
     let i = mip.checked_sub(out.result.source.first_level)?;
     let src = out.result.source.levels.get(i)?;
     let dec = out.decoded_mip(i)?;
-    (dec.len() == src.px.len()).then(|| heatmap(src, dec, channel, full_scale))
+    (dec.len() == src.px.len()).then(|| heatmap(src, dec, out.result.format, channel, full_scale))
 }
 
 /// One line naming every mip left out because it is above the preview limit.

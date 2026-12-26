@@ -161,6 +161,8 @@
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 - Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.
   - An older `ui_sky` or `hdr_sky` file is kept until you ask for it: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date. If its size isn't a multiple of 4, delete the DDS and export again.
+- Fixed: in a texture's preview the heatmap of a normal map in BC5 or RG8 was white everywhere, and the readout gave an error for a channel the file doesn't have. Both now compare only the channels the format stores.
+- Fixed: a texture's preview showed a `_flow` or another two-channel map in BC5 or RG8 with a blue channel it doesn't have. Blue is now rebuilt only for normal maps, as the game's shaders do. For a DDS that is kept as it is, its name decides.
 
 ## 3.6.0
 

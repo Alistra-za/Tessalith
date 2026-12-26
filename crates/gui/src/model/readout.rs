@@ -1,7 +1,7 @@
 //! The pixel readout of the expanded preview (item 1, DECISIONS AG54-AG56): the texel under the cursor, read from
 //! the CPU images the preview already holds (the source chain and the decoded encode), never from the GPU.
 use crate::model::preview::{PreviewOut, SourceState};
-use crate::model::view::{channel_error, Channel};
+use crate::model::view::{channel_error, channels_of, stored_error, Channel};
 use crate::model::AppModel;
 use engine::config::{Format, NormalFamily};
 use engine::ops::HdrDisplay;
@@ -29,8 +29,10 @@ pub struct ReadoutOpts {
     pub view_linear: bool,
     /// How the pane shows the response read (Note NC6); `None` for a format that is not half-float.
     pub display: Option<HdrDisplay>,
-    /// A normal sub-type: `Some(two_channel)`, where a two-channel encode (BC5, RG8) rebuilds z as the shader does.
+    /// A normal sub-type: `Some(rebuilt)`, whether the encoded z is rebuilt as the shader does (`Channels::rebuilt_blue`).
     pub normal: Option<bool>,
+    /// The encoded side's format, `None` before any encode: the error counts only what it stores.
+    pub format: Option<Format>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,14 +51,16 @@ pub struct PixelReadout {
     pub mip: usize,
     pub source: Option<[f32; 4]>,
     pub encoded: Option<[f32; 4]>,
-    /// |source − encoded| per channel.
+    /// |source − encoded| per channel, 0 for one the format does not store.
     pub error: Option<[f32; 4]>,
-    /// The error the channel measures, as the heatmap does.
+    /// The error the channel measures, as the heatmap does; `None` where the format stores nothing of it.
     pub max_error: Option<f32>,
     pub normal: Option<NormalReadout>,
     /// What the numbers are.
     pub space: &'static str,
     channels: &'static [usize],
+    /// The channels the encoded side's format stores.
+    stored: [bool; 4],
     /// The values are the 0-255 codes of a BC7 form, so the readout gives the code beside each.
     codes: bool,
 }
@@ -124,9 +128,9 @@ pub fn texel_readout(
 ) -> PixelReadout {
     let s = source.and_then(|s| s.at(texel));
     let e = encoded.and_then(|e| e.at(texel));
-    let error = s
-        .zip(e)
-        .map(|(s, e)| std::array::from_fn(|c| (s[c] - e[c]).abs()));
+    let stored = o.format.map_or([true; 4], |f| channels_of(f, None).stored);
+    let error = (s.zip(e).zip(o.format)).map(|((s, e), f)| stored_error(s, e, f));
+    let measured = channels(o.channel).iter().any(|&c| stored[c]);
     // Note NC6: the stored value, named from the mode it is shown in; codes (0-255) only where it is the code its BC7
     // form holds.
     let (space, codes) = match o.display {
@@ -147,10 +151,13 @@ pub fn texel_readout(
         source: s,
         encoded: e,
         error,
-        max_error: error.map(|e| channel_error(e, o.channel)),
+        max_error: error
+            .filter(|_| measured)
+            .map(|e| channel_error(e, o.channel)),
         normal: o.normal.map(|two| normal_readout(s, e, two)),
         space,
         channels: channels(o.channel),
+        stored,
         codes,
     }
 }
@@ -194,7 +201,10 @@ impl PixelReadout {
                 let parts: Vec<String> = self
                     .channels
                     .iter()
-                    .map(|&c| format!("{} {:.4}", NAMES[c], e[c]))
+                    .map(|&c| match self.stored[c] {
+                        true => format!("{} {:.4}", NAMES[c], e[c]),
+                        false => format!("{} —", NAMES[c]),
+                    })
                     .collect();
                 format!("|Δ|: {}  max {m:.4}", parts.join("  "))
             }
@@ -252,7 +262,7 @@ impl AppModel {
                 )
             })
         });
-        let normal = single.then_some(matches!(format, Some(Format::Bc5 | Format::Rg8)));
+        let normal = single.then_some(shown.is_some_and(|o| o.channels().rebuilt_blue));
         // The mode of the response read: the result on show (its source side included), else the source read.
         let display = match (shown, &self.preview.source) {
             (Some(o), _) => o.result.display,
@@ -269,6 +279,7 @@ impl AppModel {
                 view_linear: self.view.view_linear,
                 display,
                 normal,
+                format,
             },
         )
     }
