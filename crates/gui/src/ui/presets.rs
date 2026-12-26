@@ -1216,15 +1216,22 @@ fn fills(
             };
             ui.label(role);
             let cur = get(p, role);
-            let mut v = cur.unwrap_or(0) as u8;
+            // An unset fill stands below every fill, or a 0 is no change to egui and is lost.
+            let mut v = cur.map_or(-1, |v| v as i16);
             let label = format!("{} fill value", crate::model::labels::readable(role));
-            let r = super::name_input(ui.add(egui::DragValue::new(&mut v).range(0..=255)), &label);
+            let drag = egui::DragValue::new(&mut v)
+                .range(-1..=255)
+                .custom_formatter(|v, _| match v {
+                    0.0.. => v.to_string(),
+                    _ => "— not set".into(),
+                });
+            let r = super::name_input(ui.add(drag), &label);
             if cur.is_none() {
                 r.clone()
                     .on_hover_text("Not set: the neutral default is used");
             }
             if r.changed() {
-                acts.push(set(st, scope, field, json!(v)));
+                acts.push(set(st, scope, field, json!(v.max(0))));
             }
             let (h, name) = hint_profile(row, scope, field);
             hint(
