@@ -165,6 +165,9 @@ fn a_wildcard_inside_an_archive() {
     assert_eq!(of("one.*").unwrap(), "one.nif one.nif", "at any depth");
     let folder = PathBuf::from(format!("{}\\", file.join("meshes\\a\\deep").display()));
     assert_eq!(names(&alone(&folder).unwrap()), ["one.nif"]);
+    let accent = raw(&[(b"meshes\\caf\xe9.nif", &b)]);
+    let accent = put_at(d.path(), "Accent.bsa", &accent);
+    assert_eq!(alone(&accent.join("meshes\\caf?.nif")).unwrap().len(), 1);
     // A name given whole is one file, not a rule for any depth.
     assert!(of("one.nif").unwrap_err().contains("no mesh one.nif"));
     let e = of("meshes\\a").unwrap_err();
@@ -214,12 +217,12 @@ fn a_bad_stored_name_is_a_failed_row() {
     assert_eq!(failed.count(), 3);
     assert!(out.join("meshes/good.nif").is_file());
     assert_eq!(std::fs::read_dir(d.path().join("x")).unwrap().count(), 1);
+    // The row names the archive, also for a name with a drive.
+    let named = |r: &Row| matches!(r, Row::Failed { path, .. } if path.contains("Mod.bsa"));
+    assert_eq!(rows.iter().filter(|r| named(r)).count(), 3);
     // Named whole, too.
-    let r = alone(&file.join("C:\\a.nif"));
-    assert!(
-        !matches!(r, Ok(ref r) if matches!(r[0], Row::Info(_))),
-        "{r:?}"
-    );
+    let r = alone(&file.join("meshes\\con.nif")).unwrap();
+    assert!(named(&r[0]), "{r:?}");
 }
 
 #[test]
@@ -448,6 +451,76 @@ fn a_game_path_without_a_load_order_says_what_is_missing() {
     assert!(e.contains("--mo2"), "{e}");
 }
 
+/// One bad name is one row, and what is below it in the order isn't taken for the winner.
+#[test]
+fn a_bad_stored_name_in_the_load_order_is_a_failed_row() {
+    let (m, lookup) = order();
+    let b = mesh(1.0);
+    let bad = [("meshes\\x\\con.nif", &b[..]), ("meshes\\x\\a.nif", &b)];
+    let last = "Game/Data/Skyrim - Textures2.bsa";
+    put(m.path(), last, &archive(&bad));
+    let r = rows(Path::new("meshes\\x\\*"), &lookup).unwrap();
+    assert_eq!(
+        names(&r),
+        ["con.nif", "a.nif", "new.nif", "old.nif", "one.nif"]
+    );
+    let Row::Failed { path, .. } = &r[0] else {
+        panic!("{r:?}")
+    };
+    assert!(path.contains("Textures2.bsa"), "{path}");
+    let e = rows(Path::new("meshes\\x\\con.nif"), &lookup).unwrap_err();
+    assert!(e.contains("Textures2.bsa"), "{e}");
+}
+
+/// It may hold the file.
+#[test]
+fn an_archive_of_the_load_order_that_cannot_be_read_is_an_error() {
+    let (m, lookup) = order();
+    put(m.path(), "mods/B/meshes/x/loose.nif", &mesh(3.0));
+    put(m.path(), "Game/Data/Skyrim - Textures2.bsa", b"BSA\0 cut");
+    for arg in ["meshes\\x\\one.nif", "meshes\\x\\*.nif"] {
+        let e = rows(Path::new(arg), &lookup).unwrap_err();
+        assert!(e.contains("Textures2.bsa"), "{e}");
+    }
+    let loose = rows(Path::new("meshes\\x\\loose.nif"), &lookup).unwrap();
+    assert_eq!(gloss(&loose[0]), "3", "a loose file wins without it");
+}
+
+/// As copied out of a JSON file or made by a program.
+#[test]
+fn other_spellings_of_a_path_name_the_same_file() {
+    let (m, lookup) = order();
+    for arg in [
+        "meshes\\\\x\\\\old.nif",
+        "meshes\\.\\x\\old.nif",
+        "meshes//x/./old.nif",
+        "meshes\\\\x\\\\ol?.nif",
+    ] {
+        let r = rows(Path::new(arg), &lookup).unwrap();
+        assert_eq!(names(&r), ["old.nif"], "{arg}");
+    }
+    let bsa = m.path().join("Game/Data/Skyrim - Textures0.bsa");
+    let r = alone(&bsa.join("meshes\\\\x\\.\\old.nif")).unwrap();
+    assert_eq!(names(&r), ["old.nif"]);
+    let whole = PathBuf::from(format!("{}\\", bsa.display()));
+    assert_eq!(alone(&whole).unwrap().len(), 2);
+    // `canonicalize` gives a path with a `?` of its own.
+    let loose = std::fs::canonicalize(put_at(m.path(), "own/a.nif", &mesh(1.0))).unwrap();
+    assert!(loose.to_string_lossy().starts_with("\\\\?\\"));
+    let (none, cancel) = (Lookup::default(), CancelToken::default());
+    let done = dump(&loose, None, false, &none, &cancel, &mut |_| ());
+    assert_eq!(done.unwrap().failed, 0);
+}
+
+#[test]
+fn a_slip_in_a_path_is_told() {
+    let (m, lookup) = order();
+    let e = rows(Path::new("meshes\\x"), &lookup).unwrap_err();
+    assert!(e.contains("meshes\\x\\**"), "{e}");
+    let e = rows(&m.path().join("mods\\*.nif"), &lookup).unwrap_err();
+    assert!(e.contains("wildcard") && e.contains("--recursive"), "{e}");
+}
+
 /// The next run would read what this one wrote.
 #[test]
 fn an_output_in_a_mod_of_the_load_order_is_refused() {
@@ -463,6 +536,18 @@ fn an_output_in_a_mod_of_the_load_order_is_refused() {
         ..WriteTo::default()
     };
     assert!(remove(&found[0], 1, &lookup, &to, &mut |_| ()).is_err());
+    // A folder that isn't there yet, and one that a mod only links to.
+    std::fs::remove_dir_all(m.path().join("overwrite")).ok();
+    let over = m.path().join("overwrite");
+    assert!(run_set(&setting(&found, &lookup, &over)).is_err());
+    let repo = m.path().join("repo");
+    std::fs::create_dir_all(repo.join("meshes")).unwrap();
+    if junction(
+        &m.path().join("mods").join("B").join("meshes"),
+        &repo.join("meshes"),
+    ) {
+        assert!(run_set(&setting(&found, &lookup, &repo)).is_err());
+    }
     // A new mod beside them, and a file that wasn't looked up.
     assert!(run_set(&setting(&found, &lookup, &m.path().join("mods/New"))).is_ok());
     let own = put_at(m.path(), "own/a.nif", &mesh(1.0));
@@ -487,11 +572,14 @@ fn a_linked_meshes_folder_is_walked() {
     put(d.path(), "real/sub/b.nif", &mesh(1.0));
     std::fs::create_dir_all(d.path().join("Data")).unwrap();
     put(d.path(), "other/c.nif", &mesh(1.0));
+    put(d.path(), "third/d.nif", &mesh(1.0));
     // `mklink` takes no `/`.
     let at = |parts: &[&str]| d.path().join(parts.iter().collect::<PathBuf>());
     let linked = junction(&at(&["Data", "meshes"]), &at(&["real"]))
         && junction(&at(&["real", "sub", "up"]), &at(&["real"]))
-        && junction(&at(&["real", "more"]), &at(&["other"]));
+        && junction(&at(&["real", "more"]), &at(&["other"]))
+        && junction(&at(&["other", "back"]), &at(&["third"]))
+        && junction(&at(&["third", "on"]), &at(&["other"]));
     if !linked {
         eprintln!("skipped: no junction could be made here");
         return;
@@ -501,7 +589,7 @@ fn a_linked_meshes_folder_is_walked() {
         ..Lookup::default()
     };
     let r = rows(Path::new("meshes\\**"), &lookup).unwrap();
-    assert_eq!(names(&r), ["a.nif", "c.nif", "b.nif"]);
+    assert_eq!(names(&r), ["a.nif", "d.nif", "c.nif", "b.nif"]);
 }
 
 /// The same rows from the archives as from their extracted folder: `SDC_BSAS` names the archives, `;` between them,

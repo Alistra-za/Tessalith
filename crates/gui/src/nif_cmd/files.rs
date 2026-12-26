@@ -39,11 +39,16 @@ impl Input {
         }
     }
 
-    /// File `i` of an archive; the error names a stored name that can't be a path below the output folder.
-    pub(super) fn packed(archive: &Rc<Archive>, i: usize) -> Result<Input, String> {
+    /// File `i` of an archive; the path and the reason of a [`Row::Failed`] for a stored name that can't be a path below the output folder.
+    pub(super) fn packed(archive: &Rc<Archive>, i: usize) -> Result<Input, (String, String)> {
         let item = &archive.items()[i];
-        let rel = safe_rel(&archive.folders()[item.folder as usize], &item.name)
-            .map_err(|e| format!("its name in the archive isn't a path: {e}"))?;
+        let rel = safe_rel(&archive.folders()[item.folder as usize], &item.name);
+        // Not `join`: such a name may have a drive.
+        let shown = || format!("{}\\{}", archive.path().display(), archive.stored_name(i));
+        let rel = rel.map_err(|e| {
+            let why = format!("its name in the archive isn't a path: {e}");
+            (shown(), why)
+        })?;
         Ok(Input {
             packed: Some((archive.clone(), i)),
             ..Input::named(archive.path().join(archive.stored_name(i)), rel)
@@ -83,12 +88,28 @@ impl Pick {
         })
     }
 
+    /// The folder that holds all it can take below `meshes`, as it was written.
+    pub fn folder(&self) -> PathBuf {
+        let parts: Vec<&str> = self.text.split('/').collect();
+        let last = parts.len() - 1;
+        let wild = |p: &str| p.contains(['*', '?']);
+        let first = parts.iter().copied().position(wild).unwrap_or(last);
+        parts[..first.min(last)].iter().collect()
+    }
+
     /// `key` is a [`canon_mesh`].
     pub fn takes(&self, key: &str) -> bool {
         match &self.rule {
             Some(rule) => {
                 let rule = std::slice::from_ref(rule);
-                excluded(rule, &[], &[], &key.replace('/', "\\"))
+                // A rule is ASCII and counts bytes: a letter with an accent is one place too.
+                let plain = |c: char| match c {
+                    '/' => '\\',
+                    c if c.is_ascii() => c,
+                    _ => '\u{1}',
+                };
+                let key: String = key.chars().map(plain).collect();
+                excluded(rule, &[], &[], &key)
             }
             None => self.text.is_empty() || self.text == key,
         }
@@ -100,18 +121,27 @@ fn is_rule(text: &str) -> bool {
     text.contains(['*', '?']) || text.ends_with(['\\', '/'])
 }
 
+/// `p` without doubled separators and `.` parts; a separator at the end stays.
+fn tidy(p: &Path) -> String {
+    let clean: PathBuf = p.components().collect();
+    let mut clean = clean.to_string_lossy().into_owned();
+    if p.to_string_lossy().ends_with(['\\', '/']) && !clean.ends_with('\\') {
+        clean.push('\\');
+    }
+    clean
+}
+
 /// The archive in `arg`, and what follows it: a name or rule in it, or nothing.
 fn in_archive(arg: &Path) -> Option<(PathBuf, String)> {
     let bsa = |p: &&Path| {
         let named = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("bsa"));
         named && p.is_file()
     };
-    let archive = arg.ancestors().find(bsa)?;
-    let mut rest = arg
-        .strip_prefix(archive)
-        .ok()?
-        .to_string_lossy()
-        .into_owned();
+    let whole = tidy(arg);
+    let whole = Path::new(whole.trim_end_matches('\\'));
+    let archive = whole.ancestors().find(bsa)?;
+    let rest = whole.strip_prefix(archive).ok()?;
+    let mut rest = rest.to_string_lossy().into_owned();
     // The parts of a path don't keep it.
     if !rest.is_empty() && arg.to_string_lossy().ends_with(['\\', '/']) {
         rest.push('\\');
@@ -150,9 +180,17 @@ pub fn collect(
         }
         match std::fs::metadata(input) {
             Err(_) if is_game(input) => match looked_up(input, sources) {
-                Ok(v) => files.extend(v),
+                Ok((found, bad)) => {
+                    files.extend(found);
+                    failed.extend(bad);
+                }
                 Err(e) => return usage(format!("{shown}: {e}")),
             },
+            Err(_) if is_rule(tidy(input).trim_start_matches(r"\\?\")) => {
+                return usage(format!(
+                    "{shown}: a wildcard works in an archive and in the load order; for a folder there is --recursive"
+                ))
+            }
             Err(e) => return usage(format!("{shown}: {e}")),
             Ok(m) if m.is_dir() => below(input, Path::new(""), recursive, &mut files, &mut failed),
             Ok(_) if !is_nif(input) => return usage(format!("{shown}: not a .nif file")),
@@ -179,11 +217,16 @@ fn unpacked(
     failed: &mut Vec<Row>,
 ) -> Result<(), Usage> {
     let shown = file.display();
-    let archive = Archive::open(file).map_err(|e| Usage {
-        text: format!("{shown}: {e}"),
-        ..Usage::default()
-    })?;
-    let archive = Rc::new(archive);
+    // Of an earlier argument.
+    let open = files.iter().filter_map(|f| f.packed.as_ref());
+    let open = open.map(|p| &p.0).find(|a| a.path() == file).cloned();
+    let archive = match open {
+        Some(a) => a,
+        None => Rc::new(Archive::open(file).map_err(|e| Usage {
+            text: format!("{shown}: {e}"),
+            ..Usage::default()
+        })?),
+    };
     let pick = Pick::new(name).or_else(|e| usage(format!("{shown}: {e}")))?;
     let before = files.len() + failed.len();
     let (mut below, mut other) = (false, false);
@@ -200,10 +243,7 @@ fn unpacked(
         }
         match Input::packed(&archive, i) {
             Ok(f) => files.push(f),
-            Err(why) => failed.push(Row::Failed {
-                path: file.join(archive.stored_name(i)).display().to_string(),
-                why,
-            }),
+            Err((path, why)) => failed.push(Row::Failed { path, why }),
         }
     }
     if files.len() + failed.len() > before {
@@ -217,21 +257,20 @@ fn unpacked(
     })
 }
 
-fn looked_up(arg: &Path, sources: &Sources) -> Result<Vec<Input>, String> {
+fn looked_up(arg: &Path, sources: &Sources) -> Result<(Vec<Input>, Vec<Row>), String> {
     if !sources.any() {
         return Err("not found; --data or --mo2 names the load order to look in".into());
     }
-    let mut name = arg.to_string_lossy().into_owned();
+    let name = tidy(arg);
     if !is_rule(&name) {
         if !is_nif(arg) {
-            return Err("not a .nif file".into());
+            return Err(format!("not a .nif file; a folder is {name}\\**"));
         }
-        let hit = sources.find(&name)?;
-        return hit.map(|f| vec![f]).ok_or("not in the load order".into());
+        let hit = sources.find(&name)?.ok_or("not in the load order")?;
+        return Ok((vec![hit], vec![]));
     }
-    name = name.replace('/', "\\");
     let all = sources.matching(&Pick::new(&name)?)?;
-    match all.is_empty() {
+    match all.0.is_empty() && all.1.is_empty() {
         true => Err("no such mesh in the load order".into()),
         false => Ok(all),
     }
@@ -250,7 +289,7 @@ pub(super) fn one(arg: &Path, sources: &Sources) -> Result<Input, Usage> {
         Some((_, name)) => name,
         None => arg.to_string_lossy().into_owned(),
     };
-    if is_rule(&name) {
+    if is_rule(&name) && !arg.is_file() {
         return usage(format!(
             "{shown}: this command takes one file, not a wildcard"
         ));

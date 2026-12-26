@@ -68,7 +68,7 @@ pub(super) fn no_clash(
     sources: &Sources,
 ) -> Result<(), Usage> {
     let looked_up = inputs.iter().any(|f| f.found);
-    if let Some(root) = sources.holds(out).filter(|_| looked_up) {
+    if let Some(root) = looked_up.then(|| sources.holds(out)).flatten() {
         return usage(format!(
             "{}: the output is in {}, a part of the load order; choose a folder outside it",
             given.display(),
