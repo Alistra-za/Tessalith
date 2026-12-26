@@ -19,6 +19,7 @@ use engine::sets::{fold_id, same_id, OutputKey};
 use engine::shader::Shader;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Where an output of the file `item_key` (relative to the input `root`) goes under the export folder so that its game
 /// path is `record`, by `engine::discover::game_path`'s rule: the first `textures` folder below the root, else the
@@ -247,15 +248,38 @@ pub(super) fn game_key(rel: &str) -> String {
 }
 
 /// Whether a stored `slotN` on set `v` is what keeps a record from filling slot `n`: the set maps a record path for
-/// that slot, and `fill_from_records` would fill it without the `slotN`.
+/// that slot, and `fill_from_records` would fill it without the `slotN`. A frame asks for each such row, so the answers of
+/// the last set are kept with the views.
 pub(crate) fn record_fill_blocked(m: &AppModel, v: &SetView, n: u8) -> bool {
-    n >= 2
-        && v.txst.as_ref().is_some_and(|t| t.slots.contains_key(&n))
-        && !pbr_on_cs(m, &v.slots)
-        && m.sets_doc.as_ref().is_some_and(|d| {
-            entry_of(&d.entries(), &v.id)
-                .is_some_and(|e| !slot_taken(v, e, n) && !e.no_fill.contains(&n))
-        })
+    let kept = |c: &super::ViewCache| {
+        let (id, slots) = c.fill_blocked.as_ref()?;
+        (*id == v.id).then(|| slots.clone())
+    };
+    let keep = |c: &mut super::ViewCache, slots| c.fill_blocked = Some((v.id.clone(), slots));
+    super::cached(m, kept, keep, || blocked_fills(m, v)).contains(&n)
+}
+
+fn blocked_fills(m: &AppModel, v: &SetView) -> Arc<[u8]> {
+    let (Some(t), Some(d)) = (&v.txst, &m.sets_doc) else {
+        return [].into();
+    };
+    if pbr_on_cs(m, &v.slots) {
+        return [].into();
+    }
+    #[cfg(feature = "test-hooks")]
+    FILL_LOOKUPS.with(|c| c.set(c.get() + 1));
+    let entries = d.entries();
+    let Some(e) = entry_of(&entries, &v.id) else {
+        return [].into();
+    };
+    let kept_out = |n: &u8| *n >= 2 && !slot_taken(v, e, *n) && !e.no_fill.contains(n);
+    t.slots.keys().copied().filter(kept_out).collect()
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// The searches of the entries that `record_fill_blocked` made on this thread.
+    pub static FILL_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a source other than a `slotN` setting decided slot `n` of `v` (its entry is `e`) before any record: its own

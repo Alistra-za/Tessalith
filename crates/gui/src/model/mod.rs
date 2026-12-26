@@ -858,6 +858,8 @@ pub(crate) struct ViewCache {
     slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
     /// Note RG6: `slot_paths::path_hints` and what they look for, under the same key.
     path_hints: Option<(ProblemsKey, slot_paths::Built)>,
+    /// `txst_map::record_fill_blocked` of one set (by id): the slots.
+    fill_blocked: Option<(String, Arc<[u8]>)>,
     /// Review E2: `bottom::cached_tab_counts`, keyed on the `problems` build it counted (held, so its address is never
     /// reused) and the hidden kinds.
     pub tab_counts: Option<(
