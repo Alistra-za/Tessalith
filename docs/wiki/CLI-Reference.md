@@ -613,7 +613,7 @@ There is no flag for a setting: those come from `sdc.toml` and `sdc-project.toml
 - **The textures and JSON files** go into `-o`, or into the export folder saved in the project ([layout](Validation-and-Output.md#where-the-files-go)). With neither, `sdc` exits 2.
 - **In the project** only `_sdc\generated.json` and its lock file change. They hold the hashes of the JSON files. `sdc.toml` and `sdc-project.toml` are never written. <!-- D:PX19 -->
 - **Types and other settings Tessalith picks by itself** count for this run and are listed under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml`.
-- **The mod scan** is the last one the GUI made; the output ends with its date. Reading it can leave `scan.db-wal` and `scan.db-shm` in `%LOCALAPPDATA%\sdc`. They belong to the scan database, so leave them there.
+- **The mod scan** is the last one the GUI made. The `Mesh scan:` line names its date, or says that there is none. Reading it can leave `scan.db-wal` and `scan.db-shm` in `%LOCALAPPDATA%\sdc`. They belong to the scan database, so leave them there.
 - **A GUI that had the project open** doesn't know the new hashes. Open the project again before you export from it, or it can list the new JSON files under **Not written**. <!-- D:PX3 -->
 
 ### Questions and blocks
@@ -645,7 +645,7 @@ Questions (1):
 ### Stopping an export
 
 - **The first Ctrl-C** lets the files being written finish, starts no more, and exits 1. What is written is recorded, and the next export does the rest. A Ctrl-C that comes when everything is written changes nothing. <!-- D:PX35 -->
-- **A second Ctrl-C** exits 3 at once. Closing the console or ending `sdc.exe` does the same without a code. No file is left half-written, and nothing runs on. <!-- D:PX52 -->
+- **A second Ctrl-C** ends everything at once with exit 3, and so does closing the console or ending `sdc.exe`, with another code. No file is left half-written under its own name. <!-- D:PX52 -->
 - **After such a hard stop** the export folder can hold `.sdc-*.tmp` files, which you can delete. A DDS that was finished in that moment can lack its record: the next export lists it under [Not written](#not-written) and leaves its set out of the PGPatcher JSON. Check the list, then run once with `--overwrite-foreign`.
 
 ### Limits of an export
@@ -1121,7 +1121,7 @@ When several apply, the highest wins: 3, then 2, then 1, then 4, then 0. Intenti
 
 [`sdc export`](#sdc-export) has the same codes, for the JSON files too. It also exits with: <!-- D:PX34 -->
 
-- **1** when a block or an open question stopped it before it wrote anything, when a failure left a set out of its JSON, when the hash of a JSON file wasn't recorded, and when a file or folder of the project couldn't be read;
+- **1** when a block or an open question stopped it before it wrote anything, when a failure left a set out of its JSON, when the hash of a JSON file wasn't recorded, or when a file or folder of the project couldn't be read;
 - **2** when there is no export folder, or `tessalith.exe` is missing or from another release;
 - **3** when `tessalith.exe` crashed or gave no answer.
 
