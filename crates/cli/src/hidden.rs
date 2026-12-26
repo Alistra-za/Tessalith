@@ -540,12 +540,36 @@ pub mod tests {
         (to, from, program)
     }
 
-    /// The program writes far more than a pipe holds before it reads the cancel. Catches a cancel that is written by the
-    /// thread that reads, two cancels, and stdin closed before the end, which would be a second one.
+    /// Ends a test whose talk would never end. Its threads stay behind until the tests' process ends.
+    const WATCH: Duration = Duration::from_secs(60);
+
+    fn watched(talk: impl FnOnce() + Send + 'static) {
+        let (say, over) = channel();
+        let talk = std::thread::spawn(move || {
+            talk();
+            say.send(()).unwrap();
+        });
+        match over.recv_timeout(WATCH) {
+            Ok(()) => {}
+            Err(RecvTimeoutError::Timeout) => panic!("the talk hangs"),
+            Err(RecvTimeoutError::Disconnected) => {
+                std::panic::resume_unwind(talk.join().unwrap_err())
+            }
+        }
+    }
+
+    /// The program writes far more than a pipe holds before it reads the cancel, and nothing is printed until it has read
+    /// it. Catches a cancel or a message that waits for the output, two cancels, and stdin closed before the end, which
+    /// would be a second one.
     #[test]
     fn a_cancel_gets_through_a_burst_of_messages() {
+        watched(cancel_in_a_burst);
+    }
+
+    fn cancel_in_a_burst() {
         const MANY: usize = 50_000;
         let (hung_up, may_end) = channel();
+        let (has_read, was_read) = channel();
         let (to, from, program) = stand_in(move |mut stdin, mut stdout| {
             write_frame(&mut stdout, &hello(PROTOCOL, VERSION)).unwrap();
             let asked: Option<ToProgram> = read_frame(&mut stdin, None).unwrap();
@@ -561,6 +585,7 @@ pub mod tests {
             }
             let said: Option<ToProgram> = read_frame(&mut stdin, None).unwrap();
             assert_eq!(said, Some(ToProgram::Cancel));
+            has_read.send(()).unwrap();
             write_frame(&mut stdout, &result()).unwrap();
             drop(stdout);
             hung_up.send(()).unwrap();
@@ -591,7 +616,11 @@ pub mod tests {
             &mut |said| {
                 assert_eq!(said, progress(heard));
                 heard += 1;
-                cancel.cancel();
+                if !cancel.is_cancelled() {
+                    cancel.cancel();
+                    let read = was_read.recv_timeout(WATCH / 2);
+                    read.expect("the cancel waits for the output");
+                }
             },
         );
         assert_eq!(got.unwrap().exit_code(), 3);
@@ -612,6 +641,10 @@ pub mod tests {
     /// Catches a request that goes to a program that didn't say who it is.
     #[test]
     fn nothing_is_asked_before_the_hello() {
+        watched(ask_a_stranger);
+    }
+
+    fn ask_a_stranger() {
         let (to, from, program) = stand_in(|mut stdin, mut stdout| {
             write_frame(&mut stdout, &hello(PROTOCOL + 1, VERSION)).unwrap();
             assert_eq!(stdin.fill_buf().unwrap(), b"");
