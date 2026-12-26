@@ -160,6 +160,11 @@ fn slots_of(
             out.insert(n, s.clone());
         }
     }
+    // Note RG2: the stored string of a link whose texture is gone names no file, and what lies under it is not the pick.
+    for (n, _) in v.linked.iter().filter(|(_, l)| l.broken.is_some()) {
+        out.remove(n);
+        winners.remove(n);
+    }
     (out, winners)
 }
 
@@ -802,6 +807,8 @@ pub struct JsonDependency {
     pub slot_file: Option<PathBuf>,
     /// The 1-based JSON slot and the game path of its local producer.
     pub slot: Option<(u8, String)>,
+    /// Note RG2: why the texture a slot follows is no file of this export; the entry waits, whatever ran.
+    pub broken: Option<String>,
 }
 
 fn dependency(
@@ -819,6 +826,15 @@ fn dependency(
         ),
         JsonFile::Linked(n, link) => (link.item.as_deref()?, Some(n)),
         JsonFile::External(_) => return None,
+        JsonFile::Broken(n, link) => {
+            return Some(JsonDependency {
+                job_key: String::new(),
+                output: PathBuf::new(),
+                slot_file: None,
+                slot: None,
+                broken: link.broken.as_ref().map(|why| format!("slot {n}: {why}")),
+            })
+        }
     };
     let item = m.item(item)?;
     let job = item.job.as_ref().filter(|_| !item.job_key.is_empty())?;
@@ -840,6 +856,7 @@ fn dependency(
         output: job.output.clone(),
         slot_file,
         slot,
+        broken: None,
     })
 }
 
@@ -865,6 +882,7 @@ fn refused_dependencies<'a>(
             output: job.output.clone(),
             slot_file: None,
             slot: None,
+            broken: None,
         })
     })
 }
@@ -927,6 +945,34 @@ pub(super) fn held_back(p: &PendingJson, state: FileState, why: &str) -> Vec<Fil
     copies.chain(json).map(|f| f.because(why)).collect()
 }
 
+/// The copies an export outside the cs mode makes of the maps set `v` borrows, each as (the owner's output, the copy, the
+/// owner's key).
+pub(super) fn borrowed_copies(m: &AppModel, v: &SetView) -> Vec<(PathBuf, PathBuf, String)> {
+    let job = |item: &str| m.item(item).and_then(|i| Some((i, i.job.as_ref()?)));
+    let Some(SlotFill::Own { item: d }) = v.slots.get(&SlotKind::Diffuse) else {
+        return vec![];
+    };
+    let Some((_, own)) = job(d) else {
+        return vec![];
+    };
+    let stem = own.output.file_stem().unwrap_or_default();
+    let stem = stem.to_string_lossy();
+    let copy = |(kind, f): (&SlotKind, &SlotFill)| {
+        let SlotFill::Borrowed { item, .. } = f else {
+            return None;
+        };
+        let (owner, j) = job(item)?;
+        let name = if kind.suffix().is_empty() {
+            format!("{stem}.dds")
+        } else {
+            format!("{stem}_{}.dds", kind.suffix())
+        };
+        let dst = own.output.with_file_name(name);
+        Some((j.output.clone(), dst, owner.job_key.clone()))
+    };
+    v.slots.iter().filter_map(copy).collect()
+}
+
 /// What the export about to start will write afterwards (computed when it starts, so edits made while it runs do
 /// not change it).
 pub fn prepare(m: &AppModel) -> Option<PendingJson> {
@@ -941,43 +987,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         let mut copies = vec![];
         // Note HF9: copies are per-set files, made only for the sets in the run.
         for v in views.iter().filter(|v| m.in_run(&v.key)) {
-            let Some(SlotFill::Own { item: d }) = v.slots.get(&SlotKind::Diffuse) else {
-                continue;
-            };
-            let Some(dout) = m
-                .item(d)
-                .and_then(|i| i.job.as_ref())
-                .map(|j| j.output.clone())
-            else {
-                continue;
-            };
-            let stem = dout
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            for (kind, f) in &v.slots {
-                let SlotFill::Borrowed { item, .. } = f else {
-                    continue;
-                };
-                let Some((src, owner_key)) = m.item(item).and_then(|i| {
-                    i.job
-                        .as_ref()
-                        .map(|j| (j.output.clone(), i.job_key.clone()))
-                }) else {
-                    continue;
-                };
-                let name = if kind.suffix().is_empty() {
-                    format!("{stem}.dds")
-                } else {
-                    format!("{stem}_{}.dds", kind.suffix())
-                };
+            for (src, dst, owner_key) in borrowed_copies(m, v) {
                 let set = if for_export {
                     v.id.clone()
                 } else {
                     String::new()
                 };
-                copies.push((src, dout.with_file_name(name), owner_key, set));
+                copies.push((src, dst, owner_key, set));
             }
         }
         return (!copies.is_empty()).then(|| PendingJson {
@@ -1250,6 +1266,9 @@ pub(super) fn json_text(
         match deps
             .iter()
             .map(|d| {
+                if let Some(why) = &d.broken {
+                    return Err(why.clone());
+                }
                 if let Some((n, game)) = &d.slot {
                     if !e.written_slot(*n).is_some_and(|s| same_slot_file(s, game)) {
                         return Err("not exported yet".into());
@@ -1422,6 +1441,25 @@ pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
     // Only the sets' pitfalls are asked.
     for i in set_asks(m).iter().cloned() {
         place(i, false);
+    }
+    // Note RG2: never a block, but the file does not get the entry shown.
+    for v in views
+        .iter()
+        .filter(|v| v.linked.values().any(|l| l.broken.is_some()))
+    {
+        let gone = v
+            .linked
+            .iter()
+            .filter_map(|(n, l)| Some((n, l.broken.as_ref()?)));
+        for (n, why) in gone {
+            place(
+                issue(
+                    v,
+                    format!("{}: left out of the JSON: slot {n}: {why}", v.id),
+                ),
+                false,
+            );
+        }
     }
     out
 }

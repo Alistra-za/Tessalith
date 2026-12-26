@@ -521,6 +521,15 @@ pub(crate) fn blur_on_press(ui: &egui::Ui, rect: egui::Rect) {
     }
 }
 
+/// Note KI: whether `r` was clicked by the pointer or by AccessKit. egui marks Enter or Space on a focused button and an
+/// AccessKit Click alike (a "fake" primary click), so the source is read from the click itself, never from the keys of
+/// its frame. A button that writes, deletes or exports acts on this, not on `clicked()` (Note FC5).
+pub(crate) fn pointer_click(ui: &egui::Ui, r: &egui::Response) -> bool {
+    r.clicked()
+        && (r.clicked_by(egui::PointerButton::Primary)
+            || ui.input(|i| i.has_accesskit_action_request(r.id, egui::accesskit::Action::Click)))
+}
+
 /// Mirrors `centre`'s and `set_editor::draw`'s routing: true when the centre shows a set of the plan, its slot rows or
 /// its mesh, rather than a texture's picture, the bulk panel or a hint. Callers add the side (`!three_d` = the slot
 /// rows, `three_d` = the mesh and its settings window). Keep it in step with those two;

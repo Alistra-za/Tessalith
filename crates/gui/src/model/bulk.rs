@@ -16,7 +16,7 @@ use super::labels::{green_name, UNORM_LABEL};
 use super::panel_groups::{bulk_summary, panel_group, GroupSummary, PanelGroup};
 use super::set_groups::GroupTarget;
 use super::sets::{
-    locked_items, member_game_path, member_game_path_in, output_roots, slot_gives, slot_of,
+    locked_items, member_game_path_in, output_roots, slot_gives_of, slot_of, writes_own_output,
     SlotCommand, SlotKind, NOTHING, PLAN_AGAIN, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
@@ -60,6 +60,12 @@ pub struct BulkState {
     pub report: Option<String>,
     cache: Option<BulkCache>,
 }
+
+/// What `slot_link_rows` read besides the view key: whether a plan is out, and what `PickKey` lists after it.
+pub(super) type LinkRowsKey = (bool, u64, Option<u64>, u64, u64, bool);
+
+/// The rows of a slot menu that link to a file: other sets', this set's own.
+pub type LinkRows = (Vec<MenuEntry>, Vec<MenuEntry>);
 
 /// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision and
 /// whether a plan is in flight.
@@ -2333,7 +2339,21 @@ pub enum MenuAction {
     /// The "From another set" submenu; its `SlotLink` (or, on slots 9 and 10, `SlotBorrow`) entries follow it in the
     /// list.
     FromAnotherSet,
-    /// Slot `n` of `set` takes `item`'s game path (`member_game_path`), as Path would write it.
+    /// Note RG7: the "Link to a file in this set" submenu; its `OwnLink` entries follow it in the list.
+    FromOwnFiles,
+    /// `SlotLink` to a file `set` writes itself.
+    OwnLink {
+        set: String,
+        n: u8,
+        item: String,
+    },
+    /// Note RG6: **Use {path}**: slot `n` of `set` follows the file `offer` names, while the offer still holds.
+    UsePath {
+        set: String,
+        n: u8,
+        offer: super::slot_paths::PathHint,
+    },
+    /// Slot `n` of `set` follows `item` (`SlotCommand::Link`).
     SlotLink {
         set: String,
         n: u8,
@@ -2854,6 +2874,8 @@ impl AppModel {
     /// Why a slot command on game slot `n` of `v` would be refused (a read-only project file, a pinned slot), or
     /// `None`. The slot menu disables its entries with it, and so do the row's **Unlink** and **Use this file**.
     pub fn slot_command_off(&self, v: &super::sets::SetView, n: u8) -> Option<String> {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::SlotOffAsks);
         self.sets_read_only_reason()
             .or_else(|| v.locks.contains(&n).then(|| SLOT_LOCKED.to_string()))
     }
@@ -2866,10 +2888,31 @@ impl AppModel {
         let Some(v) = views.iter().find(|v| same_id(&v.id, set)) else {
             return vec![];
         };
+        let (mut menu, links) = self.slot_menu_of(v, kind);
+        for (head, rows) in [
+            (MenuAction::FromAnotherSet, &links.0),
+            (MenuAction::FromOwnFiles, &links.1),
+        ] {
+            if let Some(at) = menu.iter().position(|e| e.action == head) {
+                menu.splice(at + 1..at + 1, rows.iter().cloned());
+            }
+        }
+        menu
+    }
+
+    /// `slot_menu` for a caller that has the set's view, with the rows that link to a file apart: there can be thousands,
+    /// and an open menu asks every frame.
+    pub fn slot_menu_of(
+        &self,
+        v: &super::sets::SetView,
+        kind: SlotKind,
+    ) -> (Vec<MenuEntry>, std::sync::Arc<LinkRows>) {
+        let mut links = std::sync::Arc::default();
         // The XPMF maps have no PGPatcher slot, so no slot command, borrow or lock.
         let Some(n) = kind.slot_number() else {
-            return vec![];
+            return (vec![], links);
         };
+        let views = super::sets::views(self);
         let id = v.id.clone();
         let locked = v.locks.contains(&n);
         let read_only = self.sets_read_only_reason();
@@ -2883,7 +2926,8 @@ impl AppModel {
             .get(&kind)
             .is_some_and(super::sets::SlotFill::is_filled);
         let mut menu = if game {
-            self.slot_command_entries(v, &views, kind, n, &off)
+            links = self.slot_link_rows(v, &views, n);
+            self.slot_command_entries(v, &links, kind, n, &off)
         } else if empty && (v.skin || v.shared) {
             self.skin_slot_entries(v, &views, kind, &off)
         } else if matches!(
@@ -2945,7 +2989,7 @@ impl AppModel {
             disabled: read_only.clone(),
         });
         if !game {
-            return menu;
+            return (menu, links);
         }
         // Note AN: PGPatcher's own lock keeps the mesh's texture in this slot (slot 5 has none: AN5).
         if let Some(on) =
@@ -2963,7 +3007,7 @@ impl AppModel {
                 }),
             });
         }
-        menu
+        (menu, links)
     }
 
     /// Note JD: an empty skin `_wet` or `_detail_n` slot's entries. First each file of the set's folder of that slot's
@@ -3048,12 +3092,106 @@ impl AppModel {
         moves
     }
 
-    /// The slot commands of a game slot's menu (From this set, Path…, Clear, From another set) and its From-another-set
-    /// links; `off` is why they are off (read-only or pinned).
-    fn slot_command_entries(
+    /// The rows of the menu's two link lists, which link game slot `n` of `v` to a file: other sets', then this set's own.
+    /// Kept until something they read changes: an open menu asks each frame, and the rows take a walk over every set's
+    /// members and a path for each one listed. The click checks again (`set_slot_command`).
+    fn slot_link_rows(
         &self,
         v: &super::sets::SetView,
         views: &[super::sets::SetView],
+        n: u8,
+    ) -> std::sync::Arc<LinkRows> {
+        let key = (
+            self.full_plan_pending(),
+            self.generation,
+            self.project.as_ref().map(crate::project::ProjectDoc::rev),
+            self.evidence_rev,
+            self.mesh_rev,
+            self.plan_failed,
+        );
+        super::cached(
+            self,
+            |c| {
+                let (id, at, k, rows) = c.slot_link_rows.as_ref()?;
+                (*id == v.id && *at == n && *k == key).then(|| rows.clone())
+            },
+            |c, rows| c.slot_link_rows = Some((v.id.clone(), n, key, rows)),
+            || std::sync::Arc::new(self.build_slot_link_rows(v, views, n)),
+        )
+    }
+
+    fn build_slot_link_rows(
+        &self,
+        v: &super::sets::SetView,
+        views: &[super::sets::SetView],
+        n: u8,
+    ) -> LinkRows {
+        let id = &v.id;
+        let members: Vec<(&super::sets::SetView, &String, &TextureItem)> = views
+            .iter()
+            .filter(|o| !same_id(&o.id, id))
+            .flat_map(|o| o.members.iter().map(move |k| (o, k)))
+            .filter_map(|(o, k)| {
+                let it = self
+                    .item(k)
+                    .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))?;
+                Some((o, k, it))
+            })
+            .collect();
+        // Ruling 3b-F21: a pick stores the path the settled plan writes. While the plan is not settled
+        // (`pick_waits`) every row is off with one reason and no member's path is read; else the folders are read once
+        // per build (`output_roots`), never once per listed member.
+        let own: Vec<&TextureItem> = (v.members.iter())
+            .filter_map(|k| self.item(k).filter(|i| writes_own_output(i)))
+            .collect();
+        let any = !members.is_empty() || !own.is_empty();
+        let wait = any.then(|| self.pick_waits_cached()).flatten();
+        let roots = (any && wait.is_none()).then(|| output_roots(self));
+        // Listed but off when the game would find no file there (no game location, ruling 3b-F6).
+        let refused = |o: &super::sets::SetView, it: &TextureItem| match &roots {
+            Some(roots) => {
+                let key = super::sets::member_output_key(o, it);
+                member_game_path_in(self, roots, it, key.as_ref()).err()
+            }
+            None => wait.map(String::from),
+        };
+        let links: Vec<MenuEntry> = members
+            .into_iter()
+            .map(|(o, k, it)| MenuEntry {
+                action: MenuAction::SlotLink {
+                    set: id.clone(),
+                    n,
+                    item: k.clone(),
+                },
+                label: format!("{} — {}", o.id, it.name),
+                disabled: refused(o, it),
+            })
+            .collect();
+        let own_links: Vec<MenuEntry> = own
+            .into_iter()
+            .filter_map(|it| {
+                let file = it.job.as_ref()?.output.file_name()?;
+                Some(MenuEntry {
+                    action: MenuAction::OwnLink {
+                        set: id.clone(),
+                        n,
+                        item: it.key.clone(),
+                    },
+                    label: file.to_string_lossy().into_owned(),
+                    disabled: refused(v, it),
+                })
+            })
+            .collect();
+        (links, own_links)
+    }
+
+    /// The slot commands of a game slot's menu: From this set, Path…, Clear, and the heads of the two lists in `links`,
+    /// From another set and Link to a file in this set (the files this set writes: any kind, in a slot or not, Note RG7).
+    /// `off` is why they are off (read-only or pinned).
+    fn slot_command_entries(
+        &self,
+        v: &super::sets::SetView,
+        (links, own_links): &LinkRows,
         kind: SlotKind,
         n: u8,
         off: &Option<String>,
@@ -3065,51 +3203,10 @@ impl AppModel {
             n,
             cmd,
         };
-        let members: Vec<(&super::sets::SetView, &String, &TextureItem)> = views
-            .iter()
-            .filter(|o| !same_id(&o.id, &id))
-            .flat_map(|o| o.members.iter().map(move |k| (o, k)))
-            .filter_map(|(o, k)| {
-                let it = self
-                    .item(k)
-                    .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))?;
-                Some((o, k, it))
-            })
-            .collect();
-        // Ruling 3b-F21: a pick stores the path the settled plan writes. While the plan is not settled
-        // (`pick_waits`) every row is off with one reason and no member's path is read; else the folders are read once
-        // per menu (`output_roots`), never once per listed member. Ruling 3b-F24: the rows read the cached check, so
-        // an open menu does no project-wide work on a frame where nothing changed; the click checks again uncached.
-        let wait = (!members.is_empty())
-            .then(|| self.pick_waits_cached())
-            .flatten();
-        let roots = (!members.is_empty() && wait.is_none()).then(|| output_roots(self));
-        let links: Vec<MenuEntry> = members
-            .into_iter()
-            .map(|(o, k, it)| MenuEntry {
-                action: MenuAction::SlotLink {
-                    set: id.clone(),
-                    n,
-                    item: k.clone(),
-                },
-                label: format!("{} — {}", o.id, it.name),
-                // Listed but off when the game would find no file there (no game location, ruling 3b-F6).
-                disabled: match &roots {
-                    Some(roots) => member_game_path_in(
-                        self,
-                        roots,
-                        it,
-                        super::sets::member_output_key(o, it).as_ref(),
-                    )
-                    .err(),
-                    None => wait.map(String::from),
-                },
-            })
-            .collect();
-        let gives = slot_gives(self, &id, n);
+        let gives = slot_gives_of(self, v, n);
         // Note HC7: on a borrowed slot From this set and Clear both drop the borrow, so both are on.
         let borrowed = v.borrows_slot(n);
-        let mut menu = vec![
+        vec![
             MenuEntry {
                 action: cmd(SlotCommand::FromSet),
                 label: format!("From this set ({gives})"),
@@ -3149,9 +3246,16 @@ impl AppModel {
                     })
                 }),
             },
-        ];
-        menu.extend(links);
-        menu
+            MenuEntry {
+                action: MenuAction::FromOwnFiles,
+                label: "Link to a file in this set".into(),
+                disabled: off.clone().or_else(|| {
+                    own_links
+                        .is_empty()
+                        .then(|| "this set writes no file".into())
+                }),
+            },
+        ]
     }
 
     /// Review E1: the Messages line of a slot picked from another set, written for the menu and the Slot commands
@@ -3188,23 +3292,27 @@ impl AppModel {
             MenuAction::ResetAll => self.ask_reset_all(),
             MenuAction::SelectMembersOfKind(k) => self.select_members_of_kind(k),
             MenuAction::Slot { set, n, cmd } => return self.set_slot_command(&set, n, cmd).err(),
-            MenuAction::SlotPath { .. } | MenuAction::FromAnotherSet => {}
-            MenuAction::SlotLink { set, n, item } => {
+            MenuAction::SlotPath { .. } | MenuAction::FromAnotherSet | MenuAction::FromOwnFiles => {
+            }
+            MenuAction::UsePath { set, n, offer } => {
+                if !super::slot_paths::still_offered(self, &set, n, &offer) {
+                    return None;
+                }
+                let item = offer.item;
+                return self.run_menu(MenuAction::SlotLink { set, n, item });
+            }
+            MenuAction::SlotLink { set, n, item } | MenuAction::OwnLink { set, n, item } => {
                 // Ruling 3b-F21: the click checks again that the plan is settled and reads the settled path, so a row
-                // drawn before an edit stores nothing while that edit plans.
-                return match member_game_path(self, &item) {
-                    Ok(p) => {
-                        // Final wave Group 4: re-picking the file the slot already names writes nothing (an equal
-                        // write is no step), so it logs nothing either.
-                        let pushes = self.history.pushes;
-                        let err = self.set_slot_command(&set, n, SlotCommand::Path(p)).err();
-                        if err.is_none() && self.history.pushes != pushes {
-                            self.log_slot_link(&set, n);
-                        }
-                        err
-                    }
-                    Err(e) => Some(e),
-                };
+                // drawn before an edit stores nothing while that edit plans. Final wave Group 4: re-picking the file
+                // the slot already names writes nothing, so it logs nothing either.
+                let pushes = self.history.pushes;
+                let err = self
+                    .set_slot_command(&set, n, SlotCommand::Link(item))
+                    .err();
+                if err.is_none() && self.history.pushes != pushes {
+                    self.log_slot_link(&set, n);
+                }
+                return err;
             }
             MenuAction::SlotLock { set, n, on } => return self.set_slot_lock(&set, n, on).err(),
             MenuAction::SlotMove { set, kind, item } => {

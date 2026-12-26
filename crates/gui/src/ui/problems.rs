@@ -8,11 +8,12 @@ use crate::model::bottom::{
     flagged, is_hidden, kinds, problems, At, Fix, Level, NameKind, Problem, ProblemsFilter,
     TabCounts, KEEP_ALPHA_HOVER,
 };
+use crate::model::bulk::MenuAction;
 use crate::model::code_text;
 use crate::model::items::{alpha_asked, Decision};
 use crate::model::meshes::NifTab;
 use crate::model::nav::SlotTarget;
-use crate::model::sets::{shader_options, Missing};
+use crate::model::sets::{shader_options, Missing, SlotCommand, SLOT_LOCKED};
 use crate::model::shell::ShellRequest;
 use crate::model::{Answer, AppModel, SetTarget};
 use crate::pgp::settings::feature_key;
@@ -451,7 +452,7 @@ fn mark_button(ui: &mut egui::Ui, p: &Problem, off: Option<&str>) -> Option<Act>
         .then(|| Act::Mark(key.clone(), !p.intended, row_name(p)))
 }
 
-/// A button that writes to disk: a pointer click only, never Enter or Space on focus (FC5, Note FC10).
+/// A button that writes to disk: a pointer or AccessKit click only, never Enter or Space on focus (FC5, Notes FC10, KI).
 fn click_only_button(
     ui: &mut egui::Ui,
     b: egui::Button,
@@ -463,9 +464,7 @@ fn click_only_button(
     if let Some(name) = name {
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), name));
     }
-    let by_key = r.has_focus()
-        && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    super::off_or_tip(r, off, tip).clicked() && !by_key
+    super::pointer_click(ui, &super::off_or_tip(r, off, tip))
 }
 
 /// What the button of `fix`, one of the row `p`'s fixes, asks for this frame (Note FC3), or `None`. Most ask for the
@@ -598,6 +597,12 @@ pub(super) fn fix_click(
     if let Fix::RemoveUnmatched(keys) = fix {
         return unmatched_buttons(ui, m, keys, off);
     }
+    let slot_off = match fix {
+        Fix::Unlink(.., pinned) | Fix::UsePath(.., pinned) => m
+            .sets_read_only_reason()
+            .or_else(|| pinned.then(|| SLOT_LOCKED.to_string())),
+        _ => None,
+    };
     let clicked = match fix {
         // Note DU3: a set entry that matches no file is removed in place.
         Fix::RemoveMissing(miss) => {
@@ -730,6 +735,21 @@ pub(super) fn fix_click(
             None,
             &format!("Remove match{n} from the set's PGPatcher settings"),
             sets_off,
+        ),
+        // FC5: a removal runs on a pointer click only.
+        Fix::Unlink(id, n, _) => click_only_button(
+            ui,
+            egui::Button::new("Unlink"),
+            Some(&format!("Unlink slot {n} of {id}")),
+            "Remove the link. The slot goes back to what this set gives.",
+            slot_off.as_deref(),
+        ),
+        Fix::UsePath(set, n, offer, _) => click_only_button(
+            ui,
+            egui::Button::new(format!("Use {}", offer.now)),
+            Some(&format!("Use {} for slot {n} of {set}", offer.now)),
+            "Link the slot to this file. It follows the file from then on.",
+            slot_off.as_deref(),
         ),
         Fix::UseRecordPaths(_) => button(
             ui,
@@ -1443,6 +1463,12 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
         Fix::TagAsGrass(k) => model.tag_as_grass(&k),
         Fix::StraightAlpha(k) => model.set_field(&k, "alpha.exr_straight", json!(true)),
         Fix::RemoveMatch(id, n) => model.set_json_value(&id, &format!("match{n}"), None),
+        Fix::Unlink(set, n, _) => model.menu_picked(MenuAction::Slot {
+            set,
+            n,
+            cmd: SlotCommand::RemoveSlotKey,
+        }),
+        Fix::UsePath(set, n, offer, _) => model.menu_picked(MenuAction::UsePath { set, n, offer }),
         Fix::UseRecordPaths(id) => {
             if let Err(why) = model.use_record_paths(&id) {
                 model.status_line = why;

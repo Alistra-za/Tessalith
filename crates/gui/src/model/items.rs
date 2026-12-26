@@ -230,6 +230,8 @@ pub struct PlanView {
     pub ignored_keys: Vec<Warning>,
     /// The export folder the plan ran with: set keys are under it (audit 08c-3).
     pub output_root: PathBuf,
+    /// `old_names::planned` of a full plan; empty in a partial one, which moves no path.
+    pub planned: std::sync::Arc<std::collections::HashSet<String>>,
 }
 
 /// The `[files]` key of a path under `root` (DECISIONS N2).
@@ -687,6 +689,7 @@ impl PlanView {
             unmatched,
             ignored_keys,
             output_root: out_root.clone(),
+            planned: Default::default(),
         }
     }
 }

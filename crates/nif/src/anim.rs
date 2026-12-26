@@ -6,7 +6,8 @@ use crate::keys::{read_data, Key, KeyData, KeyGroup, KeyType};
 use crate::material::MaterialState;
 use crate::model::NifModel;
 use crate::props::LightingTrailer;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// The clip that plays by itself under Free chains (matched ASCII case-insensitively).
 pub const CONVERT_NAME: &str = "SpecialIdle";
@@ -169,8 +170,12 @@ pub struct Track {
     /// The interpolator's Value; None for #INV_FLT# / #INV_VEC3#, a null or unreadable interpolator.
     pub value: AnimValue,
     /// The interpolator's key data, when it has a readable data block.
-    pub keys: Option<KeyData>,
+    /// Shared: a small file can name one large data block from many places.
+    pub keys: Option<Arc<KeyData>>,
 }
+
+/// The key data one call has decoded, by block.
+type Decoded = BTreeMap<i32, Option<Arc<KeyData>>>;
 
 /// #INV_FLT# / first component of #INV_VEC3# (−3.402823466e+38 = f32::MIN, nif.xml:84-85; F24).
 const INV: u32 = 0xFF7F_FFFF;
@@ -184,7 +189,13 @@ fn target_of(c: &TimeCtrl) -> Option<Target> {
     }
 }
 
-fn interp_track(m: &NifModel, h: &Header, b: &[u8], r: i32) -> (AnimValue, Option<KeyData>) {
+fn interp_track(
+    m: &NifModel,
+    h: &Header,
+    b: &[u8],
+    r: i32,
+    decoded: &mut Decoded,
+) -> (AnimValue, Option<Arc<KeyData>>) {
     let Some(i) = u32::try_from(r).ok().and_then(|r| m.interps.get(&r)) else {
         return (AnimValue::None, None);
     };
@@ -194,7 +205,10 @@ fn interp_track(m: &NifModel, h: &Header, b: &[u8], r: i32) -> (AnimValue, Optio
         _ => AnimValue::None,
     };
     let keys = (i.data >= 0)
-        .then(|| read_data(h, b, i.data as usize).ok())
+        .then(|| {
+            let read = || read_data(h, b, i.data as usize).ok().map(Arc::new);
+            decoded.entry(i.data).or_insert_with(read).clone()
+        })
         .flatten();
     (value, keys)
 }
@@ -221,21 +235,31 @@ pub fn free_tracks_in(m: &NifModel, h: &Header, b: &[u8], prop: u32) -> Vec<Trac
         return vec![];
     };
     // The sequences in manager-list order; empty without a readable manager (G2: the property value stays).
-    let listed: Vec<&Sequence> = (0..h.sizes.len())
+    let refs: Vec<i32> = (0..h.sizes.len())
         .filter(|&i| h.kind(i) == b"NiControllerManager")
         .filter_map(|i| read_manager(h, b, i).ok())
         .flat_map(|g| g.sequences)
-        .filter_map(|r| m.sequences.iter().find(|s| s.block as i32 == r))
         .collect();
+    let find = |r: &i32| m.sequences.iter().find(|s| s.block as i32 == *r);
+    // Each sequence once, however often it is listed: at its first place for the value held at rest, at its last one
+    // for what plays, where the last track wins.
+    let mut seen = BTreeSet::new();
+    let first = refs.iter().filter(|r| seen.insert(**r));
+    let listed: Vec<&Sequence> = first.filter_map(find).collect();
+    let mut seen = BTreeSet::new();
+    let last = refs.iter().rev().filter(|r| seen.insert(**r));
+    let mut playing: Vec<&Sequence> = last.filter_map(find).collect();
+    playing.reverse();
+    let mut decoded = Decoded::new();
     // C-P34 (a), AUTO-SI: the game starts a SpecialIdle clip by itself, so it plays here as if selected.
-    let special: Vec<Track> = listed
+    let special: Vec<Track> = playing
         .iter()
         .filter(|s| {
             s.name
                 .as_deref()
                 .is_some_and(|n| n.eq_ignore_ascii_case(CONVERT_NAME))
         })
-        .flat_map(|s| clip_tracks_in(m, h, b, s.block, prop))
+        .flat_map(|s| tracks_of(m, h, b, s.block, prop, &mut decoded))
         .collect();
     chain
         .iter()
@@ -248,7 +272,9 @@ pub fn free_tracks_in(m: &NifModel, h: &Header, b: &[u8], prop: u32) -> Vec<Trac
                 if !si.is_empty() {
                     return si;
                 }
-                return idle_track(m, h, b, &listed, c).into_iter().collect();
+                return idle_track(m, h, b, &listed, c, &mut decoded)
+                    .into_iter()
+                    .collect();
             }
             if c.flags & 0x08 == 0 {
                 return vec![];
@@ -256,7 +282,7 @@ pub fn free_tracks_in(m: &NifModel, h: &Header, b: &[u8], prop: u32) -> Vec<Trac
             let Some(target) = target_of(c) else {
                 return vec![];
             };
-            let (value, keys) = interp_track(m, h, b, c.interp.unwrap_or(-1));
+            let (value, keys) = interp_track(m, h, b, c.interp.unwrap_or(-1), &mut decoded);
             vec![Track {
                 ctrl: id,
                 target,
@@ -281,6 +307,7 @@ fn idle_track(
     b: &[u8],
     listed: &[&Sequence],
     c: &TimeCtrl,
+    decoded: &mut Decoded,
 ) -> Option<Track> {
     let target = target_of(c)?;
     let interp = listed.iter().find_map(|s| {
@@ -288,8 +315,8 @@ fn idle_track(
             .first()
             .map(|&k| s.blocks[k].interp)
     })?;
-    let (value, keys) = interp_track(m, h, b, interp);
-    let value = match &keys {
+    let (value, keys) = interp_track(m, h, b, interp, decoded);
+    let value = match keys.as_deref() {
         Some(KeyData::Float(g)) if !g.keys.is_empty() => AnimValue::F32(g.keys[0].value),
         Some(KeyData::Pos(g)) if !g.keys.is_empty() => AnimValue::Vec3(g.keys[0].value),
         _ => value,
@@ -442,6 +469,17 @@ pub fn clip_tracks(m: &NifModel, b: &[u8], seq: u32, prop: u32) -> Vec<Track> {
 
 /// [`clip_tracks`] with `b`'s header parsed once by the caller (B-P41).
 pub fn clip_tracks_in(m: &NifModel, h: &Header, b: &[u8], seq: u32, prop: u32) -> Vec<Track> {
+    tracks_of(m, h, b, seq, prop, &mut Decoded::new())
+}
+
+fn tracks_of(
+    m: &NifModel,
+    h: &Header,
+    b: &[u8],
+    seq: u32,
+    prop: u32,
+    decoded: &mut Decoded,
+) -> Vec<Track> {
     let (Some(s), Some((chain, users, ptype))) = (
         m.sequences.iter().find(|s| s.block == seq),
         chain_of(m, prop),
@@ -459,7 +497,7 @@ pub fn clip_tracks_in(m: &NifModel, h: &Header, b: &[u8], seq: u32, prop: u32) -
         .filter_map(|cb| {
             let c = bound(cb, &ctrls, &names, ptype)?;
             let target = target_of(c)?;
-            let (value, keys) = interp_track(m, h, b, cb.interp);
+            let (value, keys) = interp_track(m, h, b, cb.interp, decoded);
             Some(Track {
                 ctrl: c.block,
                 target,
@@ -482,7 +520,7 @@ pub fn apply_anim(base: &MaterialState, tracks: &[Track], t: f32) -> MaterialSta
     let mut out = base.clone();
     for tr in tracks {
         let ct = ctrl_time(t, tr.freq, tr.phase, tr.start, tr.stop, tr.flags);
-        let v = match &tr.keys {
+        let v = match tr.keys.as_deref() {
             Some(KeyData::Float(g)) if !g.keys.is_empty() => sample_f32(g, ct).map(AnimValue::F32),
             Some(KeyData::Pos(g)) if !g.keys.is_empty() => sample_vec3(g, ct).map(AnimValue::Vec3),
             _ => Some(tr.value),

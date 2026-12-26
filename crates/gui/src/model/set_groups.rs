@@ -1,7 +1,8 @@
 //! Note HF4: set groups. Membership lives in `[[groups]]` of `sdc-project.toml` (`SetsDoc`) and is kept there whatever
 //! the cards do; what a group shows reads the views, so a set with no card (Note GY5, or no set) is neither shown nor
 //! counted in it, and a group never keeps a card. The view order pulls a group's members behind its first one
-//! (`pull_groups`, `moved_order`). Every change here is one undo step and no re-plan: a group changes no output.
+//! (`pull_groups`, `moved_order`). Every change here is one undo step. It plans again only when the new order gives an
+//! output another path: the first PBR set that uses a shared file names it (Note RG).
 use super::input_name::match_key;
 use super::sets::{set_views, SetView};
 use super::AppModel;
@@ -222,8 +223,8 @@ impl AppModel {
         self.sets_read_only_reason().map_or(Ok(()), Err)
     }
 
-    /// Put sets `ids` in a group (`Existing`, or `New` with a name no group has), or in none; one undo step, no
-    /// re-plan. A group whose last set leaves goes.
+    /// Put sets `ids` in a group (`Existing`, or `New` with a name no group has), or in none; one undo step. A group
+    /// whose last set leaves goes.
     pub fn move_to_group(&mut self, ids: &[String], group: GroupTarget) -> Result<(), String> {
         self.group_edit()?;
         let (label, group) = match group {
@@ -246,6 +247,7 @@ impl AppModel {
         self.edit_docs(&label, None, false, move |_, d| {
             d.move_to_group(&ids, &group)
         });
+        self.replan_if_unsettled();
         self.prune_collapsed();
         Ok(())
     }
@@ -291,6 +293,7 @@ impl AppModel {
         self.edit_docs(&format!("Ungroup {name}"), None, false, move |_, d| {
             d.ungroup(&name)
         });
+        self.replan_if_unsettled();
         self.prune_collapsed();
         Ok(())
     }

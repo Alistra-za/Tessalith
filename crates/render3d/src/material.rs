@@ -15,7 +15,7 @@ pub struct Bound {
     pub regs: HashSet<u32>,
 }
 
-// CS 1.9 `PBR::Flags` (01 §3.4; CS BSLightingShaderMaterialPBR.h:17-31; iLH Common/PBRMath.hlsli:23-35).
+// CS 2.1.3 `PBRShaderFlags` (BSLightingShaderMaterialPBR.h:18-36).
 pub const PBR_HAS_EMISSIVE: u32 = 1;
 pub const PBR_HAS_DISPLACEMENT: u32 = 2;
 pub const PBR_HAS_FEATURES0: u32 = 4;
@@ -30,6 +30,8 @@ pub const PBR_HAIR_MARSCHNER: u32 = 1024;
 pub const PBR_GLINT: u32 = 2048;
 /// CS `PBR::Flags::ProjectedGlint` (PBRMath.hlsli:35): the MATO layer's glint, set by [`write_projected`].
 pub const PBR_PROJECTED_GLINT: u32 = 4096;
+pub const PBR_FOLIAGE: u32 = 8192;
+pub const PBR_THIN_SURFACE: u32 = 16384;
 
 /// The MATO layer's glint (CS PBR material-object JSON `glint*` keys, Note GG).
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +74,12 @@ pub fn projected_eligible(m: &MaterialState) -> bool {
         && !bit(m.slsf1, 12)
 }
 
+/// CS compiles the layer's PBR material (`PBR_MATO`) for a non-PBR shape of this type: default, env map, glow, tree and
+/// LOD objects. The others use its texture slots themselves or are left out by CS (TruePBR.cpp, GetRenderPasses).
+pub fn projected_pbr_type(shader_type: u32) -> bool {
+    matches!(shader_type, 0..=2 | 12 | 13 | 15)
+}
+
 /// `ProjectedUVParams.z`: the noise UV scale's inverse, 0 when the scale is not positive.
 fn inv_noise(l: &ProjectedLayer) -> f32 {
     if l.noise_uv_scale > 0.0 {
@@ -100,7 +108,8 @@ pub fn projected_uv_params_3(l: &ProjectedLayer) -> [f32; 4] {
 }
 
 /// The layer's constants as the capture shows them (mato-capture-results.md). `ProjectedUVParams.z` is the noise
-/// UV scale's inverse, 0 when the scale is not positive. PBR only: `MaterialObjectRGBScale`, `ParallaxOccData`
+/// UV scale's inverse, 0 when the scale is not positive. An ordinary shape gets the PBR values in `MaterialObject`
+/// (CS 2, `PBR_MATO`). PBR only: `MaterialObjectRGBScale`, `ParallaxOccData`
 /// (roughness, specular level) and, with glint, `SparkleParams` and `PBRFlags` |= ProjectedGlint (ORed into what
 /// `write_pbr` wrote). Fields a layout lacks are skipped (`CbWriter::set`). `model`: the shape's NIF transform, for
 /// `TextureProj` row 2.
@@ -124,7 +133,21 @@ pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &
             0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, up[0], up[1], up[2], 0.0,
         ],
     );
+    let glint = l.glint.as_ref().map(|g| {
+        [
+            g.screen_space_scale,
+            40.0 - g.log_microfacet_density,
+            g.microfacet_roughness,
+            g.density_randomization,
+        ]
+    });
     if !pbr {
+        // The `MaterialObject` cbuffer of PBR_MATO.
+        w.set("ProjectedColorScale", &l.base_color_scale);
+        w.set("ProjectedRoughness", &[l.roughness]);
+        w.set("ProjectedSpecularLevel", &[l.specular_level]);
+        w.set_u32("ProjectedGlintEnabled", &[glint.is_some() as u32]);
+        w.set("ProjectedGlintParameters", &glint.unwrap_or_default());
         return;
     }
     w.set("MaterialObjectRGBScale", &l.base_color_scale);
@@ -132,16 +155,8 @@ pub fn write_projected(w: &mut CbWriter, l: &ProjectedLayer, pbr: bool, model: &
         "ParallaxOccData",
         &[l.roughness, l.specular_level, 0.0, 0.0],
     );
-    if let Some(g) = &l.glint {
-        w.set(
-            "SparkleParams",
-            &[
-                g.screen_space_scale,
-                40.0 - g.log_microfacet_density,
-                g.microfacet_roughness,
-                g.density_randomization,
-            ],
-        );
+    if let Some(g) = glint {
+        w.set("SparkleParams", &g);
         w.or_u32("PBRFlags", PBR_PROJECTED_GLINT);
     }
 }
@@ -161,7 +176,7 @@ pub fn remapped_glint(slsf2: u32) -> bool {
 /// ```text
 /// SLSF2.24 (MLP): TwoLayer; +InterlayerParallax if .25; +CoatNormal if .27; +ColoredCoat if .30
 /// elif .27 (Back): HairMarschner
-/// else: Subsurface if .26; Fuzz if .25, else Glint if .12
+/// else: ThinSurface if .21; Foliage if .30; Subsurface if .26; Fuzz if .25, else Glint if .12
 /// t6 → HasEmissive, t4 → HasDisplacement, t12 → HasFeatures0, t9 → HasFeatures1 (only when in `bound`)
 /// ```
 /// Capture oracle: Arch_Eye_Moisture ev6721 = 428 (answers.md Q1.3).
@@ -185,6 +200,12 @@ pub fn pbr_flags(m: &MaterialState, bound: &Bound) -> u32 {
     } else if bit(f2, 27) {
         f |= PBR_HAIR_MARSCHNER;
     } else {
+        if bit(f2, 21) {
+            f |= PBR_THIN_SURFACE;
+        }
+        if bit(f2, 30) {
+            f |= PBR_FOLIAGE;
+        }
         if bit(f2, 26) {
             f |= PBR_SUBSURFACE;
         }
@@ -222,9 +243,11 @@ pub fn pbr_bit_meaning(slsf2: u32, bit_no: u32) -> Option<&'static str> {
         27 if mlp => "Coat normal",
         27 => "Hair (Marschner)",
         30 if mlp => "Coloured coat",
+        30 if !back => "Foliage",
+        21 if !mlp && !back => "Thin surface",
         26 if !mlp && !back => "Subsurface",
         12 if !mlp && !soft && !back => "Glint",
-        12 | 25 | 26 | 30 => NONE,
+        12 | 21 | 25 | 26 | 30 => NONE,
         _ => return None,
     })
 }
@@ -395,14 +418,14 @@ pub fn write_skin_flags(w: &mut CbWriter, m: &MaterialState, bound: &Bound) {
 /// Writes the material fields into one cbuffer of any stage. The writer must be zero (fresh from
 /// `CbWriter::new` or after `CbWriter::zero`): fields a branch does not write must read 0, never a previous
 /// material's value. `bound` = registers bound to a real texture in this draw. `projected`: the renderer's MATO
-/// layer and the shape's model, written when the layer applies to `m` ([`projected_eligible`]; the program then has
+/// layer, the shape's model and whether the layer's diffuse is an sRGB format, written when the layer applies to `m` ([`projected_eligible`]; the program then has
 /// `PROJECTED_UV`). `shadows`: the scene's shadows are on and `m` is a [`shadow_receiver`] (Note IH3).
 pub fn write_material(
     w: &mut CbWriter,
     m: &MaterialState,
     bound: &Bound,
     linear_lighting: bool,
-    projected: Option<(&ProjectedLayer, &Mat3x4)>,
+    projected: Option<(&ProjectedLayer, &Mat3x4, bool)>,
     shadows: bool,
 ) {
     let p = &m.params;
@@ -420,11 +443,29 @@ pub fn write_material(
     } else {
         write_trailer(w, p, bound.regs.contains(&5));
     }
-    w.set(
-        "LightingEffectParams",
-        &[p.lighting_effect_1, p.lighting_effect_2, 0.0, 0.0],
-    );
-    w.set("MaterialObjectRGBScale", &[1.0, 1.0, 1.0]);
+    let effects = match pbr {
+        // CS's defaults: the back's share of the subsurface light, then the thin surface's specular in front and behind
+        // and its roughness scale behind.
+        true => [0.75, 0.5, 0.5, 1.0],
+        false => [p.lighting_effect_1, p.lighting_effect_2, 0.0, 0.0],
+    };
+    w.set("LightingEffectParams", &effects);
+    // The last one is the fuzz's roughness: negative takes the surface's, 0 would be a mirror. A type 11 trailer names
+    // it with its last float when that is below 1 (BSLightingShaderMaterialPBR::LoadBinary).
+    let fuzz_roughness = match (m.shader_type, &p.trailer) {
+        (
+            11,
+            LightingTrailer::MultiLayer {
+                envmap_strength, ..
+            },
+        ) if (0.0..1.0).contains(envmap_strength) => *envmap_strength,
+        _ => -1.0,
+    };
+    w.set("MaterialObjectRGBScale", &[1.0, 1.0, 1.0, fuzz_roughness]);
+    // Extended Translucency (ExtendedTranslucency.cpp): 0 takes the settings' fabric model, 7 none. The bundled settings
+    // have SkinnedOnly on.
+    let fabric = m.skinned && (m.blend() || p.alpha < 0.999);
+    w.set_u32("ExtraFeatureDescriptor", &[if fabric { 0 } else { 7 << 6 }]);
     // EmitColor: "sRGB by default, linear if LL on" (iLH ~2595).
     // - Vanilla (P0 rule): only Own_Emit (SLSF1.22) shapes get the NIF colour × multiple [Inference: every
     //   captured vanilla EmitColor was 0].
@@ -471,8 +512,14 @@ pub fn write_material(
     w.set("Bones", &bones);
     w.set("PreviousBones", &bones);
     // Last: it replaces MaterialObjectRGBScale and ORs into PBRFlags.
-    if let Some((l, model)) = projected.filter(|_| projected_eligible(m)) {
+    if let Some((l, model, srgb)) = projected.filter(|_| projected_eligible(m)) {
         write_projected(w, l, pbr, model);
+        if pbr_flags(m, bound) & (PBR_TWO_LAYER | PBR_HAIR_MARSCHNER | PBR_FUZZ) != 0 {
+            w.set_bits_u32("PBRFlags", PBR_PROJECTED_GLINT, false);
+        }
+        if srgb {
+            w.or_u32("ExtraShaderDescriptor", 1 << 12); // ProjectedTextureIsSRGB
+        }
     }
 }
 

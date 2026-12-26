@@ -58,15 +58,19 @@ pub enum Background {
     /// a floor of that colour under the model that catches the sun and the point light's shadows (Note IH4). Ambient
     /// and environment are Solid's (the procedural one).
     Gradient,
+    /// A flat colour (linear, as `Solid`) lit by an environment that is not shown: ambient, reflections and the turn by
+    /// `Scene::env_yaw` are those of `Hdri` (Note KJ).
+    Lit([f32; 3], Arc<hdri::Environment>),
 }
 
-/// `Hdri` compares by identity (`Arc::ptr_eq`): a new file is a new `Arc`.
+/// `Hdri` and `Lit` compare the environment by identity (`Arc::ptr_eq`): a new file is a new `Arc`.
 impl PartialEq for Background {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Background::Solid(a), Background::Solid(b)) => a == b,
             (Background::Hdri(a), Background::Hdri(b)) => Arc::ptr_eq(a, b),
             (Background::Gradient, Background::Gradient) => true,
+            (Background::Lit(a, x), Background::Lit(b, y)) => a == b && Arc::ptr_eq(x, y),
             _ => false,
         }
     }
@@ -171,7 +175,7 @@ impl Scene {
     pub fn ambient(&self) -> [[f32; 3]; 6] {
         match &self.background {
             Background::Solid(_) | Background::Gradient => self.ambient6,
-            Background::Hdri(e) => e.ambient6_at(self.env_yaw),
+            Background::Hdri(e) | Background::Lit(_, e) => e.ambient6_at(self.env_yaw),
         }
     }
 
@@ -397,7 +401,7 @@ pub fn rows<const R: usize>(m: &[[f32; 4]; R]) -> Vec<f32> {
 }
 
 /// Feature settings the engine uploads in `SharedData::FeatureData` (b6) that the Lighting PS reads without
-/// any feature define (linear-lighting multipliers in `Color::DirectionalLight/Ambient`, vanilla Fresnel,
+/// any feature define (linear-lighting multipliers in `Color::DirectionalLight/Ambient`,
 /// TruePBR micro-shadows) plus the CS Skin / Hair blocks for when those features are compiled. Values from
 /// `state_6544.json` (frame11178).
 ///
@@ -424,12 +428,6 @@ pub const FEATURE_FLOATS: &[(&str, &[f32])] = &[
     ("linearLightingSettings.fireEffectCurve", &[1.0]),
     ("linearLightingSettings.diffuseCurve", &[1.448_227_6]),
     ("linearLightingSettings.diffuseWhiteReflectance", &[1.0]),
-    ("vanillaFresnelSettings.RoughnessMultiplier", &[1.0]),
-    ("vanillaFresnelSettings.SpecularRoughnessBlend", &[1.0]),
-    ("vanillaFresnelSettings.BaseF0Multiplier", &[0.32]),
-    ("vanillaFresnelSettings.MinF0", &[0.02]),
-    ("vanillaFresnelSettings.CubemapToF0Multiplier", &[1.0]),
-    ("vanillaFresnelSettings.ComplexMaterialF0Multiplier", &[1.0]),
     ("truePBRSettings.VertexAOStrength", &[1.0]),
     ("truePBRSettings.MicroShadowStrength", &[1.0]),
     ("hairSpecularSettings.HairGlossiness", &[70.0]),
@@ -455,8 +453,6 @@ pub const FEATURE_FLOATS: &[(&str, &[f32])] = &[
 ];
 /// CS 1.9 values observed in capture 11178 (see [`FEATURE_FLOATS`]).
 pub const FEATURE_UINTS: &[(&str, u32)] = &[
-    ("vanillaFresnelSettings.Enable", 1),
-    ("vanillaFresnelSettings.EnableEyeSpecialHandling", 1),
     ("truePBRSettings.EnableMicroShadows", 1),
     ("hairSpecularSettings.Enabled", 1),
     ("hairSpecularSettings.EnableTangentShift", 1),
@@ -529,6 +525,9 @@ impl Scene {
         put(w, "SSRParams", &[0.1, 0.1, 1.0, 1.0]);
         let (fw, fh) = (v.width.max(1) as f32, v.height.max(1) as f32);
         put(w, "BufferDim", &[fw, fh, 1.0 / fw, 1.0 / fh]);
+        for n in ONES {
+            put(w, n, &[1.0]);
+        }
         put(w, "VPOSOffset", &[1.0 / fw, 1.0 / fh, 0.0, 0.0]);
         // (far, near, far − near, far · near), as captured.
         put(
@@ -780,6 +779,15 @@ impl SceneFields {
     }
 }
 
+/// CS 2: what the shaders store is scaled by the first four, and a glow by the last one. 0 draws black.
+const ONES: [&str; 5] = [
+    "PreExposure",
+    "RcpPreExposure",
+    "PreviousPreExposure",
+    "PreExposureHistoryRatio",
+    "MaterialEmissiveMultiplier",
+];
+
 /// Every field [`Scene::write`] writes that depends on neither the camera nor the lights: constants and the
 /// FeatureData block (03 §7 "static"). Written when a draw is built and after every material rewrite (the
 /// rewrite zeroes the whole writer). `Timer` is not static (v2 B3): it is a light row, and comes back with the light
@@ -797,6 +805,9 @@ pub fn write_static(w: &mut CbWriter, feature_values: &[(String, Vec<f64>)]) {
     w.set("FrameParams", &[1.0, 0.0, 0.0, 0.0]);
     w.set("DynamicResolutionParams1", &[1.0; 4]);
     w.set("DynamicResolutionParams2", &[1.0; 4]);
+    for n in ONES {
+        w.set(n, &[1.0]);
+    }
     w.set_u32("InInterior", &[1]);
     write_feature_data(w, feature_values);
 }

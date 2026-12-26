@@ -428,9 +428,10 @@ impl SdcApp {
         self.model.messages.notify(sev, text);
     }
 
-    /// The window regained focus: the place to look for source files that changed meanwhile.
+    /// The window regained focus: the place to look for files that changed meanwhile.
     fn focus_regained(&mut self) {
         self.model.check_sources();
+        self.model.recheck_old_names();
         self.archives.recheck_project_export();
     }
 
@@ -802,8 +803,7 @@ impl eframe::App for SdcApp {
         if scanning && !self.meshes.scanning() {
             self.scan_ended();
             // Wave 2 #6: a cancelled or failed scan leaves every origin disabled, so plans keep the evidence too.
-            self.model
-                .scan_finished(self.meshes.scan_completed, self.meshes.store_untouched);
+            self.model.mesh_scan_finished(&self.meshes);
         }
         // Note GE14: the set preview shows the Meshes view's whole-run crash lines (one JSON read for both).
         if self.state.set3d.shown {
