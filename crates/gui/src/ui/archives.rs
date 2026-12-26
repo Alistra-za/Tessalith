@@ -2507,6 +2507,9 @@ mod tests {
     #[test]
     fn other_fonts_are_never_taken_for_the_kept_ones() {
         let mut now = eframe::egui::FontDefinitions::default();
+        let data = eframe::egui::FontData::from_static(&[]);
+        let data = std::sync::Arc::new(data);
+        now.font_data.insert("a".into(), data);
         let kept = now.clone();
         assert!(super::same_fonts(&kept, &now));
         let first = now.font_data.values_mut().next().unwrap();
