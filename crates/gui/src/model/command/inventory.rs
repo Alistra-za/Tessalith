@@ -5,18 +5,21 @@ use super::super::review::{is_link, look_at, DiskState};
 use super::super::{
     cm_json, cs_pbr_export, cs_skin_json, hair_json, history, pbr_export, xpmf_json, AppModel,
 };
+use super::check::{outside, resolve, stops_for, target};
 use super::refusals::{refusal, Foreseen};
 use crate::sets_doc::SetsDoc;
 use crate::worker::PlanFailure;
 use engine::api::CancelToken;
 use engine::command_wire::Issue;
-use engine::inventory::{file_on_the_way, PlannedOutput};
+use engine::inventory::{file_on_the_way, OutputState, PlannedOutput};
 use engine::outcome::FileKind;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
 pub struct Inspected {
+    /// The folder of a JSON file or a copy may not be written to (exit 2). Then nothing else is listed.
+    pub usage: Option<String>,
     pub outputs: Vec<PlannedOutput>,
     pub json: Vec<ObservedFile>,
     /// The files that no run of the model as it is can write, though a set in the run is to have them.
@@ -39,8 +42,14 @@ pub struct ObservedFile {
     pub in_the_way: Option<PathBuf>,
 }
 
+/// Why the look at the JSON files ends early.
+enum Halt {
+    Cancelled,
+    Usage(String),
+}
+
 /// Empty when the export stops before it may look at its folders (`check::usage`) or has no plan. `Err`: `cancel` is set,
-/// which is asked before each file.
+/// which is asked before each preparation and each file, and once more behind the last one.
 pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> {
     if m.plan_failed || super::check::usage(m).is_some() {
         return Ok(Inspected::default());
@@ -63,83 +72,92 @@ pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> 
         }
         cancel.is_cancelled()
     };
-    let done = m.sets_doc.as_ref().map(|d| json(m, d, &mut seen, &stopped));
+    let done = match &m.sets_doc {
+        Some(d) => json(m, d, &mut seen, &stopped),
+        None => Ok(()),
+    };
     match done {
-        Some(None) => Err("cancelled".into()),
-        _ => Ok(seen),
+        Err(Halt::Usage(why)) => Ok(Inspected {
+            usage: Some(why),
+            ..Inspected::default()
+        }),
+        Ok(()) if !stopped() => Ok(seen),
+        _ => Err("cancelled".into()),
     }
 }
 
-/// `None` when `stopped` says so.
-fn json(m: &AppModel, d: &SetsDoc, seen: &mut Inspected, stopped: &dyn Fn() -> bool) -> Option<()> {
-    let written = m.run_writes();
-    let ready = |p: &Path| written(p) || p.is_file();
-    let foreseen = Foreseen::new(m, &ready);
+fn json(
+    m: &AppModel,
+    d: &SetsDoc,
+    seen: &mut Inspected,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(), Halt> {
     let Inspected {
+        outputs,
         json,
         refused,
         failed,
         ..
     } = seen;
+    // The rows end behind a folder that failed, which is a block of its own.
+    let whole =
+        failed.is_none() && !(outputs.iter()).any(|o| matches!(o.state, OutputState::Failed(_)));
+    let written = m.run_writes(whole.then_some(outputs));
+    let ready = |p: &Path| written(p) || p.is_file();
+    let foreseen = Foreseen::new(m, &ready);
+    let mut look = Look {
+        stopped,
+        target: target(m).map_err(|why| Halt::Usage(stops_for(why)))?,
+        outside: HashSet::new(),
+        json,
+    };
+    look.go_on()?;
     if let Some(p) = pbr_export::prepare_for(m, true) {
         refused.extend(foreseen.pgpatcher(&p));
         // Delete sections alone make no file.
         if p.entries.iter().any(|(_, _, e)| !e.section) {
             let files = vec![(None, p.path)];
-            observe(
-                FileKind::PgPatcher,
-                &d.pgp_json_shas(),
-                files,
-                json,
-                stopped,
-            )?;
+            look.files(FileKind::PgPatcher, &d.pgp_json_shas(), files)?;
         }
         let copies = p.copies.into_iter().map(|(_, to, _, set)| (Some(set), to));
-        observe(
-            FileKind::Copy,
-            &d.copy_shas(),
-            copies.collect(),
-            json,
-            stopped,
-        )?;
+        look.files(FileKind::Copy, &d.copy_shas(), copies.collect())?;
     }
+    look.go_on()?;
     if let Some(p) = cs_pbr_export::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
-        guarded(d, &p, json, stopped)?;
+        look.guarded(d, &p)?;
     }
+    look.go_on()?;
     if let Some(p) = cm_json::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
-        guarded(d, &p, json, stopped)?;
+        look.guarded(d, &p)?;
     }
+    look.go_on()?;
     if let Some(p) = xpmf_json::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
         refused.extend(foreseen.xpmf(&p));
-        guarded(d, &p, json, stopped)?;
+        look.guarded(d, &p)?;
     }
+    look.go_on()?;
     if let Some(p) = cs_skin_json::prepare_for(m, true) {
         refused.extend(p.omissions.iter().filter_map(refusal));
-        guarded(d, &p, json, stopped)?;
+        look.guarded(d, &p)?;
     }
+    look.go_on()?;
     if let Some(p) = hair_json::prepare(m, true) {
         refused.extend(foreseen.hair(&p));
+        look.go_on()?;
         match p.foreseen(stopped) {
-            Ok(files) => observe(FileKind::Hair, &d.hair_shas(), files?, json, stopped)?,
+            Ok(files) => {
+                let files = files.ok_or(Halt::Cancelled)?;
+                look.files(FileKind::Hair, &d.hair_shas(), files)?;
+            }
             Err(e) => {
                 failed.get_or_insert(e.into());
             }
         }
     }
-    Some(())
-}
-
-fn guarded<P: Guarded>(
-    d: &SetsDoc,
-    p: &P,
-    out: &mut Vec<ObservedFile>,
-    stopped: &dyn Fn() -> bool,
-) -> Option<()> {
-    let recorded = d.recorded_shas(P::TABLE);
-    observe(P::KIND.into(), &recorded, p.targets(), out, stopped)
+    Ok(())
 }
 
 /// `publish` keeps a file that can't be read and fails on this.
@@ -152,33 +170,68 @@ fn in_the_way(path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-fn observe(
-    kind: FileKind,
-    recorded: &BTreeMap<String, String>,
-    files: Files,
-    out: &mut Vec<ObservedFile>,
-    stopped: &dyn Fn() -> bool,
-) -> Option<()> {
-    // As the finishers read them: a relative record grants nothing (FS-C38).
-    let shas = history::normalized_records(recorded);
-    for (set, path) in files {
-        if stopped() {
-            return None;
+struct Look<'a> {
+    stopped: &'a dyn Fn() -> bool,
+    /// The target mod as it resolves.
+    target: Option<PathBuf>,
+    /// The folders known to be no part of it.
+    outside: HashSet<PathBuf>,
+    json: &'a mut Vec<ObservedFile>,
+}
+
+impl Look<'_> {
+    fn go_on(&self) -> Result<(), Halt> {
+        match (self.stopped)() {
+            true => Err(Halt::Cancelled),
+            false => Ok(()),
         }
-        let recorded = history::record_for(&shas, &path);
-        let (state, sha256) = look_at(&path, recorded, is_link(&path));
-        let in_the_way = match state {
-            DiskState::New | DiskState::Unreadable => in_the_way(&path),
-            DiskState::Ours | DiskState::Edited | DiskState::Link => None,
-        };
-        out.push(ObservedFile {
-            kind,
-            set,
-            path,
-            state,
-            sha256,
-            in_the_way,
-        });
     }
-    Some(())
+
+    fn guarded<P: Guarded>(&mut self, d: &SetsDoc, p: &P) -> Result<(), Halt> {
+        self.files(P::KIND.into(), &d.recorded_shas(P::TABLE), p.targets())
+    }
+
+    fn files(
+        &mut self,
+        kind: FileKind,
+        recorded: &BTreeMap<String, String>,
+        files: Files,
+    ) -> Result<(), Halt> {
+        // As the finishers read them: a relative record grants nothing (FS-C38).
+        let shas = history::normalized_records(recorded);
+        for (set, path) in files {
+            self.go_on()?;
+            self.parent(&path)
+                .map_err(|why| Halt::Usage(stops_for(why)))?;
+            let recorded = history::record_for(&shas, &path);
+            let (state, sha256) = look_at(&path, recorded, is_link(&path));
+            let in_the_way = match state {
+                DiskState::New | DiskState::Unreadable => in_the_way(&path),
+                DiskState::Ours | DiskState::Edited | DiskState::Link => None,
+            };
+            self.json.push(ObservedFile {
+                kind,
+                set,
+                path,
+                state,
+                sha256,
+                in_the_way,
+            });
+        }
+        Ok(())
+    }
+
+    /// `Err`: the folder of `path` is part of the target mod, or nobody can say: a link below the export folder can lead
+    /// there. A file in the folder's place is `in_the_way`'s.
+    fn parent(&mut self, path: &Path) -> Result<(), String> {
+        let folder = path.parent().filter(|p| !self.outside.contains(*p));
+        let (Some(target), Some(folder)) = (&self.target, folder) else {
+            return Ok(());
+        };
+        if file_on_the_way(folder).is_none() {
+            outside(Some(target), folder, &resolve(folder)?)?;
+        }
+        self.outside.insert(folder.to_path_buf());
+        Ok(())
+    }
 }

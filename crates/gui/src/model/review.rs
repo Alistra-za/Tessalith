@@ -7,7 +7,9 @@ use super::{
     bottom::BottomTab, cm_json, cs_pbr_export, cs_skin_json, hair_json, pbr_export, xpmf_json,
     AppModel, Continue, ExportPress, ItemStatus,
 };
+use engine::also::Phase;
 use engine::api::{CancelToken, PreviewVerdict};
+use engine::inventory::{OutputState, PlannedOutput};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -1262,9 +1264,22 @@ impl AppModel {
             .collect()
     }
 
-    /// Whether the run may write the file at a path (`Produced`).
-    pub(super) fn run_writes(&self) -> impl Fn(&Path) -> bool {
-        let produced = self.produced(&self.derived_folders());
+    /// Whether the run may write the file at a path (`Produced`). `listed`: every output of the run as the inventory has it.
+    /// Its rows say which files of the Vanilla and CM folders there will be; without them each path there may be one.
+    pub(super) fn run_writes(&self, listed: Option<&[PlannedOutput]>) -> impl Fn(&Path) -> bool {
+        let folders = match listed {
+            Some(_) => vec![],
+            None => self.derived_folders(),
+        };
+        let mut produced = self.produced(&folders);
+        let there = |o: &&PlannedOutput| {
+            use OutputState::{Current, DecidedByRun, WillWrite};
+            let made = matches!(o.state, WillWrite { .. } | Current | DecidedByRun(_));
+            o.phase != Phase::Pbr && made
+        };
+        for o in listed.into_iter().flatten().filter(there) {
+            produced.add(&o.output);
+        }
         move |p| produced.has(p)
     }
 

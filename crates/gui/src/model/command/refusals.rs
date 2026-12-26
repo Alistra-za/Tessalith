@@ -2,9 +2,9 @@
 //! the user left out isn't here, and neither is what only the run can tell.
 use super::super::hair_json::PendingHair;
 use super::super::items::TextureItem;
-use super::super::pbr_export::{in_table, PendingJson};
+use super::super::pbr_export::{in_table, JsonDependency, PendingJson};
 use super::super::sets::{views, SlotKind};
-use super::super::xpmf_json::{PendingXpmf, CLASH, NO_EDIDS};
+use super::super::xpmf_json::{texture_rel, PendingXpmf, CLASH, NO_EDIDS};
 use super::super::AppModel;
 use super::check::excluded;
 use engine::codes::Code;
@@ -30,12 +30,20 @@ impl<'a> Foreseen<'a> {
         Foreseen { m, ready, outputs }
     }
 
-    /// The texture that writes output.
+    /// The texture that writes `output`, a file of the PBR folder or the Vanilla one.
     fn writer(&self, output: &Path) -> Option<&'a TextureItem> {
         let all = self.outputs.get_or_init(|| {
-            let jobs = self.m.items.iter();
-            let jobs = jobs.filter_map(|i| Some((path_key(&i.job.as_ref()?.output), i)));
-            jobs.collect()
+            let m = self.m;
+            let folders = m.also_runs().then(|| (m.output_root(), m.also_folders()));
+            let jobs = m.items.iter().filter_map(|i| Some((i, i.job.as_ref()?)));
+            let files = jobs.flat_map(|(i, job)| {
+                let vanilla = folders.as_ref().and_then(|(root, [_, vanilla, _])| {
+                    Some(vanilla.join(texture_rel(root, job, true)?))
+                });
+                let all = [Some(path_key(&job.output)), vanilla.map(|p| path_key(&p))];
+                all.into_iter().flatten().map(move |key| (key, i))
+            });
+            files.collect()
         });
         all.get(&path_key(output)).copied()
     }
@@ -57,7 +65,15 @@ impl<'a> Foreseen<'a> {
     /// `pbr_export::broken_links`'.
     pub(super) fn pgpatcher(&self, p: &PendingJson) -> Vec<Issue> {
         const ENTRY: &str = "the PGPatcher entry";
-        const SLOT: &str = "take the slot out of [sets.borrow] or [sets.slot_links]";
+        // A path alone is the same texture as one with a link (Note RG3), so taking out the link's line mends nothing.
+        let slot = |d: &JsonDependency| {
+            match d.command {
+            Some(n) => format!(
+                "remove or change slot{n}, together with its line in [sets.slot_links] if it has one"
+            ),
+            None => "take the slot out of [sets.borrow]".into(),
+        }
+        };
         let in_run = p.entries.iter();
         let in_run = in_run.filter(|(id, _, e)| !e.section && !p.outside.contains(id));
         let entries = in_run.filter_map(|(id, deps, _)| {
@@ -66,10 +82,10 @@ impl<'a> Foreseen<'a> {
                     return Some(self.refused_pack(id, ENTRY, &d.output));
                 }
                 if !(self.ready)(&d.output) {
-                    return Some(self.left_out(id, ENTRY, &d.output, SLOT));
+                    return Some(self.left_out(id, ENTRY, &d.output, &slot(d)));
                 }
                 let copy = d.slot_file.as_deref().filter(|f| !(self.ready)(f))?;
-                Some(Self::no_copy(id, ENTRY, &d.output, copy, SLOT))
+                Some(Self::no_copy(id, ENTRY, &d.output, copy, &slot(d)))
             })
         });
         let copies = p.copies.iter().filter(|(from, ..)| !(self.ready)(from));

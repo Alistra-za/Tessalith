@@ -35,7 +35,7 @@ pub struct Checked {
 
 /// Of a settled model with Review open; `seen` is what `inspect` said of it. A cancelled command gets a part of the lists.
 pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
-    let usage = usage(m);
+    let usage = usage(m).or_else(|| seen.usage.clone());
     let (blocks, questions) = match usage {
         Some(_) => (vec![], vec![]),
         // The model still holds the plan before it.
@@ -94,9 +94,40 @@ pub(super) fn usage(m: &AppModel) -> Option<String> {
     if !all.is_empty() {
         return Some(all.join("\n"));
     }
-    folders(m, root)
-        .err()
-        .map(|why| format!("The export stops: {why}"))
+    folders(m, root).err().map(stops_for)
+}
+
+/// `usage` for a folder.
+pub(super) fn stops_for(why: String) -> String {
+    format!("The export stops: {why}")
+}
+
+pub(super) fn resolve(p: &Path) -> Result<PathBuf, String> {
+    resolve_review_directory(p).ok_or_else(|| {
+        format!(
+            "{} can't be resolved: a link on the way leads nowhere, or a folder can't be read. Repair it, or choose \
+             another folder: {WHERE}",
+            p.display()
+        )
+    })
+}
+
+/// The target mod as it resolves.
+pub(super) fn target(m: &AppModel) -> Result<Option<PathBuf>, String> {
+    let target = m.sets_doc.as_ref().and_then(|d| d.target_mod());
+    target.as_deref().map(resolve).transpose()
+}
+
+/// `p`, which resolves to `real`, is no part of the `target` mod.
+pub(super) fn outside(target: Option<&Path>, p: &Path, real: &Path) -> Result<(), String> {
+    if target.is_some_and(|t| overlaps(t, real)) {
+        return Err(format!(
+            "{} is the target mod, lies in it or holds it (target_mod in [project] of sdc-project.toml). Correct \
+             target_mod, or choose another folder: {WHERE}",
+            p.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Design 6: the export's folders as they resolve on the disk. `Err`: why it may not write there.
@@ -134,15 +165,6 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
     }
 
     let own = root.join("_sdc");
-    let resolve = |p: &Path| {
-        resolve_review_directory(p).ok_or_else(|| {
-            format!(
-                "{} can't be resolved: a link on the way leads nowhere, or a folder can't be read. Repair it, or choose \
-                 another folder: {WHERE}",
-                p.display()
-            )
-        })
-    };
     let folder = |p: &Path| {
         let Some(file) = file_on_the_way(p) else {
             return resolve(p);
@@ -180,17 +202,9 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
         roots.extend([chosen, planned.join("_sdc"), planned]);
     }
     roots.push(own.clone());
-    let target = m.sets_doc.as_ref().and_then(|d| d.target_mod());
-    let real_target = target.as_deref().map(resolve).transpose()?;
+    let target = target(m)?;
     for p in &roots {
-        let real = folder(p)?;
-        if real_target.as_ref().is_some_and(|t| overlaps(t, &real)) {
-            return Err(format!(
-                "{} is the target mod, lies in it or holds it (target_mod in [project] of sdc-project.toml). Correct \
-                 target_mod, or choose another folder: {WHERE}",
-                p.display()
-            ));
-        }
+        outside(target.as_deref(), p, &folder(p)?)?;
     }
     Ok(())
 }

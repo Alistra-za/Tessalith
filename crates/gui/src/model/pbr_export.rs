@@ -864,6 +864,8 @@ pub struct JsonDependency {
     pub broken: Option<String>,
     /// A packed output whose recipe is refused (Note PY7), so no run makes it.
     pub refused: bool,
+    /// The set names it with this `slotN` of its own, not by a borrow.
+    pub command: Option<u8>,
 }
 
 fn dependency(
@@ -889,6 +891,7 @@ fn dependency(
                 slot: None,
                 broken: link.broken.as_ref().map(|why| format!("slot {n}: {why}")),
                 refused: false,
+                command: Some(n),
             })
         }
     };
@@ -914,6 +917,7 @@ fn dependency(
         slot,
         broken: None,
         refused: engine::pack::plan::refused_name(job).is_some(),
+        command: number.filter(|_| matches!(f, JsonFile::Linked(..))),
     })
 }
 
@@ -941,6 +945,7 @@ fn refused_dependencies<'a>(
             slot: None,
             broken: None,
             refused: true,
+            command: None,
         })
     })
 }

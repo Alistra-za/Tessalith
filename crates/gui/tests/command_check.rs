@@ -390,6 +390,47 @@ fn a_json_folder_in_the_target_mod_stops_it() {
     }
 }
 
+/// The folder of a JSON file or a copy can be a link of its own below an export folder that is fine. Catches a check of the
+/// export's folders alone, and one of the PGPatcher JSON alone.
+#[test]
+fn a_json_or_copy_linked_into_the_target_mod_stops_it() {
+    let pbr = |d: &Path| support::pbr_ready(d);
+    let copy = |d: &Path| crate::pbr_export::vanilla_borrow(d).0;
+    for (make, linked) in [
+        (&pbr as &dyn Fn(&Path) -> AppModel, "PBRNIFPatcher"),
+        (&copy, "landscape"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = saved(make(d.path()));
+        let (target, out) = (d.path().join("Target"), d.path().join("out"));
+        for folder in [&target, &out] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let toml = root.join("sdc-project.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let named = project("target_mod", &target, "");
+        std::fs::write(&toml, text.replacen("[project]\n", &named, 1)).unwrap();
+        let (_, said) = look(d.path(), &root, Some(&out));
+        assert_eq!((said.usage, said.blocks), (None, vec![]), "{linked}");
+        let below = if linked == "landscape" {
+            "textures"
+        } else {
+            ""
+        };
+        std::fs::create_dir_all(out.join(below)).unwrap();
+        dir_link(&out.join(below).join(linked), &target);
+        let text = stop(d.path(), &root, Some(&out));
+        has(
+            &text,
+            &[
+                linked,
+                "is the target mod, lies in it",
+                "Correct target_mod",
+            ],
+        );
+    }
+}
+
 /// Exit 2: nobody can say which folder it would be. Catches a check that goes on with the part it could resolve.
 #[test]
 fn a_folder_that_cant_be_resolved_stops_it() {
@@ -672,6 +713,13 @@ fn a_followed_path_counts_as_it_is_now() {
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("path = ", "path = 'p', was = ")).unwrap();
     has(&block(d.path(), &root).text, &["slot7: "]);
+    std::fs::write(&file, text).unwrap();
+    let mut m = headless(&root, None);
+    crate::file_outcomes::export(&mut m);
+    let json = std::fs::read_to_string(support::pgp_json_path(&m)).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let mut slots = json["entries"].as_array().unwrap().iter();
+    assert!(slots.any(|e| e["slot7"] == json!(now)), "{json:#}");
 }
 
 /// A texture on a set's own output path. The names of both are said.
@@ -873,7 +921,42 @@ fn a_file_no_run_can_write_is_a_block() {
     }
     const LEAF: &str = "landscape/leaf";
     let include: Mend = |t| t.replace("excluded = true", "excluded = false");
-    let cases: [Case; 10] = [
+    /// `LEAF` with ROCK's normal in a `slot2` of its own, which follows it or not.
+    fn slot_of_its_own(d: &Path, follows: bool) -> AppModel {
+        const NORMAL: &str = "landscape/rock01_normal.png";
+        let mut m = support::pbr_ready(d);
+        m.set_field("landscape/leaf.png", "subtype", json!("pbr_albedo"));
+        idle_long(&mut m);
+        let path = member_game_path(&m, NORMAL).unwrap();
+        let source = follows.then(|| SlotSource::File(NORMAL.into()));
+        m.edit_docs("slot", None, true, |_, s| {
+            s.set_slot("landscape/leaf", 2, Some(&path), source.as_ref())
+        });
+        idle_long(&mut m);
+        exclude(&mut m, ROCK);
+        m
+    }
+    let no_slot2: Mend = |t| {
+        let lines = t.lines().filter(|l| !l.starts_with("slot2 = "));
+        lines.map(|l| format!("{l}\n")).collect()
+    };
+    let cases: [Case; 12] = [
+        (
+            "an entry whose slot2 follows a set outside the run",
+            |d| slot_of_its_own(d, true),
+            LEAF,
+            "rock01",
+            &["slot2", "with its line in [sets.slot_links]", "[[groups]]"],
+            no_slot2,
+        ),
+        (
+            "an entry whose slot2 names the path of a set outside the run",
+            |d| slot_of_its_own(d, false),
+            LEAF,
+            "rock01",
+            &["slot2", "with its line in [sets.slot_links]", "[[groups]]"],
+            no_slot2,
+        ),
         (
             "an XPMF profile without an editor ID",
             |d| {
@@ -1166,6 +1249,59 @@ fn an_edid_that_is_no_file_name_is_a_block() {
     assert_eq!(one.sets, [ROCK]);
     has(&one.text, &["Bad:Name"]);
     has(&one.fix, &["edids in [sets.cs_mato]", ROCK]);
+}
+
+/// The Vanilla folder's profile names the Vanilla file of another set, which the run leaves out and which is not there,
+/// though the PBR one is. The finisher writes no such profile. Catches a look that takes every path of the Vanilla folder
+/// for one the run writes.
+#[test]
+fn a_vanilla_profile_without_its_texture_is_a_block() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::xpmf_export::opened_pbr_dir(d.path());
+    let (set, lender) = (crate::xpmf_export::PBR_ID, "pbr/landscape/moss");
+    let from = d.path().join("textures/pbr/landscape");
+    for (file, subtype) in [("", "pbr_albedo"), ("_normal", "pbr_normal")] {
+        std::fs::copy(
+            from.join(format!("rock01{file}.png")),
+            from.join(format!("moss{file}.png")),
+        )
+        .unwrap();
+        m.set_field(&format!("{lender}{file}.png"), "subtype", json!(subtype));
+    }
+    idle_long(&mut m);
+    m.edit_docs("borrow", None, true, |_, s| {
+        s.set_borrow(set, 2, Some(lender));
+        s.set_xpmf(set, json!({"shelterFade": 40}).as_object().cloned());
+    });
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    crate::file_outcomes::export(&mut m);
+    let vanilla = m.also_folders()[1].clone();
+    let mut copies = walkdir::WalkDir::new(&vanilla)
+        .into_iter()
+        .map(|e| e.unwrap().into_path());
+    let normal = copies.find(|p| p.ends_with("moss_n.dds")).unwrap();
+    m.move_to_group(&[lender.into()], GroupTarget::New("Out".into()))
+        .unwrap();
+    m.set_group_excluded("Out", true).unwrap();
+    let root = saved(m);
+    let blocks = || {
+        let (_, said) = look(d.path(), &root, None);
+        assert_eq!(said.usage, None);
+        said.blocks
+    };
+    assert_eq!(blocks(), []);
+    std::fs::remove_file(&normal).unwrap();
+    let [one] = &blocks()[..] else {
+        panic!("{:#?}", blocks());
+    };
+    assert_eq!(one.sets, [set]);
+    has(&one.text, &["XPMF profile", "moss_n.dds", lender]);
+    has(&one.fix, &["[[groups]]", lender, "[sets.xpmf]"]);
+    // Taken in, the run writes it.
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, text.replace("excluded = true", "excluded = false")).unwrap();
+    assert_eq!(blocks(), []);
 }
 
 #[test]
@@ -1773,8 +1909,9 @@ fn a_cancel_ends_the_look() {
     assert_eq!(disk(d.path()), before);
 }
 
-/// Cancelled between two files: the next one is not read, whatever it is for. Catches a loop that asks only before it
-/// starts, and one that reads the hair normals to the end.
+/// Cancelled between two files: the next one is not read, whatever it is for. Cancelled after the last one: the look still
+/// fails. Catches a loop that asks only before it starts, one that reads the hair normals to the end, and a look that ends
+/// well because nothing was left to read.
 #[test]
 fn a_cancel_during_the_look_reads_no_further_file() {
     use sdc_gui::model::{hot_calls, Hot};
@@ -1782,6 +1919,9 @@ fn a_cancel_during_the_look_reads_no_further_file() {
     thread_local! {
         static LOOKS: Cell<usize> = const { Cell::new(0) };
         static LAST: Cell<usize> = const { Cell::new(0) };
+        // The first look behind the hair normal, and the normals read before the run.
+        static BEHIND: Cell<usize> = const { Cell::new(0) };
+        static HAD: Cell<u64> = const { Cell::new(0) };
     }
     let d = tempfile::tempdir().unwrap();
     let (root, _) = lost_hair(d.path(), TWO_EDIDS);
@@ -1790,6 +1930,9 @@ fn a_cancel_during_the_look_reads_no_further_file() {
         let mut m = headless(&root, None);
         m.before_look = Some(|m| {
             LOOKS.set(LOOKS.get() + 1);
+            if BEHIND.get() == 0 && hot_calls(Hot::HairFileReads) > HAD.get() {
+                BEHIND.set(LOOKS.get());
+            }
             if LOOKS.get() == LAST.get() {
                 m.export_mode.as_ref().unwrap().cancel.cancel();
             }
@@ -1798,29 +1941,29 @@ fn a_cancel_during_the_look_reads_no_further_file() {
         LAST.set(last);
         let cancel = m.export_mode.as_ref().unwrap().cancel.clone();
         let normals = hot_calls(Hot::HairFileReads);
+        HAD.set(normals);
         let done = inspect(&m, &cancel);
         (
-            done.is_ok(),
+            done.map(|seen| seen.json.len()).ok(),
             LOOKS.get(),
             hot_calls(Hot::HairFileReads) - normals,
             m,
         )
     };
-    let (done, all, normals, m) = run(0);
-    assert!(done);
-    // The two editor IDs, the normal and its JSON.
-    assert!(
-        all >= 4 && normals == 1,
-        "guard: {all} looks, {normals} normals"
-    );
+    let (files, all, normals, m) = run(0);
+    // The two editor IDs and the normal's JSON.
+    assert_eq!((files, normals), (Some(3), 1), "guard");
+    assert!(all > 3 + 1, "one look behind the last file: {all}");
+    let behind = BEHIND.get();
+    assert!((3..all).contains(&behind), "guard: {behind} of {all}");
     let nif = root.join("_sdc/nif-edits/a.nif.sdc-nifedit.toml");
     std::fs::create_dir_all(nif.parent().unwrap()).unwrap();
     std::fs::write(&nif, b"x = 1\n").unwrap();
     assert_eq!(check(&m, &Inspected::default()).nif_drafts, [nif]);
     for last in 1..=all {
         let (done, looks, normals, m) = run(last);
-        assert_eq!((done, looks), (false, last));
-        assert_eq!(normals, u64::from(last == all), "{last} of {all}");
+        assert_eq!((done, looks), (None, last));
+        assert_eq!(normals, u64::from(last >= behind), "{last} of {all}");
         assert_eq!(
             check(&m, &Inspected::default()).nif_drafts,
             Vec::<PathBuf>::new()
