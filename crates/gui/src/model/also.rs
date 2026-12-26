@@ -7,7 +7,7 @@ use engine::also::{AlsoSpec, AlsoSummary, Phase};
 use engine::config::Target;
 use engine::presets::{AlsoTarget, ExportConfig};
 use engine::shader::Shader;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// TA20, the engine's refusal text: a project in the vanilla mode has no PBR folder to derive from.
@@ -327,19 +327,23 @@ impl AppModel {
         cfg
     }
 
-    /// What `run_also` needs besides the request: the config, the location, TA13's `scanned` and the paths that only a
-    /// set's PGPatcher entry asks for (Note RL4).
+    /// What `run_also` needs besides the request: the config, the location, TA13's `scanned` and the paths that a set
+    /// without a PBR albedo names (Note RL4), each with the one a set with an albedo gives the same file.
     pub fn also_spec(&self) -> AlsoSpec {
         let views = sets::views(self);
-        let no_albedo: BTreeSet<&str> = (views.iter())
-            .filter(|v| v.own_prefix && !v.pbr)
-            .map(|v| v.id.as_str())
-            .collect();
-        let owned = sets::output_candidates(self, &views).into_iter();
+        let albedo = sets::albedo_candidates(self, &views).into_iter();
+        let albedo: BTreeMap<_, _> = albedo.map(|(_, key, path)| (key, path)).collect();
+        let sent = self.last_inputs.as_ref().map(|l| &l.output_paths);
+        // A path of a mapping is not in the candidates and stays.
+        let named = (sets::output_candidates(self, &views).into_iter())
+            .filter(|(_, key, path)| sent.is_none_or(|s| s.get(key) == Some(path)))
+            .filter(|(_, key, path)| albedo.get(key) != Some(path));
         AlsoSpec {
-            pbr_only: owned
-                .filter(|(owner, ..)| no_albedo.contains(owner.as_str()))
-                .map(|(_, key, _)| key)
+            pbr_only: named
+                .map(|(_, key, _)| {
+                    let path = albedo.get(&key).cloned();
+                    (key, path)
+                })
                 .collect(),
             cfg: self.also_run_config(),
             location: self.also_location(),

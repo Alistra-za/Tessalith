@@ -783,3 +783,33 @@ fn borrow_normal(m: &mut AppModel, from: Option<&str>) {
         "premise"
     );
 }
+
+/// A set with an albedo that borrows this set's normal named the file before Note RL. The Vanilla and Complex Material
+/// folders keep it where that put it, whichever of the two sets comes first.
+#[test]
+fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
+    const WALL: &str = "textures/b/wall";
+    const LENDER: &str = "textures/a/gate";
+    let lend = format!("[sets.borrow]\nslot2 = \"{LENDER}\"");
+    let mut seen = vec![];
+    for order in [[LENDER, WALL], [WALL, LENDER]] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(LENDER, PARTS, ""), (WALL, &[""], &lend)]);
+        let order = order.map(String::from).to_vec();
+        m.edit_docs("Order", None, true, move |_, s| s.set_order(&order));
+        settle(&mut m);
+        assert!(view(&m, WALL).pbr && !view(&m, LENDER).pbr, "premise");
+        m.set_also_tick(AlsoTarget::Cm, true);
+        idle_long(&mut m);
+        export(&mut m);
+        let [_, vanilla, cm] = m.also_folders();
+        seen.push((dds_in(&vanilla), dds_in(&cm)));
+    }
+    // What Wall's own prefix gave before Note RL, whatever the order.
+    let vanilla = ["textures/pbr/b/wall.dds", "textures/pbr/b/wall_n.dds"];
+    let cm = ["textures/pbr/b/gate_m.dds", "textures/pbr/b/wall_m.dds"];
+    for (got_vanilla, got_cm) in seen {
+        assert_eq!(got_vanilla, vanilla);
+        assert_eq!(got_cm, cm);
+    }
+}
