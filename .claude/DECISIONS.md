@@ -3926,9 +3926,9 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 - **PX50 `sdc export` and the window's Export write the same files, and a test holds them to it** (main team, 2026-12-26). `export_parity` exports two copies of each project, one with the window's model and one with the built `sdc.exe` and `tessalith.exe`, and compares every byte of the export folder and of the project's hash records; only times and the folder's own path are taken out first. A new kind of exported file gets a case there.
   - `support::exes::stage_exes` asks the running cargo for both exes, because `--test it` alone doesn't build `sdc.exe` again and an old one beside a new `tessalith.exe` proves nothing. A build that fails or takes over 15 minutes fails the test.
   - The example in CLI-Reference is run by a test as it stands there, printed output included.
-- **PX51 Known limits of `sdc export`; the window has the first five too** (main team, 2026-12-26).
+- **PX51 Known limits of `sdc export`; the window has the first five too, but for the second** (main team, 2026-12-26).
   - Of two exports of one project at the same time, the later hash record of a JSON file wins, even if it is that of the older file. The next export then keeps the file as someone else's.
-  - Under `foreign` a DDS file or an engine copy that another program puts there after the look is replaced, since the engine judges it when its worker comes to it, as `convert --overwrite-foreign` does. A JSON file or borrowed copy is not (PX23).
+  - Under `foreign` a DDS file or an engine copy that another program puts there after the look is replaced, since the engine judges it when its worker comes to it, as `convert --overwrite-foreign` does. A JSON file or borrowed copy is not (PX23). The window's **Overwrite** replaces only the bytes its row showed.
   - The worker plans once more when it starts (NW8). A source that was added or a user preset that was edited in that moment is exported without the checks.
   - A link inside an export folder is followed, and two paths that lead to one file through links aren't compared as one.
   - A record that only `sdc-project.toml` holds stays hidden beside a table of its kind in the sidecar (PX1).

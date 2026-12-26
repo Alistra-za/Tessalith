@@ -637,22 +637,20 @@ Questions (1):
 
 | List | It means |
 |---|---|
-| `To create`, `To replace`, `Up to date` | What you'd expect. An output of an older encode version is up to date too, unless you add `--ev`. |
+| `To create`, `To replace`, `Up to date` | What happens to each file. An output of an older encode version is up to date too, unless you add `--ev`. |
 | `Would be kept` | The file there isn't Tessalith's ([Not written](#not-written)). |
 | `Would not be made`, `Would fail` | With the reason. |
-| `Decided by the run` | Nobody can know before: a skin or hair JSON is made from the finished texture, and a file with the read-only flag is fine only if its bytes are already right. <!-- D:PX38 --> |
+| `Decided by the run` | The dry run can't tell: a skin or hair JSON is made from the finished texture, and a file with the read-only flag is fine only if its bytes are already right. <!-- D:PX38 --> |
 
 ### Stopping an export
 
-- **The first Ctrl-C** lets the files being written finish, starts no more, and exits 1. What is written is recorded, and the next export does the rest. A Ctrl-C that comes when everything is written changes nothing. <!-- D:PX35 -->
+- **The first Ctrl-C** stops the textures in work, which leave no file, lets a JSON file in work finish, starts nothing more and exits 1. What is written is recorded, and the next export does the rest. Once the export has finished and checked its folders, a Ctrl-C changes nothing. <!-- D:PX35 -->
 - **A second Ctrl-C** ends everything at once with exit 3, and so does closing the console or ending `sdc.exe`, with another code. No file is left half-written under its own name. <!-- D:PX52 -->
 - **After such a hard stop** the export folder can hold `.sdc-*.tmp` files, which you can delete. A DDS that was finished in that moment can lack its record: the next export lists it under [Not written](#not-written) and leaves its set out of the PGPatcher JSON. Check the list, then run once with `--overwrite-foreign`.
 
 ### Limits of an export
 
-The first four hold for the GUI's **Export** too.
-
-- **Run one export of a project at a time.** Of two at once the last one's hashes count, so the next export can list a file under `Not written`.
+- **Run one export of a project at a time,** in the GUI or here. Of two at once the last one's hashes count, so the next export can list a file under `Not written`.
 - **`--overwrite-foreign` also replaces a DDS that another program puts there while the export runs.** A JSON file that changes in that time is kept.
 - **Don't edit sources or presets while an export starts.** One that is added in that moment is exported unchecked.
 - **A link to another folder inside the export folder is followed.** Two paths that lead to one file through links aren't noticed.
