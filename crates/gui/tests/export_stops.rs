@@ -7,6 +7,7 @@ use engine::outcome::{FileKind, FileState};
 use engine::publish::sha256_hex;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 /// How long anything may run on after a stop.
@@ -81,24 +82,29 @@ fn recorded(p: &Pair) {
     }
 }
 
-/// The export of `h` held at `place` and stopped there. `finished`: which files are there by then.
+/// The export of `h`, held at `place`.
 #[track_caller]
-fn stopped(place: &str, stop: Stop, finished: fn(&str) -> bool) -> Pair {
-    let p = pair();
+fn held(p: &Pair, place: &str, start: fn(&mut Command) -> Started) -> Started {
     let hooks = p.at.join("hooks");
     std::fs::create_dir(&hooks).unwrap();
     let mut c = p.command("h", &OUT);
+    c.env("SDC_TEST_HOLD", format!("{place}:{}", hooks.display()));
+    let held = start(&mut c);
+    reached(&hooks);
+    held
+}
+
+/// The export of `h` stopped at `place`. `finished`: which files are there by then.
+#[track_caller]
+fn stopped(place: &str, stop: Stop, finished: fn(&str) -> bool) -> Pair {
+    let p = pair();
     // But for the one cancel, the program would go on as if nothing had been said.
     let deaf = if stop == Stop::Once { "" } else { "!" };
-    c.env(
-        "SDC_TEST_HOLD",
-        format!("{place}{deaf}:{}", hooks.display()),
-    );
-    let mut held = match stop {
-        Stop::Closed => Started::in_a_console(&mut c),
-        _ => Started::new(&mut c),
+    let start = match stop {
+        Stop::Closed => Started::in_a_console,
+        _ => Started::new,
     };
-    reached(&hooks);
+    let mut held = held(&p, &format!("{place}{deaf}"), start);
     match stop {
         Stop::Once => held.ctrl_break(),
         Stop::Twice => {
@@ -156,6 +162,17 @@ stops! {
     sdc_killed_before_the_json_files: "finish", Killed, |f| f.ends_with(".dds");
     the_console_closed_before_the_textures: "convert", Closed, |_| false;
     the_console_closed_before_the_json_files: "finish", Closed, |f| f.ends_with(".dds");
+}
+
+/// Everything is written, recorded and checked by then (PX35). Catches a finished export that is called cancelled.
+#[test]
+fn a_ctrl_break_after_the_end_changes_nothing() {
+    let p = pair();
+    let mut held = held(&p, "result", Started::new);
+    held.ctrl_break();
+    let r = result(held.gone_within(SOON));
+    assert_eq!((r.exit_code, &r.message), (0, &None), "{r:#?}");
+    p.same();
 }
 
 /// `sdc` is killed each time another file is there, so files are being written then. A DDS file whose record the kill cut off
