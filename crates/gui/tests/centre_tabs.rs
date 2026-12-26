@@ -536,7 +536,8 @@ fn assert_saved(h: &H, how: &str) {
 /// one Undo step. Catches a Save that looks at the main window's focus only.
 #[test]
 fn the_main_window_saves_what_is_typed_in_a_popped_out_view() {
-    let ways: [(&str, fn(&mut H)); 4] = [
+    type Way = (&'static str, fn(&mut H));
+    let ways: [Way; 4] = [
         ("Save", |h| h.get_by_label("Save").click()),
         ("Save by AccessKit", |h| {
             h.get_by_label("Save").click_accesskit()
