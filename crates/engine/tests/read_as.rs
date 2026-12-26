@@ -3,7 +3,7 @@ use engine::api::*;
 use engine::codes::Code;
 use engine::config::{Subtype, Target};
 use engine::events::*;
-use engine::policy::ResolvedJob;
+use engine::policy::{AcceptSuggestions, ResolvedJob};
 use image::{ImageBuffer, Rgb};
 use std::path::Path;
 use std::sync::Arc;
@@ -284,9 +284,42 @@ fn an_alias_spelled_with_empty_parts_is_the_plain_name() {
         assert!(p.skipped.is_empty(), "{alias}: {:?}", p.skipped);
         assert!(slash(&job(&p, "out/armor/wall.dds").input).ends_with("in/armor/wall.png"));
         job(&p, "out/armor/other.dds");
+        let own = [
+            ("armor/other.dds", "in/armor/other.png"),
+            ("armor/wall.dds", "in/armor/wall.png"),
+        ];
+        assert_eq!(
+            written(&d),
+            own.map(|(o, s)| (o.into(), s.into())),
+            "{alias}"
+        );
     }
     let d = fixture("[inputs.\"armor/other.png\"]\nas = \"clutter//./new.png\"\n");
     let (p, events) = plan_events(req(&d));
     assert!(warnings(&events, Code::InAliasInvalid).is_empty());
     assert_eq!(job(&p, "out/clutter/new.dds").game_path, "clutter/new.png");
+    let renamed = ("clutter/new.dds".into(), "in/armor/other.png".into());
+    assert!(written(&d).contains(&renamed), "{:?}", written(&d));
+}
+
+/// Exports `d` and gives each file written there with the source its record names, but for the file without a type. A
+/// record whose file is missing or has other bytes fails.
+fn written(d: &TempDir) -> Vec<(String, String)> {
+    let mut r = req(d);
+    r.accept = AcceptSuggestions::High;
+    let out = r.output_root.clone();
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    let plan = engine.plan(r, &rep, &cancel).unwrap();
+    engine.run(plan, &rep, &cancel).unwrap();
+    let root = slash(d.path()) + "/";
+    let records = engine::manifest::Manifest::at(&out).read().unwrap();
+    let files = records.values().map(|e| {
+        let bytes = std::fs::read(out.join(&e.output)).unwrap();
+        let sha = engine::publish::sha256_hex(&bytes);
+        assert_eq!(e.output_sha256, Some(sha), "{}", e.output);
+        let source = e.raw["source"].as_str().unwrap();
+        (e.output.clone(), source.replace(&root, ""))
+    });
+    files.filter(|(o, _)| !o.contains("wallnormal")).collect()
 }

@@ -3,9 +3,12 @@ use engine::api::*;
 use engine::codes::Code;
 use engine::config::Target;
 use engine::events::*;
+use engine::overrides::parse_set;
+use engine::policy::AcceptSuggestions;
 use engine::sets::*;
 use image::{ImageBuffer, Luma, Rgb};
 use std::path::Path;
+use std::sync::Arc;
 use tempfile::TempDir;
 
 fn rgb(dir: &Path, rel: &str, c: [u8; 3]) {
@@ -351,15 +354,40 @@ fn an_output_path_is_for_the_file_of_that_exact_name() {
         assert!(o.iter().any(|x| x.ends_with(tail)), "{tail}: {o:?}");
     }
     r.output_paths = to("landscape/rock02_n");
-    let (p, _) = plan_events(r);
+    let (p, _) = plan_events(r.clone());
     let o = outputs(&p);
     assert!(!o.iter().any(|x| x.ends_with("/rock02_n.dds")), "{o:?}");
-    let moved = "out/textures/pbr/landscape/rock01_n.dds";
-    let sent = (p.jobs.iter()).filter(|j| j.input.ends_with("landscape/rock02_n.png"));
-    let sent: Vec<_> = sent
-        .map(|j| j.output.to_string_lossy().replace('\\', "/"))
-        .collect();
-    assert!(sent.len() == 1 && sent[0].ends_with(moved), "{sent:?}");
+    let moved = "textures/pbr/landscape/rock01_n.dds";
+    assert_eq!(written(r.clone(), "landscape/rock02_n.png"), [moved]);
+    r.output_paths = to("landscape/Rock01_n.png");
+    assert_eq!(written(r.clone(), "landscape/rock01_n.png"), [moved]);
+    let other = "landscape/rock01_n.png.png";
+    r.overrides = vec![parse_set(&format!("file:**/{other}.subtype=normal")).unwrap()];
+    assert_eq!(written(r, other), ["landscape/rock01_n.png.dds"]);
+}
+
+/// Exports `r` and gives the files that its records say were written from `source`, each of which is there with the bytes
+/// recorded.
+fn written(mut r: BatchRequest, source: &str) -> Vec<String> {
+    r.accept = AcceptSuggestions::High;
+    r.on_existing = OnExisting::Overwrite;
+    let out = r.output_root.clone();
+    std::fs::remove_dir_all(&out).ok();
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
+    let plan = engine.plan(r, &rep, &cancel).unwrap();
+    engine.run(plan, &rep, &cancel).unwrap();
+    let records = engine::manifest::Manifest::at(&out).read().unwrap();
+    let from = |e: &&engine::manifest::ManifestEntry| {
+        (e.raw["source"].as_str()).is_some_and(|s| s.ends_with(source))
+    };
+    let mine = records.values().filter(from).map(|e| {
+        let bytes = std::fs::read(out.join(&e.output)).unwrap();
+        let sha = engine::publish::sha256_hex(&bytes);
+        assert_eq!(e.output_sha256, Some(sha), "{}", e.output);
+        e.output.clone()
+    });
+    mine.collect()
 }
 
 /// Audit 2026-10-14 finding 4: a packed output path equal to another job's output is a duplicate, not two jobs
