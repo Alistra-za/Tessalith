@@ -180,38 +180,53 @@ fn take_out(doc: &mut toml_edit::DocumentMut, up: &str, key: &str) {
     let Some(t) = table(doc, up) else {
         return;
     };
-    let above = t.key(key).and_then(|k| k.leaf_decor().prefix()?.as_str());
-    let noted = above.is_some_and(|a| a.contains('#'))
-        || match t.get(key) {
-            Some(Item::Value(v)) => v.to_string().contains('#'),
-            other => other.is_some(),
-        };
-    if !noted {
+    if !noted(t, key) {
         t.remove(key);
         return;
     }
-    // `set_value` gathers the comments in it above the key, so its own line is all that is left to cut from the text.
-    let mut mark = "taken out".to_owned();
-    while doc.to_string().contains(&mark) {
-        mark.push('_');
-    }
+    let mark = free_mark(doc);
     let Some(t) = table(doc, up) else {
         return;
     };
     set_value(t, key, Value::from(mark.as_str()));
-    let text = doc.to_string();
-    let cut = text.split_once(&format!("\"{mark}\"")).map(|(a, b)| {
-        let above = &a[..a.rfind('\n').map_or(0, |i| i + 1)];
-        let (beside, below) = b.split_at(b.find('\n').map_or(b.len(), |i| i + 1));
-        let beside = beside.trim_start();
-        format!("{above}{beside}{below}")
-    });
-    match cut.and_then(|c| c.parse().ok()) {
+    match cut_marked(doc, &mark) {
         Some(cut) => *doc = cut,
         None => {
             table(doc, up).and_then(|t| t.remove(key));
         }
     }
+}
+
+/// Whether a comment can stand above, beside or in `key` of `t`.
+fn noted(t: &dyn TableLike, key: &str) -> bool {
+    let above = t.key(key).and_then(|k| k.leaf_decor().prefix()?.as_str());
+    above.is_some_and(|a| a.contains('#'))
+        || match t.get(key) {
+            Some(Item::Value(v)) => v.to_string().contains('#'),
+            other => other.is_some(),
+        }
+}
+
+/// A text that `doc` doesn't have, for `cut_marked`.
+fn free_mark(doc: &toml_edit::DocumentMut) -> String {
+    let text = doc.to_string();
+    let mut mark = "taken out".to_owned();
+    while text.contains(&mark) {
+        mark.push('_');
+    }
+    mark
+}
+
+/// `doc` without the settings that hold `mark`, each on a line of its own. `set_value` has gathered the comments in what
+/// stood there above the key, so that line is all there is to cut, but for the comment beside it.
+fn cut_marked(doc: &toml_edit::DocumentMut, mark: &str) -> Option<toml_edit::DocumentMut> {
+    let mut text = doc.to_string();
+    while let Some((a, b)) = text.split_once(&format!("\"{mark}\"")) {
+        let above = &a[..a.rfind('\n').map_or(0, |i| i + 1)];
+        let (beside, below) = b.split_at(b.find('\n').map_or(b.len(), |i| i + 1));
+        text = format!("{above}{}{below}", beside.trim_start());
+    }
+    text.parse().ok()
 }
 
 /// A hash table as the document stores it (`None`: an empty table is removed).
@@ -3841,30 +3856,30 @@ impl SetsDoc {
             return;
         }
         self.add_cs_block(id, t.kind);
+        let before = self.f.doc.clone();
+        let mark = free_mark(&before);
         let tbl = self.table_mut(id);
         let shared = cs_pbr::SHARED_FIELDS.into_iter();
         let shared: Vec<&str> = shared
             .filter(|f| t.kind == Kind::Txst && mato_follows(tbl, f))
             .collect();
-        let mato = tbl.get_mut(Kind::Mato.key());
-        if let Some(b) = mato.and_then(Item::as_table_like_mut) {
-            for f in shared {
-                put_field(b, f, t.values.get(f));
-            }
-        }
-        let Some(b) = sub_table(tbl, t.kind.key(), || Item::Table(Table::new())) else {
+        let block = tbl.get_mut(t.kind.key());
+        let Some(block) = block.filter(|b| b.is_table_like()) else {
             return;
         };
         for f in fields(t.kind) {
             if !t.values.contains_key(f.name) {
-                put_field(b, f.name, None);
+                put_field(block, f.name, None, &mark);
             }
         }
         for (k, v) in &t.values {
             if field(t.kind, k).is_some() {
-                put_field(b, k, Some(v));
+                put_field(block, k, Some(v), &mark);
             }
         }
+        let Some(b) = block.as_table_like_mut() else {
+            return;
+        };
         set_value(b, "template", Value::from(t.name.as_str()));
         if strings(b.get("edids")).is_empty() {
             let mut arr = Array::new();
@@ -3873,6 +3888,13 @@ impl SetsDoc {
             }
             set_value(b, "edids", Value::Array(arr));
         }
+        if let Some(mato) = tbl.get_mut(Kind::Mato.key()) {
+            for f in shared {
+                put_field(mato, f, t.values.get(f), &mark);
+            }
+        }
+        // Each mark stands on a line of its own, so the rest always parses.
+        self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or(before);
         self.f.touch();
     }
 }
@@ -3994,47 +4016,54 @@ fn mato_follows(t: &Table, field: &str) -> bool {
         && usable(&mato)
 }
 
-/// Block `b` takes the template's value `v` of its known field `name`, or loses the field with `None`. Of a glint table only
-/// the members CS reads change; the others are the user's (Note RS6).
-fn put_field(b: &mut dyn TableLike, name: &str, v: Option<&Json>) {
+/// `key` goes from the table `item`, and its comments stay: at once from an inline table; else it holds `mark` until
+/// `cut_marked`, when there are any.
+fn drop_key(item: &mut Item, key: &str, mark: &str) {
+    if let Some(t) = item.as_inline_table_mut() {
+        remove_key(t, key);
+    } else if let Some(t) = item.as_table_like_mut() {
+        if noted(t, key) {
+            set_value(t, key, mark.into());
+        } else {
+            t.remove(key);
+        }
+    }
+}
+
+/// `block` takes the template's value `v` of its known field `name`, or loses the field with `None`. Of a glint table only
+/// the members CS reads change; the others and the comments are the user's (Note RS6). `mark`: as for `drop_key`.
+fn put_field(block: &mut Item, name: &str, v: Option<&Json>, mark: &str) {
     let known = |k: &str| k == "enabled" || cs_pbr::GLINT_FIELDS.iter().any(|g| g.name == k);
     let glint = field(Kind::Txst, name).is_some_and(|f| f.kind == cs_pbr::FieldKind::Glint);
-    let item = b.get_mut(name).filter(|i| glint && i.is_table_like());
-    let Some(item) = item else {
-        if glint || v.is_none() {
-            b.remove(name);
+    let stored = block.get(name).and_then(Item::as_table_like);
+    let stored = stored.filter(|_| glint).into_iter().flat_map(|t| t.iter());
+    let stored: Vec<String> = stored.map(|(k, _)| k.to_string()).collect();
+    let Some(v) = v else {
+        if stored.iter().all(|k| known(k)) {
+            return drop_key(block, name, mark);
         }
-        if let Some(v) = v {
-            write_json(b, name, v);
-        }
+        let known = stored.iter().filter(|k| known(k));
+        return known.for_each(|k| drop_key(&mut block[name], k, mark));
+    };
+    let new = |k: &str| v.get(k).is_some();
+    for k in stored.iter().filter(|k| known(k) && !new(k)) {
+        drop_key(&mut block[name], k, mark);
+    }
+    let Some(b) = block.as_table_like_mut() else {
         return;
     };
-    let new = v.and_then(Json::as_object);
-    let stored = item.as_table_like().into_iter().flat_map(|t| t.iter());
-    let gone: Vec<String> = stored
-        .map(|(k, _)| k.to_string())
-        .filter(|k| known(k) && !new.is_some_and(|n| n.contains_key(k)))
-        .collect();
-    for k in &gone {
-        match item.as_inline_table_mut() {
-            Some(t) => {
-                remove_key(t, k);
-            }
-            None => {
-                item.as_table_like_mut().and_then(|t| t.remove(k));
-            }
-        }
+    if glint && b.get(name).is_some_and(|i| !i.is_table_like()) {
+        // A member can't go into a plain value; this one keeps its comment.
+        set_value(b, name, toml_edit::InlineTable::new().into());
     }
-    let Some(t) = item.as_table_like_mut() else {
+    let Some(new) = v.as_object() else {
+        write_json(b, name, v);
         return;
     };
-    for (k, x) in new.into_iter().flatten() {
-        if known(k) || !t.contains_key(k) {
-            write_path(t, k, Some(x.clone()));
+    for (k, x) in new {
+        if known(k) || !stored.contains(k) {
+            write_json(b, &format!("{name}.{k}"), x);
         }
-    }
-    if t.is_empty() {
-        b.remove(name);
     }
 }
 

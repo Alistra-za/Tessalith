@@ -1346,6 +1346,9 @@ fn a_glint_edit_reaches_the_material_object_that_follows() {
     }
 }
 
+const ODD_GLINT: &str =
+    "[sets.cs_txst]\nedids = []\nglintParameters = 7 # odd\n# scale\nroughnessScale = 0.5 # half\n";
+
 /// Catches a template that drops what Tessalith doesn't know of `glintParameters`, or the comments there, in the block it
 /// is applied to and in the material object that follows it.
 #[test]
@@ -1385,6 +1388,30 @@ fn a_template_keeps_the_unknown_glint_members_and_comments() {
         (
             tables("# on\nenabled = false # why\n# later\nfuture = 7 # x\n"),
             tables("# on\nenabled = true # why\n# later\nfuture = 7 # x\nscreenSpaceScale = 4.0\n"),
+            glint.clone(),
+        ),
+        (
+            tables("# snow\nlogMicrofacetDensity = 9.0 # note\nfuture = 7\n"),
+            tables("# snow\n# note\nfuture = 7\nenabled = true\nscreenSpaceScale = 4.0\n"),
+            glint.clone(),
+        ),
+        (
+            inline("{ enabled = true }"),
+            inline("X").replace("glintParameters = X ", ""),
+            json!({"specularLevel": 0.5}),
+        ),
+        (
+            inline("{ enabled = true }")
+                .replace("glintParameters = ", "glintParameters.enabled = ")
+                .replace("{ enabled = true }", "true"),
+            inline("X").replace("glintParameters = X ", ""),
+            json!({"specularLevel": 0.5}),
+        ),
+        (
+            format!("[[sets]]\nid = \"a/x\"\n{ODD_GLINT}[sets.cs_mato]\nedids = []\n"),
+            format!("[[sets]]\nid = \"a/x\"\n{ODD_GLINT}[sets.cs_mato]\nedids = []\n")
+                .replace("= 7", "= { enabled = true, screenSpaceScale = 4.0 }")
+                .replace("# scale\nroughnessScale = 0.5 #", "# scale\n#"),
             glint.clone(),
         ),
     ] {
