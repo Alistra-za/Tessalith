@@ -212,7 +212,17 @@ impl TomlFile {
             let (path, why) = (self.path.display(), NotWrittenReason::Link);
             return Some(SaveError::Io(format!("{path} {why}")));
         }
-        match std::fs::OpenOptions::new().write(true).open(&self.path) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // A save moves the new file over this one, which takes the right to delete it.
+            const GENERIC_WRITE: u32 = 0x4000_0000;
+            const DELETE: u32 = 0x0001_0000;
+            options.access_mode(GENERIC_WRITE | DELETE);
+        }
+        match options.open(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(write_error(&self.path, e)),
             _ => None,
         }

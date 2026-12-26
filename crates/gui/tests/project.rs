@@ -1,5 +1,7 @@
+use crate::support::{flat_fixture, idle};
 use engine::codes::Code;
 use engine::config::Target;
+use sdc_gui::model::AppModel;
 use sdc_gui::project::*;
 use serde_json::json;
 
@@ -705,4 +707,43 @@ fn an_extension_less_hand_written_key_is_found_and_reused() {
     assert_eq!(files.len(), 1, "no twin table");
     doc.remove_file_entry("landscape/rock01_n.png");
     assert!(doc.file_keys().is_empty());
+}
+
+/// Another program lets `sdc-project.toml` be written but not replaced. Catches a save of a rename that has written the new
+/// names to `sdc.toml` when it finds that out, with the settings still under the old ids.
+#[cfg(windows)]
+#[test]
+fn a_rename_is_not_saved_by_half_beside_a_file_that_cannot_be_replaced() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_WRITE: u32 = 3;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["x.png"], "");
+    let step = |m: &mut AppModel, name: &str, shader| {
+        m.edit_docs("rename", None, true, |p, s| {
+            p.set_read_as("x.png", Some(name));
+            s.set_shader("x", Some(shader));
+        });
+        idle(m);
+    };
+    step(&mut m, "y.png", engine::shader::Shader::Default);
+    m.save().unwrap();
+    step(&mut m, "z.png", engine::shader::Shader::Pbr);
+    let files = ["sdc.toml", "sdc-project.toml"].map(|f| d.path().join(f));
+    let on_disk = || {
+        files
+            .each_ref()
+            .map(|f| std::fs::read_to_string(f).unwrap())
+    };
+    let before = on_disk();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(READ_WRITE)
+        .open(&files[1])
+        .unwrap();
+    assert!(m.save().is_err());
+    assert_eq!(on_disk(), before);
+    drop(held);
+    m.dialog = None;
+    m.save().unwrap();
+    assert!(on_disk()[0].contains("z.png"));
 }
