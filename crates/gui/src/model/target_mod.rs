@@ -60,20 +60,25 @@ impl FileBase {
         self.slots.values().chain(self.more.iter().map(|(_, p)| p))
     }
 
-    /// The file for a set's own map in slot `n` that is named `name`: the one with the same ending.
+    /// The file for a set's own map in slot `n` that is named `name`: the one with the same ending, else one whose ending
+    /// means the same.
     pub(super) fn like(&self, n: u8, name: &str) -> Option<&String> {
-        let one = self.slots.iter().map(|(n, p)| (*n, p));
-        let mut of_slot = one.chain(self.more.iter().map(|(n, p)| (*n, p)));
-        let same = |(of, p): &(u8, &String)| *of == n && ending(p) == ending(name);
-        of_slot.find(same).map(|(_, p)| p)
+        let more = self.more.iter().filter(|(of, _)| *of == n);
+        let of_slot = self.slots.get(&n).into_iter().chain(more.map(|(_, p)| p));
+        let find = |of: fn(&str) -> Option<String>| of_slot.clone().find(|p| of(p) == of(name));
+        find(ending).or_else(|| find(meaning))
     }
 }
 
-/// The suffix of the texture `path`; `_crn` is the coat normal `_cnr` under another name.
+/// The suffix of the texture `path`.
 fn ending(path: &str) -> Option<String> {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let suffix = engine::group::split_suffix(strip_dds(name)).1;
-    suffix.map(|s| if s == "crn" { "cnr".into() } else { s })
+    engine::group::split_suffix(strip_dds(name)).1
+}
+
+/// `ending`, where `_crn` is the coat normal `_cnr` under another name.
+fn meaning(path: &str) -> Option<String> {
+    ending(path).map(|s| if s == "crn" { "cnr".into() } else { s })
 }
 
 /// The 1-based lighting slot a file suffix (as `engine::group::split_suffix` returns it) belongs to.

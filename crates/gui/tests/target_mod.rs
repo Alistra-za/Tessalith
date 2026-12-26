@@ -1,5 +1,5 @@
 use crate::support;
-use engine::config::{GreenConvention, Subtype};
+use engine::config::{GreenConvention, Subtype, Target};
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::cs_skin_json::fnv1a64;
 use sdc_gui::model::{Answer, AppModel};
@@ -720,18 +720,27 @@ fn target_replaces_lists_the_files_the_target_already_ships() {
 
 /// A vanilla set `rock` of `tails` in `textures/arch`, opened at `textures/<below>`: its id.
 fn rock_at(dir: &Path, below: &str, tails: &[(&str, Subtype)]) -> (AppModel, String) {
+    rock_for(Target::Vanilla, dir, below, tails)
+}
+
+fn rock_for(
+    target: Target,
+    dir: &Path,
+    below: &str,
+    tails: &[(&str, Subtype)],
+) -> (AppModel, String) {
     let r = dir.join("textures/arch");
     std::fs::create_dir_all(&r).unwrap();
     for (tail, _) in tails {
         png(&r, &format!("rock{tail}.png"), [128, 128, 255]);
     }
     let mut m = opened_as_the_app(dir.join("textures").join(below), dir.join("export"));
-    m.set_target(engine::config::Target::Vanilla);
+    m.set_target(target);
     let at = if below.is_empty() { "arch/" } else { "" };
     for (tail, st) in tails {
         let key = format!("{at}rock{tail}.png");
         m.decide(&key, Answer::Subtype(*st));
-        if *st == Subtype::Normal {
+        if matches!(st, Subtype::Normal | Subtype::CoatNormal) {
             m.decide(&key, Answer::Green(GreenConvention::Directx));
         }
     }
@@ -811,17 +820,35 @@ fn a_map_goes_to_the_targets_file_with_its_own_ending() {
     }
 }
 
-/// `_crn` is another name of the coat normal, slot 7: such a file of the target is listed, and one of the set takes its place.
+/// `_cnr` and `_crn` name one kind of map, the coat normal. A set's own goes to the target's file with that very ending,
+/// else to the one with the other.
 #[test]
-fn a_target_file_named_crn_is_a_coat_normal() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = plain(d.path());
-    let b = "textures/a/x";
-    let names = ["", "_crn", "_f"].map(|t| format!("{b}{t}.dds"));
-    choose_target(&mut m, d.path(), &names.each_ref().map(|n| &**n));
-    let files = &m.target().unwrap().files;
-    let listed = |n: &String| files[0].paths().any(|p| p == n);
-    assert!(files.len() == 1 && names.iter().all(listed), "{files:?}");
+fn a_coat_normal_goes_to_the_targets_coat_normal() {
+    const CNR: &str = "textures/x/body_cnr.dds";
+    const CRN: &str = "textures/x/body_crn.dds";
+    for (tail, coats, to) in [
+        ("_cnr", &[CNR, CRN][..], CNR),
+        ("_crn", &[CNR, CRN], CRN),
+        ("_cnr", &[CRN], CRN),
+        ("_crn", &[CNR], CNR),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let tails = [("", Subtype::Diffuse), (tail, Subtype::CoatNormal)];
+        let (mut m, id) = rock_for(Target::Cs, d.path(), "", &tails);
+        // Of slot 7 too, and with a shorter name.
+        let others = ["textures/x/body.dds", "textures/x/body_f.dds"];
+        choose_target(&mut m, d.path(), &[&others, coats].concat());
+        let files = m.target().unwrap().files.clone();
+        assert_eq!(files.len(), 1, "{files:?}");
+        m.map_target(&id, TargetPick::Files(files[0].clone()))
+            .unwrap();
+        idle(&mut m);
+        let want = [others[0], to];
+        assert_eq!(replaced(&m, &id), want, "{tail} on {coats:?}");
+        let mut dds = exported(&mut m);
+        dds.retain(|f| f.ends_with(".dds"));
+        assert_eq!(dds, want, "{tail} on {coats:?}");
+    }
 }
 
 /// The views follow the document revision, not TxstMap fields: two bases with equal slots are two mappings.
