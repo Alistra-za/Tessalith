@@ -1146,6 +1146,32 @@ fn the_environment_vote_is_the_one_at_the_outputs_place() {
     }
 }
 
+/// A set whose base name ends like an exporter's suffix keeps it whole in the `_m`.
+#[test]
+fn a_derived_m_loses_only_the_suffix_of_its_own_source() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let at = |tail: &str| inputs.join(format!("textures/pbr/arm/iron_metal{tail}.png"));
+    png(&at("_basecolor"), 16, 16, [200, 200, 200, 255]);
+    png(&at("_n"), 16, 16, [128, 128, 255, 255]);
+    png(&at("_rmaos"), 16, 16, [128, 255, 255, 255]);
+    for no_albedo in [false, true] {
+        let (p, _) = cs_then(DeriveMode::Cm, &inputs, d.path(), |_, d| {
+            if let Some(d) = d.filter(|_| no_albedo) {
+                d.sets[0].albedo = None;
+            }
+        });
+        let made: Vec<String> = (p.jobs.iter())
+            .map(|j| slash(j.output.strip_prefix(&p.request.output_root).unwrap()))
+            .collect();
+        assert_eq!(
+            made,
+            ["textures/arm/iron_metal_m.dds"],
+            "no albedo {no_albedo}"
+        );
+    }
+}
+
 /// Explicit paths under `textures/pbr` whose sources are elsewhere lose that folder as mirrored ones do. A texture that is
 /// at the place already is kept, and the set says what it could not write.
 #[test]

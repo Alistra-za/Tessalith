@@ -18,7 +18,7 @@ use crate::manifest::slash;
 use crate::pack::assemble::{check_file_sizes, PackError};
 use crate::pack::file_name as name;
 use crate::pack::plan::{
-    recipe_error_job, resized_warning, size_mismatch_warning, virtual_input_as, virtual_stem_as,
+    recipe_error_job, resized_warning, size_mismatch_warning, virtual_input_as,
 };
 use crate::pack::ChannelSource;
 use crate::policy::{
@@ -451,6 +451,15 @@ pub fn plan_derived(
             }
         }
 
+        // The anchor's name without its own suffix. What else that ends in is the set's name (`iron_metal`).
+        let stem = anchor.output.file_stem().unwrap_or_default();
+        let stem = stem.to_string_lossy();
+        let own = match albedo {
+            Some(_) => &["d"][..],
+            None => &["n", "msn"],
+        };
+        let base = own.iter().find_map(|s| crate::group::cut_tail(&stem, s));
+        let base = base.unwrap_or(&stem);
         let first_cand = out.candidates.len();
         let any = !kinds.is_empty();
         for kind in kinds {
@@ -461,8 +470,7 @@ pub fn plan_derived(
                 CmM | EnvM => {
                     let mut m = virtual_input_as(anchor, "m");
                     // Explicit paths can rename the outputs, and the `_m` belongs to the diffuse and the `_n` beside it.
-                    let stem = virtual_stem_as(&anchor.output, "m");
-                    m.output.set_file_name(format!("{stem}.dds"));
+                    m.output.set_file_name(format!("{base}_m.dds"));
                     m
                 }
             };
