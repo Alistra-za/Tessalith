@@ -493,7 +493,7 @@ impl PreviewRenderer {
         };
         let bind = if params.lens == 1 {
             &s.bind_lens
-        } else if pixels_per_texel(s.base.0, params, viewport_px_width) >= 1.0 {
+        } else if sampled_nearest(s.base.0, params, viewport_px_width) {
             &s.bind_nearest
         } else {
             &s.bind_linear
@@ -502,6 +502,11 @@ impl PreviewRenderer {
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
+}
+
+/// Whether a texel covers a screen pixel. A zoom of 1 / `pixels_per_point` (1:1) can come out just under 1.
+fn sampled_nearest(base_width: u32, params: &Params, viewport_px_width: f32) -> bool {
+    pixels_per_texel(base_width, params, viewport_px_width) >= 0.999
 }
 
 /// Screen pixels per texel of the sampled mip: the viewport's width over the texels of that mip it shows.
@@ -620,6 +625,20 @@ mod tests {
         assert_eq!(&b[36..40], &2.0f32.to_le_bytes());
         assert_eq!(&b[40..44], &1u32.to_le_bytes());
         assert_eq!(&b[44..48], &1u32.to_le_bytes());
+    }
+
+    /// 1:1 draws the texels as they are at every screen scale: linear sampling would blur them.
+    #[test]
+    fn one_to_one_samples_nearest_at_every_scale() {
+        for ppp in [1.0f32, 1.1, 1.25, 1.35, 1.5, 1.75, 2.25] {
+            let mut v = crate::model::view::ViewState::default();
+            v.one_to_one(ppp);
+            for px in 300..1200 {
+                let (_, uv_scale) = v.uv_rect([px as f32 / ppp; 2], (1024, 1024));
+                let p = params(0.0, uv_scale[0]);
+                assert!(sampled_nearest(1024, &p, px as f32), "{ppp}: {px} px");
+            }
+        }
     }
 
     #[test]

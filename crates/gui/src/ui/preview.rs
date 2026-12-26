@@ -674,16 +674,24 @@ fn viewports(
     state: &mut PreviewUi,
     key: &str,
 ) -> bool {
-    let half = ((rect.size() - egui::Vec2::splat(GAP)) / 2.0).max(egui::Vec2::splat(1.0));
+    // Whole screen pixels: egui rounds the viewport to them, and a picture stretched to it would not be 1:1.
+    let ppp = ui.pixels_per_point();
+    let whole = |v: egui::Vec2| (v * ppp + egui::Vec2::splat(0.01)).floor() / ppp;
+    let rect = Rect::from_min_max(
+        ((rect.min.to_vec2() * ppp - egui::Vec2::splat(0.01)).ceil() / ppp).to_pos2(),
+        whole(rect.max.to_vec2()).to_pos2(),
+    );
+    let gap = (GAP * ppp).round() / ppp;
+    let half = whole((rect.size() - egui::Vec2::splat(gap)) / 2.0).max(egui::Vec2::splat(1.0));
     let (pane, step) = if half.x >= PANE_MIN || half.y < PANE_LOW {
         (
             egui::vec2(half.x, rect.height()),
-            egui::vec2(half.x + GAP, 0.0),
+            egui::vec2(half.x + gap, 0.0),
         )
     } else {
         (
             egui::vec2(rect.width(), half.y),
-            egui::vec2(0.0, half.y + GAP),
+            egui::vec2(0.0, half.y + gap),
         )
     };
     let left = Rect::from_min_size(rect.min, pane);
@@ -718,7 +726,7 @@ fn viewports(
                 f.1 = true;
             }
             if requests.one_to_one {
-                model.view.one_to_one();
+                model.view.one_to_one(ppp);
             }
         }
         interact(ui, &mut model.view, &responses, size, mip_size);

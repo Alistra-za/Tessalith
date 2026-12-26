@@ -211,3 +211,67 @@ fn stepping_mips_with_the_keys_and_back_keeps_the_zoom() {
     assert_eq!(m.view.mip, 0);
     assert!((m.view.zoom - fitted).abs() < 1e-6, "{}", m.view.zoom);
 }
+
+/// The preview of a planned, encoded colour map as `app.rs` draws it with a renderer (whose pictures kittest leaves
+/// out), in a window of `size` points at `ppp` pixels per point.
+fn pane_harness(
+    d: &std::path::Path,
+    size: [f32; 2],
+    ppp: f32,
+) -> egui_kittest::Harness<'static, sdc_gui::model::AppModel> {
+    use sdc_gui::ui::preview::{draw, GpuStatus, PreviewUi};
+    let mut m = crate::support::opened(d);
+    m.expand("landscape/rock01.png");
+    m.encode_now();
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let gpu = GpuStatus {
+        renderer: true,
+        source: true,
+        encoded: Some(sdc_gui::render::UploadPath::Bc),
+        ..GpuStatus::default()
+    };
+    let mut state = PreviewUi::default();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::Vec2::from(size))
+        .with_pixels_per_point(ppp)
+        .build_ui_state(move |ui, m| draw(ui, m, &mut state, &gpu), m);
+    h.run();
+    h
+}
+
+/// The rects of the pictures drawn: Source, Encoded, then the lens in each.
+fn pictures<S>(h: &egui_kittest::Harness<'_, S>) -> Vec<eframe::egui::Rect> {
+    crate::support::shapes(h)
+        .iter()
+        .filter_map(|s| match s {
+            eframe::egui::Shape::Callback(c) => Some(c.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// 1:1 is one texel per screen pixel at any screen scale, with panes that start and end on a pixel, so no texel is
+/// drawn wider than another.
+#[test]
+fn one_to_one_is_one_texel_per_screen_pixel() {
+    use egui_kittest::kittest::Queryable;
+    for ppp in [1.0, 1.25, 1.5] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = pane_harness(d.path(), [903.0, 601.0], ppp);
+        h.get_by_label("1:1").click();
+        h.run();
+        let v = &h.state().view;
+        assert!((v.zoom * ppp - 1.0).abs() < 1e-6, "{ppp}: {}", v.zoom);
+        for r in pictures(&h) {
+            for edge in [r.min.x, r.min.y, r.max.x, r.max.y].map(|x| x * ppp) {
+                assert!((edge - edge.round()).abs() < 1e-2, "{ppp}: {r:?}");
+            }
+            let (_, scale) = v.uv_rect([r.width(), r.height()], (64, 64));
+            let texels = scale[0] * 64.0;
+            assert!((texels - r.width() * ppp).abs() < 1e-2, "{ppp}: {texels}");
+        }
+    }
+}

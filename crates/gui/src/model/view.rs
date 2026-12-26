@@ -42,7 +42,7 @@ pub struct ViewState {
     pub heatmap: bool,
     /// The absolute mip index.
     pub mip: usize,
-    /// Screen pixels per texel of the shown mip: 1.0 is 1:1.
+    /// Points per texel of the shown mip ([`ViewState::one_to_one`] is one screen pixel).
     pub zoom: f32,
     /// The zoom `set_mip` would have, where the range cut it: stepping back starts from it. None once the user zooms.
     pub uncut_zoom: Option<f32>,
@@ -205,9 +205,9 @@ impl ViewState {
         self.center = [0.5, 0.5];
     }
 
-    /// One screen pixel per texel.
-    pub fn one_to_one(&mut self) {
-        self.zoom = 1.0;
+    /// One screen pixel per texel, on a screen with `pixels_per_point`.
+    pub fn one_to_one(&mut self, pixels_per_point: f32) {
+        self.zoom = 1.0 / pixels_per_point;
         self.uncut_zoom = None;
     }
 

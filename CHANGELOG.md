@@ -165,6 +165,7 @@
 - Fixed: a texture's preview showed a `_flow` or another two-channel map in BC5 or RG8 with a blue channel it doesn't have. Blue is now rebuilt only for normal maps, as the game's shaders do. For a DDS that is kept as it is, its name decides.
 - Fixed: in a texture's preview, **A** and **α-mask** showed an HDR texture with transparency as opaque.
 - Fixed: a texture's preview stayed tiny after you stepped to the smallest mips and back.
+- Fixed: **1:1** in a texture's preview drew the texture too large at a display scale above 100 %. It is one texel per screen pixel now.
 
 ## 3.6.0
 
