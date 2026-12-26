@@ -891,6 +891,38 @@ fn a_lens_over_the_edge_keeps_its_centre() {
         .is_none());
 }
 
+/// 1:1 draws each texel on one pixel, also where the pixel centres lie on the texels' edges: a mip of one texel in the middle
+/// of an even pane, and an even picture in an odd one.
+#[test]
+fn one_to_one_draws_a_texel_once() {
+    use eframe::egui::{pos2, vec2, Rect};
+    let Some(rs) = render_state() else { return };
+    let mut v = sdc_gui::model::view::ViewState::default();
+    v.one_to_one(1.0);
+    for (pane, n) in [(8, 1u32), (6, 1), (7, 1), (7, 2), (7, 4), (5, 4), (8, 4)] {
+        let mut r = PreviewRenderer::new(rs);
+        let rgba: Vec<u8> = (0..n * n)
+            .flat_map(|i| [60 * (i % n) as u8 + 60, 60 * (i / n) as u8 + 60, 0, 255])
+            .collect();
+        assert!(r.set_heatmap(rs, n, n, &rgba));
+        let (uv_offset, uv_scale) = v.uv_rect([pane as f32; 2], (n, n));
+        let p = Params {
+            uv_offset,
+            uv_scale,
+            ..params()
+        };
+        let at = Rect::from_min_size(pos2(0.0, 0.0), vec2(pane as f32, pane as f32));
+        let mut drawn: Vec<_> = draw_in(rs, &r, Slot::Heatmap, p, at)
+            .into_iter()
+            .filter(|p| p[3] != 0)
+            .collect();
+        drawn.sort();
+        let mut want: Vec<[u8; 4]> = rgba.chunks(4).map(|c| c.try_into().unwrap()).collect();
+        want.sort();
+        assert_eq!(drawn, want, "{n} texels in {pane} pixels");
+    }
+}
+
 /// Item 15: tiling repeats the picture over uv −1..2.
 #[test]
 fn tiling_draws_the_neighbouring_copies() {

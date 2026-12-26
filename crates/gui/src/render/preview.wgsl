@@ -66,14 +66,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
     var uv = in.uv;
+    // The same rule as `model::view::tile_uv`.
     if (params.tile == 1u) {
-        // The same rule as `model::view::tile_uv`.
         if (any(uv < vec2<f32>(-1.0)) || any(uv >= vec2<f32>(2.0))) {
             return vec4<f32>(0.0, 0.0, 0.0, 0.0);
         }
         uv = fract(uv);
-    }
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+    } else if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     var c = textureSampleLevel(tex, samp, uv, params.mip);
