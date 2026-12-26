@@ -2003,6 +2003,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                         analysis: None,
                         retype: sdc_gui::model::format_rule::Retype::No,
                         mips: None,
+                        floor_stop: None,
                         ack_off: None,
                     };
                     let mut acts = vec![];

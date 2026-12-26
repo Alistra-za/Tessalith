@@ -231,6 +231,96 @@ fn resize_pick_waits_for_the_plan_then_writes() {
     );
 }
 
+/// `textures/` with one flat square diffuse per (name, side).
+fn squares(dir: &Path, files: &[(&str, u32)]) -> AppModel {
+    let r = dir.join("textures");
+    std::fs::create_dir_all(&r).unwrap();
+    let mut toml = String::new();
+    for (n, side) in files {
+        RgbImage::from_pixel(*side, *side, Rgb([90, 80, 70]))
+            .save(r.join(n))
+            .unwrap();
+        let _ = write!(toml, "\n[files.\"{n}\"]\nsubtype = \"diffuse\"\n");
+    }
+    std::fs::write(r.join("sdc.toml"), toml).unwrap();
+    let mut m = support::opened_as_the_app(r, dir.join("export"));
+    assert!(m.wait_idle(WAIT));
+    m
+}
+
+fn resize(m: &mut AppModel, files: &[&str], mode: &str) {
+    for f in files {
+        m.set_field(f, "resize", serde_json::json!(mode));
+    }
+    assert!(m.wait_idle(WAIT));
+}
+
+/// Note RJ16: a Resize the size floor stops says so on its row, with this texture's numbers. Catches a floor read as
+/// the default (small.png's 64 px), a size that is not under the floor called so (512), and a note on a texture that is
+/// made smaller (1024).
+#[test]
+fn a_resize_the_size_floor_stops_says_why() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = squares(
+        d.path(),
+        &[("small.png", 128), ("at.png", 512), ("big.png", 1024)],
+    );
+    resize(&mut m, &["small.png", "at.png", "big.png"], "quarter");
+    m.select_item("small.png");
+    let mut h = harness(m);
+    h.run();
+    let note = "no effect: 128 px is under the 512 px size floor";
+    let shown = |h: &Harness<'static, AppModel>, t: &str| h.query_all_by_label(t).count() > 0;
+    assert!(shown(&h, note));
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Resize");
+    assert!(!combo.accesskit_node().is_disabled(), "the row stays on");
+    h.state_mut().select_item("at.png");
+    h.run();
+    let half = "no effect: half of 512 px is under the 512 px size floor";
+    assert!(shown(&h, half));
+    h.state_mut().select_item("big.png");
+    h.run();
+    assert_eq!(h.query_all_by_label_contains("no effect: ").count(), 0);
+    let floor = serde_json::json!(64);
+    h.state_mut().set_field("small.png", "resize_floor", floor);
+    assert!(h.state_mut().wait_idle(WAIT));
+    h.state_mut().select_item("small.png");
+    h.run();
+    assert_eq!(h.query_all_by_label_contains("no effect: ").count(), 0);
+}
+
+/// Note RJ16: the bulk panel's Resize row says it when no selected texture gets smaller: the numbers where they are one,
+/// the rule where they differ. Catches a note taken from the active texture alone.
+#[test]
+fn the_bulk_resize_row_says_when_the_floor_stops_every_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        ("a.png", 128),
+        ("b.png", 128),
+        ("c.png", 256),
+        ("d.png", 1024),
+    ];
+    let mut m = squares(d.path(), &files);
+    resize(&mut m, &["a.png", "b.png", "c.png", "d.png"], "half");
+    m.click_item("a.png", false, false);
+    m.click_item("b.png", true, false);
+    let mut h = harness(m);
+    h.run();
+    let count = |h: &Harness<'static, AppModel>, t: &str| h.query_all_by_label_contains(t).count();
+    assert!(count(&h, "no effect: 128 px is under the 512 px size floor") > 0);
+    h.state_mut().click_item("c.png", true, false);
+    h.run();
+    assert!(
+        count(
+            &h,
+            "no effect: the size floor stops it on every selected texture"
+        ) > 0
+    );
+    h.state_mut().click_item("d.png", true, false);
+    h.run();
+    assert_eq!(count(&h, "no effect: "), 0, "d.png gets smaller");
+}
+
 /// Copy settings lists `resize` and `resize_floor` as ticks like any other field.
 #[test]
 fn copy_settings_ticks_resize_and_its_floor() {

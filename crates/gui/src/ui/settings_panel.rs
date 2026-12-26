@@ -1204,6 +1204,8 @@ pub struct Ctx<'a> {
     pub retype: Retype,
     /// The output's level count, as the size line shows it; `None` in the strip and while the size is not known.
     pub mips: Option<u32>,
+    /// Note RJ16: why the size floor keeps this texture's Resize from doing anything.
+    pub floor_stop: Option<&'a str>,
     /// Why an acknowledgement has no table to go to (`AppModel::ack_off`).
     pub ack_off: Option<&'static str>,
 }
@@ -1493,6 +1495,8 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             crate::model::fields::no_effect_reason(&cx.job.profile, f.field)
                 .or_else(|| crate::model::fields::bake_limit_idle(cx.job, f.field, cx.mips))
         {
+            hint_label(ui, reason);
+        } else if let Some(reason) = cx.floor_stop.filter(|_| f.field == "resize") {
             hint_label(ui, reason);
         } else if cx.alpha_asked && f.field == "alpha.policy" {
             hint_label(ui, "proposed: confirm above");
@@ -2081,6 +2085,8 @@ pub fn first_screen_problems(
 struct PanelCache {
     views: Vec<FieldView>,
     summaries: Vec<(PanelGroup, GroupSummary)>,
+    /// `AppModel::floor_stop_text`.
+    floor_stop: Option<String>,
 }
 
 /// A cache slot's inputs beside its value (rule 9.1): the drawn key and `AppModel::panel_cache_inputs`.
@@ -2103,7 +2109,7 @@ fn slot_id(cache: &'static str, surface: Surface) -> egui::Id {
 }
 
 /// The views and summaries of `key`'s panel, kept in one slot per `Surface` and rebuilt only when the drawn key or
-/// one of `AppModel::panel_cache_inputs` moves. A hit clones one `Arc` and compares a `String` with a `&str` and six
+/// one of `AppModel::panel_cache_inputs` moves. A hit clones one `Arc` and compares a `String` with a `&str` and
 /// plain values: no allocation.
 fn panel_cache(
     ctx: &egui::Context,
@@ -2141,7 +2147,7 @@ fn panel_cache(
         .any(Option::is_some)
         .then(|| lines.each_ref().map(|l| l.as_deref().unwrap_or("")));
     let extra = SummaryExtra { channels };
-    let summaries = PanelGroup::ALL
+    let mut summaries: Vec<_> = PanelGroup::ALL
         .into_iter()
         .map(|g| {
             (
@@ -2150,6 +2156,11 @@ fn panel_cache(
             )
         })
         .collect();
+    let floor_stop = model.floor_stop_text(job);
+    let size = summaries.iter_mut().find(|(g, _)| *g == PanelGroup::Size);
+    if let (Some(why), Some((_, s))) = (&floor_stop, size.filter(|(_, s)| !s.all_locked)) {
+        s.text.clone_from(why);
+    }
     // After the summaries, which leave a locked row out: the bake still runs.
     let wait = model.type_wait(&model.dirty_folded(), key);
     for v in views.iter_mut().filter(own) {
@@ -2159,7 +2170,11 @@ fn panel_cache(
         // A locked row keeps its ↺, which would edit by the old type too.
         v.edited &= !bake || wait.is_none();
     }
-    let cache = Arc::new(PanelCache { views, summaries });
+    let cache = Arc::new(PanelCache {
+        views,
+        summaries,
+        floor_stop,
+    });
     let slot = Arc::new(PanelSlot {
         key: key.to_owned(),
         inputs,
@@ -3021,6 +3036,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 analysis: model.item(key).and_then(|i| i.analysis.as_deref()),
                 retype: model.retype_for(key),
                 mips: size.flatten().map(|s| s.mips),
+                floor_stop: pc.floor_stop.as_deref(),
                 ack_off: model.item(key).and_then(|i| model.ack_off(i)),
             };
             match &status {

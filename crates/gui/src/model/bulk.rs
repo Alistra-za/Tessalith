@@ -57,9 +57,9 @@ pub(super) type LinkRowsKey = (bool, u64, Option<u64>, u64, u64, bool);
 /// The rows of a slot menu that link to a file: other sets', this set's own.
 pub type LinkRows = (Vec<MenuEntry>, Vec<MenuEntry>);
 
-/// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision and
-/// whether a plan is in flight.
-pub(crate) type PanelInputs = (u64, u64, u64, engine::config::Target, u64, bool);
+/// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision,
+/// whether a plan is in flight, and the revision of the source sizes (Note RJ16).
+pub(crate) type PanelInputs = (u64, u64, u64, engine::config::Target, u64, bool, u64);
 
 type CacheInputs = (
     MultiSelection,
@@ -71,6 +71,7 @@ type CacheInputs = (
     engine::config::Target,
     u64,
     bool,
+    u64,
 );
 
 /// What `bulk_view` computed and what it was computed from: the multi-selection and active entry, the picked kind,
@@ -2376,6 +2377,7 @@ impl AppModel {
             // Note FB3: an edit changes the document before the plan lands, and the view reads the document then.
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
+            self.sizes_rev(),
         )
     }
 
@@ -2391,6 +2393,7 @@ impl AppModel {
             && inputs.6 == self.target
             && inputs.7 == self.project.as_ref().map_or(0, |p| p.rev())
             && inputs.8 == self.planning.is_some()
+            && inputs.9 == self.sizes_rev()
     }
 
     /// The model-wide inputs the single panel's cache reads (`settings_panel::panel_cache`), beside the drawn key: the
@@ -2404,6 +2407,7 @@ impl AppModel {
             self.target,
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
+            self.sizes_rev(),
         )
     }
 
@@ -2429,7 +2433,7 @@ impl AppModel {
             }
         }
         let keys = self.bulk_targets();
-        let rows = bulk_fields(self, &keys);
+        let mut rows = bulk_fields(self, &keys);
         let sets = self.selected_sets();
         let chips = if sets.len() >= 2 {
             kind_chips(self, &sets)
@@ -2451,16 +2455,35 @@ impl AppModel {
         let job = self.bulk_job(&keys);
         // TPC-T7-1: Resize has no effect only when every texture it applies to says so, whichever one is active.
         let locked = locked_items(self);
-        let mut applying = keys
+        let applying: Vec<&ResolvedJob> = keys
             .iter()
             .filter(|k| !locked.contains_key(*k))
-            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()));
-        let size_no_effect = applying.next().and_then(|first| {
+            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()))
+            .collect();
+        let size_no_effect = applying.split_first().and_then(|(first, rest)| {
             let why = no_effect_reason(&first.profile, "resize")?;
-            applying
+            rest.iter()
                 .all(|j| no_effect_reason(&j.profile, "resize") == Some(why))
                 .then_some(why)
         });
+        // Note RJ16: likewise the size floor, with the numbers where they are one.
+        let floor_stops = applying.split_first().and_then(|(first, rest)| {
+            let stop = self.floor_stop(first)?;
+            let mut one = true;
+            for j in rest {
+                one &= self.floor_stop(j)? == stop;
+            }
+            Some(if one {
+                super::out_size::floor_text(stop)
+            } else {
+                "no effect: the size floor stops it on every selected texture".to_string()
+            })
+        });
+        if let (Some(why), Some(r)) = (&floor_stops, rows.iter_mut().find(|r| r.field == "resize"))
+        {
+            r.hover = format!("{why}\n{}", r.hover);
+        }
+        let size_no_effect = floor_stops.as_deref().or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
             BULK_GROUPS
                 .into_iter()

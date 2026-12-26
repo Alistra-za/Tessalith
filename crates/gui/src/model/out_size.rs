@@ -4,7 +4,7 @@
 use super::file_tables::{FileTables, Off};
 use crate::model::AppModel;
 use crate::project::ProjectDoc;
-use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo};
+use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo, Subtype};
 use engine::dds::{resolve_header, ResolvedHeader};
 use engine::policy::ResolvedJob;
 use std::collections::HashMap;
@@ -234,6 +234,16 @@ impl SizeCache {
     }
 }
 
+/// Note RJ16: a `resize` that the size floor stops before its first halving: the longer side it would halve, and the
+/// floor.
+pub(super) type FloorStop = (u32, u32);
+
+/// A floor stop in words, shown in place of the Resize row's provenance.
+pub(super) fn floor_text((side, floor): FloorStop) -> String {
+    let half = if side < floor { "" } else { "half of " };
+    format!("no effect: {half}{side} px is under the {floor} px size floor")
+}
+
 /// The fields a slot row's size pick writes and its reset clears (Note PA4).
 pub(super) const SIZE_FIELDS: [&str; 2] = ["resize", "resize_relative_to"];
 
@@ -281,6 +291,33 @@ impl AppModel {
         p.resize = mode;
         let e = estimate_job(dims, &p, job.cube.as_ref());
         Some((e.width, e.height))
+    }
+
+    /// Note RJ16: how the size floor keeps `job`'s `resize` from doing anything, as `resize::target_dims` sizes it;
+    /// `None` where it halves, where there is none, on a cube and on a map measured from another slot, and while the
+    /// source size is not known. It reads no file.
+    pub(super) fn floor_stop(&self, job: &ResolvedJob) -> Option<FloorStop> {
+        let p = &job.profile;
+        let from_slot = matches!(p.resize_reference, Some((w, h)) if w > 0 && h > 0);
+        if p.resize.is_none() || p.subtype == Subtype::Cubemap || from_slot {
+            return None;
+        }
+        // The planner's own analysis has the size before anything here asked for it.
+        let read = || self.session.as_ref()?.cache().dims(&job.input, job.source?);
+        let known = self.sizes.source_of(job);
+        let src = known.or_else(|| read().filter(|_| !job.assembled()))?;
+        let (w, h) = if engine::resize::pot_exempt(p) {
+            src
+        } else {
+            engine::resize::pot_dims(src)
+        };
+        let side = w.max(h);
+        (side / 2 < p.resize_floor).then_some((side, p.resize_floor))
+    }
+
+    /// [`Self::floor_stop`] in words.
+    pub(crate) fn floor_stop_text(&self, job: &ResolvedJob) -> Option<String> {
+        self.floor_stop(job).map(floor_text)
     }
 
     /// Why the engine refuses `resize = mode` on item `key` (`policy::resize_refusal`). With the source size unread it

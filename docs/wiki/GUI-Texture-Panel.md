@@ -90,7 +90,7 @@ A BC3 pair outside these choices reads **Custom: search fast, radius max**, with
 
 ### Resize and size floor
 
-**Resize** is `resize` (None, Half, Quarter, Eighth), **Relative to** is `resize_relative_to` (the texture's own size or one of the set's slots) and **Size floor** is `resize_floor`: the longer side a halving never goes below. A resized texture shows a `DIM-RESIZED` note. Values: [Project config](Project-Config-Fields.md#fields).
+**Resize** is `resize` (None, Half, Quarter, Eighth), **Relative to** is `resize_relative_to` (the texture's own size or one of the set's slots) and **Size floor** is `resize_floor`: the longer side a halving never goes below. When the floor stops the first halving, the row says so with the numbers ("no effect: 128 px is under the 512 px size floor"), and in a bulk edit when that holds for every texture. <!-- D:RJ16 --> A resized texture shows a `DIM-RESIZED` note. Values: [Project config](Project-Config-Fields.md#fields).
 
 ## Deciding
 
