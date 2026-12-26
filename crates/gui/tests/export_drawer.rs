@@ -40,6 +40,11 @@ fn select_quotes_the_path_alone() {
             "D:/fée ünï/ロック.dds",
             "/select,\"D:\\fée ünï\\ロック.dds\"",
         ),
+        (
+            r"\\?\UNC\server\My Share\x.dds",
+            r#"/select,"\\server\My Share\x.dds""#,
+        ),
+        (r"\\?\C:\My Mods\x.dds", r#"/select,"C:\My Mods\x.dds""#),
     ] {
         let got = command_line(&ShellRequest::Reveal(file.into()));
         assert_eq!(got, OsString::from(line), "{file}");
@@ -56,6 +61,14 @@ fn open_quotes_the_folder() {
         (r"\\nas\mods\out dir\", r#""\\nas\mods\out dir""#),
         (r"\\nas\my mods\", r#""\\nas\my mods""#),
         (r"D:\", r"D:\"),
+        // The shell refuses every `\\?\` path (SHParseDisplayName answers E_INVALIDARG).
+        (r"\\?\UNC\server\My Share\", r#""\\server\My Share""#),
+        (
+            r"\\?\UNC\server\My Share\out, x",
+            r#""\\server\My Share\out, x""#,
+        ),
+        (r"\\?\C:\out dir", r#""C:\out dir""#),
+        (r"\\?\D:\", r"D:\"),
     ] {
         let got = command_line(&ShellRequest::Open(dir.into()));
         assert_eq!(got, OsString::from(line), "{dir}");

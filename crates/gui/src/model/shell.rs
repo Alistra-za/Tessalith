@@ -19,9 +19,28 @@ pub enum ShellRequest {
     Url(String),
 }
 
-/// The path with the separators Explorer expects (`/select,` fails with forward slashes).
+/// The path as Explorer takes it: with backslashes (`/select,` fails with forward slashes) and without a `\\?\` prefix,
+/// which the shell refuses.
 fn windows_path(p: &Path) -> PathBuf {
-    p.components().collect()
+    let mut parts = p.components();
+    let mut plain = OsString::new();
+    if let Some(Component::Prefix(prefix)) = parts.next() {
+        match prefix.kind() {
+            Prefix::VerbatimDisk(d) => plain.push(format!("{}:", d as char)),
+            Prefix::VerbatimUNC(server, share) => {
+                plain.push(r"\\");
+                plain.push(server);
+                plain.push(r"\");
+                plain.push(share);
+            }
+            _ => {}
+        }
+    }
+    if plain.is_empty() {
+        return p.components().collect();
+    }
+    plain.push(parts.as_path());
+    Path::new(&plain).components().collect()
 }
 
 /// `path` in quotes, which no Windows path can hold.
