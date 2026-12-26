@@ -58,6 +58,9 @@ pub(crate) fn prepare(
             .map_err(|e| failed(Stage::Load)(format!("{}: {e}", s.path.display())))?;
         tracker.stage.set(Stage::Preprocess);
         let mut w = preprocess_with(img, &q, SourceTransfer::of(&info));
+        if p.cubemap.layout.is_none() {
+            layout::refuse_picture(&w.img, cj.layout).map_err(failed(Stage::Preprocess))?;
+        }
         // A float source is linear already.
         if gamma && !info.is_float {
             for px in &mut w.img.px {
@@ -85,13 +88,8 @@ pub(crate) fn prepare(
             layout::orient(img, k, &p.cubemap)
         })
     } else {
-        layout::import_raw(
-            &works[0].img,
-            cj.layout,
-            &p.cubemap,
-            p.cubemap.layout.is_none(),
-        )
-        .map_err(failed(Stage::Preprocess))?
+        layout::import_raw(&works[0].img, cj.layout, &p.cubemap, false)
+            .map_err(failed(Stage::Preprocess))?
     };
     // Only `alpha_present` and `domain` are read at quantise.
     let mut meta = works.swap_remove(0);

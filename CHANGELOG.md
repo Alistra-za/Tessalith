@@ -134,6 +134,7 @@
 - Fixed: with a drive (`E:\`) or a network share itself as the export folder, a texture moved to another set in the GUI, a renamed set and a packed file's output path had no effect for textures at the top of the project folder.
 - Fixed: with the `cs-max` preset, a format set by hand on a 16-bit colour map, such as `format = "bc7"`, failed with `CFG-INVALID` until `color.tag` was set too.
 - Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
+- Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 
 ## 3.6.0
 

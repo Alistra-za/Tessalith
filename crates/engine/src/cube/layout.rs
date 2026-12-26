@@ -98,8 +98,31 @@ fn flat(img: &Rgba32F, x0: u32, y0: u32, n: u32) -> bool {
     (0..4).all(|c| hi[c] - lo[c] <= 2.0 / 255.0)
 }
 
-/// Cut the six faces out of a cross or strip image. `auto` (the layout was guessed from the aspect ratio) refuses a
-/// cross whose unused cells are not flat: a 4:3 photo is not a cubemap.
+/// An error for a cross whose unused cells are not flat: a 4:3 photo is not a cubemap. `img` holds the values of the
+/// file, not decoded ones: decoding widens a light cell's spread and narrows a dark one's (DS7). For a layout guessed
+/// from the aspect ratio.
+pub(crate) fn refuse_picture(img: &Rgba32F, layout: CubeLayout) -> Result<(), String> {
+    let (w, h) = (img.width, img.height);
+    let (cols, rows) = match layout {
+        CubeLayout::Hcross => (4, 3),
+        CubeLayout::Vcross => (3, 4),
+        _ => return Ok(()),
+    };
+    let Some((n, at)) = cells(layout, w, h) else {
+        return Ok(());
+    };
+    let mut unused = (0..rows)
+        .flat_map(|r| (0..cols).map(move |c| (c, r)))
+        .filter(|cell| !at.contains(cell));
+    if unused.any(|(c, r)| !flat(img, c * n, r * n, n)) {
+        return Err(format!(
+            "{w}x{h} looks like a picture, not a cross: set cubemap.layout for this file if it is one"
+        ));
+    }
+    Ok(())
+}
+
+/// Cut the six faces out of a cross or strip image. `auto` asks [`refuse_picture`] first.
 pub fn import_raw(
     img: &Rgba32F,
     layout: CubeLayout,
@@ -114,20 +137,8 @@ pub fn import_raw(
             format!("{w}x{h} is not a {layout:?} layout: set cubemap.layout for this file")
         });
     };
-    if auto && matches!(layout, CubeLayout::Hcross | CubeLayout::Vcross) {
-        let (cols, rows) = if layout == CubeLayout::Hcross {
-            (4, 3)
-        } else {
-            (3, 4)
-        };
-        let unused = (0..rows)
-            .flat_map(|r| (0..cols).map(move |c| (c, r)))
-            .filter(|cell| !at.contains(cell));
-        if unused.into_iter().any(|(c, r)| !flat(img, c * n, r * n, n)) {
-            return Err(format!(
-                "{w}x{h} looks like a picture, not a cross: set cubemap.layout for this file if it is one"
-            ));
-        }
+    if auto {
+        refuse_picture(img, layout)?;
     }
     Ok(std::array::from_fn(|k| {
         let (c, r) = at[k];
