@@ -2084,6 +2084,24 @@ fn selecting_a_texture_with_a_problem_opens_its_group() {
     );
 }
 
+/// Note RA14: beside the picture the group stays as the user left it; the full settings open it.
+#[test]
+fn a_problem_opens_no_group_beside_the_picture() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, key) = cube_without_mips(d.path());
+    panel_groups::set_open(&mut m.settings, PanelGroup::Mipmaps, false);
+    m.expand(&key);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut h = harness(m, 1280.0, 800.0);
+    h.run();
+    let strip = support::panel(&h.ctx, "preview-settings");
+    let n = h.get_by_label_contains("Mipmaps, collapsed");
+    assert!(strip.contains(n.rect().center()), "premise: beside it");
+    h.state_mut().set_preview_on(false);
+    h.run();
+    h.get_by_label_contains("Mipmaps, expanded");
+}
+
 #[test]
 fn the_forced_open_ends_with_the_selection() {
     let d = tempfile::tempdir().unwrap();

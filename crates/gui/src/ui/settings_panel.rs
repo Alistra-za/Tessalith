@@ -2816,8 +2816,10 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     // this call draws (the centre and the strip draw two items in one frame). `draw_with_scan` observes it too, every
     // frame; this call covers a caller that draws the panel alone.
     model.observe_panel_selection();
-    // The latch holds groups for this draw only when it is the selected item's (read once: every header uses it).
-    let forced_here = matches!(&model.selection, Selection::Item(k) if k == key)
+    // The latch holds groups for this draw only when it is the selected item's (read once: every header uses it), and
+    // only in the full settings: beside a picture a group stays as the user left it (Note RA14).
+    let forced_here = surface == Surface::Centre
+        && matches!(&model.selection, Selection::Item(k) if k == key)
         && model.panel_forced.item == key;
     let Some(item) = model.item(key) else {
         ui.weak("This texture is no longer in the plan.");
