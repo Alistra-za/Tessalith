@@ -232,7 +232,7 @@ pub(super) fn rows(m: &AppModel, views: &[SetView]) -> Vec<(String, Result<Strin
         return vec![];
     }
     let tables = Tables::of(p);
-    let inputs = std::cell::LazyCell::new(|| input_matches(m, &m.cube_face_keys()));
+    let inputs = std::cell::LazyCell::new(|| input_matches(m));
     shared
         .into_iter()
         .filter_map(|(key, owner)| {
@@ -268,10 +268,7 @@ pub(super) enum InputMatch {
 }
 
 /// How each folded table key matches the landed inputs. Item keys keep the real name after an input alias.
-pub(super) fn input_matches(
-    m: &AppModel,
-    cubes: &[(String, Vec<String>)],
-) -> HashMap<String, InputMatch> {
+pub(super) fn input_matches(m: &AppModel) -> HashMap<String, InputMatch> {
     let mut matches = HashMap::new();
     let mut add = |key: &str, full_kind, stem_kind| {
         let (full, stem) = forms(key);
@@ -285,11 +282,15 @@ pub(super) fn input_matches(
                 .or_insert(kind);
         }
     };
+    // A six-face cube has one item for all six physical inputs.
+    let mut faces = vec![];
     for item in &m.items {
         if item.kind != super::ItemKind::Packed {
             let subtype = item.job.as_ref().map(|j| j.profile.subtype);
             add(&item.key, InputMatch::Full(subtype), InputMatch::Stem);
         }
+        let cube = item.job.as_ref().and_then(|j| j.cube.as_ref());
+        faces.extend((cube.filter(|c| c.sources.len() == 6)).map(|c| &c.sources));
     }
     // Packed outputs from the producers, not the items: two with one first source share an item key, and only one is an
     // item.
@@ -298,12 +299,12 @@ pub(super) fn input_matches(
             add(name, InputMatch::Packed, InputMatch::Packed);
         }
     }
-    // A six-face cube has one item for all six physical inputs.
-    for (_, faces) in cubes {
-        for face in faces {
-            if m.item(face).is_none() {
+    if let Some(root) = m.root.as_deref() {
+        for source in faces.into_iter().flatten() {
+            let face = super::items::key_of(root, &source.path);
+            if m.item(&face).is_none() {
                 let cube = InputMatch::Full(Some(Subtype::Cubemap));
-                add(face, cube, InputMatch::Stem);
+                add(&face, cube, InputMatch::Stem);
             }
         }
     }
@@ -321,7 +322,7 @@ fn landed(m: &AppModel) -> Arc<Landed> {
     let read = || {
         let cubes = m.cube_face_keys();
         Arc::new(Landed {
-            inputs: input_matches(m, &cubes),
+            inputs: input_matches(m),
             faces: cubes.into_iter().collect(),
         })
     };
@@ -389,7 +390,7 @@ pub(super) fn subtype_write_guard<'a>(
 ) -> impl Fn(&str) -> bool + 'a {
     let spared = super::file_tables::spared(m);
     let cubes = m.cube_face_keys();
-    let inputs = input_matches(m, &cubes);
+    let inputs = input_matches(m);
     // edit_docs copies the primary face's edit to all five secondary tables in the same step.
     let unsafe_cubes: HashSet<_> = cubes
         .into_iter()
@@ -869,7 +870,7 @@ fn changes(
     // Review 4 Important 1: a set with no file before and after the step is one whose files are gone (a set the step
     // creates or renames has no view before it, so it is `unsure` instead).
     let f = facts(m);
-    let inputs = std::cell::LazyCell::new(|| input_matches(m, &m.cube_face_keys()));
+    let inputs = std::cell::LazyCell::new(|| input_matches(m));
     let gone: BTreeSet<String> = f.empty.intersection(&b.empty).cloned().collect();
     let sh = shared_into_regular(&f, s, &normal_borrows(s), &gone, &b.targets, touched);
     let held = locked_normals(m, b, s);
@@ -1085,17 +1086,18 @@ impl AppModel {
         if p.read_only() || s.read_only() {
             return false;
         }
+        // The key can find a table that is listed for another normal, which reads it too.
+        let Some(table) = p.file_table_key(key).filter(|t| self.alone(t)) else {
+            return false;
+        };
         if let Some(batch) = self.batch_once.as_mut() {
             let claims = batch.claims.get_or_insert_with(|| DataClaims {
                 listed: s.auto_data().into_iter().collect(),
                 picked: HashSet::new(),
             });
-            if claims.listed.is_empty() {
+            if !claims.listed.contains(&table) {
                 return false;
             }
-            let Some(table) = p.file_table_key(key).filter(|t| claims.listed.contains(t)) else {
-                return false;
-            };
             claims.picked.insert(table.clone());
             self.edit_docs(label, None, true, |p, _| {
                 p.pick_exact_file_value(&table, "alpha.policy", &json!("data"));
@@ -1103,12 +1105,9 @@ impl AppModel {
             return true;
         }
         let mut list = s.auto_data();
-        if list.is_empty() {
+        if !list.contains(&table) {
             return false;
         }
-        let Some(table) = p.file_table_key(key).filter(|t| list.contains(t)) else {
-            return false;
-        };
         self.edit_docs(label, None, true, |p, s| {
             p.pick_exact_file_value(&table, "alpha.policy", &json!("data"));
             if exact_alpha(p, &table) == Some(json!("data")) {

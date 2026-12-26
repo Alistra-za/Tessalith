@@ -204,7 +204,10 @@ impl AppModel {
     }
 
     fn helper_edit(&mut self, label: &str, key: &str, field: &'static str, v: Option<Value>) {
-        let off = v.as_ref().and_then(|_| self.row_off(key, field));
+        let off = match v {
+            Some(_) => self.row_off(key, field),
+            None => self.clear_off(key, field),
+        };
         if let Some(why) = off {
             return self.refuse(key, field, &why);
         }
@@ -219,7 +222,11 @@ impl AppModel {
     /// share no target, so a change to or from it clears `helper.fills` in the same step, in every table of this file
     /// alone.
     pub fn set_helper_role(&mut self, key: &str, role: Option<HelperRole>) {
-        if let Some(why) = role.and_then(|_| self.row_off(key, ROLE_FIELD)) {
+        let off = match role {
+            Some(_) => self.row_off(key, ROLE_FIELD),
+            None => self.clear_off(key, ROLE_FIELD),
+        };
+        if let Some(why) = off {
             return self.refuse(key, ROLE_FIELD, &why);
         }
         let k = key.to_string();
@@ -231,7 +238,7 @@ impl AppModel {
             t
         };
         let mut own = (self.project.as_ref()).map_or_else(Vec::new, |p| tables(p, key));
-        let inputs = input_matches(self, &self.cube_face_keys());
+        let inputs = input_matches(self);
         own.retain(|t| {
             matches!(
                 inputs.get(&t.to_lowercase()),
