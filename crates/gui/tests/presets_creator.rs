@@ -1603,6 +1603,55 @@ fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
     });
     let edited = second.replace("= 4 }", "= 5 }");
     assert_eq!(both, text(&[&theirs, &edited]));
+    // The one left is then given what the one that went had, in a list too.
+    let listed = |rule: &str, note: &str| format!("  # over {note}\n  {rule}, # {note}\n");
+    let of =
+        |levels: u8| format!("{{ {matcher}, overrides = {{ mips = {{ levels = {levels} }} }} }}");
+    let list = |rules: &[String]| format!("{HEAD}rules = [\n{}]\n", rules.concat());
+    let (one, two) = (listed(&of(3), "one"), listed(&of(4), "two"));
+    let back: fn(&mut PresetsModel) = |pm| {
+        pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels");
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(3));
+    };
+    let edited = second.replace("= 4 }", "= 3 }");
+    assert_eq!(
+        saved_after(&text(&[&branch, &second]), back),
+        text(&[&edited])
+    );
+    assert_eq!(
+        saved_after(&list(&[one, two]), back),
+        list(&["  # over one\n  # one\n".into(), listed(&of(3), "two")])
+    );
+    // A branch is taken out and made anew: rules that are those of the file again leave it alone, else the new one has none
+    // of the old one's comments. Revert brings the old one back.
+    let anew = saved_after(&text(&[&theirs, &branch]), |pm| {
+        pm.reset_all();
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(3));
+        assert!(!pm.dirty());
+        assert_eq!(pm.toml_text(), text(&[&theirs, &branch]));
+        edit(pm);
+        assert!(!pm.toml_text().contains("# goes"));
+        pm.revert();
+        edit(pm);
+        let edited = branch.replace("= 3 }", "= 5 }");
+        assert_eq!(pm.toml_text(), text(&[&theirs, &edited]));
+        pm.reset_all();
+        edit(pm);
+    });
+    assert!(anew.starts_with(&text(&[&theirs])), "{anew}");
+    assert!(!anew.contains("# goes") && !anew.contains("# The branch"));
+    // An alias takes its rules along, those behind them stay.
+    let head = format!("{HEAD}\n[suffix_aliases]\nfoo = \"d\"\n\n");
+    let alias = "[[rules]]\nmatch = { glob = \"*_foo.*\", subtypes = [\"diffuse\"] }\noverrides = { mips = { levels = 4 } } # foo\n\n";
+    let left = saved_after(&format!("{head}{alias}{branch}\n{second}"), |pm| {
+        pm.remove_alias("foo");
+        back(pm);
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(4));
+    });
+    assert!(
+        left.ends_with(&second) && left.matches("[[rules]]").count() == 1,
+        "{left}"
+    );
     // None goes: each stays in its own place, also when the edit makes them alike.
     let alike = saved_after(&text(&[&branch, &second]), |pm| {
         pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(4))

@@ -442,6 +442,9 @@ pub struct Draft {
     pub table: toml::Table,
     /// What Revert goes back to: the table as it was loaded, or as a new draft began.
     saved: toml::Table,
+    /// The place in `saved`, and so in `source`, of each rule of `table`; `None` for one made since. Save goes by it: two
+    /// rules can read alike.
+    places: Vec<Option<usize>>,
     /// The id of the loaded user preset this edits; `None` for a new preset or a duplicate.
     orig: Option<String>,
     /// A built-in, shown read-only (Duplicate makes an editable copy).
@@ -524,6 +527,12 @@ fn remove_at(t: &mut toml::Table, path: &[&str]) {
             }
         }
     }
+}
+
+/// [`Draft::places`] of the table `t` as it is loaded or begun.
+fn rule_places(t: &toml::Table) -> Vec<Option<usize>> {
+    let rules = t.get("rules").and_then(toml::Value::as_array);
+    (0..rules.map_or(0, Vec::len)).map(Some).collect()
 }
 
 fn get_at<'a>(t: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Value> {
@@ -655,6 +664,7 @@ impl PresetsModel {
         name_lists(&mut t);
         self.draft = Some(Draft {
             saved: t.clone(),
+            places: rule_places(&t),
             table: t,
             orig: (!builtin).then(|| id.to_string()),
             read_only: builtin,
@@ -687,7 +697,7 @@ impl PresetsModel {
     /// original could not both load with them).
     pub fn duplicate(&mut self) {
         let Some(d) = &self.draft else { return };
-        let (mut t, opened) = (d.table.clone(), d.opened.clone());
+        let (mut t, opened, mut places) = (d.table.clone(), d.opened.clone(), d.places.clone());
         let id = self.unique_id(t.get("id").and_then(|v| v.as_str()).unwrap_or("preset"));
         t.insert("id".into(), id.into());
         // The aliases go, and so do their branch and remap rules (a rule for an alias the copy lacks would be an
@@ -697,7 +707,7 @@ impl PresetsModel {
             .and_then(|v| v.as_table().map(|a| a.keys().cloned().collect()))
             .unwrap_or_default();
         for a in aliases {
-            drop_alias_rules(&mut t, &a);
+            drop_alias_rules(&mut t, &mut places, &a);
         }
         self.begin_new_draft(t, opened);
     }
@@ -720,6 +730,7 @@ impl PresetsModel {
     fn begin_new_draft(&mut self, table: toml::Table, opened: Vec<Skipped>) {
         self.draft = Some(Draft {
             saved: table.clone(),
+            places: rule_places(&table),
             table,
             orig: None,
             read_only: false,
@@ -756,8 +767,13 @@ impl PresetsModel {
     }
 
     fn edit(&mut self, f: impl FnOnce(&mut toml::Table)) {
+        self.edit_rules(|t, _| f(t));
+    }
+
+    /// [`Self::edit`] for an edit that adds or removes rules, which `f` does in [`Draft::places`] too.
+    fn edit_rules(&mut self, f: impl FnOnce(&mut toml::Table, &mut Vec<Option<usize>>)) {
         if let Some(d) = self.draft.as_mut().filter(|d| !d.read_only) {
-            f(&mut d.table);
+            f(&mut d.table, &mut d.places);
             self.refresh();
         }
     }
@@ -957,7 +973,7 @@ impl PresetsModel {
                 .map_or(rules.len(), |i| start + i)
         };
         let rule = branch_rule(id, sfx, alias);
-        self.edit(move |t| {
+        self.edit_rules(move |t, places| {
             let rules = t
                 .entry("rules")
                 .or_insert_with(|| toml::Value::Array(vec![]));
@@ -967,6 +983,7 @@ impl PresetsModel {
             let a = rules.as_array_mut().expect("an array");
             let i = at.unwrap_or_else(|| {
                 a.insert(insert, rule);
+                places.insert(insert, None);
                 insert
             });
             if let Some(o) = a[i]
@@ -981,6 +998,7 @@ impl PresetsModel {
                 .is_none_or(toml::Table::is_empty)
             {
                 a.remove(i);
+                places.remove(i);
             }
             if a.is_empty() {
                 t.remove("rules");
@@ -1071,11 +1089,11 @@ impl PresetsModel {
     /// other rules stay, and so does a rule that can't be used (Note PV).
     pub fn reset_all(&mut self) {
         let rules = self.rules().into_iter().enumerate();
-        let keep: Vec<toml::Value> = rules
+        let (kept, keep): (Vec<usize>, Vec<toml::Value>) = rules
             .filter(|(i, r)| self.branch_key(r).is_none() || self.is_left_out(*i))
-            .map(|(_, r)| r)
-            .collect();
-        self.edit(|t| {
+            .unzip();
+        self.edit_rules(|t, places| {
+            *places = kept.iter().map(|i| places[*i]).collect();
             t.remove("categories");
             t.remove("subtypes");
             if keep.is_empty() {
@@ -1089,6 +1107,7 @@ impl PresetsModel {
     pub fn revert(&mut self) {
         if let Some(d) = self.draft.as_mut() {
             d.table = d.saved.clone();
+            d.places = rule_places(&d.saved);
         }
         self.refresh();
         // Note JG4: the saved table may hold a format its type does not allow; it is fixed again.
@@ -1175,9 +1194,9 @@ impl PresetsModel {
 
     /// Remove an alias and its branch rules (and an AM10 remap rule).
     pub fn remove_alias(&mut self, alias: &str) {
-        self.edit(|t| {
+        self.edit_rules(|t, places| {
             remove_at(t, &["suffix_aliases", alias]);
-            drop_alias_rules(t, alias);
+            drop_alias_rules(t, places, alias);
         });
     }
 
@@ -1935,18 +1954,21 @@ fn branch_rule(st_id: &str, suffix: &str, alias: bool) -> toml::Value {
 }
 
 /// Drop the rules matched only by `alias`'s glob (its branches, and an AM10 remap rule).
-fn drop_alias_rules(t: &mut toml::Table, alias: &str) {
+fn drop_alias_rules(t: &mut toml::Table, places: &mut Vec<Option<usize>>, alias: &str) {
     let glob = remap_glob(alias);
     let Some(rules) = t.get_mut("rules").and_then(toml::Value::as_array_mut) else {
         return;
     };
-    rules.retain(|r| {
-        let m = r.get("match").and_then(toml::Value::as_table);
-        !m.is_some_and(|m| {
+    for i in (0..rules.len()).rev() {
+        let m = rules[i].get("match").and_then(toml::Value::as_table);
+        if m.is_some_and(|m| {
             m.get("glob").and_then(toml::Value::as_str) == Some(glob.as_str())
                 && m.keys().all(|k| k == "glob" || k == "subtypes")
-        })
-    });
+        }) {
+            rules.remove(i);
+            places.remove(i);
+        }
+    }
     if rules.is_empty() {
         t.remove("rules");
     }
@@ -1985,31 +2007,41 @@ fn output(d: &Draft) -> Result<String, String> {
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(|e| format!("{e}"))?;
     let mut old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
     name_lists(&mut old);
-    let mut gone = vec![];
-    sync(doc.as_table_mut(), false, &old, &d.table, &[], &mut gone)?;
+    let mut edit = Edit {
+        places: &d.places,
+        gone: vec![],
+    };
+    sync(doc.as_table_mut(), false, &old, &d.table, &[], &mut edit)?;
     let text = doc.to_string();
-    if gone.is_empty() {
+    if edit.gone.is_empty() {
         return Ok(text);
     }
     // The comments around a setting that goes can belong before another table, so the whole document takes it out, as
     // `sdc.toml` does.
     let mut doc = ProjectDoc::from_snapshot(&text).ok_or("the edited preset is no TOML")?;
-    for path in &gone {
+    for path in &edit.gone {
         doc.remove_written(path);
     }
     Ok(doc.text())
 }
 
+struct Edit<'a> {
+    /// [`Draft::places`].
+    places: &'a [Option<usize>],
+    /// The path of each setting that [`sync`] leaves to be taken out.
+    gone: Vec<Vec<String>>,
+}
+
 /// Keep the original representation of unchanged values and of rules still in the draft.
 /// Inline insertions also keep new nested groups under the right `[[rules]]` header.
-/// `doc` stands at `at` in the preset; `gone` gets the path of each setting that is still to be taken out.
+/// `doc` stands at `at` in the preset.
 fn sync(
     doc: &mut dyn toml_edit::TableLike,
     inline: bool,
     old: &toml::Table,
     new: &toml::Table,
     at: &[String],
-    gone: &mut Vec<Vec<String>>,
+    edit: &mut Edit<'_>,
 ) -> Result<(), String> {
     let below = |k: &str| [at, &[k.to_string()]].concat();
     for k in old.keys().filter(|k| !new.contains_key(*k)) {
@@ -2017,7 +2049,7 @@ fn sync(
         if k == "rules" && doc.get(k).is_some_and(toml_edit::Item::is_array_of_tables) {
             doc.remove(k);
         } else {
-            gone.push(below(k));
+            edit.gone.push(below(k));
         }
     }
     for (k, v) in new {
@@ -2034,7 +2066,7 @@ fn sync(
                 continue;
             }
             if let Some(t) = doc.get_mut(k).and_then(toml_edit::Item::as_table_like_mut) {
-                sync(t, inline, o, n, &below(k), gone)?;
+                sync(t, inline, o, n, &below(k), edit)?;
                 continue;
             }
         }
@@ -2046,7 +2078,7 @@ fn sync(
                 toml_edit::Item::Value(toml_edit::Value::Array(array)) => RuleArray::Inline(array),
                 _ => unreachable!("the original rules array"),
             };
-            sync_rules(rules, o, n, &below(k), gone)?;
+            sync_rules(rules, o, n, &below(k), edit)?;
             continue;
         }
         let item = item_of(k, v)?;
@@ -2135,50 +2167,6 @@ impl RuleArray<'_> {
         }
     }
 
-    fn move_to(&mut self, from: usize, to: usize) {
-        match self {
-            Self::Tables(tables) => {
-                let mut table = tables.remove(from);
-                let position = tables.get(to).and_then(toml_edit::Table::position);
-                toml_edit::visit_mut::VisitMut::visit_table_mut(
-                    &mut RulePosition(position),
-                    &mut table,
-                );
-                tables.insert(to, table);
-            }
-            Self::Inline(array) => {
-                let mut value = array.remove(from);
-                let (before, prefix) = split_rule_comment(inline_prefix(&value));
-                let gap = inline_rule_gap(array, from);
-                let suffix = if from == array.len() && !array.trailing_comma() {
-                    value
-                        .decor()
-                        .suffix()
-                        .and_then(toml_edit::RawString::as_str)
-                        .unwrap_or_default()
-                } else {
-                    ""
-                };
-                let gap = format!("{suffix}{gap}");
-                let (after, rest) = split_rule_comment(&gap);
-                let prefix = prefix.to_owned();
-                let old_gap = with_inline_rule_comment(before, rest);
-                if from == array.len() && !array.trailing_comma() {
-                    value.decor_mut().set_suffix("");
-                }
-                set_inline_rule_gap(array, from, old_gap);
-
-                let (previous, next) = split_rule_comment(inline_rule_gap(array, to));
-                value
-                    .decor_mut()
-                    .set_prefix(with_inline_rule_comment(previous, &prefix));
-                let new_gap = with_inline_rule_comment(after, next);
-                set_inline_rule_gap(array, to, new_gap);
-                array.insert(to, value);
-            }
-        }
-    }
-
     fn insert(&mut self, i: usize, table: toml_edit::InlineTable) {
         match self {
             Self::Tables(tables) => {
@@ -2210,16 +2198,6 @@ impl RuleArray<'_> {
     }
 }
 
-struct RulePosition(Option<isize>);
-
-impl toml_edit::visit_mut::VisitMut for RulePosition {
-    fn visit_table_mut(&mut self, table: &mut toml_edit::Table) {
-        // toml_edit sorts document headers by position, including a rule's nested tables.
-        table.set_position(self.0);
-        toml_edit::visit_mut::visit_table_mut(self, table);
-    }
-}
-
 fn inline_prefix(value: &toml_edit::Value) -> &str {
     value
         .decor()
@@ -2237,15 +2215,6 @@ fn split_rule_comment(gap: &str) -> (&str, &str) {
     }
 }
 
-fn with_inline_rule_comment(comment: &str, gap: &str) -> String {
-    let newline = if comment.is_empty() || gap.starts_with(['\n', '\r']) {
-        ""
-    } else {
-        "\n"
-    };
-    format!("{comment}{newline}{gap}")
-}
-
 fn inline_rule_gap(array: &toml_edit::Array, i: usize) -> &str {
     array.get(i).map_or_else(
         || array.trailing().as_str().unwrap_or_default(),
@@ -2261,91 +2230,36 @@ fn set_inline_rule_gap(array: &mut toml_edit::Array, i: usize, gap: String) {
     }
 }
 
+/// The rules of `new` that stood in `old` are in the same order there (`Edit::places`).
 fn sync_rules(
     mut rules: RuleArray<'_>,
     old: &[toml::Value],
     new: &[toml::Value],
     at: &[String],
-    gone: &mut Vec<Vec<String>>,
+    edit: &mut Edit<'_>,
 ) -> Result<(), String> {
-    let mut destinations = vec![None; old.len()];
-    for (i, rule) in new.iter().enumerate().rev() {
-        let same_rule = |other: &toml::Value| {
-            let of = |key| match (other.get(key), rule.get(key)) {
-                (Some(a), Some(b)) => same(a, b),
-                (a, b) => a.is_none() && b.is_none(),
-            };
-            if other.is_table() && rule.is_table() {
-                of("match") && of("subtype")
-            } else {
-                same(other, rule)
-            }
-        };
-        // Rules on one matcher keep their order, so this one stood before those already found.
-        let found = |j: &usize| destinations[*j].is_some() && same_rule(&old[*j]);
-        let end = (0..old.len()).find(found).unwrap_or(old.len());
-        let free: Vec<usize> = (0..end).rev().filter(|&j| same_rule(&old[j])).collect();
-        let wanted = new[..=i].iter().filter(|other| same_rule(other)).count();
-        let Some(removed) = free.len().checked_sub(wanted) else {
-            continue;
-        };
-        // A rule that reads as before is one the editor left alone, whichever went. Else the last: the editor edits or
-        // removes the first one it owns.
-        let mut near = free[..=removed].iter();
-        let index = near.find(|&&j| same(&old[j], rule)).unwrap_or(&free[0]);
-        destinations[*index] = Some(i);
-    }
-
-    let mut pending = Vec::new();
-    for (index, destination) in destinations.iter().enumerate().rev() {
-        if destination.is_some() {
-            pending.push(index);
-        } else {
-            rules.remove(index);
+    let was = |i: usize| edit.places.get(i).copied().flatten();
+    let places: Vec<Option<usize>> = (0..new.len()).map(was).collect();
+    for i in (0..old.len()).rev() {
+        if !places.contains(&Some(i)) {
+            rules.remove(i);
         }
     }
-    pending.reverse();
-
-    for (i, rule) in new.iter().enumerate() {
-        if let Some(mut offset) = pending
-            .iter()
-            .position(|&index| destinations[index] == Some(i))
-        {
-            let original = &old[pending[offset]];
-            // When an edited rule moves later, leave the unchanged rule it crossed in place.
-            let unchanged = same(original, rule);
-            while offset > 0 && unchanged {
-                let first = pending[0];
-                let destination = destinations[first].expect("retained rule");
-                if same(&old[first], &new[destination]) {
-                    break;
-                }
-                let after = pending
-                    .iter()
-                    .rposition(|&index| destinations[index] < Some(destination))
-                    .expect("the unchanged rule comes before the edited rule");
-                rules.move_to(i, i + after);
-                pending[..=after].rotate_left(1);
-                offset -= 1;
-            }
-            if offset > 0 {
-                rules.move_to(i + offset, i);
-            }
-            pending.remove(offset);
-            if !unchanged {
-                // `same_rule` pairs a rule that is no table with one just like it.
-                let (Some(t), Some(from), Some(to)) =
-                    (rules.table(i), original.as_table(), rule.as_table())
-                else {
-                    return Err("a rule that is not a table".into());
-                };
-                // Every later change of the list is behind this rule.
-                sync(t, true, from, to, &[at, &[i.to_string()]].concat(), gone)?;
-            }
-        } else {
+    for (i, (rule, place)) in new.iter().zip(places).enumerate() {
+        let Some(original) = place.and_then(|p| old.get(p)) else {
             let table = item_of("rule", rule)?.into_table();
             let table = table.map_err(|_| "a rule that is not a table".to_string())?;
             rules.insert(i, table.into_inline_table());
+            continue;
+        };
+        if !same(original, rule) {
+            let (Some(t), Some(from), Some(to)) =
+                (rules.table(i), original.as_table(), rule.as_table())
+            else {
+                return Err("a rule that is not a table".into());
+            };
+            // Every later change of the list is behind this rule.
+            sync(t, true, from, to, &[at, &[i.to_string()]].concat(), edit)?;
         }
     }
     Ok(())
@@ -2398,6 +2312,7 @@ mod tests {
             assert!(stamp.is_some(), "the file's stamp exists before the action");
             m.draft = Some(Draft {
                 saved: table.clone(),
+                places: vec![],
                 table: table.clone(),
                 orig: Some("mine".into()),
                 read_only: true,
