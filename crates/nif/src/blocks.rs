@@ -24,8 +24,12 @@ pub struct Changed {
 pub enum Note {
     /// A shape's 3D index moved: a plugin's alternate textures name shapes by it.
     Index3d { shape: String, was: u32, now: u32 },
-    /// The copy brought a name the file has already.
+    /// The change brought a name the file has already.
     NameTwice(String),
+    /// The collision object in `block` is no child, so it stays with `node`.
+    Stays { node: String, block: u32 },
+    /// A new node holds this shape, which a skin places.
+    Skinned(String),
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -53,8 +57,22 @@ pub enum Refused {
     },
     #[error("one file is for Skyrim LE and the other for SE")]
     Versions,
-    #[error("{0} is no node to put a block under")]
+    #[error("the file has no node {0}")]
     Under(String),
+    #[error("{found} blocks have the name {name:?}; give the number of one, as #12")]
+    Several { name: String, found: usize },
+    #[error("{child} is no child of {under}")]
+    NotAChild { child: String, under: String },
+    #[error("a clip or controller (block {by}) sets the place of {child}, by numbers that would be wrong in a new node")]
+    Placed { child: String, by: u32 },
+    #[error("{0} shows one child, by its number: a node can hold only one of them")]
+    Switch(String),
+    #[error("block {by} goes by the name {name:?}, which the file has already")]
+    NameInUse { name: String, by: u32 },
+    #[error("{0} is none of the nodes that can be made")]
+    NewKind(String),
+    #[error("a mesh for Skyrim LE; a node goes into one for SE")]
+    Le,
     #[error("a {0} can't be copied by itself; copy the shape or node that uses it")]
     Kind(String),
     #[error("{path} names {name:?}, and {found} blocks of the other file fit")]
@@ -101,7 +119,7 @@ fn block_at(to: i32) -> Option<usize> {
 }
 
 /// What `from` reaches by the refs that own, itself included. `turn` gives where a ref leads instead.
-fn reached(
+pub(crate) fn reached(
     all: &[Links],
     from: impl IntoIterator<Item = usize>,
     turn: impl Fn(&Link) -> i32,
@@ -148,7 +166,7 @@ fn label(h: &Header, b: &[u8], block: usize) -> String {
 }
 
 /// The shapes whose 3D index differs. `new` gives a block's number in the new file.
-fn moved(
+pub(crate) fn moved(
     old: (&Header, &[u8]),
     new: &[u8],
     number: impl Fn(u32) -> u32,
@@ -254,7 +272,7 @@ pub fn remove(b: &[u8], block: u32) -> Result<Changed, Refused> {
 }
 
 /// Adds `n` to the count at `at`.
-fn add(d: &mut [u8], at: usize, n: i32) {
+pub(crate) fn add(d: &mut [u8], at: usize, n: i32) {
     if let Some(c) = d.get_mut(at..at + 4) {
         let v = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
         c.copy_from_slice(&v.wrapping_add_signed(n).to_le_bytes());
@@ -330,7 +348,7 @@ pub(crate) fn i32_at(d: &[u8], at: usize) -> i32 {
 }
 
 /// The node of `to` that `under` means: a name, or `#` and a block number.
-fn place(h: &Header, b: &[u8], under: &[u8]) -> Result<usize, Refused> {
+pub(crate) fn place(h: &Header, b: &[u8], under: &[u8]) -> Result<usize, Refused> {
     let refused = || Refused::Under(lossy(under));
     let nodes = || (0..h.sizes.len()).filter(|&i| is_a(h.kind(i), "NiNode"));
     let named: Vec<usize> = nodes()
@@ -340,8 +358,7 @@ fn place(h: &Header, b: &[u8], under: &[u8]) -> Result<usize, Refused> {
         [one] => return Ok(*one),
         [] => {}
         many => {
-            return Err(Refused::Target {
-                path: "the place to copy to".into(),
+            return Err(Refused::Several {
                 name: lossy(under),
                 found: many.len(),
             })

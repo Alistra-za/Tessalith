@@ -1,5 +1,6 @@
-//! `remove` and `copy`: whole blocks out of a NIF, or from one into another (Note KC).
-use super::files::{one, Input};
+//! `remove` and `copy`: whole blocks out of a NIF, or from one into another (Note KC). `new`, `node` and `order`: a
+//! new file, a new node, and the order of a node's children (Note KT).
+use super::files::{is_nif, one, Input};
 use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
 use super::rows::{Done, Finding, Row, SetState, Usage};
 use super::sources::Sources;
@@ -8,7 +9,9 @@ use nif::blocks::{Changed, Note, Refused};
 use nif::edit::validate::validate;
 use nif::header::Header;
 use nif::model::read_model;
-use std::path::Path;
+use nif::nodes::NewNode;
+use std::path::{Path, PathBuf};
+use vfs::archive::safe_rel;
 
 /// `file` without `block` and what only it used. One [`Row::Blocks`].
 pub fn remove(
@@ -18,7 +21,7 @@ pub fn remove(
     to: &WriteTo,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    change(&[file], block, lookup, to, row, |b| {
+    change(&[file], Some(block), lookup, to, row, |b| {
         nif::blocks::remove(&b[0], block)
     })
 }
@@ -35,15 +38,141 @@ pub fn copy(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let under = nif::text::win1252(under).or_else(usage)?;
-    change(&[from, into], block, lookup, to, row, |b| {
+    change(&[from, into], Some(block), lookup, to, row, |b| {
         nif::blocks::copy(&b[0], block, &b[1], &under)
     })
+}
+
+/// A file with one node and nothing else: `BSFadeNode` for buildings and clutter, `NiNode` for armour and hair. `file`
+/// is its path below the output folder. One [`Row::Blocks`].
+pub fn new(
+    file: &Path,
+    kind: &str,
+    name: &str,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    one_of(kind, &["BSFadeNode", "NiNode"])?;
+    let name = node_name(name)?;
+    let text = file.to_string_lossy().replace('/', "\\");
+    // It wants a folder; the file may be in the output folder itself.
+    let below = format!("_\\{text}");
+    let (folder, last) = below.rsplit_once('\\').unwrap_or_default();
+    let rel = safe_rel(folder, last);
+    let rel = rel.or_else(|e| usage(format!("{text}: {e}")))?;
+    let rel: PathBuf = rel.components().skip(1).collect();
+    if !is_nif(&rel) {
+        return usage(format!("{text}: the new file's name must end in .nif"));
+    }
+    let out = real_output(&to.out, &[])?;
+    let made = guarded(|| {
+        let bytes = nif::nodes::file(kind, &name).map_err(|e| e.to_string())?;
+        let dest = out.join(&rel);
+        let kept = kept(&out, &dest, to.overwrite)?;
+        Ok(Row::Blocks {
+            path: text.clone(),
+            out: to.out.join(&rel).display().to_string(),
+            state: write(to, &dest, kept, &bytes, false)?,
+            removed: vec![],
+            added: vec![(0, kind.into())],
+            notes: vec![],
+            findings: vec![],
+        })
+    });
+    let r = made.unwrap_or_else(|why| Row::Failed { path: text, why });
+    let mut tally = Tally::default();
+    tally.0.files = 1;
+    tally.count(&r);
+    row(r);
+    Ok(tally.done())
+}
+
+/// Shapes and nodes by name, or `#` and a block number.
+#[derive(Debug, Clone, Default)]
+pub struct NodeRequest {
+    /// `NiNode`, `NiBillboardNode` or `NiSwitchNode`.
+    pub kind: String,
+    pub name: String,
+    /// The parent; empty for the root.
+    pub under: String,
+    /// The new node's place from its parent.
+    pub at: [f32; 3],
+    /// Children of the parent that go into the new node. Nothing in the world moves.
+    pub holds: Vec<String>,
+}
+
+/// `file` with a new node. One [`Row::Blocks`].
+pub fn node(
+    file: &Path,
+    req: &NodeRequest,
+    lookup: &Lookup,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    one_of(&req.kind, &["NiNode", "NiBillboardNode", "NiSwitchNode"])?;
+    if !req.at.iter().all(|v| v.is_finite()) {
+        return usage("the place of a node is three numbers".into());
+    }
+    let name = node_name(&req.name)?;
+    let under = nif::text::win1252(&req.under).or_else(usage)?;
+    let holds = names(&req.holds)?;
+    let holds: Vec<&[u8]> = holds.iter().map(Vec::as_slice).collect();
+    change(&[file], None, lookup, to, row, |b| {
+        let new = NewNode {
+            kind: &req.kind,
+            name: &name,
+            under: &under,
+            at: req.at,
+            holds: &holds,
+        };
+        nif::nodes::add_node(&b[0], &new)
+    })
+}
+
+/// `file` with `children` before the other children of `node` (empty: the root), in this order. One [`Row::Blocks`].
+pub fn order(
+    file: &Path,
+    node: &str,
+    children: &[String],
+    lookup: &Lookup,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    if children.is_empty() {
+        return usage("name the children that come first".into());
+    }
+    let node = nif::text::win1252(node).or_else(usage)?;
+    let children = names(children)?;
+    let children: Vec<&[u8]> = children.iter().map(Vec::as_slice).collect();
+    change(&[file], None, lookup, to, row, |b| {
+        nif::nodes::order(&b[0], &node, &children)
+    })
+}
+
+fn one_of(kind: &str, kinds: &[&str]) -> Result<(), Usage> {
+    match kinds.contains(&kind) {
+        true => Ok(()),
+        false => usage(format!("{kind}: the node is one of {}", kinds.join(", "))),
+    }
+}
+
+fn node_name(name: &str) -> Result<Vec<u8>, Usage> {
+    if name.is_empty() {
+        return usage("name the new node".into());
+    }
+    nif::text::win1252(name).or_else(usage)
+}
+
+fn names(v: &[String]) -> Result<Vec<Vec<u8>>, Usage> {
+    v.iter()
+        .map(|n| nif::text::win1252(n).or_else(usage))
+        .collect()
 }
 
 /// `f` on the bytes of `inputs`; the first has `block`, the last is the one that changes.
 fn change(
     inputs: &[&Path],
-    block: u32,
+    block: Option<u32>,
     lookup: &Lookup,
     to: &WriteTo,
     row: &mut dyn FnMut(Row),
@@ -73,7 +202,8 @@ fn change(
     let mut bytes = vec![];
     for (i, f) in files.iter().enumerate() {
         let b = f.read();
-        if let (0, Ok(Ok(h))) = (i, b.as_ref().map(|b| Header::parse(b))) {
+        let header = b.as_ref().ok().and_then(|b| Header::parse(b).ok());
+        if let (0, Some(block), Some(h)) = (i, block, header) {
             in_range(&f.path, &h, block)?;
         }
         let good = b.and_then(|b| {
@@ -96,6 +226,7 @@ fn change(
         };
         let (state, findings) = match refused {
             Some(why) => (SetState::Refused(why), vec![]),
+            None if c.bytes == bytes[last] => (SetState::Unchanged, vec![]),
             None => {
                 let findings = more_errors(&bytes[last], &c.bytes)?;
                 let state = match unreadable(&c.bytes)? {
@@ -148,6 +279,10 @@ fn note(n: &Note) -> String {
             "{shape}: its 3D index was {was} and is {now}; a plugin's alternate textures name a shape by it"
         ),
         Note::NameTwice(name) => twice(name),
+        Note::Stays { node, block } => format!(
+            "the collision in block {block} stays on {node} and doesn't move with the new node; remove takes it out if it is the part's own"
+        ),
+        Note::Skinned(shape) => format!("{shape}: a skin places it, so the new node doesn't move it"),
     }
 }
 

@@ -12,7 +12,7 @@ pub mod rows;
 mod set;
 mod sources;
 
-pub use blocks::{copy, remove};
+pub use blocks::{copy, new, node, order, remove, NodeRequest};
 pub use dump::dump;
 use engine::api::CancelToken;
 pub use export::export;

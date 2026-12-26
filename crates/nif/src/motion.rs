@@ -14,7 +14,7 @@ use crate::keys::{
 use crate::model::NifModel;
 use crate::schema::{is_a, links};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::iter::successors;
 use std::sync::Arc;
 
@@ -381,6 +381,25 @@ impl<'a> File<'a> {
         });
     }
 
+    /// Whether interpolator `interp` gives a place, not only a turn or a scale.
+    fn sets_place(&self, interp: i32) -> bool {
+        match self.kind(interp) {
+            None => false,
+            // A manager fills it from the clips.
+            Some(b"NiBlendTransformInterpolator") => false,
+            Some(b"NiTransformInterpolator") => {
+                let Ok(own) = read_transform_interp(self.h, self.b, interp as usize) else {
+                    return true;
+                };
+                let keys = usize::try_from(own.data).ok();
+                let keys = keys.map(|d| read_transform(self.h, self.b, d));
+                let keyed = keys.is_some_and(|k| !k.is_ok_and(|k| k.translation.keys.is_empty()));
+                keyed || own.translation.iter().all(|v| held(*v))
+            }
+            Some(_) => true,
+        }
+    }
+
     /// Interpolator `interp` shows and hides `target`.
     fn shows(&mut self, interp: i32, target: u32, timing: Timing) {
         let of = [&b"NiBoolInterpolator"[..], b"NiBoolTimelineInterpolator"];
@@ -499,6 +518,29 @@ pub fn clip(h: &Header, b: &[u8], m: &NifModel, sequence: u32) -> Motion {
         (f.out.start, f.out.stop) = (s.start, s.stop);
     }
     f.done()
+}
+
+/// The nodes and shapes whose place a clip or a controller sets, each with that block. One that can't be read counts.
+pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
+    let f = File::new(h, b, m);
+    let mut out = BTreeMap::new();
+    for s in &m.sequences {
+        for cb in &s.blocks {
+            let moves = cb.ctrl_type.as_deref() == Some(b"NiTransformController");
+            let node = cb.node.as_deref().and_then(|n| f.names.get(n));
+            if let Some(node) = node.filter(|_| moves && f.sets_place(cb.interp)) {
+                out.insert(*node, s.block);
+            }
+        }
+    }
+    for i in (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiTransformController") {
+        let target = read_ctrl(h, b, i).ok().and_then(|c| f.target(c.target));
+        let interp = at_i32(h, b, i, BASE_LEN).unwrap_or(-1);
+        if let Some(node) = target.filter(|_| f.sets_place(interp)) {
+            out.insert(node, i as u32);
+        }
+    }
+    out
 }
 
 /// The nodes that move without a clip: the active controllers no manager has, and a clip named SpecialIdle, which the

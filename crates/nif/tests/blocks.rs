@@ -451,7 +451,8 @@ fn the_place_is_a_node_by_name_or_number() {
     }
     n.block("NiNode", scenes::node(i, &[], &[]));
     let e = copy(&a, 1, &n.bytes(), b"Inner").unwrap_err();
-    assert_eq!(target(e).2, 2);
+    let (name, found) = ("Inner".into(), 2);
+    assert_eq!(e, Refused::Several { name, found });
 }
 
 #[test]

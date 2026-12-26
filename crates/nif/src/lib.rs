@@ -19,6 +19,7 @@ pub mod material;
 pub mod model;
 pub mod motion;
 pub mod net;
+pub mod nodes;
 pub mod path;
 pub mod props;
 pub mod rename;

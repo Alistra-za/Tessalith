@@ -1922,3 +1922,119 @@ fn a_shape_with_a_broken_layout_stops_the_file() {
     let told = |n: &str| notes(&row).iter().any(|t| t.starts_with(n));
     assert!(told("cylinder_1: had no") && told("cylinder_2: had no"));
 }
+
+fn asked_node(name: &str, holds: &[&str]) -> nif_cmd::NodeRequest {
+    nif_cmd::NodeRequest {
+        kind: "NiNode".into(),
+        name: name.into(),
+        at: [1.0, 2.0, 3.0],
+        holds: holds.iter().map(|h| h.to_string()).collect(),
+        ..Default::default()
+    }
+}
+
+/// Note KT: the three commands write what the functions of `nif` make, beside the input.
+#[test]
+fn a_new_file_gets_a_shape_a_node_and_an_order() {
+    let d = tempfile::tempdir().unwrap();
+    let none = Lookup::default();
+    let out = d.path().join("out");
+    let made = |r: &mut dyn FnMut(Row)| {
+        nif_cmd::new(
+            Path::new("x/crate.nif"),
+            "BSFadeNode",
+            "Crate",
+            &into(&out),
+            r,
+        )
+    };
+    let c = blocks_row(made);
+    assert_eq!((c.done.exit_code, &c.state), (0, &SetState::Written));
+    let Row::Blocks { added, out: at, .. } = &c.row else {
+        unreachable!()
+    };
+    assert_eq!(added, &[(0, "BSFadeNode".to_string())]);
+    let crate_ = out.join("x/crate.nif");
+    assert_eq!(*at, shown(&out.join("x\\crate.nif")));
+    let b = std::fs::read(&crate_).unwrap();
+    assert_eq!(b, nif::nodes::file("BSFadeNode", b"Crate").unwrap());
+    let c = blocks_row(|r| nif_cmd::new(Path::new("a.nif"), "NiNode", "A", &into(&out), r));
+    assert!(c.state == SetState::Written && out.join("a.nif").is_file());
+    // A file that is there stays.
+    let c = blocks_row(made);
+    assert!(matches!(c.state, SetState::Kept(_)) && c.done.exit_code == 1);
+
+    let two = put(d.path(), "two.nif", &scenes::two(100));
+    let c = blocks_row(|r| nif_cmd::node(&two, &asked_node("N", &["B"]), &none, &into(&out), r));
+    assert_eq!((c.done.exit_code, &c.state), (0, &SetState::Written));
+    let Row::Blocks { added, notes, .. } = &c.row else {
+        unreachable!()
+    };
+    assert_eq!((added, notes.len()), (&vec![(8, "NiNode".to_string())], 0));
+    let mut dry = into(&d.path().join("dry"));
+    dry.dry_run = true;
+    let first = ["N".to_string()];
+    let node = out.join("two.nif");
+    let c = blocks_row(|r| nif_cmd::order(&node, "", &first, &none, &dry, r));
+    assert_eq!((c.state, dry.out.exists()), (SetState::WouldWrite, false));
+    let b = std::fs::read(&node).unwrap();
+    assert!(b != nif::nodes::order(&b, b"", &[b"N"]).unwrap().bytes);
+    // The order it has.
+    let first = ["A".to_string()];
+    let again = into(&d.path().join("again"));
+    let c = blocks_row(|r| nif_cmd::order(&node, "#0", &first, &none, &again, r));
+    assert_eq!((c.state, c.done.exit_code), (SetState::Unchanged, 0));
+    assert!(!again.out.join("two.nif").exists());
+    let c = blocks_row(|r| nif_cmd::node(&two, &asked_node("N", &["C"]), &none, &again, r));
+    assert!(
+        refused(&c).contains("C is no child of Root"),
+        "{:?}",
+        c.state
+    );
+}
+
+#[test]
+fn what_a_node_command_can_not_start_with_is_a_usage_error() {
+    let d = tempfile::tempdir().unwrap();
+    let none = Lookup::default();
+    let to = into(&d.path().join("out"));
+    let no_row = |r: Row| panic!("{r:?}");
+    let new = |file: &str, kind: &str, name: &str| {
+        let r = nif_cmd::new(Path::new(file), kind, name, &to, &mut { no_row });
+        r.unwrap_err().text
+    };
+    for file in ["crate", "crate.dds"] {
+        let e = new(file, "NiNode", "A");
+        assert!(e.contains("end in .nif"), "{file}: {e}");
+    }
+    for file in [
+        "",
+        "..\\crate.nif",
+        "C:\\crate.nif",
+        "x\\con.nif",
+        "\\a.nif",
+        "x \\a.nif",
+        "*.nif",
+    ] {
+        assert!(!new(file, "NiNode", "A").contains("end in .nif"), "{file}");
+    }
+    assert!(new("a.nif", "NiSwitchNode", "A").contains("BSFadeNode, NiNode"));
+    assert!(new("a.nif", "NiNode", "").contains("name"));
+    assert!(new("a.nif", "NiNode", "\u{4e00}").contains("1252"));
+    let two = put(d.path(), "two.nif", &scenes::two(100));
+    let node = |f: &dyn Fn(&mut nif_cmd::NodeRequest), to: &WriteTo| {
+        let mut req = asked_node("N", &[]);
+        f(&mut req);
+        nif_cmd::node(&two, &req, &none, to, &mut { no_row })
+            .unwrap_err()
+            .text
+    };
+    assert!(node(&|r| r.at[1] = f32::NAN, &to).contains("three numbers"));
+    assert!(node(&|r| r.at[2] = f32::INFINITY, &to).contains("three numbers"));
+    assert!(node(&|r| r.kind = "BSFadeNode".into(), &to).contains("NiBillboardNode"));
+    assert!(node(&|r| r.name = String::new(), &to).contains("name"));
+    assert!(node(&|_| (), &into(d.path())).contains("input"));
+    let r = nif_cmd::order(&two, "", &[], &none, &to, &mut { no_row });
+    assert!(r.unwrap_err().text.contains("children"));
+    assert!(!to.out.exists());
+}
