@@ -100,7 +100,8 @@ impl super::AppModel {
 pub enum ToastAction {
     /// Takes back the crash-edit restore and deletes the `.recovery` files (`AppModel::undo_crash_restore`).
     UndoCrashRestore,
-    /// Note FC5: takes back a Delete set step while it is still the top one: (undo depth, `history.pushes`) after it.
+    /// Note FC5: takes back a Delete set step while it is still the top one: (undo depth, `history.pushes`) after it. The
+    /// second is the step's `Command::id`.
     UndoDeleteSet(usize, u64),
 }
 
@@ -240,11 +241,11 @@ impl Messages {
         self.shown.retain(|t| t.id != id);
     }
 
-    /// Note RJ10: takes the toast of the Delete set step at undo depth `depth` off the screen and out of the queue, once
+    /// Note RJ10: takes the toast of the Delete set step `id` (`Command::id`) off the screen and out of the queue, once
     /// that step is undone.
-    pub(super) fn delete_undone(&mut self, depth: usize) {
+    pub(super) fn delete_undone(&mut self, id: u64) {
         let stays =
-            |t: &Toast| !matches!(t.action, Some(ToastAction::UndoDeleteSet(d, _)) if d == depth);
+            |t: &Toast| !matches!(t.action, Some(ToastAction::UndoDeleteSet(_, s)) if s == id);
         self.shown.retain(stays);
         self.queue.retain(stays);
     }

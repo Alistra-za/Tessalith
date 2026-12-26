@@ -6374,6 +6374,7 @@ impl AppModel {
             follow,
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
+            id: 0,
         });
         self.auto_replans = 0;
         self.doc_edits += 1;
@@ -6915,8 +6916,7 @@ impl AppModel {
                 .take_if(|n| n.lines.iter().any(|l| l.starts_with(&line)));
         }
         self.apply_snapshot(&c, false);
-        // The step's own depth: it is off the stack now.
-        self.messages.delete_undone(self.history.undo.len() + 1);
+        self.messages.delete_undone(c.id);
         self.history
             .follow_held
             .extend(c.auto_fixed.iter().cloned());

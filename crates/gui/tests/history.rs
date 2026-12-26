@@ -23,6 +23,7 @@ fn cmd(label: &str, before: Snapshot, after: Snapshot, merge: Option<&str>) -> C
         follow: Vec::new(),
         auto_fixed: Vec::new(),
         set_moves: Vec::new(),
+        id: 0,
     }
 }
 
