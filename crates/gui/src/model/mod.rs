@@ -1725,6 +1725,8 @@ pub struct AppModel {
     /// A known-paths read of `known_gen` is in flight; a scan start that drops it sets `known_reread` (NW10).
     known_pending: bool,
     known_reread: bool,
+    /// A mesh-evidence read was answered with what is kept, because a scan had the store unsettled.
+    votes_reread: bool,
     /// Note FL6: the inputs (mesh keys, database, its stamp) of the pending read, and of the last read that landed
     /// from the database. A post-plan read with the landed read's inputs lands at once (`refresh_mesh_votes`).
     votes_inputs: Option<VoteInputs>,
@@ -2106,6 +2108,7 @@ impl AppModel {
             known_gen: 0,
             known_pending: false,
             known_reread: false,
+            votes_reread: false,
             votes_inputs: None,
             votes_read: None,
             generation: 0,
@@ -2508,6 +2511,7 @@ impl AppModel {
         if self.scan_store_unsettled || same {
             if !same {
                 self.votes_inputs = None;
+                self.votes_reread = true;
             }
             let kept = MeshEvidence {
                 votes: self.mesh_votes.clone(),
@@ -2569,12 +2573,18 @@ impl AppModel {
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
-        } else if self.known_reread && !self.scan_store_unsettled {
-            // A cancelled or paused scan left the database intact: the read its start dropped is made again. An
-            // unsettled store keeps `known` as it is until the next settled scan reads it (NW10).
-            self.refresh_known_paths();
+        } else if !self.scan_store_unsettled {
+            // A cancelled or paused scan left the database intact: the reads its start dropped are made again. An
+            // unsettled store keeps what is known as it is until the next settled scan reads it (NW10).
+            if self.known_reread {
+                self.refresh_known_paths();
+            }
+            if self.votes_reread {
+                self.refresh_mesh_votes(false);
+            }
         }
         self.known_reread = false;
+        self.votes_reread = false;
     }
 
     /// `scan_finished` for the Meshes view's scan that just ended.

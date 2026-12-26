@@ -727,3 +727,40 @@ fn a_question_dropped_at_the_exports_end_leaves_no_answer_armed() {
         assert_eq!(m.root, root, "{first:?}: a later export opened the folder");
     }
 }
+
+/// Note NW10, for the mesh evidence: a scan that PGPatcher paused before it touched the database reads what its start
+/// dropped, whether the read was out or was asked for meanwhile. A cancelled one left the database empty, so it reads
+/// nothing. Catches evidence kept from the folder before until some later plan.
+#[test]
+fn a_paused_scan_reads_the_mesh_evidence_its_start_dropped() {
+    for (out_before, untouched) in [(true, true), (false, true), (true, false)] {
+        let what = format!("out before the scan {out_before}, untouched {untouched}");
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _) = known_model(d.path());
+        let held = (
+            "textures/a/wall".to_string(),
+            vec![engine::shader::Shader::PbrGrass],
+        );
+        m.mesh_votes = [held].into();
+        if out_before {
+            m.refresh_mesh_votes(false);
+            assert!(m.votes_pending(), "{what}: premise");
+        }
+        m.scan_started();
+        if !out_before {
+            m.refresh_mesh_votes(false);
+        }
+        assert!(
+            !m.votes_pending() && m.mesh_votes.len() == 1,
+            "{what}: kept meanwhile"
+        );
+        m.scan_finished(false, untouched);
+        assert_eq!(m.votes_pending(), untouched, "{what}");
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(
+            m.mesh_votes.is_empty(),
+            untouched,
+            "{what}: the database has none"
+        );
+    }
+}
