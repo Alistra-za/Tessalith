@@ -750,6 +750,10 @@ fn refine_parity(
     c: &Cfg,
     encode: impl Fn(&Source, Effort, Bc6hProbeOptions) -> Bc6hProbeOutput + Sync,
 ) {
+    assert!(
+        c.arm().0 == Effort::Max,
+        "refine-parity compares two Max refines: SDC_BC6H_ARM max or max-repick"
+    );
     let srcs = sources(c);
     let tone = sha(&bc6h_tone_table_bytes_for_test());
     let pool = pool(c.workers);
@@ -778,6 +782,14 @@ fn refine_parity(
         });
         let key = format!("{}/{}", s.set, s.image);
         assert_eq!(kernel.route, rust.route, "{key}: the two refines' routes");
+        for o in [&kernel, &rust] {
+            let observed = o.blocks.as_ref().map(Vec::len);
+            assert_eq!(
+                observed,
+                Some(o.payload.len() / 16),
+                "{key}: one observation per block"
+            );
+        }
         let kernel_base = kernel.base.as_deref().expect("captured base");
         let rust_base = rust.base.as_deref().expect("captured base");
         let base_equal = kernel_base == rust_base;
@@ -1230,6 +1242,45 @@ fn refine_parity_passes_the_repick_arm_to_both_refines() {
     assert_eq!(counts, [1, 1, 0], "kernel, rust and other encodes");
     let csv = std::fs::read_to_string(c.out.join("refine-parity.csv")).unwrap();
     assert!(csv.contains("\n# arm max-repick\n"), "{csv}");
+}
+
+/// Two arms that captured no block, or only some, are equal and prove nothing.
+#[test]
+fn refine_parity_fails_without_an_observation_per_block() {
+    for blocks in [None, Some(vec![]), Some(vec![None; 3])] {
+        let scratch = tempfile::tempdir().unwrap();
+        let c = fixture_cfg(scratch.path(), "refine-parity");
+        std::fs::write(&c.images, "gen odd-8x8\n").unwrap();
+        let encode = |_: &Source, _: Effort, _: Bc6hProbeOptions| Bc6hProbeOutput {
+            route: Bc6hRoute::MaxValue,
+            payload: vec![1; 4 * 16],
+            base: Some(vec![0; 4 * 16]),
+            blocks: blocks.clone(),
+            phases: None,
+        };
+        let panic =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| refine_parity(&c, encode)))
+                .expect_err("refine-parity passed without its observations");
+        let text = panic_text(panic.as_ref());
+        assert!(
+            text.contains("gen/odd-8x8: one observation per block"),
+            "{blocks:?}: {text}"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "refine-parity compares two Max refines: SDC_BC6H_ARM max or max-repick")]
+fn refine_parity_refuses_the_control_arm() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut c = fixture_cfg(scratch.path(), "refine-parity");
+    c.arm = "control".into();
+    std::fs::write(&c.images, "gen odd-4x4\n").unwrap();
+    refine_parity(&c, |s, effort, options| Bc6hProbeOutput {
+        base: Some(vec![0; 16]),
+        blocks: Some(vec![None]),
+        ..fixture_encode(s, effort, options)
+    });
 }
 
 #[test]
