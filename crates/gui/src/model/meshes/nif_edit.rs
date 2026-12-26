@@ -2247,7 +2247,7 @@ impl NifEdit {
                 }
             }
         }
-        self.parsed = Arc::new(render3d::parse(&self.patched));
+        self.parsed = Arc::new(render3d::parse_again(&self.patched, &self.parsed));
         // A clip the edits or a source reload removed: back to the free chains (with the last sequence gone, the
         // Preview selector is gone too). Another name at its block is another clip a revert moved there (Note CU1).
         if let Playing::Clip(seq) = self.playing {
@@ -3315,6 +3315,10 @@ impl NifEdit {
             .map(|e| (0.0, e))
     }
 
+    fn has_particles(&self) -> bool {
+        self.parsed.effects.iter().any(|e| e.particles.is_some())
+    }
+
     /// A controller's times are not finite (+inf, NaN): playback is off and the panel says so.
     pub fn anim_invalid(&self) -> bool {
         self.anim_end().is_some_and(|e| !e.is_finite())
@@ -4295,9 +4299,9 @@ impl MeshesModel {
             e.anim_last = now;
         }
         let in_game = self.edit.as_ref().is_some_and(|e| e.in_game.is_some());
-        let particles = self.v3.report.as_ref().is_some_and(|r| r.particles > 0);
+        let shown = self.v3.look.effects;
         let range = match self.edit.as_ref() {
-            Some(e) if particles && !e.anim_invalid() => {
+            Some(e) if shown && !e.solo && e.has_particles() && !e.anim_invalid() => {
                 Some(e.anim_range().unwrap_or(PARTICLES_RANGE))
             }
             Some(e) => e.anim_range(),
@@ -4321,7 +4325,7 @@ impl MeshesModel {
             c.t = c.t.clamp(range.0, range.1);
         }
         // In game (simulated) shows static PGPatcher materials (F21): the clock pauses there.
-        if !self.v3.nif_view || in_game {
+        if !self.v3.nif_view || !self.view_source || in_game {
             c.playing = false;
             return;
         }

@@ -275,6 +275,61 @@ fn a_flame_is_read_and_drawn() {
     assert_eq!(render3d::effect::descriptor(e), 0x14C7);
 }
 
+/// A system that is itself turned stands turned, and its emitter and forces stay where they are in the world.
+#[test]
+fn a_turned_system_emits_from_the_same_place() {
+    let mut b = scenes::flame(false);
+    // Its gravity names the node the emitter hangs on; without an object, "up" would turn with the system.
+    let at = nif::header::Header::parse(&b).unwrap().offsets[9] + 13;
+    b[at..at + 4].copy_from_slice(&10i32.to_le_bytes());
+    let p = render3d::parse(&scenes::turned(&b, 1, scenes::TILTED));
+    let e = &p.effects[0];
+    let stands = e.world.iter().flat_map(|row| &row[..3]);
+    for (is, want) in stands.zip(scenes::TILTED) {
+        near(*is, want, 1e-5);
+    }
+    let m = &e.mesh.positions;
+    let centres = m.chunks(4).map(|c| -> [f32; 3] {
+        let at = |k: usize| c.iter().map(|p| p[k]).sum::<f32>() / 4.0;
+        let at = [at(0), at(1), at(2)];
+        std::array::from_fn(|r| (0..3).map(|c| e.world[r][c] * at[c]).sum())
+    });
+    let mut n = 0;
+    for [x, y, z] in centres {
+        assert!(x.hypot(y) < 0.6 && (2.4..16.5).contains(&z), "{x} {y} {z}");
+        n += 1;
+    }
+    assert!(n > 30);
+}
+
+/// Not Active in the file, as in the blood of a hit and the fire breath shouts: the game starts those itself.
+#[test]
+fn a_controller_the_game_starts_is_shown_running() {
+    let mut b = scenes::flame(false);
+    let h = nif::header::Header::parse(&b).unwrap();
+    let at = h.offsets[5] + 4;
+    b[at] &= !8;
+    let p = render3d::parse(&b);
+    assert_eq!(p.effects.len(), 1, "{:?}", p.warnings);
+}
+
+/// An edit elsewhere in the file must not simulate everything again.
+#[test]
+fn an_unchanged_system_is_not_simulated_again() {
+    let b = scenes::flame(false);
+    let first = render3d::parse(&b);
+    let again = render3d::parse_again(&b, &first);
+    assert!(std::sync::Arc::ptr_eq(
+        &first.effects[0].mesh,
+        &again.effects[0].mesh
+    ));
+    let turned = render3d::parse_again(&scenes::turned(&b, 1, scenes::TILTED), &first);
+    assert!(!std::sync::Arc::ptr_eq(
+        &first.effects[0].mesh,
+        &turned.effects[0].mesh
+    ));
+}
+
 /// The clip in which it emits is the one shown, and it starts over when it is done.
 #[test]
 fn a_clip_drives_its_particles() {
@@ -359,6 +414,105 @@ fn a_burst_is_shown_at_its_height_and_again() {
     none.emitter.rate = 0.0.into();
     none.emitter.on = vec![0.0.into()];
     assert_eq!(settle(&mut [none]), [false]);
+}
+
+/// The most is to be seen just before it is over.
+#[test]
+fn a_burst_that_ends_at_its_height_is_shown() {
+    let mut s = system();
+    s.emitter.rate = burst(0.04);
+    s.most = 1;
+    s.emitter.life = Spread(1.0.into(), 0.0);
+    s.scales = vec![0.0, 1.0];
+    let mut all = [s];
+    assert_eq!(settle(&mut all), [true]);
+    assert!(!quads(&all[0], all[0].moment(0.0)).is_empty());
+}
+
+/// A rate that starts at 0: the first particle waits for it, and nothing is broken until then.
+#[test]
+fn a_rate_may_start_at_nothing() {
+    let mut s = system();
+    s.atlas = vec![[0.0, 0.5, 0.0, 0.5]; 4];
+    s.emitter.rate = burst(0.5);
+    if let Some(k) = &mut s.emitter.rate.keys {
+        k.start = -1.0;
+        k.phase = -1.0;
+        k.data = std::sync::Arc::new(nif::keys::KeyData::Float(nif::keys::KeyGroup {
+            key_type: Some(nif::keys::KeyType::Const as u32),
+            keys: [(-1.0, 0.0), (0.0, 30.0)]
+                .map(|(time, value)| nif::keys::Key {
+                    time,
+                    value,
+                    forward: None,
+                    backward: None,
+                    tbc: None,
+                })
+                .to_vec(),
+        }));
+    }
+    assert!(quads(&s, 0.9).is_empty());
+    assert!(!quads(&s, 1.2).is_empty());
+}
+
+/// Too faint to be drawn is not there at all.
+#[test]
+fn a_system_too_faint_to_draw_shows_nothing() {
+    let mut s = system();
+    s.emitter.colour[3] = 0.04;
+    assert_eq!(settle(&mut [s]), [false]);
+}
+
+/// Finite numbers can be as bad: whatever comes out is a mesh the renderer takes, and time has an end.
+#[test]
+fn huge_numbers_give_a_usable_mesh() {
+    let far = |v: f32| -> nif::graph::Mat3x4 {
+        std::array::from_fn(|r| std::array::from_fn(|c| if c == 3 { v } else { IDENTITY[r][c] }))
+    };
+    let changes: [&dyn Fn(&mut System); 7] = [
+        &|s| s.emitter.place = far(1e30),
+        &|s| s.emitter.speed = Spread(1e38.into(), 1e38),
+        &|s| s.emitter.radius = Spread(1e20.into(), 0.0),
+        &|s| s.scales = vec![1e30],
+        &|s| s.spin.speed = (1e38, 1e38),
+        &|s| {
+            s.forces = vec![Force {
+                push: Push::Gravity {
+                    axis: Some([0.0, 0.0, 1.0]),
+                    at: [0.0, 0.0, 50.0],
+                    strength: 1.0.into(),
+                    decay: -100.0,
+                },
+                on: 1.0.into(),
+            }];
+        },
+        &|s| {
+            s.atlas = vec![[0.0; 4]; 4];
+            s.frames = Some(Frames {
+                start: (f32::MAX, f32::MAX),
+                end: f32::MAX,
+                loop_start: (f32::MIN, 0.0),
+                count: (f32::MAX, 0.0),
+            });
+        },
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut all = [system(), system()];
+        change(&mut all[0]);
+        settle(&mut all);
+        assert!(all[1].still.is_finite());
+        let m = all[0].quads(&mut Sim::new(&all[0]), 1.0, &FRONT);
+        if !m.triangles.is_empty() {
+            assert_eq!(render3d::mesh::validate(&m), Ok(()), "change {i}");
+            let frames = m.bitangents.iter().all(|b| (0.0..128.0).contains(&b[0]));
+            assert!(frames, "change {i}");
+        }
+    }
+    let s = system();
+    for played in [f32::NAN, f32::INFINITY, -5.0] {
+        assert!(s.moment(played).is_finite());
+    }
+    s.quads(&mut Sim::new(&s), f32::INFINITY, &FRONT);
 }
 
 /// Bad numbers must not hang or panic.

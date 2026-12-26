@@ -5,6 +5,8 @@ use nif::graph::{world, Mat3x4, NodeGraph, IDENTITY};
 use nif::header::Header;
 use nif::keys::{read_data, KeyData, KeyGroup};
 use nif::schema::{self, Node, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// One particle system block, and why it can't be drawn or what is left out of it.
@@ -19,10 +21,15 @@ pub struct Found {
 /// The most controllers or keys of a chain that are followed.
 const CHAIN: usize = 256;
 
+/// The most triangles all emitter meshes of one system are read for.
+const SURFACE: usize = 200_000;
+
 struct File<'a> {
     h: &'a Header,
     b: &'a [u8],
     graph: &'a NodeGraph,
+    /// Many controllers can name one block of keys.
+    keys: RefCell<HashMap<u32, Option<Arc<KeyData>>>>,
 }
 
 struct Block(Vec<Node>);
@@ -161,19 +168,7 @@ impl File<'_> {
 
     /// Where a node or a shape is, root to block.
     fn place(&self, i: u32) -> Mat3x4 {
-        let own = self.graph.local.get(&i).copied().unwrap_or_else(|| {
-            let Ok(b) = self.block(i) else {
-                return IDENTITY;
-            };
-            let (t, s) = (b.v3("Translation"), b.num("Scale"));
-            std::array::from_fn(|r| {
-                std::array::from_fn(|c| match c {
-                    3 => t[r],
-                    _ => s * b.num(&format!("Rotation.m{}{}", r + 1, c + 1)),
-                })
-            })
-        });
-        world(self.graph, i, &own)
+        nif::graph::place(self.graph, self.h, self.b, i).unwrap_or(IDENTITY)
     }
 
     fn sequences(&self) -> Vec<Sequence> {
@@ -198,11 +193,11 @@ impl File<'_> {
             false => (v < 2.0).then_some(v),
         };
         let keys = b.to("Data").and_then(|d| {
-            ((d as usize) < self.h.sizes.len())
-                .then(|| read_data(self.h, self.b, d as usize).ok())
-                .flatten()
+            let read = || read_data(self.h, self.b, d as usize).ok().map(Arc::new);
+            let known = (d as usize) < self.h.sizes.len();
+            known.then(|| self.keys.borrow_mut().entry(d).or_insert_with(read).clone())?
         });
-        Some((value, keys.map(Arc::new)))
+        Some((value, keys))
     }
 }
 
@@ -253,9 +248,10 @@ fn drivers(f: &File, first: Option<u32>) -> Vec<Driver> {
 }
 
 fn drives(c: &CtrlBlock, d: &Driver, system: &[u8]) -> bool {
-    match u32::try_from(c.controller) {
-        Ok(i) => i == d.block,
-        Err(_) => {
+    match (u32::try_from(c.controller), c.controller) {
+        (Ok(i), _) => i == d.block,
+        (_, ..-1) => false,
+        _ => {
             let is = |s: &Option<Arc<[u8]>>, want: &[u8]| s.as_deref() == Some(want);
             is(&c.node, system) && is(&c.ctrl_type, &d.kind) && is(&c.ctrl_id, &d.modifier)
         }
@@ -270,6 +266,7 @@ fn control(f: &File, d: &Driver, system: &[u8], clip: Option<&Sequence>) -> Cont
         on: None,
     };
     let (sources, time): (Vec<u32>, Keys) = match (d.managed, clip) {
+        // Bit 3, Active, is not asked: it is off where the game starts the effect itself, as a hit or a shout.
         (false, _) => (d.own.into_iter().flatten().collect(), d.time.clone()),
         (true, None) => return c,
         (true, Some(s)) => {
@@ -306,24 +303,44 @@ fn control(f: &File, d: &Driver, system: &[u8], clip: Option<&Sequence>) -> Cont
     c
 }
 
-fn emits(c: &Control) -> bool {
-    let rate = |c: &Curve| match c.keys.as_ref().map(|k| &*k.data) {
-        Some(KeyData::Float(g)) => g.keys.iter().any(|k| k.value > 0.0),
+/// Whether it is ever above 0.
+fn ever(c: &Curve) -> bool {
+    match c.keys.as_ref().map(|k| &*k.data) {
+        Some(KeyData::Float(g)) if !g.keys.is_empty() => g.keys.iter().any(|k| k.value > 0.0),
+        Some(KeyData::Bool(g)) if !g.keys.is_empty() => g.keys.iter().any(|k| k.value != 0),
         _ => c.value > 0.0,
-    };
-    is_rate(&c.kind) && c.float.as_ref().is_some_and(rate)
+    }
+}
+
+fn emits(c: &Control) -> bool {
+    is_rate(&c.kind) && c.float.as_ref().is_some_and(ever) && c.on.as_ref().is_none_or(ever)
 }
 
 fn is_rate(kind: &[u8]) -> bool {
     matches!(kind, b"NiPSysEmitterCtlr" | b"BSPSysMultiTargetEmitterCtlr")
 }
 
-/// Every system of the file. The ones a clip drives run as in the clip that makes the most of them emit.
-pub fn read_all(h: &Header, b: &[u8], graph: &NodeGraph, blocks: &[u32]) -> Vec<Found> {
+/// The systems of a file with their still pictures, and which of them show anything.
+pub type Settled = Arc<Vec<(System, bool)>>;
+
+/// Every system in `blocks`. The ones a clip drives run as in the clip that makes the most of them emit. `old` is what
+/// this gave for the file before an edit: systems that are all the same are not simulated again.
+pub fn read_all(
+    h: &Header,
+    b: &[u8],
+    graph: &NodeGraph,
+    blocks: &[u32],
+    old: &Settled,
+) -> (Vec<Found>, Settled) {
     if blocks.is_empty() {
-        return vec![];
+        return Default::default();
     }
-    let f = File { h, b, graph };
+    let f = File {
+        h,
+        b,
+        graph,
+        keys: RefCell::default(),
+    };
     let chains: Vec<(Vec<u8>, Vec<Driver>)> = blocks
         .iter()
         .map(|i| match f.block(*i) {
@@ -348,11 +365,8 @@ pub fn read_all(h: &Header, b: &[u8], graph: &NodeGraph, blocks: &[u32]) -> Vec<
         chains.iter().filter(runs).count()
     };
     // The first of equals.
-    let clip = sequences
-        .iter()
-        .rev()
-        .max_by_key(|s| emitting(s))
-        .filter(|s| emitting(s) > 0);
+    let counted = sequences.iter().rev().map(|s| (emitting(s), s));
+    let clip = counted.max_by_key(|c| c.0).filter(|c| c.0 > 0).map(|c| c.1);
     let mut out: Vec<Found> = blocks
         .iter()
         .zip(&chains)
@@ -369,21 +383,34 @@ pub fn read_all(h: &Header, b: &[u8], graph: &NodeGraph, blocks: &[u32]) -> Vec<
             }
         })
         .collect();
-    let mut ready: Vec<System> = out
-        .iter()
-        .filter_map(|x| x.system.as_ref().ok().cloned())
-        .collect();
-    let shown = settle(&mut ready);
-    let mut ready = ready.into_iter().zip(shown);
+    let ready = out.iter().filter_map(|x| x.system.as_ref().ok());
+    let mut ready: Vec<System> = ready.cloned().collect();
+    let same = ready.len() == old.len()
+        && ready.iter().zip(old.iter()).all(|(s, (o, _))| {
+            let (still, again) = (o.still, o.again);
+            *o == System {
+                still,
+                again,
+                ..s.clone()
+            }
+        });
+    let settled = match same {
+        true => old.clone(),
+        false => {
+            let shown = settle(&mut ready);
+            Arc::new(ready.into_iter().zip(shown).collect())
+        }
+    };
+    let mut each = settled.iter();
     for x in out.iter_mut().filter(|x| x.system.is_ok()) {
-        if let Some((s, shown)) = ready.next() {
+        if let Some((s, shown)) = each.next() {
             x.system = match shown {
-                true => Ok(s),
+                true => Ok(s.clone()),
                 false => Err("it shows no particles by itself".into()),
             };
         }
     }
-    out
+    (out, settled)
 }
 
 fn system(
@@ -468,6 +495,16 @@ fn system(
             .filter(|c| c.kind == b"NiPSysModifierActiveCtlr")
             .find_map(|c| c.on.clone())
             .unwrap_or_else(|| b.num("Active").into());
+        let plain = matches!(
+            kind.as_str(),
+            "BSPSysSimpleColorModifier"
+                | "BSPSysScaleModifier"
+                | "NiPSysRotationModifier"
+                | "BSPSysSubTexModifier"
+        );
+        if plain && on == Curve::from(0.0) {
+            continue;
+        }
         let force = |push| Force {
             push,
             on: on.clone(),
@@ -607,11 +644,16 @@ fn system(
 /// The surface of the emitter's meshes. Every one in the game's files emits from its faces, along the normal.
 fn mesh_source(f: &File, b: &Block, inside: &Mat3x4) -> Result<Source, String> {
     let (mut triangles, mut areas, mut all) = (vec![], vec![], 0.0f32);
+    let mut read = vec![];
     for i in b
         .list("Emitter Meshes")
         .iter()
         .filter_map(|n| reference(&n.value))
     {
+        if read.contains(&i) || triangles.len() >= SURFACE {
+            continue;
+        }
+        read.push(i);
         let mesh = nif::geom::read_shape(f.h, f.b, i as usize)
             .map_err(|e| format!("its emitter mesh: {e}"))?;
         let m = compose(inside, &world(f.graph, i, &mesh.transform));
@@ -627,7 +669,7 @@ fn mesh_source(f: &File, b: &Block, inside: &Mat3x4) -> Result<Source, String> {
             };
             let n = crate::scene::cross(crate::scene::sub(b, a), crate::scene::sub(c, a));
             let area = crate::scene::dot(n, n).sqrt();
-            if area > 0.0 && area.is_finite() {
+            if area > 0.0 && (all + area).is_finite() && triangles.len() < SURFACE {
                 all += area;
                 triangles.push([a, b, c]);
                 areas.push(all);

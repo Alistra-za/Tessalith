@@ -4,5 +4,5 @@
 mod read;
 mod sim;
 
-pub use read::{read_all, Found};
+pub use read::{read_all, Found, Settled};
 pub use sim::*;

@@ -13,6 +13,10 @@ pub const STEP: f32 = 1.0 / 30.0;
 pub const AHEAD: f32 = 10.0;
 /// The most particles of one system, whatever the file allows.
 pub const MOST: usize = 5000;
+/// The most steps a system runs: nine hours of playing.
+const LONGEST: f32 = 1e6;
+/// Farther out or larger than this is a broken file; squares of it are still numbers.
+const HUGE: f32 = 1e15;
 /// Measured: `Strength` 30 pulls with 48 units/s².
 const PULL: f32 = 1.6;
 /// Measured: the engine doesn't draw a fainter particle.
@@ -21,13 +25,13 @@ const FAINTEST: f32 = 0.05;
 type V3 = [f32; 3];
 
 /// A number the file gives, and the keys that change it over time.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Curve {
     pub value: f32,
     pub keys: Option<Keys>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Keys {
     pub data: Arc<KeyData>,
     pub flags: u16,
@@ -65,11 +69,11 @@ impl From<f32> for Curve {
 }
 
 /// A value and how far a particle's own may be from it, either way.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Spread(pub Curve, pub f32);
 
 /// Where particles are born, in the emitter object's space.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     /// Width, height and depth.
     Box(V3),
@@ -80,7 +84,7 @@ pub enum Source {
     Mesh(Vec<[V3; 3]>, Vec<f32>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Emitter {
     pub source: Source,
     /// Emitter object to system.
@@ -104,7 +108,7 @@ pub enum Decay {
     Exponential,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Push {
     /// Along `axis`, or towards `at`.
     Gravity {
@@ -131,14 +135,14 @@ pub enum Push {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Force {
     pub push: Push,
     pub on: Curve,
 }
 
 /// `BSPSysSimpleColorModifier`, over a life of 0 to 1.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Colours {
     pub fade_in: f32,
     pub fade_out: f32,
@@ -174,7 +178,7 @@ impl Colours {
 }
 
 /// `BSPSysSubTexModifier`: the atlas frames a particle runs through in its life.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frames {
     pub start: (f32, f32),
     pub end: f32,
@@ -182,7 +186,7 @@ pub struct Frames {
     pub count: (f32, f32),
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Spin {
     pub speed: (f32, f32),
     pub angle: (f32, f32),
@@ -190,7 +194,7 @@ pub struct Spin {
 }
 
 /// `Aspect Flags`: a particle's height lies along its way over the screen and grows with its speed there.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stretch {
     pub along_way: bool,
     pub by_speed: bool,
@@ -199,7 +203,7 @@ pub struct Stretch {
     pub speeds: (f32, f32),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct System {
     pub seed: u32,
     pub most: usize,
@@ -296,7 +300,10 @@ impl Sim {
 
     /// Runs on to the last step before `t`, from the start again when it is past it.
     pub fn run_to(&mut self, s: &System, t: f32) {
-        let steps = (t / STEP + 1e-3).max(0.0) as u32;
+        let steps = match t.is_finite() {
+            true => (t / STEP + 1e-3).clamp(0.0, LONGEST) as u32,
+            false => 0,
+        };
         if steps < self.steps {
             *self = Sim::new(s);
         }
@@ -333,11 +340,8 @@ impl Sim {
         for p in &mut self.live {
             p.at = add(p.at, p.way, STEP);
         }
-        // shortcut: turbulence and colliders are left out; add them when a mesh looks wrong without.
-        self.live
-            .retain(|p| p.at.iter().all(|v| v.abs() < 1e15) && p.radius.is_finite());
-        if s.emitter.on.iter().all(|c| c.on(now)) {
-            let rate = s.emitter.rate.at(now).clamp(0.0, MOST as f32 / STEP);
+        let rate = s.emitter.rate.at(now).min(MOST as f32 / STEP);
+        if rate > 0.0 && s.emitter.on.iter().all(|c| c.on(now)) {
             self.due += rate * STEP;
             while self.due >= 1.0 {
                 self.due -= 1.0;
@@ -347,6 +351,15 @@ impl Sim {
                 }
             }
         }
+        // shortcut: turbulence and colliders are left out; add them when a mesh looks wrong without.
+        let usable = |p: &Particle| {
+            let numbers =
+                p.at.iter()
+                    .chain(&p.way)
+                    .chain([&p.radius, &p.angle, &p.spin]);
+            numbers.into_iter().all(|v| v.abs() < HUGE)
+        };
+        self.live.retain(usable);
     }
 
     fn birth(&mut self, s: &System, now: f32, age: f32) {
@@ -439,6 +452,10 @@ impl Sim {
             let at = add(p.at, p.way, ahead);
             let width = 2.0 * p.radius * s.scale(t);
             let (right, up, height) = s.stretch.of(facing, p.way, p.angle + p.spin * age, width);
+            // Not a number is not below either.
+            if !(width < HUGE && height < HUGE) {
+                continue;
+            }
             let first = m.positions.len() as u16;
             for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] {
                 m.positions
@@ -459,9 +476,12 @@ impl Sim {
     fn seen(&self, s: &System) -> f32 {
         let one = |p: &Particle| {
             let t = p.age / p.life;
-            (p.radius * s.scale(t)).powi(2) * s.look(t)[3].max(0.0)
+            match s.look(t)[3] {
+                solid if solid < FAINTEST => 0.0,
+                solid => (p.radius * s.scale(t)).min(HUGE).powi(2) * solid.min(1.0),
+            }
         };
-        self.live.iter().map(one).sum()
+        self.live.iter().map(one).filter(|v| v.is_finite()).sum()
     }
 }
 
@@ -481,7 +501,7 @@ impl Push {
                 };
                 let weaker = match *decay == 0.0 {
                     true => 1.0,
-                    false => (-decay * far).exp(),
+                    false => (-decay.max(0.0) * far).exp(),
                 };
                 add(way, d, PULL * strength.at(now) * weaker * STEP)
             }
@@ -605,7 +625,10 @@ impl System {
                 at = loop_start + over.rem_euclid((f.end + 1.0 - loop_start).max(1.0));
             }
         }
-        at.floor().clamp(0.0, last as f32)
+        match at.is_finite() {
+            true => at.floor().clamp(0.0, last as f32),
+            false => 0.0,
+        }
     }
 
     /// The quads `t` seconds after the start; `sim` is the same system at any moment.
@@ -616,6 +639,7 @@ impl System {
 
     /// Seconds since the simulation's start for `played` seconds after the still picture.
     pub fn moment(&self, played: f32) -> f32 {
+        let played = if played.is_finite() { played } else { 0.0 };
         let t = self.still + played;
         match self.again {
             Some(d) if d > 0.0 => t.rem_euclid(d),
@@ -625,7 +649,7 @@ impl System {
 }
 
 /// Chooses the still picture of a mesh: the moment at which the most of all its systems is to be seen. False for a
-/// system that never shows anything.
+/// system that never shows anything. Costs up to 300 steps a system.
 pub fn settle(all: &mut [System]) -> Vec<bool> {
     let steps = (AHEAD / STEP) as usize;
     let mut score = vec![0.0f32; steps];
@@ -650,7 +674,10 @@ pub fn settle(all: &mut [System]) -> Vec<bool> {
             }
             // Nothing born and nothing alive for the last second: it is over.
             let over = last + 30 <= steps && sim.born as usize + 30 <= steps;
-            ends = ends.filter(|_| over).map(|e| e.max(last as f32 * STEP));
+            // The first moment without any.
+            ends = ends
+                .filter(|_| over)
+                .map(|e| e.max((last + 1) as f32 * STEP));
         }
     }
     let best = score

@@ -39,7 +39,7 @@ pub use includes::ShaderSource;
 pub use material::{
     classify, pbr_bit_meaning, pbr_flags, Bound, EditKind, Glint, Pipe, ProjectedLayer,
 };
-pub use parse::{parse, ParsedEffect, ParsedNif, ParsedShape, ShapeId};
+pub use parse::{parse, parse_again, ParsedEffect, ParsedNif, ParsedShape, ShapeId};
 pub use pool::{run_job, CompileDone, CompileJob, CompilePool};
 #[cfg(feature = "test-hooks")]
 pub use replay::{load_fixture, Replay, ReplayOut};
@@ -137,8 +137,6 @@ pub struct LoadReport {
     pub shapes: usize,
     /// Of `shapes`, how many are waiting for a background compile.
     pub pending: usize,
-    /// Of `shapes`, how many are particle systems, which can be played (Note KN).
-    pub particles: usize,
     /// Texture paths (canonical `textures/…`) the resolver did not return; their registers get defaults.
     pub missing_textures: Vec<String>,
     /// Paths the caller moved out of `missing_textures` because another tool supplies them at run time (the GUI's
@@ -2445,9 +2443,6 @@ impl Renderer {
         let (drawing, waiting) = self.effect_counts();
         rep.pending += waiting;
         rep.shapes += drawing + waiting;
-        let moving =
-            |e: &&EffectState| e.moving.is_some() && (e.draw.is_some() || e.wanted.is_some());
-        rep.particles = self.effects.iter().filter(moving).count();
         rep
     }
 
@@ -3401,16 +3396,6 @@ impl Renderer {
                 .collect(),
             false => vec![],
         };
-        if !effects.is_empty() {
-            view = view.holding(effects.iter().map(|i| self.effects[*i].sphere));
-            if self.effect_states.is_none() {
-                self.effect_states = Some(EffectStates::new(&self.gpu)?);
-            }
-        } else {
-            // Not updated while they are off: the next frame that draws them writes everything.
-            let draws = self.effects.iter_mut().filter_map(|e| e.draw.as_mut());
-            draws.for_each(|d| d.stale = true);
-        }
         for i in &effects {
             let e = &mut self.effects[*i];
             let (Some(d), Some(m)) = (e.draw.as_mut(), e.moving.as_mut()) else {
@@ -3422,9 +3407,25 @@ impl Renderer {
             let now = (m.system.moment(scene.particles), facing);
             if m.drawn != Some(now) {
                 let quads = m.system.quads(&mut m.sim, now.0, &facing);
+                m.drawn = None;
                 mesh::refill(&self.gpu, &mut d.mesh, &quads, &m.inputs)?;
                 m.drawn = Some(now);
+                // They wander: the camera's range and the draw order follow.
+                if let Some(s) = effect::sphere(&quads, &e.parsed.world, false) {
+                    e.sphere = s;
+                    self.centres.insert(e.parsed.id, s.0);
+                }
             }
+        }
+        if !effects.is_empty() {
+            view = view.holding(effects.iter().map(|i| self.effects[*i].sphere));
+            if self.effect_states.is_none() {
+                self.effect_states = Some(EffectStates::new(&self.gpu)?);
+            }
+        } else {
+            // Not updated while they are off: the next frame that draws them writes everything.
+            let draws = self.effects.iter_mut().filter_map(|e| e.draw.as_mut());
+            draws.for_each(|d| d.stale = true);
         }
         let shapes: Vec<Item> = self.draw_order.iter().map(|id| Item::Shape(*id)).collect();
         // With effects, everything see-through is drawn far to near, as in game; without, in the file's order as ever.

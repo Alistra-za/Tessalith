@@ -11270,10 +11270,7 @@ fn playback_is_cbuffer_only() {
 #[test]
 fn particles_play_with_the_clip_clock() {
     let (_d, mut m, cmds) = session_on(&scenes::flame(false));
-    assert_eq!(m.v3.clock, None, "nothing is known to move");
-    let report = m.v3.report.as_mut().unwrap();
-    (report.shapes, report.particles) = (1, 1);
-    m.tick_anim(0.0);
+    m.v3.report.as_mut().unwrap().shapes = 1;
     let c = m.v3.clock.expect("a clock");
     assert_eq!(
         (c.t, c.particles, c.playing, c.range),
@@ -11302,6 +11299,21 @@ fn particles_play_with_the_clip_clock() {
     m.v3.clock.as_mut().unwrap().scrub(2.5);
     m.tick_anim(1.0 / 60.0);
     assert_eq!(sent(&mut m), Some(2.5));
+    // Hidden, there is nothing to play.
+    m.v3.look.effects = false;
+    m.tick_anim(0.0);
+    assert_eq!(m.v3.clock, None);
+    m.v3.look.effects = true;
+    m.edit.as_mut().unwrap().solo = true;
+    m.tick_anim(0.0);
+    assert_eq!(m.v3.clock, None);
+    // On the In game side the controls are gone, so the clock may not run on.
+    m.edit.as_mut().unwrap().solo = false;
+    m.tick_anim(0.0);
+    m.v3.clock.as_mut().unwrap().play();
+    m.view_source = false;
+    m.tick_anim(0.1);
+    assert!(!m.v3.clock.unwrap().playing);
 }
 
 /// H14: a settled animation (same animated set, the time shown) runs no departure pass per tick; a change of the set
