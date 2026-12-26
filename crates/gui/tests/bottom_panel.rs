@@ -291,6 +291,28 @@ fn an_accesskit_resize_is_the_users_height() {
     assert!((outer(&h, "bottom").height() - got).abs() <= 1.0);
 }
 
+/// A still frame writes no height into egui's memory, at the user's height and under a cap; a height that changes is
+/// written. Catches the height handed over again in every frame.
+#[test]
+fn a_still_frame_writes_no_panel_height() {
+    let writes = || sdc_gui::ui::paint_counts::Work::PanelSize.count();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = one_height_harness(d.path(), egui::vec2(1280.0, 900.0), BottomTab::Files);
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 500.3);
+    for window in [900.0, 600.0] {
+        h.set_size(egui::vec2(1280.0, window));
+        h.run_steps(4);
+        let before = writes();
+        h.run_steps(5);
+        assert_eq!(writes() - before, 0, "a window {window} tall");
+    }
+    let before = writes();
+    h.set_size(egui::vec2(1280.0, 900.0));
+    h.run_steps(4);
+    assert_eq!(writes() - before, 1, "the cap lifted");
+    assert!((outer(&h, "bottom").height() - 500.3).abs() <= 0.1);
+}
+
 /// Notes RB4, RB7: the height the user chose outlives windows too low for it, a save and a restart in one of them.
 #[test]
 fn the_users_height_survives_a_low_window_and_a_restart() {

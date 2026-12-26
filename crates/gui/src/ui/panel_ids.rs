@@ -18,15 +18,22 @@ fn record(parent: &egui::Ui, salt: &'static str, along_x: bool) {
     let ctx = parent.ctx();
     ctx.data_mut(|d| d.insert_temp(record_key(salt), id));
     if let Some(size) = ctx.data_mut(|d| d.remove_temp::<f32>(pending_key(salt))) {
-        let r = parent.available_rect_before_wrap();
-        let size = if along_x {
-            egui::vec2(size, r.height())
-        } else {
-            egui::vec2(r.width(), size)
-        };
-        let outer_rect = egui::Rect::from_min_size(r.min, size);
-        ctx.data_mut(|d| d.insert_persisted(id, PanelState { outer_rect }));
+        store_size(parent, id, size, along_x);
     }
+}
+
+/// Makes `size` what egui has for the panel `id` of `parent`, along its axis.
+fn store_size(parent: &egui::Ui, id: Id, size: f32, along_x: bool) {
+    #[cfg(feature = "test-hooks")]
+    super::paint_counts::Work::PanelSize.built();
+    let r = parent.available_rect_before_wrap();
+    let size = if along_x {
+        egui::vec2(size, r.height())
+    } else {
+        egui::vec2(r.width(), size)
+    };
+    let outer_rect = egui::Rect::from_min_size(r.min, size);
+    parent.data_mut(|d| d.insert_persisted(id, PanelState { outer_rect }));
 }
 
 /// A left panel named `salt`, shown in `parent`.
@@ -51,6 +58,17 @@ pub fn top(parent: &egui::Ui, salt: &'static str) -> egui::Panel {
 pub fn bottom(parent: &egui::Ui, salt: &'static str) -> egui::Panel {
     record(parent, salt, false);
     egui::Panel::bottom(salt)
+}
+
+/// [`bottom`], at `height`. Stored only where egui has another height; its own is rounded to a 32nd of a point.
+pub fn bottom_at(parent: &egui::Ui, salt: &'static str, height: f32) -> egui::Panel {
+    let panel = bottom(parent, salt);
+    let id = parent.scope_id().with(salt);
+    let has = PanelState::load(parent.ctx(), id).map(|s| s.outer_rect.height());
+    if has.is_none_or(|h| (h - height).abs() > 0.1) {
+        store_size(parent, id, height, false);
+    }
+    panel
 }
 
 /// The id egui keeps panel `salt`'s state under; `None` until the panel was built once.

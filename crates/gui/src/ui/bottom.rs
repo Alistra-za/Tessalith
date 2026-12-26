@@ -117,14 +117,13 @@ pub fn draw(
     } else {
         (available - CENTRE_ROOM).max(MIN_HEIGHT)
     };
-    // Note RB1: egui stores the height it drew, a limit's too, so the panel is given the wanted one every frame.
-    super::panel_ids::restore_size(ui.ctx(), PANEL, want);
-    // Note RB: one id for every tab, so a tab switch never moves the panel's top edge.
-    let panel = super::panel_ids::bottom(ui, PANEL)
+    let given = want.max(MIN_HEIGHT).min(max).min(available);
+    // Note RB: one id for every tab, so a tab switch never moves the panel's top edge. Note RB1: egui stores the height it
+    // drew, a limit's too, so the panel is given its height where that is another one.
+    let panel = super::panel_ids::bottom_at(ui, PANEL, given)
         .resizable(true)
         .min_size(MIN_HEIGHT)
         .max_size(max);
-    let given = want.max(MIN_HEIGHT).min(max).min(available);
     let panel = panel.show(ui, |ui| {
         ui.horizontal(|ui| {
             tab_buttons(ui, model);

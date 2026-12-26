@@ -94,9 +94,10 @@ pub mod paint_counts {
         FoldedGroups,
         FoldedItemLookups,
         DropPosition,
+        PanelSize,
     }
 
-    thread_local! { static BUILDS: Cell<[usize; 11]> = const { Cell::new([0; 11]) }; }
+    thread_local! { static BUILDS: Cell<[usize; 12]> = const { Cell::new([0; 12]) }; }
 
     impl Work {
         pub(super) fn built(self) {
