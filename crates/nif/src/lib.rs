@@ -5,6 +5,7 @@ pub mod anim;
 pub mod arrays;
 pub mod blocks;
 pub mod clips;
+pub mod collision;
 pub mod ctrl;
 pub mod cursor;
 pub mod diff;

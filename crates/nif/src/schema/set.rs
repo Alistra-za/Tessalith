@@ -57,6 +57,18 @@ pub fn plain(strings: &[Vec<u8>], v: &Value) -> Option<String> {
     })
 }
 
+/// The number of a Havok material: by its name, with or without `SKY_HAV_MAT_` and in any case, or by itself.
+pub fn material(text: &str) -> Option<u32> {
+    const FRONT: &str = "SKY_HAV_MAT_";
+    let of = ENUMS.iter().find(|e| e.name == "SkyrimHavokMaterial")?;
+    let bare = |n: &str| n.to_ascii_uppercase().trim_start_matches(FRONT).to_string();
+    let hit = of
+        .options
+        .iter()
+        .find(|o| o.1.starts_with(FRONT) && bare(o.1) == bare(text));
+    hit.map(|o| o.0 as u32).or_else(|| text.parse().ok())
+}
+
 /// What [`set`] takes for the same bytes: [`plain`], a text, or up to 9 numbers as `1,2,3`.
 pub fn text(strings: &[Vec<u8>], n: &Node) -> Option<String> {
     if n.ty == TEXT {

@@ -183,7 +183,7 @@ pub fn sort_centre(mesh: &Mesh, world: &Mat3x4, bones: Option<&[Mat3x4]>) -> Opt
     }
 }
 
-fn placed(p: &[f32; 3], world: &Mat3x4) -> [f32; 3] {
+pub(crate) fn placed(p: &[f32; 3], world: &Mat3x4) -> [f32; 3] {
     world.map(|t| t[0] * p[0] + t[1] * p[1] + t[2] * p[2] + t[3])
 }
 
