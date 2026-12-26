@@ -2736,12 +2736,26 @@ fn cube_checks(p: &Profile, add: &mut impl FnMut(Code, String)) {
     }
 }
 
-/// `CHAN-NOT-GRAY`'s text for a grayscale map that reads `pick` (Note FM36), or `None` when the pick fits the
-/// source. R and luma assume R = G = B, as before. A G, B or A pick is never the default, so it is the user's: it is
+/// `CHAN-NOT-GRAY`'s text for a grayscale map (Note FM36), or `None` when its pick fits the source. The channels it
+/// judges and names are the ones `channels.swizzle` leaves, which the pick reads. R and luma assume R = G = B, as before. A G, B or A pick is never the default, so it is the user's: it is
 /// named only when that channel is flat (an A pick on a source with no alpha channel reads 255). When the picked
 /// R, G, B or A is flat and another channel varies, the first varying one in R, G, B, A order is suggested.
-fn gray_pick_problem(pick: GraySource, a: &Analysis, has_alpha: bool) -> Option<String> {
-    let flat = |c: usize| crate::analyse::is_flat(a.channels[c].min, a.channels[c].max);
+fn gray_pick_problem(p: &Profile, a: &Analysis, has_alpha: bool) -> Option<String> {
+    let pick = p.channels.grayscale_source;
+    let has_alpha = has_alpha && crate::ops::reads_source_alpha(p);
+    let swizzle = p.channels.swizzle.as_deref().unwrap_or("rgba");
+    let letter = |c: usize| swizzle.chars().nth(c);
+    // A missing letter, `0`, `1` and an alpha that isn't read are constant.
+    let flat = |c: usize| match letter(c).and_then(|l| "rgba".find(l)) {
+        None => true,
+        Some(3) if !has_alpha => true,
+        Some(from) => crate::analyse::is_flat(a.channels[from].min, a.channels[from].max),
+    };
+    let one = letter(0) == letter(1) && letter(1) == letter(2);
+    let gray = match one {
+        true => !flat(0) || (a.grayscale && matches!(letter(0), Some('r' | 'g' | 'b'))),
+        false => a.grayscale,
+    };
     let picked = match pick {
         GraySource::R => Some(0),
         GraySource::G => Some(1),
@@ -2750,10 +2764,13 @@ fn gray_pick_problem(pick: GraySource, a: &Analysis, has_alpha: bool) -> Option<
         GraySource::Luma => None,
     };
     let mut why = match pick {
-        GraySource::A if !has_alpha => {
+        GraySource::A if !has_alpha && letter(3) == Some('a') => {
             return Some("no alpha channel; keeping A, which reads as 255".into())
         }
-        GraySource::R | GraySource::Luma if !a.grayscale => {
+        GraySource::R | GraySource::Luma if one && !gray => {
+            format!("{} is flat; keeping it", pick.label())
+        }
+        GraySource::R | GraySource::Luma if !gray => {
             format!("R/G/B differ by more than 4/255; keeping {}", pick.label())
         }
         GraySource::G | GraySource::B | GraySource::A if picked.is_some_and(flat) => {
@@ -2765,7 +2782,7 @@ fn gray_pick_problem(pick: GraySource, a: &Analysis, has_alpha: bool) -> Option<
         let by_channel = [GraySource::R, GraySource::G, GraySource::B, GraySource::A];
         if let Some(s) = (0..4).find(|&c| c != p && !flat(c)).map(|c| by_channel[c]) {
             // The R form already says R/G/B differ; the others already say the pick is flat.
-            let lead = if pick == GraySource::R {
+            let lead = if pick == GraySource::R && !one {
                 format!("; R is flat and {} varies", s.label())
             } else {
                 format!("; {} varies", s.label())
@@ -3189,7 +3206,7 @@ fn check_profile_with(
         }
     }
     if p.category == Category::Grayscale {
-        if let Some(why) = gray_pick_problem(p.channels.grayscale_source, a, f.info.has_alpha) {
+        if let Some(why) = gray_pick_problem(p, a, f.info.has_alpha) {
             add(ChanNotGray, why);
         }
     }

@@ -3900,6 +3900,53 @@ fn an_alpha_pick_needs_an_alpha_channel_and_is_not_a_discarded_alpha() {
     );
 }
 
+/// The channels a grayscale map is judged by are the ones `channels.swizzle` makes, which the pick reads.
+#[test]
+fn chan_not_gray_reads_the_channels_after_the_swizzle() {
+    let text = |swizzle: &str, pick: &str, has_alpha: bool| {
+        let info = SourceInfo { has_alpha, ..RGBA8 };
+        let j = run_info(
+            Target::Cs,
+            "textures/a/x_p.png",
+            Some("p"),
+            &["p"],
+            green_data(),
+            &info,
+            &[
+                "subtype=height",
+                &format!("channels.swizzle={swizzle}"),
+                &format!("channels.grayscale_source={pick}"),
+            ],
+            &[],
+        );
+        let notes = j.warnings.iter().filter(|w| w.code == Code::ChanNotGray);
+        notes.map(|w| w.message.clone()).collect::<Vec<_>>()
+    };
+    // The one varying colour channel, moved to all three.
+    for pick in ["r", "luma", "b"] {
+        assert_eq!(text("ggg1", pick, true), [""; 0], "{pick}");
+    }
+    // A flat one, moved to all three.
+    let m = text("bbb1", "r", true);
+    assert!(m.len() == 1 && m[0].contains("R is flat"), "{m:?}");
+    // The pick reads what was put into its place.
+    let m = text("rgb1", "a", true);
+    assert!(
+        m.len() == 1 && m[0].contains("A is flat; keeping it"),
+        "{m:?}"
+    );
+    assert_eq!(text("rrrg", "a", false), [""; 0]);
+    // The suggestion is a pick that varies after the swizzle.
+    let m = text("brg1", "r", true);
+    assert!(
+        m.len() == 1 && m[0].contains(r#"channels.grayscale_source = "b""#),
+        "{m:?}"
+    );
+    // An alpha the source hasn't got reads as 255.
+    let m = text("aaa1", "g", false);
+    assert!(m.len() == 1 && m[0].contains("G is flat"), "{m:?}");
+}
+
 /// Note FM38: rgb8 stores no alpha, so a texture that keeps its alpha cannot be written as one.
 #[test]
 fn rgb8_is_refused_when_alpha_is_kept() {
