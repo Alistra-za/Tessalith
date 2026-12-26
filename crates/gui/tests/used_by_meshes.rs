@@ -2,8 +2,9 @@
 use crate::support;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
-use sdc_gui::model::used_by::{read_users, MeshPick, UsedBy, USED_BY_CAP};
+use sdc_gui::model::used_by::{read_users, MeshPick, UsedBy, USED_BY_CAP, USED_BY_SETTLE};
 use sdc_gui::model::AppModel;
+use sdc_gui::worker::WorkerMsg;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use support::*;
@@ -292,6 +293,17 @@ fn wait_used_by(m: &mut AppModel, key: &str) -> std::sync::Arc<UsedBy> {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Asks for `key` as if its selection had settled long ago; what the read that started asks for, or `None` with a fresh
+/// answer.
+fn ask_settled(m: &mut AppModel, key: &str) -> Option<UsedBy> {
+    m.used_by_for(key);
+    if let Some((_, since)) = &mut m.used_by.wanted {
+        *since -= USED_BY_SETTLE;
+    }
+    m.used_by_for(key);
+    m.used_by.pending_read.clone()
 }
 
 /// The scan key of an item, as the plan names its output (the key the read asks for).
@@ -592,16 +604,128 @@ fn a_new_database_is_read_again_not_answered_from_the_old_one() {
     assert_eq!(order(&u), vec![("meshes/new.nif", "New", 3)]);
 }
 
+/// A plan gave the selected texture another output name, or took the mesh evidence off its alpha: the list is read again
+/// for what the plan says now. Catches an answer kept by texture and database alone.
+#[test]
+fn a_plan_that_changes_the_path_or_the_alpha_reads_the_list_again() {
+    let key = "landscape/leaf.png";
+    let settled = |h: &mut Harness<'static, AppModel>| {
+        let m = h.state_mut();
+        // The answer comes from here, not from the worker, so nothing waits.
+        if let Some(q) = ask_settled(m, key) {
+            let answer = read_users(&q.store, &q.item, &q.tex, q.alpha);
+            m.used_by_landed(m.used_by.generation, answer);
+        }
+        m.used_by.current.clone().unwrap()
+    };
+    let (_d, _db, mut h) = panel(&[("meshes/tree.nif", "Trees", 1, 7, Some(1), None)]);
+    let job = |h: &mut Harness<'static, AppModel>,
+               edit: &dyn Fn(&mut engine::policy::ResolvedJob)| {
+        let items = &mut h.state_mut().items;
+        let item = items.iter_mut().find(|i| i.key == key).unwrap();
+        edit(item.job.as_mut().unwrap());
+    };
+    assert!(!settled(&mut h).rows[0].decided_alpha);
+    job(&mut h, &|j| {
+        j.provenance.insert(
+            "alpha.policy".to_string(),
+            engine::policy::Provenance::MeshAlpha,
+        );
+    });
+    assert!(settled(&mut h).rows[0].decided_alpha, "the alpha mark");
+    job(&mut h, &|j| j.output.set_file_name("gate.dds"));
+    let tex = tex_of(h.state(), key);
+    assert!(tex.ends_with("gate.dds"), "{tex}");
+    let u = settled(&mut h);
+    assert_eq!((u.tex.as_str(), u.total_copies), (tex.as_str(), 0));
+
+    // A cancelled scan left the store empty: the list stays for the texture it was read for, and no read replaces it.
+    h.state_mut().scan_started();
+    h.state_mut().scan_finished(false, false);
+    assert_eq!(h.state_mut().used_by_for(key), Some(Some(u)));
+    job(&mut h, &|j| {
+        j.provenance.remove("alpha.policy");
+    });
+    assert_eq!(
+        h.state_mut().used_by_for(key),
+        None,
+        "another alpha meaning"
+    );
+    job(&mut h, &|j| {
+        j.provenance.insert(
+            "alpha.policy".to_string(),
+            engine::policy::Provenance::MeshAlpha,
+        );
+        j.output.set_file_name("door.dds");
+    });
+    assert_eq!(h.state_mut().used_by_for(key), None, "another name");
+}
+
+/// Note BY6: `begin_scan` disables every origin, so a read under way when a scan starts can see an empty store. Its
+/// answer is dropped, and the texture is read again once the store is settled.
+#[test]
+fn an_answer_that_lands_after_a_scan_started_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let key = "landscape/leaf.png";
+    let tex = tex_of(&m, key);
+    let dbdir = tempfile::tempdir().unwrap();
+    let db = dbdir.path().join("scan.db");
+    db_with(&db, &tex, &[("meshes/tree.nif", "Trees", 1, 7, None, None)]);
+    m.scan_db = Some(db);
+    // What the read under way sees between `begin_scan` and the first origin: its question, with no rows.
+    let empty = ask_settled(&mut m, key).expect("a read is under way");
+    m.scan_started();
+    assert!(m.used_by.pending.is_some(), "guard: it is still out");
+    m.used_by_landed(m.used_by.generation, empty);
+    m.scan_finished(false, false);
+    assert!(m.used_by.current.is_none(), "no false \"no mesh\"");
+    assert_eq!(m.used_by_for(key), None, "hidden while unsettled");
+    m.scan_started();
+    m.scan_finished(true, false);
+    let u = wait_used_by(&mut m, key);
+    assert_eq!(order(&u), vec![("meshes/tree.nif", "Trees", 7)]);
+}
+
+/// The same for the hover list of a locked slot (Note AN).
+#[test]
+fn a_locked_slot_list_that_lands_after_a_scan_started_is_dropped() {
+    const SET: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let dbdir = tempfile::tempdir().unwrap();
+    let db = dbdir.path().join("scan.db");
+    db_with(&db, "textures/none.dds", &[]);
+    m.scan_db = Some(db);
+    m.ask_original_textures(SET, 2);
+    assert!(m.used_by_pending(), "guard: a read is under way");
+    m.scan_started();
+    let asked = m.original.pending.first().unwrap().clone();
+    m.sender()
+        .send(WorkerMsg::OriginalTextures {
+            generation: m.original.generation,
+            key: asked,
+            result: Ok(vec![]),
+        })
+        .unwrap();
+    m.poll();
+    assert!(!m.used_by_pending(), "it landed");
+    assert_eq!(m.original_textures(SET, 2), Some(None), "nothing kept");
+}
+
 /// A panicked read shows its error, and no link waits on a read that is over.
 #[test]
 fn a_panicked_read_draws_without_a_reading_link() {
-    use sdc_gui::worker::WorkerMsg;
     let (_d, _db, mut h) = panel(&[("meshes/tree.nif", "Trees", 1, 7, None, None)]);
     open_header(&mut h, "Used by 1 mesh");
     let key = "landscape/leaf.png";
     // The read in flight, as `used_by_for` leaves it.
     h.state_mut().used_by.pending = Some(key.to_string());
-    h.state_mut().used_by.pending_db = h.state().scan_db.clone();
+    h.state_mut().used_by.pending_read = Some(UsedBy {
+        tex: tex_of(h.state(), key),
+        store: h.state().scan_db.clone().unwrap(),
+        ..UsedBy::default()
+    });
     h.state()
         .sender()
         .send(WorkerMsg::Panicked {
@@ -692,7 +816,10 @@ fn a_panicked_read_keeps_the_database_it_read() {
     let key = "landscape/leaf.png";
     let a = h.state().scan_db.clone().unwrap();
     h.state_mut().used_by.pending = Some(key.to_string());
-    h.state_mut().used_by.pending_db = Some(a.clone());
+    h.state_mut().used_by.pending_read = Some(UsedBy {
+        store: a.clone(),
+        ..UsedBy::default()
+    });
     h.state_mut().scan_db = Some(a.with_file_name("other.db"));
     h.state()
         .sender()

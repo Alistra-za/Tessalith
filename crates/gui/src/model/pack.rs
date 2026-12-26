@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 use vfs::pack::{
     check_pack_name, default_name, pack, parse_size, Loose, PackError, PackOptions, PackReport,
     Progress, DEFAULT_MAX_SIZE,
@@ -71,10 +71,84 @@ impl From<PackError> for PackFailure {
     }
 }
 
+/// An archive an earlier Pack wrote at the destination, as the worker found it: what the question shows and what
+/// Replace approves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Packed {
+    /// The question's line, made once: the name, the size and the date.
+    pub row: String,
+    pub bytes: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// The archives `vfs::pack` replaces or removes without a question: those its record of `name` lists (Note IK5). It
+/// stops at any other file in its way.
+/// shortcut: `pack` reads the record again, so archives another window packs between the two looks are not asked
+/// about; upgrade when `vfs::pack` takes a question, as Create does.
+fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        files: Vec<Listed>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Listed {
+        file: String,
+    }
+    let failed = |p: &Path, e: std::io::Error| Err(format!("{}: {e}", p.display()));
+    let sdc = dest.join("_sdc");
+    let record = sdc.join(format!("pack-{}.json", name.to_ascii_lowercase()));
+    // `pack` refuses a link at either, and below a record it cannot use, with its reason. Nothing is read through a link
+    // (Note IK5).
+    for p in [&sdc, &record] {
+        match engine::publish::link_at(p) {
+            Ok(false) => {}
+            Ok(true) => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return failed(p, e),
+        }
+    }
+    let bytes = match std::fs::read(&record) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return failed(&record, e),
+    };
+    let Ok(listed) = serde_json::from_slice::<Record>(&bytes) else {
+        return Ok(Vec::new());
+    };
+    let plain = |l: &Listed| Path::new(&l.file).file_name() == Some(l.file.as_ref());
+    if !listed.files.iter().all(plain) {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for Listed { file } in listed.files {
+        if !file.to_ascii_lowercase().ends_with(".bsa") {
+            continue;
+        }
+        let path = dest.join(&file);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) => {
+                let (bytes, modified) = (m.len(), m.modified().ok());
+                let when = modified.and_then(vfs::local_date_time);
+                let when = when.as_deref().unwrap_or("no date");
+                found.push(Packed {
+                    row: format!("{file}  {}  {when}", vfs::human(bytes)),
+                    bytes,
+                    modified,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return failed(&path, e),
+        }
+    }
+    Ok(found)
+}
+
 #[derive(Debug, Default)]
 pub enum PackState {
     #[default]
     Editing,
+    /// The destination holds these archives of an earlier Pack; nothing is packed until the user says Replace (Note RQ2).
+    Asking(Vec<Packed>),
     /// `progress` is the last count Pack reported (`files_done` 0 until the first one arrives).
     Running {
         progress: Progress,
@@ -85,6 +159,8 @@ pub enum PackState {
 
 enum Msg {
     Progress(Progress),
+    /// The job ended before it packed: these archives are there and not approved.
+    Exists(Vec<Packed>),
     /// The result, and whether the destination is a folder once the job ended.
     Done(Result<PackReport, PackFailure>, bool),
 }
@@ -237,10 +313,18 @@ impl AppModel {
         {
             return;
         }
+        let d = &mut self.pack.draft;
         if input {
-            self.pack.draft.input = path;
+            // Note RQ1: kept at the old folder's default, they would pack this mod over the last one's archives.
+            if d.name.is_empty() || d.name == default_name(&d.input) {
+                d.name = default_name(&path);
+            }
+            if d.dest == packed_beside(&d.input) {
+                d.dest = packed_beside(&path);
+            }
+            d.input = path;
         } else {
-            self.pack.draft.dest = path;
+            d.dest = path;
         }
     }
 
@@ -260,7 +344,15 @@ impl AppModel {
             || parse_size(&self.pack.draft.max_size_text).is_err()
     }
 
-    /// The dialog's Pack: checks the draft, then runs `vfs::pack::pack` on a thread of its own.
+    /// Don't replace: back to the form, as it was.
+    pub fn keep_packed(&mut self) {
+        if matches!(self.pack.state, PackState::Asking(_)) {
+            self.pack.state = PackState::Editing;
+        }
+    }
+
+    /// The dialog's Pack, or Replace on its question, which approves the archives shown: checks the draft, then runs
+    /// `vfs::pack::pack` on a thread of its own, or ends in the question when it finds an archive not approved.
     pub fn start_pack(&mut self) {
         if self.pack_refused() {
             return;
@@ -277,6 +369,12 @@ impl AppModel {
             keep_main_free: d.keep_main_free,
             loader_plugin: d.loader_plugin,
         };
+        // Note RQ2: at both defaults, the archives there are of this folder.
+        let own = d.name == default_name(&d.input) && d.dest == packed_beside(&d.input);
+        let approved = match std::mem::take(&mut self.pack.state) {
+            PackState::Asking(rows) => rows,
+            _ => Vec::new(),
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         self.pack.cancel = cancel.clone();
         #[cfg(feature = "test-hooks")]
@@ -290,18 +388,34 @@ impl AppModel {
         let (tx, rx) = channel();
         let work = move || {
             let mut hold = hold;
-            let r = pack(&opts, &|| cancel.load(Ordering::Relaxed), &mut |p| {
-                // Never blocks (unbounded channel); an error only means the dialog's model is gone.
-                let _ = tx.send(Msg::Progress(p));
-                if let Some(h) = hold.take() {
-                    let _ = h.recv();
+            let found = if own {
+                Ok(Vec::new())
+            } else {
+                packed_before(&opts.dest, &opts.name)
+            };
+            let r = match found {
+                Ok(found) if found.iter().any(|f| !approved.contains(f)) => {
+                    let _ = tx.send(Msg::Exists(found));
+                    return;
                 }
-            });
+                Ok(_) => pack(&opts, &|| cancel.load(Ordering::Relaxed), &mut |p| {
+                    // Never blocks (unbounded channel); an error only means the dialog's model is gone.
+                    let _ = tx.send(Msg::Progress(p));
+                    if let Some(h) = hold.take() {
+                        let _ = h.recv();
+                    }
+                })
+                .map_err(PackFailure::from),
+                Err(message) => Err(PackFailure {
+                    message,
+                    loose: Vec::new(),
+                }),
+            };
             if drop_result {
                 return;
             }
             let exists = opts.dest.is_dir();
-            let _ = tx.send(Msg::Done(r.map_err(PackFailure::from), exists));
+            let _ = tx.send(Msg::Done(r, exists));
         };
         match std::thread::Builder::new().name("pack".into()).spawn(work) {
             Ok(h) => {
@@ -402,6 +516,20 @@ impl AppModel {
                         }
                         *progress = new;
                     }
+                }
+                Ok(Msg::Exists(found)) => {
+                    if let Some(h) = p.worker.take() {
+                        let _ = h.join();
+                    }
+                    if p.stopping() {
+                        break (Err(PackError::Cancelled.into()), Dest::Exists);
+                    }
+                    p.rx = None;
+                    p.state = PackState::Asking(found);
+                    if self.dialog == Some(Dialog::PackRunning) {
+                        self.dialog = Some(Dialog::Pack);
+                    }
+                    return;
                 }
                 Ok(Msg::Done(r, exists)) => {
                     // Its last statement sent this, so the join returns at once.

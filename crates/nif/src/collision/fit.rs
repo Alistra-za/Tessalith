@@ -723,13 +723,9 @@ mod tests {
     /// Without a length it would have no direction.
     #[test]
     fn a_capsule_around_a_ball_has_a_straight_part() {
-        let ball = |i: usize| {
-            let z = 1.0 - 2.0 * (i as f32 + 0.5) / 500.0;
-            let (s, c) = (2.4 * i as f32).sin_cos();
-            let r = (1.0 - z * z).sqrt();
-            [r * c, r * s, z]
-        };
-        let points: Vec<_> = (0..500).map(ball).collect();
+        // The six ends of a ball: nothing sticks out of its round ends.
+        let end = |i: usize| [0, 1, 2].map(|a| if a == i / 2 { [1.0, -1.0][i % 2] } else { 0.0 });
+        let points: Vec<_> = (0..6).map(end).collect();
         let f = fit(&points, Fit::Capsule).unwrap();
         let Shape::Capsule { a, b, .. } = f.shape else {
             panic!("{f:?}")
