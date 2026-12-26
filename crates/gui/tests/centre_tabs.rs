@@ -808,6 +808,20 @@ fn messages_opened_from_a_popped_out_window_brings_the_main_window_forward() {
     }
 }
 
+/// Save's hover says "Nothing to save." only while Save is off. Catches a hover that knows nothing of the text being
+/// typed.
+#[test]
+fn save_does_not_say_nothing_to_save_while_text_is_typed() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, w) = typing_popped(d.path());
+    h.get_by_label("Save").hover();
+    h.run_steps(60);
+    assert!(h.query_by_label("Nothing to save.").is_none(), "typing");
+    w.key(egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(60);
+    h.get_by_label("Nothing to save.");
+}
+
 const TYPED_MATCH: &str = "landscape\\typed_rock";
 
 /// A project ready to export and the rock set's Match path being typed, in the popped-out JSON editor or a docked one.
