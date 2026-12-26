@@ -623,6 +623,70 @@ fn a_name_or_destination_that_is_not_the_default_asks() {
     }
 }
 
+/// Packs `m`'s draft, which Pack must refuse without a question; its reason.
+fn refused(m: &mut AppModel) -> String {
+    m.start_pack();
+    poll_until(m, "the refusal", |m| !m.pack.running());
+    match m.pack_state() {
+        PackState::Done(Err(f)) => f.message.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Notes IK5, RQ2: a record behind a link isn't read, so nothing is offered from it. Catches a question about archives
+/// that a record elsewhere names; Pack refuses the link, and says so.
+#[cfg(windows)]
+#[test]
+fn a_linked_pack_record_is_refused_without_a_question() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let real = d.path().join("real");
+    let mut m = ready(&input, &real);
+    assert!(!asks(&mut m), "a pack elsewhere writes the record");
+    let archive = "X - Textures.bsa";
+
+    let folder = d.path().join("linked folder");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::copy(real.join(archive), folder.join(archive)).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(folder.join("_sdc"))
+        .arg(real.join("_sdc"))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "mklink /J");
+    let why = refused(&mut ready(&input, &folder));
+    assert!(why.contains("is a link"), "{why}");
+
+    let file = d.path().join("linked file");
+    std::fs::create_dir_all(file.join("_sdc")).unwrap();
+    std::fs::copy(real.join(archive), file.join(archive)).unwrap();
+    let record = Path::new("_sdc").join("pack-x.json");
+    // Needs Developer Mode or an elevated run; the junction above always runs.
+    if std::os::windows::fs::symlink_file(real.join(&record), file.join(&record)).is_ok() {
+        let why = refused(&mut ready(&input, &file));
+        assert!(why.contains("is a link"), "{why}");
+    }
+}
+
+/// Note RQ2: a record that names a file outside the destination is refused as a whole; nothing outside is looked at or
+/// listed.
+#[test]
+fn a_pack_record_that_names_a_path_is_refused_without_a_question() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    assert!(!asks(&mut m), "the first pack");
+    let record = dest.join("_sdc").join("pack-x.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let edited = text.replace("X - Textures.bsa", "../out/X - Textures.bsa");
+    assert_ne!(edited, text);
+    std::fs::write(&record, edited).unwrap();
+    let why = refused(&mut ready(&input, &dest));
+    assert!(why.contains("is not a name Pack writes"), "{why}");
+}
+
 /// A cancel that comes before the question lands ends the job; no question comes up after it.
 #[test]
 fn a_cancel_before_the_question_ends_the_pack() {

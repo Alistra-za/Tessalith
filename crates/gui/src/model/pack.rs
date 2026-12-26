@@ -94,18 +94,30 @@ fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
         file: String,
     }
     let failed = |p: &Path, e: std::io::Error| Err(format!("{}: {e}", p.display()));
-    let record = dest
-        .join("_sdc")
-        .join(format!("pack-{}.json", name.to_ascii_lowercase()));
+    let sdc = dest.join("_sdc");
+    let record = sdc.join(format!("pack-{}.json", name.to_ascii_lowercase()));
+    // `pack` refuses a link at either, and below a record it cannot use, with its reason. Nothing is read through a link
+    // (Note IK5).
+    for p in [&sdc, &record] {
+        match engine::publish::link_at(p) {
+            Ok(false) => {}
+            Ok(true) => return Ok(Vec::new()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return failed(p, e),
+        }
+    }
     let bytes = match std::fs::read(&record) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return failed(&record, e),
     };
-    // `pack` refuses a record it cannot use, with its reason.
     let Ok(listed) = serde_json::from_slice::<Record>(&bytes) else {
         return Ok(Vec::new());
     };
+    let plain = |l: &Listed| Path::new(&l.file).file_name() == Some(l.file.as_ref());
+    if !listed.files.iter().all(plain) {
+        return Ok(Vec::new());
+    }
     let mut found = Vec::new();
     for Listed { file } in listed.files {
         if !file.to_ascii_lowercase().ends_with(".bsa") {
