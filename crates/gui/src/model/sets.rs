@@ -5845,11 +5845,7 @@ impl AppModel {
 
     /// The refusal of a set edit that finds `sets_editable()` false.
     pub(super) fn sets_refusal(&self) -> String {
-        if self.project_editable() {
-            return self.renaming().unwrap_or_default().into();
-        }
-        self.toml_read_only_reason()
-            .unwrap_or_else(|| READ_ONLY.into())
+        self.sets_read_only_reason().unwrap_or_default()
     }
 
     /// Choose set `set`'s shader, or with `None` go back to Auto (M6 spec §7). Plans again.

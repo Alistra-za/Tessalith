@@ -263,6 +263,7 @@
 - Fixed: removing a suffix alias, or duplicating a preset, deleted rules that the preset editor lists as read-only when they named the alias's files.
 - Fixed: **Save preset** turned a preset file with Windows line ends into one with LF line ends.
 - Fixed: **Save** turned `sdc.toml` and `sdc-project.toml` with Windows line ends into files with LF line ends.
+- Fixed: a set edit refused because `sdc-project.toml` is read-only did not say why it is read-only.
 - Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 - Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.

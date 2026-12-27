@@ -1179,17 +1179,19 @@ fn a_read_only_project_file_refuses_set_edits_but_sdc_toml_still_edits() {
     assert!(m.drop_new_set(&odd).is_err());
     assert!(m.rename_set("landscape/rock01", "x/y").is_err());
     assert!(m.remove_member("landscape/rock01", &rough).is_err());
+    let refused = m.drop_replace(
+        &leaf,
+        "landscape/rock01",
+        DropChoice::Move,
+        SlotKind::Diffuse,
+        &SlotFill::Own {
+            item: "landscape/rock01.png".into(),
+        },
+    );
+    let reason = m.sets_doc.as_ref().unwrap().error().unwrap();
     assert_eq!(
-        m.drop_replace(
-            &leaf,
-            "landscape/rock01",
-            DropChoice::Move,
-            SlotKind::Diffuse,
-            &SlotFill::Own {
-                item: "landscape/rock01.png".into()
-            }
-        ),
-        Err("sdc-project.toml is read-only".into())
+        refused,
+        Err(format!("sdc-project.toml is read-only: {reason}"))
     );
     assert!(!m.delete_set("landscape/rock01"));
     assert!(m
@@ -6976,4 +6978,16 @@ fn a_clear_after_a_failed_plan_compares_the_names_below_the_project() {
         let leaf = borrow_of(&m, "textures/a/leaf", 2);
         assert_eq!(leaf.as_deref(), Some(lender), "{then}");
     }
+}
+
+/// The refusal names what keeps `sdc-project.toml` read-only.
+#[test]
+fn a_refused_set_edit_says_why_the_sets_file_is_read_only() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("textures")).unwrap();
+    std::fs::write(d.path().join("textures/sdc-project.toml"), "sets = 1\n").unwrap();
+    let mut m = textures_fixture(d.path(), &["textures/a/rock.png"], "");
+    let why = m.set_slot_lock("textures/a/rock", 1, true).unwrap_err();
+    assert!(why.starts_with("sdc-project.toml is read-only: "), "{why}");
+    assert!(why.contains("[[sets]]"), "{why}");
 }
