@@ -15,8 +15,8 @@ use crate::bsa_write::{
 pub(crate) use publish::{file_form, new_temp};
 use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
-pub(crate) use record::open_no_follow;
-use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Opened, Record, Tuple};
+use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Record, Tuple};
+pub(crate) use record::{open_entry, Opened};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;

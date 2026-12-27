@@ -1,7 +1,7 @@
 //! Extract (Note IL2): which stored names it may write and which entries it would write (`safe_rel`, `plan_extract`,
 //! which touch nothing on disk), then the run that looks at the destination and writes them (`extract`).
 use super::{Archive, Progress};
-use crate::pack::{file_form, is_link, new_temp, open_no_follow};
+use crate::pack::{file_form, is_link, new_temp, open_entry, Opened};
 use crate::VfsError;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -975,22 +975,11 @@ enum Compared {
 /// Opens the entry at `target` itself and compares it with `bytes`; the kind and `Seen` come from that handle, so the
 /// file compared is the file looked at.
 fn compare(target: &Path, bytes: &[u8]) -> io::Result<Compared> {
-    #[cfg(not(windows))]
-    match std::fs::symlink_metadata(target) {
-        Ok(m) if is_link(&m) || !m.is_file() => return Ok(Compared::LinkOrFolder),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Compared::Gone),
-        Err(e) => return Err(e),
-    }
-    let f = match open_no_follow(target) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Compared::Gone),
-        Err(e) => return Err(e),
+    let (f, m) = match open_entry(target)? {
+        Opened::Nothing => return Ok(Compared::Gone),
+        Opened::LinkOrFolder => return Ok(Compared::LinkOrFolder),
+        Opened::File(f, m) => (f, m),
     };
-    let m = f.metadata()?;
-    if is_link(&m) || !m.is_file() {
-        return Ok(Compared::LinkOrFolder);
-    }
     if m.len() == bytes.len() as u64 && holds(&f, bytes)? {
         Ok(Compared::Same)
     } else {
