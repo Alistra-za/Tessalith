@@ -3753,7 +3753,7 @@ fn excluded_slot7_clash_checks_both_jobs_under_their_mod() {
             "mod_a/textures/arch/lacq_cnr.png",
             "mod_a/textures/arch/lacq_f.png",
         ],
-        // An output name keeps the files where their sources are, under `mod_a`.
+        // SA2: a stored name leaves the files where the set has them without one, the mod's folder under `textures\pbr`.
         toml: "[[sets]]\nid = \"mod_a/textures/arch/lacq\"\nshader = \"pbr\"\noutput_name = \"lacq\"\n",
         subtypes: &[
             ("mod_a/textures/arch/lacq_cnr.png", Subtype::CoatNormal),
@@ -3769,16 +3769,19 @@ fn excluded_slot7_clash_checks_both_jobs_under_their_mod() {
     .unwrap();
     m.set_group_excluded("Clash", true).unwrap();
     m.set_group_excluded("Consumer", false).unwrap();
-    let root = m.export_root().join("mod_a");
+    let root = m.export_root();
+    let folder = root.join("textures/pbr/mod_a/textures/arch");
     for name in ["lacq_f.dds", "lacq_cnr.dds"] {
-        bc1_dds(&root.join("textures/arch").join(name));
+        bc1_dds(&folder.join(name));
     }
     let doc = fresh_document(&mut m, "clash");
     let match1 = r"mod_a\textures\arch\lacq.dds";
     let slot = disk_set(&doc, match1)["slot7"].as_str().unwrap();
-    assert_eq!(slot, r"textures\arch\lacq_f.dds");
+    assert_eq!(slot, r"textures\pbr\mod_a\textures\arch\lacq_f.dds");
     assert!(root.join(slot).is_file());
-    let coat = root.join("textures/arch/lacq_cnr.dds");
+    // A file beside the source, where the set had it before, counts for nothing.
+    bc1_dds(&root.join("mod_a/textures/arch/lacq_cnr.dds"));
+    let coat = folder.join("lacq_cnr.dds");
     std::fs::rename(&coat, coat.with_extension("saved")).unwrap();
     let doc = fresh_document(&mut m, "missing_coat");
     assert!(doc["entries"]

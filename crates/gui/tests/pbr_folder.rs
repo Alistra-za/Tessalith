@@ -137,15 +137,16 @@ fn patches(m: &AppModel, doc: &Value, e: &Value, diffuse: &str, theirs: &[&str])
     );
 }
 
-/// Exports as before the update did: a stored output name of the set's own name keeps its files at the normal path.
+/// Exports as before the update did: the files at the normal path.
 fn export_at_the_old_place(m: &mut AppModel) {
-    seed_output_name(m, GATE, "Gate");
+    m.set_output_name(GATE, Some(r"arch\gate\Gate")).unwrap();
+    settle(m);
     let done = export(m);
     assert_eq!(
         (done.converted, dds_in(&m.output_root())),
         (2, OLD.map(String::from).to_vec())
     );
-    m.clear_output_name(GATE);
+    m.set_output_name(GATE, None).unwrap();
     settle(m);
 }
 
@@ -294,7 +295,8 @@ fn every_slot_of_a_coat_set_names_a_written_file() {
         let own = format!("{LID}_rmaos.png");
         if linked {
             // Stored while the set wrote to the normal place.
-            seed_output_name(&mut m, LID, "lid");
+            m.set_output_name(LID, Some(r"arch\kit\lid")).unwrap();
+            settle(&mut m);
             let link = MenuAction::SlotLink {
                 set: LID.into(),
                 n: 8,
@@ -304,7 +306,7 @@ fn every_slot_of_a_coat_set_names_a_written_file() {
             settle(&mut m);
             let at = view(&m, LID).settings["slot8"].clone();
             assert_eq!(at, r"textures\arch\kit\lid_rmaos.dds", "premise");
-            m.clear_output_name(LID);
+            m.set_output_name(LID, None).unwrap();
             settle(&mut m);
         }
         export(&mut m);
@@ -330,15 +332,15 @@ fn record(slots: &[(u8, &str)]) -> TxstMap {
     }
 }
 
-/// A mapping and a stored output name place a set's files themselves, a file they say nothing about included. So does a
-/// set with no entry, by its match or by its statics, and every set outside the cs mode.
+/// A mapping places a set's files itself, a file it says nothing about included; a stored output name names them under
+/// `textures\pbr\`. A set stays where it was with no entry, by its match or by its statics, and every set outside the cs mode.
 #[test]
 fn a_set_placed_otherwise_or_without_an_entry_stays() {
     let mapped = [OLD[1], "textures/z/a_n.dds"];
     let based = ["textures/z/b_n.dds", "textures/z/b_rmaos.dds"];
     let named = [
-        "textures/arch/gate/rip_n.dds",
-        "textures/arch/gate/rip_rmaos.dds",
+        "textures/pbr/arch/gate/rip_n.dds",
+        "textures/pbr/arch/gate/rip_rmaos.dds",
     ];
     type Edit = fn(&mut AppModel);
     let cases: [(&str, Edit, [&str; 2]); 6] = [
@@ -1097,5 +1099,211 @@ fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
         let own = |tail: &str| format!("textures/a/{name}_{tail}.dds");
         assert_eq!(got_vanilla, [own("n"), "textures/b/wall.dds".into()]);
         assert_eq!(got_cm, [own("m"), "textures/b/wall_m.dds".into()]);
+    }
+}
+
+/// The owner's rule: a stored output name (HJ2) changes a PBR set's file names, never takes them out of `textures\pbr\`.
+/// The folder is the one the set has without a name.
+#[test]
+fn a_stored_output_name_stays_under_pbr() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"b/gray_x.png\"]\nhelper.role = \"roughness\"\n";
+    let files = ["a/wall_ao.png", "b/gray.png", "b/gray_x.png"];
+    let mut m = textures_fixture(d.path(), &files, toml);
+    accept_drop(&mut m, "b/gray_x.png", "a/wall", DropChoice::Move).unwrap();
+    idle(&mut m);
+    m.set_shader("a/wall", Some(Shader::Pbr));
+    settle(&mut m);
+    let want = |stem: &str| vec![format!("textures/pbr/{stem}_rmaos.dds")];
+    assert_eq!(planned(&m, "a/wall"), want("a/wall"), "premise");
+    seed_output_name(&mut m, "a/wall", "maple");
+    assert_eq!(planned(&m, "a/wall"), want("a/maple"));
+    export(&mut m);
+    let at = want("a/maple").remove(0);
+    assert!(m.export_root().join(&at).is_file(), "{at}");
+    let doc = json_doc(&m);
+    assert_eq!(slot(&doc["entries"][0], 6), at, "{doc}");
+    assert_eq!(export(&mut m).converted, 0, "ours by its record");
+}
+
+/// Files exported at the old place stay when the stored output name moves the set under `textures\pbr\`, and the entry
+/// names the new ones. Old names lists those a new file was copied from, as here (Note RF1).
+#[test]
+fn a_moved_stored_name_keeps_the_files_at_the_old_place() {
+    let old = [
+        "textures/arch/gate/rip_n.dds",
+        "textures/arch/gate/rip_rmaos.dds",
+    ];
+    let new = [
+        "textures/pbr/arch/gate/rip_n.dds",
+        "textures/pbr/arch/gate/rip_rmaos.dds",
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    m.set_output_name(GATE, Some(r"arch\gate\rip")).unwrap();
+    settle(&mut m);
+    export(&mut m);
+    m.set_output_name(GATE, None).unwrap();
+    settle(&mut m);
+    seed_output_name(&mut m, GATE, "rip");
+    export(&mut m);
+    for p in old.iter().chain(&new) {
+        assert!(m.export_root().join(p).is_file(), "{p}");
+    }
+    assert_eq!(m.old_names.rows.len(), 2, "both were copied");
+    let e = entry(&json_doc(&m), GATE_MATCH);
+    assert_eq!([slot(&e, 2), slot(&e, 6)], new);
+}
+
+/// Two stored names that now meet under `textures\pbr\`, or a name that meets a file with no path of its own, are a
+/// block, whichever set comes first.
+#[test]
+fn a_stored_name_that_meets_another_output_blocks() {
+    use sdc_gui::model::pbr_export::path_collisions;
+    const GATE: &str = "textures/a/gate";
+    const OAK: &str = "textures/pbr/a/oak";
+    for oak_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(
+            d.path(),
+            &[(GATE, &["_n", "_rmaos"], ""), (OAK, &["_n", "_rmaos"], "")],
+        );
+        seed_output_name(&mut m, GATE, "rip");
+        seed_output_name(&mut m, OAK, "rip");
+        if oak_first {
+            assert!(m.reorder_set(OAK, 0));
+            settle(&mut m);
+        }
+        let found = path_collisions(&m);
+        assert!(
+            !found.is_empty(),
+            "named against named, Oak first: {oak_first}"
+        );
+    }
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join("textures/pbr/a/rip_n.png"), [128, 128, 255]);
+    let mut m = cape_project(d.path(), &[(GATE, &["_n", "_rmaos"], "")]);
+    m.decide("textures/pbr/a/rip_n.png", Answer::Subtype(Subtype::Normal));
+    m.decide(
+        "textures/pbr/a/rip_n.png",
+        Answer::Green(GreenConvention::Directx),
+    );
+    m.set_shader("textures/pbr/a/rip", Some(Shader::Default));
+    settle(&mut m);
+    seed_output_name(&mut m, GATE, "rip");
+    let found = path_collisions(&m);
+    assert!(
+        !found.is_empty(),
+        "named against a file with no path of its own"
+    );
+}
+
+/// A project outside `textures`, its files in `pbr\`: the stored name's files and the entry are under `textures\pbr\`.
+#[test]
+fn a_stored_name_in_a_bare_pbr_folder_writes_under_textures_pbr() {
+    const SET: &str = "pbr/a/gate";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(SET, &["_n", "_rmaos"], "")]);
+    seed_output_name(&mut m, SET, "rip");
+    let want = ["n", "rmaos"].map(|t| format!("textures/pbr/a/rip_{t}.dds"));
+    assert_eq!(planned(&m, SET), want);
+    export(&mut m);
+    let doc = json_doc(&m);
+    let e = &doc["entries"][0];
+    assert_eq!([slot(e, 2), slot(e, 6)], want, "{doc}");
+    assert!(want.iter().all(|p| m.export_root().join(p).is_file()));
+}
+
+/// A named lender names its own files, whichever side of its borrower it stands on.
+#[test]
+fn a_named_lender_keeps_its_name_beside_an_albedo_borrower() {
+    const DOOR: &str = "textures/z/door";
+    let lend = format!("[sets.borrow]\nslot2 = \"{GATE}\"\nslot6 = \"{GATE}\"");
+    let want = ["n", "rmaos"].map(|t| format!("textures/pbr/arch/gate/rip_{t}.dds"));
+    for door_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(GATE, PARTS, ""), (DOOR, &[""], &lend)]);
+        seed_output_name(&mut m, GATE, "rip");
+        if door_first {
+            assert!(m.reorder_set(DOOR, 0));
+            settle(&mut m);
+        }
+        assert_eq!(planned(&m, GATE), want, "Door first: {door_first}");
+        export(&mut m);
+        let e = entry(&json_doc(&m), r"z\door.dds");
+        assert_eq!([slot(&e, 2), slot(&e, 6)], want, "Door first: {door_first}");
+    }
+}
+
+/// A folder below `Textures\\PBR`, as made by 3.6: a stored name keeps the spelling, so the next export knows its files.
+#[test]
+fn a_stored_name_below_textures_pbr_knows_its_files_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("src/Textures/PBR/arch");
+    for (tail, rgb) in [("n", [128, 128, 255]), ("rmaos", [90, 0, 255])] {
+        paint(&root.join(format!("gate_{tail}.png")), rgb);
+    }
+    let sets =
+        "[[sets]]\nid = \"gate\"\nshader = \"pbr\"\nmatch1 = 'arch\\gate'\noutput_name = \"rip\"\n";
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let mut m = opened_as_the_app(root.clone(), d.path().join("out"));
+    m.decide("gate_n.png", Answer::Subtype(Subtype::PbrNormal));
+    m.decide("gate_rmaos.png", Answer::Subtype(Subtype::Rmaos));
+    m.decide("gate_n.png", Answer::Green(GreenConvention::Directx));
+    settle(&mut m);
+    // As 3.6 wrote and recorded it: another spelling misses the record, and the file is refused.
+    let want = [
+        "Textures/PBR/arch/rip_n.dds",
+        "Textures/PBR/arch/rip_rmaos.dds",
+    ];
+    assert_eq!(planned(&m, "gate"), want);
+    assert_eq!(export(&mut m).converted, 2);
+    let files = dds_in(&m.export_root());
+    paint(&root.join("gate_n.png"), [150, 128, 250]);
+    m.replan();
+    settle(&mut m);
+    // The normal shapes the RMAOS mips too.
+    assert_eq!(export(&mut m).converted, 2, "ours, so replaced");
+    assert_eq!(dds_in(&m.export_root()), files);
+    assert_eq!(export(&mut m).up_to_date, 2);
+    let doc = json_doc(&m);
+    assert!(
+        slot(&doc["entries"][0], 2).ends_with("arch/rip_n.dds"),
+        "{doc}"
+    );
+}
+
+/// SA2: with a stored name a set's files lie where they lie without one, whatever folders the sources are in.
+#[test]
+fn a_stored_name_changes_the_name_alone() {
+    for dir in [
+        "mod_a/textures/arch",
+        "mod_a/textures/pbr/arch",
+        "mod_a/Textures/PBR/arch",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("src");
+        let [rmaos, fuzz] = ["rmaos", "f"].map(|tail| format!("{dir}/lacq_{tail}.png"));
+        paint(&root.join(&rmaos), [90, 0, 255]);
+        paint(&root.join(&fuzz), [90, 90, 90]);
+        let mut m = opened_as_the_app(root, d.path().join("out"));
+        m.decide(&rmaos, Answer::Subtype(Subtype::Rmaos));
+        m.decide(&fuzz, Answer::Subtype(Subtype::PbrFuzz));
+        settle(&mut m);
+        let id = format!("{}/lacq", dir.to_lowercase());
+        m.set_shader(&id, Some(Shader::Pbr));
+        settle(&mut m);
+        let renamed = |s: String| s.replace("lacq_", "maple_");
+        let plain: Vec<String> = planned(&m, &id).into_iter().map(renamed).collect();
+        export(&mut m);
+        let entry_of_plain = renamed(json_doc(&m)["entries"][0].to_string());
+        seed_output_name(&mut m, &id, "maple");
+        assert_eq!(planned(&m, &id), plain, "{dir}");
+        export(&mut m);
+        assert_eq!(
+            json_doc(&m)["entries"][0].to_string(),
+            entry_of_plain,
+            "{dir}"
+        );
     }
 }
