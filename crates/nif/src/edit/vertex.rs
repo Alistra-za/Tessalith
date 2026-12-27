@@ -59,7 +59,7 @@ const FIELDS: [(u64, usize, u32); 7] = [
 const KEPT: u64 = 0xFF00_0F00_0000_00F0;
 
 /// The description of a record with the attributes `flags`; `old` gives what isn't about them.
-fn describe(old: u64, flags: u64) -> u64 {
+pub(crate) fn describe(old: u64, flags: u64) -> u64 {
     let (mut d, mut at) = (old & KEPT | flags << 44, 0);
     for (_, size, place) in FIELDS.iter().filter(|f| flags & f.0 != 0) {
         d |= if *place > 0 { at << place } else { 0 };
