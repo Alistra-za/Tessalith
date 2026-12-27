@@ -3506,6 +3506,32 @@ fn animated_ticks_when_nothing_is_animated() {
     assert_eq!(*value, ExtraValue::Bsx(0x83));
 }
 
+/// A character the NIF can't hold leaves the typed text in its box, with the reason, to be corrected.
+#[test]
+fn a_string_the_nif_cant_take_stays_in_its_box() {
+    let mut m = direct(ctrl_scene(0x82));
+    select(&mut m, "S");
+    let mut h = view(m);
+    h.run_steps(2);
+    tab(&mut h, "Extra data");
+    let label = "Tag value";
+    h.get_by_label(label).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    let value = |h: &Harness<'static, MeshesModel>| h.get_by_label(label).accesskit_node().value();
+    for (typed, shown) in [
+        ("abc", "abc"),
+        ("\u{142}", "abc\u{142}"),
+        ("d", "abc\u{142}d"),
+    ] {
+        h.get_by_label(label).type_text(typed);
+        h.run_steps(2);
+        assert_eq!(value(&h).as_deref(), Some(shown));
+    }
+    h.get_by_label_contains("Not applied: ");
+}
+
 #[test]
 fn add_and_remove_string_extra_on_a_shape() {
     let mut m = direct(ctrl_scene(0x82));

@@ -5,7 +5,7 @@ use crate::look::Combo036 as _;
 use crate::model::meshes::nif_edit::{heel_z_of, sdta_npc_z, sdta_with_npc_z, NifEdit, Selection};
 use eframe::egui;
 use nif::edit::validate::{Target, HEEL_EARLIER_WINS, HEEL_NOT_ON_SHAPE};
-use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Role};
+use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Outcome, Role};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES, EDITABLE, INV_DEFAULT};
 use nif::model::NifModel;
 
@@ -76,10 +76,25 @@ fn list(
         ui.weak("No extra data.");
     }
     for (i, x) in extras.iter().enumerate() {
-        let name = nif::text::lossy(x.name.as_deref().unwrap_or(&[]));
         let at = extra_anchor(&extras, i, shape.clone(), root);
+        // A string the NIF can't take stays in its box to be corrected, as a texture path does (KE2).
+        let last = e
+            .doc
+            .ops
+            .iter()
+            .rposition(|d| matches!(&d.op, Op::EditExtra { at: a, .. } if *a == at));
+        let refused = last.and_then(|k| match (&e.doc.ops[k].op, e.outcomes.get(k)) {
+            (
+                Op::EditExtra {
+                    value: ExtraValue::Str(s),
+                    ..
+                },
+                Some(Outcome::Refused(why)),
+            ) => Some((&**s, why.as_str())),
+            _ => None,
+        });
         ui.push_id((x.block, root), |ui| {
-            row(ui, act, x, &name, &at, root, animated);
+            row(ui, act, x, &at, root, animated, refused);
             // Meshes UI T5 (bug 3): the row's own warnings, such as "BSXFlags must be named BSX".
             warnings(ui, e, &Target::Extra { block: x.block }, act);
         });
@@ -121,11 +136,12 @@ fn row(
     ui: &mut egui::Ui,
     act: &mut Act,
     x: &Extra,
-    name: &str,
     at: &Anchor,
     root: bool,
     animated: bool,
+    refused: Option<(&str, &str)>,
 ) {
+    let name = &*nif::text::lossy(x.name.as_deref().unwrap_or(&[]));
     let editable = x.value.is_some();
     egui::Sides::new().shrink_left().truncate().show(
         ui,
@@ -171,7 +187,8 @@ fn row(
             edit(a, n, false)
         }),
         ExtraValue::Str(s) => {
-            let mut buf = s.to_string();
+            let shown: &str = refused.map_or(s, |r| r.0);
+            let mut buf = shown.to_string();
             let r = ui.add(
                 egui::TextEdit::multiline(&mut buf)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
@@ -179,10 +196,14 @@ fn row(
                     .desired_width(ui.available_width()),
             );
             set_name(&r, egui::Role::TextInput, &vname, None, Some(buf.clone()));
-            if r.changed() && buf != **s {
+            if r.changed() && buf != shown {
                 edit(act, ExtraValue::Str(buf.into()), true);
             }
             act.flush |= r.lost_focus();
+            if let Some((_, why)) = refused {
+                let why = egui::RichText::new(format!("Not applied: {why}")).small();
+                ui.add(egui::Label::new(why.color(ui.visuals().error_fg_color)).wrap());
+            }
         }
         ExtraValue::Int(n) => {
             let mut x = *n;
