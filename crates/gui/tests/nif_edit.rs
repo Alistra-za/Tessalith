@@ -24076,6 +24076,10 @@ fn a_reopened_draft_replaces_its_own_record_after_undo_and_redo() {
 
 /// The box named `label`: the number box where a slider or a label shares the name.
 fn number<'a>(h: &'a Harness<'static, MeshesModel>, label: &'a str) -> egui_kittest::Node<'a> {
+    // The alpha tab's one number box is the slider's, which egui names through the slider.
+    if label == "Threshold" {
+        return h.get_by_role(AkRole::SpinButton);
+    }
     h.query_all_by_label(label)
         .find(|n| n.accesskit_node().role() == AkRole::SpinButton)
         .unwrap_or_else(|| panic!("no number box {label}"))
@@ -24226,7 +24230,11 @@ fn a_path_typed_without_enter_survives_the_unsaved_question() {
         h.run_steps(3);
         assert!(!closes(&mut h), "the project is unsaved");
         h.run_steps(2);
-        h.get_by_label(answer).click();
+        // The header has a Save too: the question's is the lower one.
+        h.query_all_by_label(answer)
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .expect("the question's button")
+            .click();
         h.run_steps(4);
         assert!(closes(&mut h), "{answer}");
         let saved = load(&at).unwrap().unwrap().ops();

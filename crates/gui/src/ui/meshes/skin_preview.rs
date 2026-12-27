@@ -58,7 +58,7 @@ pub fn body(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<SkinAct
             format!("Wet amount of block {}", s.block),
         )
     });
-    let r = r.on_hover_text(
+    r.on_hover_text(
         "Community Shaders' skin wetness: 0 dry, 1 soaked. It stands in for rain or sweat in game.",
     );
     if typed {
