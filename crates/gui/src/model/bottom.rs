@@ -13,6 +13,7 @@ use crate::pgp::settings::Feature;
 use crate::sets_doc::{normalise_sentence, slot_path_mark, IntendedKey};
 use engine::codes::Code;
 use engine::config_clean::{ChoiceId, Origin, Skipped};
+use engine::presets::Provenance;
 use nif::fields::Field;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1279,7 +1280,18 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             })
     };
     out.extend(nif_rows(NifLevel::Blocks, Level::Blocks));
-    for i in m.items.iter().filter(|i| m.item_in_run(i)) {
+    // A failed or refused recipe belongs to the set that makes it: its first source may be another's helper, in no set.
+    let of_recipe = |i: &items::TextureItem| {
+        let recipe = (i.job.as_ref())
+            .is_some_and(|j| matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(_))));
+        let found = || m.item(&i.key).filter(|f| f.helper.is_some());
+        recipe || found().is_some_and(|f| f.set_key != i.set_key)
+    };
+    let counts = |i: &&items::TextureItem| match &i.set_key {
+        Some(set) if of_recipe(i) => m.in_run(set),
+        _ => m.item_in_run(i),
+    };
+    for i in m.items.iter().filter(counts) {
         let (text, also) = match &i.status {
             ItemStatus::Failed(r) => (format!("Failed: {r}"), vec![]),
             ItemStatus::Error(cs0) => {

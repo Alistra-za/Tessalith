@@ -1415,3 +1415,39 @@ fn a_set_outside_the_export_gives_no_row_that_counts() {
     idle_long(&mut m);
     assert_eq!(counted(&m), Vec::<String>::new());
 }
+
+/// I1: a failed recipe belongs to the set that makes it, whatever its first source's own set is. Both ways: it stops the
+/// export its set takes part in, and no other.
+#[test]
+fn a_failed_recipe_counts_with_its_set_not_with_its_first_source() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    use sdc_gui::model::sets::DropChoice;
+    const ROUGH: &str = "a/rock_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a/rock.png", ROUGH, "b/stone.png", "b/stone_ao.png"],
+        "",
+    );
+    image::GrayImage::from_pixel(64, 32, image::Luma([200]))
+        .save(d.path().join("textures/b/stone_ao.png"))
+        .unwrap();
+    m.replan();
+    support::idle(&mut m);
+    m.remove_member("a/rock", ROUGH).expect("removed");
+    support::idle(&mut m);
+    m.drop_choice(ROUGH, "b/stone", DropChoice::Share);
+    support::idle(&mut m);
+    assert!(m.is_no_set(ROUGH), "premise");
+    let failed = |m: &AppModel| {
+        let rows = problems(m);
+        let mut rows = rows.iter().filter(|p| p.text.contains("aspect ratio"));
+        rows.any(bottom::counts_as_ready_problem)
+    };
+    assert!(failed(&m), "{:?}", problems(&m));
+    m.move_to_group(&["b/stone".into()], GroupTarget::New("Out".into()))
+        .expect("grouped");
+    m.set_group_excluded("Out", true).unwrap();
+    support::idle(&mut m);
+    assert!(!failed(&m), "{:?}", problems(&m));
+}
