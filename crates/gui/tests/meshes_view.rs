@@ -3984,3 +3984,58 @@ fn esc_closes_the_mo2_question() {
     assert!(m.target.is_none());
     assert!(m.take_settings().is_none());
 }
+
+struct Folders(PathBuf);
+
+impl sdc_gui::model::picker::PickerBackend for Folders {
+    fn pick(&self, _: &sdc_gui::model::picker::PickerSpec) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+}
+
+/// Enter is "Use this instance", and each of the other two buttons asks for its own folder.
+#[test]
+fn the_mo2_question_answers_enter_and_both_folder_buttons() {
+    use eframe::egui::Key;
+    let asked = || {
+        let mut m = MeshesModel::empty();
+        m.activate_with(Some((PathBuf::from("C:\\MO2\\Acherus"), "Nexus".into())));
+        let mut h = harness(m);
+        h.run();
+        h.run();
+        h
+    };
+    let mut h = asked();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().dialog.is_none());
+    assert!(
+        matches!(&h.state().target, Some(ScanTarget::Mo2 { profile, .. }) if profile == "Nexus")
+    );
+    // A folder with no ModOrganizer.ini: a folder to scan as it is, and no instance to choose.
+    let d = tempfile::tempdir().unwrap();
+    for (button, scanned) in [("Open a folder instead", true), ("Choose instance…", false)] {
+        let mut h = asked();
+        h.state()
+            .picker
+            .set_backend(Arc::new(Folders(d.path().to_path_buf())));
+        h.get_by_label(button).hover();
+        h.run_steps(2);
+        h.get_by_label(button).click();
+        h.run_steps(2);
+        let t = Instant::now();
+        while h.state().target.is_none() && h.state().error.is_none() {
+            assert!(t.elapsed() < Duration::from_secs(20), "{button}: no answer");
+            std::thread::sleep(Duration::from_millis(5));
+            h.state_mut().poll();
+        }
+        let m = h.state();
+        if scanned {
+            assert_eq!(m.target, Some(ScanTarget::Folder(d.path().to_path_buf())));
+        } else {
+            let why = m.error.clone().unwrap_or_default();
+            assert!(why.contains("has no ModOrganizer.ini"), "{why}");
+            assert_eq!(m.target, None);
+        }
+    }
+}

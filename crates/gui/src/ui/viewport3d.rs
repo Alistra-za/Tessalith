@@ -475,9 +475,9 @@ pub fn image(ui: &mut egui::Ui, v: &mut Viewport3d) -> egui::Response {
 }
 
 /// Says how many lines of a list that stops at [`MAX_LISTED`] are not shown.
-fn more(ui: &mut egui::Ui, n: usize, what: &str) {
+fn more(ui: &mut egui::Ui, n: usize, one: &str, many: &str) {
     if n > MAX_LISTED {
-        ui.weak(format!("and {} more {what}", n - MAX_LISTED));
+        ui.weak(format!("and {}", counted(n - MAX_LISTED, one, many)));
     }
 }
 
@@ -500,11 +500,16 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
             for e in r.compile_errors.iter().take(MAX_LISTED) {
                 ui.colored_label(ui.visuals().error_fg_color, format!("Compile error: {e}"));
             }
-            more(ui, r.compile_errors.len(), "compile errors");
+            more(
+                ui,
+                r.compile_errors.len(),
+                "more compile error",
+                "more compile errors",
+            );
             for e in r.errors.iter().take(MAX_LISTED) {
                 ui.colored_label(ui.visuals().error_fg_color, format!("Error: {e}"));
             }
-            more(ui, r.errors.len(), "errors");
+            more(ui, r.errors.len(), "more error", "more errors");
             // Nothing is drawn and nothing failed: the notes say why (Note KP).
             let shown = |s: &render3d::ShapeInfo| s.status != ShapeStatus::Hidden;
             let empty = r.shapes == 0
@@ -515,7 +520,7 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
                 ui.colored_label(ui.visuals().warn_fg_color, w);
             }
             if empty {
-                more(ui, r.warnings.len(), "notes");
+                more(ui, r.warnings.len(), "more note", "more notes");
             }
             // A recompile after a toggle can fail on a loaded mesh; the old look stays, so say why.
             for i in v.shapes.iter().filter(|_| v.is_mesh() || v.nif_view) {
@@ -555,7 +560,8 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
                     }
                 });
             }
-            more(ui, r.missing_textures.len(), "missing textures");
+            let n = r.missing_textures.len();
+            more(ui, n, "more missing texture", "more missing textures");
             // Note GH1: the Meshes view's NIF edit moves the paths PGPatcher supplies here, as one weak line.
             if !r.supplied_textures.is_empty() {
                 ui.weak(super::meshes::pg_supplied_line(r.supplied_textures.len()))

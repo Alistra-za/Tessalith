@@ -935,7 +935,7 @@ impl MeshesModel {
         }
     }
 
-    /// "Use" in the MO2 dialog.
+    /// "Use this instance" in the MO2 dialog.
     pub fn dialog_use(&mut self) {
         if let Some(MeshesDialog::Mo2 { root, profile }) = self.dialog.take() {
             self.use_instance(root, profile);

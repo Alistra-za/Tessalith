@@ -19804,9 +19804,9 @@ fn the_edit_browse_shows_a_texture_a_rescan_added() {
     h.get_by_label_contains("added.dds");
 }
 
-/// H08: an open texture Browse over 200 scanned results copies the list no frame, and a click still picks the path.
+/// An open texture Browse stops at 200 names, filters them, and a click picks the path.
 #[test]
-fn the_edit_browse_copies_its_list_no_frame() {
+fn the_edit_browse_stops_at_200_names_and_picks_one() {
     let d = files(false);
     for i in 0..200 {
         put(
@@ -19831,7 +19831,6 @@ fn the_edit_browse_copies_its_list_no_frame() {
     // The popup holds the 200-name limit: new.dds and t/000..t/198, not t/199.
     h.get_by_label_contains("t/198.dds");
     assert!(h.query_by_label_contains("t/199.dds").is_none());
-    // A nonempty filter too: the kept record holds its text, and a frame must not copy that either.
     h.get_by_role_and_label(AkRole::TextInput, "Filter textures")
         .focus();
     h.run_steps(1);

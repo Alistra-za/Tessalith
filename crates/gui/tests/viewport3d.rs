@@ -3345,7 +3345,15 @@ fn a_cut_problem_list_says_how_much_is_left() {
     h.run();
     h.get_by_label("and 10 more missing textures");
     h.get_by_label("and 7 more errors");
-    assert!(h.query_by_label_contains("more compile errors").is_none());
+    assert!(h.query_by_label_contains("more compile error").is_none());
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    v.report = Some(render3d::LoadReport {
+        errors: many(51, "e"),
+        ..Default::default()
+    });
+    let mut h = harness(v);
+    h.run();
+    h.get_by_label("and 1 more error");
 }
 
 /// The 3D view says why an archive does not open.
