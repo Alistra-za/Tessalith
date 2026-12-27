@@ -274,13 +274,31 @@ fn the_default_stays_bc7_where_bc5_would_lose_or_block_something() {
         &'static [&'static str],
     );
     let varying: fn(u32) -> u8 = |x| (x * 8) as u8;
-    let cases: [Case; 5] = [
+    let cases: [Case; 8] = [
         ("reader does not rebuild", Shader::Default, None, &[TYPED]),
         (
             "kept alpha",
             Shader::Pbr,
             Some(varying),
             &["file:**/iron_n.png.alpha.policy=data"],
+        ),
+        (
+            "kept alpha, cutout",
+            Shader::Pbr,
+            Some(varying),
+            &["file:**/iron_n.png.alpha.policy=cutout"],
+        ),
+        (
+            "kept alpha, blend",
+            Shader::Pbr,
+            Some(varying),
+            &["file:**/iron_n.png.alpha.policy=blend"],
+        ),
+        (
+            "kept alpha, cutout_blend",
+            Shader::Pbr,
+            Some(varying),
+            &["file:**/iron_n.png.alpha.policy=cutout_blend"],
         ),
         (
             "keep base",

@@ -3761,8 +3761,8 @@ fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
 
 /// Note SG: a `pbr_normal` whose format nobody chose is BC5 under cs (Community Shaders 2.1.0 rebuilds its blue), but
 /// never where BC5 would lose something or stop an export that BC7 lets run: the set's shader is unknown or reads Z
-/// directly (a borrower's is the caller's to say), the base keeps the stored length, a `data` alpha varies, or the tag
-/// has no BC5 form. True when it set the format.
+/// directly (a borrower's is the caller's to say), the base keeps the stored length, a kept alpha (any policy but
+/// `remove`) varies, or the tag has no BC5 form. True when it set the format.
 fn default_bc5_normal(
     ctx: &ResolveCtx,
     f: &FileFacts,
@@ -3774,7 +3774,7 @@ fn default_bc5_normal(
         || p.format != Format::Bc7
         || field_explicit(ctx, prov, "format")
         || p.mips.normal_base == NormalBase::Keep
-        || (p.alpha.policy == AlphaPolicy::Data && written_alpha(p, f.analysis).varying)
+        || (p.alpha.policy != AlphaPolicy::Remove && written_alpha(p, f.analysis).varying)
         || !pair_allowed(p.subtype, p.target, Format::Bc5, p.color.tag, false)
     {
         return false;
