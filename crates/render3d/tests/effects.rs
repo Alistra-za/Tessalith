@@ -364,6 +364,81 @@ fn an_effect_that_waits_for_its_shader_is_counted() {
     assert!(middle(&px)[0] > 100, "{:?}", middle(&px));
 }
 
+/// The stand-in with an `Effect.hlsl` of its own, and one lit shape beside one effect.
+fn with_effect_shader(effect: Option<&str>) -> (tempfile::TempDir, ParsedNif) {
+    let dir = tempfile::tempdir().unwrap();
+    for e in std::fs::read_dir(common::standin_root()).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.path().join(e.file_name())).unwrap();
+    }
+    if let Some(source) = effect {
+        std::fs::write(dir.path().join("Effect.hlsl"), source).unwrap();
+    }
+    let nif = ParsedNif {
+        shapes: vec![common::plane_shape(1, common::IDENT, [1.0; 3], 0)],
+        effects: vec![fx(TEST, 0, ADD, PLAIN)],
+        ..Default::default()
+    };
+    (dir, nif)
+}
+
+fn assert_left_out(r: &mut Renderer, late: Vec<String>, why: &str) {
+    assert_eq!(r.effect_counts(), (0, 0), "nothing draws and nothing waits");
+    assert!(r.take_jobs().is_empty());
+    let shapes = r.shapes();
+    assert!(
+        matches!(shapes[..], [ref s] if s.status == render3d::ShapeStatus::Drawing),
+        "the model stays"
+    );
+    let note = "haze: its effect is not drawn: ";
+    let named = late.iter().find(|w| w.starts_with(note));
+    assert!(named.is_some_and(|w| w.contains(why)), "{late:?}");
+}
+
+/// Note KM5: an effect whose shader doesn't build is left out, whether that is known at once or when its job lands.
+#[test]
+fn an_effect_whose_shader_does_not_build_is_left_out() {
+    for (source, why) in [
+        (None, "Effect.hlsl"),
+        (
+            Some("float4 main() : SV_Target { return nothing; }"),
+            "nothing",
+        ),
+    ] {
+        for background in [false, true] {
+            let (dir, nif) = with_effect_shader(source);
+            let cache = tempfile::tempdir().unwrap();
+            let mut r = common::renderer_at(dir.path(), cache.path(), common::FLAT);
+            r.set_async_compile(background);
+            let rep = r.load_parsed(&nif, &|_| None);
+            for j in r.take_jobs() {
+                r.apply_compiled(render3d::run_job(j));
+            }
+            let mut notes = rep.warnings;
+            notes.extend(r.take_late_warnings());
+            assert_left_out(&mut r, notes, why);
+        }
+    }
+}
+
+/// The same for a mesh that doesn't build, on the bundled shader.
+#[test]
+fn an_effect_whose_mesh_does_not_build_is_left_out() {
+    let mut effect = fx(TEST, 0, ADD, PLAIN);
+    Arc::make_mut(&mut effect.mesh).triangles.clear();
+    let nif = ParsedNif {
+        shapes: vec![common::plane_shape(1, common::IDENT, [1.0; 3], 0)],
+        effects: vec![effect],
+        ..Default::default()
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = Renderer::with_source(ShaderSource::Bundled, cache.path().to_path_buf()).unwrap();
+    let rep = r.load_parsed(&nif, &|_| None);
+    let mut notes = rep.warnings;
+    notes.extend(r.take_late_warnings());
+    assert_left_out(&mut r, notes, "no triangles");
+}
+
 #[test]
 fn a_cube_is_refused_for_an_effect_too() {
     let (mut r, scene, _cache) = loaded(vec![], vec![fx(TEST, 0, OVER, PLAIN)], true);
