@@ -520,6 +520,8 @@ fn close_unsaved(ctx: &egui::Context, model: &mut AppModel) {
         // A failed save raises its own dialog (changed on disk, or an error) and the window stays open.
         if model.save().is_ok() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            model.save_failed_at_close = true;
         }
     } else if clicked == Some(1) {
         // Dropping the edits makes the close request pass `request_close`.

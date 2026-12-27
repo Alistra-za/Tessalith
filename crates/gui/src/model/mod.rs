@@ -1557,6 +1557,8 @@ pub struct AppModel {
     pub(crate) preset_close_yes: Option<presets::DraftContent>,
     /// Note RN3: the Rename or Pack form a close question covers, for the answer that keeps the window.
     displaced: Option<Dialog>,
+    /// Note RN3: **Save** in the close question failed, so `displaced` comes back once no question is left.
+    pub(crate) save_failed_at_close: bool,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
@@ -2079,6 +2081,7 @@ impl AppModel {
             lose_nif_edit: None,
             preset_close_yes: None,
             displaced: None,
+            save_failed_at_close: false,
             marker: Default::default(),
             marker_note: None,
             pack: Default::default(),
@@ -8680,11 +8683,21 @@ impl AppModel {
     /// in each frame with no close under way.
     pub(crate) fn window_kept(&mut self) {
         if self.dialog.is_none() {
-            // No question is left that could give the form back.
-            self.displaced = None;
+            // No question is left that could give the form back, and only a failed Save left without answering it.
+            let form = self.displaced.take();
+            if std::mem::take(&mut self.save_failed_at_close) {
+                self.dialog = form;
+            }
             if std::mem::take(&mut self.plan_if_kept) {
                 self.replan();
             }
+        }
+    }
+
+    /// A rename is about the documents being dropped.
+    fn drop_covered_rename(&mut self) {
+        if matches!(self.displaced, Some(Dialog::Rename(_))) {
+            self.displaced = None;
         }
     }
 
@@ -8698,10 +8711,7 @@ impl AppModel {
     fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
-        // A rename is about the documents being dropped.
-        if matches!(self.displaced, Some(Dialog::Rename(_))) {
-            self.displaced = None;
-        }
+        self.drop_covered_rename();
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
         // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
@@ -8989,6 +8999,7 @@ impl AppModel {
                     }
                 } else {
                     p.reload();
+                    self.drop_covered_rename();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
                     self.reset_type_follow();
@@ -9017,6 +9028,7 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    self.drop_covered_rename();
                     self.drop_waiting_export();
                     self.reset_cleanup();
                     self.say_dropped_pgp_keys();
