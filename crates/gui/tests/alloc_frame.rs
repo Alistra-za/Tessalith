@@ -1524,9 +1524,15 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
     app_harness::quiet(&mut h);
     let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies);
     let calls = five_frames(&mut h);
+    let bytes: Vec<u64> = (0..5).map(|_| counted(|| h.step()).2).collect();
     let copies = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies) - before;
     let largest = *calls.iter().max().unwrap();
-    eprintln!("settled Review over {SKIPPED_PBR_SETS} JSON files: calls {calls:?}, {copies} copies of the lines");
+    let most = *bytes.iter().max().unwrap();
+    eprintln!("settled Review over {SKIPPED_PBR_SETS} JSON files: calls {calls:?}, bytes {bytes:?}, {copies} copies of the lines");
+    assert!(
+        most <= REVIEW_JSON_FRAME_BYTES,
+        "a settled Review frame allocated {most} bytes, budget {REVIEW_JSON_FRAME_BYTES}"
+    );
     assert_eq!(copies, 0, "Review copied the JSON lines");
     assert!(
         largest <= REVIEW_JSON_FRAME_CALLS,
@@ -1536,6 +1542,9 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
 // Measured 2026-12-20, 5 frames: 3314 calls in each; 3617 with the lines copied and listed each frame. The ceiling sits
 // 2.6 percent over the measurement so that the old count fails it.
 const REVIEW_JSON_FRAME_CALLS: u64 = 3_400;
+// Measured 2026-12-27: 899435 bytes in each frame; 927567 with a footer list that names every JSON line again. The
+// ceiling sits 1.5 percent over the measurement, so the long list fails it.
+const REVIEW_JSON_FRAME_BYTES: u64 = 913_000;
 
 /// H02 through Review itself: five settled frames of Review over 300 skipped PBR sets search the skip list for a recipe
 /// set no time.
