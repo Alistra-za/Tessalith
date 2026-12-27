@@ -1,7 +1,7 @@
 //! A NIF's particle systems, read with the same block layouts as `sdc nif dump`.
 use super::sim::*;
 use nif::ctrl::{read_sequence, CtrlBlock, Sequence};
-use nif::graph::{world, Mat3x4, NodeGraph, IDENTITY};
+use nif::graph::{mul, world, Mat3x4, NodeGraph, IDENTITY};
 use nif::header::Header;
 use nif::keys::{read_data, KeyData, KeyGroup};
 use nif::schema::{self, Node, Value};
@@ -141,14 +141,6 @@ fn inverse(m: &Mat3x4) -> Option<Mat3x4> {
         row[3] = -(0..3).map(|k| row[k] * m[k][3]).sum::<f32>();
     }
     Some(out)
-}
-
-fn compose(a: &Mat3x4, b: &Mat3x4) -> Mat3x4 {
-    std::array::from_fn(|r| {
-        std::array::from_fn(|c| {
-            (0..3).map(|k| a[r][k] * b[k][c]).sum::<f32>() + if c == 3 { a[r][3] } else { 0.0 }
-        })
-    })
 }
 
 impl File<'_> {
@@ -427,7 +419,7 @@ fn system(
     let b = f.block(i)?;
     let data = f.block(b.to("Data").ok_or("it has no particle data")?)?;
     let object = |b: &Block, name: &str| match b.to(name) {
-        Some(o) => compose(&inside, &f.place(o)),
+        Some(o) => mul(&inside, &f.place(o)),
         None => IDENTITY,
     };
     let origin = |m: &Mat3x4| [m[0][3], m[1][3], m[2][3]];
@@ -656,7 +648,7 @@ fn mesh_source(f: &File, b: &Block, inside: &Mat3x4) -> Result<Source, String> {
         read.push(i);
         let mesh = nif::geom::read_shape(f.h, f.b, i as usize)
             .map_err(|e| format!("its emitter mesh: {e}"))?;
-        let m = compose(inside, &world(f.graph, i, &mesh.transform));
+        let m = mul(inside, &world(f.graph, i, &mesh.transform));
         let at = |k: u16| {
             let p = mesh.positions.get(usize::from(k))?;
             let q: [f32; 3] =
@@ -693,7 +685,7 @@ mod tests {
             [2.0, 0.0, 0.0, -3.0],
             [0.0, 0.0, 2.0, 7.0],
         ];
-        let one = compose(&inverse(&m).unwrap(), &m);
+        let one = mul(&inverse(&m).unwrap(), &m);
         for (r, row) in one.iter().enumerate() {
             for (c, v) in row.iter().enumerate() {
                 assert!((v - IDENTITY[r][c]).abs() < 1e-6, "{one:?}");

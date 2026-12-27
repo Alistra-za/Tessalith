@@ -99,11 +99,6 @@ pub fn integrate(cells: &[Cell], yaw: f32) -> [[f32; 3]; 6] {
     out
 }
 
-/// [`integrate`] of the unturned image (the ambient the preview always had).
-pub fn ambient6(img: &Hdr) -> [[f32; 3]; 6] {
-    integrate(&cells(img), 0.0)
-}
-
 /// Side of the environment cube (v2 D5): the captured Dynamic Cubemaps cube is 256², 9 mips.
 pub const ENV_SIZE: u32 = 256;
 
@@ -411,6 +406,11 @@ pub fn studio() -> Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`integrate`] of the unturned image (the ambient the preview always had).
+    fn ambient6(img: &Hdr) -> [[f32; 3]; 6] {
+        integrate(&cells(img), 0.0)
+    }
 
     fn header(w: usize, h: usize) -> Vec<u8> {
         format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n").into_bytes()

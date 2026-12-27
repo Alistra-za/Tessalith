@@ -20,6 +20,7 @@
 - Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
 - Fixed: the window could freeze for a second or more for each PBR set while it looked up which meshes use its textures.
 - Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
+- Fixed: the 3D view named a damaged texture's fault with a code word such as `Truncated`. It now says it in words.
 - Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
 - Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.

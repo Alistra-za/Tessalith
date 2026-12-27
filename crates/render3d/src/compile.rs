@@ -15,8 +15,8 @@ use windows::Win32::Graphics::Direct3D::Fxc::{
 use windows::Win32::Graphics::Direct3D::{
     ID3DBlob, D3D_CT_CBUFFER, D3D_SHADER_MACRO, D3D_SIT_CBUFFER, D3D_SIT_SAMPLER,
     D3D_SIT_STRUCTURED, D3D_SIT_TEXTURE, D3D_SIT_UAV_RWTYPED, D3D_SRV_DIMENSION_BUFFER,
-    D3D_SRV_DIMENSION_TEXTURE2DARRAY, D3D_SRV_DIMENSION_TEXTURECUBE, D3D_SVC_STRUCT, D3D_SVF_USED,
-    D3D_SVT_BOOL, D3D_SVT_FLOAT, D3D_SVT_INT, D3D_SVT_UINT,
+    D3D_SRV_DIMENSION_TEXTURE2DARRAY, D3D_SRV_DIMENSION_TEXTURECUBE, D3D_SVC_STRUCT, D3D_SVT_BOOL,
+    D3D_SVT_FLOAT, D3D_SVT_INT, D3D_SVT_UINT,
 };
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11ShaderReflection, ID3D11ShaderReflectionType, D3D11_SHADER_BUFFER_DESC,
@@ -196,7 +196,7 @@ fn dll_version() -> Option<String> {
     }
 }
 
-fn blob_bytes(b: &ID3DBlob) -> Vec<u8> {
+pub(crate) fn blob_bytes(b: &ID3DBlob) -> Vec<u8> {
     // SAFETY: the blob owns GetBufferSize() bytes at GetBufferPointer() for its lifetime.
     unsafe {
         std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec()
@@ -239,12 +239,13 @@ pub fn cached(
 }
 
 /// "K=V" → (K, V); bare K → (K, "1") as in permutation.rs.
-pub(crate) fn to_defines<'a>(list: impl IntoIterator<Item = &'a String>) -> Defines {
+pub(crate) fn to_defines(list: impl IntoIterator<Item = impl AsRef<str>>) -> Defines {
     Defines(
         list.into_iter()
-            .map(|d| match d.split_once('=') {
-                Some((k, v)) => (k.to_string(), v.to_string()),
-                None => (d.clone(), "1".to_string()),
+            .map(|d| {
+                let d = d.as_ref();
+                let (k, v) = d.split_once('=').unwrap_or((d, "1"));
+                (k.to_string(), v.to_string())
             })
             .collect(),
     )
@@ -460,6 +461,7 @@ fn reflector(bytecode: &[u8]) -> Result<ID3D11ShaderReflection, String> {
 
 /// (cbuffer, variable) for every top-level cbuffer variable the shader reads (D3D_SVF_USED), in reflection order.
 /// On demand (v2 D6c): not part of [`Reflection`], so cached entries stay valid.
+#[cfg(feature = "test-hooks")]
 pub fn used_vars(bytecode: &[u8]) -> Result<Vec<(String, String)>, String> {
     let e = |e: windows::core::Error| e.to_string();
     let r = reflector(bytecode)?;
@@ -483,7 +485,7 @@ pub fn used_vars(bytecode: &[u8]) -> Result<Vec<(String, String)>, String> {
                 };
                 let mut vd = D3D11_SHADER_VARIABLE_DESC::default();
                 v.GetDesc(&mut vd).map_err(e)?;
-                if vd.uFlags & D3D_SVF_USED.0 as u32 != 0 {
+                if vd.uFlags & windows::Win32::Graphics::Direct3D::D3D_SVF_USED.0 as u32 != 0 {
                     out.push((pcstr(bd.Name), pcstr(vd.Name)));
                 }
             }

@@ -372,12 +372,8 @@ impl EffectStates {
     }
 }
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "a transient return value, never stored"
-)]
 enum Lookup {
-    Ready(Program),
+    Ready(Arc<Program>),
     Failed(String),
     Waiting,
 }
@@ -401,7 +397,7 @@ fn cb_floats(cbs: &[draw::Cb], var: &str) -> Option<Vec<f32>> {
     )
 }
 
-fn ready(r: &Result<Program, String>) -> Lookup {
+fn ready(r: &Result<Arc<Program>, String>) -> Lookup {
     match r {
         Ok(p) => Lookup::Ready(p.clone()),
         Err(e) => Lookup::Failed(e.clone()),
@@ -489,21 +485,12 @@ fn passing(error: &str) -> bool {
 }
 
 /// [`Renderer::draw_diag`]: PS defines, PS reflection, (register, DXGI format) of every bound SRV.
+#[cfg(feature = "test-hooks")]
 pub type DrawDiag = (
     Vec<(String, String)>,
     Option<compile::Reflection>,
     Vec<(u32, i32)>,
 );
-
-/// The reflected names of a program, both stages ([`cs_settings::reflected_fields`]).
-fn program_fields(p: &Program) -> BTreeSet<String> {
-    cs_settings::reflected_fields(
-        p.vs.reflection
-            .cbuffers
-            .iter()
-            .chain(&p.ps.reflection.cbuffers),
-    )
-}
 
 /// One draw's FeatureData values: the settings against that draw's program (P1-D: exceptions keyed on its fields),
 /// kept in `cache` (the draw's own) under the settings revision, the toggle and the effective head flag.
@@ -573,12 +560,10 @@ pub struct Renderer {
     settings_rev: u64,
     /// The "Community Shaders features" toggle (C8): off, the settings add no define.
     features_on: bool,
-    /// The shaders are an old Linear Lighting build (P1-D); memoised from the expanded source.
-    old_ll: std::cell::OnceCell<bool>,
     /// The expanded entry files of the shader source (03 §5).
     sources: SourceSet,
     /// Device objects by pair key; dropped by a device rebuild.
-    programs: HashMap<ProgramKey, Result<Program, String>>,
+    programs: HashMap<ProgramKey, Result<Arc<Program>, String>>,
     /// Plain-data results by pair key (a worker's answer or a disk hit). Content-addressed, so they survive
     /// a device rebuild: a rebuilt device compiles nothing.
     compiled: HashMap<ProgramKey, Result<Arc<CompiledPair>, String>>,
@@ -650,6 +635,7 @@ pub struct Renderer {
     /// Scene and view of the last rendered frame: what changed decides which fields are written.
     last_frame: Option<(Scene, View)>,
     /// Cbuffer uploads of the last frame.
+    #[cfg(feature = "test-hooks")]
     uploads: usize,
     /// Depth pre-pass draws of the last frame (test hook, Note GX1).
     #[cfg(feature = "test-hooks")]
@@ -883,6 +869,7 @@ impl Renderer {
         Ok(Renderer {
             query,
             last_frame: None,
+            #[cfg(feature = "test-hooks")]
             uploads: 0,
             #[cfg(feature = "test-hooks")]
             prepass_draws: 0,
@@ -934,7 +921,6 @@ impl Renderer {
             settings: cs_settings::defaults().clone(),
             settings_rev: 0,
             features_on: true,
-            old_ll: std::cell::OnceCell::new(),
             programs: HashMap::new(),
             compiled: HashMap::new(),
             inflight: HashSet::new(),
@@ -1428,6 +1414,7 @@ impl Renderer {
 
     /// Cbuffer uploads of the last [`Renderer::render`] (0 when neither the camera, the lights nor any material
     /// changed).
+    #[cfg(feature = "test-hooks")]
     pub fn last_uploads(&self) -> usize {
         self.uploads
     }
@@ -1634,29 +1621,9 @@ impl Renderer {
         .map(|b| b.0)
     }
 
-    /// Linear Lighting on in the preview: the `ENABLE_LL` define, or on an old-LL build the cbuffer flag that
-    /// `feature_data` writes (that build never gets the define).
+    /// Linear Lighting on in the preview: the `ENABLE_LL` define.
     fn linear_lighting(&self) -> bool {
-        if self.old_ll() {
-            cs_settings::linear_lighting_on(&self.settings, true, self.features_on)
-        } else {
-            self.features.iter().any(|f| f == "ENABLE_LL")
-        }
-    }
-
-    /// The shaders name `isDirLightLinear` (1.6, 1.8, Nexus 1.9.1). Read from the expanded `Lighting.hlsl` because
-    /// the define list is decided before any program (and its reflection) exists. An unreadable source is not
-    /// memoised.
-    fn old_ll(&self) -> bool {
-        if let Some(v) = self.old_ll.get() {
-            return *v;
-        }
-        match self.sources.get(Path::new("Lighting.hlsl")) {
-            Ok(src) => *self
-                .old_ll
-                .get_or_init(|| src.text.contains("isDirLightLinear")),
-            Err(_) => false,
-        }
+        self.features.iter().any(|f| f == "ENABLE_LL")
     }
 
     fn default_srv(
@@ -1740,7 +1707,7 @@ impl Renderer {
             let Some(reg) = textures::register_for_slot(m.shader_type, pbr, msn, slot) else {
                 continue;
             };
-            let Some(kind) = draw::srv_kind_at(&program.ps.reflection, reg) else {
+            let Some(kind) = draw::srv_kind_at(&program.pair.ps.reflection, reg) else {
                 continue;
             };
             let entry = self.tex_cache.get(&path.norm);
@@ -1770,7 +1737,7 @@ impl Renderer {
         // linear). A hot-swap does not rebind it: sdc never encodes or swaps an RFAOS file (not a set member), and
         // a reload picks up an external edit. t74 (the skin card's wetness map, Note GN) the same way.
         for (reg, candidates) in [(71, rfaos_candidates(m)), (74, wet_candidates(m))] {
-            let Some(kind) = draw::srv_kind_at(&program.ps.reflection, reg) else {
+            let Some(kind) = draw::srv_kind_at(&program.pair.ps.reflection, reg) else {
                 continue;
             };
             let found = candidates
@@ -1783,7 +1750,7 @@ impl Renderer {
             }
         }
         let mut srvs = vec![];
-        for (srv_name, reg, kind) in &program.ps.reflection.srvs {
+        for (srv_name, reg, kind) in &program.pair.ps.reflection.srvs {
             // Every GLINT permutation reads it (Glints2023.hlsli:230); a 1×1 default would give no glints.
             if *reg == 20 && *kind == SrvKind::Tex2D && srv_name.ends_with("Glint2023NoiseMap") {
                 let r = self.glint_noise_srv();
@@ -1873,18 +1840,18 @@ impl Renderer {
         let gpu_mesh = mesh::build(
             &self.gpu,
             mesh,
-            &program.vs.reflection.inputs,
-            &program.vs.bytecode,
+            &program.pair.vs.reflection.inputs,
+            &program.pair.vs.bytecode,
         )?;
         let (mut vs_cbs, mut ps_cbs) = match (
-            cbuffers(&self.gpu, &program.vs.reflection),
-            cbuffers(&self.gpu, &program.ps.reflection),
+            cbuffers(&self.gpu, &program.pair.vs.reflection),
+            cbuffers(&self.gpu, &program.pair.ps.reflection),
         ) {
             (Ok(v), Ok(p)) => (v, p),
             (Err(e), _) | (_, Err(e)) => return Err(e),
         };
         let ll = self.linear_lighting();
-        let fields = program_fields(program);
+        let fields = program.fields.clone();
         let mut kept = None;
         let fv = values_for(
             &mut kept,
@@ -1919,8 +1886,15 @@ impl Renderer {
             vs_cbs,
             ps_cbs,
             srvs,
-            reads_depth: draw::reads_depth(&program.ps.reflection),
-            samplers: program.ps.reflection.samplers.iter().map(|s| s.1).collect(),
+            reads_depth: draw::reads_depth(&program.pair.ps.reflection),
+            samplers: program
+                .pair
+                .ps
+                .reflection
+                .samplers
+                .iter()
+                .map(|s| s.1)
+                .collect(),
             model: *world,
             bones: None,
             blend: m.blend(),
@@ -1930,7 +1904,7 @@ impl Renderer {
                 pipe(m)
             },
             deferred: self.deferred_for(m),
-            env_regs: env_regs(&program.ps.reflection),
+            env_regs: env_regs(&program.pair.ps.reflection),
             skinned: m.skinned,
             bound,
             built: m.clone(),
@@ -1946,14 +1920,7 @@ impl Renderer {
         pm.projected = self.projected.is_some() && projected_eligible(m);
         pm.projected_glint =
             pm.projected && self.projected.as_ref().is_some_and(|l| l.glint.is_some());
-        let old_ll = self.old_ll();
-        // Old LL: ENABLE_LL is the shader's own alias of the cbuffer flag (Color.hlsli:7), never a -D (P1-D).
-        let f: Vec<&str> = self
-            .features
-            .iter()
-            .map(String::as_str)
-            .filter(|d| !(old_ll && *d == "ENABLE_LL"))
-            .collect();
+        let f: Vec<&str> = self.features.iter().map(String::as_str).collect();
         let deferred = self.deferred_for(m);
         let vs = defines(&pm, Stage::Vertex, &f, deferred);
         let mut ps = defines(&pm, Stage::Pixel, &f, deferred);
@@ -2001,7 +1968,7 @@ impl Renderer {
             None => Lookup::Waiting,
             Some(Err(e)) => Lookup::Failed(e.clone()),
             Some(Ok(pair)) => {
-                let built = create_program(&self.gpu, pair.vs.clone(), pair.ps.clone());
+                let built = create_program(&self.gpu, pair.clone()).map(Arc::new);
                 // A refused object is asked for again: the program itself compiled.
                 if built.is_ok() {
                     self.programs.insert(w.key.clone(), built.clone());
@@ -2149,7 +2116,7 @@ impl Renderer {
                 e.draw = Some(d);
                 e.wanted = None;
                 if let Some(m) = &mut e.moving {
-                    m.inputs.clone_from(&p.vs.reflection.inputs);
+                    m.inputs.clone_from(&p.pair.vs.reflection.inputs);
                     m.drawn = None;
                 }
             }
@@ -2159,21 +2126,26 @@ impl Renderer {
 
     fn build_effect(&mut self, e: &ParsedEffect, p: &Program) -> Result<ShapeDraw, String> {
         let mut srvs = vec![];
-        for (_, reg, kind) in &p.ps.reflection.srvs {
+        for (_, reg, kind) in &p.pair.ps.reflection.srvs {
             let v = self.effect_view(e, *reg, *kind)?;
             srvs.push((*reg, v));
         }
-        let mesh = mesh::build(&self.gpu, &e.mesh, &p.vs.reflection.inputs, &p.vs.bytecode)?;
+        let mesh = mesh::build(
+            &self.gpu,
+            &e.mesh,
+            &p.pair.vs.reflection.inputs,
+            &p.pair.vs.bytecode,
+        )?;
         let mut d = ShapeDraw {
             name: e.name.clone(),
             vs: p.vs_obj.clone(),
             ps: p.ps_obj.clone(),
             mesh,
-            vs_cbs: cbuffers(&self.gpu, &p.vs.reflection)?,
-            ps_cbs: cbuffers(&self.gpu, &p.ps.reflection)?,
+            vs_cbs: cbuffers(&self.gpu, &p.pair.vs.reflection)?,
+            ps_cbs: cbuffers(&self.gpu, &p.pair.ps.reflection)?,
             srvs,
             reads_depth: false,
-            samplers: p.ps.reflection.samplers.iter().map(|s| s.1).collect(),
+            samplers: p.pair.ps.reflection.samplers.iter().map(|s| s.1).collect(),
             model: e.world,
             bones: None,
             blend: e.state.blend(),
@@ -2184,7 +2156,7 @@ impl Renderer {
             bound: Bound::default(),
             built: e.state.clone(),
             stale: true,
-            fields: program_fields(p),
+            fields: p.fields.clone(),
             fv: None,
         };
         self.write_effect(&mut d, e);
@@ -3064,7 +3036,7 @@ impl Renderer {
         let m = self.shapes.get(&id)?.material.clone();
         let w = self.wanted(&m).ok()?;
         let reflection = match self.programs.get(&w.key) {
-            Some(Ok(p)) => Some(p.ps.reflection.clone()),
+            Some(Ok(p)) => Some(p.pair.ps.reflection.clone()),
             _ => None,
         };
         let srvs = self.shapes[&id].draw.as_ref().map_or(vec![], |d| {
@@ -3123,8 +3095,8 @@ impl Renderer {
         )
     }
 
-    /// The blend, cull and depth state the shape's current draw uses (`None`: no draw yet). Test seam and the
-    /// GUI badge source.
+    /// The blend, cull and depth state the shape's current draw uses (`None`: no draw yet).
+    #[cfg(feature = "test-hooks")]
     pub fn pipe_of(&self, id: ShapeId) -> Option<Pipe> {
         self.shapes.get(&id)?.draw.as_ref().map(|d| d.pipe)
     }
@@ -4133,7 +4105,12 @@ impl Renderer {
                 self.prepass_draws = prepass_draws;
             }
         }
-        self.uploads = uploads;
+        #[cfg(feature = "test-hooks")]
+        {
+            self.uploads = uploads;
+        }
+        #[cfg(not(feature = "test-hooks"))]
+        let _ = uploads;
         #[cfg(feature = "test-hooks")]
         let (draw_ms, t1) = (
             t0.elapsed().as_secs_f64() * 1000.0,

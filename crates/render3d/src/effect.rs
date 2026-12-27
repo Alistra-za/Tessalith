@@ -1,6 +1,7 @@
 //! Shapes with a `BSEffectShaderProperty`, drawn by CS's `Effect.hlsl` (Note KM). Which switches a mesh asks for and
 //! what the constants hold was read from draws the game made (`plan/effects`, RenderDoc captures of CS 1.9.0).
 use crate::cbuffer::CbWriter;
+use crate::compile::to_defines;
 use crate::material::pipe;
 use crate::parse::ParsedEffect;
 use crate::permutation::{Defines, Stage};
@@ -111,15 +112,10 @@ pub fn defines(e: &ParsedEffect, stage: Stage, features: &[&str]) -> Defines {
         Stage::Pixel => "PSHADER",
     };
     let own = NAMES.iter().filter(|(b, _)| d & b != 0).map(|(_, n)| *n);
-    Defines(
+    to_defines(
         std::iter::once(stage)
             .chain(own)
-            .chain(features.iter().copied())
-            .map(|n| match n.split_once('=') {
-                Some((k, v)) => (k.to_string(), v.to_string()),
-                None => (n.to_string(), "1".to_string()),
-            })
-            .collect(),
+            .chain(features.iter().copied()),
     )
 }
 
