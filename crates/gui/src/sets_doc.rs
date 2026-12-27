@@ -4113,8 +4113,11 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
             true
         }
         None => {
+            // Beside a quoted setting, a table at `a.b` is some other line of the user's.
+            let other =
+                quoted_setting(t, path).is_some() && nested(t, &parts).is_some_and(|i| !plain(i));
             let literal = quoted && t.remove(path).is_some();
-            remove_path(t, &parts) || literal
+            (!other && remove_path(t, &parts)) || literal
         }
     }
 }

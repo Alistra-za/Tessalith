@@ -1535,6 +1535,12 @@ fn a_write_replaces_no_table_under_either_spelling() {
         s.text()
     );
     assert_eq!(s.entries()[0].settings[KEY], json!(7), "{}", s.text());
+    s.set_value("a", KEY, None);
+    assert!(
+        s.text().contains("screen_space_scale = { old = 1 }"),
+        "Reset: {}",
+        s.text()
+    );
 }
 
 /// A borrow or link line that can't be read is the user's: a rename and a borrow edit go by the last one that can.
