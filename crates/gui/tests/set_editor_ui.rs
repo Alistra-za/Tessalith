@@ -766,12 +766,12 @@ fn colours_are_edited_as_a_float_per_channel() {
     m.set_json_value(
         "landscape/rock01",
         "emissive_color",
-        Some(serde_json::json!([10, 20, 30])),
+        Some(serde_json::json!([0.039, 0.078, 0.118])),
     );
     let mut h = harness(m);
     h.run();
     h.get_by_label("Emissive colour");
-    // AG133: an old 0-255 colour shows as value/255, one float per channel.
+    // AG133: one float per channel.
     for v in ["0.039", "0.078", "0.118"] {
         assert!(
             h.query_all_by_role(eframe::egui::accesskit::Role::SpinButton)

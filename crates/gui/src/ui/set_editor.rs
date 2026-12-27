@@ -8,7 +8,7 @@ use super::status::{dot, shared_stroke, Status};
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{
     cached_set_reasons, flagged, hidden_reason_kinds, is_hidden, matches_nothing_row, no_files_yet,
-    tile_ready, Problem, ProblemsFilter, Reason, ReasonGo,
+    tile_ready, Problem, Reason, ReasonGo,
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
