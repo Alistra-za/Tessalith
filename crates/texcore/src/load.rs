@@ -574,8 +574,11 @@ mod tests {
             .unwrap();
         bytes.set_position(0);
         let reader = image::ImageReader::with_format(bytes, image::ImageFormat::Tiff);
-        let gone = temp("gone.tif");
-        let got = decode(reader, &gone.0, false, false);
+        // In a folder this run creates, so the path names nobody's file; nothing is deleted through it.
+        let dir = temp("gone-dir");
+        std::fs::create_dir(&dir.0).unwrap();
+        let got = decode(reader, &dir.0.join("gone.tif"), false, false);
+        std::fs::remove_dir(&dir.0).unwrap();
         assert!(got.is_err(), "{:?}", got.map(|g| g.0.px));
     }
 }
