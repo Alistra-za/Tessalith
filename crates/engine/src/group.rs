@@ -542,7 +542,7 @@ pub fn join_helpers(
                 continue;
             };
             let to_key = format!("{dir}/{short}");
-            if let Some(to) = position_of(sets, &to_key, sorted) {
+            if let Some(to) = position_of(sets, &to_key, sorted).filter(|&to| to != from) {
                 moves.push((from, to, i));
             }
         }

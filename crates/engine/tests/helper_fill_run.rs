@@ -2439,3 +2439,29 @@ fn a_flow_is_exported_again_once_the_helper_is_off() {
     assert_eq!(restored.output_sha256.as_deref(), Some(hash.as_str()));
     assert_eq!(export(&[]).0, (0, 2));
 }
+
+/// Note DY: a helper fills the texture of its own stem without the last segment. A hand-set `rock_01_detail`, which
+/// grouping has in `rock_01` already (Note GW1), stays there and does not move on to `rock`.
+#[test]
+fn a_hand_set_helper_in_a_numbered_set_fills_that_set() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "rock.png");
+    rgb(d.path(), "rock_01.png");
+    checker(d.path(), "rock_01_detail.png", 0, 255);
+    let sets = [
+        "file:**/rock.png.subtype=diffuse",
+        "file:**/rock_01.png.subtype=diffuse",
+        "file:**/rock_01_detail.png.helper.role=opacity",
+        "alpha.policy=blend",
+    ];
+    run(plan(d.path(), Target::Cs, &sets));
+    let m = engine::manifest::Manifest::at(&d.path().join("out"))
+        .load()
+        .unwrap();
+    let filled: Vec<_> = m
+        .values()
+        .filter(|e| e.sources.iter().any(|s| s.fill.is_some()))
+        .map(|e| e.output.as_str())
+        .collect();
+    assert_eq!(filled, ["textures/a/rock_01.dds"]);
+}
