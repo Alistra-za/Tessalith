@@ -974,4 +974,24 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_failed_put_back_is_added_to_the_cause() {
+        let told = |back: Option<io::Result<()>>| {
+            let cause = io::Error::new(io::ErrorKind::NotFound, "cause");
+            let e = with_back(cause, back.as_ref());
+            assert_eq!(e.kind(), io::ErrorKind::NotFound);
+            e.to_string()
+        };
+        assert_eq!(told(None), "cause");
+        assert_eq!(told(Some(Ok(()))), "cause");
+        assert_eq!(
+            told(Some(Err(io::Error::other("held")))),
+            "cause; the old file was not put back: held"
+        );
+        assert_eq!(
+            told(Some(Err(io::ErrorKind::AlreadyExists.into()))),
+            "cause; the old file was not put back: the name is already taken"
+        );
+    }
 }

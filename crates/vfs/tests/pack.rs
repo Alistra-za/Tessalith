@@ -2145,6 +2145,7 @@ fn a_stop_says_whether_the_moved_file_went_back() {
             );
         }
         if case == "path taken" {
+            assert!(msg.contains("(the name is already taken)"), "{case}: {msg}");
             assert_eq!(std::fs::read(&t).unwrap(), b"new at T", "{case}");
         }
     }

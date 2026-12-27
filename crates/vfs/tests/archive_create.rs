@@ -4931,3 +4931,54 @@ fn an_old_archive_that_cannot_be_put_back_says_why() {
     assert!(text.contains(&want), "{text}");
     assert!(text.contains("os error 1142"), "{text}");
 }
+
+/// Q147: Cancel is asked for before each old archive is read, so the question is not put after it.
+#[test]
+fn a_cancel_while_reading_own_archives_stops_before_the_question() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let before = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let mut asked = false;
+    let result = create(&opts, &|| true, &mut |_| {}, &mut |_| {
+        asked = true;
+        true
+    });
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::Cancelled))),
+        "{result:?}"
+    );
+    assert!(!asked, "asked after a Cancel");
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+/// Q147: the same after the fill, before an archive only the fill reached is looked at.
+#[test]
+fn a_cancel_after_the_fill_stops_before_the_second_question() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    put(&fx, "X.bsa", b"first");
+    put(&fx, "X1.bsa", b"second");
+    let before = listing(&fx.dest);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut questions = 0;
+    let result = create(
+        &opts,
+        &|| cancel.load(Ordering::SeqCst),
+        &mut |p| cancel.store(p.files_done == p.files_total, Ordering::SeqCst),
+        &mut |_| {
+            questions += 1;
+            true
+        },
+    );
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::Cancelled))),
+        "{result:?}"
+    );
+    assert_eq!(questions, 1, "asked after a Cancel");
+    assert_eq!(listing(&fx.dest), before);
+    assert!(!fx.record_path().exists());
+}

@@ -2081,6 +2081,9 @@ impl<'a> ArchiveCheck<'a> {
         }
         let mut rows = Vec::new();
         for (name, kept) in names {
+            if cancelled() {
+                return Err(PackError::Cancelled.into());
+            }
             let key = name.to_ascii_lowercase();
             let Some([(path, true)]) = self.inventory.get(&key).map(Vec::as_slice) else {
                 continue;
@@ -2151,6 +2154,9 @@ impl<'a> ArchiveCheck<'a> {
                 .iter()
                 .map(|(name, kept)| (*name, false, kept.as_ref())),
         ) {
+            if cancelled() {
+                return Err(PackError::Cancelled.into());
+            }
             if let Some(kept) = kept {
                 warnings.push(kept_live(name, kept));
                 continue;
