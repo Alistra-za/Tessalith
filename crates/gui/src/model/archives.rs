@@ -4069,7 +4069,11 @@ impl super::AppModel {
                 }
                 Some(CreateRules::of(&self.settings.archives, true))
             }
-            Ok(Err(why)) => {
+            Ok(Err((why, left))) => {
+                for note in left.notes() {
+                    self.messages
+                        .notify(super::messages::Severity::Warning, note);
+                }
                 self.messages
                     .notify(super::messages::Severity::Warning, why);
                 None

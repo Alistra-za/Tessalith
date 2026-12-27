@@ -275,7 +275,7 @@ impl GuiSettings {
         path: &Path,
         base: &mut Option<MergeBase>,
         finish: impl FnMut(&mut GuiSettings) -> Result<(), E>,
-    ) -> std::io::Result<Result<Saved, E>> {
+    ) -> std::io::Result<Result<Saved, (E, Saved)>> {
         self.merge_finish_publish(path, base, None, finish, |s, disk| s.write_over(path, disk))
     }
 
@@ -290,7 +290,7 @@ impl GuiSettings {
     ) -> std::io::Result<Saved> {
         let done = |_: &mut GuiSettings| Ok::<(), std::convert::Infallible>(());
         self.merge_finish_publish(path, base, promote, done, publish)
-            .map(|saved| saved.unwrap_or_else(|never| match never {}))
+            .map(|saved| saved.unwrap_or_else(|(never, _)| match never {}))
     }
 
     /// [`Self::merge_and_publish`] with the candidate step of [`Self::save_merged_finishing`].
@@ -301,7 +301,7 @@ impl GuiSettings {
         promote: Option<&Path>,
         mut finish: impl FnMut(&mut GuiSettings) -> Result<(), E>,
         mut publish: impl FnMut(&GuiSettings, &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)>,
-    ) -> std::io::Result<Result<Saved, E>> {
+    ) -> std::io::Result<Result<Saved, (E, Saved)>> {
         // Each read merges into the app's own settings, never into an earlier merge, whose file values would then
         // look like the app's edits. FS-C98: the candidate stays local; the app's settings and `base` change together,
         // only once it is published, so a failed save changes nothing in memory.
@@ -339,7 +339,7 @@ impl GuiSettings {
             };
             // Before `publish`, which may already move an unreadable file aside (BR8).
             if let Err(e) = finish(&mut candidate) {
-                return Ok(Err(e));
+                return Ok(Err((e, Saved { kept, staged_left })));
             }
             let (moved, outcome) = publish(&candidate, &disk)?;
             kept = kept.or(moved);
@@ -741,7 +741,7 @@ mod tests {
         assert!(!first, "the stand-in refusal ran");
         assert_eq!(checked, 2);
         assert!(
-            out.as_ref().is_err_and(|e| e.contains("\"a**b\"")),
+            out.as_ref().is_err_and(|(e, _)| e.contains("\"a**b\"")),
             "{out:?}"
         );
         let file = GuiSettings::load(&p).0.archives;
@@ -749,6 +749,54 @@ mod tests {
         assert!(
             s.archives.exclude.is_empty(),
             "the window's settings took the edit"
+        );
+    }
+
+    /// L205: what the refused first attempt left beside gui.toml is still told when the retry stops on a bad rule.
+    #[test]
+    fn a_rule_refused_on_the_retry_still_reports_what_the_first_attempt_left() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        GuiSettings::default().save(&p).unwrap();
+        let (left, kept) = (
+            d.path().join(".sdc-left.tmp"),
+            d.path().join("gui.toml.bad"),
+        );
+        let mut s = GuiSettings::default();
+        let mut base = None;
+        let mut checks = 0;
+        let out = s
+            .merge_finish_publish(
+                &p,
+                &mut base,
+                None,
+                |_| {
+                    checks += 1;
+                    if checks > 1 {
+                        Err("a bad rule")
+                    } else {
+                        Ok(())
+                    }
+                },
+                |_, _| {
+                    let refused = NotWritten {
+                        path: p.clone(),
+                        reason: NotWrittenReason::ChangedDuringExport,
+                        disk_sha256: None,
+                        staged_left: Some(left.clone()),
+                    };
+                    Ok((Some(kept.clone()), Outcome::NotWritten(refused)))
+                },
+            )
+            .unwrap();
+        let (why, saved) = out.expect_err("the retry's rule is refused");
+        assert_eq!(why, "a bad rule");
+        assert_eq!(
+            saved,
+            Saved {
+                kept: Some(kept),
+                staged_left: Some(left)
+            }
         );
     }
 
