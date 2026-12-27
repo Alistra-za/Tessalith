@@ -2042,6 +2042,67 @@ fn output(d: &Draft) -> Result<String, String> {
     let Some(src) = &d.source else {
         return toml::to_string(&d.table).map_err(|e| e.to_string());
     };
+    Ok(keep_line_ends(src, edited(d, src)?))
+}
+
+/// `text` with the line ends and the byte order mark of `source`, which `toml_edit` drops (Note SE2): a line that
+/// `source` has keeps its own end, a new or changed one takes that of the line above it.
+fn keep_line_ends(source: &str, text: String) -> String {
+    let (bom, source) = match source.strip_prefix('\u{feff}') {
+        Some(rest) => ("\u{feff}", rest),
+        None => ("", source),
+    };
+    if bom.is_empty() && !source.contains('\r') {
+        return text;
+    }
+    let split = |line: &str| {
+        let content = line.trim_end_matches(['\r', '\n']).len();
+        (content, line.len() - content)
+    };
+    let old: Vec<(&str, &str)> = source
+        .split_inclusive('\n')
+        .map(|l| l.split_at(split(l).0))
+        .collect();
+    let new: Vec<&str> = text.lines().collect();
+    // Which lines are still the file's: the longest common run of lines, in order.
+    // shortcut: a table of lines by lines; upgrade to a linear-space diff if a preset runs to thousands of lines.
+    let mut common = vec![vec![0u32; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            common[i][j] = if old[i].0 == new[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
+            };
+        }
+    }
+    let mut out = bom.to_string();
+    let mut above = old.first().map_or("\n", |l| l.1);
+    let mut i = 0;
+    for (j, line) in new.iter().enumerate() {
+        while i < old.len() && old[i].0 != *line && common[i + 1][j] >= common[i][j + 1] {
+            i += 1;
+        }
+        let kept = (i < old.len() && old[i].0 == *line).then(|| {
+            i += 1;
+            old[i - 1].1
+        });
+        // The file's last line may have no end, which no other line can be without.
+        let end = match kept {
+            Some(end) if !end.is_empty() || j + 1 == new.len() => end,
+            _ => above,
+        };
+        out.push_str(line);
+        out.push_str(end);
+        if !end.is_empty() {
+            above = end;
+        }
+    }
+    out
+}
+
+/// `source`, the draft's file, with what the draft changed.
+fn edited(d: &Draft, src: &str) -> Result<String, String> {
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(|e| format!("{e}"))?;
     let mut old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
     name_lists(&mut old);

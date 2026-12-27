@@ -1629,3 +1629,40 @@ fn a_mode_change_reaches_the_open_preset() {
         land(|m| m.undo(), "Loads as a cs preset");
     }
 }
+
+/// B26: a line that Save doesn't edit keeps its bytes, its line end too. Catches a file written back with LF, and a file
+/// with mixed line ends given one.
+#[test]
+fn save_keeps_the_line_ends_of_the_file() {
+    use engine::config::{Subtype, Target};
+    use sdc_gui::model::presets::PresetsModel;
+    let lines = [
+        "\u{feff}schema_version = 1\r\n",
+        "id = \"ends\"\r\n",
+        "version = \"1.0.0\"\n",
+        "base = \"cs-quality\"\r\n",
+        "\r\n",
+        "# note\r\n",
+        "[subtypes.diffuse]\r\n",
+        "resize = \"half\" # d\r\n",
+        "\n",
+        "[subtypes.normal]\n",
+        "resize = \"half\"\r\n",
+        "mips.levels = 3\n",
+        "mips.edge = \"wrap\"\r\n",
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("ends.toml");
+    std::fs::write(&file, lines.concat()).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("ends");
+    assert_eq!(pm.status(), &Ok(()));
+    assert_eq!(pm.toml_text(), lines.concat(), "nothing edited");
+    pm.set_field(Subtype::Normal, "mips.levels", serde_json::json!(5));
+    pm.clear_field(Subtype::Normal, "resize");
+    pm.save().unwrap();
+    let mut want = lines.to_vec();
+    want[11] = "mips.levels = 5\n";
+    want.remove(10);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), want.concat());
+}

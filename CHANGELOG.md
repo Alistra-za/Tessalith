@@ -198,6 +198,7 @@
 - Fixed: with two rules on the same files in a preset, **Save preset** could give the one that was left the text and comments of the one that went.
 - Fixed: a rule taken out of a `rules = [...]` list in a preset left its comment beside the rule before it, and lost the one above it.
 - Fixed: resetting a setting in the preset editor deleted the comments above and beside it from the preset's file.
+- Fixed: **Save preset** turned a preset file with Windows line ends into one with LF line ends.
 - Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 - Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.
