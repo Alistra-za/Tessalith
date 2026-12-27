@@ -445,6 +445,8 @@ impl SdcApp {
     /// KO, then an unsaved preset, Note RN3): true when something holds the close, after raising its question or showing
     /// its report.
     fn close_held(&mut self, ctx: &egui::Context) -> bool {
+        // Note RN3: taken by every check, so another guard that holds the close voids it.
+        let preset_yes = self.model.preset_close_yes.take();
         if self.archives.blocks_close() {
             crate::ui::header::set_archives_view(ctx, true);
             return true;
@@ -453,7 +455,7 @@ impl SdcApp {
             return true;
         }
         match self.meshes.may_close(self.model.lose_nif_edit) {
-            Ok(()) => self.model.preset_holds_close(),
+            Ok(()) => self.model.preset_holds_close(preset_yes),
             Err((why, edit)) => {
                 self.model.dialog = Some(crate::model::Dialog::NifUnsaved { why, edit });
                 true

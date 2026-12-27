@@ -556,7 +556,7 @@ fn nif_unsaved(ctx: &egui::Context, model: &mut AppModel, why: &str, edit: u64) 
     }
 }
 
-/// Note RN3: Enter and Esc keep the window; only the button drops the draft.
+/// Note RN3: Enter and Esc keep the window; only the button lets the close lose the draft.
 fn preset_unsaved(ctx: &egui::Context, model: &mut AppModel) {
     let id = model.presets_model().id();
     let name = if id.is_empty() {
@@ -580,8 +580,7 @@ fn preset_unsaved(ctx: &egui::Context, model: &mut AppModel) {
         },
     );
     if clicked == Some(0) {
-        model.dialog = None;
-        model.presets_model().draft = None;
+        model.approve_preset_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(1) || k.cancel || k.enter {
         model.dialog = None;

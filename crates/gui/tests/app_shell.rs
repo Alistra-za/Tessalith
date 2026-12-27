@@ -3589,6 +3589,52 @@ fn a_close_with_an_unsaved_preset_asks_first() {
     assert_eq!(cancels(&close_pass(&mut h, false)), 0, "and closes");
 }
 
+/// Note RN3: **Close without saving** holds for the draft it was said for and for the next close check only. The draft
+/// is kept while another question holds the window, and a changed draft is asked about again.
+#[test]
+fn a_preset_yes_never_drops_a_draft_for_a_window_that_stays() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    support::decide_all(&mut m);
+    m.save().unwrap();
+    m.presets_model()
+        .new_preset(engine::config::Target::Vanilla);
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let say_yes = |h: &mut app_harness::H| {
+        assert_eq!(cancels(&close_pass(h, false)), 1, "the preset holds it");
+        h.run_steps(2);
+        h.get_by_label("Preset not saved");
+        h.get_by_label("Close without saving").click();
+        h.run_steps(2);
+    };
+    say_yes(&mut h);
+    let m = &mut h.state_mut().model;
+    m.set_field("landscape/leaf.png", "format", serde_json::json!("rgba8"));
+    assert_eq!(cancels(&close_pass(&mut h, false)), 1, "the edit holds it");
+    assert!(
+        h.state_mut().model.presets_model().dirty(),
+        "the draft is there"
+    );
+    h.run_steps(2);
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    h.state_mut().model.undo();
+    support::idle(&mut h.state_mut().model);
+    // The yes went with the held close: it asks again.
+    say_yes(&mut h);
+    let pm = h.state_mut().model.presets_model();
+    let draft = pm.draft.as_mut().expect("kept");
+    draft.table.insert("version".into(), "2.0.0".into());
+    say_yes(&mut h);
+    assert_eq!(
+        cancels(&close_pass(&mut h, false)),
+        0,
+        "this draft was answered"
+    );
+}
+
 /// Note RN3: a preset that is as it was loaded or saved is not asked about.
 #[test]
 fn a_close_with_an_untouched_preset_asks_nothing() {

@@ -1551,6 +1551,8 @@ pub struct AppModel {
     pub dialog: Option<Dialog>,
     /// The answer to [`Dialog::NifUnsaved`]: a close may lose this edit, as long as it is not changed.
     pub lose_nif_edit: Option<u64>,
+    /// Note RN3: the draft **Close without saving** was said for, until the next close check takes it.
+    pub(crate) preset_close_yes: Option<presets::DraftContent>,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
@@ -2071,6 +2073,7 @@ impl AppModel {
             encoding_note: None,
             dialog: None,
             lose_nif_edit: None,
+            preset_close_yes: None,
             marker: Default::default(),
             marker_note: None,
             pack: Default::default(),
@@ -9100,16 +9103,24 @@ impl AppModel {
     }
 
     /// Note RN3: the last close question, true when it holds the close. Not part of `request_close`: the app asks about
-    /// the NIF edit after that, and **Close without saving** here drops the draft, so nothing may hold the close later.
-    pub(crate) fn preset_holds_close(&mut self) -> bool {
-        let dirty = self
-            .presets
-            .as_ref()
-            .is_some_and(presets::PresetsModel::dirty);
-        if dirty {
+    /// the NIF edit after that. `yes` is the answer taken at the start of this close check.
+    pub(crate) fn preset_holds_close(&mut self, yes: Option<presets::DraftContent>) -> bool {
+        let unsaved = self.unsaved_preset();
+        let held = unsaved.is_some() && unsaved != yes;
+        if held {
             self.dialog = Some(Dialog::PresetUnsaved);
         }
-        dirty
+        held
+    }
+
+    /// The answer **Close without saving** to `Dialog::PresetUnsaved`. The draft stays until the window is gone.
+    pub(crate) fn approve_preset_close(&mut self) {
+        self.dialog = None;
+        self.preset_close_yes = self.unsaved_preset();
+    }
+
+    fn unsaved_preset(&self) -> Option<presets::DraftContent> {
+        self.presets.as_ref()?.unsaved_content()
     }
 }
 
