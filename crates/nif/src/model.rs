@@ -313,7 +313,7 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
 
     for &id in chains.values().flatten() {
         if m.ctrls.get(&id).is_none_or(|c| c.interp.is_none()) {
-            m.unshown.extend(ctrl::single_interp(&h, b, id as usize));
+            m.unshown.extend(ctrl::interp_refs(&h, b, id as usize));
         }
     }
     // shortcut: a particle controller and those chained after it are not read (`ctrl::chain` stops there).
@@ -323,7 +323,7 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
         };
         if net.controller >= 0 && walked.insert(net.controller) {
             for id in ctrl::chain(&h, b, net.controller, &mut vec![]) {
-                m.unshown.extend(ctrl::single_interp(&h, b, id as usize));
+                m.unshown.extend(ctrl::interp_refs(&h, b, id as usize));
             }
         }
     }

@@ -14,7 +14,9 @@ use crate::model::viewport3d::Clock;
 use crate::ui::number_input::add_box;
 use eframe::egui;
 use nif::ctrl::{Sequence, TimeCtrl};
-use nif::edit::validate::{ctrl_title, var_label, Target, ENV_SCALE_PBR};
+use nif::edit::validate::{
+    ctrl_title, var_label, Target, ENV_SCALE_PBR, LSCC, LSCF, LSCF_VARS, TESTREF,
+};
 use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Owner, Role};
 use nif::fields::{Field, Value};
 use nif::keys::{Key, KeyData, KeyGroup};
@@ -22,11 +24,7 @@ use nif::material::SLSF2_TRUE_PBR;
 use nif::model::{PropModel, ShapeModel};
 use nif::props::LightingTrailer;
 
-const LSCF: &str = "BSLightingShaderPropertyFloatController";
-const LSCC: &str = "BSLightingShaderPropertyColorController";
-const TEST_REF: &str = "BSNiAlphaPropertyTestRefController";
-/// The values the Variable combo offers on a float controller.
-const FLOAT_VARS: [u32; 10] = [0, 8, 9, 10, 11, 12, 20, 21, 22, 23];
+/// The values the Variable combo offers on a colour controller.
 const COLOR_VARS: [u32; 2] = [0, 1];
 const CYCLES: [&str; 3] = ["Loop", "Reverse", "Clamp"];
 
@@ -48,7 +46,7 @@ fn short_class(class: &str) -> &str {
 }
 
 fn editable(c: &TimeCtrl) -> bool {
-    c.known && matches!(&*c.class, LSCF | LSCC | TEST_REF)
+    c.known && matches!(&*c.class, LSCF | LSCC | TESTREF)
 }
 
 pub(super) fn controllers_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &mut Act) {
@@ -975,7 +973,7 @@ fn add_row(
         ui.horizontal(|ui| {
             row_label(ui, "Variable");
             let (class, offered): (&str, &[u32]) = match class_idx {
-                0 => (LSCF, &FLOAT_VARS),
+                0 => (LSCF, &LSCF_VARS),
                 _ => (LSCC, &COLOR_VARS),
             };
             let shown = format!("{} ({var})", var_label(class, var, slsf2));
@@ -1032,7 +1030,7 @@ fn add_row(
         let (class, var) = match owner {
             Owner::Shader if class_idx == 0 => (LSCF, Some(var)),
             Owner::Shader => (LSCC, Some(var)),
-            Owner::Alpha => (TEST_REF, None),
+            Owner::Alpha => (TESTREF, None),
         };
         let keys = flat_keys(e, prop, class, var, [0.0, 1.0]);
         let add = Op::AddController {
@@ -1167,7 +1165,7 @@ fn variable(
         let offered: &[u32] = if &*c.class == LSCC {
             &COLOR_VARS
         } else {
-            &FLOAT_VARS
+            &LSCF_VARS
         };
         let mut pick = v;
         let shown = var_label(&c.class, v, slsf2);

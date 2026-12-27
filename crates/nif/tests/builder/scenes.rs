@@ -986,10 +986,18 @@ pub fn keyed_with_glow(class: &str, same_interp: bool) -> Vec<u8> {
     let mut n = keyed_nif(Share::No, [1, 2]);
     n.block("BSEffectShaderProperty", nif::net::encode_net(-1, &[], 9));
     let interp = if same_interp { 4 } else { 10 };
-    n.block(
-        class,
-        ctrl_body(-1, 0x48, 8, W::default().i32(interp).u32(0)),
-    );
+    let tail = match class {
+        // Morpher Flags, Data, Always Update, one MorphWeight
+        "NiGeomMorpherController" => W::default().u16(0).i32(-1).u8(0).u32(1).i32(interp).f(1.0),
+        // nine interpolators, three counts, five floats, three bools, Shader Property
+        "BSProceduralLightningController" => {
+            let w = (0..8).fold(W::default().i32(interp), |w, _| w.i32(-1));
+            let w = w.u16(0).u16(0).u16(0).fs(&[0.0; 5]);
+            w.u8(0).u8(0).u8(0).i32(-1)
+        }
+        _ => W::default().i32(interp).u32(0),
+    };
+    n.block(class, ctrl_body(-1, 0x48, 8, tail));
     if !same_interp {
         n.block("NiFloatInterpolator", W::default().f(0.5).i32(6).0);
     }
@@ -1364,6 +1372,16 @@ pub fn door_on(clips: &[&str], bones: usize) -> Vec<u8> {
 /// 1 s, rise with 10 and are pushed up by 5. Its emitter is moved up by 3. With `clip`, only the sequence "Burn" (13)
 /// makes it emit, from 0 to 1 s and not after; "Still" (11), listed before it, doesn't.
 pub fn flame(clip: bool) -> Vec<u8> {
+    flame_of(clip, false)
+}
+
+/// [`flame`] whose emitter (7) is a NiPSysMeshEmitter on the triangle of block 11, which hangs on node 10. Every
+/// number of the emitter is its own.
+pub fn flame_from_a_mesh() -> Vec<u8> {
+    flame_of(false, true)
+}
+
+fn flame_of(clip: bool, mesh: bool) -> Vec<u8> {
     let mut n = Nif::new(100);
     let names = [
         "",
@@ -1431,13 +1449,20 @@ pub fn flame(clip: bool) -> Vec<u8> {
     n.block("NiPSysEmitterCtlr", w.i32(6).i32(names[3]).i32(-1).0);
     n.block("NiFloatInterpolator", W::default().f(40.0).i32(-1).0);
     let head = |name, order| W::default().i32(name).u32(order).i32(1).u8(1);
-    let w = head(names[3], 1000)
-        .fs(&[10.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-        .fs(&[1.0; 4]);
-    n.block(
-        "NiPSysSphereEmitter",
-        w.fs(&[2.0, 0.0, 1.0, 0.0]).i32(10).f(0.5).0,
-    );
+    let w = head(names[3], 1000);
+    if mesh {
+        // speed, declination, planar angle (each with its variation), colour, radius and life
+        let w = w.fs(&[10.0, 1.0, 0.5, 0.25, 0.75, 0.125]);
+        let w = w.fs(&[0.1, 0.2, 0.3, 0.4]).fs(&[2.0, 0.5, 1.5, 0.375]);
+        let w = w.u32(1).i32(11).u32(0).u32(1).fs(&[1.0, 0.0, 0.0]);
+        n.block("NiPSysMeshEmitter", w.0);
+    } else {
+        let w = w.fs(&[10.0, 0.0, 0.0, 0.0, 0.0, 0.0]).fs(&[1.0; 4]);
+        n.block(
+            "NiPSysSphereEmitter",
+            w.fs(&[2.0, 0.0, 1.0, 0.0]).i32(10).f(0.5).0,
+        );
+    }
     n.block("NiPSysPositionModifier", head(names[4], 6000).0);
     let w = head(names[5], 4000)
         .i32(-1)
@@ -1448,7 +1473,19 @@ pub fn flame(clip: bool) -> Vec<u8> {
     let up = up
         .fs(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0])
         .i32(-1);
-    n.block("NiNode", up.u32(0).u32(0).0);
+    let up = match mesh {
+        true => up.u32(1).i32(11),
+        false => up.u32(0),
+    };
+    n.block("NiNode", up.u32(0).0);
+    if mesh {
+        let w = avobj(net(0)).fs(&[0.0; 4]).i32(-1).i32(-1).i32(-1);
+        let w = w.u64((1 << 44) | 4).u16(2).u16(3).u32(3 * 16 + 12);
+        let w = w.fs(&[0.0, 0.0, 0.0, 0.0, 10.0, 0.0, 0.0, 0.0]);
+        let w = w.fs(&[0.0, 0.0, 10.0, 0.0]);
+        let w = w.u16(0).u16(1).u16(2).u16(0).u16(2).u16(1).u32(0);
+        n.block("BSTriShape", w.0);
+    }
     if clip {
         let sequence = |name, interpolator: i32| {
             let w = W::default()

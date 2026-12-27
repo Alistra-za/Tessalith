@@ -8,7 +8,7 @@ use nif::props::{Alpha, Effect, EffectParams};
 use render3d::cbuffer::CbWriter;
 use render3d::effect;
 use render3d::permutation::Stage;
-use render3d::scene::{Camera, Scene};
+use render3d::scene::{Camera, PointLight, Scene};
 use render3d::{ParsedEffect, ParsedNif, ParsedShape, Renderer, ShaderSource, ShapeId};
 use std::sync::Arc;
 
@@ -364,6 +364,81 @@ fn an_effect_that_waits_for_its_shader_is_counted() {
     assert!(middle(&px)[0] > 100, "{:?}", middle(&px));
 }
 
+/// The stand-in with an `Effect.hlsl` of its own, and one lit shape beside one effect.
+fn with_effect_shader(effect: Option<&str>) -> (tempfile::TempDir, ParsedNif) {
+    let dir = tempfile::tempdir().unwrap();
+    for e in std::fs::read_dir(common::standin_root()).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), dir.path().join(e.file_name())).unwrap();
+    }
+    if let Some(source) = effect {
+        std::fs::write(dir.path().join("Effect.hlsl"), source).unwrap();
+    }
+    let nif = ParsedNif {
+        shapes: vec![common::plane_shape(1, common::IDENT, [1.0; 3], 0)],
+        effects: vec![fx(TEST, 0, ADD, PLAIN)],
+        ..Default::default()
+    };
+    (dir, nif)
+}
+
+fn assert_left_out(r: &mut Renderer, late: Vec<String>, why: &str) {
+    assert_eq!(r.effect_counts(), (0, 0), "nothing draws and nothing waits");
+    assert!(r.take_jobs().is_empty());
+    let shapes = r.shapes();
+    assert!(
+        matches!(shapes[..], [ref s] if s.status == render3d::ShapeStatus::Drawing),
+        "the model stays"
+    );
+    let note = "haze: its effect is not drawn: ";
+    let named = late.iter().find(|w| w.starts_with(note));
+    assert!(named.is_some_and(|w| w.contains(why)), "{late:?}");
+}
+
+/// Note KM5: an effect whose shader doesn't build is left out, whether that is known at once or when its job lands.
+#[test]
+fn an_effect_whose_shader_does_not_build_is_left_out() {
+    for (source, why) in [
+        (None, "Effect.hlsl"),
+        (
+            Some("float4 main() : SV_Target { return nothing; }"),
+            "nothing",
+        ),
+    ] {
+        for background in [false, true] {
+            let (dir, nif) = with_effect_shader(source);
+            let cache = tempfile::tempdir().unwrap();
+            let mut r = common::renderer_at(dir.path(), cache.path(), common::FLAT);
+            r.set_async_compile(background);
+            let rep = r.load_parsed(&nif, &|_| None);
+            for j in r.take_jobs() {
+                r.apply_compiled(render3d::run_job(j));
+            }
+            let mut notes = rep.warnings;
+            notes.extend(r.take_late_warnings());
+            assert_left_out(&mut r, notes, why);
+        }
+    }
+}
+
+/// The same for a mesh that doesn't build, on the bundled shader.
+#[test]
+fn an_effect_whose_mesh_does_not_build_is_left_out() {
+    let mut effect = fx(TEST, 0, ADD, PLAIN);
+    Arc::make_mut(&mut effect.mesh).triangles.clear();
+    let nif = ParsedNif {
+        shapes: vec![common::plane_shape(1, common::IDENT, [1.0; 3], 0)],
+        effects: vec![effect],
+        ..Default::default()
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = Renderer::with_source(ShaderSource::Bundled, cache.path().to_path_buf()).unwrap();
+    let rep = r.load_parsed(&nif, &|_| None);
+    let mut notes = rep.warnings;
+    notes.extend(r.take_late_warnings());
+    assert_left_out(&mut r, notes, "no triangles");
+}
+
 #[test]
 fn a_cube_is_refused_for_an_effect_too() {
     let (mut r, scene, _cache) = loaded(vec![], vec![fx(TEST, 0, OVER, PLAIN)], true);
@@ -441,4 +516,73 @@ fn render_an_effect_behind_the_model_is_hidden() {
     let mut e = fx(TEST, 0, ADD, PLAIN);
     e.mesh = Arc::new(quad(1.0, 1.0));
     assert_eq!(middle(&frame(vec![e], true)), middle(&frame(vec![], true)));
+}
+
+/// SLSF2 bit 30: lit by the scene.
+const SCENE_LIT: u32 = 1 << 30;
+
+/// The middle of each effect with no sun or ambient: under `light` after a frame without it, then the light off
+/// again, which gives back the first picture.
+fn under(e: ParsedEffect, light: PointLight) -> (i32, i32) {
+    let (mut r, mut scene, _cache) = loaded(vec![], vec![e], true);
+    (scene.dir_light.color, scene.ambient6) = ([0.0; 3], [[0.0; 3]; 6]);
+    let off = r.render(&scene, SIZE, SIZE).unwrap();
+    scene.point_light = light;
+    let on = middle(&r.render(&scene, SIZE, SIZE).unwrap())[0];
+    scene.point_light = PointLight::OFF;
+    assert!(off == r.render(&scene, SIZE, SIZE).unwrap());
+    (middle(&off)[0], on)
+}
+
+/// One unit in front of the effect, which stands at y = -1.
+const LAMP: PointLight = PointLight {
+    brightness: 0.5,
+    radius: 2.0,
+    position: [0.0, -2.0, 0.0],
+};
+
+/// `e` in the same world place, its mesh held 4 times smaller, turned a quarter about Z and moved.
+fn held_elsewhere(mut e: ParsedEffect) -> ParsedEffect {
+    let (s, t) = (4.0, [0.5, 1.0, -0.5]);
+    e.world = [
+        [0.0, -s, 0.0, t[0]],
+        [s, 0.0, 0.0, t[1]],
+        [0.0, 0.0, s, t[2]],
+    ];
+    let mut mesh = (*e.mesh).clone();
+    for p in &mut mesh.positions {
+        *p = [(p[1] - t[1]) / s, -(p[0] - t[0]) / s, (p[2] - t[2]) / s];
+    }
+    e.mesh = Arc::new(mesh);
+    e
+}
+
+fn skinned(mut e: ParsedEffect) -> ParsedEffect {
+    let mut mesh = (*e.mesh).clone();
+    mesh.bone_weights = vec![[1.0, 0.0, 0.0, 0.0]; 4];
+    mesh.bone_indices = vec![[0; 4]; 4];
+    e.mesh = Arc::new(mesh);
+    e.state.skinned = true;
+    e
+}
+
+/// No game capture covers a lit effect (Note KM1): the shader's own conventions are what this holds.
+#[test]
+fn render_the_point_light_reaches_a_lit_effect_wherever_its_mesh_holds_it() {
+    let lit = || fx(TEST, SCENE_LIT, None, PLAIN);
+    let (off, on) = under(lit(), LAMP);
+    println!("off {off} on {on}");
+    assert!(on > off + 20 && on < 250, "{off} {on}");
+    for other in [held_elsewhere(lit()), skinned(held_elsewhere(lit()))] {
+        let got = under(other, LAMP).1;
+        assert!((got - on).abs() <= 1, "{got} is not {on}");
+    }
+    // Beyond the radius nothing arrives.
+    let far = PointLight {
+        position: [0.0, -5.0, 0.0],
+        ..LAMP
+    };
+    assert_eq!(under(lit(), far), (off, off));
+    let (off, on) = under(fx(TEST, 0, None, PLAIN), LAMP);
+    assert_eq!(on, off, "an unlit effect");
 }

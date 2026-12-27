@@ -376,7 +376,8 @@ pub fn apply(src: &[u8], ops: &[Op]) -> Result<Applied, NifError> {
     Ok(Applied { bytes, outcomes })
 }
 
-fn anchor_of(op: &Op) -> &Anchor {
+/// The anchor of `op`, to re-point it at the block [`apply`] re-anchored it to.
+pub fn anchor_mut(op: &mut Op) -> &mut Anchor {
     match op {
         Op::SetField { at, .. }
         | Op::SetBits { at, .. }
@@ -393,29 +394,21 @@ fn anchor_of(op: &Op) -> &Anchor {
     }
 }
 
-/// Re-runs `ops` on a changed source: every op that `apply` re-anchored gets the block it resolved to.
-pub fn rebase(new_src: &[u8], ops: &[Op]) -> Result<(Vec<Op>, Vec<Outcome>), NifError> {
-    let r = apply(new_src, ops)?;
-    let mut out = ops.to_vec();
-    for (op, o) in out.iter_mut().zip(&r.outcomes) {
-        if let Outcome::ReAnchored { block } = o {
-            match op {
-                Op::SetField { at, .. }
-                | Op::SetBits { at, .. }
-                | Op::SplitAlpha { at }
-                | Op::AddAlpha { at, .. }
-                | Op::RemoveAlpha { at }
-                | Op::AddExtra { at, .. }
-                | Op::EditExtra { at, .. }
-                | Op::RemoveExtra { at }
-                | Op::SetKeys { at, .. }
-                | Op::AddController { at, .. }
-                | Op::RemoveController { at }
-                | Op::SetTexturePath { at, .. } => at.block = *block,
-            }
-        }
+fn anchor_of(op: &Op) -> &Anchor {
+    match op {
+        Op::SetField { at, .. }
+        | Op::SetBits { at, .. }
+        | Op::SplitAlpha { at }
+        | Op::AddAlpha { at, .. }
+        | Op::RemoveAlpha { at }
+        | Op::AddExtra { at, .. }
+        | Op::EditExtra { at, .. }
+        | Op::RemoveExtra { at }
+        | Op::SetKeys { at, .. }
+        | Op::AddController { at, .. }
+        | Op::RemoveController { at }
+        | Op::SetTexturePath { at, .. } => at,
     }
-    Ok((out, r.outcomes))
 }
 
 /// Keep mine: op `i`'s `base` becomes the value now at its anchor, in the bytes `ops[..i]` produce from
@@ -474,15 +467,6 @@ pub fn keep_mine(new_src: &[u8], ops: &[Op], i: usize) -> Result<Vec<Op>, NifErr
     Ok(out)
 }
 
-/// Take source: drops op `i`.
-pub fn take_source(ops: &[Op], i: usize) -> Vec<Op> {
-    let mut v = ops.to_vec();
-    if i < v.len() {
-        v.remove(i);
-    }
-    v
-}
-
 /// The block that holds `field` of the anchored block: an interpolator value lives on the controller's interpolator.
 fn field_block(m: &NifModel, block: u32, field: Field) -> u32 {
     match (field, m.ctrls.get(&block).and_then(|c| c.interp)) {
@@ -506,11 +490,22 @@ fn step(cur: &[u8], op: &Op) -> (Option<Vec<u8>>, Outcome) {
         Ok(r) => r,
         Err(e) => return (None, Outcome::Conflict(e)),
     };
-    let outcome = if re {
-        Outcome::ReAnchored { block }
-    } else {
-        Outcome::Applied
-    };
+    match edit(&mut doc, cur, &m, block, op).unwrap_or_else(Outcome::Refused) {
+        Outcome::Applied if re => (Some(doc.bytes()), Outcome::ReAnchored { block }),
+        Outcome::Applied => (Some(doc.bytes()), Outcome::Applied),
+        o => (None, o),
+    }
+}
+
+/// Writes `op`, whose anchor resolved to `block`, into `doc`. Only `Ok(Applied)` keeps what was written.
+fn edit(
+    doc: &mut NifDoc,
+    cur: &[u8],
+    m: &NifModel,
+    block: u32,
+    op: &Op,
+) -> Result<Outcome, String> {
+    let at = anchor_of(op);
     // Ruling P8: an alpha field edit on a shared alpha would change every user; it needs a split first.
     // The same holds for a controller on a shared alpha's chain.
     let alpha_users = match at.role {
@@ -527,154 +522,114 @@ fn step(cur: &[u8], op: &Op) -> (Option<Vec<u8>>, Outcome) {
     };
     if let Some(users) = alpha_users {
         if users > 1 {
-            return (
-                None,
-                Outcome::Conflict(format!(
-                    "This alpha is shared by {users} shapes: split it before editing."
-                )),
-            );
+            return Ok(Outcome::Conflict(format!(
+                "This alpha is shared by {users} shapes: split it before editing."
+            )));
         }
     }
-    if matches!(op, Op::SetKeys { .. }) {
-        return match structural::set_keys(&mut doc, cur, &m, block, op) {
-            Ok(Outcome::Applied) => (Some(doc.bytes()), outcome),
-            Ok(o) => (None, o),
-            Err(e) => refused(e),
-        };
-    }
-    if matches!(op, Op::AddController { .. } | Op::RemoveController { .. }) {
-        return match structural::ctrl_op(&mut doc, &m, at, block, op) {
-            Ok(Outcome::Applied) => (Some(doc.bytes()), outcome),
-            Ok(o) => (None, o),
-            Err(e) => refused(e),
-        };
-    }
-    if matches!(op, Op::SetTexturePath { .. }) {
-        let r = match m.shape(block).filter(|_| at.role == Role::Shape) {
-            Some(s) => structural::texture_path_op(&mut doc, &m, s, op),
-            None => Err("texture paths anchor on a shape".into()),
-        };
-        return match r {
-            Ok(Outcome::Applied) => (Some(doc.bytes()), outcome),
-            Ok(o) => (None, o),
-            Err(e) => refused(e),
-        };
-    }
-    if matches!(
-        op,
-        Op::AddExtra { .. } | Op::EditExtra { .. } | Op::RemoveExtra { .. }
-    ) {
-        return match structural::extra_op(&mut doc, &m, at, block, op) {
-            Ok(Outcome::Applied) => (Some(doc.bytes()), outcome),
-            Ok(o) => (None, o),
-            Err(e) => refused(e),
-        };
-    }
-    if matches!(
-        op,
-        Op::SplitAlpha { .. } | Op::AddAlpha { .. } | Op::RemoveAlpha { .. }
-    ) {
-        let r = match m.shape(block).filter(|_| at.role == Role::Shape) {
-            Some(s) => structural::alpha_op(&mut doc, cur, &m, s, op),
-            None => Err("alpha ops anchor on a shape".into()),
-        };
-        return finish(doc, r, outcome);
-    }
-    let field = match op {
-        Op::SetField { field, .. } | Op::SetBits { field, .. } => *field,
-        _ => unreachable!("filtered above"),
-    };
-    if field == Field::ShaderType && matches!(op, Op::SetBits { .. }) {
-        return refused("the shader type is not a bit field".into());
-    }
-    let ctrl = block;
-    let block = field_block(&m, block, field);
-    // Ruling P9: an interpolator that several controllers reference would change all of them.
-    if block != ctrl {
-        let n = m.interp_ctrls(block as i32);
-        if n > 1 {
-            return (
-                None,
-                Outcome::Conflict(format!(
-                    "This interpolator is shared by {n} controllers: editing it would change all of them."
-                )),
-            );
+    let shape = m.shape(block).filter(|_| at.role == Role::Shape);
+    match op {
+        Op::SetKeys { .. } => return structural::set_keys(doc, cur, m, block, op),
+        Op::AddController { .. } | Op::RemoveController { .. } => {
+            return structural::ctrl_op(doc, m, at, block, op)
         }
-    }
-    let (rel, current) = match locate(doc.header(), cur, block as usize, field) {
-        Ok(r) => r,
-        Err(e) => return refused(e.to_string()),
-    };
-    let new = match op {
-        Op::SetField { value, base, .. } => {
+        Op::SetTexturePath { .. } => {
+            let s = shape.ok_or("texture paths anchor on a shape")?;
+            return structural::texture_path_op(doc, m, s, op);
+        }
+        Op::AddExtra { .. } | Op::EditExtra { .. } | Op::RemoveExtra { .. } => {
+            return structural::extra_op(doc, m, at, block, op)
+        }
+        Op::SplitAlpha { .. } | Op::AddAlpha { .. } | Op::RemoveAlpha { .. } => {
+            let s = shape.ok_or("alpha ops anchor on a shape")?;
+            structural::alpha_op(doc, cur, m, s, op)?;
+        }
+        Op::SetField {
+            field, value, base, ..
+        } => {
+            let (target, rel, current) = match field_at(doc, cur, m, block, *field) {
+                Ok(x) => x,
+                Err(o) => return Ok(o),
+            };
             if current != *base {
-                return (
-                    None,
-                    Outcome::Conflict(format!(
-                        "changed in the source: was {base:?}, now {current:?}"
-                    )),
-                );
+                return Ok(Outcome::Conflict(format!(
+                    "changed in the source: was {base:?}, now {current:?}"
+                )));
             }
             if value.bytes().len() != current.bytes().len() {
-                return refused(format!("{value:?} does not fit {field:?}"));
+                return Err(format!("{value:?} does not fit {field:?}"));
             }
-            if let (Field::ShaderType, Value::U32(t)) = (field, value) {
-                let r = structural::set_shader_type(&mut doc, &m, block, *t);
-                return finish(doc, r, outcome);
+            if let (Field::ShaderType, Value::U32(t)) = (*field, value) {
+                structural::set_shader_type(doc, m, target, *t)?;
+                return Ok(Outcome::Applied);
             }
-            value.bytes()
+            doc.patch(target, rel, &value.bytes())
+                .map_err(|e| e.to_string())?;
+            // Phase A ruling R8 lifted (v2 B7): a managed controller's clips follow its new variable.
+            if let (Field::Variable, Value::U32(v), Value::U32(o)) = (*field, value, base) {
+                if m.managed(block) && v != o {
+                    structural::rewrite_cb_ids(doc, m, block, *o, *v)?;
+                }
+            }
         }
         Op::SetBits {
-            mask, value, base, ..
+            field,
+            mask,
+            value,
+            base,
+            ..
         } => {
+            if *field == Field::ShaderType {
+                return Err("the shader type is not a bit field".into());
+            }
+            let (target, rel, current) = match field_at(doc, cur, m, block, *field) {
+                Ok(x) => x,
+                Err(o) => return Ok(o),
+            };
             let (bits, width) = match current {
                 Value::U8(v) => (v as u32, 1),
                 Value::U16(v) => (v as u32, 2),
                 Value::U32(v) => (v, 4),
-                Value::F32(_) => return refused(format!("{field:?} is not a bit field")),
+                Value::F32(_) => return Err(format!("{field:?} is not a bit field")),
             };
             if width < 4 && mask >> (8 * width) != 0 {
-                return refused(format!("mask {mask:#x} is wider than {field:?}"));
+                return Err(format!("mask {mask:#x} is wider than {field:?}"));
             }
             if bits & mask != base & mask {
-                return (
-                    None,
-                    Outcome::Conflict(format!(
-                        "changed in the source: was {:#x}, now {:#x}",
-                        base & mask,
-                        bits & mask
-                    )),
-                );
+                return Ok(Outcome::Conflict(format!(
+                    "changed in the source: was {:#x}, now {:#x}",
+                    base & mask,
+                    bits & mask
+                )));
             }
-            ((bits & !mask) | (value & mask)).to_le_bytes()[..width].to_vec()
-        }
-        _ => unreachable!("filtered above"),
-    };
-    if let Err(e) = doc.patch(block, rel, &new) {
-        return refused(e.to_string());
-    }
-    // Phase A ruling R8 lifted (v2 B7): a managed controller's clips follow its new variable.
-    if let (
-        Field::Variable,
-        Op::SetField {
-            value: Value::U32(v),
-            base: Value::U32(o),
-            ..
-        },
-    ) = (field, op)
-    {
-        if m.managed(ctrl) && v != o {
-            if let Err(e) = structural::rewrite_cb_ids(&mut doc, &m, ctrl, *o, *v) {
-                return refused(e);
-            }
+            let new = ((bits & !mask) | (value & mask)).to_le_bytes();
+            doc.patch(target, rel, &new[..width])
+                .map_err(|e| e.to_string())?;
         }
     }
-    (Some(doc.bytes()), outcome)
+    Ok(Outcome::Applied)
 }
 
-fn finish(doc: NifDoc, r: Result<(), String>, ok: Outcome) -> (Option<Vec<u8>>, Outcome) {
-    match r {
-        Ok(()) => (Some(doc.bytes()), ok),
-        Err(e) => (None, Outcome::Refused(e)),
+/// The block that holds `field` of the anchored block `ctrl`, the field's offset in it and its value now; `Err` is
+/// the outcome of an op that cannot reach it.
+fn field_at(
+    doc: &NifDoc,
+    cur: &[u8],
+    m: &NifModel,
+    ctrl: u32,
+    field: Field,
+) -> Result<(u32, usize, Value), Outcome> {
+    let block = field_block(m, ctrl, field);
+    // Ruling P9: an interpolator that several controllers reference would change all of them.
+    if block != ctrl {
+        let n = m.interp_ctrls(block as i32);
+        if n > 1 {
+            return Err(Outcome::Conflict(format!(
+                "This interpolator is shared by {n} controllers: editing it would change all of them."
+            )));
+        }
     }
+    let (rel, current) = locate(doc.header(), cur, block as usize, field)
+        .map_err(|e| Outcome::Refused(e.to_string()))?;
+    Ok((block, rel, current))
 }

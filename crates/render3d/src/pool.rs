@@ -1,6 +1,6 @@
 //! The background shader compile (03 §1.4): plain-data jobs in, plain-data results out. Only plain data crosses
 //! threads (`ExpandedSource`, `Defines`, `Compiled` are `Send`); the render thread owns every device object.
-use crate::compile::{cached, compile, Compiled, CompiledPair, ProgramKey};
+use crate::compile::{compile, CompiledPair, ProgramKey};
 use crate::permutation::Defines;
 use crate::source::ExpandedSource;
 use std::path::PathBuf;
@@ -53,18 +53,11 @@ impl CompileDone {
     }
 }
 
-/// One stage: a disk-cache hit, or a compile.
-fn stage(job: &CompileJob, d: &Defines, target: &str) -> Result<Compiled, String> {
-    match cached(&job.src, d, target, &job.cache_dir) {
-        Some(c) => Ok(c),
-        None => compile(&job.src, d, target, &job.cache_dir),
-    }
-}
-
-/// Both stages.
+/// Both stages, each from the disk cache or compiled.
 fn pair(job: &CompileJob) -> Result<CompiledPair, String> {
-    let vs = stage(job, &job.vs, "vs_5_0").map_err(|e| format!("vs: {e}"))?;
-    let ps = stage(job, &job.ps, "ps_5_0").map_err(|e| format!("ps: {e}"))?;
+    let stage = |d: &Defines, target: &str| compile(&job.src, d, target, &job.cache_dir);
+    let vs = stage(&job.vs, "vs_5_0").map_err(|e| format!("vs: {e}"))?;
+    let ps = stage(&job.ps, "ps_5_0").map_err(|e| format!("ps: {e}"))?;
     Ok(CompiledPair { vs, ps })
 }
 
