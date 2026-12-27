@@ -480,8 +480,8 @@ pub(crate) fn cancelled() -> EngineError {
 fn ready_state(req: &BatchRequest, j: &Judged) -> OutputState {
     let output = &j.job.output;
     if j.verdict == PreviewVerdict::Current && due_check(req, j.record).is_some() {
-        if let Err(e) = std::fs::File::open(output) {
-            return kept(NotWrittenReason::Unreadable(e.to_string()));
+        if let Observation::Unreadable(e) = observe(output) {
+            return kept(NotWrittenReason::Unreadable(e));
         }
     }
     let state = state_of(req, output, j.verdict, j.ownership.as_ref());
@@ -513,10 +513,10 @@ pub(crate) fn state_of(
             _ => kept(NotWrittenReason::Changed),
         },
         // The run reads it, through a link too, and writes a file that is gone.
-        PreviewVerdict::UnknownExisting => match std::fs::File::open(output) {
-            Ok(_) => kept(NotWrittenReason::Unrecorded),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => to_write(req, output),
-            Err(e) => kept(NotWrittenReason::Unreadable(e.to_string())),
+        PreviewVerdict::UnknownExisting => match observe(output) {
+            Observation::Present { .. } => kept(NotWrittenReason::Unrecorded),
+            Observation::Absent => to_write(req, output),
+            Observation::Unreadable(e) => kept(NotWrittenReason::Unreadable(e)),
         },
         PreviewVerdict::WillWriteIfUnchanged => match observe(output) {
             Observation::Present { sha256 }
@@ -553,7 +553,7 @@ pub(crate) fn to_write(req: &BatchRequest, output: &Path) -> OutputState {
     match std::fs::symlink_metadata(output) {
         Ok(m) if m.is_symlink() => kept(NotWrittenReason::Link),
         Ok(m) if m.is_dir() => OutputState::Failed("a folder has this name".into()),
-        Ok(_) => match std::fs::File::open(output) {
+        Ok(_) => match open(output) {
             Ok(_) => OutputState::WillWrite { exists: true },
             Err(e) => unreadable(e),
         },
@@ -566,6 +566,12 @@ pub(crate) fn to_write(req: &BatchRequest, output: &Path) -> OutputState {
             None => OutputState::WillWrite { exists: false },
         },
     }
+}
+
+/// An open alone, seen by `publish::on_read` as a read is.
+fn open(output: &Path) -> std::io::Result<std::fs::File> {
+    crate::publish::reading(output);
+    std::fs::File::open(output)
 }
 
 /// The nearest thing that exists at or above `folder`, when it is no folder.
