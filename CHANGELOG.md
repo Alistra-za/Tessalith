@@ -4,6 +4,8 @@
 
 - Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.
 - A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
+- Fixed: when **Pack** or **Create** could not put your old file back, it did not say why.
+- Fixed: **Create** read every archive already there in full, its own twice, and could not be cancelled until it was done. It now reads only those that have the size of one it wrote, once, and **Cancel** takes effect between two of them. Another archive that cannot be read no longer stops the run.
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
 - Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
 - Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
@@ -320,6 +322,20 @@
 - Fixed: with an **Also export** on, a NIF row in **Review** named the export folder instead of the folder the NIF is written to.
 - Fixed: **Clear** beside a set's old output name looked enabled while it could not work.
 - Fixed: a screen reader could not tell the **Show in Explorer** buttons of the **Files** tab apart.
+- Fixed: in the NIF editor a texture path typed without Enter was lost when you clicked another shape or **Root**, or closed the window.
+- Fixed: clicking into a number box of the NIF editor and leaving it rewrote the value with its rounded text. The boxes now show the exact number, apply what you type once, when you leave them (**Esc** keeps the old value), and refuse `inf` and `nan`. A NaN in the file is no longer turned into infinity by a look.
+- Fixed: on the **Extra data** tab of the NIF editor, **Animated** showed as ticked and locked on an animated NIF whose BSXFlags lacked it. It now shows what the file has, and you can tick it.
+- Fixed: a character a NIF string can't hold, typed in an extra data box, wiped what you had typed.
+- Fixed: **Fix** on a texture slot of a shared texture set changed another shape than the one you were editing.
+- Fixed: a click on a curve could move the preview to the wrong time, for a controller that starts late, has a phase or plays backwards.
+- Fixed: a warning's button opened the Shader tab without selecting the shape, and the shader type note stayed under another shape.
+- Fixed: the Meshes list stayed empty until a restart after the scan database could not be opened at start.
+- Fixed: **Show in Meshes** could hide meshes of other mods behind the **This project** filter.
+- Fixed: the paused-scan banner stayed during a retried scan, **Source** / **In game** clicked during a scan showed every texture missing, and a paused scan could select a mesh from old rows.
+- Fixed: the Advanced Skin preview showed the old picture after a file was exported again or the export folder changed.
+- Fixed: the NIF editor's load order line now says which mod the edit loses to, and no longer asks you to drag a mod below **Overwrite**.
+- Fixed: after reopening an exported NIF edit, a revert could block the next export with "holds other edits".
+- Fixed: a NIF that was exported but whose edit record could not be saved stayed in the not-written list.
 
 ## 3.6.0
 

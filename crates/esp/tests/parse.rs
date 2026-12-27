@@ -369,3 +369,39 @@ fn a_truncated_top_group_is_reported_and_read() {
     assert!(f.errors[0].contains("runs past the end"), "{:?}", f.errors);
     assert_eq!(f.records.len(), 1);
 }
+
+/// Q99: a plugin cut at any byte, or with any byte turned, never panics, and a cut inside anything is an error.
+#[test]
+fn a_cut_or_damaged_plugin_never_panics() {
+    let stat = rec(
+        b"STAT",
+        1,
+        &[
+            edid("Rock"),
+            sub(b"MODL", &zstr("a.nif")),
+            sub(b"MODS", &alt(&[("shape", 7, 0)])),
+        ],
+    );
+    let packed = rec_raw(b"STAT", 2, FLAG_COMPRESSED, &compressed(&edid("Packed")));
+    let groups = [
+        top(
+            b"STAT",
+            &[stat, packed, grup(&[0u8; 4], 1, &[vec![0xEE; 30]])],
+        ),
+        top(b"TXST", &[rec(b"TXST", 3, &[sub(b"TX00", &zstr("a.dds"))])]),
+    ];
+    let whole = plugin(0, &["Skyrim.esm"], &groups);
+    assert!(parse("a.esp", &whole).errors.is_empty());
+    // A cut between top-level groups leaves a whole plugin.
+    let header = plugin(0, &["Skyrim.esm"], &[]).len();
+    let between = [header, header + groups[0].len(), whole.len()];
+    for cut in 0..whole.len() {
+        let f = parse("a.esp", &whole[..cut]);
+        assert_eq!(f.errors.is_empty(), between.contains(&cut), "cut at {cut}");
+    }
+    for at in 0..whole.len() {
+        let mut damaged = whole.clone();
+        damaged[at] ^= 0xFF;
+        parse("a.esp", &damaged);
+    }
+}

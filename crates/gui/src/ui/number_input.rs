@@ -4,7 +4,7 @@
 use eframe::egui;
 
 /// egui's own number parsing (whitespace ignored, U+2212 read as a minus) without `inf` and `nan`, which egui would bring
-/// into the box's range: they would write its largest number.
+/// into the box's range: they would write its largest number. A number too large for an f32 would be stored as `inf`.
 pub(super) fn parse_number(s: &str) -> Option<f64> {
     s.chars()
         .filter(|c| !c.is_whitespace())
@@ -12,7 +12,7 @@ pub(super) fn parse_number(s: &str) -> Option<f64> {
         .collect::<String>()
         .parse()
         .ok()
-        .filter(|v: &f64| v.is_finite())
+        .filter(|v: &f64| (*v as f32).is_finite())
 }
 
 /// A number box's text that reads back as the same `T`. egui reads the text again when the box loses focus, so a
@@ -86,6 +86,14 @@ pub(super) fn left_by_esc(ui: &egui::Ui, id: egui::Id, r: &egui::Response) -> bo
         text_done(ui, id);
     }
     now || before
+}
+
+/// Adds a number box; the bool is whether its change counts (Note RZ3: not the text Esc left).
+pub(super) fn add_box(ui: &mut egui::Ui, w: impl egui::Widget) -> (egui::Response, bool) {
+    let r = ui.add(w);
+    let esc = left_by_esc(ui, r.id, &r);
+    let changed = r.changed() && !esc;
+    (r, changed)
 }
 
 /// The text of the box `id` is dealt with: `left_by_esc` says so to the next pass, where egui reads it once more.
