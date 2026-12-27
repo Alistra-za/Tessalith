@@ -485,8 +485,7 @@ fn a_move_that_changes_nothing_on_screen_is_refused() {
     assert_eq!(ids(&m), s(&["g/a", "g/b", "g/c", "g/d", "g/e"]));
 }
 
-/// Note RN: a group's later member moved outside its block is refused. Dragged up it took the whole group along,
-/// dragged down it stopped at the block's end.
+/// Note RN1: a group's later member moved outside its block is refused.
 #[test]
 fn a_later_member_moved_outside_its_block_is_refused() {
     let d = tempfile::tempdir().unwrap();

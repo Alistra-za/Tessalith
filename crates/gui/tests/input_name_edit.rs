@@ -904,8 +904,7 @@ fn a_press_dragged_off_a_live_row_commits_nothing() {
     assert!(h.state().0.input_name_of("landscape/rocks/small").is_none());
 }
 
-/// Note RN: egui counts no click for a press that moved more than 6 pt, so a row released that way is not picked.
-/// Before, the pick stayed and a later Enter or Esc committed it.
+/// Note RN2: egui counts no click for a press that moved more than 6 pt, so a row released that way is not picked.
 #[test]
 fn a_moved_press_released_on_a_live_row_commits_nothing() {
     let mut wrong = vec![];
