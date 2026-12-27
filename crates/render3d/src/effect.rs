@@ -63,7 +63,8 @@ pub fn descriptor(e: &ParsedEffect) -> u32 {
     let blend = pipe(&e.state).blend;
     let atlas = e.particles.as_ref().is_some_and(|p| !p.atlas.is_empty());
     [
-        (bit(f2, 5) && e.state.has_vertex_colors, VC),
+        // From the mesh, not SLSF2.5, which the engine sets itself (owner; seen on an effect draw, Note OG).
+        (e.state.has_vertex_colors, VC),
         (true, TEXCOORD),
         (e.state.skinned, SKINNED),
         (falloff, NORMALS | FALLOFF),
