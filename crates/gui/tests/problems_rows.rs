@@ -1346,3 +1346,36 @@ fn fmt_bc6h_source_still_goes_to_format() {
         .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format")
         .is_focused());
 }
+
+/// Two members write `wall_msn.dds` and one is a DDS kept as it is, which the engine judges by its name. The row's fix
+/// is for the other one.
+#[test]
+fn an_extra_map_beside_a_kept_dds_of_its_name_names_the_other_file() {
+    use sdc_gui::model::nav::SlotTarget;
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let kept = d.path().join("textures/a/wall_msn.dds");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let level = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 1.0, 1.0]);
+    let dds = sdc_gui::model::set_preview::uncompressed_dds(&[level], false, false).unwrap();
+    std::fs::write(kept, dds).unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a/wall.png", "b/wall_msn.png"],
+        "[files.\"b/wall_msn.png\"]\nsubtype = \"normal\"\n",
+    );
+    accept_drop(&mut m, "b/wall_msn.png", "a/wall", DropChoice::Move).unwrap();
+    support::idle(&mut m);
+    m.set_shader("a/wall", Some(engine::shader::Shader::Eye));
+    support::idle(&mut m);
+    let rows = problems(&m);
+    let row = rows
+        .iter()
+        .find(|p| p.code == Some(Code::ShaderExtraMap) && p.text.contains("wall_msn"))
+        .unwrap_or_else(|| panic!("premise: {rows:?}"));
+    assert_eq!(
+        row.target,
+        Some(SlotTarget::Item("b/wall_msn.png".into())),
+        "{row:?}"
+    );
+}
