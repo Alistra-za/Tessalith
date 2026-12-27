@@ -186,6 +186,19 @@ fn vertex_colours_follow_the_mesh_not_the_flag() {
     }
 }
 
+/// A `NAME=value` feature is a macro with that value, not a macro of that whole name.
+#[test]
+fn a_valued_feature_define_is_split() {
+    let d = defines(
+        &m(0, 0, 0, false),
+        Stage::Pixel,
+        &["CS_GAME_GAMMA=2.2"],
+        false,
+    );
+    let want = ("CS_GAME_GAMMA".to_string(), "2.2".to_string());
+    assert!(d.0.contains(&want), "{d:?}");
+}
+
 /// Note OB: a shape with Tree_Anim (SLSF2.29) takes the tree variant on both stages. Its vertex alpha is the wind's
 /// strength there, not transparency.
 #[test]

@@ -141,8 +141,9 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
     }
     let mut d: Vec<(String, String)> = vec![];
     for n in out.into_iter().chain(features.iter().copied()) {
-        if !d.iter().any(|(k, _)| k == n) {
-            d.push((n.to_string(), "1".to_string()));
+        let (name, value) = n.split_once('=').unwrap_or((n, "1"));
+        if !d.iter().any(|(k, _)| k == name) {
+            d.push((name.to_string(), value.to_string()));
         }
     }
     Defines(d)
