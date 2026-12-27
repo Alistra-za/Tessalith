@@ -1247,6 +1247,8 @@ fn a_texture_gone_before_its_deferred_key_changes_nothing() {
         .push(Box::new(move |m| m.double_click_item(packed)));
     m.after_commit
         .push(Box::new(move |m| m.click_item(packed, false, false)));
+    m.after_commit
+        .push(Box::new(move |m| m.right_click_item(packed)));
     m.edit_docs("Use no helper", None, true, |p, _| {
         for map in ["roughness", "ao"] {
             let key = format!("landscape/rock01_{map}.png");
