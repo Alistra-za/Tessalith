@@ -104,7 +104,10 @@ fn row_alpha(m: &AppModel, p: &Problem) -> Option<engine::config::AlphaPolicy> {
 
 /// Whether Enter or Space on the focused row `p` writes a decision (its suggestion, or its alpha), when nothing is off.
 fn row_decides(m: &AppModel, p: &Problem) -> bool {
-    matches!(p.at, At::Texture(_)) && (p.suggested.is_some() || row_alpha(m, p).is_some())
+    // Only the row that asks answers: another row of the same texture (a note, a check) asks nothing.
+    p.level == Level::Decide
+        && matches!(p.at, At::Texture(_))
+        && (p.suggested.is_some() || row_alpha(m, p).is_some())
 }
 
 /// What a row is about, as its name starts: the texture, file or NIF key, the set id, or "Project".
