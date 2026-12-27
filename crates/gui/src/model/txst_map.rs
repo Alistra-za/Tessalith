@@ -1000,7 +1000,7 @@ impl AppModel {
 
     /// The slots of `f` as set `id` is mapped to them: where the target has more files for a slot (`_n` and `_msn`), the one
     /// with the ending of the set's own map.
-    fn slots_like(&self, id: &str, f: &FileBase) -> BTreeMap<u8, String> {
+    pub(crate) fn slots_like(&self, id: &str, f: &FileBase) -> BTreeMap<u8, String> {
         let mut slots = f.slots.clone();
         if f.more.is_empty() {
             return slots;
