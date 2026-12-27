@@ -335,9 +335,12 @@ pub fn now_rfc3339() -> String {
     rfc3339(std::time::SystemTime::now())
 }
 
-/// `at` as [`now_rfc3339`] writes a time; one before 1970, which `humantime` can't write, as 1970.
+/// `at` as [`now_rfc3339`] writes a time. `humantime` writes 1970 to 9999 only: one outside is written as the
+/// nearer end.
 pub fn rfc3339(at: std::time::SystemTime) -> String {
-    humantime::format_rfc3339_millis(at.max(std::time::UNIX_EPOCH)).to_string()
+    use std::time::{Duration, UNIX_EPOCH};
+    let last = UNIX_EPOCH + Duration::from_millis(253_402_300_799_999);
+    humantime::format_rfc3339_millis(at.clamp(UNIX_EPOCH, last)).to_string()
 }
 
 /// `<ms since epoch>-<pid>-<n>`: the process-local counter `n` keeps two batches started in the same millisecond
@@ -350,4 +353,16 @@ pub fn new_batch_id() -> String {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     format!("{ms:x}-{:x}-{n:x}", std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rfc3339;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn a_time_past_year_9999_is_written_as_its_last_millisecond() {
+        let year_10000 = UNIX_EPOCH + Duration::from_secs(253_402_300_800);
+        assert_eq!(rfc3339(year_10000), "9999-12-31T23:59:59.999Z");
+    }
 }
