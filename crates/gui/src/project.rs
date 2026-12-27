@@ -2999,10 +2999,8 @@ fn headers(t: &Table, out: &mut Vec<isize>) -> Option<()> {
 }
 
 /// What follows the setting `key` of the table at `up` in the text of `root`, or `None` where it takes the text to tell: a
-/// dotted key beside it, a table in it that stands before it or behind another one, or a table added since the text was
-/// parsed.
-// shortcut: with the headers of the entries interleaved (all `[files.x]`, then all `[files.x.mips]`) each removal writes and
-// parses the whole text; upgrade to one reading of the header order for a batch if such a file resets slowly.
+/// dotted key beside it, or a table added since the text was parsed. The comments of a table go to the first other header
+/// behind its own first one, also where its sub-tables stand further down.
 fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
     let dotted = |i: &Item| i.as_table().is_some_and(Table::is_dotted);
     let mut table = root;
@@ -3010,7 +3008,7 @@ fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
         table = table.get(k)?.as_table()?;
     }
     let mut gone = None;
-    let (from, last) = match table.get(key)? {
+    let from = match table.get(key)? {
         Item::Value(_) => {
             if table.is_dotted() || table.iter().any(|(_, i)| dotted(i)) {
                 return None;
@@ -3019,21 +3017,17 @@ fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
             if let Some((k, _)) = rest.find(|(_, i)| i.is_value()) {
                 return Some(Follower::Key(k.to_owned()));
             }
-            let at = if up.is_empty() {
+            if up.is_empty() {
                 isize::MIN
             } else {
                 table.position()?
-            };
-            (at, at)
+            }
         }
         Item::Table(t) if !t.is_dotted() => {
             let mut own = vec![];
             headers(t, &mut own)?;
-            if !own.is_sorted() {
-                return None;
-            }
             gone = Some(t);
-            (*own.first()?, *own.last()?)
+            own.into_iter().min()?
         }
         _ => return None,
     };
@@ -3054,10 +3048,7 @@ fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
             continue;
         }
         let at = t.position()?;
-        if (from..last).contains(&at) {
-            return None;
-        }
-        if at > last {
+        if at > from {
             next = Some(next.map_or(at, |n| n.min(at)));
         }
     }
@@ -3358,7 +3349,9 @@ mod tests {
         let more = "a = 1\n# x\n[files.\"b\"]\nformat = \"bc7\"\n\n# y\n[z]\nq.a = 1\nr = 2\nq.b = 3\n[files.\"a\"]\nformat = \"bc1\"\nmips = { a = 1 }\n[files.\"a\".sub]\nk = 1\n";
         let d = tempfile::tempdir().unwrap();
         let mut quick = 0;
-        for text in faults.iter().map(String::as_str).chain([more]) {
+        // Sub-tables behind the next entry, and one before its parent.
+        let apart = "[files.\"a\"]\nx = 1\n[files.\"b\"]\nx = 2\n[files.\"a\".mips]\nlevels = 1\n[files.\"b\".mips]\nlevels = 2\n[files.\"c\".mips]\nlevels = 3\n[files.\"d\"]\nx = 4\n[files.\"c\"]\nx = 3\n";
+        for text in faults.iter().map(String::as_str).chain([more, apart]) {
             let lines = text.lines().enumerate();
             let text: Vec<String> = lines.map(|(n, l)| format!("{l} # n{n}\n")).collect();
             let text = format!("# top\n{}# end\n", text.concat());

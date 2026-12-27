@@ -843,3 +843,30 @@ fn a_redone_duplicate_keeps_its_place_when_an_earlier_entry_changed() {
     assert!(at("gold.png") < at(copy), "{redone}");
     assert!(!m.unsaved(), "{redone}");
 }
+
+/// **Reset all settings** over entries whose sub-tables stand after all the entries. Catches a reading of the whole file
+/// for each entry.
+#[test]
+fn a_reset_of_interleaved_tables_reads_the_file_no_more_often() {
+    let parses = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..n).map(|i| format!("t{i}.png")).collect();
+        let entries = names
+            .iter()
+            .map(|f| format!("# above {f}\n[files.\"{f}\"]\nsubtype = \"diffuse\"\n\n"));
+        let subs = names
+            .iter()
+            .map(|f| format!("# the mips of {f}\n[files.\"{f}\".mips]\nlevels = 1 # one\n\n"));
+        let text: String = entries.chain(subs).collect();
+        let files: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut m = flat_fixture(d.path(), &files, &text);
+        let before = config_parses();
+        m.reset_all_settings(&names);
+        let parses = config_parses() - before;
+        let left = m.project.as_ref().unwrap().text();
+        assert!(!left.contains("levels"), "{left}");
+        assert_eq!(left.matches('#').count(), 3 * n, "{left}");
+        parses
+    };
+    assert_eq!(parses(100), parses(200));
+}
