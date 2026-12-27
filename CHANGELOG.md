@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A **PBR normal** under Community Shaders is now written as BC5 by default, in a PBR or Advanced Skin set. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where a set that reads the normal uses a shader that needs the blue channel, where **Data** keeps a varying alpha, and with **Normal base level** on Keep. PBR normals that were on the default are written again at the next export; a format you chose stays.
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
 - The NIF editor plays moving parts: a door opens, a lever turns, a chest lid lifts. Pick a clip under **Clips** and press **Play**. A mesh still opens as it is stored.

@@ -70,7 +70,7 @@ The 3D view renders with Direct3D 11 and the Community Shaders shader files buil
 - **The PGPatcher simulation** needs the `cs` target and a PBR set. Other sets show their plain textures.
 - **A real mesh needs a scan** ([Mod scanning](Mod-Scanning.md)). "No scanned mesh uses this diffuse" means the scan found none. Meshes from Skyrim LE aren't drawn, and a built-in shape can't match an entry's match keys, so it shows plain textures.
 - **Your JSON wins** over other mods' PGPatcher configs.
-- **A BC5 or RG8 normal** shows with its blue rebuilt in a PBR or Advanced Skin set, as [Community Shaders' `dev` build](Texture-Types.md#formats-and-mips) does. If a shape of the mesh reads the same normal through a shader that doesn't rebuild it, every shape shows it as stored, which looks too dark. <!-- D:PB8 -->
+- **A BC5 or RG8 normal** shows with its blue rebuilt in a PBR or Advanced Skin set, as [Community Shaders 2.1.0 and newer](Texture-Types.md#formats-and-mips) does. If a shape of the mesh reads the same normal through a shader that doesn't rebuild it, every shape shows it as stored, which looks too dark. <!-- D:PB8 -->
 - **Large textures** are previewed at a capped size ("Preview at N px, export writes full size").
 - **Subsurface Scattering** softens the light on heads and bodies, with Community Shaders' default settings. It is only a few tenths of a millimetre wide, so zoom in on a face to see it.
 - **Moving parts stand still,** as the mesh stores them, until you press **Play** in the NIF editor ([NIF animation](GUI-NIF-Animation.md)).
