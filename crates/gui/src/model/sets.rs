@@ -2595,6 +2595,11 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             scope.contains(&v.key) || rebuild.contains(&fold_id(&v.id))
         })
         .collect();
+    // A small scope can reach a long chain of borrowers.
+    if affected.len() > 32 {
+        *views = build_views(m);
+        return;
+    }
     let mut rebuilt = vec![];
     let by_key = ItemsByKey::new(&m.items);
     let mut lent = Lent::new();

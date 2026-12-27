@@ -9641,6 +9641,34 @@ mod tests {
         }
     }
 
+    /// A partial over one set of a chain of shares rebuilds every borrower, so a long chain builds every view.
+    #[test]
+    fn a_splice_that_reaches_more_than_32_sets_builds_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = packed_named_model(d.path());
+        let first = m.sets[0].clone();
+        m.sets = (0..40)
+            .map(|i| SetItem {
+                key: format!("{}{i:02}", first.key),
+                ..first.clone()
+            })
+            .collect();
+        m.invalidate_views();
+        let ids: Vec<String> = sets::views(&m).iter().map(|v| v.id.clone()).collect();
+        let s = m.sets_doc.as_mut().unwrap();
+        for pair in ids.windows(2) {
+            s.set_borrow(&pair[0], 2, Some(&pair[1]));
+        }
+        m.invalidate_views();
+        let fresh = sets::views(&m);
+        let far = fresh.iter().find(|v| v.id == ids[39]).unwrap().key.clone();
+        let mut v = (*fresh).clone();
+        let builds = m.view_builds.get();
+        sets::splice_views(&m, &mut v, &BTreeSet::from([far]));
+        assert_eq!(m.view_builds.get() - builds, 1);
+        assert_eq!(v, *fresh);
+    }
+
     /// Task 5: a plan request borrows the cached set views, so building it deep-clones none. On a planned `cs` project
     /// (Minor 9): with `engine_inputs` cloning the views again, it fails.
     #[test]
