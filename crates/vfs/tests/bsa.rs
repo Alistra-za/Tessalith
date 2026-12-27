@@ -352,3 +352,19 @@ fn names_match_the_old_join_for_empty_and_padded_names() {
         assert_eq!(bsa.entries[0].norm, old, "{folder:?} / {file:?}");
     }
 }
+
+/// T79: a name table far longer than its files need was split into a 16-byte slice for each byte.
+#[test]
+fn a_name_table_longer_than_its_files_need_is_refused() {
+    let mut b = b"BSA\0".to_vec();
+    // version, folder offset, flags, folders, files, folder names length, file names length, file flags
+    for v in [105u32, 36, 3, 0, 0, 0, 4096, 0] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b.resize(b.len() + 4096, 0);
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("zeros.bsa");
+    std::fs::write(&p, b).unwrap();
+    let e = vfs::bsa::Bsa::open(&p).err().expect("refused");
+    assert!(e.to_string().contains("name table"), "{e}");
+}
