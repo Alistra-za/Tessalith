@@ -27,7 +27,7 @@ use engine::dds::{
 use engine::decode::decode_level_rgba;
 use engine::image::Rgba32F;
 use engine::manifest::sha256_json;
-use engine::policy::ResolvedJob;
+use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{pack_key, Session};
 use modscan::plugin_store::WinRec;
 use modscan::store::{MatchRow, ShapeView, Store, TexKey};
@@ -145,13 +145,36 @@ pub fn signature(item: &TextureItem) -> String {
         Some(job) if item.kind != ItemKind::Dds => {
             let p = sha256_json(&job.profile).unwrap_or_default();
             let head = match &job.pack {
-                Some(pk) => format!("{p}:{}", pack_key(pk).unwrap_or_default()),
-                None => format!("{p}:{:?}:{:?}", job.input, job.source),
+                Some(pk) => {
+                    let dates = (pk.sources.iter()).map(|s| undated(s.stamp, &s.path));
+                    format!(
+                        "{p}:{}{}",
+                        pack_key(pk).unwrap_or_default(),
+                        dates.collect::<String>()
+                    )
+                }
+                None => {
+                    let date = undated(job.source, &job.input);
+                    format!("{p}:{:?}:{:?}{date}", job.input, job.source)
+                }
             };
             format!("{head}:{}", extra_inputs_key(job))
         }
-        _ => format!("{:?}:{:?}:{:?}", item.kind, item.input, item.stamp),
+        _ => {
+            let date = undated(item.stamp, &item.input);
+            format!("{:?}:{:?}:{:?}{date}", item.kind, item.input, item.stamp)
+        }
     }
+}
+
+/// A file dated before 1970 has no `SourceStamp`: its signed date stands in, or another file of the same size would
+/// keep the old picture.
+fn undated(stamp: Option<SourceStamp>, path: &Path) -> String {
+    if stamp.is_some() {
+        return String::new();
+    }
+    let date = std::fs::metadata(path).and_then(|m| m.modified());
+    format!(":{:?}", date.ok())
 }
 
 /// One filled slot of the selected set: its kind, the member item, what its bytes depend on, and every canonical

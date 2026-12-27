@@ -3413,3 +3413,35 @@ fn a_packed_normal_linked_into_another_slot_has_its_blue_rebuilt() {
         }
     }
 }
+
+/// A file dated before 1970 has no `SourceStamp`; another of its size still is another source.
+#[test]
+fn replacing_a_file_dated_before_1970_changes_the_signature() {
+    use std::time::UNIX_EPOCH;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(d.path(), &["wall.png"], "");
+    let path = d.path().join("textures/wall.png");
+    let dated = |m: &mut AppModel, years: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH - Duration::from_secs(years * 31_536_000))
+            .unwrap();
+        m.replan();
+        idle(m);
+        signature(m.item("wall.png").unwrap())
+    };
+    let first = dated(&mut m, 9);
+    assert!(
+        m.item("wall.png")
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .source
+            .is_none(),
+        "premise: no stamp"
+    );
+    assert_ne!(dated(&mut m, 8), first);
+}
