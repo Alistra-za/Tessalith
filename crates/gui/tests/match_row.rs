@@ -3523,3 +3523,38 @@ fn each_member_keeps_its_own_mod_folder() {
     );
     assert_eq!(m.read_as_of(&normal).as_deref(), Some(want[1]), "the pick");
 }
+
+/// SL2: a file at the project's root has no mod folder, beside one that has.
+#[test]
+fn a_file_at_the_root_and_one_in_a_mod_each_keep_their_place() {
+    for (own, theirs) in [
+        ("textures/x/cape", "mod_b/textures/x/cape"),
+        ("mod_a/textures/x/cape", "textures/x/cape"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m =
+            crate::slot_links::cape_project(d.path(), &[(own, &[""], ""), (theirs, &["_n"], "")]);
+        let normal = format!("{theirs}_n.png");
+        let moved = m.drop_choice(&normal, own, DropChoice::Move);
+        assert_eq!(moved, DropOutcome::Joined, "premise {own}");
+        idle(&mut m);
+        let diffuse = format!("{}.png", own.replace("cape", "hood"));
+        let want = [
+            diffuse.clone(),
+            format!("{}_n.png", theirs.replace("cape", "hood")),
+        ];
+        let p = m
+            .input_name_plan(own, "textures/x/hood")
+            .unwrap_or_else(|e| panic!("{own}: {e}"));
+        let mut new: Vec<String> = p.rows.into_iter().map(|r| r.new).collect();
+        new.sort();
+        let mut sorted = want.clone();
+        sorted.sort();
+        assert_eq!(new, sorted, "the box, {own}");
+        m.pick_match(own, 2, "textures/x/hood_n").unwrap();
+        idle(&mut m);
+        let read = |k: &str| m.read_as_of(k).unwrap_or_else(|| k.to_string());
+        assert_eq!(read(&format!("{own}.png")), want[0], "the pick, {own}");
+        assert_eq!(read(&normal), want[1], "the pick, {own}");
+    }
+}

@@ -3233,7 +3233,7 @@ impl SetsDoc {
             return vec![];
         }
         let pair = vec![(from.to_string(), to.to_string())];
-        if self.retarget_moves(&pair) == [Retarget::Stays] {
+        if self.retarget_moves(&pair, &[]) == [Retarget::Stays] {
             self.rename_refs(&pair);
             pair
         } else {
@@ -3253,7 +3253,7 @@ impl SetsDoc {
         if self.read_only() {
             return vec![];
         }
-        let moves = self.retarget_moves(pairs);
+        let moves = self.retarget_moves(pairs, &[]);
         // Every table is found by its id before any id changes.
         let mut writes: Vec<(usize, &Retarget, &str)> = vec![];
         if let Some(tables) = self.f.doc.get("sets").and_then(Item::as_array_of_tables) {
@@ -3304,8 +3304,13 @@ impl SetsDoc {
     /// Note NW2: `pairs` split into those `retarget_autos` moves and those it keeps, each in order. A set is kept, with
     /// an entry of its own or without, when an entry holds its new id, unless that entry leaves it in this batch, or
     /// when an earlier moving pair takes the id. The id of a kept set stays taken, so a set moving onto it is kept too.
-    pub(crate) fn split_retargets(&self, pairs: SetMoves) -> (SetMoves, SetMoves) {
-        let moves = self.retarget_moves(&pairs);
+    /// The sets of `stayed` were settled as staying before (Note SL1): their ids are held, and neither list has them.
+    pub(crate) fn split_retargets(
+        &self,
+        pairs: SetMoves,
+        stayed: &[(String, String)],
+    ) -> (SetMoves, SetMoves) {
+        let moves = self.retarget_moves(&pairs, stayed);
         let (kept, moving): (Vec<_>, Vec<_>) = pairs
             .into_iter()
             .zip(moves)
@@ -3315,7 +3320,11 @@ impl SetsDoc {
     }
 
     /// What each of `pairs` does to the document as it is now (`split_retargets`, `retarget_autos`).
-    fn retarget_moves(&self, pairs: &[(String, String)]) -> Vec<Retarget> {
+    fn retarget_moves(
+        &self,
+        pairs: &[(String, String)],
+        stayed: &[(String, String)],
+    ) -> Vec<Retarget> {
         let entries = self.parse_entries();
         let mut named: HashMap<String, &SetEntry> = HashMap::new();
         let mut by_id: HashMap<String, &SetEntry> = HashMap::new();
@@ -3327,6 +3336,7 @@ impl SetsDoc {
         }
         let folded: Vec<(String, String)> = pairs
             .iter()
+            .chain(stayed)
             .map(|(from, to)| (fold_id(from), fold_id(to)))
             .collect();
         let leaves: HashMap<&str, usize> = folded
@@ -3344,6 +3354,7 @@ impl SetsDoc {
                 (None, Some(_)) => Retarget::Entry,
             })
             .collect();
+        moves[pairs.len()..].fill(Retarget::Stays);
         // Keeping one pair can take the id another pair moves onto, so this repeats until no more are kept.
         loop {
             let mut claimed = HashSet::new();
@@ -3355,6 +3366,7 @@ impl SetsDoc {
                     Retarget::Stays => continue,
                     Retarget::Entry | Retarget::References => {
                         held || (by_id.contains_key(to) && holder != Some(&Retarget::Entry))
+                            || (named.contains_key(to) && holder.is_none())
                             || claimed.contains(to.as_str())
                     }
                     // Note SL1: a named set takes a claimed or held name only when it is its own.
@@ -3375,6 +3387,7 @@ impl SetsDoc {
                 }
             }
             if !kept_one {
+                moves.truncate(pairs.len());
                 return moves;
             }
         }

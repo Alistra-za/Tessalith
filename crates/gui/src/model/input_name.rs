@@ -21,7 +21,7 @@ use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
 use engine::skeleton::Regrouped;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -821,10 +821,14 @@ impl AppModel {
                 continue;
             }
             let cur = current(k);
-            let new_base = if folder.is_empty() {
-                below.to_string()
-            } else {
-                format!("{}{chosen}", mod_dir(&cur).unwrap_or(&folder))
+            // A name from `textures/` on goes into each file's own mod folder, the empty one of a file at the root too.
+            let dir = mod_dir(&cur).filter(|_| {
+                (prefix.is_empty() || !folder.is_empty()) && chosen.starts_with("textures/")
+            });
+            let new_base = match dir {
+                Some(dir) => format!("{dir}{chosen}"),
+                None if folder.is_empty() => below.to_string(),
+                None => format!("{folder}{chosen}"),
             };
             let (_, name) = split_path(&cur);
             let (stem, ext) = split_ext(name);
@@ -888,13 +892,14 @@ impl AppModel {
     pub(crate) fn split_kept_entries(
         &mut self,
         retargets: Vec<(String, String)>,
-    ) -> Vec<(String, String)> {
+        stayed: &[(String, String)],
+    ) -> (SetMoves, SetMoves) {
         let Some(d) = self.sets_doc.as_ref() else {
-            return retargets;
+            return (retargets, vec![]);
         };
-        let (moving, kept) = d.split_retargets(retargets);
+        let (moving, kept) = d.split_retargets(retargets, stayed);
         self.warn_kept(&kept);
-        moving
+        (moving, kept)
     }
 
     /// The sets the engine would make of the planned files with the aliases of `p` and the sets of `d`, where each set of
@@ -994,10 +999,24 @@ impl AppModel {
             .cloned()
             .collect();
         let moves: SetMoves = found.into_iter().map(|(pair, _)| pair).collect();
+        // Every other automatic id that loses its files to another, too: it stays held, and the save check asks for it.
+        let mut displaced: BTreeMap<String, String> = BTreeMap::new();
+        for file in names.keys() {
+            if let (Some(now), Some(then)) = (ids.now.get(file), ids.then.get(file)) {
+                let (now, then) = (fold_id(now), fold_id(then));
+                if now != then && !ids.staying.contains(&now) {
+                    displaced.insert(now, then);
+                }
+            }
+        }
+        for (from, _) in moves.iter().chain(&dropped) {
+            displaced.remove(&fold_id(from));
+        }
+        dropped.extend(displaced);
         let follow = (!moves.is_empty()).then(|| {
-            let moves = moves.clone();
-            |d: &mut SetsDoc| {
-                let (moving, _) = d.split_retargets(moves);
+            let (moves, stayed) = (moves.clone(), dropped.clone());
+            move |d: &mut SetsDoc| {
+                let (moving, _) = d.split_retargets(moves, &stayed);
                 d.retarget_autos(&moving)
             }
         });
@@ -1691,11 +1710,14 @@ mod tests {
         let mut m = AppModel::new(crate::settings::GuiSettings::default(), None, session);
         m.sets_doc = Some(crate::sets_doc::SetsDoc::open(d.path()));
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-        let moving = m.split_kept_entries(vec![
-            pair("a/x", "q/new"),
-            pair("b/y", "q/new"),
-            pair("d/z", "c/t"),
-        ]);
+        let (moving, _) = m.split_kept_entries(
+            vec![
+                pair("a/x", "q/new"),
+                pair("b/y", "q/new"),
+                pair("d/z", "c/t"),
+            ],
+            &[],
+        );
         assert_eq!(moving, vec![pair("a/x", "q/new")]);
         let warned: Vec<String> = m.messages.entries().map(|e| e.text.clone()).collect();
         assert_eq!(warned.len(), 2, "{warned:?}");

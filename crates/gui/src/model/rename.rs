@@ -931,8 +931,8 @@ impl AppModel {
         retargets: Vec<(String, String)>,
         left: &mut Vec<(String, String)>,
     ) -> (SetMoves, SetMoves) {
-        let moving = self.split_kept_entries(retargets.clone());
-        left.extend(retargets.into_iter().filter(|p| !moving.contains(p)));
+        let (moving, kept) = self.split_kept_entries(retargets, left);
+        left.extend(kept);
         let moves = self.id_moves(&moving);
         (moving, moves)
     }

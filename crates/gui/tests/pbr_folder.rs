@@ -12,6 +12,7 @@ use sdc_gui::model::cs_pbr::{Kind, Statics};
 use sdc_gui::model::known_paths::TxstRecord;
 use sdc_gui::model::pbr_export::export_blocks;
 use sdc_gui::model::rename::RenameMode;
+use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::{
     engine_inputs, views, DropChoice, DropOutcome, SetView, SlotCommand, SlotFill, SlotKind,
 };
@@ -1451,6 +1452,12 @@ fn one_entry_per_id(m: &AppModel, what: &str) {
     let mut ids = std::collections::HashSet::new();
     let mut from = std::collections::HashSet::new();
     for e in entries.iter() {
+        let claimed = e.renamed_from.as_ref().is_some_and(|r| {
+            entries
+                .iter()
+                .any(|x| fold_id(&x.id) == fold_id(r) && fold_id(&x.id) != fold_id(&e.id))
+        });
+        assert!(!claimed, "{what}: {}", sets_text(m));
         assert!(ids.insert(fold_id(&e.id)), "{what}: {}", sets_text(m));
         let new = e.renamed_from.as_ref();
         assert!(
@@ -1775,8 +1782,26 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
                 settle(&mut m);
             }
         }
+        // A saved order, opt-outs and a group, by the ids the sets show.
+        let shown: Vec<String> = views(&m).iter().map(|v| v.id.clone()).collect();
+        for id in &shown {
+            if roll(3) == 0 {
+                m.reorder_set(id, roll(shown.len() as u64) as usize);
+                settle(&mut m);
+            }
+            if roll(3) == 0 {
+                m.set_skip_also(id, true);
+                settle(&mut m);
+            }
+            if roll(4) == 0 {
+                let group = GroupTarget::New("g".into());
+                let _ = m.move_to_group(std::slice::from_ref(id), group);
+                settle(&mut m);
+            }
+        }
         by_hand_sets(&mut m, commented);
         let first = entries_text(&m);
+        let first_skips = skipped(&m);
         let bases = [
             "textures/a/x0",
             "textures/a/x1",
@@ -1814,6 +1839,9 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         }));
         assert_eq!(comments(&renamed), comments(&first), "{what}");
         one_entry_per_id(&m, &what);
+        once_each(&saved_order(&m), &what);
+        once_each(&skipped(&m), &what);
+        assert_eq!(skipped(&m).len(), first_skips.len(), "{what}");
         // NW2: where a diffuse joins a set whose other files stay, Clear takes that set's entry with the diffuse.
         let joined = (0..4).any(|j| {
             let to = format!("{}.png", ids[j]);
@@ -1864,6 +1892,20 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
             "{what}\nrenamed:\n{renamed}"
         );
         assert_eq!(comments(&cleared), comments(&first), "{what}");
+        let mut skips = first_skips.clone();
+        for k in 0..4 {
+            let (own, auto) = (format!("textures/a/n{k}"), format!("textures/a/s{k}"));
+            if expected.contains(&format!("\"{auto}\""))
+                && !expected.contains(&format!("\"{own}\""))
+            {
+                skips
+                    .iter_mut()
+                    .filter(|s| **s == own)
+                    .for_each(|s| s.clone_from(&auto));
+            }
+        }
+        skips.sort();
+        assert_eq!(skipped(&m), skips, "{what}\nrenamed:\n{renamed}");
         m.undo();
         settle(&mut m);
         assert_eq!(entries_text(&m), renamed, "{what}: undone");
@@ -1872,4 +1914,135 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         assert_eq!(entries_text(&m), cleared, "{what}: redone");
     }
     assert!(applied >= 30 && kept >= 3, "{applied} {kept}");
+}
+
+fn skipped(m: &AppModel) -> Vec<String> {
+    let skip = m.project.as_ref().unwrap().export_config().skip;
+    let mut out: Vec<String> = skip.iter().map(|id| fold_id(id)).collect();
+    out.sort();
+    out
+}
+
+fn saved_order(m: &AppModel) -> Vec<String> {
+    let order = m.sets_doc.as_ref().unwrap().order();
+    order.iter().map(|id| fold_id(id)).collect()
+}
+
+/// No set is listed twice in the order.
+#[track_caller]
+fn once_each(ids: &[String], what: &str) {
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{what}: {ids:?}");
+}
+
+/// Gate has no diffuse, loses Portal to Wall and keeps its id, so Door, whose files are read as Gate, can't take it: not
+/// in the saved order or the opt-outs, and not when the user named Gate (its `renamed_from` holds the id).
+#[test]
+fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
+    const A: &str = "textures/a/gate";
+    const B: &str = "textures/a/wall";
+    const C: &str = "textures/a/door";
+    const P: &str = "textures/a/portal";
+    for named in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        for file in [format!("{A}_n"), B.into(), C.into()] {
+            paint(&d.path().join(format!("{file}.png")), [128, 128, 255]);
+        }
+        let mut m = cape_project(d.path(), &[]);
+        for file in [B, C] {
+            m.decide(&format!("{file}.png"), Answer::Subtype(Subtype::PbrAlbedo));
+        }
+        settle(&mut m);
+        let gate = if named { "textures/a/trim" } else { A };
+        if named {
+            m.rename_set(A, gate).unwrap();
+            settle(&mut m);
+            m.set_json_value(C, "specular_level", Some(json!(0.5)));
+        }
+        m.set_skip_also(gate, true);
+        m.reorder_set(C, 0);
+        m.reorder_set(gate, 0);
+        settle(&mut m);
+        m.save().unwrap();
+        let first = (sets_text(&m), saved_order(&m), skipped(&m));
+        assert_eq!(first.1.len(), 3, "premise: {first:?}");
+        let pair = |a: &str, b: &str| (format!("{a}.png"), format!("{b}.png"));
+        let files = [
+            pair(&format!("{A}_n"), &format!("{P}_n")),
+            pair(B, P),
+            pair(C, A),
+        ];
+        assert!(read_as(&mut m, &files), "{}", m.status_line);
+        let what = format!("named {named}, renamed: {}", sets_text(&m));
+        once_each(&saved_order(&m), &what);
+        assert_eq!(saved_order(&m).len(), 3, "{what}");
+        assert_eq!(skipped(&m), first.2, "{what}");
+        one_entry_per_id(&m, &what);
+        let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
+        assert!(m.clear_input_alias(&keys), "{}", m.status_line);
+        settle(&mut m);
+        m.save().unwrap();
+        m.reload_documents();
+        settle(&mut m);
+        assert_eq!(
+            (sets_text(&m), saved_order(&m), skipped(&m)),
+            first,
+            "named {named}"
+        );
+    }
+}
+
+/// A set without settings that joins a set which stays is displaced too: what another window then saves under its id is
+/// asked about, before either file is written.
+#[test]
+fn a_set_that_joins_a_staying_one_asks_about_its_old_id() {
+    let d = tempfile::tempdir().unwrap();
+    for file in [format!("{WALL}.png"), format!("{GATE}_n.png")] {
+        paint(&d.path().join(file), [128, 128, 255]);
+    }
+    let mut m = cape_project(d.path(), &[]);
+    m.decide(&format!("{WALL}.png"), Answer::Subtype(Subtype::PbrAlbedo));
+    settle(&mut m);
+    m.save().unwrap();
+    let files = pairs_of(&[(GATE, "_n", WALL)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    asks_about(&mut m, GATE);
+}
+
+/// Two sets without a diffuse merged, saved and taken back: the saved names know the merged id.
+#[test]
+fn a_taken_back_merge_without_a_winner_asks_about_the_merged_id() {
+    const A: &str = "textures/a/aaa";
+    const B: &str = "textures/a/bbb";
+    const X: &str = "textures/a/x";
+    let d = tempfile::tempdir().unwrap();
+    for file in [format!("{A}_n.png"), format!("{B}_p.png")] {
+        paint(&d.path().join(file), [128, 128, 255]);
+    }
+    let mut m = cape_project(d.path(), &[]);
+    m.save().unwrap();
+    let files = pairs_of(&[(A, "_n", X), (B, "_p", X)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    m.save().unwrap();
+    while !m.project.as_ref().unwrap().read_as_all().is_empty() {
+        m.undo();
+        settle(&mut m);
+    }
+    asks_about(&mut m, X);
+}
+
+/// Another window saves a setting of set `id`: the save asks and writes neither file.
+#[track_caller]
+fn asks_about(m: &mut AppModel, id: &str) {
+    let root = m.root.clone().unwrap();
+    let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+    other.set_value(id, "specular_level", Some(json!(0.5)));
+    other.save(false).unwrap();
+    let files = || {
+        ["sdc.toml", "sdc-project.toml"].map(|f| std::fs::read(root.join(f)).unwrap_or_default())
+    };
+    let before = files();
+    assert!(m.save().is_err(), "{id}");
+    assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{id}");
+    assert_eq!(files(), before, "{id}");
 }
