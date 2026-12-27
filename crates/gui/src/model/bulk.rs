@@ -2877,17 +2877,20 @@ impl AppModel {
             label,
             disabled,
         };
-        let in_any = ids.iter().any(|i| self.group_of(i).is_some());
+        // Built once: the open menu asks every frame, over selections of thousands.
+        let groups = self.groups();
+        let of: std::collections::HashMap<String, usize> = (groups.iter().enumerate())
+            .flat_map(|(i, g)| g.sets.iter().map(move |s| (fold_id(s), i)))
+            .collect();
+        let at: Vec<Option<usize>> = ids.iter().map(|i| of.get(&fold_id(i)).copied()).collect();
+        let in_any = at.iter().any(Option::is_some);
         let mut v = vec![entry(
             MenuAction::MoveToGroup,
             "Move to group".into(),
             off.clone(),
         )];
-        v.extend(self.groups().into_iter().map(|g| {
-            let all_in = !ids.is_empty()
-                && ids
-                    .iter()
-                    .all(|i| g.sets.iter().any(|s| engine::sets::same_id(s, i)));
+        v.extend(groups.into_iter().enumerate().map(|(n, g)| {
+            let all_in = !at.is_empty() && at.iter().all(|a| *a == Some(n));
             let why = off
                 .clone()
                 .or(all_in.then(|| "already in this group".to_string()));

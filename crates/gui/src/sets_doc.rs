@@ -2293,6 +2293,8 @@ impl SetsDoc {
     /// case) keeps its first table.
     pub fn groups(&self) -> Vec<SetGroup> {
         let mut out: Vec<SetGroup> = vec![];
+        // By `fold_id`, as `same_id` compares: a menu asks for the groups every frame.
+        let (mut names, mut seen) = (HashSet::new(), HashSet::new());
         let tables = self
             .f
             .doc
@@ -2304,17 +2306,12 @@ impl SetsDoc {
             let Some(name) = t.get("name").and_then(Item::as_str) else {
                 continue;
             };
-            if out.iter().any(|g| same_id(&g.name, name)) {
+            if !names.insert(fold_id(name)) {
                 continue;
             }
             // Note HF4: a set is in one group: a hand edit listing it again (here or in a later group) is not read.
-            let mut sets: Vec<String> = vec![];
-            for s in strings(t.get("sets")) {
-                let seen = |l: &[String]| l.iter().any(|x| same_id(x, &s));
-                if !seen(&sets) && !out.iter().any(|g| seen(&g.sets)) {
-                    sets.push(s);
-                }
-            }
+            let mut sets = strings(t.get("sets"));
+            sets.retain(|s| seen.insert(fold_id(s)));
             out.push(SetGroup {
                 name: name.to_string(),
                 sets,

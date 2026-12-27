@@ -141,18 +141,19 @@ impl AppModel {
         let Some(d) = self.sets_doc.as_ref() else {
             return vec![];
         };
-        let views = set_views(self);
-        d.groups()
-            .into_iter()
-            .filter_map(|mut g| {
-                g.sets = views
-                    .iter()
-                    .filter(|v| g.sets.iter().any(|s| same_id(s, &v.id)))
-                    .map(|v| v.id.clone())
-                    .collect();
-                (!g.sets.is_empty()).then_some(g)
-            })
-            .collect()
+        let mut groups = d.groups();
+        // A set is in one group (`SetsDoc::groups`).
+        let mut of: HashMap<String, usize> = HashMap::new();
+        for (i, g) in groups.iter_mut().enumerate() {
+            of.extend(std::mem::take(&mut g.sets).iter().map(|s| (fold_id(s), i)));
+        }
+        for v in super::sets::views(self).iter() {
+            if let Some(&i) = of.get(&fold_id(&v.id)) {
+                groups[i].sets.push(v.id.clone());
+            }
+        }
+        groups.retain(|g| !g.sets.is_empty());
+        groups
     }
 
     /// The group (as `groups` shows it) set `set_id` is in.

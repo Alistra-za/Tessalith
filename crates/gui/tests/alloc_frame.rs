@@ -2465,3 +2465,45 @@ fn cached_export_blocks_with_an_also_tick_do_not_allocate() {
     assert!(std::sync::Arc::ptr_eq(&first, &second), "recomputed");
     assert_eq!(calls, 0, "a cached list allocated");
 }
+
+// Measured 2026-12-27: 2191 and 2341 calls. 2341 * 1.10 = 2575, rounded up to two significant figures.
+const GROUP_MENU_CALLS: u64 = 2_600;
+
+/// The open "Move to group" menu asks for its entries every frame: each set, member and selected id is folded a fixed
+/// number of times, not once per pair.
+#[test]
+fn the_group_menu_entries_fold_each_set_a_few_times() {
+    use sdc_gui::model::{bulk::MenuAction, set_groups::GroupTarget};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), 300);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids[..100], GroupTarget::New("Big".into()))
+        .expect("grouped");
+    assert_eq!(m.groups()[0].sets.len(), 100, "premise");
+    // 50 sets in no group, then every set of the group.
+    for (sel, group_off, none_off) in [(&ids[100..150], false, true), (&ids[..100], true, false)] {
+        m.group_entries(sel); // warm the views
+        let (menu, calls, _) = counted(|| m.group_entries(sel));
+        eprintln!(
+            "group_entries for {} of 300 sets: {calls} allocation calls",
+            sel.len()
+        );
+        let off = |a: MenuAction| {
+            menu.iter()
+                .find(|e| e.action == a)
+                .unwrap()
+                .disabled
+                .is_some()
+        };
+        assert_eq!(off(MenuAction::ToGroup("Big".into())), group_off);
+        assert_eq!(off(MenuAction::ToNoGroup), none_off);
+        assert!(
+            calls <= GROUP_MENU_CALLS,
+            "{calls} calls, budget {GROUP_MENU_CALLS}"
+        );
+    }
+}
