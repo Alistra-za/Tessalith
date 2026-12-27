@@ -946,12 +946,16 @@ fn field_row(
         );
         (v, c.labelled_by(l.id))
     });
+    let resp = match crate::model::fields::cube_idle(p, field) {
+        Some(why) => r.response.on_hover_text(why),
+        None => r.response,
+    };
     if let Some(why) = lock {
-        r.response.on_disabled_hover_text(why);
+        resp.on_disabled_hover_text(why);
     } else if field == "format" && bc5 {
-        r.response.on_hover_text(BC5_DEFAULT_HOVER);
+        resp.on_hover_text(BC5_DEFAULT_HOVER);
     } else if let Some(f) = fallback {
-        r.response.on_hover_ui(|ui| {
+        resp.on_hover_ui(|ui| {
             let to = label_of(&opts, &json!(f.to));
             let st = subtype_label(st);
             let own = format!("The preset has a filter of its own for this type's alpha policy ({})", f.key);
