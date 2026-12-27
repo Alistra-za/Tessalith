@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: the **Failed** and **On its own** pills of the Textures view could count a packed file that their list does not show.
 - Fixed: on a cubemap the **Filter** row offered filters such as Kaiser that a cubemap never uses, without saying so.
 - Fixed: **Edge** was greyed out under the Box filter, so also on every normal and data map, although a texture that is enlarged, for example to a power of two, uses it. Set it to **Clamp** for a texture that doesn't tile.
 - Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.

@@ -163,6 +163,33 @@ struct ListKey {
     sort: SortKey,
 }
 
+/// Note HF1: a packed output of a set whose files are all in no set is listed by no filter and counted by no pill (an
+/// excluded or out-of-scope set's packed outputs are, as its raw maps are).
+fn listable(i: &TextureItem, no_set_sets: &HashSet<String>) -> bool {
+    !(i.kind == ItemKind::Packed
+        && i.set_key
+            .as_deref()
+            .is_some_and(|k| no_set_sets.contains(k)))
+}
+
+// What each pill asks of a listable item; its count and its list both read it.
+fn undecided(m: &AppModel, i: &TextureItem) -> bool {
+    i.status == ItemStatus::NeedsDecision && m.item_in_run(i)
+}
+
+fn warned(m: &AppModel, i: &TextureItem) -> bool {
+    m.item_in_run(i) && item_warned(m, i)
+}
+
+fn failed(i: &TextureItem) -> bool {
+    matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_))
+}
+
+/// "On its own": alone in a one-file set, or in no set, whatever its own set holds (Note HF1).
+fn on_its_own(m: &AppModel, multi: &HashSet<&str>, i: &TextureItem) -> bool {
+    !i.set_key.as_deref().is_some_and(|k| multi.contains(k)) || m.is_no_set(&i.key)
+}
+
 /// Lower is shown first: errors, warnings, undecided, ok (AG4). Warnings and questions count where the pills count them
 /// (Note HF3).
 fn status_rank(m: &AppModel, i: &TextureItem) -> u8 {
@@ -279,15 +306,11 @@ impl AppModel {
             not_in_set: self.not_in_set_count(),
             ..FilterCounts::default()
         };
-        for i in &self.items {
-            // Note HF1: a no-set texture's undecided state and warnings count for nothing.
-            let counts = self.item_in_run(i);
-            c.needs_decision += usize::from(counts && i.status == ItemStatus::NeedsDecision);
-            c.warnings += usize::from(counts && item_warned(self, i));
-            c.failed += usize::from(matches!(
-                i.status,
-                ItemStatus::Failed(_) | ItemStatus::Error(_)
-            ));
+        let no_set_sets = self.no_set_sets();
+        for i in self.items.iter().filter(|i| listable(i, &no_set_sets)) {
+            c.needs_decision += usize::from(undecided(self, i));
+            c.warnings += usize::from(warned(self, i));
+            c.failed += usize::from(failed(i));
             c.helpers += usize::from(i.kind == ItemKind::Helper);
         }
         self.texture_cache.borrow_mut().counts = Some((rev, c));
@@ -349,10 +372,6 @@ impl AppModel {
         let f = &self.filter;
         let multi = self.multi_sets();
         let no_set_sets = self.no_set_sets();
-        // Note HF1: a no-set texture is in no set, whatever its own set holds (its packed output).
-        let in_set = |i: &TextureItem| {
-            i.set_key.as_deref().is_some_and(|k| multi.contains(k)) && !self.is_no_set(&i.key)
-        };
         let mut out: Vec<usize> = self
             .items
             .iter()
@@ -360,21 +379,15 @@ impl AppModel {
             .filter(|(_, i)| {
                 let profile = i.job.as_ref().map(|j| &j.profile);
                 (q.is_empty() || i.key.to_lowercase().contains(&q))
-                    // Note HF1: a packed output of a set whose files are all in no set is not listed (an excluded
-                    // or out-of-scope set's packed outputs are, as its raw maps are).
-                    && !(i.kind == ItemKind::Packed
-                        && i.set_key.as_deref().is_some_and(|k| no_set_sets.contains(k)))
-                    && (!f.needs_decision
-                        || i.status == ItemStatus::NeedsDecision && self.item_in_run(i))
-                    && (!f.warnings
-                        || item_warned(self, i) && self.item_in_run(i))
-                    && (!f.failed
-                        || matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_)))
-                    && (!f.not_in_set || !in_set(i))
+                    && listable(i, &no_set_sets)
+                    && (!f.needs_decision || undecided(self, i))
+                    && (!f.warnings || warned(self, i))
+                    && (!f.failed || failed(i))
+                    && (!f.not_in_set || on_its_own(self, &multi, i))
                     && match f.set {
                         SetFilter::Any => true,
-                        SetFilter::In => in_set(i),
-                        SetFilter::NotIn => !in_set(i),
+                        SetFilter::In => !on_its_own(self, &multi, i),
+                        SetFilter::NotIn => on_its_own(self, &multi, i),
                     }
                     && f.subtype
                         .as_ref()
@@ -425,11 +438,10 @@ impl AppModel {
     /// How many textures the "On its own" filter would show: alone in a one-file set, or in no set.
     pub fn not_in_set_count(&self) -> usize {
         let multi = self.multi_sets();
+        let no_set_sets = self.no_set_sets();
         self.items
             .iter()
-            .filter(|i| {
-                !i.set_key.as_deref().is_some_and(|k| multi.contains(k)) || self.is_no_set(&i.key)
-            })
+            .filter(|i| listable(i, &no_set_sets) && on_its_own(self, &multi, i))
             .count()
     }
 }
