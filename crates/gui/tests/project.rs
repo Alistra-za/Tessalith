@@ -908,3 +908,61 @@ fn a_reset_beside_unusable_text_walks_the_document_no_more_often() {
     assert_eq!(few.0, many.0, "parses");
     assert!(many.1 <= 2 * few.1 + 10, "{few:?} {many:?}");
 }
+
+/// A Save keeps the file's line ends, and the hash it records is that of what it wrote: the next Save sees no change.
+#[test]
+fn a_save_keeps_windows_line_ends() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("sdc.toml");
+    std::fs::write(
+        &path,
+        "target = \"cs\"\r\n\r\n[files.\"a\"]\r\nsubtype = \"normal\"\r\n",
+    )
+    .unwrap();
+    let mut doc = ProjectDoc::open(d.path());
+    doc.set_target(Target::Vanilla);
+    doc.save(false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "target = \"vanilla\"\r\n\r\n[files.\"a\"]\r\nsubtype = \"normal\"\r\n"
+    );
+    doc.set_target(Target::Cs);
+    assert_eq!(doc.save(false), Ok(()));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("\r\n").count(), text.matches('\n').count());
+}
+
+/// Where there was no file, or an empty one, the text is written as it is.
+#[test]
+fn a_save_of_a_new_or_empty_file_ends_its_last_line() {
+    for existing in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("sdc.toml");
+        if existing {
+            std::fs::write(&path, "").unwrap();
+        }
+        let mut doc = ProjectDoc::open(d.path());
+        doc.set_target(Target::Vanilla);
+        doc.save(false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "target = \"vanilla\"\n",
+            "{existing}"
+        );
+    }
+}
+
+/// Note SE2: a mixed file gets the line end that most of its lines have.
+#[test]
+fn a_save_gives_a_mixed_file_the_line_end_of_most_lines() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("sdc.toml");
+    std::fs::write(&path, "# a\r\n# b\ntarget = \"cs\"\r\n").unwrap();
+    let mut doc = ProjectDoc::open(d.path());
+    doc.set_target(Target::Vanilla);
+    doc.save(false).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# a\r\n# b\r\ntarget = \"vanilla\"\r\n"
+    );
+}

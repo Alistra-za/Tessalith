@@ -1,5 +1,6 @@
 //! `sdc.toml` as the GUI edits it (M3a spec §5.3–5.4): format-preserving (`toml_edit`), so comments, ordering and
 //! hand-written tables survive. The GUI owns only `target`, `preset`, `[defaults] encoder.rdo`, `[files.*]` and `[inputs]`.
+use crate::model::presets::written_like;
 use crate::model::{clear_own, deciding};
 use engine::codes::Code;
 use engine::config::{RdoLevel, Target};
@@ -52,6 +53,8 @@ pub(crate) struct TomlFile {
     /// The hash of the bytes last loaded or saved, `None` when there was no file (spec C12): Save replaces the file
     /// only while it still has them.
     pub(crate) disk_sha256: Option<String>,
+    /// The text of the file as last read or written, empty when there was none: Save keeps its line ends.
+    on_disk: String,
     /// The last load couldn't read the file that is there.
     unread: bool,
     pub(crate) dirty: bool,
@@ -104,6 +107,7 @@ impl TomlFile {
         self.disk = SourceStamp::of(&self.path);
         // One read gives the text parsed and the hash Save's claim is bound to.
         let read = std::fs::read(&self.path);
+        self.on_disk = String::new();
         self.disk_sha256 = read.as_deref().ok().map(engine::publish::sha256_hex);
         self.unread = matches!(&read, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
         let text = read.and_then(|b| {
@@ -113,10 +117,13 @@ impl TomlFile {
         match text {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => self.error = Some(format!("{}: {e}", self.path.display())),
-            Ok(text) => match text.parse::<DocumentMut>() {
-                Ok(doc) => self.doc = doc,
-                Err(e) => self.error = Some(format!("{}: {e}", self.path.display())),
-            },
+            Ok(text) => {
+                match text.parse::<DocumentMut>() {
+                    Ok(doc) => self.doc = doc,
+                    Err(e) => self.error = Some(format!("{}: {e}", self.path.display())),
+                }
+                self.on_disk = text;
+            }
         }
         self.saved_text = self.doc.to_string();
         self.baseline_text.clone_from(&self.saved_text);
@@ -247,7 +254,7 @@ impl TomlFile {
     /// The changed-on-disk check (the stamp, a fast pre-check), then `text` published over the file bound to the hash
     /// of the bytes last loaded or saved (spec C12); `force` replaces whatever is there. A file that changed is
     /// `ChangedOnDisk`; a link or an unreadable file is an I/O error naming the reason (FS-C90), as Overwrite would be
-    /// refused again. `text` becomes the saved text.
+    /// refused again. `text` becomes the saved text; the file gets it with its own line ends (Note SE2).
     fn write_text(&mut self, text: String, force: bool) -> Result<(), SaveError> {
         if !force && self.changed_on_disk() {
             return Err(SaveError::ChangedOnDisk);
@@ -257,9 +264,14 @@ impl TomlFile {
             any: force,
             ..Claim::default()
         };
+        // A new or empty file has no line ends to keep, and takes the text whole.
+        let out = match self.on_disk.as_str() {
+            "" => text.clone(),
+            was => written_like(was, &text),
+        };
         // shortcut: FS-T1 R1 - a write to the file after publish's re-check and before its move is replaced (spec
         // §3.7 R1); Windows has no replace-if-unchanged.
-        let (sha256, stamp) = match publish(&self.path, text.as_bytes(), &claim, None) {
+        let (sha256, stamp) = match publish(&self.path, out.as_bytes(), &claim, None) {
             Ok(Outcome::Done { sha256, stamp, .. }) => (sha256, stamp),
             Ok(Outcome::NotWritten(nw))
                 if matches!(
@@ -277,6 +289,7 @@ impl TomlFile {
         self.before_switch = None;
         self.user_dirty = false;
         self.saved_text = text;
+        self.on_disk = out;
         self.disk = stamp.or_else(|| SourceStamp::of(&self.path));
         self.disk_sha256 = Some(sha256);
         Ok(())

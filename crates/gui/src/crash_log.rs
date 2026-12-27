@@ -918,9 +918,12 @@ pub fn set_aside(
     let Some(mut index) = Indexed::load(file) else {
         return vec![];
     };
-    let doc = std::fs::read(file)
-        .ok()
-        .map(|b| engine::publish::sha256_hex(&b));
+    let read = std::fs::read(file).ok();
+    let doc = read.as_deref().map(engine::publish::sha256_hex);
+    // A recovery is written with LF; the document may have Windows line ends.
+    let doc_lf = read
+        .and_then(|b| String::from_utf8(b).ok())
+        .map(|t| engine::publish::sha256_hex(lf(&t).as_bytes()));
     let mut kept = vec![];
     for c in candidates(file, &index.index).0 {
         if offered.is_some_and(|(p, _)| *p == c.path) || written_here(file, &c.path, &c.sha256) {
@@ -928,7 +931,8 @@ pub fn set_aside(
         }
         // The record is the text's, so one the offered file shares stays.
         let shared = offered.is_some_and(|(_, s)| s == c.sha256);
-        if !shared && doc.as_deref() != Some(c.sha256.as_str()) {
+        let held = [&doc, &doc_lf].map(|d| d.as_deref());
+        if !shared && !held.contains(&Some(c.sha256.as_str())) {
             index.record(Op::Drop(c.sha256));
             kept.push(c.path);
             continue;

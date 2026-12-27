@@ -2052,3 +2052,60 @@ fn the_toast_undo_keeps_the_recoveries_that_cannot_be_restored() {
     assert_eq!(kept, [1, 1]);
     drop(index);
 }
+
+/// Both project files with Windows line ends: a Save keeps them, a restart finds nothing changed and offers nothing,
+/// and a crash's text restores and saves the same way.
+#[test]
+fn windows_line_ends_survive_save_restart_and_recovery() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    let sets = root.join("sdc-project.toml");
+    std::fs::write(&file, "target = \"vanilla\"\r\n").unwrap();
+    std::fs::write(&sets, "# mine\r\n[project]\r\n").unwrap();
+    let windows = |p: &Path| {
+        let text = std::fs::read_to_string(p).unwrap();
+        assert_eq!(
+            text.matches("\r\n").count(),
+            text.matches('\n').count(),
+            "{text:?}"
+        );
+        text
+    };
+
+    let mut m = open(root.clone());
+    m.edit_docs("t", None, true, |p, s| {
+        p.set_target(engine::config::Target::Cs);
+        s.set_target_mod(Some(Path::new("a")));
+    });
+    m.save().unwrap();
+    assert!(windows(&file).contains("target = \"cs\""));
+    assert!(windows(&sets).contains("target_mod = \"a\""));
+    assert!(!m.is_dirty());
+
+    let mut m = open(root.clone());
+    assert!(!m.is_dirty() && !restore_toast(&m), "{:?}", warnings(&m));
+    let rec = crash(&file, "target = \"vanilla\"\n");
+    age(&file, 86_400);
+    age(&sets, 86_400);
+    m = open(root);
+    assert!(restore_toast(&m), "{:?}", warnings(&m));
+    m.save().unwrap();
+    assert!(windows(&file).contains("target = \"vanilla\""));
+    assert!(!rec.exists());
+    m.save().unwrap();
+}
+
+/// Note SH3: a recovery that holds the document's text is removed, whatever line ends the document has.
+#[test]
+fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    let rec = crash(&file, "target = \"cs\"\n");
+    age(&rec, 1000);
+    std::fs::write(&file, "target = \"cs\"\r\n").unwrap();
+    let m = open(root);
+    assert!(!m.is_dirty() && !restore_toast(&m));
+    assert!(!rec.exists(), "{:?}", warnings(&m));
+}
