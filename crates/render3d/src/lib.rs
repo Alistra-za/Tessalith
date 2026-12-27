@@ -74,11 +74,12 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_INV_DEST_COLOR, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_COLOR,
     D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC_ALPHA_SAT,
     D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL,
-    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_CULL_BACK, D3D11_CULL_NONE,
-    D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO,
-    D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_QUERY_DESC,
-    D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
+    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_CULL_BACK, D3D11_CULL_MODE,
+    D3D11_CULL_NONE, D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL,
+    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_FLOAT32_MAX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC,
+    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
@@ -315,6 +316,24 @@ struct Moving {
     drawn: Option<(f32, particles::Facing)>,
 }
 
+/// The game draws a decal a little nearer, so it does not fight with the surface it lies on. As captured.
+fn decal_state(gpu: &Gpu, cull: D3D11_CULL_MODE) -> Result<ID3D11RasterizerState, String> {
+    let d = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: cull,
+        FrontCounterClockwise: true.into(),
+        DepthClipEnable: true.into(),
+        DepthBias: -1,
+        SlopeScaledDepthBias: -0.65,
+        ..Default::default()
+    };
+    let mut r = None;
+    // SAFETY: descriptor and out-pointer are locals.
+    unsafe { gpu.device.CreateRasterizerState(&d, Some(&mut r)) }
+        .map_err(|e| gpu.fail("CreateRasterizerState", e))?;
+    r.ok_or_else(|| "no rasterizer state".to_string())
+}
+
 /// A linear sampler by a NIF's clamp mode: bit 0 = V wraps, bit 1 = U wraps.
 fn clamp_sampler(gpu: &Gpu, mode: u32) -> Result<ID3D11SamplerState, String> {
     let address = |wraps| match wraps {
@@ -338,37 +357,17 @@ fn clamp_sampler(gpu: &Gpu, mode: u32) -> Result<ID3D11SamplerState, String> {
     s.ok_or_else(|| "no sampler".to_string())
 }
 
-/// The samplers and the decal rasterizer states of the effects, made with the first of them.
+/// The samplers of the effects, made with the first of them.
 struct EffectStates {
     /// By the shape's clamp mode: bit 0 = V wraps, bit 1 = U wraps.
     samplers: [ID3D11SamplerState; 4],
-    /// No culling, then back faces culled.
-    decal: [ID3D11RasterizerState; 2],
 }
 
 impl EffectStates {
     fn new(gpu: &Gpu) -> Result<EffectStates, String> {
         let sampler = |mode| clamp_sampler(gpu, mode);
-        let decal = |cull| {
-            let d = D3D11_RASTERIZER_DESC {
-                FillMode: D3D11_FILL_SOLID,
-                CullMode: cull,
-                FrontCounterClockwise: true.into(),
-                DepthClipEnable: true.into(),
-                // As captured.
-                DepthBias: -1,
-                SlopeScaledDepthBias: -0.65,
-                ..Default::default()
-            };
-            let mut r = None;
-            // SAFETY: descriptor and out-pointer are locals.
-            unsafe { gpu.device.CreateRasterizerState(&d, Some(&mut r)) }
-                .map_err(|e| gpu.fail("CreateRasterizerState", e))?;
-            r.ok_or_else(|| "no rasterizer state".to_string())
-        };
         Ok(EffectStates {
             samplers: [sampler(0)?, sampler(1)?, sampler(2)?, sampler(3)?],
-            decal: [decal(D3D11_CULL_NONE)?, decal(D3D11_CULL_BACK)?],
         })
     }
 }
@@ -634,6 +633,8 @@ pub struct Renderer {
     raster: ID3D11RasterizerState,
     /// Same as `raster` with back-face culling (a shape without Double_Sided).
     raster_back: ID3D11RasterizerState,
+    /// No culling, then back faces culled.
+    decals: [ID3D11RasterizerState; 2],
     /// Depth-stencil states indexed `z_test | z_write << 1`.
     depth_states: [ID3D11DepthStencilState; 4],
     /// Blend states by (src, dst) AlphaFunction, made on first use.
@@ -870,6 +871,10 @@ impl Renderer {
         unsafe { gpu.device.CreateQuery(&qd, Some(&mut q)) }
             .map_err(|e| format!("CreateQuery: {e}"))?;
         let query = q.ok_or("no event query")?;
+        let decals = [
+            decal_state(&gpu, D3D11_CULL_NONE)?,
+            decal_state(&gpu, D3D11_CULL_BACK)?,
+        ];
         let clamped = [
             clamp_sampler(&gpu, 0)?,
             clamp_sampler(&gpu, 1)?,
@@ -957,6 +962,7 @@ impl Renderer {
             scene_shapes: None,
             sampler: s.ok_or("no sampler")?,
             clamped,
+            decals,
             raster: r.ok_or("no rasterizer state")?,
             raster_back: rb.ok_or("no rasterizer state")?,
             depth_states,
@@ -3907,7 +3913,7 @@ impl Renderer {
                                 );
                             }
                             ctx.RSSetState(match (effect::is_decal(&e.parsed), s.pipe.cull_back) {
-                                (true, back) => &states.decal[usize::from(back)],
+                                (true, back) => &self.decals[usize::from(back)],
                                 (false, true) => &self.raster_back,
                                 (false, false) => &self.raster,
                             });
@@ -4004,10 +4010,10 @@ impl Renderer {
                             );
                         }
                     }
-                    ctx.RSSetState(if s.pipe.cull_back {
-                        &self.raster_back
-                    } else {
-                        &self.raster
+                    ctx.RSSetState(match (s.pipe.decal, s.pipe.cull_back) {
+                        (true, back) => &self.decals[usize::from(back)],
+                        (false, true) => &self.raster_back,
+                        (false, false) => &self.raster,
                     });
                     ctx.OMSetDepthStencilState(
                         &self.depth_states[s.pipe.z_test as usize | (s.pipe.z_write as usize) << 1],

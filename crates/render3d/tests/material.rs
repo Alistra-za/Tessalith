@@ -520,6 +520,7 @@ fn pipe_reads_alpha_and_shader_flags() {
             z_test: true,
             z_write: true,
             clamp: 3,
+            decal: false,
         }
     );
     m.slsf2 |= 1 << 4; // Double_Sided

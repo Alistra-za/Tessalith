@@ -17,6 +17,7 @@
 - Fixed: in the skin card, a picked map that the mesh also uses as a texture could be drawn with the wrong colour space, in either place.
 - Fixed: one shape with an enormous position or scale left the whole 3D view empty. It is now left out, with a note.
 - Fixed: the 3D view repeated every texture past its edge, whatever the shape's *Texture wrap* said.
+- Fixed: in the 3D view a see-through decal, such as dirt or moss, could flicker or vanish against the surface under it.
 - Fixed: after a passing failure to build a shader, the 3D view could leave shapes out until the next edit or, in one case, until Tessalith was closed.
 - Fixed: the 3D view left out most leaves of trees and bushes that sway in the wind (the *Tree Anim* flag).
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.

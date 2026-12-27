@@ -273,3 +273,28 @@ fn a_lighting_shape_samples_by_its_clamp_mode() {
         .unwrap();
     assert_eq!(r.render(&front(0.0), 64, 64).unwrap(), frame(0));
 }
+
+/// A blended lighting decal is drawn a little nearer, as effect decals are, so the surface it lies on doesn't hide
+/// it.
+#[test]
+fn a_blended_lighting_decal_is_drawn_over_its_surface() {
+    let base = flat_card(0, [1.0, 0.0, 0.0], 0.0);
+    let over = |slsf1: u32| {
+        // Just behind the surface: what rounding does to a decal in the same plane.
+        let mut s = flat_card(1, [0.0, 1.0, 0.0], -0.05);
+        s.material.slsf1 |= slsf1;
+        s.material.alpha = Some(nif::props::Alpha {
+            flags: 0x00ED, // blend on, SrcAlpha / InvSrcAlpha
+            threshold: 0,
+        });
+        s
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let green = |slsf1| {
+        let (mut r, _) = loaded(cache.path(), vec![base.clone(), over(slsf1)], None);
+        common::channel(&r.render(&front(1.2), 128, 128).unwrap(), 1)
+    };
+    let (plain, decal, dynamic) = (green(0), green(1 << 26), green(1 << 27));
+    assert!(decal > plain + 10_000, "decal {decal}, plain {plain}");
+    assert_eq!(dynamic, decal);
+}

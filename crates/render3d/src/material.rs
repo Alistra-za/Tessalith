@@ -618,6 +618,8 @@ pub struct Pipe {
     pub z_write: bool,
     /// The NIF's texture clamp mode for the slot textures: bit 0 = V wraps, bit 1 = U wraps.
     pub clamp: u8,
+    /// A blended decal (SLSF1.26, .27): drawn a little nearer, as the effect decals are.
+    pub decal: bool,
 }
 
 impl Pipe {
@@ -629,6 +631,7 @@ impl Pipe {
         z_test: true,
         z_write: true,
         clamp: 3,
+        decal: false,
     };
 }
 
@@ -681,5 +684,7 @@ pub fn pipe(m: &MaterialState) -> Pipe {
         z_test: m.slsf1 & (1 << 31) != 0,
         z_write: m.slsf2 & 1 != 0,
         clamp: (m.params.texture_clamp_mode & 3) as u8,
+        // The bias was captured with the blended decals; a test-only one may draw with the opaque shapes.
+        decal: blend.is_some() && m.slsf1 & (3 << 26) != 0,
     }
 }
