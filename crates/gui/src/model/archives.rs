@@ -895,6 +895,16 @@ fn question_row_of(f: &ForeignFile) -> QuestionRow {
 
 pub use vfs::fmt::local_date_time;
 
+/// The sizes of the files `range`, read one at a time; `None` once the reader is told to stop.
+fn size_block(
+    range: std::ops::Range<usize>,
+    stopped: &dyn Fn() -> bool,
+    read: impl FnMut(usize) -> SizeCell,
+) -> Option<Vec<SizeCell>> {
+    let mut read = read;
+    range.map(|i| (!stopped()).then(|| read(i))).collect()
+}
+
 /// One extract as it was asked for; a retry replays this, never the page's current state.
 #[derive(Clone)]
 pub struct ExtractRequest {
@@ -2064,12 +2074,13 @@ impl ArchivesModel {
                 if stopped() {
                     return;
                 }
-                let cells = (start..(start + SIZES_BLOCK).min(n))
-                    .map(|i| match archive.sizes(i) {
-                        Ok(s) => SizeCell::Ready(s),
-                        Err(_) => SizeCell::Failed,
-                    })
-                    .collect();
+                let end = (start + SIZES_BLOCK).min(n);
+                let Some(cells) = size_block(start..end, &stopped, |i| match archive.sizes(i) {
+                    Ok(s) => SizeCell::Ready(s),
+                    Err(_) => SizeCell::Failed,
+                }) else {
+                    return;
+                };
                 if !send(Msg::Sizes { start, cells }) {
                     return;
                 }
@@ -4191,6 +4202,22 @@ mod survey_rows_tests {
         tx.send(SurveyMsg::Done(Ok(Survey::default()))).unwrap();
         m.poll();
         assert_eq!(m.rows_built(), built + 1, "a result rebuilds the rows once");
+    }
+}
+
+#[cfg(test)]
+mod size_block_tests {
+    use super::*;
+
+    /// Q107: Pack and Create join a stopped reader on the window's thread, so it reads no file once told to stop.
+    #[test]
+    fn a_stopped_reader_reads_no_further_file() {
+        let read = std::cell::Cell::new(0);
+        let cells = size_block(0..SIZES_BLOCK, &|| read.get() >= 3, |_| {
+            read.set(read.get() + 1);
+            SizeCell::Failed
+        });
+        assert_eq!((cells, read.get()), (None, 3));
     }
 }
 
