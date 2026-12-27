@@ -610,7 +610,7 @@ fn quaternion(b: &[u8]) -> [f32; 4] {
     let (three, place, minus) = match *b {
         [a, c, d, e, f] => {
             let all = u64::from_le_bytes([a, c, d, e, f, 0, 0, 0]);
-            // 2047 is measured: 859 numbers of the game's clips that are 0 in the skeleton have it on average.
+            // 2047, not the 2049 of other readers: with it the turns are those of Havok's own code.
             let v = [0, 12, 24].map(|s| (all >> s & 0xFFF) as f32 - 2047.0);
             let v = v.map(|v| v * 0.000_345_436);
             (v, (all >> 36 & 3) as usize, all >> 38 & 1 == 1)

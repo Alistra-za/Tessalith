@@ -234,6 +234,37 @@ fn the_second_block_starts_one_frame_early() {
     near(&c.locals(2.0)[0].translation, &[2.0, 0.0, 0.0], 1e-3);
     let e = with(6, &[walk(0.0), walk(2.0)]).unwrap_err();
     assert!(e.to_string().contains("blocks that don't fit"), "{e}");
+    // Two that start at one place would let a small file ask for much.
+    let mut p = Pack::default();
+    let at = p.spline(4.0, 1, 5, 3, &[walk(0.0), walk(2.0)]);
+    p.array(at + 88, 2, &[0; 8]);
+    let e = clip(&p.bytes()).unwrap_err();
+    assert!(e.to_string().contains("lie in each other"), "{e}");
+}
+
+/// A clip can move numbers beside bones; their bytes lie between.
+#[test]
+fn what_moves_no_bone_is_stepped_over() {
+    let mut b = vec![0, 0b111, 0, 0, 0xFF, 0xFF, 0, 0];
+    b.extend(floats(&[1.0, 2.0, 3.0]));
+    let mut p = Pack::default();
+    let at = p.spline(1.0, 1, 2, 256, &[b]);
+    p.put(at + 28, &2u32.to_le_bytes());
+    let c = clip(&p.bytes()).unwrap();
+    assert_eq!(c.locals(0.0)[0].translation, [1.0, 2.0, 3.0]);
+}
+
+#[test]
+fn each_axis_has_its_own_scale() {
+    let place = Local {
+        translation: [7.0, 8.0, 9.0],
+        rotation: about_z(90.0),
+        scale: [1.0, 2.0, 3.0],
+    };
+    let m = place.matrix().unwrap();
+    near(&m[0], &[0.0, -2.0, 0.0, 7.0], 1e-6);
+    near(&m[1], &[1.0, 0.0, 0.0, 8.0], 1e-6);
+    near(&m[2], &[0.0, 0.0, 3.0, 9.0], 1e-6);
 }
 
 #[test]
@@ -447,7 +478,7 @@ fn real_clips_are_as_havok_has_them() {
             let i = read_transform_interp(&h, &kf, block.interp as usize).unwrap();
             let mut tell = |k: usize, off: f32, t: f32| {
                 keys += 1;
-                if !(off <= worst[k].0) {
+                if off.is_nan() || off > worst[k].0 {
                     worst[k] = (off, format!("{name} at {t}"));
                 }
             };

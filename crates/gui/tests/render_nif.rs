@@ -1084,10 +1084,14 @@ fn a_bone_the_skeleton_lacks_is_named() {
     assert!(why.contains("none of the bones of skeleton.hkx"), "{why}");
 }
 
-/// Root, "Base" 5 to the side below it, and "Door" 5 further.
+/// The scene, "Base" 5 to the side below it, and "Door" 5 further.
 fn nif_skeleton() -> Vec<u8> {
+    chain(["Scene", "BASE", "Door"])
+}
+
+fn chain(names: [&str; 3]) -> Vec<u8> {
     let mut n = builder::Nif::new(100);
-    let names = ["Scene", "BASE", "Door"].map(|s| n.string(s));
+    let names = names.map(|s| if s.is_empty() { -1 } else { n.string(s) });
     let turn = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
     for (i, x) in [0.0, 5.0, 5.0].into_iter().enumerate() {
         let w = scenes::net(names[i]).u32(14).fs(&[x, 0.0, 0.0]).fs(&turn);
@@ -1121,6 +1125,65 @@ fn a_nif_skeleton_beside_it_is_used() {
     assert!(e.text.contains("skeleton.nif"), "{}", e.text);
 }
 
+/// Where the leaf is although something stands in the way: a node above its bone, a bone of the skeleton that is there
+/// twice, nodes without a name, a place that is no number.
+#[test]
+fn a_bone_stands_where_the_skeleton_says() {
+    let (d, file, mut req) = posed();
+    let root = "NPC Root [Root]";
+    let still = |req: &RenderRequest| {
+        let (_out, rows) = pictures(&file, req);
+        (mask(&rows[0].out, RED), rows[0].notes.clone())
+    };
+    let want = still(&req).0;
+    assert!(want.iter().filter(|m| **m).count() > 100);
+    let above = nif::nodes::NewNode {
+        kind: "NiNode",
+        name: b"Hinge",
+        under: b"",
+        at: [6.0, 0.0, 0.0],
+        holds: &[b"Door"],
+    };
+    let above = nif::nodes::add_node(&scenes::door(&[], true), &above).unwrap();
+    std::fs::write(&file, above.bytes).unwrap();
+    assert!(still(&req).0 == want, "a node above");
+    std::fs::write(&file, scenes::door(&[], true)).unwrap();
+
+    let twice = [(root, -1, 0.0), ("Door", 0, 10.0), ("door", 0, 90.0)];
+    put(d.path(), "skeleton.hkx", &skeleton(&twice));
+    assert!(still(&req).0 == want, "twice");
+
+    // The root of the .nif is the scene; two bones without a name are two.
+    let nameless = chain(["", "", ""]);
+    put(
+        d.path(),
+        "skeleton.hkx",
+        &skeleton(&[(root, -1, 0.0), ("Door", 0, 10.0)]),
+    );
+    put(d.path(), "skeleton.nif", &nameless);
+    let (now, notes) = still(&req);
+    assert!(now == want && notes[0].contains("2 more"), "{notes:?}");
+    std::fs::remove_file(d.path().join("skeleton.nif")).unwrap();
+
+    // The camera holds a clip that moves nothing.
+    let hold = |door: [f32; 10]| {
+        let mut p = hkx::Pack::default();
+        let clip = p.plain(1.0, 2, &[at_x(0.0), door]);
+        p.binding(clip, &[], 0);
+        put(d.path(), "open.hkx", &p.bytes());
+    };
+    hold(at_x(10.0));
+    req.at = vec![0.0, 1.0];
+    let want = still(&req).0;
+    let mut nowhere = at_x(0.0);
+    nowhere[4] = f32::NAN;
+    hold(nowhere);
+    let (now, notes) = still(&req);
+    assert!(now == want, "no number");
+    let told: Vec<_> = notes.iter().filter(|n| n.contains("no number")).collect();
+    assert!(told.len() == 1 && told[0].ends_with(": Door"), "{notes:?}");
+}
+
 /// Both files, and the .nif that belongs to them, from an archive by its name and from the load order.
 #[test]
 fn a_pose_in_an_archive() {
@@ -1147,13 +1210,14 @@ fn a_pose_in_an_archive() {
     req.skeleton = at(inside, "skeleton.hkx");
     ran(&req);
 
-    // The .nif is in another mod than the .hkx.
+    // The .nif is in a higher mod than the .hkx, whose own is never read.
     let data = tempfile::tempdir().unwrap();
-    put(data.path(), "a/meshes/actors/x/skeleton.hkx", &hkx);
-    put(data.path(), "a/meshes/actors/x/run.hkx", &clip);
+    put(data.path(), "b/meshes/actors/x/skeleton.hkx", &hkx);
+    put(data.path(), "b/meshes/actors/x/run.hkx", &clip);
+    put(data.path(), "b/meshes/actors/x/skeleton.nif", b"nothing");
     put(
         data.path(),
-        "b/meshes/actors/x/skeleton.nif",
+        "a/meshes/actors/x/skeleton.nif",
         &nif_skeleton(),
     );
     req.lookup.data = vec![data.path().join("a"), data.path().join("b")];
