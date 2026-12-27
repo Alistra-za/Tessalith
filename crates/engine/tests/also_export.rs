@@ -4175,3 +4175,21 @@ fn a_set_refused_for_its_key_is_not_derived() {
         }
     }
 }
+
+/// `--on-existing skip` keeps what the export before it wrote, on purpose: no file gets the not-written note.
+#[test]
+fn outputs_kept_by_on_existing_skip_get_no_note() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        cup(m);
+    });
+    also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let mut req = request(&m, &loc);
+    req.on_existing = OnExisting::Skip;
+    let s = also(req, &spec(&loc, BOTH)).0.unwrap();
+    assert_eq!(s.combined().converted, 0, "{s:#?}");
+    let noted: Vec<_> = (s.notes.iter())
+        .filter(|n| n.ends_with(NOT_WRITTEN))
+        .collect();
+    assert!(noted.is_empty(), "{noted:#?}");
+}

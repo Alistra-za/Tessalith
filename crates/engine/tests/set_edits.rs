@@ -704,3 +704,42 @@ fn a_set_takes_edits_and_packed_paths(root: &Path) {
         "{packed:?}"
     );
 }
+
+/// HF2: every file a no-set key names is in no set, so none of them is written.
+#[test]
+fn a_no_set_key_that_names_two_files_keeps_both_unwritten() {
+    let d = fixture();
+    let r = d.path().join("in");
+    rgb(&r, "stone/rock.png", [90, 60, 30]);
+    rgb(&r, "stone/rock.tga", [60, 90, 30]);
+    rgb(&r, "stone/rock_n.png", [128, 128, 255]);
+    let mut q = req(&d);
+    q.set_edits = vec![SetEdit::NoSet {
+        file: "stone/rock".into(),
+    }];
+    q.accept = AcceptSuggestions::High;
+    assert!(written(q.clone(), "stone/rock.png").is_empty());
+    assert!(written(q.clone(), "stone/rock.tga").is_empty());
+    assert!(!written(q, "stone/rock_n.png").is_empty(), "guard");
+}
+
+/// HF2: a set whose files are all out by `no_set` writes nothing, so its recipe holds no packed output's path.
+#[test]
+fn a_no_set_recipe_does_not_block_another_packed_path() {
+    let d = fixture();
+    // A kept DDS twin of the AO map: the key names both, and each gets a set of its own.
+    std::fs::write(d.path().join("in/stone/stone_ao.dds"), b"kept").unwrap();
+    let mut q = req(&d);
+    q.set_edits = vec![SetEdit::NoSet {
+        file: "stone/stone_ao".into(),
+    }];
+    let key = OutputKey::Packed {
+        set: "stone/stone".into(),
+        suffix: "rmaos".into(),
+    };
+    q.output_paths.insert(key, "stone/stone_rmaos.dds".into());
+    assert_eq!(
+        written(q, "stone/stone_roughness.png"),
+        ["stone/stone_rmaos.dds"]
+    );
+}
