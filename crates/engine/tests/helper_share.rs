@@ -719,3 +719,36 @@ fn an_output_path_keeps_the_packed_files_key() {
         assert!(unmatched.is_empty(), "{packed_to}: {unmatched:#?}");
     }
 }
+
+/// Note FQ1: a borrower's packed file that loses its path ends the shared map too, though the lender, which packs it
+/// as well, is not exported.
+#[test]
+fn a_refused_borrowers_shared_map_ends_once() {
+    let d = fixture(AB);
+    let mut r = request(&d, vec![s()], &[]);
+    r.accept = engine::policy::AcceptSuggestions::High;
+    let b = engine::sets::set_key(&r.output_root, "textures/b/stone");
+    r.write_only = Some(BTreeSet::from([b]));
+    let key = engine::sets::OutputKey::File("textures/b/stone.png".into());
+    r.output_paths
+        .insert(key, "textures/b/stone_rmaos.dds".into());
+    r.dry_run = true;
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let p = engine.plan(r, &rep, &cancel).unwrap();
+    engine.run(p, &rep, &cancel).unwrap();
+    let ends: Vec<_> = (sink.take().into_iter())
+        .filter(|e| (e.path.as_deref()).is_some_and(|p| p.ends_with("/rock_ao.png")))
+        .filter(|e| {
+            matches!(
+                e.kind,
+                EventKind::FileSkipped { .. }
+                    | EventKind::FileFailed { .. }
+                    | EventKind::FileDone { .. }
+            )
+        })
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(ends.len(), 1, "{ends:#?}");
+}

@@ -95,6 +95,32 @@ fn run(req: BatchRequest) -> BatchSummary {
 
 const A: &str = "in/textures/pbr/a";
 
+/// Note FQ1: each of `names` ends exactly once in the stream of `req`, planned and run dry.
+fn each_ends_once(mut req: BatchRequest, names: &[String]) {
+    req.dry_run = true;
+    let sink = Arc::new(engine::events::VecSink::default());
+    let rep = Reporter::new(sink.clone(), "b");
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    engine.run(plan, &rep, &cancel).unwrap();
+    let ev = sink.take();
+    for name in names {
+        let ends: Vec<_> = (ev.iter())
+            .filter(|e| (e.path.as_deref()).is_some_and(|p| p.ends_with(&format!("/{name}"))))
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::FileSkipped { .. }
+                        | EventKind::FileFailed { .. }
+                        | EventKind::FileDone { .. }
+                )
+            })
+            .map(|e| &e.kind)
+            .collect();
+        assert_eq!(ends.len(), 1, "{name}: {ends:#?}");
+    }
+}
+
 #[test]
 fn a_broken_source_lists_the_recipe_and_its_other_maps() {
     let d = tempfile::tempdir().unwrap();
@@ -149,7 +175,7 @@ fn a_failed_recipe_is_listed_beside_a_prepacked_file() {
 }
 
 /// A pre-packed image can be a source of the failed recipe and keep its own job (Note CO103): it is converted, so it is
-/// not listed, although the event stream also ends it as not converted.
+/// neither listed nor ended as not converted (Note FQ1).
 #[test]
 fn a_prepacked_source_that_is_converted_is_not_listed() {
     let d = tempfile::tempdir().unwrap();
@@ -159,10 +185,27 @@ fn a_prepacked_source_that_is_converted_is_not_listed() {
     // A white B holds no AO: the generated one fills it.
     png(&a.join("iron_rmaos.png"), 16, 16, [128, 0, 255, 90]);
     std::fs::write(a.join("iron_ao_generated.png"), b"no image").unwrap();
-    let p = plan(request(d.path()));
+    let sink = Arc::new(engine::events::VecSink::default());
+    let rep = Reporter::new(sink.clone(), "b");
+    let engine = Engine::new().unwrap();
+    let p = engine
+        .plan(request(d.path()), &rep, &CancelToken::default())
+        .unwrap();
+    let read = sink.take().into_iter().any(|e| match e.kind {
+        EventKind::SetResolved { recipes, .. } => {
+            (recipes.iter()).any(|r| r.channels.iter().any(|c| c.contains("iron_rmaos.png")))
+        }
+        _ => false,
+    });
     assert!(
-        p.skipped.iter().any(|s| s.path.ends_with("iron_rmaos.png")),
+        read,
         "the fixture must read the pre-packed file as a source"
+    );
+    // Its own job ends it.
+    assert!(
+        !p.skipped.iter().any(|s| s.path.ends_with("iron_rmaos.png")),
+        "{:?}",
+        p.skipped
     );
     let s = run_listed(p).unwrap();
     assert_eq!(s.converted, 3);
@@ -193,6 +236,10 @@ fn a_size_mismatch_lists_every_map_once() {
         want.push(row(LeftOut, &format!("{base}_metallic.png"), "-"));
     }
     want.sort();
+    let maps: Vec<String> = (0..4)
+        .flat_map(|i| ["roughness", "metallic", "ao"].map(|m| format!("iron{i}_{m}.png")))
+        .collect();
+    each_ends_once(request(d.path()), &maps);
     let s = run(request(d.path()));
     assert_eq!(names(&s.unmade), want);
     let left = s.unmade.iter().find(|u| u.why == LeftOut).unwrap();
@@ -219,6 +266,16 @@ fn a_taken_output_path_lists_every_map_once() {
         },
         "textures/pbr/a/iron.dds".into(),
     );
+    let maps = ["roughness", "metallic", "ao"].map(|m| format!("iron_{m}.png"));
+    each_ends_once(req.clone(), &maps);
+    // A map the diffuse's alpha reads too ends with that, and is not said a second time.
+    let toml = "[files.\"textures/pbr/a/iron_ao\"]\nhelper.fills = [\"diffuse.a\", \"rmaos.b\"]\n";
+    let filled = tempfile::tempdir().unwrap();
+    pbr_set(&filled.path().join(A), "iron");
+    std::fs::write(filled.path().join("in/sdc.toml"), toml).unwrap();
+    let mut with_fill = request(filled.path());
+    with_fill.output_paths = req.output_paths.clone();
+    each_ends_once(with_fill, &maps);
     let s = run(req);
     assert_eq!(
         names(&s.unmade),

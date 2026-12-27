@@ -92,23 +92,43 @@ pub struct AlsoSummary {
 
 /// `b`'s counts added to `a`, its lists concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
-    a.converted += b.converted;
-    a.copied += b.copied;
-    a.up_to_date += b.up_to_date;
-    a.checked += b.checked;
-    a.checked_failed += b.checked_failed;
-    a.kept_older_encode += b.kept_older_encode;
-    a.kept_lower_target += b.kept_lower_target;
-    a.skipped += b.skipped;
-    a.skipped_intentional += b.skipped_intentional;
-    a.failed += b.failed;
-    a.validation_failed += b.validation_failed;
-    a.cancelled.extend(b.cancelled.iter().cloned());
-    a.cancelled_to.extend(b.cancelled_to.iter().cloned());
-    a.not_written.extend(b.not_written.iter().cloned());
-    a.unmade.extend(b.unmade.iter().cloned());
-    a.invalid.extend(b.invalid.iter().cloned());
-    a.ready += b.ready;
+    // No `..`: a field added to `BatchSummary` must fail to compile here until it is summed.
+    let BatchSummary {
+        converted,
+        copied,
+        up_to_date,
+        checked,
+        checked_failed,
+        kept_older_encode,
+        kept_lower_target,
+        skipped,
+        skipped_intentional,
+        failed,
+        validation_failed,
+        cancelled,
+        cancelled_to,
+        not_written,
+        unmade,
+        invalid,
+        ready,
+    } = b;
+    a.converted += converted;
+    a.copied += copied;
+    a.up_to_date += up_to_date;
+    a.checked += checked;
+    a.checked_failed += checked_failed;
+    a.kept_older_encode += kept_older_encode;
+    a.kept_lower_target += kept_lower_target;
+    a.skipped += skipped;
+    a.skipped_intentional += skipped_intentional;
+    a.failed += failed;
+    a.validation_failed += validation_failed;
+    a.cancelled.extend(cancelled.iter().cloned());
+    a.cancelled_to.extend(cancelled_to.iter().cloned());
+    a.not_written.extend(not_written.iter().cloned());
+    a.unmade.extend(unmade.iter().cloned());
+    a.invalid.extend(invalid.iter().cloned());
+    a.ready += ready;
 }
 
 impl AlsoSummary {
@@ -670,35 +690,36 @@ fn unread_entry(u: &Unmade) -> String {
     entry.to_owned()
 }
 
-/// P4: the job keys (relative to the phase's folder, lower-cased) a phase wrote or found up to date, copies included.
-/// It is the first sink under the phase's `Reporter`, so the keys are not yet prefixed.
+/// P4: the files (keys relative to the phase's folder, as the walk makes them) a phase wrote, found up to date or
+/// kept under `--on-existing skip`, copies included. It is the first sink under the phase's `Reporter`.
 struct Recorder {
     inner: Arc<dyn EventSink>,
     keys: Arc<Mutex<BTreeSet<String>>>,
-    /// The output root below the folder (Note HQ1), as an output key; empty for none.
-    prefix: String,
-    /// The folder as an output key: an output outside the output root has a key with its whole path.
-    folder: String,
+    folder: PathBuf,
+    /// The key of each planned job's output, by job key: only the output says where a job writes, as a relative
+    /// folder's spelling can start a job key too. An up-to-date or skip event names the job alone.
+    planned: Mutex<HashMap<String, String>>,
 }
 
 impl EventSink for Recorder {
     fn emit(&self, ev: &EngineEvent) {
-        let done = matches!(
-            ev.kind,
-            EventKind::FileDone { .. }
-                | EventKind::FileSkipped {
-                    kind: SkipKind::UpToDate,
-                    ..
+        if let Some(k) = &ev.job {
+            match &ev.kind {
+                EventKind::FilePlanned { job } => {
+                    let output = output_key(&self.folder, &job.output);
+                    crate::api::lock(&self.planned).insert(k.clone(), output);
                 }
-        );
-        if let (true, Some(k)) = (done, &ev.job) {
-            let whole = k.strip_prefix(&self.folder);
-            let k = match (whole.and_then(|k| k.strip_prefix('/')), &*self.prefix) {
-                (Some(k), _) => k.to_owned(),
-                (None, "") => k.clone(),
-                (None, p) => format!("{p}/{k}"),
-            };
-            crate::api::lock(&self.keys).insert(k);
+                EventKind::FileDone { .. }
+                | EventKind::FileSkipped {
+                    kind: SkipKind::UpToDate | SkipKind::OnExistingSkip,
+                    ..
+                } => {
+                    if let Some(output) = crate::api::lock(&self.planned).get(k) {
+                        crate::api::lock(&self.keys).insert(output.clone());
+                    }
+                }
+                _ => {}
+            }
         }
         self.inner.emit(ev);
     }
@@ -1272,24 +1293,13 @@ pub fn start_also_listed(
     refuse_plan_only(req)?;
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = req.dry_run;
-    // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
     let folders = folders(spec, &project_name(&req.inputs)?);
-    let key = |p: &Path| output_key(Path::new(""), p);
-    let prefix = match req.inputs.first().filter(|p| p.is_dir()) {
-        // The PBR folder's, which the other two share (they sit beside it).
-        Some(root) => key(&crate::discover::root_prefix(
-            root,
-            &folders[0],
-            &req.own_exports,
-        )),
-        None => String::new(),
-    };
     let recorder = |i: usize, inner: Arc<dyn EventSink>| -> Arc<dyn EventSink> {
         Arc::new(Recorder {
             inner,
             keys: keys[i].clone(),
-            prefix: prefix.clone(),
-            folder: key(&folders[i]),
+            folder: folders[i].clone(),
+            planned: Mutex::default(),
         })
     };
     // The PBR phase's reporter; the later phases' batch-level warnings go out under its batch.
