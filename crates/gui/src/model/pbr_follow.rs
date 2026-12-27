@@ -8,16 +8,54 @@
 //! changes but nothing propagates: there would be no way to find the members again to revert them.
 use super::fields::PACKED_TYPE;
 use super::items::Decision;
-use super::sets::{is_pbr_diffuse, locked_items, views, SetView, SlotFill, SlotKind};
+use super::sets::{is_pbr_diffuse, locked_items, views, SetView, SlotFill, SlotKind, PLAN_AGAIN};
 use super::AppModel;
+use crate::project::ProjectDoc;
 use engine::config::{PackRecipe, RawMap, Subtype};
 use engine::presets::Provenance;
 use engine::shader::Shader;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 const TYPE_WAITS: &str = "The set's packed output is still being planned after your last change. Set the type again in a moment.";
+
+/// The `packing.recipe` each packed name's `[files]` entries write, by its lower-cased name without an extension: in the
+/// latest plan request, and in the request of the latest plan that landed.
+#[derive(Default)]
+pub(super) struct RecipesSeen {
+    asked: BTreeMap<String, Value>,
+    landed: BTreeMap<String, Value>,
+}
+
+impl RecipesSeen {
+    /// The latest request's plan landed.
+    pub(super) fn land(&mut self) {
+        self.landed.clone_from(&self.asked);
+    }
+}
+
+/// The value the engine takes: of the entries that name `stem`, with an extension or without, the last in key order.
+fn recipe_of(p: &ProjectDoc, stem: &str) -> Option<Value> {
+    let mut keys = p.spellings(stem);
+    let exts = engine::discover::IMAGE_EXTS.iter();
+    keys.extend(exts.flat_map(|e| p.spellings(&format!("{stem}.{e}"))));
+    keys.sort();
+    keys.iter()
+        .rev()
+        .find_map(|k| p.file_value(k, "packing.recipe"))
+}
+
+/// The recipe a type change to (`new`) or from (`was`) Skin albedo takes the set's `packed` output to, when it has to move.
+fn follow_to(packed: &str, inherited: bool, was: bool, new: bool) -> Option<PackRecipe> {
+    let (from, recipe) = match (was, new) {
+        (false, true) => ("_rmaos", PackRecipe::Rfaos),
+        // An inherited `rfaos` is read before anything written on `_rmaos`: there is nothing to switch.
+        (true, false) if !inherited => ("_rfaos", PackRecipe::Rmaos),
+        _ => return None,
+    };
+    packed.ends_with(from).then_some(recipe)
+}
 
 /// The PBR counterpart of an inferred member sub-type; `None` leaves the member alone (`height` stays `height`, and
 /// `msn` stays `msn`: a model-space normal is not a tangent-space one, Note IA3); `landscape_normal` too (Note JS6,
@@ -44,6 +82,12 @@ pub(super) struct ViewIndex {
     /// The first view that lists the item.
     by_member: HashMap<String, usize>,
     locked: BTreeMap<String, String>,
+}
+
+impl ViewIndex {
+    pub(super) fn of_member(&self, key: &str) -> Option<&SetView> {
+        self.by_member.get(key).map(|&i| &self.views[i])
+    }
 }
 
 /// What a sub-type edit on the Diffuse-slot member does to the rest of its set.
@@ -97,7 +141,7 @@ impl AppModel {
         if let Some((packed, recipe)) = self.packed_recipe_follow(key, new, &|| self.view_index()) {
             self.batch_edit(label, |m| {
                 m.edit_subtype_alone(label, key, new);
-                m.set_packing_recipe(&packed, recipe);
+                m.write_packing_recipe(&packed, recipe);
             });
             return;
         }
@@ -117,22 +161,69 @@ impl AppModel {
                 return Some(why);
             }
         }
-        // The follow reads the planned packed output, which a recipe edit still being planned may rename: the plan can say
-        // Skin albedo of a diffuse that is no longer one.
         let skin = |st: Subtype| st == Subtype::SkinAlbedo;
         let was =
             (self.item(key).and_then(|i| i.job.as_ref())).is_some_and(|j| skin(j.profile.subtype));
-        if new.is_some_and(|n| skin(n) || was)
-            && self.applied_seq < self.recipe_edit
-            && self.lead_packed(key, index).is_some()
-        {
-            return Some(TYPE_WAITS.into());
+        let new = new?;
+        // Only a plan that is not the documents' own can name the packed output by a recipe they no longer write.
+        let behind = self.batch || self.applied_seq < self.edit_seq || self.plan_failed;
+        if was == skin(new) && !behind {
+            return None;
         }
-        let (packed, recipe) = self.packed_recipe_follow(key, new, index)?;
+        let (packed, inherited) = self.lead_packed(key, index)?;
+        if behind && self.recipe_unplanned(&packed, skin(new) || was) {
+            let why = if self.plan_failed {
+                PLAN_AGAIN
+            } else {
+                TYPE_WAITS
+            };
+            return Some(why.into());
+        }
+        let recipe = follow_to(&packed, inherited, was, skin(new))?;
         self.recipe_off(&packed, recipe)
     }
 
-    /// The set's packed output key and its new recipe when its Diffuse-slot member `key` moves onto `skin_albedo`
+    /// Whether ``[files]`` writes a ``packing.recipe`` for the set of ``packed`` that the landed plan was not made from, on a
+    /// type change that moves to or from Skin albedo (``skin``) or where either side writes ``rfaos``.
+    fn recipe_unplanned(&self, packed: &str, skin: bool) -> bool {
+        let Some(p) = &self.project else {
+            return false;
+        };
+        let base = (packed.strip_suffix("_rmaos"))
+            .or_else(|| packed.strip_suffix("_rfaos"))
+            .unwrap_or(packed)
+            .to_lowercase();
+        let rfaos = Some(json!("rfaos"));
+        let sides = ["rfaos", "rmaos"].map(|s| {
+            let stem = format!("{base}_{s}");
+            let landed = self.recipes_seen.landed.get(&stem).cloned();
+            (recipe_of(p, &stem), landed)
+        });
+        sides.iter().any(|(now, then)| now != then)
+            && (skin || sides.iter().any(|(a, b)| *a == rfaos || *b == rfaos))
+    }
+
+    /// The recipe of each packed name that ``[files]`` writes in the request just sent ([``RecipesSeen``]).
+    pub(super) fn recipes_asked(&mut self) {
+        let Some(p) = &self.project else {
+            return;
+        };
+        let written = self.plan_files.iter();
+        let stems = written
+            .filter(|(_, v)| v.pointer("/packing/recipe").is_some())
+            .map(|(k, _)| {
+                let k = k.to_lowercase();
+                match k.rsplit_once('.') {
+                    Some((stem, ext)) if engine::discover::IMAGE_EXTS.contains(&ext) => stem.into(),
+                    _ => k,
+                }
+            });
+        self.recipes_seen.asked = stems
+            .filter_map(|s: String| recipe_of(p, &s).map(|v| (s, v)))
+            .collect();
+    }
+
+    /// The set's packed output and its new recipe when its Diffuse-slot member `key` moves onto `skin_albedo`
     /// (`_rmaos` to RFAOS) or off it to another sub-type (`_rfaos` to RMAOS). A reset (`None`) changes nothing: it
     /// falls back to the engine's suggestion, which is `skin_albedo` again while the set packs `_rfaos`.
     fn packed_recipe_follow(
@@ -142,20 +233,16 @@ impl AppModel {
         index: &dyn Fn() -> Arc<ViewIndex>,
     ) -> Option<(String, PackRecipe)> {
         let (was, new) = (self.item(key)?.job.as_ref()?.profile.subtype, new?);
-        let (from, recipe) = match (was == Subtype::SkinAlbedo, new == Subtype::SkinAlbedo) {
-            (false, true) => ("_rmaos", PackRecipe::Rfaos),
-            (true, false) => ("_rfaos", PackRecipe::Rmaos),
-            _ => return None,
-        };
-        let item = self.lead_packed(key, index)?;
-        // An inherited `rfaos` is read before anything written on `_rmaos`: there is nothing to switch.
-        let inherited = || from == "_rfaos" && self.inherits_rfaos(&item);
-        (item.ends_with(from) && !inherited()).then_some((item, recipe))
+        let (was, new) = (was == Subtype::SkinAlbedo, new == Subtype::SkinAlbedo);
+        if was == new {
+            return None;
+        }
+        let (packed, inherited) = self.lead_packed(key, index)?;
+        follow_to(&packed, inherited, was, new).map(|recipe| (packed, recipe))
     }
-
     /// The RMAOS-slot output of the set whose own Diffuse-slot member `key` is, unless a pre-packed image is among its
     /// sources: that keeps its own layout, and the engine reads no recipe then (CO109).
-    fn lead_packed(&self, key: &str, index: &dyn Fn() -> Arc<ViewIndex>) -> Option<String> {
+    fn lead_packed(&self, key: &str, index: &dyn Fn() -> Arc<ViewIndex>) -> Option<(String, bool)> {
         let index = index();
         let leads = |v: &&SetView| {
             #[cfg(feature = "test-hooks")]
@@ -172,7 +259,7 @@ impl AppModel {
             .into_iter()
             .flatten()
             .any(|s| s.role == RawMap::Rmaos);
-        (!pre_packed).then(|| item.clone())
+        (!pre_packed).then(|| (item.clone(), v.rfaos_inherited))
     }
 
     fn edit_subtype_alone(&mut self, label: &str, key: &str, new: Option<Subtype>) {

@@ -69,6 +69,7 @@ fn mixed(dir: &std::path::Path) -> AppModel {
         key: key.into(),
         members: members.iter().map(|n| format!("t/t{n:05}")).collect(),
         recipes: vec![],
+        rfaos_inherited: false,
         pbr: false,
         shader: None,
         warnings: vec![],

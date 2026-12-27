@@ -2167,3 +2167,128 @@ fn a_type_change_waits_for_the_plan_of_a_cleared_recipe() {
     };
     assert_eq!(end(true), end(false));
 }
+
+/// The `_rfaos` table hides where else its recipe comes from: a setting for the packed type alone (C1). The pick then
+/// changes nothing, and the fill stays on the output that is built.
+#[test]
+fn a_subtype_wide_rfaos_under_the_files_entry_keeps_the_fill() {
+    const TOML: &str = "[subtypes.skin_rfaos]\npacking.recipe = \"rfaos\"\n[files.\"m/rock01_rfaos\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 99\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture_with(d.path(), TOML, false);
+    assert_eq!(resolved(&m, DIFFUSE), Subtype::SkinAlbedo, "premise");
+    assert_eq!(channel(&m, RFAOS, "pack.b"), "fill:99", "premise");
+    m.set_field(DIFFUSE, "subtype", json!(Subtype::PbrAlbedo));
+    idle(&mut m);
+    assert_eq!(resolved(&m, DIFFUSE), Subtype::PbrAlbedo);
+    assert_eq!(channel(&m, RFAOS, "pack.b"), "fill:99");
+}
+
+/// A setting for the diffuse's type alone says nothing about the packed output, which switches back with its fill.
+#[test]
+fn an_rfaos_only_the_diffuse_inherits_blocks_nothing() {
+    const TOML: &str = "[subtypes.skin_albedo]\npacking.recipe = \"rfaos\"\n[files.\"m/rock01_rfaos\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 99\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture_with(d.path(), TOML, false);
+    assert_eq!(resolved(&m, DIFFUSE), Subtype::SkinAlbedo, "premise");
+    m.set_field(DIFFUSE, "subtype", json!(Subtype::PbrAlbedo));
+    idle(&mut m);
+    assert_eq!(channel(&m, RMAOS, "pack.b"), "fill:99");
+}
+
+const CONFLICT: &str = "[files.\"m/rock01.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"m/rock01_rfaos\".packing]\nrecipe = \"rfaos\"\n[files.\"m/rock01_rmaos\".packing]\nrecipe = \"rmaos\"\nfill.ao = 99\n";
+
+fn advanced_skin(m: &mut AppModel) {
+    let set = set_id(m);
+    m.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin));
+}
+
+/// Redo restores a recipe the landed plan was not made from, so the wait is read from the documents, not counted (C2).
+#[test]
+fn a_redone_recipe_clear_is_waited_for_like_the_clear() {
+    let end = |at_once: bool| {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("m")).unwrap();
+        grey(&d.path().join("m"), "rock01_metallic.png", 5);
+        let mut m = fixture_with(d.path(), CONFLICT, false);
+        m.clear_packing_recipe(RFAOS);
+        idle(&mut m);
+        m.undo();
+        idle(&mut m);
+        m.redo();
+        if at_once {
+            let before = texts(&m);
+            advanced_skin(&mut m);
+            assert_eq!(texts(&m), before, "nothing on a plan from before the Redo");
+        }
+        idle(&mut m);
+        advanced_skin(&mut m);
+        idle(&mut m);
+        (channel(&m, RFAOS, "pack.b"), texts(&m).0)
+    };
+    let slow = end(false);
+    assert_eq!(slow.0, "fill:99", "premise");
+    assert_eq!(end(true), slow);
+}
+
+/// A pick not planned yet can make the diffuse Skin albedo, so the type it has in the old plan says nothing (I2).
+#[test]
+fn a_type_change_right_after_a_recipe_pick_waits_for_it() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture_with(
+        d.path(),
+        "[files.\"m/rock01.png\"]\nsubtype = \"pbr_albedo\"\n",
+        false,
+    );
+    assert_eq!(m.set_packing_recipe(RMAOS, PackRecipe::Rfaos), None);
+    let before = texts(&m);
+    m.set_field(DIFFUSE, "subtype", json!(Subtype::Diffuse));
+    assert_eq!(texts(&m), before);
+}
+
+/// Only the set whose recipe is not planned yet waits (I2).
+#[test]
+fn an_unplanned_recipe_holds_no_other_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture_with(
+        d.path(),
+        "[files.\"m/rock01_rfaos\"]\npacking.recipe = \"rfaos\"\n",
+        true,
+    );
+    m.clear_packing_recipe(RFAOS);
+    let other = "m/rock02.png";
+    m.set_field(other, "subtype", json!(Subtype::SkinAlbedo));
+    assert_eq!(subtype(&m, other), Some(json!(Subtype::SkinAlbedo)));
+}
+
+/// A plan that failed landed nothing: the change is still refused, and says what has to happen (I2).
+#[test]
+fn after_a_failed_plan_a_type_change_asks_for_a_new_one() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture_with(
+        d.path(),
+        "[files.\"m/rock01_rfaos\"]\npacking.recipe = \"rfaos\"\n",
+        false,
+    );
+    m.hold_plan_results = true;
+    m.clear_packing_recipe(RFAOS);
+    let (_, mut full) = crate::fast_replan::collect(&mut m, 0, 1);
+    let Some(WorkerMsg::Planned { generation, .. }) = full.pop() else {
+        panic!("a full plan")
+    };
+    let failure = PlanFailure {
+        message: "no".into(),
+        exit_code: 3,
+    };
+    m.handle_held(WorkerMsg::Planned {
+        generation,
+        result: Err(failure),
+    });
+    let before = texts(&m);
+    m.set_field(DIFFUSE, "subtype", json!(Subtype::SkinAlbedo));
+    assert_eq!(texts(&m), before);
+    let said = m.messages.entries().last().map(|e| e.text.clone());
+    assert!(said
+        .unwrap_or_default()
+        .contains("The plan must run again first."));
+}

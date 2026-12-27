@@ -508,6 +508,8 @@ pub struct PackPlan {
     /// Note PY4: (set key, helper) → its hand-set packed targets that got no channel in that set, with the reason. The
     /// caller adds them to `FillPlan::skipped_targets`.
     pub skipped_targets: Vec<SkippedTargets>,
+    /// The sets whose `_rfaos` reads `packing.recipe = rfaos` with no `[files]` entry saying so.
+    pub rfaos_inherited: BTreeSet<String>,
 }
 
 /// One entry of [`PackPlan::skipped_targets`].
@@ -1274,6 +1276,7 @@ pub fn plan_packing(
         lost: vec![],
         failed_recipes: vec![],
         skipped_targets: vec![],
+        rfaos_inherited: BTreeSet::new(),
     };
     let mut consumed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut heads = vec![];
@@ -1506,6 +1509,23 @@ pub fn plan_packing(
                     super::ChannelNeed::Opaque,
                 ],
             });
+        }
+        let packed = |r: &&super::Recipe| matches!(r.kind, RecipeKind::Rfaos | RecipeKind::Rmaos);
+        if let Some(r) = (recipes.iter().find(packed)).filter(|_| ctx.target == Target::Cs) {
+            let vin = virtual_input(&members[&r.sources()[0].0].file, RecipeKind::Rfaos);
+            let facts = FileFacts {
+                input: &vin,
+                suffix: Some(RecipeKind::Rfaos.suffix()),
+                alias: None,
+                set,
+                analysis: &pa,
+                info: &pinfo,
+            };
+            let st = RecipeKind::Rfaos.subtype();
+            let left = crate::policy::placeholder_without_file_recipe(ctx, &facts, st);
+            if left.is_ok_and(|p| p.packing.recipe == PackRecipe::Rfaos) {
+                out.rfaos_inherited.insert(set.key.clone());
+            }
         }
         let recipe_note = (recipe_note, recipe_entries);
         heads.push((set, members, recipe_note, recipes, unused));

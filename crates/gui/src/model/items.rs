@@ -170,6 +170,8 @@ pub struct SetItem {
     /// Item keys.
     pub members: Vec<String>,
     pub recipes: Vec<RecipeReport>,
+    /// `Plan::rfaos_inherited` names this set.
+    pub rfaos_inherited: bool,
     pub pbr: bool,
     /// M6: the engine's shader pick and the set's SHADER-* warnings (`SetResolved`).
     pub shader: Option<engine::shader::ShaderPick>,
@@ -644,6 +646,7 @@ impl PlanView {
                     keys.sort();
                     keys.dedup();
                     sets.push(SetItem {
+                        rfaos_inherited: plan.rfaos_inherited.contains(&key),
                         key,
                         members: keys,
                         recipes: recipes.clone(),

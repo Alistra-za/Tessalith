@@ -17,7 +17,6 @@ use engine::discover::is_input_ext;
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
 use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
 use engine::policy::ResolvedJob;
-use engine::presets::Provenance;
 use engine::skeleton::{Regrouped, PACKED_SUFFIXES};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -617,28 +616,6 @@ impl AppModel {
             }
         });
         self.dropped_fills.clear();
-        self.recipe_edit = self.edit_seq;
-    }
-
-    /// Whether a preset, the user config or the project's own values give the set of `packed_key` the recipe `rfaos`,
-    /// which no edit of its `[files]` entries takes away.
-    pub(super) fn inherits_rfaos(&self, packed_key: &str) -> bool {
-        let Some(set) = self.item(packed_key).and_then(|i| i.set_key.as_deref()) else {
-            return false;
-        };
-        let of_set = (self.items.iter()).filter(|i| i.set_key.as_deref() == Some(set));
-        of_set.filter_map(|i| i.job.as_ref()).any(|j| {
-            let inherited = matches!(
-                j.provenance.get("packing.recipe"),
-                Some(
-                    Provenance::Preset(_)
-                        | Provenance::PresetCategory(..)
-                        | Provenance::UserConfig
-                        | Provenance::ProjectConfig
-                )
-            );
-            inherited && j.profile.packing.recipe == PackRecipe::Rfaos
-        })
     }
 
     /// Choose `_rmaos` or `_rfaos` for the set that owns the packed output `packed_key`, as one undo step.
@@ -646,6 +623,21 @@ impl AppModel {
     /// fills never move to a key whose output is not planned (final review I2), so the key a note goes on (`to`) is
     /// always the key of the card shown after the re-plan.
     pub fn set_packing_recipe(&mut self, packed_key: &str, choice: PackRecipe) -> Option<String> {
+        if choice == PackRecipe::Rmaos {
+            let index = self.view_index();
+            if (index.of_member(packed_key)).is_some_and(|v| v.rfaos_inherited) {
+                return Some(RFAOS_INHERITED.to_string());
+            }
+        }
+        self.write_packing_recipe(packed_key, choice)
+    }
+
+    /// [`Self::set_packing_recipe`] for a caller that already knows no inherited `rfaos` stands in the way.
+    pub(super) fn write_packing_recipe(
+        &mut self,
+        packed_key: &str,
+        choice: PackRecipe,
+    ) -> Option<String> {
         let (Some(new), Some((base, current))) = (kind_of(choice), split_packed_key(packed_key))
         else {
             return None;
@@ -655,9 +647,6 @@ impl AppModel {
         }
         if let Some(why) = self.recipe_unbuildable(packed_key, new) {
             return Some(why.to_string());
-        }
-        if new == RecipeKind::Rmaos && self.inherits_rfaos(packed_key) {
-            return Some(RFAOS_INHERITED.to_string());
         }
         let p = self.project.as_ref()?;
         let Switch {
@@ -692,7 +681,6 @@ impl AppModel {
                 dropped.insert(note_key, notes.join("; "));
             }
         });
-        self.recipe_edit = self.edit_seq;
         None
     }
 }
