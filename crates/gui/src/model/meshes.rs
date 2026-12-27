@@ -677,6 +677,8 @@ pub struct MeshesModel {
     /// through `set_nif_export_root`; the NIF export goes there. None: an edit autosaves to the app's folder and its
     /// export is blocked (Note GD5; CI29's `<mods>\sdc NIF Edits` default is gone).
     pub nif_export_root: Option<PathBuf>,
+    /// The project files the skin card has picked, by path: each state a path was seen in (folder, size, time).
+    skin_files: HashMap<String, Vec<(PathBuf, u64, Option<std::time::SystemTime>)>>,
     /// Note GD5: lines for the app's Messages (an export folder change); the app moves them there each frame.
     pub messages: Vec<String>,
     /// Note GD2: the edit panel's Review… was clicked; the app opens Review (`SdcApp::update`).
@@ -837,6 +839,7 @@ impl MeshesModel {
             edit: None,
             doc_badges: HashMap::new(),
             nif_export_root: None,
+            skin_files: HashMap::new(),
             messages: vec![],
             open_review_request: false,
             quick_export_result: None,

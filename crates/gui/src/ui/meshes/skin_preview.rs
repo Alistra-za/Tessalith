@@ -72,7 +72,7 @@ fn row(
 ) -> Option<SkinAct> {
     let mut act = None;
     let shown = match picked {
-        Some(k) => k.strip_prefix(PROJECT_KEY).unwrap_or(k).to_string(),
+        Some(k) => project_rel(k).unwrap_or(k).to_string(),
         None => "Auto".to_string(),
     };
     let block = s.block;
@@ -108,10 +108,15 @@ fn row(
     act
 }
 
+/// A project pick's path under the export folder, from its renderer key.
+fn project_rel(key: &str) -> Option<&str> {
+    key.strip_prefix(PROJECT_KEY)?.split('|').next()
+}
+
 /// The full path in use and where it came from (built only while hovered).
 fn hover(m: &MeshesModel, s: &ShapeView, map: SkinMap, picked: Option<&str>) -> String {
     if let Some(k) = picked {
-        return match k.strip_prefix(PROJECT_KEY) {
+        return match project_rel(k) {
             Some(rel) => format!("Picked from the project: {rel}"),
             None => format!("Picked from the mod list: {k}"),
         };

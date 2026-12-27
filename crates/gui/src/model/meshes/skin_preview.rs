@@ -92,7 +92,7 @@ impl MeshesModel {
     }
 
     /// The renderer key and the file of a pick.
-    fn skin_source(&self, p: &SkinPick) -> Result<(String, FileSource), String> {
+    fn skin_source(&mut self, p: &SkinPick) -> Result<(String, FileSource), String> {
         match p {
             SkinPick::Mod(path) => {
                 let norm = nif::path::canon_texture(path.as_bytes()).norm;
@@ -113,8 +113,25 @@ impl MeshesModel {
                     .nif_export_root
                     .as_ref()
                     .ok_or("No Textures export folder is set")?;
-                let src = FileSource::Loose(root.join(rel.replace('/', "\\")));
-                Ok((format!("{PROJECT_KEY}{rel}"), src))
+                let path = root.join(rel.replace('/', "\\"));
+                // The renderer decodes a key once per load: a file written again, or the same path in another export
+                // folder, gets `|n` behind its key (no file name holds `|`).
+                let meta = std::fs::metadata(&path).ok();
+                let now = (
+                    path.clone(),
+                    meta.as_ref().map_or(0, std::fs::Metadata::len),
+                    meta.and_then(|x| x.modified().ok()),
+                );
+                let seen = self.skin_files.entry(rel.clone()).or_default();
+                let n = seen.iter().position(|s| *s == now).unwrap_or_else(|| {
+                    seen.push(now);
+                    seen.len() - 1
+                });
+                let key = match n {
+                    0 => format!("{PROJECT_KEY}{rel}"),
+                    n => format!("{PROJECT_KEY}{rel}|{n}"),
+                };
+                Ok((key, FileSource::Loose(path)))
             }
         }
     }
