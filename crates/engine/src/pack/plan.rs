@@ -42,6 +42,7 @@ fn other_output(
     outputs: &[(PathBuf, PathBuf, bool)],
     me: usize,
     own: impl Fn(&Path) -> bool,
+    no_set_sets: &BTreeSet<String>,
 ) -> Option<PathBuf> {
     let fold = |p: &Path| slash(p).to_lowercase();
     let want = fold(output);
@@ -50,7 +51,7 @@ fn other_output(
             !matches!(
                 j.status,
                 JobStatus::PackingInput { .. } | JobStatus::Error { .. }
-            )
+            ) && !no_set_sets.contains(&j.set_key)
         })
         .find(|j| fold(&j.output) == want && !own(&j.input))
         .map(|j| j.input.clone())
@@ -499,6 +500,7 @@ pub struct PackPlan {
     /// drops them from their sets, as step 3b does its losers.
     pub gen_replaced: Vec<PathBuf>,
     /// Backlog T17: (set key, recipe, source) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
+    /// While there is one, no `[files]` key is said to match nothing.
     pub lost: Vec<(String, RecipeKind, PathBuf)>,
     /// Note PT: the recipes that failed, were cancelled or were refused, for `Plan::unmade` and never an event. Pass 2 adds
     /// its own.
@@ -560,36 +562,39 @@ pub(crate) fn refuse_key(
     })
 }
 
-/// Backlog T17: a recipe that failed or was cancelled has no job, so its sources besides the one that carries the
-/// `file_failed` would get no terminal event. After pass 2, ends each of `lost` (set key, recipe, source, its output)
-/// as not converted unless a job reads it, or a failure, a cancel or a skip already ends it. Each source ends once.
-pub fn end_lost_sources(
-    lost: &[(String, RecipeKind, PathBuf, PathBuf)],
-    jobs: &[ResolvedJob],
-    failed: &[crate::api::FailedFile],
-    cancelled: &[PathBuf],
-    skipped: &mut Vec<SkippedFile>,
-) {
-    for (set_key, kind, path, output) in lost {
-        let ended = failed.iter().any(|f| &f.path == path)
-            || cancelled.contains(path)
-            || skipped.iter().any(|s| &s.path == path)
-            || jobs.iter().any(|j| {
-                j.pack
-                    .as_ref()
-                    .is_some_and(|p| p.sources.iter().any(|x| &x.path == path))
-            });
-        if ended {
-            continue;
-        }
-        skipped.push(SkippedFile {
-            path: path.clone(),
-            output: output.clone(),
-            set: Some(set_key.clone()),
-            code: Some(Code::DeriveNotConverted),
-            reason: recipe_failed(path, *kind),
-        });
-    }
+/// Backlog T17, Note FQ1: a recipe that failed, was cancelled or was refused has no job, so only the file that carries
+/// its refusal would end. Ends as not converted, once each, every source of `recipes` and every face of a refused cube
+/// (`faces`, each with its set) that `ended`, the files this run ends already, does not hold.
+pub fn end_lost_sources<'a>(
+    recipes: &'a [FailedRecipe],
+    faces: &'a [(String, PathBuf)],
+    files: &'a [InputFile],
+    mut ended: BTreeSet<&'a Path>,
+) -> Vec<SkippedFile> {
+    // Once for them all: a link at the export folder refuses every packed file of a project.
+    let outputs: HashMap<&Path, &PathBuf> = (files.iter())
+        .map(|f| (f.path.as_path(), &f.output))
+        .collect();
+    let sources = recipes
+        .iter()
+        .flat_map(|r| (r.sources.iter()).map(move |p| (&r.set_key, p, Some(r.kind))));
+    let faces = faces.iter().map(|(set, p)| (set, p, None));
+    sources
+        .chain(faces)
+        .filter_map(|(set, path, kind)| {
+            let output = *outputs.get(path.as_path())?;
+            ended.insert(path).then(|| SkippedFile {
+                path: path.clone(),
+                output: output.clone(),
+                set: Some(set.clone()),
+                code: Some(Code::DeriveNotConverted),
+                reason: match kind {
+                    Some(kind) => recipe_failed(path, kind),
+                    None => format!("{} is not converted: its cube was not written", name(path)),
+                },
+            })
+        })
+        .collect()
 }
 /// The analysis pass 1 resolves a packed profile with: the packed image does not exist yet (DECISIONS Note M6).
 /// Pass 1 ignores rules that match on `alpha`, `source_alpha` or `min_bit_depth` (`layered_profile_placeholder`), so its
@@ -1243,7 +1248,7 @@ pub(crate) fn has_fuzz_map(set: &TextureSet) -> bool {
 /// is flat (Note HC1). `output_root` turns set keys into the set ids a fuzz-map message names.
 #[allow(
     clippy::too_many_arguments,
-    reason = "pass 1's inputs, owned separately by the planner (context, sets, files, the jobs edited in place, failed and cancelled paths, skipped, packed_outputs, derive_heights, flat_b, flat_a, fills, output_root)"
+    reason = "pass 1's inputs, owned separately by the planner (context, sets, files, the jobs edited in place, failed and cancelled paths, skipped, packed_outputs, derive_heights, flat_b, flat_a, fills, output_root, no_set_sets)"
 )]
 pub fn plan_packing(
     ctx: &ResolveCtx,
@@ -1254,11 +1259,12 @@ pub fn plan_packing(
     cancelled: &[PathBuf],
     skipped: &mut Vec<SkippedFile>,
     packed_outputs: &BTreeMap<(String, String), PathBuf>,
-    derive_heights: &BTreeSet<(String, PathBuf)>,
+    derive_heights: &BTreeMap<String, BTreeSet<PathBuf>>,
     flat_b: &BTreeSet<PathBuf>,
     flat_a: &BTreeSet<PathBuf>,
     fills: &crate::helper::plan::FillPlan,
     output_root: &Path,
+    no_set_sets: &BTreeSet<String>,
 ) -> PackPlan {
     let (pa, pinfo) = placeholder();
     let mut out = PackPlan {
@@ -1480,7 +1486,10 @@ pub fn plan_packing(
         out.skipped_targets
             .extend((refused.into_iter()).map(|(p, why)| ((set.key.clone(), p), why)));
         if let Some(i) = unused.iter().position(|u| {
-            u.role == RawMap::Height && derive_heights.contains(&(set.key.clone(), u.path.clone()))
+            u.role == RawMap::Height
+                && derive_heights
+                    .get(&set.key)
+                    .is_some_and(|heights| heights.contains(&u.path))
         }) {
             let h = unused.remove(i);
             recipes.push(super::Recipe {
@@ -1515,9 +1524,10 @@ pub fn plan_packing(
             if let Some(p) = packed_outputs.get(&key) {
                 vin.output.clone_from(p);
             }
-            let writes = !sources
-                .iter()
-                .any(|p| failed.contains(p) || cancelled.contains(p))
+            let writes = !no_set_sets.contains(&set.key)
+                && !sources
+                    .iter()
+                    .any(|p| failed.contains(p) || cancelled.contains(p))
                 && pass1_profile(ctx, set, &vin, recipe.kind, &pa, &pinfo)
                     .packing
                     .enabled
@@ -1567,11 +1577,12 @@ pub fn plan_packing(
             // step 5's duplicate check ran on the files, so it is checked against every other output now. Two
             // jobs on one path would both write it (the last rename wins) and append two manifest records.
             let pre = prepacked_member(ctx, set, files, jobs, recipe.kind);
-            if explicit {
+            if explicit && !no_set_sets.contains(&set.key) {
                 let own = |input: &Path| {
                     sources.iter().any(|s| s == input) || pre.is_some_and(|f| f.path == input)
                 };
-                if let Some(other) = other_output(&vin.output, jobs, &outputs, me, own) {
+                let none = no_set_sets;
+                if let Some(other) = other_output(&vin.output, jobs, &outputs, me, own, none) {
                     report.status = RecipeStatus::Failed;
                     report.reason = Some(format!(
                         "output path {} is also written by {}",
@@ -1669,7 +1680,7 @@ pub fn plan_packing(
             // (`PackedSource`), never a conflict; on a size mismatch its own job stays, as M9 keeps one.
             if let Some(own) = pre.filter(|f| sources.contains(&f.path)) {
                 if mismatch.is_some() {
-                    kept = Some(name(&own.path).into_owned());
+                    kept = Some(format!("{} is kept", name(&own.path)));
                 } else {
                     jobs.retain(|j| j.input != own.path);
                 }
@@ -1707,7 +1718,7 @@ pub fn plan_packing(
                 }
                 if mismatch.is_some() {
                     // The recipe fails below; the pre-packed job stays: no `retain`, no `PACK-CONFLICT` skip.
-                    kept = Some(name(&pre).into_owned());
+                    kept = Some(format!("{} is kept (packing.prefer = raw)", name(&pre)));
                 } else {
                     report.reason =
                         Some(format!("{} is replaced (packing.prefer = raw)", name(&pre)));
@@ -1729,11 +1740,7 @@ pub fn plan_packing(
             if let Some(found) = mismatch {
                 report.status = RecipeStatus::Failed;
                 report.reason = Some(match kept {
-                    Some(pre) => {
-                        format!(
-                            "sources have different aspect ratios; {pre} is kept (packing.prefer = raw)"
-                        )
-                    }
+                    Some(kept) => format!("sources have different aspect ratios; {kept}"),
                     None => "sources have different aspect ratios".into(),
                 });
                 reports.push(report);

@@ -1090,3 +1090,41 @@ fn a_dotted_name_hides_no_old_entry() {
     assert_eq!(got[0][1], "a/rock_rmaos.v2_rmaos", "premise: {got:?}");
     assert_eq!(unmatched(&ev), ["a/rock_rmaos"]);
 }
+
+/// Note FQ1: the refused output's other map ends in the stream too, once.
+#[test]
+fn each_map_of_a_refused_key_ends_once() {
+    let maps = ["maps/stone_ao.png", "maps/stone_roughness.png"];
+    let files = [
+        ("src/rock.png", 10),
+        ("src/rock_roughness.png", 40),
+        ("src/other.png", 20),
+        (maps[0], 90),
+        (maps[1], 200),
+    ];
+    let d = project(&files, "");
+    let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/rock_rmaos\"]\npacking.fill.ao = 11\n";
+    let edits = maps.map(|m| moved(m, "b/rock"));
+    let mut r = inline(&d, Target::Cs, &edits, toml);
+    r.dry_run = true;
+    let sink = std::sync::Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "names");
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(r, &rep, &cancel).unwrap();
+    engine.run(plan, &rep, &cancel).unwrap();
+    let ev = sink.take();
+    for map in maps {
+        let ends = (ev.iter())
+            .filter(|e| e.path.as_deref().is_some_and(|p| p.ends_with(map)))
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::FileSkipped { .. }
+                        | EventKind::FileFailed { .. }
+                        | EventKind::FileDone { .. }
+                )
+            })
+            .count();
+        assert_eq!(ends, 1, "{map}");
+    }
+}

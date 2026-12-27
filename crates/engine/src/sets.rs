@@ -167,9 +167,14 @@ pub fn apply_set_edits(
                     Ok(())
                 }
             },
-            SetEdit::Remove { file } | SetEdit::NoSet { file } => match file_of(file) {
-                None => Err(format!("no file '{file}'")),
-                Some(f) => {
+            SetEdit::Remove { file } | SetEdit::NoSet { file } => {
+                let hits = index.as_ref().map_or(&[][..], |i| i.hits(file));
+                // HF2: a no-set key takes every file it names out of its set; Remove takes the first.
+                let take = match e {
+                    SetEdit::NoSet { .. } => hits.len(),
+                    _ => 1,
+                };
+                for &f in hits.iter().take(take) {
                     for s in sets.iter_mut() {
                         if s.members.contains(&f) {
                             touched.insert(s.key.clone());
@@ -192,9 +197,13 @@ pub fn apply_set_edits(
                         shared_skin: false,
                         shares: vec![],
                     });
+                }
+                if hits.is_empty() {
+                    Err(format!("no file '{file}'"))
+                } else {
                     Ok(())
                 }
-            },
+            }
             SetEdit::Share { file, to } => match (file_of(file), pos(sets, to)) {
                 (None, _) => Err(format!("no file '{file}'")),
                 (_, None) => Err(format!("no set '{to}'")),

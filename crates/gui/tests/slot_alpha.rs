@@ -383,3 +383,74 @@ fn the_alpha_value_reads_in_full_on_a_json_set() {
         alpha_reads_in_full("rock", m, want, w);
     }
 }
+
+/// Note FS1 (T12): a slot's Format and each fill's Source show the landed plan, so they wait while an edit is planned. A
+/// pick back to the shown value was dropped before. The number box beside them stays live (Note RI6). Catches a gate on
+/// the read-only file alone, and one that takes the box along.
+#[test]
+fn the_slot_format_and_the_fill_sources_wait_for_the_plan() {
+    use engine::config::{ColorTag, Format};
+    const COMBOS: [&str; 3] = [
+        "Diffuse format",
+        "roughness channel source",
+        "metallic channel source",
+    ];
+    fn all(h: &Harness<'static, AppModel>) -> (String, usize, usize) {
+        let m = h.state();
+        let text = m.project.as_ref().unwrap().text();
+        (text, m.history.undo.len(), m.history.redo.len())
+    }
+    fn off(h: &Harness<'static, AppModel>, name: &str) -> bool {
+        let combo = widget(h, Role::ComboBox, name);
+        combo.accesskit_node().is_disabled()
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(rock(d.path()));
+    instant_tips(&h.ctx);
+    h.run();
+    let shown = |h: &Harness<'static, AppModel>| {
+        let job = h.state().item(ROCK).unwrap().job.clone().unwrap();
+        (job.profile.format, job.profile.color.tag)
+    };
+    let (was, tag) = shown(&h);
+    assert_ne!(was, Format::Bc1, "premise");
+    assert!(COMBOS.iter().all(|c| !off(&h, c)), "premise");
+    h.state_mut().hold_plan_results = true;
+    h.state_mut().set_format(ROCK, Format::Bc1, tag);
+    // Behind the pick itself, and behind its Undo, which leaves a step on Redo.
+    for redo in [0, 1] {
+        if redo == 1 {
+            h.state_mut().undo();
+        }
+        h.run_steps(4);
+        assert!(h.state().plan_wait(), "premise");
+        let before = all(&h);
+        assert_eq!(before.2, redo);
+        for name in COMBOS {
+            assert!(off(&h, name), "{name} waits");
+            widget(&h, Role::ComboBox, name).click();
+            let at = |h: &Harness<'_, AppModel>| widget(h, Role::ComboBox, name).rect();
+            let says = hover_says(&mut h, at, "Wait for the plan to finish");
+            assert!(says, "{name} says why");
+        }
+        assert_eq!(all(&h), before);
+        let fill = widget(&h, Role::SpinButton, "metallic fill");
+        assert!(!fill.accesskit_node().is_disabled());
+    }
+    let land = |h: &mut Harness<'static, AppModel>| {
+        h.state_mut().hold_plan_results = false;
+        idle(h.state_mut());
+        h.run();
+    };
+    land(&mut h);
+    assert!(COMBOS.iter().all(|c| !off(&h, c)));
+    for f in [Format::Bc1, was] {
+        widget(&h, Role::ComboBox, "Diffuse format").click();
+        h.run();
+        let label = sdc_gui::model::fields::format_label(f, ColorTag::Srgb);
+        h.get_by_label(&format_option(&label, f)).click();
+        h.run_steps(3);
+        land(&mut h);
+        assert_eq!(shown(&h).0, f);
+    }
+}

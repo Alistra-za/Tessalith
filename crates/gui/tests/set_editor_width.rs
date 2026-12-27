@@ -411,3 +411,37 @@ fn slot_rows_fit_at_the_floor() {
         }
     }
 }
+
+/// L261: an output path of 200 letters in one word is cut at the end of its line, whole on hover and for a screen
+/// reader: the editor stays as wide as its column. Catches a cut at a fixed length, and one with no way to read the rest.
+#[test]
+fn a_long_output_path_stays_in_the_column() {
+    let long = "a".repeat(200);
+    for w in [1024.0, 1400.0] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, id) = rock_set(d.path());
+        idle(&mut m);
+        let mut h = harness(m, w);
+        h.run();
+        let path = format!(r"textures\{long}");
+        h.state_mut()
+            .0
+            .set_json_value(&id, "rename", Some(serde_json::json!(path)));
+        idle(&mut h.state_mut().0);
+        h.run();
+        let line = h
+            .query_all_by_label_contains(&long)
+            .find(|n| n.value().is_some_and(|l| l.starts_with("→ ")))
+            .expect("the whole path, for a screen reader")
+            .rect();
+        let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+        assert!(line.max.x <= centre.max.x + 0.5, "{w}: {line:?}");
+        let whole = format!("→ {path}");
+        let shown = |h: &H| h.query_all_by_label_contains(&whole).count();
+        assert_eq!(shown(&h), 1);
+        instant_tips(&h.ctx);
+        h.hover_at(line.left_center() + egui::vec2(20.0, 0.0));
+        h.run_steps(4);
+        assert_eq!(shown(&h), 2, "whole on hover");
+    }
+}

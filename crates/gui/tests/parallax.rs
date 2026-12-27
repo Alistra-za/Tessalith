@@ -200,3 +200,47 @@ fn hidden_rows_say_why() {
         Some("used only by cutout and cutout + blend")
     );
 }
+
+/// Note FS1 (T12): the box shows the landed plan, so it waits while an edit is planned: a second click sent the first
+/// one's value again. Its reset compares with nothing and stays.
+#[test]
+fn the_parallax_box_waits_for_the_plan() {
+    use eframe::egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    fn off(h: &Harness<'static, AppModel>) -> bool {
+        let tick = support::widget(h, Role::CheckBox, "Enable parallax");
+        tick.accesskit_node().is_disabled()
+    }
+    let own = |h: &Harness<'static, AppModel>| {
+        let doc = h.state().project.as_ref().unwrap();
+        doc.file_value(IRON_M, "alpha.parallax")
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut h = editor(fixture(d.path()), "m/iron");
+    support::instant_tips(&h.ctx);
+    h.run();
+    assert!(!off(&h), "premise");
+    h.state_mut().hold_plan_results = true;
+    h.get_by_label("Enable parallax").click();
+    h.run_steps(4);
+    assert_eq!(own(&h), Some(json!(false)));
+    assert!(h.state().plan_wait(), "premise");
+    let steps = h.state().history.undo.len();
+    assert!(off(&h));
+    h.get_by_label("Enable parallax").click();
+    let at = |h: &Harness<'_, AppModel>| h.get_by_label("Enable parallax").rect();
+    assert!(support::hover_says(
+        &mut h,
+        at,
+        "Wait for the plan to finish"
+    ));
+    assert_eq!(own(&h), Some(json!(false)));
+    assert_eq!(h.state().history.undo.len(), steps);
+    h.state_mut().hold_plan_results = false;
+    settle(&mut h);
+    assert_eq!(parallax(h.state(), IRON_M), Some(false));
+    assert!(!off(&h));
+    h.get_by_label("Enable parallax").click();
+    settle(&mut h);
+    assert_eq!(parallax(h.state(), IRON_M), Some(true));
+}

@@ -1719,10 +1719,9 @@ fn the_type_of_a_packed_texture_is_off_and_never_copied() {
     assert!(row.accesskit_node().is_disabled(), "the row is off");
     assert!(h.query_all_by_label(WHY).count() > 0, "the reason");
     let at = row.rect().center().y;
-    let reset = h
-        .query_all_by_label("↺")
-        .find(|n| (n.rect().center().y - at).abs() < 8.0);
-    reset.expect("the row's reset").click();
+    let reset = h.get_by_label("Reset Texture type");
+    assert!((reset.rect().center().y - at).abs() < 8.0);
+    reset.click();
     h.run_steps(2);
     let m = h.state_mut();
     idle(m);
