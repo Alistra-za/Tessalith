@@ -3,8 +3,9 @@
 //! ranges on sets follow the visible sets, as they do on textures (K18).
 use super::sets::{self, SetView};
 use super::{bottom, cm_json, AppModel, ViewKey};
-use engine::sets::same_id;
+use engine::sets::fold_id;
 use engine::shader::Shader;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// Every part of the filter; they combine with AND, as the Textures filter.
@@ -135,8 +136,9 @@ impl AppModel {
         }
         let flagged = bottom::flagged(self);
         let f = &self.sets_filter;
-        let q = engine::sets::fold_id(f.search.trim());
+        let q = fold_id(f.search.trim());
         let exporting = f.no_json.then(|| self.cm_exporting());
+        let new: HashSet<String> = key.new_sets.iter().map(|id| fold_id(id)).collect();
         let list: Arc<Vec<usize>> = Arc::new(if !self.sets_filter_active() {
             (0..views.len()).collect()
         } else {
@@ -146,7 +148,7 @@ impl AppModel {
                 .filter(|(_, v)| {
                     // A created set with no key passes only an empty filter, and a set created under this filter
                     // stays shown until the filter changes (Note FC13, CD16).
-                    key.new_sets.iter().any(|id| same_id(id, &v.id))
+                    (!new.is_empty() && new.contains(&fold_id(&v.id)))
                         || self.passes(f, v, &flagged, exporting.as_deref(), &q)
                 })
                 .map(|(n, _)| n)
