@@ -1318,7 +1318,7 @@ fn a_pose_tells_what_may_be_wrong() {
     let long = ["8.333 s", "4.000 s"];
     let ground = ["over the ground"];
     let quiet = notes();
-    for words in [&other[..], &long, &ground, &["no place"]] {
+    for words in [&other[..], &long, &ground, &["no place"], &["was made for"]] {
         assert_eq!(has(&quiet, words), 0, "{quiet:?}");
     }
     let spline = |held: f32, moves: bool| {
