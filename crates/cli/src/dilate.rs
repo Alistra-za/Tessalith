@@ -2,13 +2,12 @@
 //! they are (Note IB).
 use crate::args::{DilateArgs, DilateKind};
 use crate::files::{self, encode_png};
-use crate::not_written::{existing, Claims, OVERWRITE_HINT};
+use crate::not_written::{existing, same_output, Claims, OVERWRITE_HINT};
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
 use engine::presets::{AlphaContent, PresetRegistry};
 use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -170,6 +169,32 @@ fn dest_of(src: &Path, stem: &str, a: &DilateArgs) -> PathBuf {
         None => src.parent().unwrap_or(Path::new(".")).join("dilated"),
     };
     dir.join(format!("{stem}.png"))
+}
+
+/// The images to process, from every spelling in the order the patterns named them, each with its real path (`None`
+/// where it can't be found) and its output. A real file is processed once, under its first such spelling (as RK5). Its
+/// place among the others, which decides who writes a shared output, is that spelling's in sorted order, or that of an
+/// earlier dropped one that leads to the same output (Note SF1).
+fn order(spellings: Vec<(PathBuf, Option<PathBuf>, PathBuf)>) -> Vec<PathBuf> {
+    // (place, spelling, output)
+    let mut images: Vec<(PathBuf, PathBuf, PathBuf)> = vec![];
+    let mut real_at = HashMap::new();
+    for (spelling, real, dest) in spellings {
+        match real.map(|real| *real_at.entry(real).or_insert(images.len())) {
+            Some(at) if at < images.len() => {
+                let (place, _, first) = &mut images[at];
+                if spelling < *place && same_output(first, &dest) {
+                    *place = spelling;
+                }
+            }
+            _ => images.push((spelling.clone(), spelling, dest)),
+        }
+    }
+    images.sort();
+    images
+        .into_iter()
+        .map(|(_, spelling, _)| spelling)
+        .collect()
 }
 
 /// A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
@@ -463,11 +488,8 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
 }
 
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
-    // Each real file once, processed under the spelling of the first pattern that names it (as RK5) but in the place of
-    // its first spelling in sorted order, which decides who writes a shared output (Note SF1).
-    let mut found: Vec<(PathBuf, PathBuf)> = vec![];
+    let mut found = vec![];
     let mut spelled = HashSet::new();
-    let mut real_at: HashMap<PathBuf, usize> = HashMap::new();
     let mut missed = false;
     let mut unread = None;
     for p in &a.patterns {
@@ -485,26 +507,19 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             if !spelled.insert(f.clone()) {
                 continue;
             }
-            match files::resolve(&f) {
-                Ok(real) => match real_at.entry(real) {
-                    Entry::Occupied(at) => {
-                        let place: &mut PathBuf = &mut found[*at.get()].0;
-                        if f < *place {
-                            *place = f;
-                        }
-                    }
-                    Entry::Vacant(at) => {
-                        at.insert(found.len());
-                        found.push((f.clone(), f));
-                    }
-                },
+            let real = match files::resolve(&f) {
+                Ok(real) => Some(real),
                 Err(e) => {
                     err!("{}: {e}", f.display());
                     missed = true;
                     unread.get_or_insert(f.clone());
-                    found.push((f.clone(), f));
+                    None
                 }
-            }
+            };
+            // A name that is not Unicode writes nothing, so its lossy stem only places it.
+            let stem = f.file_stem().unwrap_or_default().to_string_lossy();
+            let dest = dest_of(&f, &stem, &a);
+            found.push((f, real, dest));
         }
     }
     if found.is_empty() {
@@ -514,13 +529,15 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             a.patterns.join(" ")
         )));
     }
-    found.sort();
-    let mut inputs: HashSet<PathBuf> = real_at.into_keys().collect();
+    let mut inputs: HashSet<PathBuf> = found
+        .iter()
+        .filter_map(|(_, real, _)| real.clone())
+        .collect();
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
     // Each image's mask is picked before the first write, and protected as an input is (Note SF4).
-    let images: Vec<(PathBuf, Option<PathBuf>)> = found
+    let images: Vec<(PathBuf, Option<PathBuf>)> = order(found)
         .into_iter()
-        .map(|(_, src)| {
+        .map(|src| {
             let mask = a.mask.clone().or_else(|| find_mask(&src));
             (src, mask)
         })
@@ -1257,6 +1274,43 @@ mod tests {
         let (code, _) = collect(a).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
         assert_eq!(code, 1);
+    }
+
+    /// The spellings, their real paths and their outputs in `o`, by name.
+    fn ordered(spellings: &[(&str, &str, &str)]) -> Vec<String> {
+        let spellings = spellings.iter().map(|(spelling, real, output)| {
+            let output = Path::new("o").join(output);
+            (PathBuf::from(spelling), Some(PathBuf::from(real)), output)
+        });
+        let got = order(spellings.collect());
+        got.iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Note SF1. A spelling that is dropped moves its image forward only where it led to the same output.
+    #[test]
+    fn the_order_of_the_images() {
+        let plain = [
+            ("b.png", "1", "b"),
+            ("c.png", "2", "c"),
+            ("a.png", "3", "a"),
+        ];
+        assert_eq!(ordered(&plain), ["a.png", "b.png", "c.png"]);
+        // `a` is a junction to `z`: `a/rock.png` had the output before it was dropped.
+        let junction = [
+            ("z/rock.png", "z", "rock"),
+            ("b/rock.png", "b", "rock"),
+            ("a/rock.png", "z", "rock"),
+        ];
+        assert_eq!(ordered(&junction), ["z/rock.png", "b/rock.png"]);
+        // `a/leaf.png` is a link to `z/rock.png`: it never competed for `o/rock`.
+        let link = [
+            ("b/rock.png", "b", "rock"),
+            ("z/rock.png", "z", "rock"),
+            ("a/leaf.png", "z", "leaf"),
+        ];
+        assert_eq!(ordered(&link), ["b/rock.png", "z/rock.png"]);
     }
 
     /// Catches a guard that takes an output it can't resolve for no input.
