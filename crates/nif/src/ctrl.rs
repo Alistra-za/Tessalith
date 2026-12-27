@@ -111,6 +111,16 @@ pub fn read_ctrl(h: &Header, b: &[u8], block: usize) -> Result<TimeCtrl, NifErro
     })
 }
 
+/// The interpolator of any controller that has one of its own (NiSingleInterpController), also of the classes
+/// [`read_ctrl`] doesn't know.
+pub(crate) fn single_interp(h: &Header, b: &[u8], block: usize) -> Option<i32> {
+    if !crate::schema::is_a(h.kind(block), "NiSingleInterpController") {
+        return None;
+    }
+    let d = body(h, b, block).ok()?;
+    (d.len() >= BASE_LEN + 4).then(|| u32_at(d, BASE_LEN) as i32)
+}
+
 /// Block ids of the controller chain starting at `first`, following `next`. The ids end at a particle controller
 /// (`…Ctlr`), which nothing here reads; that is no problem of the file. What follows it is only checked.
 pub fn chain(h: &Header, b: &[u8], first: i32, problems: &mut Vec<String>) -> Vec<u32> {

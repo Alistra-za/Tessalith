@@ -3331,6 +3331,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
 - **IP5 Tessalith's own 3D preview rebuilds Z itself (agent ruling; PB8).** The pinned CS shaders (Note GT) predate PR 3385 and read the stored blue, so the set preview serves a two-channel normal with its blue rebuilt, as the 2D preview does. Known limit: it is rebuilt per texel before filtering, from 8-bit codes; the game rebuilds after filtering. The rebuild goes once the pinned shaders do it.
 
+ARCHIVED (wording before the edit; superseded in part by Note SG, 2026-12-26)
+- **IP3 Presets and versions.** The built-in presets keep BC7 for `pbr_normal`: they switch to BC5 only when the CS `dev` build reaches a CS release (backlog row `cs-bc5-normals`; owner, 2026-12-07), and no new warning code says which CS reads it (owner); the wiki's Texture Types page does. `encode_version(PbrNormal)` is `ENGINE_VERSION` (Note DM: its validation verdict changed); `LandscapeNormal`, `SkinRfaos` and `ComplexMaterial` keep `"3.2.0"` (`Normal`, `CoatNormal` and `Rmaos` moved to `ENGINE_VERSION` later in 3.5, NR11). No output byte, golden, identity pin or profile hash moved. `bumped(PbrNormal)` in `encode_versions.rs` is now true for the rest of 3.4, so `encode_inputs.json` and `profile_hashes.json` accept a `pbr_normal` change without a note; `identity.json` stays strict. NL admits BC7 cells only (`route_at` is `Std` for any other format), so a BC5 `pbr_normal` is no admitted cell. A texture's own pickers and `format_write_ok` leave BC5 out for a `pbr_normal` whose resolved `mips.normal_base` is `keep` (`Subtype::needs_unit_base`), because the error would lock the Normal base row (agent ruling); the current BC5 stays listed. Bulk, Copy settings and presets are batches and keep LA1's CFG-INVALID: they write BC5 and report what the write guard let through (`AppModel::batch_refused`), and a Copy of BC5 and Renormalize onto a Keep texture writes both.
+
 ## Note NP — 3.4.1 fixes: recovery discovery, borrowed BC5 normals, Copy's 1-bit alpha (main team, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note IR, 2026-12-09)
@@ -4156,6 +4159,10 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
 
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- Known limit: some shapes without a skin aren't drawn, because Community Shaders' own code for them doesn't compile: an eye (type 16; 16 vanilla shapes, for example `clutter\quest\tgdrinkinghorn.nif`), and types 1, 6 and 11 with a model-space normal map and no TruePBR (no vanilla shape).
+
 ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
 
 - Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
@@ -4230,6 +4237,13 @@ The owner approved the plans. The details are agent rulings. Every rule was meas
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 
 The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- **KZ4 Refused:** an additive clip, a file without a clip, a .hkx for LE or as XML (`hkxc` converts both), another Havok version, a clip of two actors (`PairedRoot`, 300 of the game's), a clip that counts more bones than the skeleton has.
+  - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.
+  - Told: a length that differs from the frames by more than one of them, in 37 clips of the owner's mods and none of the game. The motion is spread over the length; whether the game goes by the time per frame isn't known.
+  - Told: motion over the ground, which is held apart from the bones and left out. A clip that holds one but moves by at most 0.1 units and 0.001 radians in it isn't told: 6,522 of the 6,625 clips of the owner's mods that hold one.
 
 ## Note KX - Collision from a whole mesh, and long lists (owner, 2026-12-26)
 

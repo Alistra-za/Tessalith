@@ -143,8 +143,11 @@ fn an_orphaned_profile_is_left_in_place_with_a_note() {
     std::fs::write(&f, "{}\n").unwrap();
     m.replan();
     idle_long(&mut m);
-    // The export leaves it in place and says so.
+    // The export leaves it in place and says so. The changed profile plans again, so this click ends in Review.
     export(&mut m);
+    assert!(m.review.is_some(), "{}", notes(&m));
+    m.export_from_review();
+    idle_long(&mut m);
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "{}\n");
     assert!(
         notes(&m).contains("no set writes this XPMF profile any more"),
@@ -317,6 +320,8 @@ fn no_vanilla_copy_without_the_tick() {
         .as_mut()
         .unwrap()
         .set_xpmf(PBR_ID, json!({}).as_object().cloned());
+    // As the card's edit does (Note SG).
+    m.replan();
     export(&mut m);
     assert!(m.output_root().join(FILE).is_file(), "{}", notes(&m));
     assert!(!m.also_folders()[1].exists());
@@ -705,4 +710,127 @@ fn an_export_of_one_set_leaves_the_vanilla_folder_alone() {
         let omitted = m.export.omissions.iter().find(|o| o.kind == FileKind::Xpmf);
         assert_eq!(omitted, None);
     }
+}
+
+fn dds_format(path: &Path) -> engine::dds::DdsPixelFormat {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    engine::dds::read_dds(&bytes).unwrap().format
+}
+
+/// Note SG: the projected-material shader reads an XPMF profile's normals with their stored blue, so the file a profile
+/// names, by default or by a typed path, keeps BC7 by default, and the plan follows the profile, undo included.
+#[test]
+fn a_normal_an_xpmf_profile_names_keeps_bc7() {
+    use engine::config::Format;
+    let normal = "pbr/landscape/rock01_normal.png";
+    let format = |m: &AppModel| m.item(normal).unwrap().job.as_ref().unwrap().profile.format;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    assert_eq!(format(&m), Format::Bc5, "no profile reads it");
+
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    assert_eq!(format(&m), Format::Bc7, "the default normalTexture");
+    export(&mut m);
+    let doc: Json =
+        serde_json::from_slice(&std::fs::read(profile_path(&m)).expect("the profile")).unwrap();
+    let named = doc["normalTexture"]
+        .as_str()
+        .expect("normalTexture")
+        .to_string();
+    assert_eq!(
+        dds_format(&m.output_root().join(&named)),
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
+
+    m.undo();
+    idle_long(&mut m);
+    // The block is gone and the profile it wrote stays on disk: what that names stays BC7 through the next export.
+    assert_eq!(format(&m), Format::Bc7, "the profile left on disk");
+    let dds = m.output_root().join(&named);
+    let bc7 = engine::dds::DdsPixelFormat::Bc7 { srgb: false };
+    export(&mut m);
+    assert_eq!(dds_format(&dds), bc7, "second export");
+    assert!(profile_path(&m).is_file());
+    // A profile that can no longer be read still counts for the normals it was known to name.
+    std::fs::write(profile_path(&m), "not json").unwrap();
+    export(&mut m);
+    assert_eq!(dds_format(&dds), bc7, "unreadable");
+
+    std::fs::remove_file(profile_path(&m)).unwrap();
+    export(&mut m);
+    assert_eq!(
+        dds_format(&dds),
+        engine::dds::DdsPixelFormat::Bc5,
+        "profile deleted"
+    );
+    assert_eq!(format(&m), Format::Bc5);
+
+    // Typed: the default is off (""), and the same file is named as the detail normal.
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    m.set_xpmf_value(PBR_ID, "normalTexture", Some(json!("")));
+    idle_long(&mut m);
+    assert_eq!(format(&m), Format::Bc5, "normalTexture is the game's own");
+    m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(named)));
+    idle_long(&mut m);
+    assert_eq!(format(&m), Format::Bc7, "a typed path");
+}
+
+/// Note SG (review C2): a profile that names another set's normal waits while that file is still BC5 and the set is
+/// outside the run.
+#[test]
+fn a_profile_waits_for_a_lender_whose_file_is_still_bc5() {
+    use engine::config::{GreenConvention, Subtype};
+    use sdc_gui::model::Answer;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir_with(d.path(), |r| {
+        for name in ["moss.png", "moss_normal.png"] {
+            std::fs::copy(r.join("rock01_normal.png"), r.join(name)).unwrap();
+        }
+    });
+    let moss = "pbr/landscape/moss_normal.png";
+    m.decide(
+        "pbr/landscape/moss.png",
+        Answer::Subtype(Subtype::PbrAlbedo),
+    );
+    m.decide(moss, Answer::Subtype(Subtype::PbrNormal));
+    m.decide(moss, Answer::Green(GreenConvention::Directx));
+    idle_long(&mut m);
+    export(&mut m);
+    let dds = m.item(moss).unwrap().job.as_ref().unwrap().output.clone();
+    assert_eq!(
+        dds_format(&dds),
+        engine::dds::DdsPixelFormat::Bc5,
+        "premise"
+    );
+    let rel = dds.strip_prefix(m.output_root()).unwrap();
+    let named = rel.to_string_lossy().replace('\\', "/");
+
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(named)));
+    idle_long(&mut m);
+    let key = sdc_gui::model::sets::views(&m)
+        .iter()
+        .find(|v| v.id == PBR_ID)
+        .unwrap()
+        .key
+        .clone();
+    m.export_sets([key].into(), "Export rock01".into());
+    if m.review.is_some() {
+        m.export_from_review();
+    }
+    idle_long(&mut m);
+    assert_eq!(dds_format(&dds), engine::dds::DdsPixelFormat::Bc5);
+    assert!(!profile_path(&m).exists(), "held");
+    let said = format!("{:?} {}", m.export.files, notes(&m));
+    assert!(said.contains("export pbr/landscape/moss too"), "{said}");
+
+    export(&mut m);
+    assert_eq!(
+        dds_format(&dds),
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
+    assert!(profile_path(&m).is_file(), "{}", notes(&m));
 }

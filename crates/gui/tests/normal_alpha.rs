@@ -1753,6 +1753,12 @@ fn a_normal_added_after_a_pbr_landscape_pick_is_recorded_for_the_cli() {
     ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 60u8]))
         .save(t.join("rock.png"))
         .unwrap();
+    // A chosen format: by default only the window's file, under `textures\pbr\`, is BC5 (Note SG).
+    std::fs::write(
+        root.join("sdc.toml"),
+        "schema_version = 1\n[subtypes.pbr_normal]\nformat = \"bc7\"\n",
+    )
+    .unwrap();
     let mut m = opened_as_the_app(root.clone(), d.path().join("export"));
     m.set_shader("landscape/rock", Some(Shader::PbrLandscape));
     settle(&mut m);

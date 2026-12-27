@@ -876,6 +876,13 @@ pub const UNIT_BASE_LOCKS: [&str; 2] = [
 /// The label of Normal base level's `renormalize`.
 pub const UNIT_BASE_LABEL: &str = "Renormalise to unit length";
 
+/// Whether `job`'s BC5 is the `pbr_normal` default (Note SG), not a format somebody chose.
+fn default_bc5(job: &ResolvedJob) -> bool {
+    job.profile.subtype == Subtype::PbrNormal
+        && job.profile.format == Format::Bc5
+        && matches!(job.provenance.get("format"), Some(Provenance::Shader(_)))
+}
+
 /// Why a field cannot be changed for this profile, or `None`.
 pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static str> {
     let cutout = is_cutout(p);
@@ -1331,7 +1338,11 @@ pub(crate) fn views_of(
                 .unwrap_or_else(|| "builtin".into());
             // The set's shader decided it: change the shader, not the row.
             let lock = flow_lock(job, field)
-                .or_else(|| field_lock(target, &job.profile, field))
+                // Note SG: a default BC5 gives way to Keep, so it locks nothing.
+                .or_else(|| {
+                    field_lock(target, &job.profile, field)
+                        .filter(|_| !(field == "mips.normal_base" && default_bc5(job)))
+                })
                 .or((field == "subtype" && job.pack.is_some()).then_some(PACKED_TYPE))
                 .or((provenance == "shader:complex_grass" && field == "subtype")
                     .then_some("set by the set's Complex grass shader"))

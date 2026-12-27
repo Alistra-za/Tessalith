@@ -153,3 +153,12 @@ fn set_slot_raw_keeps_raw_and_recomputes_norm() {
 fn set_slot_raw_past_nine_panics() {
     MaterialState::builtin_default().set_slot_raw(9, "x.dds");
 }
+
+/// A string slot is text already: it is not read as Windows-1252 bytes a second time.
+#[test]
+fn set_slot_raw_keeps_letters_outside_ascii() {
+    let mut m = MaterialState::builtin_default();
+    m.set_slot_raw(0, "textures\\Häuser\\Wall.dds");
+    assert_eq!(m.slots[0].norm, "textures/häuser/wall.dds");
+    assert_eq!(m.slots[0].raw, "textures\\Häuser\\Wall.dds");
+}

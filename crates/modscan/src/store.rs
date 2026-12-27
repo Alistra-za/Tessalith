@@ -1986,7 +1986,7 @@ impl Store {
         path: &str,
         limit: usize,
     ) -> Result<Vec<MatchRow>, ScanError> {
-        let norm = nif::path::canon_texture(path.as_bytes()).norm;
+        let norm = nif::path::canon_texture_str(path).norm;
         if limit == 0 || norm.is_empty() {
             return Ok(vec![]);
         }

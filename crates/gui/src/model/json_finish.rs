@@ -65,6 +65,11 @@ pub(super) fn guarded_write(
         ..Claim::default()
     };
     let outcome = |state| FileOutcome::new(kind.into(), set, path, state);
+    if let Some(why) = fin.refuses(path) {
+        fin.notes
+            .push(format!("{} not written. {why}", path.display()));
+        return outcome(FileState::Failed).because(why);
+    }
     match publish(path, text.as_bytes(), &claim, None) {
         Ok(Outcome::Done {
             kind: how, sha256, ..
@@ -269,6 +274,11 @@ pub(super) trait Guarded {
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<PlannedFolder>;
 }
 
+/// Every file `p` is to write (`Guarded::targets`). Not `planned`, which copies the texts and looks for textures.
+pub(super) fn files<P: Guarded>(p: &Option<P>) -> impl Iterator<Item = PathBuf> + '_ {
+    p.iter().flat_map(|p| p.targets()).map(|(_, path)| path)
+}
+
 /// `root` joined to each path of `files`, with the set `sets` names for it: `Guarded::targets` of a kind with one text
 /// per file.
 pub(super) fn with_sets(
@@ -410,7 +420,11 @@ impl AppModel {
             Some(d) => d.recorded_shas(P::TABLE),
             None => return,
         };
-        let (mut fin, mut done) = (Finishing::default(), vec![]);
+        let mut fin = Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
+        let mut done = vec![];
         let shas = p.write(&recorded, &self.export.approvals, &mut fin, &mut done);
         self.export.take_in(fin);
         self.report_unrecordable(&shas, done.iter().map(PathBuf::as_path));
