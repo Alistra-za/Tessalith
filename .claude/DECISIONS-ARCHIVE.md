@@ -1360,6 +1360,10 @@ ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
 
 - Golden fixtures come from the golden-capture workflow (`SDC_GOLDEN`, folder `cs-1.9.0-d2026.10.11.0`), keyed by CS version; scene WhiterunDragonsReach01 (hour 7.5, Linear Lighting on); skin and hair specular follow CS's default settings, as bundled (GT4). [CJ1, CJ2, CJ3]
 
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- `extraction_matches_capture` prints, never asserts; `trace_values_match_unit_functions` counts a trace only where replay depth is within 2 D24 steps of SV_POSITION.z. The perf gate uses fresh frames; the GUI cannot see which permutation was drawn. [CJ13, CJ14, CJ20]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
