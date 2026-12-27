@@ -67,8 +67,8 @@ pub struct NifModel {
     pub alphas: BTreeMap<u32, AlphaModel>,
     pub texsets: BTreeMap<u32, TexSetModel>,
     pub ctrls: BTreeMap<u32, TimeCtrl>,
-    /// What the controllers that aren't in `ctrls` name as their interpolator: those of effect shaders, child nodes and
-    /// the other blocks the editor shows none of.
+    /// The interpolators named by controllers that `ctrls` doesn't tell: those of effect shaders, child nodes and the
+    /// other blocks the editor shows none of, and those of classes it doesn't know.
     pub unshown: Vec<i32>,
     pub interps: BTreeMap<u32, Interp>,
     pub extras: BTreeMap<u32, Extra>,
@@ -311,6 +311,11 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
         a.prop.ctrls = chain_of(a.prop.net.controller);
     }
 
+    for &id in chains.values().flatten() {
+        if m.ctrls.get(&id).is_none_or(|c| c.interp.is_none()) {
+            m.unshown.extend(ctrl::single_interp(&h, b, id as usize));
+        }
+    }
     // shortcut: a particle controller and those chained after it are not read (`ctrl::chain` stops there).
     for i in (0..n).filter(|&i| crate::schema::is_a(h.kind(i), "NiObjectNET")) {
         let Ok(net) = read_net(&h, b, i) else {
@@ -318,8 +323,7 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
         };
         if net.controller >= 0 && walked.insert(net.controller) {
             for id in ctrl::chain(&h, b, net.controller, &mut vec![]) {
-                let read = ctrl::read_ctrl(&h, b, id as usize).ok();
-                m.unshown.extend(read.and_then(|c| c.interp));
+                m.unshown.extend(ctrl::single_interp(&h, b, id as usize));
             }
         }
     }

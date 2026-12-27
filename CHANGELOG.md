@@ -20,7 +20,7 @@
 - Fixed: in the 3D view a decal, such as dirt or moss, could flicker or vanish against the surface under it.
 - Fixed: a small broken mesh file could keep a scan or the opening of a mesh busy for many minutes.
 - Fixed: a texture path with letters outside ASCII, such as `ä`, could be taken for another, so the file was not found: in the preview of a set, on the skin card and for PBR patching.
-- Fixed: editing the keys or the value of a controller in the mesh editor also changed the animation of an effect shader or a child node that shared them.
+- Fixed: editing the keys or the value of a controller in the mesh editor also changed the animation of an effect shader or a child node that shared them (particle controllers are not looked at yet).
 - Fixed: after a passing failure to build a shader, the 3D view could leave shapes out until the next edit or, in one case, until Tessalith was closed.
 - Fixed: the 3D view left out most leaves of trees and bushes that sway in the wind (the *Tree Anim* flag).
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
