@@ -1516,3 +1516,33 @@ fn an_invalid_setting_is_found_by_its_exact_key() {
     assert_eq!(group("cubemap.yaw"), Some(PanelGroup::Cubemap));
     assert_eq!(group("mips.kaiser_width"), None, "no row is invented");
 }
+
+/// M2: Review offers Go to set for a set without files of its own, as Problems does.
+#[test]
+fn review_goes_to_a_key_less_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = key_less_json_sets(d.path());
+    m.set_json_value(
+        "landscape/other",
+        "rename",
+        Some(serde_json::json!("..\\name")),
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let blocks = sdc_gui::model::pbr_export::export_blocks(&m);
+    assert!(
+        blocks
+            .iter()
+            .all(|b| b.set_key.is_empty() && !b.set_id.is_empty()),
+        "premise: {}",
+        blocks.len()
+    );
+    m.open_review();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run_steps(5);
+    assert!(h.query_all_by_label("Go to set").next().is_some());
+}
