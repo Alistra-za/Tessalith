@@ -1,6 +1,6 @@
 //! The edit panel's Extra data tab (spec §7, plan A18): the selected shape's extra data and the root's. Editable
 //! types are changed in place, added and removed; every other type is a read-only row.
-use super::edit_fields::{row_label, set_name, warnings, Act};
+use super::edit_fields::{exact_box, number_box, row_label, set_name, warnings, Act};
 use crate::look::Combo036 as _;
 use crate::model::meshes::nif_edit::{heel_z_of, sdta_npc_z, sdta_with_npc_z, NifEdit, Selection};
 use eframe::egui;
@@ -186,7 +186,7 @@ fn row(
         }
         ExtraValue::Int(n) => {
             let mut x = *n;
-            let r = ui.add(egui::DragValue::new(&mut x));
+            let r = ui.add(number_box(&mut x));
             set_name(&r, egui::Role::SpinButton, &vname, Some(x as f64), None);
             if r.changed() && x != *n {
                 edit(act, ExtraValue::Int(x), true);
@@ -206,7 +206,7 @@ fn row(
         }
         ExtraValue::Float(bits) => {
             let mut f = f32::from_bits(*bits);
-            let r = ui.add(egui::DragValue::new(&mut f).speed(0.01));
+            let r = ui.add(exact_box(&mut f).speed(0.01));
             set_name(&r, egui::Role::SpinButton, &vname, Some(f as f64), None);
             if r.changed() && f.to_bits() != *bits {
                 edit(act, ExtraValue::Float(f.to_bits()), true);
@@ -265,7 +265,7 @@ fn inv(
         ui.horizontal(|ui| {
             row_label(ui, &format!("Rotation {axis}"));
             let mut deg = rot[i] as f64 / 1000.0 * 180.0 / std::f64::consts::PI;
-            let r = ui.add(egui::DragValue::new(&mut deg).speed(1.0).suffix("°"));
+            let r = ui.add(number_box(&mut deg).speed(1.0).suffix("°"));
             let n = scoped(root, &format!("Rotation {axis}"));
             set_name(&r, egui::Role::SpinButton, &n, Some(deg), None);
             if r.changed() {
@@ -277,7 +277,7 @@ fn inv(
     }
     ui.horizontal(|ui| {
         row_label(ui, "Zoom");
-        let r = ui.add(egui::DragValue::new(&mut z).speed(0.01));
+        let r = ui.add(exact_box(&mut z).speed(0.01));
         set_name(
             &r,
             egui::Role::SpinButton,
@@ -712,7 +712,13 @@ fn heel_row(
     let mut z = st.z.unwrap_or(stored.unwrap_or(0.0));
     ui.horizontal(|ui| {
         ui.label("Heel height").on_hover_text(HEEL_TIP);
-        let r = ui.add(egui::DragValue::new(&mut z).speed(0.1).max_decimals(2));
+        // Writes only on Set, so typed text goes into the draft at once; `inf` and `nan` are refused.
+        let r = ui.add(
+            egui::DragValue::new(&mut z)
+                .speed(0.1)
+                .max_decimals(2)
+                .custom_parser(crate::ui::number_input::parse_number),
+        );
         set_name(
             &r,
             egui::Role::SpinButton,

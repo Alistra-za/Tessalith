@@ -3155,6 +3155,84 @@ fn edit_number(h: &mut Harness<'static, MeshesModel>, label: &str, text: &str) {
     h.run_steps(3);
 }
 
+/// Focus and Enter with nothing typed: egui parses the box's own text again on blur, so that text is exact (PS4).
+#[test]
+fn focusing_a_number_and_leaving_it_changes_nothing() {
+    let mut changed = vec![];
+    for (tab_name, label) in [
+        (None, "UV scale U"),
+        (None, "Specular colour R"),
+        (Some("Controllers"), "Emissive multiple stop"),
+        (Some("Extra data"), "Scale value"),
+        (Some("Extra data"), "Zoom"),
+    ] {
+        for typed in ["0.33333334", "0.6509804", "0.00004"] {
+            let mut m = direct(ctrl_scene(0x82));
+            select(&mut m, "S");
+            let mut h = view(m);
+            h.run_steps(2);
+            if let Some(t) = tab_name {
+                tab(&mut h, t);
+            }
+            edit_number(&mut h, label, typed); // seeds the exact value
+            let before = format!("{:?}", ops(h.state()));
+            assert_ne!(before, "[]", "{label}: the seed was stored");
+            h.get_by_label(label).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            if format!("{:?}", ops(h.state())) != before {
+                changed.push((label, typed));
+            }
+        }
+    }
+    assert!(changed.is_empty(), "rewritten by a look: {changed:?}");
+}
+
+/// Note OE: a number box applies typed text when it is left, once, and takes neither `inf` nor `nan`.
+#[test]
+fn a_number_box_applies_typed_text_once_and_refuses_inf_and_nan() {
+    let mut wrong = vec![];
+    for (tab_name, label) in [
+        (None, "UV scale U"),
+        (None, "Specular colour R"),
+        (Some("Controllers"), "Emissive multiple frequency"),
+        (Some("Extra data"), "Count value"),
+        (Some("Extra data"), "Scale value"),
+        (Some("Extra data"), "Zoom"),
+        (Some("Extra data"), "Rotation X"),
+    ] {
+        let mut m = direct(ctrl_scene(0x82));
+        select(&mut m, "S");
+        let mut h = view(m);
+        h.run_steps(2);
+        if let Some(t) = tab_name {
+            tab(&mut h, t);
+        }
+        for text in ["inf", "-inf", "nan"] {
+            edit_number(&mut h, label, text);
+            if !ops(h.state()).is_empty() {
+                wrong.push(format!("{label}: {text} stored"));
+                h.state_mut().undo_edit();
+                h.run_steps(2);
+            }
+        }
+        h.get_by_label(label).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get_by_label(label).type_text("2");
+        h.run_steps(2);
+        if !ops(h.state()).is_empty() {
+            wrong.push(format!("{label}: applied while typed"));
+        }
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(ops(h.state()).len(), 1, "{label}: {:?}", ops(h.state()));
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 #[test]
 fn controller_rows_show_variable_cycle_and_edit_frequency() {
     let mut m = direct(ctrl_scene(0x82));
@@ -12711,28 +12789,38 @@ fn specular_scene(v: [f32; 3]) -> (MeshesModel, u32) {
 /// Note KF: at the edit panel's default width all three numbers of a colour are whole; 0.65098 is 166/255.
 #[test]
 fn a_colours_three_numbers_fit_the_default_panel() {
-    let (m, _) = specular_scene([0.65098, 0.65098, 0.65098]);
-    let mut h = view(m);
-    // Short enough for the scroll bar, which takes room from the row.
-    h.set_size(egui::vec2(1400.0, 600.0));
-    h.run_steps(4);
-    h.get_by_label("Specular colour B").scroll_to_me();
-    h.run_steps(4);
-    let bar = h.get_by_role(AkRole::ScrollBar).rect();
-    for c in ["R", "G", "B"] {
-        let r = h.get_by_label(&format!("Specular colour {c}")).rect();
-        assert!(
-            r.right() <= bar.left(),
-            "{c} {r:?} is under the bar {bar:?}"
-        );
-        assert!(r.width() > 50.0, "{c} {r:?} is too narrow for 0.65098");
+    // 166/255 and 1/255 show as 0.6509804 and 0.003921569, the longest usual exact texts.
+    for v in [166.0f32 / 255.0, 1.0 / 255.0] {
+        let (m, _) = specular_scene([v; 3]);
+        let mut h = view(m);
+        // Short enough for the scroll bar, which takes room from the row.
+        h.set_size(egui::vec2(1400.0, 600.0));
+        h.run_steps(4);
+        h.get_by_label("Specular colour B").scroll_to_me();
+        h.run_steps(4);
+        let bar = h.get_by_role(AkRole::ScrollBar).rect();
+        let mut centres = vec![];
+        for c in ["R", "G", "B"] {
+            let r = h.get_by_label(&format!("Specular colour {c}")).rect();
+            assert!(
+                r.right() <= bar.left(),
+                "{c} {r:?} is under the bar {bar:?}"
+            );
+            assert!(r.width() > 50.0, "{c} {r:?} is too narrow for {v}");
+            centres.push(r.center().y);
+        }
+        assert!(centres.windows(2).all(|w| w[0] == w[1]), "{v}: {centres:?}");
     }
 }
 
 /// Note KF: in the narrowest panel, too, the numbers stay on one line under the swatch, whatever their length.
 #[test]
 fn a_colours_three_numbers_stay_on_one_line() {
-    for v in [[0.65098, 0.65098, 0.65098], [-0.65098, 12.34567, 0.5]] {
+    for v in [
+        [0.65098, 0.65098, 0.65098],
+        [-0.65098, 12.34567, 0.5],
+        [1.0 / 255.0; 3],
+    ] {
         let (m, _) = specular_scene(v);
         let mut h = view(m);
         for width in [300.0, 380.0, 400.0, 500.0] {

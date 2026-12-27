@@ -128,6 +128,20 @@ fn float(
     float_named(ui, e, act, at, name, name, field, v);
 }
 
+/// Note OE: a number box of the NIF editor. Typed text is applied once, when the box is left (FN2), and `inf` and
+/// `nan` are refused.
+pub(super) fn number_box<N: egui::emath::Numeric>(x: &mut N) -> egui::DragValue<'_> {
+    egui::DragValue::new(x)
+        .custom_parser(crate::ui::number_input::parse_number)
+        .update_while_editing(false)
+}
+
+/// [`number_box`] for a stored f32. It shows the shortest text that reads back as the same bits: egui parses the box's
+/// own text again on blur, so a rounded text would rewrite the value by a click in and out (as PS4).
+pub(super) fn exact_box(x: &mut f32) -> egui::DragValue<'_> {
+    number_box(x).custom_formatter(|v, _| (v as f32).to_string())
+}
+
 /// [`float`] with a row label that differs from the accessible name (rows of several controllers share labels).
 #[allow(
     clippy::too_many_arguments,
@@ -147,7 +161,7 @@ pub(super) fn float_named(
         row_label(ui, label);
         let mut x = v;
         let speed = (v.abs() as f64 * 0.01).max(0.01);
-        let r = ui.add(egui::DragValue::new(&mut x).speed(speed));
+        let r = ui.add(exact_box(&mut x).speed(speed));
         set_name(&r, egui::Role::SpinButton, name, Some(x as f64), None);
         take_focus(ui, &r, field);
         if r.changed() && x.to_bits() != v.to_bits() {
@@ -241,9 +255,9 @@ fn color(
     let (mut done, mut changed) = (false, false);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let gap = ui.spacing().item_spacing.x;
-    // Three numbers of five decimals (166/255 is 0.65098) beside the swatch, or on a line of their own. By the panel's
-    // width alone: a drag that changes a number's length must not move the box under the pointer.
-    let number = super::text_width(ui, "0.65098", &font) + 2.0 * ui.spacing().button_padding.x;
+    // Three numbers at their longest usual exact text (1/255 is 0.003921569) beside the swatch, or on a line of their
+    // own. By the panel's width alone: a drag that changes a number's length must not move the box under the pointer.
+    let number = super::text_width(ui, "0.003921569", &font) + 2.0 * ui.spacing().button_padding.x;
     let numbers = 3.0 * number.max(ui.spacing().interact_size.x) + 2.0 * gap;
     // The width in sight, as `fit_width` has it: another row can make the scrolled content wider than the panel.
     let right = ui.max_rect().right().min(ui.clip_rect().right()) - gap;
@@ -283,7 +297,7 @@ fn color(
         }
         for (i, c) in ["R", "G", "B"].into_iter().enumerate() {
             let mut f = x[i];
-            let r = ui.add(egui::DragValue::new(&mut f).speed(0.005));
+            let r = ui.add(exact_box(&mut f).speed(0.005));
             let n = format!("{name} {c}");
             set_name(&r, egui::Role::SpinButton, &n, Some(f as f64), None);
             take_focus(ui, &r, field(i as u8));
@@ -1131,7 +1145,11 @@ pub(super) fn alpha_tab(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
     ui.horizontal(|ui| {
         row_label(ui, "Threshold");
         let mut t = a.alpha.threshold;
-        let r = ui.add(egui::Slider::new(&mut t, 0..=255));
+        let r = ui.add(
+            egui::Slider::new(&mut t, 0..=255)
+                .custom_parser(crate::ui::number_input::parse_number)
+                .update_while_editing(false),
+        );
         set_name(&r, egui::Role::Slider, "Threshold", Some(t as f64), None);
         take_focus(ui, &r, Field::AlphaThreshold);
         if t != a.alpha.threshold {

@@ -3956,6 +3956,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RU, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note PX25, 2026-12-25)
 - **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again. A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
 
+ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
+- **HS15 A typed texture path is committed by any click that ends the typing (agent ruling, owner confirmed 2026-11-10).** (I19) In the Meshes edit panel the path commit has its own slot (`Act.path`), applied before the click's own edit, and a tab click draws the old tab once more so its field commits. When the click is that same slot's own Fix, the Fix is dropped (the typed path wins, as before), so no Conflict is created (owner, 2026-11-10). A click that ends the typing and makes its own edit is two undo steps. Tests `nif_edit::a_path_typed_without_enter_survives_a_tab_click`, `a_path_typed_without_enter_survives_a_click_on_a_later_control`, `a_same_slot_fix_while_a_path_is_typed_is_dropped`.
+
 ## Note GV — v3 generate from normal removed (owner, 2026-11-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
@@ -4189,3 +4192,8 @@ The owner approved the plans. The details are agent rulings. Every rule was meas
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 
 The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+## Note KF - Meshes and Archives views: the smaller faults of the UI break run (owner, 2026-12-24)
+
+ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
+- **KF4 A colour's three numbers** go on a line of their own when the panel has no room for three of five decimals beside the swatch. The visible width alone decides, and the line never wraps by itself, so a drag that changes a number's length never moves the box under the pointer.

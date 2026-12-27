@@ -3,8 +3,8 @@
 //! Interpolation, Remove controller, and an Add controller row per property.
 use super::curve::{self, Part};
 use super::edit_fields::{
-    fit_width, float_named, from_picker, row_label, selected, set_name, take_focus, warnings, Act,
-    OUT_OF_RANGE,
+    exact_box, fit_width, float_named, from_picker, row_label, selected, set_name, take_focus,
+    warnings, Act, OUT_OF_RANGE,
 };
 use crate::look::Combo036 as _;
 use crate::model::code_text::counted;
@@ -569,11 +569,7 @@ fn keys_body(
 fn cell(ui: &mut egui::Ui, v: f32, name: &str) -> (Option<f32>, bool) {
     let mut x = v;
     let speed = (x.abs() as f64 * 0.01).max(0.001);
-    let r = ui.add(
-        egui::DragValue::new(&mut x)
-            .speed(speed)
-            .custom_formatter(|v, _| (v as f32).to_string()),
-    );
+    let r = ui.add(exact_box(&mut x).speed(speed));
     set_name(&r, egui::Role::SpinButton, name, Some(x as f64), None);
     let changed = (r.changed() && x.to_bits() != v.to_bits()).then_some(x);
     (changed, r.drag_stopped() || r.lost_focus())
