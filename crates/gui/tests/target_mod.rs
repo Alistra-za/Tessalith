@@ -2166,3 +2166,40 @@ fn a_dead_draft_folder_does_not_stop_a_texture_export() {
     assert!(m.export.error.is_none(), "{}", said(&m));
     assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
 }
+
+/// Note SJ: the export's guard holds the target of its start, so nothing changes the target while it runs.
+#[test]
+fn the_target_mod_cannot_change_while_an_export_runs() {
+    const NO: &str = "The target mod can't change while an export runs";
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, target) = with_a_target(d.path());
+    let other = d.path().join("mods/other");
+    std::fs::create_dir_all(&other).unwrap();
+    export_through(&mut m);
+    assert!(m.export.running.is_some(), "guard: {}", said(&m));
+    let file = project_file(&m);
+    let now = |m: &AppModel| m.sets_doc.as_ref().unwrap().target_mod();
+
+    assert_eq!(m.set_target_mod(Some(other.clone())), Err(NO));
+    assert_eq!(m.status_line, NO);
+    assert_eq!(m.set_target_mod(None), Err(NO));
+    // A Map to target picker that was still open.
+    m.target_picked(other.clone());
+    assert_eq!(m.target_pick_error, Some(NO));
+    m.undo();
+    assert_eq!(now(&m), Some(target.clone()), "after Undo");
+
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text.replace("mods/target", "mods/other");
+    assert_ne!(edited, text, "guard: {text}");
+    std::fs::write(&file, edited).unwrap();
+    m.status_line.clear();
+    m.reload_documents();
+    assert_eq!(
+        (now(&m), m.status_line.as_str()),
+        (Some(target.clone()), NO)
+    );
+    m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
+    assert_eq!(now(&m), Some(target), "after the changed-on-disk dialog");
+    idle(&mut m);
+}

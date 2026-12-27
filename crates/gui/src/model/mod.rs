@@ -8733,6 +8733,10 @@ impl AppModel {
     }
 
     fn reload_both(&mut self, restore: bool) {
+        if self.reload_moves_target() {
+            self.dialog = None;
+            return;
+        }
         self.read_both_again(restore);
         self.replan();
     }
@@ -9047,6 +9051,9 @@ impl AppModel {
                 }
             }
             DocKind::Project => {
+                if !overwrite && self.reload_moves_target() {
+                    return;
+                }
                 let Some(s) = self.sets_doc.as_mut() else {
                     return;
                 };
