@@ -443,6 +443,27 @@ fn a_borrower_that_reads_z_directly_turns_the_default_back_to_bc7() {
     assert!(n.read_by_non_pbr);
 }
 
+/// Note SG: a borrower that has no shader pick (its set has no file of its own) is not known to rebuild blue, so the
+/// default stays BC7; a chosen BC5 is not blocked by it.
+#[test]
+fn a_borrower_without_a_pick_turns_the_default_back_to_bc7() {
+    for (sets, want) in [
+        (&[][..], Format::Bc7),
+        (&["file:**/02/cloak_n.png.format=bc5"][..], Format::Bc5),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut all = vec!["file:**/02/cloak_n.png.subtype=pbr_normal"];
+        all.extend_from_slice(sets);
+        let mut req = lent(d.path(), &all);
+        req.borrowed_normal.insert(
+            "textures/pbr/99/empty".into(),
+            "textures/pbr/02/cloak".into(),
+        );
+        let plan = plan_of(req);
+        assert_eq!(planned(&plan, "02/cloak_n.png").profile.format, want);
+    }
+}
+
 /// The `_n` record as 3.6 wrote it: its `pbr_normal` arm and engine version.
 fn as_3_6_wrote(out: &Path) {
     let m = out.join("_sdc/manifest.jsonl");

@@ -4249,19 +4249,24 @@ impl Engine {
         // set; the lender itself resolves under its own pick.
         let mut lent_inputs: BTreeSet<&Path> = BTreeSet::new();
         let mut lent_sets: BTreeSet<String> = BTreeSet::new();
+        // Note SG: a borrower with no pick turns the default back to BC7 and blocks nothing.
+        let mut unpicked_inputs: BTreeSet<&Path> = BTreeSet::new();
+        let mut unpicked_sets: BTreeSet<String> = BTreeSet::new();
         for (b, o) in &req.borrowed_normal {
-            let non_pbr = picks
-                .get(&crate::sets::set_key(&req.output_root, b))
-                .is_some_and(|p| !p.shader.rebuilds_bc5_normal_z());
-            if !non_pbr {
+            let pick = picks.get(&crate::sets::set_key(&req.output_root, b));
+            if pick.is_some_and(|p| p.shader.rebuilds_bc5_normal_z()) {
                 continue;
             }
+            let (inputs, owners) = match pick {
+                Some(_) => (&mut lent_inputs, &mut lent_sets),
+                None => (&mut unpicked_inputs, &mut unpicked_sets),
+            };
             match req.borrowed_normal_input.get(b) {
                 Some(input) => {
-                    lent_inputs.insert(input.as_path());
+                    inputs.insert(input.as_path());
                 }
                 None => {
-                    lent_sets.insert(crate::sets::set_key(&req.output_root, o));
+                    owners.insert(crate::sets::set_key(&req.output_root, o));
                 }
             }
         }
@@ -4303,13 +4308,16 @@ impl Engine {
             // that does not keeps the default BC7 and only adds the block (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
+            let read_as_stored = read_elsewhere
+                || unpicked_sets.contains(&old.set_key)
+                || unpicked_inputs.contains(old.input.as_path());
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
                 && picks.get(&old.set_key).is_some_and(|p| {
                     let rebuilds = p.shader.rebuilds_bc5_normal_z();
                     if stores_two_channels(old.profile.format) {
                         !rebuilds
                     } else {
-                        rebuilds && !read_elsewhere && old.profile.format == Format::Bc7
+                        rebuilds && !read_as_stored && old.profile.format == Format::Bc7
                     }
                 });
             // Note DV1: a chosen Advanced Skin makes the set skin (`chosen_recipe`), so its members are typed again
@@ -4337,6 +4345,7 @@ impl Engine {
                     }
                     crate::policy::judge_retype(&ctx, &facts, &mut old);
                 }
+                old.read_by_non_pbr |= read_as_stored;
                 old.warnings.extend(grass_note(&old));
                 jobs.push(old);
                 continue;
@@ -4358,8 +4367,9 @@ impl Engine {
                     &ctx,
                     &facts,
                     gras.contains(&crate::shader::gras_key(&f.game_path, &f.output)),
-                    read_elsewhere,
+                    read_as_stored,
                 );
+                job.read_by_non_pbr |= read_as_stored;
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
                 }

@@ -2104,7 +2104,7 @@ pub struct ResolvedJob {
     #[serde(skip)]
     pub bc1_alpha_before_storage: Option<bool>,
     /// Notes IP2, NP3, IR: a set whose shader does not rebuild a two-channel normal's Z
-    /// (`Shader::rebuilds_bc5_normal_z`) reads this file through a shared Normal slot.
+    /// (`Shader::rebuilds_bc5_normal_z`), or is not known to (Note SG), reads this file's blue.
     #[serde(skip)]
     pub read_by_non_pbr: bool,
     /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read
