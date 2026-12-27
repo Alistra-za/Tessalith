@@ -9,6 +9,7 @@ mod export;
 mod files;
 pub mod npz;
 mod out;
+mod pose;
 mod read;
 mod render;
 pub mod rows;
