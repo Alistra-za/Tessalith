@@ -380,12 +380,13 @@ pub enum CreateError {
 fn nothing_text(input: &Path, loose: &[Loose]) -> String {
     use LooseReason::{AtRoot, Excluded, NotTexture};
     let input = input.display();
-    if !loose.iter().any(|l| l.reason == Excluded) {
-        return format!("nothing to pack: no file in a sub-folder of {input}");
-    }
     let refused = loose
         .iter()
         .any(|l| !matches!(l.reason, Excluded | AtRoot | NotTexture));
+    if !loose.iter().any(|l| l.reason == Excluded) {
+        let can = if refused { " can be packed" } else { "" };
+        return format!("nothing to pack: no file in a sub-folder of {input}{can}");
+    }
     let or_refused = if refused { " or cannot be packed" } else { "" };
     format!(
         "nothing to pack: every eligible file in a sub-folder of {input} is excluded{or_refused}"
@@ -3804,6 +3805,9 @@ mod tests {
         let excluded = loose(LooseReason::Excluded);
         let root = loose(LooseReason::AtRoot);
         assert!(text(&[excluded.clone(), root]).ends_with("Mod is excluded"));
+        // Refused alone: the file is there.
+        let refused = text(&[loose(LooseReason::Name(NameError::NotAscii))]);
+        assert!(refused.ends_with("Mod can be packed"), "{refused}");
         let mixed = text(&[excluded, loose(LooseReason::OverReaderLimit)]);
         assert!(
             mixed.ends_with("is excluded or cannot be packed"),
