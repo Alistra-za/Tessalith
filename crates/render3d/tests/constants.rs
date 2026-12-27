@@ -9,15 +9,15 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The sources that write constants by name; FeatureData comes from [`feature_data`].
-const WRITERS: [&str; 7] = [
+const SHARED: [&str; 4] = [
     include_str!("../src/composite.rs"),
     include_str!("../src/draw.rs"),
-    include_str!("../src/effect.rs"),
     include_str!("../src/lib.rs"),
-    include_str!("../src/material.rs"),
-    include_str!("../src/scene.rs"),
     include_str!("../src/sss.rs"),
 ];
+const SCENE: &str = include_str!("../src/scene.rs");
+const MATERIAL: &str = include_str!("../src/material.rs");
+const EFFECT: &str = include_str!("../src/effect.rs");
 
 const PAD: &str = "padding";
 const AURORA: &str = "only for the sky's aurora meshes (ExtraFlags::IsAurora, never set); 0 is off";
@@ -58,6 +58,10 @@ const UNWRITTEN: &[(&str, &str)] = &[
     ),
     ("FogFarColor", "fog is off (FogParam.w = 0): never mixed in"),
     (
+        "FogNearColor",
+        "surfaces: fog is off (FogParam.w = 0); effects write it for its alpha",
+    ),
+    (
         "FrameCount",
         "a still picture: the noise of the first frame",
     ),
@@ -82,6 +86,10 @@ const UNWRITTEN: &[(&str, &str)] = &[
     ("PLightingRadiusInverseSquared", NO_POINT_LIGHT),
     ("RenderToUI", "0: the frame is not a UI render"),
     ("TreeParams", "a still picture has no wind"),
+    (
+        "VertexShaderDescriptor",
+        "surfaces: read only to place raindrops; effects write it",
+    ),
     ("WindTimers", "a still picture has no wind"),
     ("WorldEyePosition", "read only with FirstPersonView"),
     ("extendedMaterialSettings.pad0", PAD),
@@ -150,15 +158,15 @@ const UNWRITTEN: &[(&str, &str)] = &[
     ("wetnessEffectsSettings.Wetness", DRY),
 ];
 
-fn programs() -> Vec<Compiled> {
+fn programs() -> Vec<(&'static str, Compiled)> {
     let sources = SourceSet::new(render3d::ShaderSource::Bundled);
     let cache = tempfile::tempdir().unwrap();
     let mut out = vec![];
-    let mut build = |file: &str, d: &Defines, target: &str| {
+    let mut build = |file: &'static str, d: &Defines, target: &str| {
         let src = sources.get(Path::new(file)).unwrap();
         let c =
             compile(&src, d, target, cache.path()).unwrap_or_else(|e| panic!("{file} {d:?}: {e}"));
-        out.push(c);
+        out.push((file, c));
     };
     let features = preview_defines(defaults(), true);
     let features: Vec<&str> = features.iter().map(String::as_str).collect();
@@ -254,7 +262,7 @@ fn unqualified(name: &str) -> &str {
 }
 
 /// The names of the leaves of every constant the programs read.
-fn read_constants(programs: &[Compiled]) -> BTreeSet<String> {
+fn read_constants<'a>(programs: impl Iterator<Item = &'a Compiled>) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for p in programs {
         let used = used_vars(&p.bytecode).unwrap();
@@ -275,38 +283,62 @@ fn read_constants(programs: &[Compiled]) -> BTreeSet<String> {
     out
 }
 
+/// The quoted strings of `sources`, without their test modules. By line, so that one stray quote cannot shift the
+/// rest of a file.
+fn quoted(sources: impl IntoIterator<Item = &'static str>) -> Vec<String> {
+    sources
+        .into_iter()
+        .flat_map(|s| s.split("mod tests {").next().unwrap().lines())
+        .flat_map(|l| l.split('"').skip(1).step_by(2))
+        .map(str::to_string)
+        .collect()
+}
+
 #[test]
 fn every_constant_the_shaders_read_is_written_or_listed() {
     let programs = programs();
-    let read = read_constants(&programs);
-
-    // The quoted strings of the writers, without their test modules.
-    let mut written: BTreeSet<String> = WRITERS
-        .iter()
-        .flat_map(|s| s.split("mod tests {").next().unwrap().lines())
-        // By line, so that one stray quote cannot shift the rest of the file.
-        .flat_map(|l| l.split('"').skip(1).step_by(2))
-        .map(str::to_string)
-        .collect();
-    let layouts = programs.iter().flat_map(|p| &p.reflection.cbuffers);
+    let layouts = programs.iter().flat_map(|(_, p)| &p.reflection.cbuffers);
     let fields = reflected_fields(layouts);
+    let mut features = BTreeSet::new();
     for head in [false, true] {
-        written.extend(
+        features.extend(
             feature_data(defaults(), &fields, true, head)
                 .into_iter()
                 .map(|(n, _)| n),
         );
     }
 
-    // `a.b.c` is written with `a.b.c`, `a.b` or `a`.
-    let is_written = |n: &str| {
-        written.contains(n) || n.match_indices('.').any(|(i, _)| written.contains(&n[..i]))
-    };
-    let unwritten: BTreeSet<&str> = read
-        .iter()
-        .map(String::as_str)
-        .filter(|n| !is_written(n))
-        .collect();
+    // `Scene::write` is the test-only reference writer: no frame calls it (Note KK3).
+    let (before, rest) = SCENE.split_once("pub const REQUIRED").unwrap();
+    let (_, after) = rest.split_once("pub const VIEW_NAMES").unwrap();
+    let shared = || SHARED.into_iter().chain([before, after]);
+
+    let mut unwritten: BTreeSet<String> = BTreeSet::new();
+    for family in ["Lighting.hlsl", "Effect.hlsl", ""] {
+        // A surface gets nothing from the effect writer, an effect only its bones from the material writer.
+        let mut written = features.clone();
+        written.extend(quoted(shared()));
+        match family {
+            "Lighting.hlsl" => written.extend(quoted([MATERIAL])),
+            "Effect.hlsl" => {
+                written.extend(quoted([EFFECT]));
+                written.extend(["Bones", "PreviousBones"].map(str::to_string));
+            }
+            _ => written.extend(quoted([MATERIAL, EFFECT])),
+        }
+        // `a.b.c` is written with `a.b.c`, `a.b` or `a`.
+        let is_written = |n: &str| {
+            written.contains(n) || n.match_indices('.').any(|(i, _)| written.contains(&n[..i]))
+        };
+        let of_family = programs.iter().filter(|(file, _)| match family {
+            "" => !matches!(*file, "Lighting.hlsl" | "Effect.hlsl"),
+            f => *file == f,
+        });
+        let read = read_constants(of_family.map(|(_, p)| p));
+        unwritten.extend(read.into_iter().filter(|n| !is_written(n)));
+    }
+
+    let unwritten: BTreeSet<&str> = unwritten.iter().map(String::as_str).collect();
     let listed: BTreeSet<&str> = UNWRITTEN.iter().map(|x| x.0).collect();
     let new: Vec<_> = unwritten.difference(&listed).collect();
     let gone: Vec<_> = listed.difference(&unwritten).collect();

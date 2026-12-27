@@ -24,7 +24,7 @@ use nif::material::SLSF2_TRUE_PBR;
 use nif::model::{PropModel, ShapeModel};
 use nif::props::LightingTrailer;
 
-/// The values the Variable combo offers on a float controller.
+/// The values the Variable combo offers on a colour controller.
 const COLOR_VARS: [u32; 2] = [0, 1];
 const CYCLES: [&str; 3] = ["Loop", "Reverse", "Clamp"];
 
