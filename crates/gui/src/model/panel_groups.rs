@@ -511,11 +511,14 @@ pub fn problem_field(code: &str, text: &str) -> Option<&'static str> {
     if code != "CFG-INVALID" {
         return fix_field(code);
     }
-    let about = |f: &str| {
-        text.strip_prefix(f)
-            .is_some_and(|r| r.starts_with([' ', '=']))
-    };
-    all_fields().into_iter().map(|f| f.0).find(|f| about(f))
+    static NAMED: std::sync::LazyLock<std::collections::HashSet<&str>> =
+        std::sync::LazyLock::new(|| {
+            // The last two are ranged settings only a config file holds: named, with no row to mark.
+            let unlisted = ["packing.roughness_default", "mips.kaiser_width"];
+            let fields = all_fields().into_iter().chain(CUBE_FIELDS);
+            fields.map(|f| f.0).chain(unlisted).collect()
+        });
+    NAMED.get(text.split([' ', '=']).next()?).copied()
 }
 
 /// The groups holding a field a problem row's code points at. `rows` are already filtered by [`is_panel_problem`]. A

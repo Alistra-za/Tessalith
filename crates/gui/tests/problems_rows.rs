@@ -1490,3 +1490,29 @@ fn a_kept_dds_under_a_pbr_root_is_judged_by_its_game_path() {
         "{row:?}"
     );
 }
+
+/// M1: every setting the engine ranges is named by its exact key, a config-only one with no row to mark.
+#[test]
+fn an_invalid_setting_is_found_by_its_exact_key() {
+    use sdc_gui::model::panel_groups::{panel_group, problem_field, PanelGroup};
+    let found = |text: &str| problem_field("CFG-INVALID", text);
+    for (text, key) in [
+        ("cubemap.yaw 361 outside -360.0..=360.0", "cubemap.yaw"),
+        (
+            "cubemap.face_size 3 is not a power of two in 4..=4096",
+            "cubemap.face_size",
+        ),
+        (
+            "packing.roughness_default 2 outside 0..=1",
+            "packing.roughness_default",
+        ),
+        ("mips.kaiser_width 9 outside 3..=8", "mips.kaiser_width"),
+        ("resize_floor 0 outside 1..=16384", "resize_floor"),
+    ] {
+        assert_eq!(found(text), Some(key), "{text}");
+    }
+    assert_eq!(found("cubemap.yawning 1"), None);
+    let group = |k| panel_group(k);
+    assert_eq!(group("cubemap.yaw"), Some(PanelGroup::Cubemap));
+    assert_eq!(group("mips.kaiser_width"), None, "no row is invented");
+}
