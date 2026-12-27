@@ -9184,6 +9184,15 @@ impl AppModel {
         self.drop_queued_overwrite(dropped::CLOSING);
     }
 
+    /// Note SH7: before the poll that takes a job's result on a lost device: nothing waiting may open a folder or
+    /// start an export in a window that is never drawn again.
+    pub(crate) fn drop_for_lost_device(&mut self) {
+        self.closing();
+        drop(self.picker.take());
+        self.drop_waiting_export();
+        self.after_export = None;
+    }
+
     pub fn request_close(&mut self) -> bool {
         self.closing();
         if self.export.running.is_some() {

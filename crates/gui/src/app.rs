@@ -444,7 +444,7 @@ impl SdcApp {
     /// Note SH7: what a lost device, which ends the app at once, leaves about a job it cuts, and returns for the
     /// Restart dialog. A result already queued ends its job first, as before a close (Note IQ4).
     pub fn mark_cut_job(&mut self) -> Option<String> {
-        self.model.closing();
+        self.model.drop_for_lost_device();
         self.poll_model();
         self.archives.poll();
         let mut running = self.jobs_running();

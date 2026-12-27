@@ -1831,19 +1831,19 @@ impl AppModel {
 
     /// Whether the export still owes NIF writes, which only a drawn frame does.
     pub(crate) fn nif_writes_owed(&self) -> bool {
-        self.nif_export_due.is_some() || self.nif_approvals.is_some()
+        self.nif_export_due
+            .as_ref()
+            .is_some_and(|due| !due.paths.is_empty())
+            || self.nif_approvals.as_ref().is_some_and(|a| !a.is_empty())
     }
 
-    /// Test seam: the export has NIF writes left for a drawn frame.
+    /// Test seam: the export has a NIF write left for a drawn frame.
     #[cfg(feature = "test-hooks")]
     pub fn owe_nif_writes(&mut self) {
-        self.nif_approvals = Some(Default::default());
-    }
-
-    /// Test seam: takes what `owe_nif_writes` left.
-    #[cfg(feature = "test-hooks")]
-    pub fn take_owed_nif_writes(&mut self) -> bool {
-        self.nif_approvals.take().is_some()
+        self.nif_export_due = Some(ReviewedNif {
+            paths: vec!["owed.nif".into()],
+            ..Default::default()
+        });
     }
 
     #[cfg(any(test, feature = "test-hooks"))]

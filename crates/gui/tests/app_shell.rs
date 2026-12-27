@@ -3578,7 +3578,7 @@ fn a_job_cut_by_a_lost_device_is_said_at_the_next_open() {
     let said = h.state_mut().mark_cut_job().expect("the NIFs are owed");
     assert!(said.contains("an export"), "{said}");
     std::fs::remove_file(&mark).unwrap();
-    let _ = h.state_mut().model.take_owed_nif_writes();
+    assert!(h.state_mut().model.take_nif_export_due());
     // An older mark of ours is replaced.
     std::fs::write(
         &mark,
@@ -3607,6 +3607,50 @@ fn a_job_cut_by_a_lost_device_is_said_at_the_next_open() {
     h.state_mut().model.export.running = Some(CancelToken::default());
     assert!(h.state_mut().mark_cut_job().is_some());
 }
+/// Note SH7: a texture export through Review owes no NIF write, so its queued result ends it.
+#[test]
+fn a_finished_review_export_without_nifs_is_not_said_to_be_cut() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let mut h = app_harness::plain_harness(m);
+    let m = &mut h.state_mut().model;
+    m.open_review();
+    support::idle(m);
+    m.export_from_review();
+    assert!(m.export.running.is_some(), "premise: the export runs");
+    assert!(m.wait_export_done_queued(Duration::from_secs(60)));
+    assert_eq!(h.state_mut().mark_cut_job(), None);
+}
+
+/// Note SH7: what runs before a lost device ends the app takes a job's result and opens nothing: a folder picked just
+/// before would have its warnings said in a window that is never drawn.
+#[test]
+fn a_lost_device_opens_no_picked_folder() {
+    use sdc_gui::model::picker::{PickerPurpose, PickerSpec};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let elsewhere = support::ready_project(other.path(), &["b"]).root.unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let root = m.root.clone();
+    let mut h = app_harness::plain_harness(m);
+    let ctx = h.ctx.clone();
+    let m = &mut h.state_mut().model;
+    let (backend, _) = support::recording_picker(Some(elsewhere));
+    m.picker.set_backend(backend);
+    assert!(m
+        .picker
+        .request(&ctx, PickerPurpose::OpenFolder, None, PickerSpec::folder()));
+    let end = Instant::now() + Duration::from_secs(60);
+    while m.picker.busy() {
+        assert!(Instant::now() < end, "the dialog never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.state_mut().mark_cut_job();
+    assert_eq!(h.state().model.root, root);
+}
+
 /// Note RN3: an edited user preset and an untouched duplicate are asked about; Enter, Esc and **Keep open** keep the
 /// edit.
 #[test]
