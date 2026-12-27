@@ -1972,3 +1972,31 @@ fn a_bulk_type_change_leaves_a_list_it_cannot_read() {
     idle_long(&mut m);
     assert!(text(&m).contains("auto_pbr = [7]\n"), "{}", text(&m));
 }
+
+/// While a texture's own type change is being planned, every row judged by its type waits, not the bake rows alone
+/// (backlog L56). A copy onto it waits too, unless it writes the type itself.
+#[test]
+fn a_planned_type_change_makes_every_row_wait() {
+    use sdc_gui::model::bulk::plan_bulk_effort;
+    use sdc_gui::model::fields::PLAN_WAIT;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_field(ROCK, "alpha.exr_straight", json!(true));
+    idle_long(&mut m);
+    m.set_field(NORMAL, "subtype", json!("normal"));
+    let wait = Change::Skip(PLAN_WAIT.to_string());
+    let ks = strings(&[NORMAL]);
+    for (f, v) in [
+        ("mips.normal_base", json!("keep")),
+        ("alpha.policy", json!("remove")),
+        ("encoder.perceptual", json!(true)),
+    ] {
+        let plan = plan_bulk_edit(&m, &ks, f, &BulkOp::Set(v));
+        assert_eq!(plan[0].1, wait, "{f}");
+    }
+    assert_eq!(plan_bulk_effort(&m, &ks, "fast")[0].1, wait, "Effort");
+    m.apply_copy_settings(ROCK, &ks, &strings(&["alpha.exr_straight"]));
+    let report = m.bulk.report.clone().unwrap();
+    assert!(report.contains(PLAN_WAIT), "{report}");
+    assert_eq!(file(&m, NORMAL, "alpha.exr_straight"), None);
+}

@@ -957,9 +957,15 @@ fn judged_by(m: &AppModel, field: &str) -> Target {
     }
 }
 
-/// Note PU: why the row `field` takes no edit on the texture of `job` now: whether a bake can write a bake row is its
-/// type's to say, and the plan that shows its new type has not landed (`wait`, its `type_wait`), or (not for a reset,
-/// `clear`) `tables` has none of its own to write.
+/// Whether a write of the row `field` is judged by the landed type, so it waits while another one is planned. Not the
+/// type itself, nor the format and its tag, which the write guard judges by the type written (Note IP3).
+fn waits_for_type(field: &str) -> bool {
+    !["subtype", "format", "color.tag"].contains(&field)
+}
+
+/// Note PU: why the row `field` takes no edit on the texture of `job` now: the other rows are judged by the texture's
+/// type, and the plan that shows its new type has not landed (`wait`, its `type_wait`), or (not for a reset, `clear`)
+/// `tables` has none of its own to write.
 fn table_off(
     m: &AppModel,
     wait: Option<&'static str>,
@@ -968,7 +974,7 @@ fn table_off(
     field: &str,
     clear: bool,
 ) -> Option<String> {
-    let wait = wait.filter(|_| is_bake(field)).map(String::from);
+    let wait = wait.filter(|_| waits_for_type(field)).map(String::from);
     wait.or_else(|| {
         let shown = hidden_reason(&job?.profile, field).is_none();
         // A packed output's Texture type has a reason of its own (`fields::PACKED_TYPE`).
@@ -1008,7 +1014,7 @@ pub fn plan_bulk_edit(
         .map(|k| {
             let job = m.item(k).and_then(|i| i.job.as_ref());
             let view = job.and_then(|j| field_view(m.target, j, field));
-            let wait = is_bake(field).then(|| m.type_wait(&dirty, k)).flatten();
+            let wait = m.type_wait(&dirty, k);
             let tables = m.row_tables(k, field);
             let off = table_off(m, wait, job, &tables, field, *op == BulkOp::Clear);
             let change = skip_of(
@@ -1040,14 +1046,17 @@ pub fn effort_rung_label(rung: &str) -> &'static str {
 /// (`effort_write`), and one without the rung, without a search or in a locked slot is skipped with its reason.
 pub fn plan_bulk_effort(m: &AppModel, keys: &[String], rung: &str) -> Vec<(String, Change)> {
     let locked = locked_items(m);
+    let dirty = m.dirty_folded();
     keys.iter()
         .map(|k| {
             let why = match (locked.get(k), m.item(k).and_then(|i| i.job.as_ref())) {
                 (Some(lock), _) => Some(lock.clone()),
                 (None, None) => Some(NO_SETTINGS.to_string()),
-                (None, Some(j)) => match effort_write(&j.profile, rung) {
-                    Ok((field, _)) => m.row_off(k, field),
-                    Err(why) => Some(why),
+                // The rungs are the format's, which the type gives.
+                (None, Some(j)) => match (m.type_wait(&dirty, k), effort_write(&j.profile, rung)) {
+                    (Some(wait), _) => Some(wait.to_string()),
+                    (None, Ok((field, _))) => m.row_off(k, field),
+                    (None, Err(why)) => Some(why),
                 },
             };
             (k.clone(), why.map_or(Change::Write, Change::Skip))
@@ -1356,7 +1365,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             if own_tables {
                 // A locked row of a loose texture counts for nothing here, as `applies` has it.
                 let op = resets_by_table(job, row.field).then_some(&BulkOp::Clear);
-                let lock = slot.or(type_wait.filter(|_| bake));
+                let lock = slot.or(type_wait.filter(|_| waits_for_type(row.field)));
                 let off = skip_of(job, view, row.field, op, lock, m.target, facts);
                 let owns = || (m.project.as_ref()).is_some_and(|p| tables.owns(p, row.field));
                 row.edited += usize::from(off.is_none() && owns());
@@ -2076,17 +2085,17 @@ impl AppModel {
         // Notes PS4, PU: a copied Texture type can leave a destination that no bake writes, so its own limit and switch
         // stay.
         self.rejudge(&mut writes, to, is_bake);
-        // Note PU: a destination whose own type change is still planned takes neither, unless this copy decides its type.
-        // One with no table of its own to write takes neither at all.
+        // Note PU: a destination whose own type change is still planned takes nothing its type judges, unless this copy
+        // decides that type. One with no table of its own to write takes no bake row at all.
         let dirty = self.dirty_folded();
         for (n, k) in to.iter().enumerate() {
             let retyped = (writes.iter()).any(|w| w.0 == "subtype" && w.2[n].1 == Change::Write);
             if locked.contains_key(k) {
                 continue;
             }
-            for (f, _, plan) in writes.iter_mut().filter(|w| is_bake(&w.0)) {
+            for (f, _, plan) in writes.iter_mut().filter(|w| waits_for_type(&w.0)) {
                 let wait = (!retyped).then(|| self.type_wait(&dirty, k)).flatten();
-                let table = || self.row_off(k, f);
+                let table = || is_bake(f).then(|| self.row_off(k, f)).flatten();
                 let wait = wait.map(String::from);
                 let off = wait.or_else(|| (plan[n].1 == Change::Write).then(table).flatten());
                 if let Some(why) = off {
