@@ -1227,3 +1227,41 @@ fn a_named_lender_keeps_its_name_beside_an_albedo_borrower() {
         assert_eq!([slot(&e, 2), slot(&e, 6)], want, "Door first: {door_first}");
     }
 }
+
+/// A folder below `Textures\\PBR`, as made by 3.6: a stored name keeps the spelling, so the next export knows its files.
+#[test]
+fn a_stored_name_below_textures_pbr_knows_its_files_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("src/Textures/PBR/arch");
+    for (tail, rgb) in [("n", [128, 128, 255]), ("rmaos", [90, 0, 255])] {
+        paint(&root.join(format!("gate_{tail}.png")), rgb);
+    }
+    let sets =
+        "[[sets]]\nid = \"gate\"\nshader = \"pbr\"\nmatch1 = 'arch\\gate'\noutput_name = \"rip\"\n";
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let mut m = opened_as_the_app(root.clone(), d.path().join("out"));
+    m.decide("gate_n.png", Answer::Subtype(Subtype::PbrNormal));
+    m.decide("gate_rmaos.png", Answer::Subtype(Subtype::Rmaos));
+    m.decide("gate_n.png", Answer::Green(GreenConvention::Directx));
+    settle(&mut m);
+    // As 3.6 wrote and recorded it: another spelling misses the record, and the file is refused.
+    let want = [
+        "Textures/PBR/arch/rip_n.dds",
+        "Textures/PBR/arch/rip_rmaos.dds",
+    ];
+    assert_eq!(planned(&m, "gate"), want);
+    assert_eq!(export(&mut m).converted, 2);
+    let files = dds_in(&m.export_root());
+    paint(&root.join("gate_n.png"), [150, 128, 250]);
+    m.replan();
+    settle(&mut m);
+    // The normal shapes the RMAOS mips too.
+    assert_eq!(export(&mut m).converted, 2, "ours, so replaced");
+    assert_eq!(dds_in(&m.export_root()), files);
+    assert_eq!(export(&mut m).up_to_date, 2);
+    let doc = json_doc(&m);
+    assert!(
+        slot(&doc["entries"][0], 2).ends_with("arch/rip_n.dds"),
+        "{doc}"
+    );
+}

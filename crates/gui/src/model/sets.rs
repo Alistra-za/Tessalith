@@ -2418,6 +2418,10 @@ fn takes_prefix(v: &SetView) -> bool {
 /// `path`, under the export folder, in `textures\pbr\`.
 fn under_pbr(path: PathBuf) -> PathBuf {
     let rest = path.to_string_lossy().replace('/', "\\");
+    // Already there, in any case: a new spelling would miss the record of the file an earlier export wrote.
+    if (rest.get(..13)).is_some_and(|p| p.eq_ignore_ascii_case("textures\\pbr\\")) {
+        return path;
+    }
     PathBuf::from(crate::pgp::prefix::under_pbr(&rest).replace('\\', "/"))
 }
 
