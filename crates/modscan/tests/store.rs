@@ -672,59 +672,6 @@ fn exact_compares_the_full_path_with_textures_added() {
 }
 
 #[test]
-fn canonical_matches_every_alias_through_the_path_index() {
-    let (_d, mut s, _) = query_store();
-    let a = origin(&mut s, "Aliases", 3);
-    // Raw slot strings that are not the canonical form keep a `tex_raw` row; all resolve to the same file.
-    for (nif, raw) in [
-        ("meshes/x/g2.nif", r"Data\Textures\XMead\reserve.dds"),
-        ("meshes/x/h.nif", r"xmead\reserve.dds"),
-    ] {
-        let copy = put(&mut s, nif, a, 0, lit(&[raw]), false);
-        s.conn()
-            .execute(
-                "INSERT INTO nif_winner SELECT path_id, id, 1 FROM nif_copy WHERE id = ?1",
-                [copy],
-            )
-            .unwrap();
-    }
-    for want in [r"textures\xmead\reserve.dds", r"XMead\Reserve.dds"] {
-        let rows = s.nifs_using_canonical_texture(0, want, 50).unwrap();
-        assert_eq!(
-            nifs(&rows),
-            [
-                "meshes/x/a.nif",
-                "meshes/x/d.nif",
-                "meshes/x/g2.nif",
-                "meshes/x/h.nif"
-            ],
-            "{want}"
-        );
-    }
-    // Same winner rules as the other keys: the derived winner b.nif is matched on its own pbr path only.
-    let rows = s
-        .nifs_using_canonical_texture(0, r"textures\pbr\xmead\reserve.dds", 50)
-        .unwrap();
-    assert_eq!(nifs(&rows), ["meshes/x/b.nif"]);
-    assert!(s
-        .nifs_using_canonical_texture(0, "", 50)
-        .unwrap()
-        .is_empty());
-    assert_eq!(
-        s.nifs_using_canonical_texture(0, r"xmead\reserve.dds", 1)
-            .unwrap()
-            .len(),
-        1
-    );
-    let plan = s.canonical_query_plan().unwrap();
-    assert!(
-        plan.iter().any(|l| l.contains("SEARCH tp USING")),
-        "the canonical path is looked up by index: {plan:?}"
-    );
-    assert!(!plan.iter().any(|l| l.starts_with("SCAN tp")), "{plan:?}");
-}
-
-#[test]
 fn open_read_only_never_creates_rebuilds_or_writes() {
     let d = tempfile::tempdir().unwrap();
     let missing = d.path().join("nope").join("scan.db");
@@ -918,6 +865,81 @@ fn matching_reads_the_raw_slot_string() {
         ),
         [hit("reb", 1)]
     );
+}
+
+#[test]
+fn matching_reads_the_raw_slot_1_string() {
+    // The different slot 0 makes a wrong-column bug visible.
+    let other = r"textures\other.dds";
+    let (_d, s) = small_store(&[
+        (
+            "a_reb",
+            vec![(1, false, vec![other, r"Data\Textures\Rock_n.DDS"])],
+        ),
+        (
+            "b_plain",
+            vec![(1, false, vec![other, r"textures\rock_n.dds"])],
+        ),
+    ]);
+    let contains = |slot| {
+        q(
+            &s,
+            TexKey::Contains {
+                slot,
+                frag: "data/textures/rock".into(),
+            },
+        )
+    };
+    // Only the raw string holds `data/`.
+    assert_eq!(contains(1), [hit("a_reb", 1)]);
+    assert!(contains(0).is_empty());
+    let suffix = TexKey::Suffix {
+        slot: 1,
+        stem: "rock".into(),
+    };
+    assert_eq!(q(&s, suffix), [hit("a_reb", 1), hit("b_plain", 1)]);
+    // Exact compares the raw string, so the canonical path alone is not enough.
+    let exact = TexKey::Exact {
+        slot: 1,
+        path: r"textures\rock_n.dds".into(),
+    };
+    assert_eq!(q(&s, exact), [hit("b_plain", 1)]);
+}
+
+/// The query starts from the textures that can match and reaches the shapes by index, never the other way round.
+#[test]
+fn the_match_query_starts_from_the_candidate_textures() {
+    let (_d, s, _) = query_store();
+    let keys = [
+        TexKey::Suffix {
+            slot: 0,
+            stem: "reserve".into(),
+        },
+        TexKey::Contains {
+            slot: 1,
+            frag: "xmead".into(),
+        },
+        TexKey::Exact {
+            slot: 0,
+            path: r"textures\xmead\reserve.dds".into(),
+        },
+    ];
+    for key in keys {
+        let plan = s.match_query_plan(&key).unwrap();
+        let at = |start: &str| plan.iter().position(|l| l.starts_with(start));
+        let tp = at("SEARCH tp USING INTEGER PRIMARY KEY");
+        assert!(tp.is_some() && tp < at("SEARCH tu "), "{key:?}: {plan:?}");
+        assert!(
+            at("SEARCH s USING INDEX shape_texset").is_some(),
+            "{key:?}: {plan:?}"
+        );
+        for scan in ["tu", "s", "c"] {
+            assert!(
+                !plan.iter().any(|l| l.split(' ').take(2).eq(["SCAN", scan])),
+                "{key:?}: {plan:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1416,6 +1438,33 @@ fn copies_of_path_orders_loose_by_priority_then_bsas() {
     assert_eq!(c[3].kind, modscan::store::KIND_BSA);
     assert_eq!(c[3].root, "R/hi.bsa");
     assert!(s.copies_of_path("meshes/x/none.nif").unwrap().is_empty());
+}
+
+#[test]
+fn every_word_of_the_texture_filter_must_match_in_any_order() {
+    let (_d, mut s, a) = store();
+    let names = [
+        "textures/a/body_rfaos.dds",
+        "textures/b/body_rfaos.dds",
+        "textures/c/body_n.dds",
+        "textures/d/r%ck stone.dds",
+    ];
+    let ids = s.path_ids(&names).unwrap();
+    let win: HashMap<i64, (i64, u32)> = ids.into_iter().map(|p| (p, (a, 1))).collect();
+    s.set_textures(&win).unwrap();
+    let find = |filter: &str, limit| s.texture_paths(filter, limit).unwrap();
+    let both = &names[..2];
+    for filter in ["body rfaos", "  RFAOS \t body "] {
+        assert_eq!(find(filter, 10), both, "{filter:?}");
+    }
+    assert_eq!(find(r"a\body rfaos", 10), &names[..1]);
+    assert!(find("body nomatch", 10).is_empty());
+    assert_eq!(find("  ", 10), names);
+    // `%` and `_` stay literal in every word.
+    assert_eq!(find("stone r%ck", 10), &names[3..]);
+    assert!(find("body r%s", 10).is_empty());
+    assert!(find("body rfaos_", 10).is_empty());
+    assert_eq!(find("rfaos body", 1), &names[..1]);
 }
 
 #[test]
