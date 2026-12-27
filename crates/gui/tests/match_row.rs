@@ -3389,3 +3389,31 @@ fn a_mod_folder_keeps_its_case_under_a_new_name() {
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(p.rows[0].new, "Mod_A/textures/x/hood.png");
 }
+
+/// The list's refusal is about that click: closing the list drops it.
+#[test]
+fn a_refusal_in_the_name_list_goes_when_the_list_closes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    known(&mut m, &[("textures/arch/ash_g", 2)]);
+    let mut h = harness(m, ARCH);
+    menu_to(&mut h, ARCH, 3);
+    h.state_mut().0.hold_plan_results = true;
+    h.state_mut().0.replan();
+    h.run();
+    open_list(&mut h);
+    h.get_by_role_and_label(Role::Button, "textures/arch/ash_g")
+        .click();
+    h.run();
+    let why = "Tessalith is still planning. Try again in a moment.";
+    assert!(h.query_by_label(why).is_some(), "premise: the refusal");
+    h.key_press(Key::Escape);
+    h.run();
+    let m = &mut h.state_mut().0;
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    settle(&mut h);
+    open_list(&mut h);
+    assert!(h.query_by_label(why).is_none());
+}

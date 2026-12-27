@@ -21,6 +21,7 @@
 - Fixed: in a project folder that holds several mods, the **Input name** box and the Match picks refused every name. Such a project that already has input names now takes its PBR match key and `textures\pbr\` folder from them: the next export writes there, and the old files stay on disk.
 - Fixed: renaming the outputs or inputs of hundreds of sets at once took time that grew with the square of their number.
 - Fixed: a set made by a drop while the Sets column was filtered disappeared when you renamed it.
+- Fixed: the input name list kept showing an old refusal each time it was opened.
 - New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
