@@ -297,6 +297,20 @@ fn one_result_and_it_is_the_last_line() {
     assert!(said.contains("SDC_TEST_HOLD's folder"), "{said}");
 }
 
+/// D353: the result is made ready behind the run, and a panic there is still a result.
+#[test]
+fn a_panic_behind_the_run_is_a_result() {
+    let d = tempfile::tempdir().unwrap();
+    let app = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut p = Program::start(app.path(), &[("SDC_TEST_PANIC_BEHIND_RUN", "1")]);
+    p.ask(&export_of(&root));
+    let (r, _) = p.result();
+    assert_eq!(r.exit_code, 3, "{r:#?}");
+    let said = r.message.unwrap();
+    assert!(said.contains("SDC_TEST_PANIC_BEHIND_RUN"), "{said}");
+}
+
 /// The system starts no thread for the program that would hear a cancel. Catches a program that dies without a result, and
 /// one that runs a command nobody can stop.
 #[test]
