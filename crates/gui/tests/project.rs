@@ -776,3 +776,31 @@ fn a_redone_duplicate_stays_clean_in_an_inline_files_table() {
     assert!(text(&m).contains(copy), "{}", text(&m));
     assert!(!m.unsaved(), "{}", text(&m));
 }
+
+/// Another program holds `sdc.toml` while the window comes back. Catches a read that failed and counts as done, so that
+/// the project stays read-only until **Reload**.
+#[cfg(windows)]
+#[test]
+fn a_project_file_held_for_a_moment_is_read_at_the_next_focus() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["a.png"], "# mine\n");
+    let path = d.path().join("sdc.toml");
+    let new = "# by hand, and longer\n";
+    std::fs::write(&path, new).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    m.check_sources();
+    idle(&mut m);
+    assert!(m.project.as_ref().unwrap().read_only(), "premise");
+    drop(held);
+    m.check_sources();
+    idle(&mut m);
+    let doc = m.project.as_ref().unwrap();
+    assert!(!doc.read_only(), "{:?}", doc.error());
+    // The recorder puts the type of `a.png` behind it.
+    assert!(doc.text().starts_with(new), "{}", doc.text());
+}

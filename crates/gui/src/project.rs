@@ -52,6 +52,8 @@ pub(crate) struct TomlFile {
     /// The hash of the bytes last loaded or saved, `None` when there was no file (spec C12): Save replaces the file
     /// only while it still has them.
     pub(crate) disk_sha256: Option<String>,
+    /// The last load couldn't read the file that is there.
+    unread: bool,
     pub(crate) dirty: bool,
     /// The text last loaded or saved: `restore` compares with it, so an Undo back to it is clean (Note FB3).
     pub(crate) saved_text: String,
@@ -103,6 +105,7 @@ impl TomlFile {
         // One read gives the text parsed and the hash Save's claim is bound to.
         let read = std::fs::read(&self.path);
         self.disk_sha256 = read.as_deref().ok().map(engine::publish::sha256_hex);
+        self.unread = matches!(&read, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
         let text = read.and_then(|b| {
             String::from_utf8(b)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
@@ -202,8 +205,10 @@ impl TomlFile {
             && self.before_switch.as_deref() != Some(text);
     }
 
+    /// Also a file that another program held at the load and lets go now.
     pub(crate) fn changed_on_disk(&self) -> bool {
         SourceStamp::of(&self.path) != self.disk
+            || self.unread && std::fs::File::open(&self.path).is_ok()
     }
 
     /// Why a save can't replace the file, as far as that shows without writing.
