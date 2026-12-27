@@ -30,7 +30,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO, OF
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG, OF
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA, OC
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU, KW, KZ, OB
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
@@ -1126,7 +1126,7 @@ The owner removed clip editing from NIF Edit; clip playback and clip key edits s
 
 The 3D preview uses a pinned CS tree embedded in the exe, with CS's default settings; it never looks for the user's CS (owner, 2026-11-06).
 
-- **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 76 files (767 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `Effect.hlsl` (Note KM), `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
+- **GT1 The pinned tree is CS 2.1.5 (Note KK; tag `v2.1.5`, commit b3940e5f97), 76 files (769 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `Effect.hlsl` (Note KM), `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from the `Shaders` folder of the release archive (the same bytes as the tag's). `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
 - **GT2 Shader text is read through `render3d::ShaderSource` (`Bundled`, the default, or `Folder`).** `build.rs` embeds `shaders/cs` as a table sorted by lowercased path; `bundled::read` folds ASCII case and `\` to `/`. `includes::expand` and `SourceSet` take the source and keep the includer-folder-then-root order, the depth cap of 64 and root-relative `#line` names, so a bundled expansion is byte-identical to the folder it came from. A release build always reads `Bundled`; `Folder` exists only under `test-hooks` (GT4).
 - **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** CS 2 ships no such file: ours holds the defaults of its C++ for the seven features the preview compiles (Note KK2). It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY, SSS` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
 - **GT4 The preview compiles the bundled tree with `cs_settings::defaults()` and never locates the user's CS (owner, 2026-11-06).** `render3d::locate`, `Fingerprint`, `Change`, `SettingsPaths`, `read_settings`, `Info.ini` and `feature_inis` handling, the change hash, `Renderer::set_shaders`/`shaders()`, the GUI locate flow ("Shader folder", the not-found state, the moved popup, the settings re-read on focus) and the `gui.toml` `render3d.shaders` key are gone, with the `walkdir` dependency; an old `[render3d] shaders` key is ignored on load and dropped on the next save. `ShaderSource::Folder` exists only under the `test-hooks` feature, through `Renderer::with_source` and `Viewport3d::use_shader_folder`. The preview no longer follows the user's `SettingsUser.json`, the MO2 overwrite copy, `Shaders/Features` inis, their enabled features, or Game Gamma: it draws CS's defaults, so a user who changed them sees the default look. This supersedes GQ6 (the Game Gamma define); `preview_defines` keeps the code path but defaults give 1.6, so no `CS_GAME_GAMMA` is added. All 48 features load by default, so the "Off in this preview" line is long: it is drawn on one row, cut with an ellipsis, with the full list on hover and in the accessible name.
@@ -4386,7 +4386,7 @@ The owner asked for pictures of meshes from the command line, because agents kep
 - Known limit: a shape smaller than about 1/150 of its model can be cut by the near plane when `look_at` names it.
 - Tests: `render3d` test `studio`; `nif_cmd::render::tests`; `render_nif::*`, of which `render_real_meshes` (ignored) draws named files.
 
-## Note KK - The bundled shaders are Community Shaders 2.1.3 (owner, 2026-12-25)
+## Note KK - The bundled shaders are Community Shaders 2.1.3, now 2.1.5 (owner, 2026-12-25)
 
 The owner asked for the bundle to go to 2.1, or its release candidate if it wasn't out. v2.1.3 was the latest release. The details are agent rulings.
 
@@ -4404,7 +4404,8 @@ The owner asked for the bundle to go to 2.1, or its release candidate if it wasn
 - **KK6 The reflection blur takes texel centres,** as `SpecularIrradianceCS.hlsl` does now, so texcore's `corner_dir` is gone.
 - **KK7 A TruePBR head (type 4) or eye (16) is drawn as a plain PBR shape** (`permutation::defines`), as CS's `BSLightingShaderMaterialPBR` gives every PBR shape the default type. With FACEGEN or EYE 2.1.3 doesn't compile, so such a shape wasn't drawn. Types 5 and 6 keep their technique, which compiles: no capture says which is right. Test `compile::bundled_pbr_heads_and_projected_skins_compile`.
 - Known limit: some shapes without a skin aren't drawn, because Community Shaders' own code for them doesn't compile: an eye (type 16; 16 vanilla shapes, for example `clutter\quest\tgdrinkinghorn.nif`), and types 1, 6 and 11 with a model-space normal map and no TruePBR (no vanilla shape).
-- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.5.
+- **KK8 The pin went to 2.1.5 on 2026-12-27** (owner), so that new game captures fit it. 13 of its files changed since 2.1.3, for terrain, distant land and the first-person view. `SharedData::FirstPersonView` stays 0, so the shaders take `CameraPosAdjust` as before, and no other value the game fills in changed for what is drawn here.
 - Tests: `material::pbr_flags_branch_table`, `material::a_pbr_shape_takes_the_defaults_of_cs_2`, `material::a_type_11_shape_names_its_fuzz_roughness`, `material::only_skinned_transparent_shapes_get_the_fabric_opacity`, `parallax::*`, `projected::render_projected_srgb_diffuse_is_decoded_once`, `projected::an_ordinary_mesh_compiles_the_pbr_layer`, `projected::render_projected_is_pbr_on_an_ordinary_mesh`, `projected::render_projected_type_edit_compiles_the_pbr_layer`, `projected::a_multilayer_shape_keeps_its_inner_layer`, `projected::a_coat_hair_or_fuzz_takes_no_projected_glint`, and the pinned pixels in `composite` and `hair_shadow`.
 
 ## Note KL - Subsurface scattering on skin (owner, 2026-12-25)
@@ -4629,7 +4630,7 @@ Agent rulings within the owner's approval of the plans.
 
 ## Note KW - Collision: seen, and made from simple shapes (owner, 2026-12-26)
 
-The owner asked for collision making on 2026-12-25 and approved the plans. The details are agent rulings; the numbers come from the 11,077 vanilla meshes with Havok blocks. Nothing made here was tried in the game yet.
+The owner asked for collision making on 2026-12-25 and approved the plans. The details are agent rulings; the numbers come from the 11,077 vanilla meshes with Havok blocks. Tried in the game: Note OC.
 
 - **KW1 `nif::collision::read` turns every body into triangles** in game units (one Havok unit is 69.99125) and the space of its node: boxes, spheres, capsules, hulls and compressed meshes, through lists, transforms and search trees. The surface is the outer one, with the radius: a box's stored size leaves it out. A hull is drawn from its planes, because the corners of blades and signs often lie in one plane. What can't be read is told, nothing fails. Cylinders, planes and `NiTriStrips` shapes are told as left out: 19 in vanilla.
 - **KW2 The 3D view draws it over the model, off by default:** **Collision** in **View**, not saved, off with **Show only this shape**. Blue stands still, orange follows its node, green is moved by physics, purple is a trigger; faint where the model covers it. It is drawn last into the display target alone, so no pass of Community Shaders sees it, and the picture without it stays the same to the byte. A mesh with nothing else, such as a skeleton, shows its collision. It never moves the camera of a model.
@@ -4648,7 +4649,7 @@ The owner asked for collision making on 2026-12-25 and approved the plans. The d
 
 ## Note KV - NIF commands: clips as text, and back (owner, 2026-12-26)
 
-The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet.
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Tried in the game: Note OC.
 
 - **KV1 `clips` writes each NIF's clips to `<name>.clips.json`** (`nif::clipfile`, format `tessalith-clips-1`): seconds, NIF units, and a rotation in the form the file has. Three axes are in degrees, because quaternions would lose turns of more than 180°; quaternions are `w x y z`. A number that no text has is written as its bits, `"0xffc00000"`. A file without clips gets no text.
 
@@ -4702,7 +4703,7 @@ The owner approved each case below. No `encode_version` arm moves: only the file
 
 ## Note KX - Collision from a whole mesh, and long lists (owner, 2026-12-26)
 
-The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.
+The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. The engine reads it as this code does: Note OC.
 
 - **KX1 `collision` with `mesh` puts the triangles of the named render shapes into one body,** each with its own material, in the space of the node: `bhkCompressedMeshShapeData`, `bhkCompressedMeshShape` and a search tree (`bhkMoppBvTreeShape`). For `static` and `animated`; physics moves no mesh in vanilla, so `clutter` and `weapon` are refused, as is another shape beside it. From an npz it takes `<name>_v` and `<name>_t`. A mirrored shape keeps its faces outside.
 - **KX2 Chunks (`collision/chunks.rs`)** hold up to 255 corners, 215 triangles (vanilla's longest has 647 indices) and 65.5 Havok units, one material each, corners in steps of 0.001 units (0.07 game units), loose triangles without strips. A longer triangle is stored as a big one. Every value that is the same in all vanilla files has that value. Triangles lower than a tenth of a step, or than 0.001 units when they are big, are left out and counted: the lowest in vanilla are a little higher. Limits: 30,000 triangles that stay (vanilla's most is 29,420), 16,382 chunks, 65,535 corners of big triangles, 10,000 units from the node. A mesh smaller, larger or farther away than any in vanilla (0.063 to 244.5 units, 251 from the node) is made and told.
@@ -4723,7 +4724,7 @@ The owner asked for collision making and approved the plans. The details are age
 
 ## Note KY - NIF commands: LE meshes as SE meshes (owner, 2026-12-26)
 
-The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet.
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; six converted meshes were looked at in the game: Note OC.
 
 - **KY1 `convert` writes LE meshes as SE meshes, by the rules of the game's own files** (`nif::convert::to_se`). Only shapes, their data, skin partitions and particle systems change; every other block keeps its bytes but for block numbers. (In two real files a shape uses `NiAdditionalGeometryData`, which no SE mesh of the game has: the shape's goes, told.) Flags, texture paths, white colours and parallax stay. nifly's way differs: it calculates tangents anew, renames shapes of one name, and leaves out what a particle emitter needs of its mesh.
 - **KY2 Normals, tangents and colours are cut off to a byte, not rounded,** as the game's are; UVs take the nearest half. Colours outside of 0 to 1 are clamped and told. A shape with a normal map in model space loses its normals and tangents, told. Missing tangents are calculated, and told, for a lit shape with normals and UVs only. `BSLODTriShape` loses its three sizes, told. Told too: UVs that move by 1/256 or more (halves are coarse from 16 on), values and weights that are no numbers, a lit shape without normals whose map isn't in model space.
@@ -4772,6 +4773,28 @@ The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD 
 - **OB1 A shape of the default type with `Tree_Anim` (SLSF2 bit 29) compiles `TREE_ANIM` on both stages,** as Community Shaders takes the technique TreeAnim for it, TruePBR or not. Its vertex alpha is the strength of the wind, not transparency: taken as transparency, the alpha test dropped nearly every leaf. All 290 shapes with the flag in the vanilla landscape and plant meshes and Mesh Improvement Compilation have the default type; another type keeps its own technique.
 - **OB2 Trees stand still.** `TreeParams` stays zero, so the wind shifts nothing.
 - Tests: `render3d` `compile::a_tree_takes_the_tree_variant`, `draw::render_a_leaf_that_the_wind_leaves_alone`. A converted `florajuniper01.nif` was looked at before and after.
+
+## Note OC - What the NIF commands make, tried in the game (owner, 2026-12-27)
+
+The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 with the owner's load order; the test meshes stood in for others for that run, most with the game's own beside them. No code changed.
+
+- **OC1 Mesh collision works.** Small gems were dropped on a grid and lie where the triangles are:
+
+  | Mesh | Gems on it | Median height over the triangles |
+  |---|---|---|
+  | `farmhouse01walkway.nif`, the game's own | 38 of 38 | 2.05 |
+  | The same, only its search tree new | 38 of 38 | 1.92 |
+  | The same, all new from its shapes | 36 of 38 | 2.00 |
+  | `dextcorner02.nif`, the game's own | 61 of 61 | 1.95 |
+  | The same, all new: 29,420 triangles, 256 chunks, 1 MB | 61 of 61 | 1.95 |
+
+  The two that fell were dropped at real gaps between the boards, where the game's own collision is one slab. The player runs over the seams of both at the height of the game's own, 0.3 over the triangles.
+- **OC2 Movable things work.** A cup with one hull lies 0.15 to 0.39 over the floor (the game's own cup 0.37 to 0.49), one of two boxes, a capsule and a hull -0.1 to 0.2. They come to rest, and the player's kick sends them as far as the game's.
+- **OC3 A door made from nothing works,** with a leaf of boxes and with one of triangles: closed it stops the player, open it lets the player through, and the opened leaf stops the player where it stands then. It answers `SetOpen` and the player's use as `FarmhouseAnimDoor01` does, and its `Sound:` keys play the same recordings.
+- **OC4 The material reaches the steps.** Footsteps on the new walkway and the game's sound alike (0.99 to 1.00 in their bands), those on stone don't (0.8).
+- **OC5 Converted LE meshes show as they should:** `inn01`, a burning campfire, a water wheel with a mesh emitter, the steel gauntlets of the first person, `circletArgonianM3` with its turned triangles, and a hair as a head part. The inn was compared with the game's own, the wheel with the unconverted one.
+- **OC6 The game leaves out the rotation of the top node.** `dextcorner02.nif` has 90 degrees there; its picture, its own collision and ours follow the vertices without them. `collision` does it right. The `_world` of `export` and the pictures of `render` hold that rotation, as the file has it.
+- Not tried: picking a thing up, an arrow, weapons, activators with a behaviour file, `--use animated` on anything but a door.
 
 ## Note OF - Mod scan, plugins and archives: limits and refusals (NIF team, 2026-12-27)
 
