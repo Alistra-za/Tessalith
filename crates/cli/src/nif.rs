@@ -12,6 +12,7 @@ use engine::nif_wire::{
 };
 use engine::reports::REPORT_SCHEMA;
 use serde_json::json;
+use std::fmt::Write as _;
 use std::io::Write;
 
 pub fn run(a: NifArgs) -> Result<i32, EngineError> {
@@ -131,10 +132,11 @@ fn plain(line: &str) -> String {
 fn totals(d: &Done) -> String {
     let mut t = plural(d.files, "file");
     if d.failed > 0 {
-        t += &format!(", {} failed", d.failed);
+        let _ = write!(t, ", {} failed", d.failed);
     }
     if d.kept > 0 {
-        t += &format!(
+        let _ = write!(
+            t,
             ", {} kept because a file is there (--overwrite replaces it)",
             d.kept
         );
@@ -325,10 +327,10 @@ fn field(t: &mut Vec<String>, f: &DumpField, deep: usize) {
         false => &f.name,
     };
     if let Some(n) = f.len {
-        line += &format!(" [{n}]");
+        let _ = write!(line, " [{n}]");
     }
     if let Some(v) = &f.value {
-        line += &format!(": {v}");
+        let _ = write!(line, ": {v}");
     }
     t.push(line);
     f.fields.iter().for_each(|f| field(t, f, deep + 1));
