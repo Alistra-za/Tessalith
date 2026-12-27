@@ -540,9 +540,10 @@ impl AppModel {
                 }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
-                    // shortcut: the thread may still be unwinding, so it is not joined here; a close right after
-                    // can end the process before it finishes. Upgrade if a worker panic is ever seen in the field.
-                    p.worker = None;
+                    // Its sender is gone, so the thread is at its end.
+                    if let Some(h) = p.worker.take() {
+                        let _ = h.join();
+                    }
                     let stopped = PackFailure {
                         message: "the pack stopped".into(),
                         loose: Vec::new(),
