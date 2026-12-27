@@ -70,7 +70,8 @@ mod tests {
     }
 
     /// L222: the key is the output's path below the export folder, its `textures` folder picked as discovery picks a
-    /// source's. A rename can add a `textures` folder or take one away; a folder above the export folder never counts.
+    /// source's. A rename can add a `textures` folder or take one away; for a path with a `textures` folder below the export
+    /// folder, one above it never counts.
     #[test]
     fn the_key_reads_the_output_below_the_export_folder() {
         let key = |game: &str, out: &str| {
