@@ -679,6 +679,7 @@ impl AppModel {
     pub fn set_reencode_all(&mut self, on: bool) {
         if self.reencode_all != on {
             self.reencode_all = on;
+            self.reencode_touched = true;
             self.invalidate_currency();
             self.request_currency();
         }

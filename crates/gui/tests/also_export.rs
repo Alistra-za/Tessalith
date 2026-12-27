@@ -385,6 +385,19 @@ fn an_also_file_row_reveals_its_file_instead_of_selecting() {
     assert!(!rows
         .iter()
         .any(|p| p.code == Some(Code::DeriveNotConverted)));
+    // Note SQ: a press that is refused hands back the rows of this export with what their files are found by.
+    let revealed = m.also_file(key);
+    m.open_review();
+    idle_long(&mut m);
+    colour(&m.root.clone().unwrap().join("arm/late.png"), 20);
+    m.export_from_review();
+    idle_long(&mut m);
+    assert!(
+        m.status_note.is_some() && m.export.summary.is_some(),
+        "premise: refused: {}",
+        m.status_line
+    );
+    assert_eq!(m.also_file(key), revealed);
 }
 
 #[test]

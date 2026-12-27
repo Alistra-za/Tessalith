@@ -10,7 +10,16 @@ use std::path::{Path, PathBuf};
 
 /// Hashes of one process's run of the program only: never stored.
 #[derive(Debug, Default)]
-pub struct PlanPrint(BTreeMap<PathBuf, Vec<Entry>>);
+pub struct PlanPrint {
+    /// By output path below the chosen export folder, so a layout that moves the files below it is a difference and
+    /// another place of the whole folder is not.
+    paths: BTreeMap<PathBuf, Vec<Entry>>,
+    /// The output root below the chosen export folder.
+    layout: PathBuf,
+    /// Sets with an output the run refused because it is a source file (Note PX53), which the window's plan does not
+    /// look for.
+    refused: BTreeSet<u64>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Entry {
@@ -58,6 +67,7 @@ impl PlanPrint {
     /// Of a full plan. A set the run never writes (no set) has no entry, and neither has a raw packing input.
     pub fn of(plan: &Plan) -> PlanPrint {
         let root = &plan.request.output_root;
+        let chosen = plan.request.export_root.as_ref().unwrap_or(root);
         let mut paths: BTreeMap<PathBuf, Vec<Entry>> = BTreeMap::new();
         // Each set's id is folded once, not once a job.
         let mut sets: HashMap<String, u64> = HashMap::new();
@@ -73,13 +83,12 @@ impl PlanPrint {
                     hash
                 }
             });
-            let key = output.strip_prefix(root).unwrap_or(output).to_path_buf();
+            let key = output.strip_prefix(chosen).unwrap_or(output).to_path_buf();
             paths.entry(key).or_default().push(Entry { set, what });
         };
         for job in &plan.jobs {
-            if matches!(job.status, JobStatus::PackingInput { .. })
-                || plan.no_set.contains(&job.input)
-            {
+            // The set decides what the run writes, not the input: a shared no-set map can stand for it (Note HH4).
+            if matches!(job.status, JobStatus::PackingInput { .. }) {
                 continue;
             }
             put(&job.output, Some(&job.set_key), job_hash(job));
@@ -101,25 +110,47 @@ impl PlanPrint {
         for list in paths.values_mut() {
             list.sort_unstable();
         }
-        PlanPrint(paths)
+        let refused = plan.refused_for_sources.iter();
+        let refused = refused.map(|s| id_hash(&crate::sets::set_id(root, s)));
+        PlanPrint {
+            paths,
+            layout: root
+                .strip_prefix(chosen)
+                .unwrap_or(Path::new(""))
+                .to_path_buf(),
+            refused: refused.collect(),
+        }
     }
 
     /// The output paths that differ, among the sets `only` (by id hash) keeps.
     fn changed(&self, now: &PlanPrint, only: Option<&BTreeSet<u64>>) -> Vec<String> {
+        // Judged before the sets: their keys name the output root, so after a layout change `only` matches none.
+        let only = only.filter(|_| self.layout == now.layout);
         let kept = |e: &&Entry| only.is_none_or(|o| e.set.is_none_or(|s| o.contains(&s)));
-        let entries = |p: &PlanPrint, key: &Path| -> Vec<Entry> {
-            p.0.get(key)
-                .into_iter()
-                .flatten()
-                .filter(kept)
-                .copied()
-                .collect()
+        // shortcut: in a set with a refused source only which outputs there are is compared, since the refusal can change
+        // what its other files are made from (a bake, a relative size), which no plan of the window shows.
+        let seen = |e: &Entry| {
+            let loose = e.set.is_some_and(|s| now.refused.contains(&s));
+            (e.set, if loose { 0 } else { e.what })
         };
-        let keys: BTreeSet<&PathBuf> = self.0.keys().chain(now.0.keys()).collect();
-        keys.into_iter()
-            .filter(|k| entries(self, k) != entries(now, k))
-            .map(|k| k.to_string_lossy().replace('\\', "/"))
-            .collect()
+        let same = |a: &[Entry], b: &[Entry]| {
+            let a = a.iter().filter(kept).map(seen);
+            a.eq(b.iter().filter(kept).map(seen))
+        };
+        let gone_or_other = self
+            .paths
+            .iter()
+            .filter(|(k, v)| !same(v, now.paths.get(*k).map_or(&[], Vec::as_slice)));
+        let new = now
+            .paths
+            .iter()
+            .filter(|(k, v)| !self.paths.contains_key(*k) && !same(&[], v));
+        let mut out: Vec<String> = gone_or_other
+            .chain(new)
+            .map(|(k, _)| k.to_string_lossy().replace('\\', "/"))
+            .collect();
+        out.sort_unstable();
+        out
     }
 }
 

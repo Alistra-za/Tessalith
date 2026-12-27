@@ -774,6 +774,8 @@ pub struct Plan {
     pub(crate) lost_details: Vec<Vec<PathBuf>>,
     /// Note PX53: the DDS sources, which no output may replace. Empty for a `plan_only` request.
     pub(crate) sources: Arc<Sources>,
+    /// Note SQ: the sets with an output the run refused because it is a source file (Note PX53).
+    pub(crate) refused_for_sources: BTreeSet<String>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -849,6 +851,7 @@ impl Plan {
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
             sources: Arc::default(),
+            refused_for_sources: BTreeSet::new(),
         }
     }
 
@@ -5041,6 +5044,7 @@ impl Engine {
             false
         });
         // Note PX53.
+        let mut refused_for_sources = BTreeSet::new();
         let cm = (req.derive.as_ref()).is_some_and(|d| d.mode == crate::derive::DeriveMode::Cm);
         let records = std::cell::LazyCell::new(|| {
             // An unreadable manifest ends the run, which reads it again.
@@ -5062,6 +5066,7 @@ impl Engine {
                 return true;
             };
             refuse_sources(j, &error, &mut packed, &mut faces);
+            refused_for_sources.insert(j.set_key.clone());
             failed.push(FailedFile {
                 path: j.input.clone(),
                 output: j.output.clone(),
@@ -5610,6 +5615,7 @@ impl Engine {
             lost_cubes,
             lost_details,
             sources: Arc::new(sources),
+            refused_for_sources,
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))

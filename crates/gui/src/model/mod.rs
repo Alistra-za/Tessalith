@@ -1089,6 +1089,10 @@ struct HeldExport {
     export: export::ExportModel,
     review: Option<review::Review>,
     reencode_all: bool,
+    /// What the export's Files rows need of the Also export they came from (`also_file`, the folder errors).
+    also_error: Option<String>,
+    also_phases: Vec<(engine::also::Phase, bool)>,
+    also_written: Option<[PathBuf; 3]>,
 }
 
 /// E3: the whole project's keyed header terms and the keys they were read under.
@@ -1620,6 +1624,8 @@ pub struct AppModel {
     /// Note JA11: **Re-encode every output** in the Tools menu. Off at start and never saved: the next export
     /// encodes every output that has a record again (`OnExisting::Reencode`), and clears it as it starts (JA12).
     pub reencode_all: bool,
+    /// Note SQ: the tick was moved since the running export started.
+    reencode_touched: bool,
     pub preview: preview::PreviewModel,
     pub view: view::ViewState,
     /// The largest texture side the GPU takes; set from the renderer at start-up (M3a spec §6.5).
@@ -2157,6 +2163,7 @@ impl AppModel {
             nif_diff_request: None,
             nif_export_queued: None,
             plan_print: None,
+            reencode_touched: false,
             held_export: None,
             nif_export_due: None,
             nif_approvals: None,
@@ -3709,7 +3716,13 @@ impl AppModel {
         self.pending_hair = None;
         self.nif_export_queued = None;
         self.export = held.export;
-        self.reencode_all |= held.reencode_all;
+        // The user's last action wins: a tick they moved during the run stays as they left it.
+        if !self.reencode_touched {
+            self.reencode_all = held.reencode_all;
+        }
+        self.also_error = held.also_error;
+        self.also_phases = held.also_phases;
+        self.also_written = held.also_written;
         if self.review.is_none() {
             self.review = held.review;
         }
@@ -3718,8 +3731,8 @@ impl AppModel {
         if self.review.is_some() {
             self.show_tab(bottom::BottomTab::Review);
         }
-        // The press took the overwrite Review held: its preview is made again without it.
-        self.intent_dropped(true);
+        // Not `intent_dropped`: the plan below asks for the currency, and one asked now would be cancelled by it.
+        self.invalidate_currency();
         self.plan_changed_dropped();
         let more = match changed.len().saturating_sub(3) {
             0 => String::new(),
@@ -3728,7 +3741,9 @@ impl AppModel {
         let named = changed[..changed.len().min(3)].join(", ");
         self.messages.notify(
             messages::Severity::Warning,
-            format!("Nothing was written. Changed since Review: {named}{more}."),
+            format!(
+                "No output was written (no DDS, JSON or mesh). Changed since Review: {named}{more}."
+            ),
         );
         // A close or another folder asked for while the run started still happens.
         if !self.run_after_export() {
@@ -5267,11 +5282,12 @@ impl AppModel {
             req.shown.clone_from(&self.plan_print);
         }
         let reencode_all = std::mem::take(&mut self.reencode_all);
+        self.reencode_touched = false;
         self.nif_export_queued = None;
         let also = self.also_runs();
-        self.also_error = None;
-        self.also_phases.clear();
-        self.also_written = None;
+        let also_error = self.also_error.take();
+        let also_phases = std::mem::take(&mut self.also_phases);
+        let also_written = self.also_written.take();
         // Final review I2: dropping an earlier export's sender releases its worker (no extra file).
         self.also_reply = None;
         self.also_json.clear();
@@ -5349,6 +5365,9 @@ impl AppModel {
                 export,
                 review,
                 reencode_all,
+                also_error,
+                also_phases,
+                also_written,
             })
         });
         self.export.take_in(export::Finishing {

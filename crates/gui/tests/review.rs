@@ -1117,7 +1117,7 @@ fn asked_again(m: &AppModel, dir: &std::path::Path, named: &str) {
         "{said:#?}"
     );
     assert_eq!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
-    let changed = "Nothing was written. Changed since Review: ";
+    let changed = "No output was written (no DDS, JSON or mesh). Changed since Review: ";
     assert!(
         said.iter()
             .any(|t| t.starts_with(changed) && t.contains(named)),
@@ -1180,7 +1180,7 @@ fn a_preset_edited_on_disk_is_asked_about() {
 }
 
 #[test]
-fn a_refused_export_writes_no_queued_nif_edit() {
+fn a_refused_export_queues_no_nif_write() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened_chosen_decided(d.path());
     m.set_nif_review_rows(vec![sdc_gui::model::meshes::NifReviewRow {
@@ -1452,7 +1452,7 @@ fn an_unchanged_also_export_is_not_asked_about() {
         assert!(m.export.summary.is_some(), "{round}: {}", m.status_line);
         assert_ne!(m.status_note.as_deref(), Some(ASKED), "{round}");
     }
-    let before = dds_under(&d.path().join("mods"));
+    let before = bytes_under(&d.path().join("mods"));
     m.open_review();
     idle_long(&mut m);
     colour(&d.path().join("textures/g/late.png"), 20);
@@ -1461,8 +1461,173 @@ fn an_unchanged_also_export_is_not_asked_about() {
     let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
     assert_eq!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
     assert_eq!(
-        dds_under(&d.path().join("mods")),
+        bytes_under(&d.path().join("mods")),
         before,
         "no folder is written"
     );
+}
+
+/// The bytes of every file under `root`.
+fn bytes_under(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, String> {
+    support::tree_hashes(&[root])
+}
+
+/// Note SQ: a refused press writes no output: the DDS files, records and JSON of the export before keep their bytes.
+#[test]
+fn a_refused_press_leaves_the_export_folder_as_it_was() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_ready(d.path());
+    export_through(&mut m);
+    idle_long(&mut m);
+    let out = m.output_root();
+    let before = bytes_under(&out);
+    assert!(
+        before.keys().any(|p| p.ends_with("textures.json")),
+        "premise: a JSON: {before:?}"
+    );
+    m.open_review();
+    idle_long(&mut m);
+    colour(&m.root.clone().unwrap().join("landscape/late.png"), 20);
+    flat(&m.root.clone().unwrap().join("landscape/late_n.png"));
+    press_review(&mut m);
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(bytes_under(&out), before);
+}
+
+/// Note SQ: the project is saved at the press (N4), before the comparison, so a refused press keeps the edits.
+#[test]
+fn a_refused_press_keeps_the_unsaved_edits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    m.set_preset(Some("cs-max".into()));
+    idle_long(&mut m);
+    assert!(m.is_dirty(), "premise: an unsaved edit");
+    m.open_review();
+    idle_long(&mut m);
+    colour(&d.path().join("textures/g/late.png"), 20);
+    flat(&d.path().join("textures/g/late_n.png"));
+    press_review(&mut m);
+    asked_again(&m, d.path(), "late.dds");
+    let saved = std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap();
+    assert!(saved.contains("cs-max"), "{saved}");
+    assert!(!m.is_dirty());
+}
+
+/// Note HH4: the set decides what is written, so a packed file whose first map is a shared no-set one is compared.
+#[test]
+fn a_recipe_that_starts_with_a_shared_no_set_map_is_compared() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let rough = "a/rock_roughness.png";
+    let mut m = support::textures_fixture(d.path(), &["a/rock.png", rough, "c/slab.png"], "");
+    m.remove_member("a/rock", rough).expect("removed");
+    idle_long(&mut m);
+    assert!(m.is_no_set(rough));
+    assert_eq!(
+        m.drop_choice(rough, "c/slab", DropChoice::Share),
+        DropOutcome::Joined
+    );
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    let dds = m.output_root().join("c/slab_rmaos.dds");
+    let before = std::fs::read(&dds).expect("premise: the packed file");
+    m.open_review();
+    idle_long(&mut m);
+    image::GrayImage::from_pixel(64, 64, image::Luma([200]))
+        .save(m.root.clone().unwrap().join("c/slab_metallic.png"))
+        .unwrap();
+    press_review(&mut m);
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(std::fs::read(&dds).unwrap(), before);
+    press_review(&mut m);
+    assert_ne!(std::fs::read(&dds).unwrap(), before);
+}
+
+/// Note SQ: a `textures` folder made below the project moves every file inside the export folder (HQ8).
+#[test]
+fn a_layout_that_changed_after_the_plan_is_asked_about() {
+    for scoped in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened_chosen_decided(d.path());
+        m.open_review();
+        if scoped {
+            let keys = crate::partial_export::keys(&m, &["g/a"]);
+            m.export_sets(keys, "Export set g/a".into());
+        }
+        idle_long(&mut m);
+        std::fs::create_dir_all(d.path().join("textures/other/textures")).unwrap();
+        press_review(&mut m);
+        asked_again(&m, d.path(), "a.dds");
+        press_review(&mut m);
+        assert!(m.export.summary.is_some(), "{scoped}: {}", m.status_line);
+        let written = dds_under(&d.path().join("export"));
+        assert_eq!(written, if scoped { 2 } else { 4 }, "{scoped}");
+    }
+}
+
+/// Note SQ: a destination that is a source file (PX53) is refused by the run alone, so it is no reason to ask: one
+/// press writes the others and lists that file with its reason.
+#[test]
+fn a_destination_that_is_a_source_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let textures = d.path().join("textures");
+    for set in ["g/a", "h/u"] {
+        colour(&textures.join(format!("{set}.png")), 90);
+        flat(&textures.join(format!("{set}_n.png")));
+    }
+    let source = textures.join("other/a.dds");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, b"a source").unwrap();
+    let link = d.path().join("export/textures/g");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    link_folder(&link, &textures.join("other"));
+    let mut m = opened_as_the_app(textures, d.path().join("export"));
+    m.open_review();
+    idle_long(&mut m);
+    press_review(&mut m);
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    let summary = m.export.summary.as_ref().expect("one press exports");
+    assert_eq!(summary.failed, 1, "{said:#?}");
+    assert!(m.export.rows.iter().any(|r| r.state.is_failed()));
+    assert!(d.path().join("export/textures/h/u.dds").is_file());
+    assert_eq!(std::fs::read(&source).unwrap(), b"a source");
+}
+
+fn link_folder(link: &std::path::Path, target: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let done = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Note SQ: a refusal ticks Re-encode every output again, but not over a tick the user moved during the run.
+#[test]
+fn a_refused_press_keeps_the_users_last_re_encode_choice() {
+    for touched in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = shown(d.path());
+        m.set_reencode_all(true);
+        idle_long(&mut m);
+        colour(&d.path().join("textures/g/late.png"), 20);
+        flat(&d.path().join("textures/g/late_n.png"));
+        m.export_from_review();
+        assert!(m.export.running.is_some(), "premise: {}", m.status_line);
+        if touched {
+            m.set_reencode_all(true);
+            m.set_reencode_all(false);
+        }
+        idle_long(&mut m);
+        assert_eq!(m.status_note.as_deref(), Some(ASKED));
+        assert_eq!(m.reencode_all, !touched);
+    }
 }
