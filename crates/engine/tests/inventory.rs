@@ -1512,6 +1512,24 @@ fn a_file_that_opens_but_cannot_be_read_is_a_failure() {
     );
 }
 
+/// `reencode` gives an unchanged PBR file its old bytes, which leaves the copy's record fitting: the run keeps the
+/// copy without opening it, so a locked one is not known to fail.
+#[cfg(windows)]
+#[test]
+fn a_locked_copy_whose_record_fits_is_the_runs_to_decide() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    export(&req, Some(&sp));
+    req.on_existing = OnExisting::Reencode;
+    let van = loc.join("Mod Vanilla").join(CUP);
+    let held = lock(&van);
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(matches!(got, DecidedByRun(_)), "{got:?}");
+    drop(held);
+}
+
 /// The list's own opens of a destination pass `publish::on_read`, so `converts_dry_run_does_no_new_reads` sees them.
 #[test]
 fn the_lists_opens_of_a_destination_are_counted() {
