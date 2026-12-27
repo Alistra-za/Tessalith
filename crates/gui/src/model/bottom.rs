@@ -5,6 +5,7 @@ use super::helpers::packed_flow;
 use super::items::{self, Decision};
 use super::meshes::{NifLevel, NifTab};
 use super::nav::SlotTarget;
+use super::panel_groups::problem_field;
 use super::{
     checks, code_text, counts_toward_badge, makes_a_row, pbr_export, sets, AppModel, ItemStatus,
 };
@@ -567,7 +568,12 @@ impl Problem {
         if self.level == Level::Queued {
             return self.text.as_str().into();
         }
-        code_text::shown_for(self.code, &self.text)
+        let shown = code_text::shown_for(self.code, &self.text);
+        let code = self.code.filter(|c| *c == Code::CfgInvalid);
+        match code.and_then(|c| problem_field(c.as_str(), &self.text)) {
+            Some(f) => format!("{}: {shown}", super::bulk::field_label(f)).into(),
+            None => shown,
+        }
     }
 
     /// Review E2: a row that needs nothing from the user: an Info or queued row, or one marked as intended.

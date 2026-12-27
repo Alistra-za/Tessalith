@@ -4,11 +4,11 @@ use super::bottom::{Level, Problem};
 use super::bulk::BulkField;
 use super::code_text::{row_class, RowClass};
 use super::fields::{
-    cube_views, edge_view, exr_straight_view, field_hidden, field_views, filter_view, levels_view,
-    mips_on, no_effect_reason, FieldView, BAKE_LIMIT, BC1_WEIGHTING, BC3_SEARCH, CHANNEL_GUARD,
-    CUBE_FIELDS, EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS, FILTER_FIELD,
-    FLOW_ALPHA_LOCK, GUARD_FIELDS, LEVELS_FIELD, MSN_SOURCE, PACKED_LOCK, SEARCH_FIELDS,
-    UNIT_BASE_LABEL, UNIT_BASE_LOCKS, VARIANCE_BAKE, WEIGHTING,
+    all_fields, cube_views, edge_view, exr_straight_view, field_hidden, field_views, filter_view,
+    levels_view, mips_on, no_effect_reason, FieldView, BAKE_LIMIT, BC1_WEIGHTING, BC3_SEARCH,
+    CHANNEL_GUARD, CUBE_FIELDS, EDGE_FIELD, EFFORT_FIELDS, EXR_STRAIGHT_FIELD, FIELDS,
+    FILTER_FIELD, FLOW_ALPHA_LOCK, GUARD_FIELDS, LEVELS_FIELD, MSN_SOURCE, PACKED_LOCK,
+    SEARCH_FIELDS, UNIT_BASE_LABEL, UNIT_BASE_LOCKS, VARIANCE_BAKE, WEIGHTING,
 };
 use crate::settings::GuiSettings;
 use crate::ui::settings_panel::option_label;
@@ -505,6 +505,19 @@ pub fn fix_field(code: &str) -> Option<&'static str> {
     FIX_FIELDS.iter().find(|(c, _)| *c == code).map(|(_, f)| *f)
 }
 
+/// [`fix_field`] of a row of `code` and engine `text`. CFG-INVALID's message starts with the setting it is about.
+// shortcut: parses the message; read `Warning::data` once the engine puts the field there.
+pub fn problem_field(code: &str, text: &str) -> Option<&'static str> {
+    if code != "CFG-INVALID" {
+        return fix_field(code);
+    }
+    let about = |f: &str| {
+        text.strip_prefix(f)
+            .is_some_and(|r| r.starts_with([' ', '=']))
+    };
+    all_fields().into_iter().map(|f| f.0).find(|f| about(f))
+}
+
 /// The groups holding a field a problem row's code points at. `rows` are already filtered by [`is_panel_problem`]. A
 /// first-screen field (Format) is in no group. Allocates when a group is found, so the panel builds it once per list
 /// change and keeps it (`texture_problems`), never per frame.
@@ -521,7 +534,7 @@ pub fn problem_levels<'a>(
     let mut out: BTreeMap<PanelGroup, Level> = BTreeMap::new();
     for p in rows {
         for c in p.code.iter().chain(p.also.iter()) {
-            if let Some(g) = fix_field(c.as_str()).and_then(panel_group) {
+            if let Some(g) = problem_field(c.as_str(), &p.text).and_then(panel_group) {
                 // A Decide row is a blocker the user answers: its group's mark is the red blocker dot (LQ3).
                 let level = if p.level == Level::Decide {
                     Level::Blocks
