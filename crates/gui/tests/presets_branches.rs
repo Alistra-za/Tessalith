@@ -722,3 +722,32 @@ fn reset_beside_an_unknown_setting_leaves_save_on() {
         "{saved}"
     );
 }
+
+/// The engine compares a rule's suffix and glob without regard to case, so the editor does too: ↺ reaches every entry
+/// and the file keeps the spelling. Catches an entry that the preview applies and the editor can't edit.
+#[test]
+fn a_matcher_in_another_case_is_the_same_branch() {
+    let text = "schema_version = 1\nid = \"two\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n[suffix_aliases]\nfoo = \"d\"\n\n[[rules]]\nmatch = { suffix = \"d\", subtypes = [\"pbr_albedo\"] }\noverrides = { format = \"bc7\" }\n\n[[rules]]\nmatch = { suffix = \"D\", subtypes = [\"pbr_albedo\"] }\noverrides = { color = { tag = \"srgb\" }, resize = \"half\" }\n\n[[rules]]\nmatch = { glob = \"*_FOO.*\", subtypes = [\"pbr_albedo\"] }\noverrides = { mips = { levels = 3 } }\n";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("two.toml"), text).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("two");
+    assert!(pm.hand_rules().is_empty(), "{:?}", pm.hand_rules());
+    assert_eq!(
+        pm.branch_field(Subtype::PbrAlbedo, "foo", "mips.levels"),
+        Some(json!(3))
+    );
+    pm.clear_branch_field(Subtype::PbrAlbedo, "d", "format");
+    pm.save().unwrap();
+    let saved = std::fs::read_to_string(d.path().join("two.toml")).unwrap();
+    assert!(
+        !saved.contains("color") && !saved.contains("format ="),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("suffix = \"D\"") && saved.contains("*_FOO.*"),
+        "{saved}"
+    );
+    pm.remove_alias("foo");
+    assert!(!pm.toml_text().contains("*_FOO.*"), "{}", pm.toml_text());
+}

@@ -427,9 +427,10 @@ impl BranchFacts<'_> {
             && m.suffix
                 .as_deref()
                 .is_none_or(|s| s.eq_ignore_ascii_case(self.canon))
-            && m.glob
-                .as_deref()
-                .is_none_or(|g| self.alias.is_some_and(|a| g == remap_glob(a)))
+            && m.glob.as_deref().is_none_or(|g| {
+                self.alias
+                    .is_some_and(|a| g.eq_ignore_ascii_case(&remap_glob(a)))
+            })
             && m.set_has.is_none();
         let on_source = m.alpha.is_some() || m.source_alpha.is_some() || m.min_bit_depth.is_some();
         match (known, on_source) {
@@ -1088,15 +1089,16 @@ impl PresetsModel {
             serde_json::from_value(Value::String(sts[0].as_str()?.to_string())).ok()?;
         if let Some(s) = m.get("suffix") {
             let s = s.as_str()?;
-            return self
-                .suffixes(st)
-                .contains(&s)
-                .then(|| (st, s.to_string(), false));
+            // Without regard to case, as the engine compares it.
+            let mut own = self.suffixes(st).into_iter();
+            return own
+                .find(|x| x.eq_ignore_ascii_case(s))
+                .map(|x| (st, x.to_string(), false));
         }
         let g = m.get("glob")?.as_str()?;
         self.aliases_for(st)
             .into_iter()
-            .find(|(a, _)| remap_glob(a) == g)
+            .find(|(a, _)| remap_glob(a).eq_ignore_ascii_case(g))
             .map(|(a, _)| (st, a, true))
     }
 
@@ -2064,7 +2066,8 @@ fn drop_alias_rules(t: &mut toml::Table, places: &mut Vec<Option<usize>>, alias:
     for i in (0..rules.len()).rev() {
         let m = rules[i].get("match").and_then(toml::Value::as_table);
         if m.is_some_and(|m| {
-            m.get("glob").and_then(toml::Value::as_str) == Some(glob.as_str())
+            (m.get("glob").and_then(toml::Value::as_str))
+                .is_some_and(|g| g.eq_ignore_ascii_case(&glob))
                 && m.keys().all(|k| k == "glob" || k == "subtypes")
         }) {
             rules.remove(i);
