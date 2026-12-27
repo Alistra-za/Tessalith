@@ -636,6 +636,13 @@ fn needs_full_waits_for_full() {
         m.item(DDS).is_some_and(|i| i.job.is_none()),
         "a skipped DDS"
     );
+    // Its thumbnail lands at a poll of its own time, and moves `items_rev`.
+    let end = Instant::now() + Duration::from_secs(60);
+    while m.dds_thumbs_pending() {
+        assert!(Instant::now() < end, "the thumbnail did not arrive");
+        std::thread::sleep(Duration::from_millis(10));
+        m.poll();
+    }
     m.set_reencode(&[DDS.to_string()], true);
     assert!(m.partial_pending, "a [files] edit sends a partial");
     let rev = m.items_rev();
