@@ -1710,7 +1710,7 @@ fn a_refused_alias_of_another_mod_reaches_neither_the_json_nor_a_path() {
     assert!(written.iter().all(|f| !f.contains("mod_b")), "{written:?}");
 }
 
-/// Without `[project] auto_normal`: the record of a normal's type follows the set the file joined, not this rule.
+/// Without `[project] auto_normal`, the record of a normal's type: Clear does not move it back, and it is no entry.
 fn entries_text(m: &AppModel) -> String {
     let text = sets_text(m);
     let kept = text.split_inclusive('\n');
@@ -1732,7 +1732,6 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         };
         let ids: Vec<String> = (0..4).map(|i| format!("textures/a/s{i}")).collect();
         let diffuse: Vec<bool> = (0..4).map(|_| roll(2) == 0).collect();
-        let lone: [&[&str]; 3] = [&["_n"], &["_p"], &["_n", "_p"]];
         let maps: Vec<usize> = (0..4).map(|_| roll(3) as usize).collect();
         let tails = |i: usize| -> &'static [&'static str] {
             if diffuse[i] {
