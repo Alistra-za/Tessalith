@@ -309,7 +309,11 @@ fn cut_mark(folder: &Path) -> PathBuf {
 /// The note a mark of ours holds, and its hash. A file of another program at the name is none.
 fn read_cut(mark: &Path) -> Option<(String, String)> {
     let text = String::from_utf8(std::fs::read(mark).ok()?).ok()?;
-    let ours = text.lines().all(|line| CUT.contains(&line)) && !text.is_empty();
+    // The whole text, byte for byte: an edited mark is no longer Tessalith's.
+    let ours = (1..8).any(|jobs: u8| {
+        let running = [0, 1, 2].map(|job| jobs & (1 << job) != 0);
+        cut_note(running).as_deref() == Some(&*text)
+    });
     ours.then(|| {
         let sha256 = engine::publish::sha256_hex(text.as_bytes());
         (text, sha256)
@@ -1370,6 +1374,25 @@ mod tests {
 
     /// Note FB5: only a newer, non-empty, different recovery file is restored; an empty or equal one is deleted
     /// (Review Focus 2); an older one is left alone. Each case has its own folder, so earlier texts are not found.
+    /// Note SH7: only a mark as Tessalith writes it is read, removed or replaced.
+    #[test]
+    fn a_mark_that_was_edited_is_left_alone() {
+        let said = cut_note([true, true, false]).unwrap();
+        let [first, second] = [CUT[0], CUT[1]];
+        for edited in [
+            format!("{said}\n"),
+            said.replace('\n', "\r\n"),
+            format!("{first}\n{first}"),
+            format!("{second}\n{first}"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mark = cut_mark(d.path());
+            std::fs::write(&mark, &edited).unwrap();
+            assert_eq!(take_cut(d.path()), None, "{edited:?}");
+            mark_cut(d.path(), &said);
+            assert_eq!(std::fs::read_to_string(&mark).unwrap(), edited);
+        }
+    }
     /// Every indexed recovery of `doc`, as though each had been shown.
     fn every(doc: &Path) -> BTreeSet<(PathBuf, String)> {
         let index = Indexed::load(doc).map(|i| i.index).unwrap_or_default();
