@@ -3632,7 +3632,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("in");
         std::fs::create_dir_all(input.join("textures")).unwrap();
-        std::fs::write(input.join(r"textures\a.dds"), [1u8; 10]).unwrap();
+        // Two parts, not one name with a `\` in it, which is what Unix would make of `textures\a.dds`.
+        std::fs::write(input.join("textures").join("a.dds"), [1u8; 10]).unwrap();
         let opts = PackOptions {
             input: input.clone(),
             name: "X".into(),
@@ -3647,6 +3648,7 @@ mod tests {
         assert!(w.hits.is_none());
         job.recipe = Recipe::Create(Mode::Lz4);
         let w = walk(&job, &input, false, &opts.dest, None, MAX_ENTRY).unwrap();
+        assert_eq!(w.files.len(), 1);
         assert!(w.hits.is_some());
     }
 
