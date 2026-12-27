@@ -944,9 +944,10 @@ fn unchanged_field_in_a_changed_source_applies() {
         base: current(&b, at.block, Field::SpecularStrength),
     };
     let new_src = with_gloss(&b, &at, 50.0); // a different field changed
-    let (ops, outcomes) = rebase(&new_src, std::slice::from_ref(&op)).unwrap();
-    assert_eq!(outcomes, vec![Outcome::Applied]);
-    assert_eq!(ops, vec![op]);
+    assert_eq!(
+        apply(&new_src, &[op]).unwrap().outcomes,
+        vec![Outcome::Applied]
+    );
 }
 
 #[test]
@@ -1035,23 +1036,7 @@ fn keep_mine_reads_the_current_texture_path_and_extra() {
 }
 
 #[test]
-fn take_source_drops_the_op() {
-    let at = Anchor {
-        block: 0,
-        kind: String::new(),
-        shape: None,
-        role: Role::Shape,
-    };
-    let ops = [
-        gloss(&at, 1.0, 2.0),
-        gloss(&at, 3.0, 4.0),
-        gloss(&at, 5.0, 6.0),
-    ];
-    assert_eq!(take_source(&ops, 1), vec![ops[0].clone(), ops[2].clone()]);
-}
-
-#[test]
-fn rebase_updates_reanchored_blocks() {
+fn a_reanchored_op_pointed_at_its_new_block_applies_plainly() {
     let b = scenes::alpha_shape(0x12EC);
     let mut at = alpha_anchor(&b);
     let real = at.block;
@@ -1062,10 +1047,11 @@ fn rebase_updates_reanchored_blocks() {
         value: Value::U8(10),
         base: Value::U8(128),
     };
-    let (ops, outcomes) = rebase(&b, &[op]).unwrap();
+    let mut ops = [op];
+    let outcomes = apply(&b, &ops).unwrap().outcomes;
     assert_eq!(outcomes, vec![Outcome::ReAnchored { block: real }]);
-    assert!(matches!(&ops[0], Op::SetField { at, .. } if at.block == real));
-    assert_eq!(rebase(&b, &ops).unwrap().1, vec![Outcome::Applied]); // a second run is plain Applied
+    anchor_mut(&mut ops[0]).block = real;
+    assert_eq!(apply(&b, &ops).unwrap().outcomes, vec![Outcome::Applied]);
 }
 
 /// Ruling P8 (A17 review): an alpha field edit never lands on an alpha that several shapes share.

@@ -38,10 +38,10 @@ pub struct Warning {
 const SLSF1_OWN_EMIT: u32 = 1 << 22;
 const SLSF1_EXTERNAL_EMITTANCE: u32 = 1 << 29;
 const BSX_EXTERNAL_EMIT: u32 = 1 << 9;
-pub(crate) const LSCF_VARS: [u32; 10] = [0, 8, 9, 10, 11, 12, 20, 21, 22, 23];
-pub(crate) const LSCF: &str = "BSLightingShaderPropertyFloatController";
-pub(crate) const LSCC: &str = "BSLightingShaderPropertyColorController";
-pub(crate) const TESTREF: &str = "BSNiAlphaPropertyTestRefController";
+pub const LSCF_VARS: [u32; 10] = [0, 8, 9, 10, 11, 12, 20, 21, 22, 23];
+pub const LSCF: &str = "BSLightingShaderPropertyFloatController";
+pub const LSCC: &str = "BSLightingShaderPropertyColorController";
+pub const TESTREF: &str = "BSNiAlphaPropertyTestRefController";
 /// SLSF2 bit 24 (TwoLayer) and bit 26 (Subsurface) decide what a PBR material's specular colour does.
 const SLSF2_TWO_LAYER: u32 = 1 << 24;
 const SLSF2_SUBSURFACE: u32 = 1 << 26;

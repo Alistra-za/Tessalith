@@ -18,7 +18,7 @@ use nif::anim::{apply_anim, clip_tracks_in, cycle_end, free_tracks_in, Track};
 use nif::edit::validate::{
     demote_source, new_errors, validate, validate_ops, Level, Target, Warning,
 };
-use nif::edit::{Anchor, Op, Outcome};
+use nif::edit::{anchor_mut, Op, Outcome};
 use nif::fields::{Field, Value};
 use nif::keys::KeyData;
 use nif::material::{MaterialState, SLSF2_TRUE_PBR};
@@ -309,7 +309,7 @@ pub const NO_EDITS: &str = "No edits to export.";
 pub const RERUN_PGPATCHER: &str = "Re-run PGPatcher so its output includes this edit.";
 /// No export folder chosen: the edit works and autosaves, its export waits (Note GD5); FB1's reason, word for word.
 pub const NO_EXPORT_FOLDER: &str = crate::model::review::NO_EXPORT_FOLDER;
-/// Note GD2: why `export_nif_edits` skips a row with a file Tessalith did not write.
+/// Note GD2: why the export skips a row with a file Tessalith did not write.
 pub const NIF_UNANSWERED: &str =
     "the file on disk was not written by Tessalith: answer Keep or Overwrite on its row";
 pub const NIF_KEPT: &str = "you kept the file on disk";
@@ -784,23 +784,6 @@ fn env_scale_ctrl(m: &NifModel, sm: &ShapeModel) -> Option<u32> {
             &*c.class == "BSLightingShaderPropertyFloatController" && c.var == Some(8)
         })
     })
-}
-
-fn anchor_mut(op: &mut Op) -> &mut Anchor {
-    match op {
-        Op::SetField { at, .. }
-        | Op::SetBits { at, .. }
-        | Op::SetTexturePath { at, .. }
-        | Op::SplitAlpha { at }
-        | Op::AddAlpha { at, .. }
-        | Op::RemoveAlpha { at }
-        | Op::AddExtra { at, .. }
-        | Op::EditExtra { at, .. }
-        | Op::RemoveExtra { at }
-        | Op::AddController { at, .. }
-        | Op::RemoveController { at }
-        | Op::SetKeys { at, .. } => at,
-    }
 }
 
 /// `op` (a later tick of the same drag as `old`) takes `old`'s base: the value the drag started from.
@@ -1422,7 +1405,7 @@ impl NifEdit {
         if e.record_path.is_some() {
             e.take_record(record);
         }
-        // Applying re-anchors each op on the current source: `nif::edit::rebase` and the patched bytes in one pass.
+        // Applying re-anchors each op on the current source: their new blocks and the patched bytes in one pass.
         let read = e.doc.ops.clone();
         e.reapply();
         if e.held_at.is_some() {
@@ -1673,6 +1656,7 @@ impl NifEdit {
     /// The source copy's bytes changed on disk (export step 1): the ops are re-anchored on them and the statuses
     /// updated and saved in the draft. The export folder is not written (ruling E6-A): the forced re-export (GQ1) is
     /// in memory, and the next open works it out again from the record's source.
+    #[cfg(feature = "test-hooks")]
     pub fn reload_source(&mut self, source: Vec<u8>) -> Result<(), String> {
         self.reload_source_for_save(source, true)
     }
@@ -3208,11 +3192,6 @@ impl NifEdit {
         self.ops_changed(true);
     }
 
-    /// A conflict resolved for the source: the op is dropped (`nif::edit::take_source`).
-    pub fn take_source(&mut self, i: usize) {
-        self.revert(i);
-    }
-
     /// The parsed patched NIF as the preview draws it: In game, each shape's simulated material (v2 B8); with Solo,
     /// every shape but the selected one is hidden.
     fn preview_nif(&self) -> ParsedNif {
@@ -4483,6 +4462,7 @@ impl MeshesModel {
         e.anim_shown = Some(t);
     }
 
+    #[cfg(feature = "test-hooks")]
     pub fn edit_push(&mut self, ops: Vec<Op>, merge: Option<String>) {
         let Some(e) = &mut self.edit else { return };
         let before = e.materials();
@@ -5028,6 +5008,7 @@ impl MeshesModel {
     /// Note GD2: writes every Review row that is not blocked and, when Tessalith did not write its file, is answered
     /// Overwrite for the bytes on disk now (read again here). The answers are used up. Ok(written) when nothing was
     /// skipped, else Err listing each skipped NIF and why. Each write is a line in Messages, with its placement.
+    #[cfg(feature = "test-hooks")]
     pub fn export_nif_edits(&mut self) -> Result<usize, String> {
         self.export_reviewed_nif_edits(None, None)
     }
@@ -5089,7 +5070,7 @@ impl MeshesModel {
         };
     }
 
-    /// `export_nif_edits` for what Review approved (`approved`). `approvals`: the overwrite approvals this one export
+    /// Writes what Review approved (`approved`). `approvals`: the overwrite approvals this one export
     /// carries (Note RD).
     pub(crate) fn export_reviewed_nif_edits(
         &mut self,

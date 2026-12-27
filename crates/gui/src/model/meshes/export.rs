@@ -1,6 +1,6 @@
 //! Export of a NIF edit into the export folder (spec §8, plan A19, Note CI29): the MO2 placement check, the export outcomes
 //! and the per-NIF badges read from the edit documents. No egui types. The export routine is Review's
-//! `MeshesModel::export_nif_edits`.
+//! `MeshesModel::export_reviewed_nif_edits`.
 use super::edit_doc::{self, EditDoc};
 use modscan::store::{ModRow, PathCopy, KIND_BSA, KIND_MOD, KIND_OVERWRITE};
 use std::path::{Path, PathBuf};
