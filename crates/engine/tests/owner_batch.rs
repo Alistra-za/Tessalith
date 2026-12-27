@@ -406,6 +406,46 @@ fn a_damaged_extra_samples_tag_fails_the_load() {
     assert!(engine::load::load_image(&p).is_err());
 }
 
+/// C3: integer samples divide as integers, so a half rounds as exact arithmetic says: 5 of 34 is 37.5 of 255, and at
+/// 16 bits 89 of 534 is 42.5.
+#[test]
+fn a_half_code_of_an_associated_tiff_rounds_up() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("in");
+    std::fs::create_dir_all(root.join("textures/a")).unwrap();
+    let eight = [5u8, 5, 5, 34].repeat(16);
+    let sixteen: Vec<u8> = [89u16, 89, 89, 534]
+        .repeat(16)
+        .into_iter()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    for (name, bits, px) in [("eight.tif", 8, &eight), ("sixteen.tif", 16, &sixteen)] {
+        std::fs::write(
+            root.join("textures/a").join(name),
+            tiff_bits(4, 4, 4, bits, Some(1), None, px),
+        )
+        .unwrap();
+    }
+    let mut req = BatchRequest::new(vec![root], d.path().join("out"), Target::Cs);
+    req.recursive = true;
+    req.overrides = [
+        "subtype=generic_data",
+        "format=rgba8",
+        "alpha.policy=data",
+        "mips.levels=none",
+    ]
+    .map(|s| engine::overrides::parse_set(s).unwrap())
+    .to_vec();
+    let plan = plan_req(req);
+    let outputs: Vec<_> = plan.jobs.iter().map(|j| j.output.clone()).collect();
+    assert_eq!(export(plan).converted, 2);
+    for (name, want) in [("eight.dds", 38.0), ("sixteen.dds", 43.0)] {
+        let out = outputs.iter().find(|o| o.ends_with(name)).unwrap();
+        let (img, _) = engine::load::load_image(out).unwrap();
+        assert_eq!((img.px[0][0] * 255.0).round(), want, "{name}");
+    }
+}
+
 /// C4: float colour is divided and nothing else: a NaN stays one, and a value above 1 stays above 1.
 #[test]
 fn a_float_associated_tiff_keeps_nan_and_values_above_one() {

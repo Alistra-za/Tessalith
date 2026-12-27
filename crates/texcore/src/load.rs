@@ -252,7 +252,8 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         None
     };
     if format == Some(image::ImageFormat::Tiff) && info.has_alpha && associated_alpha(path)? {
-        info.reread |= unassociate(&mut px, info.is_float);
+        let max = (!info.is_float).then(|| ((1u32 << info.bit_depth) - 1) as f32);
+        info.reread |= unassociate(&mut px, max);
     }
     let meta = SourceMeta {
         exr_stored,
@@ -276,25 +277,39 @@ fn associated_alpha(path: &Path) -> Result<bool, LoadError> {
     Ok(extra.is_some_and(|e| e.first() == Some(&1)))
 }
 
-/// Associated alpha to straight alpha (Note SD3): RGB / A where A > 0, and A = 0 keeps the stored RGB. Integer colour
-/// ends at 1, as the straight sample it stands for does; float colour is not clamped. True when a texel has an alpha
+/// Associated alpha to straight alpha (Note SD3): RGB / A where A > 0, and A = 0 keeps the stored RGB. `max` is the
+/// highest code of an integer file, `None` for floats, which are divided as they are. True when a texel has an alpha
 /// between 0 and 1, the only ones a division changes.
-fn unassociate(px: &mut [[f32; 4]], float: bool) -> bool {
+fn unassociate(px: &mut [[f32; 4]], max: Option<f32>) -> bool {
     let mut soft = false;
     for p in px {
         let a = p[3];
         if a > 0.0 && a != 1.0 {
             soft = true;
             for c in &mut p[..3] {
-                *c /= a;
-                // Not for float: `min` returns its other side for a NaN, which would turn a broken sample bright.
-                if !float {
-                    *c = c.min(1.0);
-                }
+                *c = match max {
+                    None => *c / a,
+                    Some(max) => code_ratio((*c * max).round(), (a * max).round()),
+                };
             }
         }
     }
     soft
+}
+
+/// `c / a` of two sample codes, at most 1: the smallest `f32` not below the exact ratio, so that a value that lands
+/// exactly half way between two output codes still rounds up.
+fn code_ratio(c: f32, a: f32) -> f32 {
+    if c >= a {
+        return 1.0;
+    }
+    let exact = f64::from(c) / f64::from(a);
+    let near = exact as f32;
+    if f64::from(near) < exact {
+        near.next_up()
+    } else {
+        near
+    }
 }
 
 /// Width and height of `path` from its header alone, MAX_DIM-checked: a `.dds` from its DDS header, anything else
