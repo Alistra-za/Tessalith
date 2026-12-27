@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// A copy of `sdc.exe` alone in a folder: exit code, stdout, stderr.
-fn run(at: &Path, args: &[&str]) -> (i32, String, String) {
+fn run<A: AsRef<std::ffi::OsStr>>(at: &Path, args: &[A]) -> (i32, String, String) {
     let exe = at.join("sdc.exe");
     if !exe.exists() {
         std::fs::copy(env!("CARGO_BIN_EXE_sdc"), &exe).unwrap();
@@ -106,6 +106,18 @@ fn wrong_arguments_are_a_usage_error() {
         assert_eq!((code, out.as_str()), (2, ""), "{args:?}: {err}");
         assert!(err.contains(want), "{args:?}: {err}");
     }
+}
+
+/// Said before the program is looked for, which isn't there.
+#[cfg(windows)]
+#[test]
+fn a_wrong_name_that_cannot_be_sent_is_told() {
+    use std::os::windows::ffi::OsStringExt;
+    let d = tempfile::tempdir().unwrap();
+    let odd = std::ffi::OsString::from_wide(&[0xd800]);
+    let (code, _, err) = run(d.path(), &["info".into(), odd]);
+    assert_eq!(code, 2);
+    assert!(err.contains("not valid Unicode"), "{err}");
 }
 
 /// The command is right, so what is missing is told, with `--json` as the one object too.

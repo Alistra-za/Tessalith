@@ -77,6 +77,15 @@ fn a_mesh_is_read_changed_and_compared() {
     let (code, out, _) = b.run(&["info", "meshes/x/a.nif", "--data", "Data"]);
     assert_eq!(code, 0);
     assert!(out.contains("glossiness=80"), "{out}");
+    let args = ["set", "meshes/x/a.nif", "glossiness=5", "-o", "out"];
+    let (code, out, _) = b.run(&[&args[..], &["--data", "Data"]].concat());
+    assert_eq!(code, 0, "{out}");
+    let args = ["set", "in/dör 門.nif", "-o", "bad"];
+    let args = [&args[..], &["flag.FaceGen_RGB_Tint=on"]].concat();
+    let (code, out, _) = b.run(&args);
+    assert_eq!(code, 1, "{out}");
+    let (code, out, _) = b.run(&[&args[..], &["--allow-errors"]].concat());
+    assert_eq!(code, 0, "{out}");
     assert!(!b.at.join("app").exists(), "no app data");
 }
 
@@ -173,12 +182,14 @@ fn render_through_sdc_keeps_the_shaders_in_the_app_data() {
         env!("CARGO_MANIFEST_DIR"),
         "/../nif/tests/fixtures/TestNifFile_Furniture_Col_SE.nif"
     );
-    b.put("a.nif", &std::fs::read(mesh).unwrap());
+    b.put("Data/meshes/a.nif", &std::fs::read(mesh).unwrap());
     let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nif_cli-app");
     let args = [
         "nif",
         "render",
-        "a.nif",
+        "meshes/a.nif",
+        "--data",
+        "Data",
         "-o",
         "out",
         "--size",
@@ -186,12 +197,19 @@ fn render_through_sdc_keeps_the_shaders_in_the_app_data() {
         "--allow-missing",
     ];
     let args = [&args[..], &["--view", "front", "--turn", "-30"]].concat();
-    let (code, out, err) = ended(sdc(&b.at.join("work"), &app, &args).output().unwrap());
+    let temp = b.at.join("temp");
+    std::fs::create_dir(&temp).unwrap();
+    let mut c = sdc(&b.at.join("work"), &app, &args);
+    let (code, out, err) = ended(c.env("TMP", &temp).env("TEMP", &temp).output().unwrap());
     assert_eq!(code, 0, "{out}{err}");
-    assert!(out.starts_with("written: out\\a_front.png\n"), "{out}");
-    let picture = image::open(b.at.join("work/out/a_front.png")).unwrap();
+    assert!(
+        out.starts_with("written: out\\meshes\\a_front.png\n"),
+        "{out}"
+    );
+    let picture = image::open(b.at.join("work/out/meshes/a_front.png")).unwrap();
     assert_eq!((picture.width(), picture.height()), (64, 48));
     let cache = walkdir::WalkDir::new(app.join("local")).into_iter();
     let files = cache.filter(|e| e.as_ref().unwrap().file_type().is_file());
     assert!(files.count() > 0, "no compiled shader in {}", app.display());
+    assert!(!temp.join("sdc-shader-cache").exists());
 }
