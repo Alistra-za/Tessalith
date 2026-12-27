@@ -24373,3 +24373,101 @@ fn a_time_typed_while_it_plays_is_taken_and_escape_leaves_it() {
         );
     }
 }
+
+/// Note SJ: the NIF export asks too. A `meshes` folder of the export that links into the target mod gets no file; one
+/// that links elsewhere gets the NIF.
+#[test]
+fn a_meshes_link_into_the_target_mod_refuses_the_nif_export() {
+    for into_target in [true, false] {
+        let (t, _d, mut h) = review_app();
+        let target = t.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        h.state_mut()
+            .model
+            .set_target_mod(Some(target.clone()))
+            .unwrap();
+        h.run_steps(4);
+        let (_, out_path, out) = nif_out(&h);
+        let root = h.state().model.nif_export_root().unwrap();
+        let behind = match into_target {
+            true => target.join("meshes"),
+            false => t.path().join("library"),
+        };
+        std::fs::create_dir_all(&behind).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let meshes = root.join("meshes");
+        if meshes.exists() {
+            std::fs::remove_dir_all(&meshes).unwrap();
+        }
+        junction(&meshes, &behind);
+        right_click_3d(&mut h);
+        h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+            .click();
+        h.run_steps(6);
+        let said: Vec<String> = h
+            .state()
+            .model
+            .messages
+            .entries()
+            .map(|e| e.text.clone())
+            .collect();
+        if into_target {
+            assert!(support::tree_hashes(&[&behind]).is_empty(), "{said:?}");
+            assert!(said.iter().any(|s| s.contains("target mod")), "{said:?}");
+        } else {
+            assert_eq!(std::fs::read(&out_path).ok(), Some(out), "{said:?}");
+        }
+    }
+}
+
+/// Note SJ: the draft a NIF export saves first is asked about where it lies, however deep the link.
+#[test]
+fn a_draft_link_into_the_target_mod_refuses_the_nif_export() {
+    for review in [false, true] {
+        let (t, _d, mut h) = review_app();
+        let root = h.state().model.root.clone().unwrap();
+        let target = t.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        h.state_mut()
+            .model
+            .set_target_mod(Some(target.clone()))
+            .unwrap();
+        h.run_steps(4);
+        h.state_mut().meshes.close_edit();
+        let path = draft(&root);
+        let mut old = load(&path).unwrap().unwrap();
+        old.id = None;
+        save(&path, &old).unwrap();
+        let meshes = root.join(r"_sdc\nif-edits\meshes");
+        let behind = target.join("drafts");
+        std::fs::rename(&meshes, &behind).unwrap();
+        junction(&meshes, &behind);
+        h.state_mut().meshes.open_edit();
+        h.run_steps(4);
+        let before = support::tree_hashes(&[&target]);
+        if review {
+            export_from_review(&mut h);
+        } else {
+            right_click_3d(&mut h);
+            h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+                .click();
+            h.run_steps(6);
+        }
+        let said: Vec<String> = h
+            .state()
+            .model
+            .messages
+            .entries()
+            .map(|e| e.text.clone())
+            .collect();
+        assert_eq!(
+            support::tree_hashes(&[&target]),
+            before,
+            "{review}: {said:?}"
+        );
+        assert!(
+            said.iter().any(|s| s.contains("target mod")),
+            "{review}: {said:?}"
+        );
+    }
+}

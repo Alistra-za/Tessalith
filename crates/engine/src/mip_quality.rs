@@ -1459,7 +1459,7 @@ fn export_preview_and_rebuild_agree_on_the_a1_route() {
     let plan = plan(
         &dir.path().join("in"),
         &out,
-        "subtype=pbr_normal;encoder.rdo=off",
+        "subtype=pbr_normal;format=bc7;encoder.rdo=off",
     );
     let jobs = plan.jobs.clone();
     assert_eq!(jobs.len(), 2);

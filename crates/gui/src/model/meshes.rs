@@ -679,6 +679,8 @@ pub struct MeshesModel {
     pub nif_export_root: Option<PathBuf>,
     /// The project files the skin card has picked, by path: each state a path was seen in (folder, size, time).
     skin_files: HashMap<String, Vec<(PathBuf, u64, Option<std::time::SystemTime>)>>,
+    /// Note SJ: the export's folder guard, set by the app right before a NIF export.
+    pub export_guard: Option<engine::api::FolderGuard>,
     /// Note GD5: lines for the app's Messages (an export folder change); the app moves them there each frame.
     pub messages: Vec<String>,
     /// Note GD2: the edit panel's Review… was clicked; the app opens Review (`SdcApp::update`).
@@ -840,6 +842,7 @@ impl MeshesModel {
             doc_badges: HashMap::new(),
             nif_export_root: None,
             skin_files: HashMap::new(),
+            export_guard: None,
             messages: vec![],
             open_review_request: false,
             quick_export_result: None,

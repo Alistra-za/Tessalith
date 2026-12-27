@@ -1926,11 +1926,37 @@ impl NifEdit {
     /// the hash of the bytes on disk now. The NIF and its records are published through `engine::publish` (Note LY):
     /// a NIF that is not as read, or changed before its swap, is kept and returned as `Foreign` with the hash seen,
     /// and one gone while an Overwrite answer was given for it is not created (FS-C79), returned as `Foreign` with none.
+    /// Why `guard` refuses one of the folders `write_out` changes. The draft and its recovery files only when the
+    /// draft is to be saved.
+    fn refused_folder(
+        &self,
+        guard: &engine::api::FolderGuard,
+        record: &Path,
+        move_aside: Option<&Path>,
+    ) -> Option<String> {
+        let mut files = vec![self.export_path.as_path(), record];
+        files.extend(move_aside);
+        if self.draft_unsaved() {
+            files.push(&self.draft_path);
+            files.extend(self.draft_backup.as_deref());
+            files.extend(self.draft_removals().map(PathBuf::as_path));
+            if let Some(k) = &self.kept_older {
+                files.extend([k.path.as_path(), k.backup.path.as_path()]);
+            }
+        }
+        let folders: std::collections::BTreeSet<&Path> =
+            files.into_iter().filter_map(Path::parent).collect();
+        // A read-only session has no draft path.
+        let mut named = folders.into_iter().filter(|f| !f.as_os_str().is_empty());
+        named.find_map(|f| guard.ask(f).err())
+    }
+
     fn write_out(
         &mut self,
         overwrite: Option<[u8; 32]>,
         approved: Option<&ReviewedNif>,
         reviewed_backups: &mut HashMap<String, PathBuf>,
+        guard: Option<&engine::api::FolderGuard>,
     ) -> ExportOutcome {
         let Some(record_path) = self.record_path.clone() else {
             return ExportOutcome::Blocked(NO_EXPORT_FOLDER.into());
@@ -1951,6 +1977,10 @@ impl NifEdit {
             return ExportOutcome::Blocked(why);
         }
         let move_aside = reviewed_backups.get(&self.data_path).map(PathBuf::as_path);
+        // Note SJ: every folder this export writes in, moves aside or removes from.
+        if let Some(why) = guard.and_then(|g| self.refused_folder(g, &record_path, move_aside)) {
+            return ExportOutcome::Blocked(why);
+        }
         if approved.is_some_and(|ReviewedNif { paths: files, .. }| {
             !files.contains(&self.export_path)
                 || !files.contains(&record_path)
@@ -5147,6 +5177,7 @@ impl MeshesModel {
                 skipped.push(format!("{nif}: {NIF_GONE_SINCE}"));
             }
         }
+        let guard = self.export_guard.clone();
         for r in rows {
             if is_refused(&r.path) {
                 continue; // said above
@@ -5183,7 +5214,7 @@ impl MeshesModel {
             let mut backups = std::mem::take(&mut self.move_aside_shown);
             let done = (self.sessions_mut().find(|e| e.data_path == r.path)).map(|e| {
                 let before = is_open.then(|| e.materials());
-                let out = e.write_out(overwrite, approved, &mut backups);
+                let out = e.write_out(overwrite, approved, &mut backups, guard.as_ref());
                 (before, out, e.placement.clone(), e.export_path.clone())
             });
             self.move_aside_shown = backups;

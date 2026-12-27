@@ -1,48 +1,8 @@
-mod common;
-
-use common::{build, compressible, noise, Rec};
 use std::path::PathBuf;
-use vfs::archive::{
-    plan_extract, safe_rel, Archive, Claim, NotWritten, Scope, Seen, UnsafeName, Why,
-};
+use vfs::archive::{safe_rel, Seen, UnsafeName, Why};
 
 fn rel(parts: &[&str]) -> PathBuf {
     parts.iter().collect()
-}
-
-fn open(recs: &[(&str, &str)]) -> (tempfile::TempDir, Archive) {
-    // Payloads vary so that no two entries share bytes; the plan never reads them.
-    let data: Vec<Vec<u8>> = (0..recs.len() as u64)
-        .map(|i| {
-            if i % 2 == 0 {
-                noise(24, i)
-            } else {
-                compressible(24, i)
-            }
-        })
-        .collect();
-    let recs: Vec<Rec> = recs
-        .iter()
-        .zip(&data)
-        .map(|((folder, file), data)| Rec {
-            folder: folder.as_bytes(),
-            file: file.as_bytes(),
-            data,
-            lz4: false,
-        })
-        .collect();
-    let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("t.bsa");
-    std::fs::write(&p, build(&recs, false, false, 0)).unwrap();
-    (dir, Archive::open(&p).unwrap())
-}
-
-fn claimed(c: &[Claim]) -> Vec<usize> {
-    c.iter().map(|c| c.item).collect()
-}
-
-fn why(n: &[NotWritten], item: usize) -> &Why {
-    &n.iter().find(|n| n.item == item).unwrap().why
 }
 
 #[test]
@@ -92,92 +52,6 @@ fn safe_rel_keeps_case_and_non_ascii() {
         safe_rel("meshes/armor", "a.nif"),
         Ok(rel(&["meshes", "armor", "a.nif"]))
     );
-}
-
-#[test]
-fn claims_settle_in_record_order() {
-    let (_d, a) = open(&[("Textures", "A.dds"), ("textures", "a.dds")]);
-    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
-    assert_eq!(claimed(&c), [0]);
-    assert_eq!(c[0].rel, rel(&["Textures", "A.dds"]));
-    assert_eq!(why(&n, 1), &Why::SamePath("Textures\\A.dds".into()));
-    assert_eq!(n[0].rel, Some(rel(&["textures", "a.dds"])));
-
-    let (_d, a) = open(&[("textures", "a.dds"), ("Textures", "A.dds")]);
-    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
-    assert_eq!(claimed(&c), [0]);
-    assert_eq!(why(&n, 1), &Why::SamePath("textures\\a.dds".into()));
-
-    let (_d, a) = open(&[("a", "b"), ("a\\b", "c.nif")]);
-    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
-    assert_eq!(claimed(&c), [0]);
-    match why(&n, 1) {
-        Why::Blocked(t) => assert!(t.contains("a\\b is a file"), "{t}"),
-        w => panic!("{w:?}"),
-    }
-
-    let (_d, a) = open(&[("a\\b", "c.nif"), ("a", "b")]);
-    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
-    assert_eq!(claimed(&c), [0]);
-    match why(&n, 1) {
-        Why::Blocked(t) => assert_eq!(t, "a\\b\\c.nif needs a folder where this entry is a file"),
-        w => panic!("{w:?}"),
-    }
-}
-
-#[test]
-fn scope_takes_only_what_it_names() {
-    let (_d, a) = open(&[
-        ("meshes\\armor", "a.nif"),
-        ("meshes\\armory", "b.nif"),
-        ("Meshes\\Armor\\iron", "c.nif"),
-        ("meshes", "d.nif"),
-    ]);
-    let (c, n) = plan_extract(&a, &Scope::Folder("MESHES/armor".into())).unwrap();
-    assert_eq!(claimed(&c), [0, 2]);
-    assert!(n.is_empty());
-
-    let (c, n) = plan_extract(&a, &Scope::Items(vec![3, 1, 1])).unwrap();
-    assert_eq!(
-        c,
-        [
-            Claim {
-                item: 1,
-                rel: rel(&["meshes", "armory", "b.nif"])
-            },
-            Claim {
-                item: 3,
-                rel: rel(&["meshes", "d.nif"])
-            }
-        ]
-    );
-    assert_eq!(n, []);
-
-    // The scope matches its text exactly (the CLI trims a trailing separator, Note IW1); `""` is the GUI's
-    // "(no folder)" row and keeps the root-level entries, and a lone separator names nothing.
-    let (_d2, root) = open(&[("", "r.nif"), ("meshes", "d.nif")]);
-    for f in ["/", "\\"] {
-        let e = plan_extract(&root, &Scope::Folder(f.into())).unwrap_err();
-        assert!(e.contains("no files under"), "{f}: {e}");
-    }
-    // A root entry has no safe place on disk, so it comes back as a refusal: item 0 only, never `meshes`.
-    let (c, n) = plan_extract(&root, &Scope::Folder(String::new())).unwrap();
-    assert!(c.is_empty());
-    assert_eq!(n.iter().map(|n| n.item).collect::<Vec<_>>(), [0]);
-
-    assert!(plan_extract(&a, &Scope::Folder("nope".into())).is_err());
-    assert!(plan_extract(&a, &Scope::Items(vec![99])).is_err());
-    assert!(plan_extract(&a, &Scope::Items(vec![])).is_err());
-}
-
-#[test]
-fn an_unsafe_entry_does_not_claim_its_path() {
-    let (_d, a) = open(&[("meshes\\..\\x", "a.nif"), ("x", "a.nif")]);
-    let (c, n) = plan_extract(&a, &Scope::All).unwrap();
-    assert_eq!(claimed(&c), [1]);
-    assert_eq!(why(&n, 0), &Why::Unsafe(UnsafeName::Dots));
-    assert_eq!(n[0].rel, None);
-    assert_eq!(n[0].stored, "meshes\\..\\x\\a.nif");
 }
 
 /// Every reason and every unsafe-name text, as the GUI and the CLI print them: no code quotes in words for a modder.

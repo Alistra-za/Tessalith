@@ -1734,7 +1734,9 @@ fn flow_fields(m: &AppModel, k: &str) -> Vec<Option<serde_json::Value>> {
 #[test]
 fn edits_leave_a_packed_normals_own_type_and_alpha_alone() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = hair(d.path(), OWN);
+    // `y_n` chooses BC7: `alpha.exact_opaque` is BC7's alone, and BC5 is the PBR default (Note SG).
+    let own = format!("{OWN}[files.\"y_n.png\"]\nformat = \"bc7\"\n");
+    let mut m = hair(d.path(), &own);
     let (x, y) = ("x_n.png", "y_n.png");
     let before = flow_fields(&m, x);
     assert!(before.iter().all(Option::is_some), "premise: {before:?}");
