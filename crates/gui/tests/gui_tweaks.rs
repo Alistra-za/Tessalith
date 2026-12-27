@@ -643,6 +643,8 @@ fn a_delete_section_on_a_dotted_name_warns_on_that_set_alone() {
             .map(|h| h.set_id.clone())
             .collect();
         assert_eq!(hit, [set], "{path}");
+        let written = &written_sections(&m)[i];
+        assert_eq!(written["match1"], json!(format!("{path}.dds")));
     }
 }
 
@@ -664,6 +666,16 @@ fn the_delete_warning_follows_a_typed_match_path() {
     assert!(
         !hit(&m),
         "shapes the entry is for no longer carry that normal"
+    );
+    let p = sdc_gui::model::pbr_export::prepare(&m).expect("a JSON to write");
+    let set = p
+        .entries
+        .iter()
+        .find(|e| e.0 == ROCK_SET)
+        .expect("the set's entry");
+    assert_eq!(
+        entry_node(&set.2).to_value()["match1"],
+        json!(format!("{typed}.dds"))
     );
     m.set_section_value(0, "match2", None);
     m.set_section_value(0, "match1", Some(json!("landscape\\rock01")));
