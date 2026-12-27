@@ -1442,7 +1442,7 @@ fn an_inherited_negz_turn_follows_every_click() {
         assert_eq!(turned(&h), want);
         assert_eq!(
             file_value(&h, "cubemap.vcross_negz_rotate"),
-            want.then(|| serde_json::json!(true))
+            want.then_some(serde_json::json!(true))
         );
     }
     h.state_mut().undo();
