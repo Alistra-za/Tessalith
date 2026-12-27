@@ -874,3 +874,131 @@ fn a_change_of_the_lent_file_settles_on_the_new_one() {
     assert!(!has_bc5_code(&m, &lent), "{lent}");
     assert!(m.inputs_settled());
 }
+
+/// Note SG: the Presets editor shows the BC5 a PBR normal gets when no layer chose a format, so a BC7 pick there is a
+/// change: it is stored, survives a save and a reopen, and the plan uses it; ↺ shows BC5 again.
+#[test]
+fn the_presets_editor_shows_bc5_for_a_pbr_normal_and_stores_a_picked_bc7() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    std::fs::write(
+        presets.join("mine.toml"),
+        "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n",
+    )
+    .unwrap();
+    let header = |f: Format| format!("PBR normal — {}", format_label(f, ColorTag::Unorm));
+    let editor = || {
+        let mut m = AppModel::placeholder(Default::default());
+        m.user_presets = Some(presets.clone());
+        m.open_presets();
+        m.presets_model().select("mine");
+        let mut h = crate::bc6h_colour_gui::harness(m);
+        h.run();
+        h
+    };
+    let stored = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        let pm = h.state_mut().presets_model();
+        pm.field(Subtype::PbrNormal, "format")
+    };
+    let mut h = editor();
+    h.get_by_label(&header(Format::Bc5)).click();
+    h.run();
+    let format = h.get_by_role_and_label(Role::ComboBox, "Format");
+    format.hover();
+    h.run();
+    assert!(
+        h.query_all_by_label_contains("blue channel").count() > 0,
+        "hover"
+    );
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    h.get_by_label(&format_option("BC7", Format::Bc7)).click();
+    h.run();
+    assert_eq!(stored(&mut h), Some(json!("bc7")));
+    h.get_by_label(&header(Format::Bc7));
+    h.state_mut().presets_model().save().unwrap();
+    let mut h = editor();
+    h.get_by_label(&header(Format::Bc7)).click();
+    h.run();
+    assert_eq!(stored(&mut h), Some(json!("bc7")));
+
+    let mut m = pbr_opened_plain(&d.path().join("project"));
+    m.user_presets = Some(presets.clone());
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    assert_eq!(format_of(&m, N), Format::Bc7, "a user preset");
+
+    h.get_by_label("Reset Format, PBR normal").click();
+    h.run();
+    h.get_by_label(&header(Format::Bc5));
+}
+
+fn format_of(m: &AppModel, k: &str) -> Format {
+    m.item(k).unwrap().job.as_ref().unwrap().profile.format
+}
+
+/// Note SG: a picked BC7 is written wherever it is picked, though it is what the built-in base holds, and no cleanup of
+/// a later plan drops it; the reset, and "Use the default", bring BC5 back.
+#[test]
+fn a_picked_bc7_is_stored_and_kept_wherever_it_is_picked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_normals(d.path(), Shader::Pbr, false);
+    let reopen = |m: &mut AppModel| {
+        m.save().unwrap();
+        m.reload_documents();
+        idle_long(m);
+    };
+    let check = |m: &AppModel, k: &str, what: &str| {
+        assert_eq!(file(m, k, "format"), Some(json!("bc7")), "{what}");
+        assert_eq!(format_of(m, k), Format::Bc7, "{what}");
+    };
+    let back = |m: &mut AppModel, k: &str, what: &str| {
+        idle_long(m);
+        assert_eq!(file(m, k, "format"), None, "{what}");
+        assert_eq!(format_of(m, k), Format::Bc5, "{what}");
+    };
+
+    m.set_format(N, Format::Bc7, ColorTag::Unorm);
+    idle_long(&mut m);
+    reopen(&mut m);
+    check(&m, N, "the texture's own Format");
+    m.apply_copy_settings(N, &[SECOND.to_string()], &["format".to_string()]);
+    idle_long(&mut m);
+    reopen(&mut m);
+    check(&m, SECOND, "Copy settings");
+    m.clear_field(N, "format");
+    back(&mut m, N, "reset");
+    m.use_default(&["files".into(), SECOND.into(), "format".into()]);
+    back(&mut m, SECOND, "Use the default");
+
+    m.apply_bulk_edit(
+        &[N.to_string(), SECOND.to_string()],
+        "format",
+        BulkOp::Set(json!("bc7")),
+    );
+    idle_long(&mut m);
+    reopen(&mut m);
+    check(&m, N, "bulk");
+    check(&m, SECOND, "bulk");
+    for k in [N, SECOND] {
+        m.clear_field(k, "format");
+        back(&mut m, k, "reset after bulk");
+    }
+
+    m.save().unwrap();
+    let toml = d.path().join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        format!("{text}\n[subtypes.pbr_normal]\nformat = \"bc7\"\n"),
+    )
+    .unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    assert_eq!(format_of(&m, N), Format::Bc7, "the type in the project");
+    reopen(&mut m);
+    assert!(std::fs::read_to_string(&toml)
+        .unwrap()
+        .contains("[subtypes.pbr_normal]\nformat = \"bc7\""));
+}

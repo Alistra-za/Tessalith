@@ -9,7 +9,10 @@ use super::fields::{
 };
 use super::labels::{bc3_custom_label, effort_choice};
 use crate::project::{name_list, remove_element, remove_key, set_key, ProjectDoc};
-use engine::config::{AlphaPolicy, Category, MipFilter, PresetCategory, Profile, Subtype, Target};
+use engine::config::{
+    AlphaPolicy, Category, ColorTag, Format, MipFilter, NormalBase, PresetCategory, Profile,
+    Subtype, Target,
+};
 use engine::config_clean::{
     clean, clean_preset, clean_retired, name_lists, ChoiceId, Origin, Skipped,
 };
@@ -180,6 +183,11 @@ pub struct Row {
     pub profile: Result<Profile, String>,
     /// `profile` without the draft's own table for the type: what its fields' hints show.
     pub base: Option<Profile>,
+    /// Note SG: no layer chose a format, so the engine writes BC5 where `profile` holds the built-in BC7
+    /// ([`bc5_by_default`]).
+    pub bc5_default: bool,
+    /// The same for `base`.
+    pub base_bc5_default: bool,
     /// The fields of `base` that the draft sets itself, in a category or its `[defaults]`, with the name of that place.
     own_below: BTreeMap<String, &'static str>,
     pub(crate) own_effort: Option<OwnEffort>,
@@ -317,6 +325,9 @@ pub struct Branch {
     /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
     /// weighting row writes over; `None` when that rule sets neither, or when the profile does not resolve.
     pub weighting_inherited: Option<Profile>,
+    /// [`Row::bc5_default`] and [`Row::base_bc5_default`] for `profile` and `inherited`.
+    pub bc5_default: bool,
+    pub inherited_bc5_default: bool,
     /// A rule on alpha content, the source's own alpha or its bit depth may also apply; it is left out of `profile`.
     pub by_alpha: bool,
     /// [`Row::filter_fallback`] for `profile`.
@@ -325,6 +336,20 @@ pub struct Branch {
     pub overrides: usize,
     /// The last of the draft's own rules that gives the branch its DDS tag, by its place among those that can be used.
     tag_rule: Option<usize>,
+}
+
+/// Note SG: whether the editor shows BC5 for `p`: a `pbr_normal` under cs whose format no layer chose, so it holds the
+/// built-in BC7, which the engine turns into BC5 where every reader rebuilds blue. A Keep base or an `_SRGB` tag keeps
+/// BC7 everywhere.
+fn bc5_by_default<E>(target: Target, st: Subtype, chosen: bool, p: Result<&Profile, E>) -> bool {
+    st == Subtype::PbrNormal
+        && target == Target::Cs
+        && !chosen
+        && p.is_ok_and(|p| {
+            p.format == Format::Bc7
+                && p.mips.normal_base != NormalBase::Keep
+                && p.color.tag != ColorTag::Srgb
+        })
 }
 
 /// The filter a row's or branch's jobs use in place of the stored `mips.filter`.
@@ -1383,6 +1408,8 @@ impl PresetsModel {
                 let mut weighting_doc = None;
                 let mut base_doc = None;
                 let mut own_below = BTreeMap::new();
+                // Note SG: whether a table that is no built-in's names a format, below the draft's own and in all.
+                let (mut chosen_below, mut chosen) = (false, false);
                 let mut tables: Vec<PresetTable> = vec![];
                 let doc = match &all {
                     Ok((p, all)) => {
@@ -1390,6 +1417,13 @@ impl PresetsModel {
                         // The draft's own `[subtypes.<st>]` is the last table.
                         let own = tables.split_last().filter(|_| p.subtypes.contains_key(&st));
                         let below = own.map_or(&tables[..], |(_, below)| below);
+                        let chooses = |t: &PresetTable| {
+                            t.patch.get("format").is_some()
+                                && (t.provenance().preset_id())
+                                    .is_some_and(|id| !self.registry.is_builtin(id))
+                        };
+                        chosen_below = below.iter().any(chooses);
+                        chosen = tables.iter().any(chooses);
                         let mut doc = Value::Object(Map::new());
                         for t in below {
                             merge_json(&mut doc, t.patch);
@@ -1479,6 +1513,21 @@ impl PresetsModel {
                             .and_then(|p| FilterFallback::of(p, patches, unless_rule));
                         let own_rule = own.map(|(_, _, i, _)| *i);
                         let inherited = layered(own_rule, None).and_then(|(d, _)| finish(d));
+                        let ruled = |without: Option<usize>| {
+                            rules.iter().enumerate().any(|(i, r)| {
+                                Some(i) != without
+                                    && facts.applies(r) == Some(true)
+                                    && r.overrides.get("format").is_some()
+                            })
+                        };
+                        let bc5_default =
+                            bc5_by_default(target, st, chosen || ruled(None), profile.as_ref());
+                        let inherited_bc5_default = bc5_by_default(
+                            target,
+                            st,
+                            chosen || ruled(own_rule),
+                            inherited.as_ref(),
+                        );
                         let tag_rule = rules.iter().rposition(|r| {
                             r.overrides.pointer("/color/tag").is_some()
                                 && facts.applies(r) == Some(true)
@@ -1496,6 +1545,8 @@ impl PresetsModel {
                             inherited,
                             weighting_inherited,
                             by_alpha,
+                            bc5_default,
+                            inherited_bc5_default,
                             filter_fallback,
                             suffix,
                             alias,
@@ -1512,6 +1563,13 @@ impl PresetsModel {
                     .and_then(|p| FilterFallback::of(p, patches, unless_rule));
                 Row {
                     subtype: st,
+                    bc5_default: bc5_by_default(target, st, chosen, profile.as_ref()),
+                    base_bc5_default: bc5_by_default(
+                        target,
+                        st,
+                        chosen_below,
+                        base.as_ref().ok_or(&()),
+                    ),
                     own_effort: OwnEffort::resolve(
                         get_at(&table, &["subtypes", st.id()]).and_then(toml::Value::as_table),
                         profile.as_ref().ok(),

@@ -326,6 +326,31 @@ fn the_default_stays_bc7_where_bc5_would_lose_or_block_something() {
     assert_eq!(plan.jobs[0].profile.format, Format::Bc7);
 }
 
+/// A BC7 chosen for the type, by `--set` or in the project, is a choice as a file's own is.
+#[test]
+fn a_bc7_chosen_for_the_type_stays() {
+    for (name, set, project) in [
+        ("--set", Some("subtype:pbr_normal.format=bc7"), None),
+        (
+            "project",
+            None,
+            Some("[subtypes.pbr_normal]\nformat = \"bc7\"\n"),
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        source_n(d.path());
+        source_rmaos(d.path());
+        let mut req = request(d.path(), "out", set.as_slice());
+        req.project_config_inline =
+            project.map(|t| engine::presets::ConfigFile::parse(t, "sdc.toml").unwrap());
+        req.set_shaders
+            .insert(IRON.into(), engine::shader::Shader::Pbr);
+        let plan = plan_of(req);
+        let j = planned(&plan, "iron_n.png");
+        assert_eq!(j.profile.format, Format::Bc7, "{name}");
+    }
+}
+
 /// A lender `02/cloak` (PBR) and a `07/cloak` borrower whose shader reads Z directly.
 fn lent(dir: &Path, sets: &[&str]) -> BatchRequest {
     use engine::shader::Shader;
