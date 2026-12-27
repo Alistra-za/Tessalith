@@ -52,6 +52,24 @@ fn winner_and_source_with_pgpatcher_output() {
     assert_eq!(nifs[0].status_label(), "Patched by PGPatcher (in game)");
 }
 
+/// Another window keeps its answers while the database file's date and size stay, and a commit alone goes to the
+/// `-wal` beside it.
+#[test]
+fn a_scan_beside_an_open_reader_writes_the_database_file() {
+    let d = instance_fixture("+A\n");
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    drop(go(&d, vec![]));
+    let db = d.path().join("scan.db");
+    let reader = Store::open_read_only(&db).unwrap();
+    assert_eq!(reader.winners().unwrap().len(), 1);
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    let file = std::fs::File::options().write(true).open(&db).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    drop(go(&d, vec![]));
+    assert_ne!(std::fs::metadata(&db).unwrap().modified().unwrap(), old);
+}
+
 #[test]
 fn pgp_running_blocks_scan() {
     let d = instance_fixture("+A\n");

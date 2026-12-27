@@ -616,8 +616,8 @@ pub enum Supply {
 /// The scan database file's (mtime, length) and the scans finished in this session; `None` without a file.
 pub(crate) type Stamp = Option<(Option<SystemTime>, u64, u64)>;
 
-/// `scans` is there because the file alone can miss a scan: while any reader has the database open, SQLite leaves what
-/// the scan wrote in the `-wal` beside it.
+/// A scan checkpoints when it ends, so one made in another window shows in the file. `scans` is there for what that
+/// can't write: a reader in the middle of a read keeps later commits in the `-wal`.
 pub(crate) fn stamp(db: Option<&Path>, scans: u64) -> Stamp {
     let md = std::fs::metadata(db?).ok().filter(|m| m.is_file())?;
     Some((md.modified().ok(), md.len(), scans))

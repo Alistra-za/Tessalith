@@ -1362,6 +1362,11 @@ impl Store {
         self.cold = false;
         self.intern = None;
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Another window sees a scan by the file's date and size, and while a reader is open the commits stay in the
+        // `-wal`. Passive: it waits for nobody, and what a reader mid-read holds back waits for the next checkpoint.
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
         Ok(())
     }
 
