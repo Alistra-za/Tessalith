@@ -704,3 +704,21 @@ fn a_set_takes_edits_and_packed_paths(root: &Path) {
         "{packed:?}"
     );
 }
+
+/// HF2: every file a no-set key names is in no set, so none of them is written.
+#[test]
+fn a_no_set_key_that_names_two_files_keeps_both_unwritten() {
+    let d = fixture();
+    let r = d.path().join("in");
+    rgb(&r, "stone/rock.png", [90, 60, 30]);
+    rgb(&r, "stone/rock.tga", [60, 90, 30]);
+    rgb(&r, "stone/rock_n.png", [128, 128, 255]);
+    let mut q = req(&d);
+    q.set_edits = vec![SetEdit::NoSet {
+        file: "stone/rock".into(),
+    }];
+    q.accept = AcceptSuggestions::High;
+    assert!(written(q.clone(), "stone/rock.png").is_empty());
+    assert!(written(q.clone(), "stone/rock.tga").is_empty());
+    assert!(!written(q, "stone/rock_n.png").is_empty(), "guard");
+}

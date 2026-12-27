@@ -81,6 +81,7 @@
 - Fixed: a normal map whose type was picked by hand had no green check once another map filled its alpha.
 - Fixed: when a packed texture or a cubemap of six faces was refused (two files for one path, or it would overwrite a source), only its first source got a result in `--json`. Every source gets one now.
 - Fixed: an **Also export** run with `sdc convert --on-existing skip` said of every file it kept that it was "not written by this export".
+- Fixed: a `no_set` entry that names two files (`rock` for `rock.png` and `rock.tga`) took only the first out of its set, and the second was still written.
 - Fixed: a detail map that couldn't be read was counted as failed and as skipped when its set had a second one.
 - Fixed: **Export group** also writes the CS PBR files of a set that has no textures of its own, and such a set in an excluded group no longer blocks the export.
 - Fixed: a setting made on a packed texture (`_rmaos`, `_rfaos` and the like) could change another texture. With a dot in the set's name, an edit or a reset of `rock_rmaos.v2_rmaos` changed the `[files]` entry of `rock_rmaos`. An entry spelled with the extension (`iron_rmaos.png`) overrode the edit and stayed after a reset. Every setting now edits the texture's own entry. If `sdc.toml` has no name for that texture alone, or an entry it shares decides the setting, the edit is refused and the reason is shown. A change between `_rmaos` and `_rfaos` is also refused if the texture's name without a file extension belongs to another texture, because the recipe is written under that name.
