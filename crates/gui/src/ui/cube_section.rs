@@ -338,8 +338,7 @@ pub fn cube_section(
                     let f = find(views, "cubemap.vcross_negz_rotate");
                     let e = cx.row(ui, f, |ui| {
                         let (p, r) = checkbox(ui, c.vcross_negz_rotate, &name(f));
-                        // Ticked is the default, so it drops the key rather than writing `true`.
-                        (p.map(|on| (!on).then_some(json!(false))), r)
+                        (p.map(|on| toggled(f, on)), r)
                     });
                     put(f.field, e);
                 }
@@ -363,7 +362,7 @@ pub fn cube_section(
                 let f = find(views, "cubemap.mirror");
                 let e = cx.row(ui, f, |ui| {
                     let (p, r) = checkbox(ui, c.mirror, &name(f));
-                    (p.map(|on| on.then_some(json!(true))), r)
+                    (p.map(|on| toggled(f, on)), r)
                 });
                 put(f.field, e);
             });
@@ -405,9 +404,20 @@ pub fn cube_section(
                 });
                 put(f.field, e);
                 let f = find(views, "cubemap.highlight_clamp");
+                // shortcut: no value of `highlight_clamp` means off, so an inherited clamp cannot be unticked (as Blur,
+                // Note DT13); give the engine an off value if users need it.
+                let inherited = c.highlight_clamp.is_some() && !f.edited;
                 let e = cx.row(ui, f, |ui| {
                     ui.horizontal(|ui| {
-                        let (tick, r) = checkbox(ui, c.highlight_clamp.is_some(), &name(f));
+                        let (tick, r) = ui
+                            .add_enabled_ui(!inherited, |ui| {
+                                checkbox(ui, c.highlight_clamp.is_some(), &name(f))
+                            })
+                            .inner;
+                        if inherited {
+                            r.clone()
+                                .on_disabled_hover_text(provenance_text(&f.provenance));
+                        }
                         let Some(v) = c.highlight_clamp else {
                             return (tick.map(|_| Some(json!(FIRST_CLAMP))), r);
                         };
@@ -477,8 +487,16 @@ pub fn cube_section(
     (edits, r.toggled, cx.taken.get())
 }
 
+/// A clicked box: the texture's own key goes, which shows what is inherited again; with no own key the shown value is
+/// inherited, so the new one is written over it (Note SI).
+// shortcut: an own key that equals the inherited value (hand-written) takes a second click; knowing the inherited value
+// needs a resolve without the own entry.
+fn toggled(f: &FieldView, on: bool) -> Option<Value> {
+    (!f.edited).then(|| json!(on))
+}
+
 /// One compact row per face: rotation and flip. Both fields are whole arrays, so a pick rewrites the array, and an
-/// array back at its default drops the key.
+/// array back at its default drops the own key, or is written over an inherited one.
 fn faces(
     ui: &mut egui::Ui,
     cx: &Cx,
@@ -557,7 +575,7 @@ fn faces(
         ),
     ] {
         if edited {
-            put(field, Some((!is_default).then_some(value)));
+            put(field, Some((!(is_default && reset)).then_some(value)));
         }
         for e in cx.errors(field) {
             ui.colored_label(ui.visuals().error_fg_color, e);

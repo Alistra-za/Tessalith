@@ -279,6 +279,7 @@
 - Fixed: **Copy JSON settings** and **Paste** could skip a feature because of another that the same copy turns off, which left the set with neither.
 - Fixed: unticking a TruePBR feature that the set stored as on, while its texture also turns it on, left it on.
 - Fixed: with a project file that cannot be edited, the CS PBR cards looked enabled, and **Add EDID** threw the typed text away.
+- Fixed: unticking a cubemap box whose value the preset or a rule sets did nothing.
 
 ## 3.6.0
 

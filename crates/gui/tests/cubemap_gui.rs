@@ -1262,3 +1262,51 @@ fn the_cube_rows_have_help() {
         h.get_by_label(&format!("Help: {label}"));
     }
 }
+
+fn mirror_box<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+    let role = eframe::egui::accesskit::Role::CheckBox;
+    h.get_by_role_and_label(role, "Cubemap mirror east and west")
+}
+
+/// Note SI: unticking a box that `[subtypes.cubemap]` ticks writes `false`, again after a tick.
+#[test]
+fn an_inherited_mirror_can_be_unticked() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("textures")).unwrap();
+    std::fs::write(
+        d.path().join("textures/sdc.toml"),
+        "[subtypes.cubemap]\ncubemap.mirror = true\n",
+    )
+    .unwrap();
+    let mut h = section(d.path(), CUBE);
+    let mirrored = |h: &Harness<'static, AppModel>| {
+        let job = h.state().item(CUBE).and_then(|i| i.job.as_ref());
+        job.expect("a job").profile.cubemap.mirror
+    };
+    assert!(mirrored(&h), "premise: inherited");
+    assert_eq!(file_value(&h, "cubemap.mirror"), None, "premise");
+    for want in [false, true, false] {
+        mirror_box(&h).click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(mirrored(&h), want);
+        // The tick back drops the key, so the inherited value shows again.
+        assert_eq!(
+            file_value(&h, "cubemap.mirror"),
+            (!want).then_some(serde_json::json!(false))
+        );
+    }
+}
+
+/// With nothing inherited, an untick still drops the key (Note DT10).
+#[test]
+fn unticking_an_own_mirror_drops_the_key() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = section(d.path(), CUBE);
+    for want in [Some(serde_json::json!(true)), None] {
+        mirror_box(&h).click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(file_value(&h, "cubemap.mirror"), want);
+    }
+}
