@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use vfs::bsa::Bsa;
 use vfs::bsa_write::NameError;
 use vfs::pack::{
-    check_pack_name, default_name, pack, pack_with_hooks, parse_size, parse_size_in, slot,
+    check_pack_name, default_name, pack, pack_with_hooks, parse_size, parse_size_in,
     ArchiveSummary, Fault, Loose, LooseReason, Op, PackError, PackOptions, PackReport, SizeError,
     SizeUnit, Step, TestHooks, BLANK_PLUGIN, DEFAULT_MAX_SIZE,
 };
@@ -263,24 +263,6 @@ fn blank_plugin_bytes() {
     assert!(facts.masters.is_empty());
     assert!(facts.records.is_empty());
     assert!(facts.errors.is_empty(), "{:?}", facts.errors);
-}
-
-#[test]
-fn slots_default_and_keep_main_free() {
-    let s = |i, k| slot("Mod", i, k);
-    let o = |a: &str, p: Option<&str>| (a.to_string(), p.map(str::to_string));
-    assert_eq!(s(0, false), o("Mod - Textures.bsa", None));
-    assert_eq!(s(1, false), o("Mod.bsa", None));
-    assert_eq!(s(2, false), o("Mod1 - Textures.bsa", Some("Mod1.esp")));
-    assert_eq!(s(3, false), o("Mod1.bsa", Some("Mod1.esp")));
-    assert_eq!(s(4, false), o("Mod2 - Textures.bsa", Some("Mod2.esp")));
-    assert_eq!(s(5, false), o("Mod2.bsa", Some("Mod2.esp")));
-    assert_eq!(s(0, true), o("Mod - Textures.bsa", None));
-    assert_eq!(s(1, true), o("Mod1 - Textures.bsa", Some("Mod1.esp")));
-    assert_eq!(s(2, true), o("Mod1.bsa", Some("Mod1.esp")));
-    assert_eq!(s(3, true), o("Mod2 - Textures.bsa", Some("Mod2.esp")));
-    assert_eq!(s(4, true), o("Mod2.bsa", Some("Mod2.esp")));
-    assert_eq!(s(5, true), o("Mod3 - Textures.bsa", Some("Mod3.esp")));
 }
 
 #[test]

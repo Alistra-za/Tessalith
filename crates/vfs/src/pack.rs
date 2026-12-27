@@ -826,12 +826,6 @@ pub(crate) fn slot_names(base: &str, slot: SlotId) -> (String, Option<String>) {
     (archive, (slot.k > 0).then(|| format!("{stem}.esp")))
 }
 
-/// Archive `i`'s file name and the plugin that loads it (`None` for the two that load beside `<name>.esp`).
-pub fn slot(name: &str, i: usize, keep_main_free: bool) -> (String, Option<String>) {
-    let s = (0..i).fold(PACK_FIRST_SLOT, |s, _| pack_next_slot(s, keep_main_free));
-    slot_names(name, s)
-}
-
 /// Pack's first slot, `<name> - Textures.bsa`.
 const PACK_FIRST_SLOT: SlotId = SlotId {
     k: 0,
@@ -3905,5 +3899,40 @@ mod tests {
         assert_eq!(key(r"\\?\UNC\Server\Share\X"), key(r"\\server\share\x"));
         assert_eq!(key(r"\\server\share\x")[0], r"\\server\share");
         assert_ne!(key(r"\\server\share\x"), key(r"\\server\other\x"));
+    }
+
+    #[test]
+    fn slots_default_and_keep_main_free() {
+        let first = |keep_main_free| {
+            std::iter::successors(Some(PACK_FIRST_SLOT), move |&s| {
+                Some(pack_next_slot(s, keep_main_free))
+            })
+            .take(6)
+            .map(|s| slot_names("Mod", s))
+            .collect::<Vec<_>>()
+        };
+        let o = |a: &str, p: Option<&str>| (a.to_string(), p.map(str::to_string));
+        assert_eq!(
+            first(false),
+            [
+                o("Mod - Textures.bsa", None),
+                o("Mod.bsa", None),
+                o("Mod1 - Textures.bsa", Some("Mod1.esp")),
+                o("Mod1.bsa", Some("Mod1.esp")),
+                o("Mod2 - Textures.bsa", Some("Mod2.esp")),
+                o("Mod2.bsa", Some("Mod2.esp")),
+            ]
+        );
+        assert_eq!(
+            first(true),
+            [
+                o("Mod - Textures.bsa", None),
+                o("Mod1 - Textures.bsa", Some("Mod1.esp")),
+                o("Mod1.bsa", Some("Mod1.esp")),
+                o("Mod2 - Textures.bsa", Some("Mod2.esp")),
+                o("Mod2.bsa", Some("Mod2.esp")),
+                o("Mod3 - Textures.bsa", Some("Mod3.esp")),
+            ]
+        );
     }
 }
