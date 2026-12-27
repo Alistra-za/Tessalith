@@ -126,6 +126,15 @@ fn slot_paths(m: &AppModel, v: &SetView) -> Vec<(u8, String)> {
         .collect()
 }
 
+/// A diffuse path as PGPatcher searches it for a `path_contains`: lower case, `\\`, no extension, and
+/// `textures\\pbr\\` read as `textures\\`.
+fn prepared(p: &str) -> String {
+    let p = p.replace('/', "\\").to_lowercase();
+    let p = p.strip_suffix(".dds").unwrap_or(&p);
+    p.strip_prefix("textures\\pbr\\")
+        .map_or_else(|| p.to_string(), |rest| format!("textures\\{rest}"))
+}
+
 /// Note SI: the textures, by slot, of the shapes set `v` is for: what its entry matches. While the diffuse match is
 /// the set's own (no typed `match1`, no `path_contains`) those shapes carry the set's other textures too. A set that
 /// writes no entry has only its own.
@@ -184,7 +193,8 @@ fn build_hits(m: &AppModel) -> Vec<DeleteHit> {
                         .map(|(_, gp)| format!("match{n} is its texture {gp}"))
                         .or_else(|| {
                             let e = entry.as_ref().filter(|_| *n == 1)?;
-                            want.contains(e.as_str())
+                            prepared(&format!("textures\\{want}.dds"))
+                                .contains(e.as_str())
                                 .then(|| format!("match1 {want} contains its path_contains {e}"))
                         })
                 }
@@ -192,9 +202,7 @@ fn build_hits(m: &AppModel) -> Vec<DeleteHit> {
                     let c = c.replace('/', "\\").to_lowercase();
                     paths
                         .iter()
-                        .find(|(slot, gp)| {
-                            *slot == 1 && gp.replace('/', "\\").to_lowercase().contains(&c)
-                        })
+                        .find(|(slot, gp)| *slot == 1 && prepared(gp).contains(&c))
                         .map(|(_, gp)| format!("its diffuse {gp} contains {c}"))
                         .or_else(|| {
                             let e = entry.as_ref()?;

@@ -748,3 +748,36 @@ fn a_typed_drive_path_stays_in_the_box_and_is_not_stored() {
         .any(|n| n.accesskit_node().value().as_deref() == Some(drive)));
     h.get_by_label_contains("not stored");
 }
+
+/// Note SI1: `path_contains` is compared with the diffuse as PGPatcher prepares it.
+#[test]
+fn path_contains_is_compared_with_the_prepared_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let hit = |m: &AppModel| delete_hits(m).iter().any(|h| h.set_id == ROCK_SET);
+    m.add_section("");
+    m.set_section_value(0, "path_contains", Some(json!(".dds")));
+    assert!(!hit(&m), "PGPatcher drops the extension before it searches");
+    m.remove_section(0);
+    m.set_json_value(ROCK_SET, "match1", Some(json!("")));
+    m.set_json_value(
+        ROCK_SET,
+        "path_contains",
+        Some(json!("textures\\architecture\\")),
+    );
+    idle_long(&mut m);
+    m.add_section("architecture\\wrstone");
+    assert!(hit(&m), "the entry's text is in the section's diffuse");
+    m.set_section_value(0, "match1", None);
+    m.set_section_value(0, "path_contains", Some(json!(".dds")));
+    assert!(!hit(&m), "PGPatcher drops the extension before it searches");
+    let p = sdc_gui::model::pbr_export::prepare(&m).expect("a JSON to write");
+    let set = p
+        .entries
+        .iter()
+        .find(|e| e.0 == ROCK_SET)
+        .expect("the set's entry");
+    let v = entry_node(&set.2).to_value();
+    assert_eq!(v["path_contains"], json!("textures\\architecture\\"));
+    assert_eq!(written_sections(&m)[0]["path_contains"], json!(".dds"));
+}
