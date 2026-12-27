@@ -1650,6 +1650,32 @@ mod tests {
         assert_eq!(doc.intended(), [key("a/stone.v2_rmaos")]);
     }
 
+    /// A copied mark keeps what its line holds, and is not made where the file has that mark already.
+    #[test]
+    fn a_copied_mark_keeps_its_fields_and_is_never_doubled() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc-project.toml"),
+            "[project]\nintended = [{ code = \"PACK-CONFLICT\", subject = \"texture:a/rock_rmaos\", sentence = \"s\", note = \"n\" }]\n",
+        )
+        .unwrap();
+        let mut doc = SetsDoc::open(d.path());
+        let copy = [EntryMove {
+            from: "a/rock_rmaos.dds".into(),
+            to: "a/stone_rmaos.dds".into(),
+            copy: true,
+        }];
+        move_marks(&mut doc, &copy);
+        move_marks(&mut doc, &copy);
+        assert_eq!(doc.intended().len(), 2, "{}", doc.text());
+        assert_eq!(
+            doc.text().matches("note = \"n\"").count(),
+            2,
+            "{}",
+            doc.text()
+        );
+    }
+
     /// Note NW2: two sets returning to one vacant id: the first moves, the second is kept and warned; a set whose
     /// target already has an entry is kept too.
     #[test]

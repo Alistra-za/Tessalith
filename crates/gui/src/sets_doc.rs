@@ -2597,6 +2597,12 @@ impl SetsDoc {
         if !(self.intended_array()).is_some_and(|a| a.iter().any(|v| of(v).is_some())) {
             return;
         }
+        // The marks that are still there afterwards: a copy makes none of them twice.
+        let mut there: BTreeSet<IntendedKey> = (self.intended_array().into_iter())
+            .flat_map(|a| a.iter().filter_map(intended_of))
+            .filter(|k| moved(k).is_none_or(|(_, copy)| copy))
+            .map(|k| folded(&k))
+            .collect();
         let write = |line: &mut Value, new: &IntendedKey| {
             let Some(t) = line.as_inline_table_mut() else {
                 return;
@@ -2614,14 +2620,14 @@ impl SetsDoc {
             let mut i = 0;
             while i < arr.len() {
                 match arr.get(i).and_then(of) {
-                    Some((new, true)) => {
+                    Some((new, true)) if there.insert(folded(&new)) => {
                         let mut line = arr.get(i).expect("index in range").clone();
                         write(&mut line, &new);
                         i += 1;
                         insert_element(arr, i, line);
                     }
                     Some((new, false)) => write(arr.get_mut(i).expect("index in range"), &new),
-                    None => {}
+                    Some((_, true)) | None => {}
                 }
                 i += 1;
             }

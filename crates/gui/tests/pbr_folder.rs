@@ -1653,7 +1653,8 @@ fn undo_and_redo_of_a_merge_follow_the_set_that_moved() {
 #[test]
 fn a_merge_asks_when_another_window_saved_settings_under_an_old_id() {
     const PORTAL: &str = "textures/arch/gate/portal";
-    for theirs in [WALL, GATE] {
+    // Taken back, the saved file knows the winner by the new id.
+    for (theirs, taken_back) in [(WALL, false), (GATE, false), (PORTAL, true), (GATE, true)] {
         let d = tempfile::tempdir().unwrap();
         for (file, c) in [(WALL, ""), (WALL, "_roughness"), (GATE, "_n")] {
             paint(&d.path().join(format!("{file}{c}.png")), [128, 128, 255]);
@@ -1668,11 +1669,23 @@ fn a_merge_asks_when_another_window_saved_settings_under_an_old_id() {
             (GATE, "_n", PORTAL),
         ]);
         assert!(read_as(&mut m, &files), "{}", m.status_line);
+        if taken_back {
+            m.save().unwrap();
+            // A follow-up step can lie above the rename.
+            while !m.project.as_ref().unwrap().read_as_all().is_empty() {
+                m.undo();
+                settle(&mut m);
+            }
+        }
         let mut other = sdc_gui::sets_doc::SetsDoc::open(&m.root.clone().unwrap());
         other.set_value(theirs, "specular_level", Some(json!(0.5)));
         other.save(false).unwrap();
-        assert!(m.save().is_err(), "{theirs}");
-        assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{theirs}");
+        assert!(m.save().is_err(), "{theirs} {taken_back}");
+        assert_eq!(
+            m.dialog,
+            Some(Dialog::RenameConflict),
+            "{theirs} {taken_back}"
+        );
     }
 }
 
@@ -1708,7 +1721,7 @@ fn entries_text(m: &AppModel) -> String {
 /// and Clear gives the first text again.
 #[test]
 fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
-    let mut applied = 0;
+    let (mut applied, mut kept) = (0, 0);
     for seed in 1u64..=200 {
         let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
         let mut roll = move |n: u64| {
@@ -1719,11 +1732,16 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         };
         let ids: Vec<String> = (0..4).map(|i| format!("textures/a/s{i}")).collect();
         let diffuse: Vec<bool> = (0..4).map(|_| roll(2) == 0).collect();
+        let lone: [&[&str]; 3] = [&["_n"], &["_p"], &["_n", "_p"]];
+        let maps: Vec<usize> = (0..4).map(|_| roll(3) as usize).collect();
         let tails = |i: usize| -> &'static [&'static str] {
             if diffuse[i] {
-                &["", "_n"]
-            } else {
-                &["_n", "_p"]
+                return &["", "_n"];
+            }
+            match maps[i] {
+                0 => &["_n"],
+                1 => &["_p"],
+                _ => &["_n", "_p"],
             }
         };
         let entries: Vec<bool> = (0..4).map(|_| roll(4) != 0).collect();
@@ -1787,8 +1805,29 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         let renamed = entries_text(&m);
         let count = |t: &str| t.matches("[[sets]]").count();
         assert_eq!(count(&renamed), count(&first), "{what}");
+        // A set that stayed: an entry still under an id whose files were renamed.
+        kept += usize::from((0..4).any(|i| {
+            let line = format!("id = \"textures/a/s{i}\"");
+            let moved = files
+                .iter()
+                .any(|(a, _)| a.starts_with(&format!("{}_", ids[i])));
+            moved && renamed.contains(&line)
+        }));
         assert_eq!(comments(&renamed), comments(&first), "{what}");
         one_entry_per_id(&m, &what);
+        // NW2: where a diffuse joins a set whose other files stay, Clear takes that set's entry with the diffuse.
+        let joined = (0..4).any(|j| {
+            let to = format!("{}.png", ids[j]);
+            let stays = tails(j).iter().any(|t| {
+                !files
+                    .iter()
+                    .any(|(a, _)| *a == format!("{}{t}.png", ids[j]))
+            });
+            stays && files.iter().any(|(_, b)| *b == to)
+        });
+        if joined {
+            continue;
+        }
         let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
         assert!(m.clear_input_alias(&keys), "{what}: {}", m.status_line);
         settle(&mut m);
@@ -1833,5 +1872,5 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         settle(&mut m);
         assert_eq!(entries_text(&m), cleared, "{what}: redone");
     }
-    assert!(applied >= 30, "{applied}");
+    assert!(applied >= 30 && kept >= 3, "{applied} {kept}");
 }

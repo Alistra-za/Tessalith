@@ -8945,10 +8945,8 @@ impl AppModel {
             since(&mut undo.map(|c| (&c.before, (c.set_moves.clone(), c.set_left.clone()))))
                 .or_else(|| {
                     let back = |c: &history::Command| {
-                        (
-                            input_name::reversed(&c.set_moves),
-                            input_name::reversed(&c.set_left),
-                        )
+                        // A set that stayed has its old id in the saved file either way.
+                        (input_name::reversed(&c.set_moves), c.set_left.clone())
                     };
                     since(&mut redo.map(|c| (&c.after, back(c))))
                 });
