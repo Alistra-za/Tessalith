@@ -164,7 +164,7 @@
     "subtype": "pbr_albedo"
   },
   "textures/rnm/iron_n.dds": {
-    "sha256": "f2967020a5e364bc6ea2bb7d204ee81125927374cf8707d9512400c119d5a34e",
+    "sha256": "2cd53b31c1c383eec3558cdf110bc70382c3cfc9e5b514d71203b9f225611d05",
     "subtype": "pbr_normal"
   },
   "textures/rnm/iron_rmaos.dds": {

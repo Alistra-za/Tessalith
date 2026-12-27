@@ -3759,10 +3759,18 @@ fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     }
 }
 
-/// Note SG: a `pbr_normal` whose format nobody chose is BC5 under cs (Community Shaders 2.1.0 rebuilds its blue), but
-/// never where BC5 would lose something or stop an export that BC7 lets run: the set's shader is unknown or reads Z
-/// directly (a borrower's is the caller's to say), the base keeps the stored length, a kept alpha (any policy but
-/// `remove`) varies, or the tag has no BC5 form. True when it set the format.
+/// Whether `output` lies under `textures\pbr\`, by its last `textures` folder, folded.
+fn under_textures_pbr(output: &std::path::Path) -> bool {
+    output.file_name().is_some_and(|n| {
+        crate::discover::game_path(output, std::path::Path::new(n)).starts_with("textures/pbr/")
+    })
+}
+
+/// Note SG: a `pbr_normal` whose format nobody chose is BC5 under cs (Community Shaders 2.1.0 rebuilds its blue) in an
+/// Advanced Skin set, and in a PBR-family set whose output lies under `textures\pbr\` (an ordinary mesh may read a file
+/// elsewhere). Never where BC5 would lose something or stop an export that BC7 lets run: a known reader takes blue as
+/// stored (the caller's to say), the base keeps the stored length, a kept alpha (any policy but `remove`) varies, or the
+/// tag has no BC5 form. True when it set the format.
 fn default_bc5_normal(
     ctx: &ResolveCtx,
     f: &FileFacts,
@@ -3779,11 +3787,10 @@ fn default_bc5_normal(
     {
         return false;
     }
-    let Some(pick) = ctx
-        .shaders
-        .get(&f.set.key)
-        .filter(|s| s.shader.rebuilds_bc5_normal_z())
-    else {
+    let Some(pick) = ctx.shaders.get(&f.set.key).filter(|s| {
+        s.shader == crate::shader::Shader::AdvancedSkin
+            || s.shader.is_pbr_family() && under_textures_pbr(&f.input.output)
+    }) else {
         return false;
     };
     p.format = Format::Bc5;

@@ -241,22 +241,13 @@ const IRON: &str = "textures/pbr/iron";
 const TYPED: &str = "file:**/iron_n.png.subtype=pbr_normal";
 
 #[test]
-fn the_default_is_bc5_where_the_shader_rebuilds_z() {
+fn the_default_is_bc5_for_a_pbr_family_set() {
     use engine::shader::Shader;
-    for shader in [
-        Shader::Pbr,
-        Shader::PbrGrass,
-        Shader::PbrLandscape,
-        Shader::AdvancedSkin,
-    ] {
+    for shader in [Shader::Pbr, Shader::PbrGrass, Shader::PbrLandscape] {
         let d = tempfile::tempdir().unwrap();
         source_n(d.path());
         source_rmaos(d.path());
-        let sets: &[&str] = match shader {
-            Shader::AdvancedSkin => &[TYPED],
-            _ => &[],
-        };
-        let mut req = request(d.path(), "out", sets);
+        let mut req = request(d.path(), "out", &[]);
         req.set_shaders.insert(IRON.into(), shader);
         let plan = plan_of(req);
         let j = planned(&plan, "iron_n.png");
@@ -264,6 +255,54 @@ fn the_default_is_bc5_where_the_shader_rebuilds_z() {
     }
 }
 
+/// Note SG: an ordinary mesh may read a PBR set's file outside `textures\pbr\` (two meshes can share
+/// `armor/common_n`), so it keeps BC7. An Advanced Skin normal is BC5 wherever it lies.
+#[test]
+fn a_pbr_family_default_needs_textures_pbr_and_advanced_skin_does_not() {
+    use engine::shader::Shader;
+    for (rel, set, shader, want) in [
+        (
+            "textures/pbr/iron",
+            "textures/pbr/iron",
+            Shader::AdvancedSkin,
+            Format::Bc5,
+        ),
+        (
+            "textures/actors/head",
+            "textures/actors/head",
+            Shader::AdvancedSkin,
+            Format::Bc5,
+        ),
+        (
+            "textures/armor/common",
+            "textures/armor/common",
+            Shader::Pbr,
+            Format::Bc7,
+        ),
+        (
+            "textures/pbrx/iron",
+            "textures/pbrx/iron",
+            Shader::Pbr,
+            Format::Bc7,
+        ),
+        (
+            "Textures/PBR/iron",
+            "textures/pbr/iron",
+            Shader::Pbr,
+            Format::Bc5,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        source_flat(d.path(), &format!("{rel}_n.png"), None);
+        let typed = ["file:**/*_n.png.subtype=pbr_normal"];
+        let mut req = request(d.path(), "out", &typed);
+        req.set_shaders.insert(set.into(), shader);
+        let plan = plan_of(req);
+        let name = format!("{}_n.png", rel.rsplit('/').next().unwrap());
+        let j = planned(&plan, &name);
+        assert_eq!(j.profile.format, want, "{rel} {shader:?}");
+    }
+}
 #[test]
 fn the_default_stays_bc7_where_bc5_would_lose_or_block_something() {
     use engine::shader::Shader;

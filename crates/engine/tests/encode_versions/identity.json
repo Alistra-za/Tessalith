@@ -686,9 +686,9 @@
     "width": 32
   },
   "textures/rnm/iron_n.dds": {
-    "format": "Bc5",
+    "format": "Bc7 { srgb: false }",
     "height": 32,
-    "payload_sha256": "bcd2d1c0a665e6de2486b285bc8f9ef33b9bc963ae5c7d111ffa8ab2cc1309d9",
+    "payload_sha256@avx2": "07c8fe7460a326996db3a1266b406efa409491c90d3f521414298b8ea95b7216",
     "subtype": "pbr_normal",
     "width": 32
   },
