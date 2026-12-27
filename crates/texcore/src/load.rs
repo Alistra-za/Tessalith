@@ -251,7 +251,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         }
         None
     };
-    if format == Some(image::ImageFormat::Tiff) && info.has_alpha && associated_alpha(path) {
+    if format == Some(image::ImageFormat::Tiff) && info.has_alpha && associated_alpha(path)? {
         info.reread |= unassociate(&mut px, info.is_float);
     }
     let meta = SourceMeta {
@@ -262,15 +262,18 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
 }
 
 /// Whether a TIFF marks its alpha as associated (ExtraSamples 1): the colour is stored multiplied by it. `image` does
-/// not say, so a TIFF with alpha has its first directory read once more.
-fn associated_alpha(path: &Path) -> bool {
-    let extra = || -> Option<Vec<u16>> {
-        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-        let mut tiff = tiff::decoder::Decoder::new(file).ok()?;
-        tiff.find_tag_unsigned_vec(tiff::tags::Tag::ExtraSamples)
-            .ok()?
+/// not say, so a TIFF with alpha has its first directory read once more. Only an absent tag is "no": a failed read
+/// fails the load, or premultiplied colour would be written and recorded as current.
+fn associated_alpha(path: &Path) -> Result<bool, LoadError> {
+    let extra = || -> Result<Option<Vec<u16>>, tiff::TiffError> {
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        tiff::decoder::Decoder::new(file)?.find_tag_unsigned_vec(tiff::tags::Tag::ExtraSamples)
     };
-    extra().is_some_and(|e| e.first() == Some(&1))
+    let extra = extra().map_err(|e| LoadError::Decode {
+        path: path.to_path_buf(),
+        msg: format!("could not read the ExtraSamples tag: {e}"),
+    })?;
+    Ok(extra.is_some_and(|e| e.first() == Some(&1)))
 }
 
 /// Associated alpha to straight alpha (Note SD3): RGB / A where A > 0, and A = 0 keeps the stored RGB. Integer colour
@@ -539,5 +542,20 @@ mod tests {
         let img = image::ImageBuffer::from_pixel(2, 2, image::Rgb([2.0f32, 0.5, 0.25]));
         image::DynamicImage::ImageRgb32F(img).save(&rgb.0).unwrap();
         assert_eq!(load_image_meta(&rgb.0).unwrap().2.exr_stored, None);
+    }
+
+    /// The pixels decode, then the second read for ExtraSamples fails: the path the reader came from is gone. Treating
+    /// that as "not associated" would write the premultiplied colour and record it as current.
+    #[test]
+    fn a_tiff_whose_tag_cannot_be_read_again_fails_the_load() {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([100, 90, 80, 128]))
+            .write_to(&mut bytes, image::ImageFormat::Tiff)
+            .unwrap();
+        bytes.set_position(0);
+        let reader = image::ImageReader::with_format(bytes, image::ImageFormat::Tiff);
+        let gone = temp("gone.tif");
+        let got = decode(reader, &gone.0, false, false);
+        assert!(got.is_err(), "{:?}", got.map(|g| g.0.px));
     }
 }
