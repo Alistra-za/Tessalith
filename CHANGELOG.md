@@ -9,6 +9,7 @@
 - Fixed: the mod scan missed a mod or plugin whose name has a curly quote, a dash or the euro sign when Mod Organizer's text file is not UTF-8.
 - Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
 - Fixed: a second Tessalith window could keep the answers from before a mod scan until you scanned there too.
+- Fixed: the **Browse** filter of a texture slot and of the skin card found no scanned texture for two words such as `body rfaos`. It now matches each word, in any order.
 - Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
 - Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
 - Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.

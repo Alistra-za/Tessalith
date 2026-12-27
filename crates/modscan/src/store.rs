@@ -3,6 +3,7 @@ use crate::ScanError;
 use nif::path::{PathFlags, TexPath};
 use nif::scan::{NifScan, Shader, ShapeRow};
 use nif::NifError;
+use rusqlite::types::Value;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1669,20 +1670,23 @@ impl Store {
         Ok(v)
     }
 
-    /// Game-winning texture paths that contain `filter` (ASCII case-insensitive, `\` read as `/`, no wildcards),
-    /// sorted, at most `limit`.
+    /// Game-winning texture paths that contain every word of `filter`, in any order (ASCII case-insensitive, `\` read
+    /// as `/`, no wildcards), sorted, at most `limit`.
     pub fn texture_paths(&self, filter: &str, limit: usize) -> Result<Vec<String>, ScanError> {
-        let pattern = format!(
-            "%{}%",
-            like_escape(&filter.replace('\\', "/").to_ascii_lowercase())
-        );
-        let mut st = self.conn.prepare(
+        let filter = filter.replace('\\', "/").to_ascii_lowercase();
+        let mut args: Vec<Value> = filter
+            .split_whitespace()
+            .map(|w| Value::Text(format!("%{}%", like_escape(w))))
+            .collect();
+        let words = " AND p.p LIKE ? ESCAPE '\\'".repeat(args.len());
+        args.push(Value::Integer(limit as i64));
+        let mut st = self.conn.prepare(&format!(
             "SELECT p.p FROM tex_winner w JOIN path p ON p.id = w.path_id
              JOIN origin o ON o.id = w.origin_id AND o.enabled = 1
-             WHERE p.p LIKE ?1 ESCAPE '\\' ORDER BY p.p LIMIT ?2",
-        )?;
+             WHERE 1{words} ORDER BY p.p LIMIT ?"
+        ))?;
         let v = st
-            .query_map(params![pattern, limit as i64], |r| r.get(0))?
+            .query_map(rusqlite::params_from_iter(args), |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         Ok(v)
     }

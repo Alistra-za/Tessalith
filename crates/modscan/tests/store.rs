@@ -1441,6 +1441,33 @@ fn copies_of_path_orders_loose_by_priority_then_bsas() {
 }
 
 #[test]
+fn every_word_of_the_texture_filter_must_match_in_any_order() {
+    let (_d, mut s, a) = store();
+    let names = [
+        "textures/a/body_rfaos.dds",
+        "textures/b/body_rfaos.dds",
+        "textures/c/body_n.dds",
+        "textures/d/r%ck stone.dds",
+    ];
+    let ids = s.path_ids(&names).unwrap();
+    let win: HashMap<i64, (i64, u32)> = ids.into_iter().map(|p| (p, (a, 1))).collect();
+    s.set_textures(&win).unwrap();
+    let find = |filter: &str, limit| s.texture_paths(filter, limit).unwrap();
+    let both = &names[..2];
+    for filter in ["body rfaos", "  RFAOS \t body "] {
+        assert_eq!(find(filter, 10), both, "{filter:?}");
+    }
+    assert_eq!(find(r"a\body rfaos", 10), &names[..1]);
+    assert!(find("body nomatch", 10).is_empty());
+    assert_eq!(find("  ", 10), names);
+    // `%` and `_` stay literal in every word.
+    assert_eq!(find("stone r%ck", 10), &names[3..]);
+    assert!(find("body r%s", 10).is_empty());
+    assert!(find("body rfaos_", 10).is_empty());
+    assert_eq!(find("rfaos body", 1), &names[..1]);
+}
+
+#[test]
 fn texture_paths_lists_winners_by_substring_sorted_and_limited() {
     let (_d, mut s, a) = store();
     let names = [
