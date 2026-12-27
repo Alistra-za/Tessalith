@@ -4019,6 +4019,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** CS 2 ships no such file: ours holds the defaults of its C++ for the seven features the preview compiles (Note KK2). It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
 
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 76 files (767 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `Effect.hlsl` (Note KM), `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
+
 ## Note JU — Tests for UI invariants and the codes page (main team, 2026-11-18)
 
 ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
@@ -4135,6 +4139,10 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
+
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
 
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
