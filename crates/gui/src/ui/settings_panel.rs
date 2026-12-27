@@ -329,7 +329,7 @@ pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
 ];
 
 /// The types the target has, under their headings, and `current` whatever the target.
-fn type_options(target: Target, current: Option<Subtype>) -> Options {
+pub(super) fn type_options(target: Target, current: Option<Subtype>) -> Options {
     subtype_groups(|s| Some(s) == current || offered(target, s))
         .into_iter()
         .flat_map(|(heading, members)| {

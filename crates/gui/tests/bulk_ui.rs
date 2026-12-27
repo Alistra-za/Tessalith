@@ -2190,3 +2190,20 @@ fn the_resize_note_counts_only_what_resize_writes() {
     let said = format!("{} {:?}", size.1.text, size.1.hover);
     assert!(said.contains("no effect on a cubemap"), "{said}");
 }
+
+/// The bulk Texture type list says how many textures a type reaches where one refuses it, asked once per opening
+/// (backlog L48).
+#[test]
+fn the_type_list_counts_the_textures_that_refuse_a_type() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(a_cube_and_a_file_with_no_table(d.path()));
+    h.run();
+    let before = h.state().bulk_counts().3;
+    h.get_by_role_and_label(Role::ComboBox, "Texture type")
+        .click();
+    h.run_steps(4);
+    let name = sdc_gui::ui::settings_panel::subtype_label(Subtype::Diffuse);
+    h.get_by_label(&format!("{name} (1 of 2)"));
+    assert_eq!(h.state().bulk_counts().3 - before, 1);
+}

@@ -1551,6 +1551,21 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
     }
 }
 
+/// Backlog L48: how many of `keys` a pick of each of `types` writes. One plan per type, so the Texture type list asks
+/// only when it opens.
+pub fn type_reach(m: &AppModel, keys: &[String], types: &[Subtype]) -> Vec<usize> {
+    #[cfg(feature = "test-hooks")]
+    TYPE_REACHES.set(TYPE_REACHES.get() + 1);
+    types
+        .iter()
+        .map(|st| {
+            let pick = BulkOp::Set(serde_json::json!(st));
+            let plan = plan_bulk_edit(m, keys, "subtype", &pick);
+            plan.iter().filter(|(_, c)| *c == Change::Write).count()
+        })
+        .collect()
+}
+
 /// The members of sets `set_keys` (in that order, then member order) whose slot is `kind`; `None` is every member.
 pub fn members_of(m: &AppModel, set_keys: &[String], kind: Option<SlotKind>) -> Vec<String> {
     let views = super::sets::views(m);
