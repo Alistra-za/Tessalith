@@ -552,16 +552,40 @@ fn keys_body(
     }
     act.flush |= out.released;
     if let Some(kt) = out.scrub {
-        // shortcut: the first-cycle inverse of ctrl_time; a scrub on a looping or reversed controller past its first
-        // cycle lands in the first one. Upgrade if users scrub multi-cycle curves.
-        act.scrub = Some(if freq != 0.0 && freq.is_finite() {
-            (kt - phase) / freq
-        } else {
-            kt
-        });
+        act.scrub = Some(scrub_time(kt, freq, phase, span.0, span.1, flags));
     }
     key_table(ui, e, act, c, at, seq, title, keys, editable);
     add_key(ui, e, act, c, at, seq, title, keys, editable, span);
+}
+
+/// The first scene time at which `ctrl_time` shows key time `kt`: its inverse, Play Backwards and both legs of a
+/// Reverse cycle included.
+fn scrub_time(kt: f32, freq: f32, phase: f32, start: f32, stop: f32, flags: u16) -> f32 {
+    if freq == 0.0 || !freq.is_finite() {
+        return kt;
+    }
+    let kt = if flags & 0x10 != 0 {
+        start + stop - kt
+    } else {
+        kt
+    };
+    let (cycle, span) = ((flags >> 1) & 3, stop - start);
+    let t = (kt - phase) / freq;
+    if cycle > 1 || span <= 0.0 || !span.is_finite() {
+        return t;
+    }
+    let period = span * f32::from(cycle + 1) / freq.abs();
+    let first = |t: f32| {
+        if (0.0..=period).contains(&t) {
+            t
+        } else {
+            t.rem_euclid(period)
+        }
+    };
+    match cycle {
+        1 => first(t).min(first((2.0 * start - kt - phase) / freq)),
+        _ => first(t),
+    }
 }
 
 /// One exact float cell: f32's shortest round-trip text, so what is shown is the stored float. Returns the new value
@@ -1212,4 +1236,32 @@ fn variable(
         },
         act,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    /// A click on key time `kt` puts the cursor on `kt`, for a start after 0, a phase, backwards, Reverse and a
+    /// negative frequency.
+    #[test]
+    fn scrub_time_is_the_inverse_of_ctrl_time() {
+        for (freq, phase, start, stop) in [
+            (1.0, 0.0, 2.0, 4.0),
+            (1.0, 0.5, 0.0, 1.0),
+            (2.0, 0.0, 0.0, 1.0),
+            (-1.0, 0.0, 0.0, 1.0),
+        ] {
+            // CYCLE_LOOP, CYCLE_REVERSE, each forwards and backwards.
+            for flags in [0x08u16, 0x0A, 0x18, 0x1A] {
+                for part in [0.25f32, 0.5, 0.75] {
+                    let kt = start + part * (stop - start);
+                    let t = super::scrub_time(kt, freq, phase, start, stop, flags);
+                    let got = nif::anim::ctrl_time(t, freq, phase, start, stop, flags);
+                    assert!(
+                        t >= 0.0 && (got - kt).abs() < 1e-5,
+                        "{freq} {phase} {start} {stop} {flags:#x}: {kt} -> t {t} -> {got}"
+                    );
+                }
+            }
+        }
+    }
 }

@@ -12387,6 +12387,31 @@ fn scrub_moves_the_preview_time() {
         .any(|x| matches!(x, V3Cmd::Render { time, .. } if *time == c.t)));
 }
 
+/// Play Backwards mirrors the key time: a click on the curve still puts the cursor where it was clicked.
+#[test]
+fn scrub_on_a_backwards_controller_lands_under_the_pointer() {
+    let bytes = fixture("TestNifFile_Skinned_SE.nif");
+    let (_d, mut m, _cmds) = session_on(&with_uv_ctrl_timed(&bytes, 0x58, [1.0, 0.0, 0.0, 1.0]));
+    let (shape, _) = lit_shape(m.edit.as_ref().unwrap());
+    m.select_edit(Selection::Shape(shape));
+    let mut h = view(m);
+    h.run_steps(2);
+    tab(&mut h, "Controllers");
+    h.get_by_label("U offset curve").scroll_to_me();
+    h.run_steps(2);
+    let r = h.get_by_label("U offset curve").rect();
+    let p = egui::pos2(r.left() + 6.0 + 0.25 * (r.width() - 12.0), r.top() + 10.0);
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    let c = h.state().v3.clock.unwrap();
+    // Backwards: key time 0.25 is shown at scene time 0.75.
+    assert!((c.t - 0.75).abs() < 0.01, "{c:?}");
+}
+
 /// Removing a playing shape's only controller sends its file material once: the viewport must not keep the last
 /// animated frame.
 #[test]
