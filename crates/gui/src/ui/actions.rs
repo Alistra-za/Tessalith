@@ -438,12 +438,15 @@ pub static ACTIONS: &[Action] = &[
         &[key(Key::CloseBracket)],
         |m, _| m.expand_step(1),
     ),
-    a(
-        "lens",
-        "Magnifier lens on or off",
-        Preview,
-        &[key(Key::L)],
-        |m, _| m.view.lens = !m.view.lens,
+    when(
+        a(
+            "lens",
+            "Magnifier lens on or off",
+            Preview,
+            &[key(Key::L)],
+            |m, _| m.view.lens = !m.view.lens,
+        ),
+        |m| !m.shows_cube() && !m.kept_dds_unread(),
     ),
     when(
         a(
@@ -453,7 +456,7 @@ pub static ACTIONS: &[Action] = &[
             &[key(Key::T)],
             |m, _| m.view.tile = !m.view.tile,
         ),
-        |m| !m.shows_cube(),
+        |m| !m.shows_cube() && !m.kept_dds_unread(),
     ),
     unlisted(a(
         "channel-rgba",
@@ -793,6 +796,11 @@ pub fn keys(
         modal,
     };
     ctx.data_mut(|d| d.insert_temp(at_start_id(), now));
+    // Here, once a frame in every view and before any field draws: a focused one commits this frame and the folder
+    // opens in the next (Note FC8).
+    if model.folder_wanted() {
+        super::after_commit(ctx, model, AppModel::open_wanted);
+    }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
     let text = focused || before.focused && esc;
     let in_field = field || before.field && esc;
@@ -1031,7 +1039,8 @@ fn why_off(id: &str, model: &AppModel) -> String {
         "open-preview" if model.expanded.is_some() => "it is on".into(),
         "open-preview" => "select a texture first".into(),
         "open" => model.picker.off().unwrap_or_default().into(),
-        "tile" => "not for cubes".into(),
+        "lens" | "tile" if model.kept_dds_unread() => "no picture yet".into(),
+        "lens" | "tile" => "not for cubes".into(),
         "json-editor" => super::header::shows_json_editor(model)
             .err()
             .unwrap_or_default()

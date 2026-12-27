@@ -190,18 +190,21 @@ fn recipe(ui: &mut egui::Ui, model: &AppModel, acts: &mut Vec<Act>) {
             .show(ui, |ui| {
                 // The number box first: in a narrow column the text is cut, never the box.
                 for (v, label, key, lo, hi, hover) in rows {
-                    // A hand-written value outside the range is shown as it is: egui's clamp on draw would report a
-                    // change and write it back with no edit (final review I1; as `cube_section::num`).
+                    // A hand-written value is shown as it is, out of range or long, and only an edit is clamped (final
+                    // review I1; as `cube_section::num`).
                     let (r, done) = held_value(ui, ("also-recipe", key), *v, |ui, x| {
-                        ui.add(
+                        let r = ui.add(
                             egui::DragValue::new(x)
                                 .speed(0.01)
-                                .range(lo..=hi)
-                                .clamp_existing_to_range(false)
                                 .max_decimals(3)
+                                .custom_formatter(super::number_input::exact_text::<f64>)
                                 .custom_parser(super::number_input::parse_number)
                                 .update_while_editing(false),
-                        )
+                        );
+                        if r.changed() {
+                            *x = x.clamp(lo, hi);
+                        }
+                        r
                     });
                     let shown = r.enabled();
                     r.widget_info(|| {
