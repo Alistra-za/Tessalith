@@ -743,9 +743,17 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
 /// What the window notes of each PGPatcher file it is done with, one that needed no change included.
 const JSON_WRITTEN: &str = "PGPatcher JSON written: ";
 
-/// Whether the note gives `why` as its reason: behind its colon or in its brackets, and not in a name.
-fn gives(note: &str, why: &str) -> bool {
+/// Whether the note gives `why` as its reason: behind its colon or in its brackets, and not in a name, that of the export
+/// folder `folder` included.
+fn gives(note: &str, why: &str, folder: &str) -> bool {
+    let named = |at: usize| {
+        let mut all = note.match_indices(folder);
+        all.any(|(from, _)| from <= at && at + why.len() <= from + folder.len())
+    };
     let reason = |(at, _): (usize, &str)| {
+        if named(at) {
+            return false;
+        }
         let (before, after) = (&note[..at], &note[at + why.len()..]);
         (before.is_empty() || before.ends_with(": ") || before.ends_with('('))
             && (after.is_empty() || after.starts_with([')', ';']))
@@ -790,6 +798,7 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
         let files = plural(s.copied as usize, "Vanilla file");
         count = format!("{files} copied from the PBR folder");
     }
+    let folder = out_folder(r).display().to_string();
     let told = |n: &str| {
         let left = n.strip_suffix(NOT_WRITTEN);
         // Any file can be named here, so nothing but the name counts.
@@ -801,7 +810,7 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
             || copy.is_some_and(|(_, to)| copies.contains(to))
             || (n.split_once(" written: ")).is_some_and(|(what, _)| what.ends_with(" JSON"))
             || (also.is_some() && n.starts_with("Also export cancelled "))
-            || whys.iter().any(|why| gives(n, why))
+            || whys.iter().any(|why| gives(n, why, &folder))
     };
     all.extend(notes.filter(|n| !told(n)).map(say));
     all
@@ -2054,6 +2063,24 @@ mod tests {
         let left = left.map(|name| format!("  {}\n", unwritten(name)));
         let notes = format!("\nNotes (3):\n{}\n", left.concat());
         assert!(t.contains(&notes), "{t}");
+    }
+
+    /// D354. Catches a reason found in the name of the export folder.
+    #[test]
+    fn a_folder_named_like_a_reason_keeps_the_notes_about_its_files() {
+        const WHY: &str = "changed since Tessalith wrote it";
+        let out = Path::new(OUT).join(format!("out ({WHY})"));
+        let kept = FileOutcome::new(FileKind::Dds, None, &out.join("a.dds"), FileState::Kept);
+        let note = format!(r"{}\Mod.json: a set has no entry", out.display());
+        let r = ExportResult {
+            exit_code: 1,
+            roots: vec![out],
+            files: vec![kept.because(WHY)],
+            notes: vec![note.clone()],
+            ..ran(plain(nine()))
+        };
+        let t = said(&[], &events(), &r);
+        assert!(t.contains(&note), "{t}");
     }
 
     /// An unchanged JSON file is taken as it is. Catches the window's note, which says it was written.
