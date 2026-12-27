@@ -634,3 +634,32 @@ fn a_link_to_the_output_folder_is_not_read_back() {
     let rels: Vec<_> = files.iter().map(|f| f.rel.clone()).collect();
     assert_eq!(rels, vec![Path::new("a.png")]);
 }
+
+/// Note DY: a helper joins the set of its own stem without the last segment, also when it is in that set already.
+#[test]
+fn a_helper_in_a_numbered_set_stays_there() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("in");
+    for n in ["rock.png", "rock_01.png", "rock_01_detail.png"] {
+        touch(&src.join(n));
+    }
+    let files = discover(&[src], &d.path().join("out"), false).unwrap();
+    let helper = (files.iter())
+        .position(|f| f.rel.ends_with("rock_01_detail.png"))
+        .unwrap();
+    let (mut sets, _) = group_sets(&files);
+    let one = sets
+        .iter()
+        .position(|s| s.key.ends_with("/rock_01"))
+        .unwrap();
+    // As the planner has it after the step that joins a detail map (Note GW1).
+    for s in &mut sets {
+        s.members.retain(|&m| m != helper);
+    }
+    sets[one].members.push(helper);
+    sets[one].members.sort_unstable();
+    sets.retain(|s| !s.members.is_empty());
+    join_helpers(&mut sets, &files, &Default::default(), |i| i == helper);
+    let held = (sets.iter()).find(|s| s.members.contains(&helper)).unwrap();
+    assert!(held.key.ends_with("/rock_01"), "{}", held.key);
+}

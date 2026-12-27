@@ -679,19 +679,20 @@ fn dds_has_no_helper_role_row() {
 #[test]
 fn read_only_disables_the_helper_role_row() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = support::flat_fixture(d.path(), &["x.png", "x_mask.png"], "");
-    support::reload_unusable(&mut m);
+    let m = support::flat_fixture(d.path(), &["x.png", "x_mask.png"], "");
     let mut h = app(m, "x_mask.png");
+    // The tick can't be clicked once the file is read-only.
+    tick(&mut h);
+    support::reload_unusable(h.state_mut());
+    h.state_mut().select_item("x_mask.png");
+    h.run();
+    assert!(ticked(&h));
     let n = h.get_by_role_and_label(Role::CheckBox, "Helper");
     assert!(n.accesskit_node().is_disabled());
     n.hover();
     h.run();
     assert!(h.query_by_label_contains("sdc.toml is read-only").is_some());
-    // The role combo is off too, with the same reason. The tick can't be clicked here, so set the ticked state the
-    // tick keeps in egui temp data (`helper_panel::tick_id`, Note HI5).
-    h.ctx
-        .data_mut(|d| d.insert_temp(egui::Id::unique(("helper-tick", "x_mask.png")), true));
-    h.run();
+    // The role combo is off too, with the same reason.
     let role = h.get_by_role_and_label(Role::ComboBox, "Helper role");
     assert!(role.accesskit_node().is_disabled());
     role.hover();
@@ -1921,4 +1922,24 @@ fn a_target_under_the_other_name_reads_as_the_packed_output() {
         value(&h, ROUGH, "helper.fills"),
         Some(json!(["rfaos.r", "rmaos.g", "rfaos.a"]))
     );
+}
+
+/// T97: a Helper tick without a role belongs to its file, not to the file of the same name in the next folder.
+#[test]
+fn the_tick_stays_in_its_own_folder() {
+    let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut h = app(support::flat_fixture(a.path(), &XSET, ""), "x.png");
+    tick(&mut h);
+    assert!(ticked(&h));
+    let root = h.state().root.clone().unwrap();
+    let other = support::flat_fixture(b.path(), &XSET, "").root.unwrap();
+    let mut go = |to: &Path| {
+        h.state_mut().open_folder(to.to_path_buf());
+        idle(h.state_mut());
+        h.state_mut().select_item("x.png");
+        h.run();
+        ticked(&h)
+    };
+    assert!(!go(&other), "another folder's x.png");
+    assert!(go(&root), "back in the first");
 }

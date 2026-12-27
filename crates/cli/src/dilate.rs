@@ -9,7 +9,7 @@ use engine::presets::{AlphaContent, PresetRegistry};
 use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// How an input's texels are filled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -31,11 +31,20 @@ fn is_skipped(p: &Path, root: &Path) -> bool {
         .unwrap_or_default();
     let below = p.strip_prefix(root).unwrap_or(p);
     let dir = below.parent().unwrap_or(Path::new(""));
-    stem.ends_with("_matid")
-        || stem.ends_with("_uvmask")
-        || dir
-            .components()
-            .any(|c| c.as_os_str().eq_ignore_ascii_case("dilated"))
+    // Read from the end, a `..` takes away the folder before it: what a glob reaches through `dilated\..` is not in it.
+    let mut up = 0;
+    let in_dilated = dir.components().rev().any(|c| match c {
+        Component::ParentDir => {
+            up += 1;
+            false
+        }
+        Component::Normal(_) if up > 0 => {
+            up -= 1;
+            false
+        }
+        c => c.as_os_str().eq_ignore_ascii_case("dilated"),
+    });
+    stem.ends_with("_matid") || stem.ends_with("_uvmask") || in_dilated
 }
 
 fn is_image(p: &Path) -> bool {
@@ -47,13 +56,17 @@ fn is_image(p: &Path) -> bool {
 }
 
 /// The input images a PATTERN names: a file, a folder, or a glob on disk; skipped names removed.
-/// Returns whether the pattern matched any image.
-fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> bool {
-    let (root, mut found) = files::expand(pat, recursive, &is_image);
+/// Returns whether the pattern matched any image, and the folders that could not be listed to their end and may hold an
+/// input.
+fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, files::Unread) {
+    // Asked for a file in the folder: `is_skipped` looks at the folders above what it is given.
+    let enter = |dir: &Path, root: &Path| !is_skipped(&dir.join("_"), root);
+    let (root, mut found, mut unread) = files::expand(pat, recursive, &enter, &is_image);
     found.retain(|p| !is_skipped(p, &root));
+    unread.retain(|(dir, _)| enter(dir, &root));
     let any = !found.is_empty();
     out.extend(found);
-    any
+    (any, unread)
 }
 
 /// The mask beside `src`: `<base>_matid.(png|tga|tif|tiff)`, then `<base>_uvmask.png`, for the stem minus its texture
@@ -173,21 +186,50 @@ pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
 }
 
 /// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
-/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized.
+/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized;
+/// `unread` is the first folder or file the run could not read: any file that is there may then be an input it did not see
+/// (Note RX3).
 pub fn kept_at(
     src: &Path,
     dest: &Path,
     overwrite: bool,
     inputs: &HashSet<PathBuf>,
+    unread: Option<&Path>,
 ) -> Result<Option<NotWritten>, (i32, String)> {
     folder_at(dest)?;
     // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
     // exists check, so such an output is never offered `--overwrite` (Note NW6).
-    if std::fs::canonicalize(dest).is_ok_and(|d| inputs.contains(&d)) {
+    // One that can't be looked up counts as there.
+    let there = !matches!(dest.try_exists(), Ok(false));
+    let real = files::resolve(dest);
+    if real.as_ref().is_ok_and(|d| inputs.contains(d)) {
         return Err((
             1,
             format!(
                 "{}: the output {} would replace an input of this run",
+                src.display(),
+                dest.display()
+            ),
+        ));
+    }
+    if let Some(dir) = unread.filter(|_| there) {
+        return Err((
+            1,
+            format!(
+                "{}: the output {} is there already and may be an input of this run, since {dir} could not be read: \
+                 fix the access to {dir} and run again",
+                src.display(),
+                dest.display(),
+                dir = dir.display()
+            ),
+        ));
+    }
+    if let (true, Err(e)) = (there, real) {
+        return Err((
+            1,
+            format!(
+                "{}: the output {} is there already and may be an input of this run, since its real path can't be \
+                 found ({e})",
                 src.display(),
                 dest.display()
             ),
@@ -198,11 +240,12 @@ pub fn kept_at(
 
 /// Publish an encoded image at `dest` (spec C4). `first` is what `dest` held before the encode. A file that appeared
 /// since is kept (`AppearedDuringExport`); under `--overwrite` any file seen in `first` is replaced, unless it changed
-/// since. `Ok(None)` means written.
+/// since. With `no_clobber` any file found there is kept, whatever `first` saw. `Ok(None)` means written.
 pub fn write_output(
     dest: &Path,
     bytes: &[u8],
     overwrite: bool,
+    no_clobber: bool,
     first: Observation,
 ) -> Result<Option<NotWritten>, String> {
     if let Some(dir) = dest.parent() {
@@ -210,6 +253,7 @@ pub fn write_output(
     }
     let claim = Claim {
         any: overwrite,
+        no_clobber,
         ..Claim::default()
     };
     match publish::publish(dest, bytes, &claim, Some(first)) {
@@ -273,6 +317,7 @@ fn process(
     a: &DilateArgs,
     reg: &PresetRegistry,
     inputs: &HashSet<PathBuf>,
+    unread: Option<&Path>,
 ) -> Result<Done, (i32, String)> {
     let skip = |m: String| (1, format!("{}: {m}", src.display()));
     let (img, info) = engine::load::load_image(src).map_err(|e| (1, e.to_string()))?;
@@ -313,7 +358,7 @@ fn process(
     });
     let valid = valid_of(&mask, uv);
     let dest = dest_of(src, stem, a);
-    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs)? {
+    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs, unread)? {
         return Ok(Done::Kept(nw));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
@@ -390,7 +435,9 @@ fn process(
     let bytes = png_type(info.channels, info.bit_depth)
         .and_then(|ct| encode_png(&samples, work.width, work.height, ct))
         .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
-    if let Some(nw) = write_output(&dest, &bytes, a.overwrite, first).map_err(|e| (3, e))? {
+    if let Some(nw) =
+        write_output(&dest, &bytes, a.overwrite, unread.is_some(), first).map_err(|e| (3, e))?
+    {
         return Ok(Done::Kept(nw));
     }
     let filled = valid.iter().filter(|v| !**v).count();
@@ -408,9 +455,10 @@ fn process(
     )))
 }
 
-/// Exit codes: 0 every input written; 1 some input wrote nothing (a name that is not valid Unicode, no mask, size mismatch, float, an output that
-/// would replace an input, exists without `--overwrite` or changed while it was encoded); 2 a usage error, including
-/// patterns that match no image; 3 a write failed. Files kept are listed after the run.
+/// Exit codes: 0 every input written; 1 some input wrote nothing (a folder that cannot be listed, a name that is not
+/// valid Unicode, no mask, size mismatch, float, an output that would replace an input, exists without `--overwrite` or
+/// changed while it was encoded); 2 a usage error, including patterns that match no image; 3 a write failed. Files kept
+/// are listed after the run.
 pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
     let (code, kept) = collect(a)?;
     crate::not_written::print(&kept, OVERWRITE_HINT);
@@ -420,8 +468,15 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found = BTreeSet::new();
     let mut missed = false;
+    let mut unread = None;
     for p in &a.patterns {
-        if !expand(p, a.recursive, &mut found) {
+        let (any, unlisted) = expand(p, a.recursive, &mut found);
+        for (dir, error) in unlisted {
+            err!("{}: {error}", dir.display());
+            missed = true;
+            unread.get_or_insert(dir);
+        }
+        if !any {
             err!("{p}: no image matches");
             missed = true;
         }
@@ -434,11 +489,19 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
         )));
     }
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
-    let inputs: HashSet<PathBuf> = found
-        .iter()
-        .chain(a.mask.as_ref())
-        .filter_map(|p| std::fs::canonicalize(p).ok())
-        .collect();
+    let mut inputs = HashSet::new();
+    for p in found.iter().chain(a.mask.as_ref()) {
+        match files::resolve(p) {
+            Ok(real) => {
+                inputs.insert(real);
+            }
+            Err(e) => {
+                err!("{}: {e}", p.display());
+                missed = true;
+                unread.get_or_insert(p.clone());
+            }
+        }
+    }
     let mut code = i32::from(missed);
     let mut kept = vec![];
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
@@ -463,7 +526,7 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             code = code.max(1);
             continue;
         }
-        match process(&src, stem, &a, &reg, &inputs) {
+        match process(&src, stem, &a, &reg, &inputs, unread.as_deref()) {
             Ok(Done::Wrote(line)) => {
                 claims.wrote(&dest, &src);
                 out!("{line}");
@@ -528,7 +591,7 @@ mod tests {
         let dest = d.path().join("foo_p.png");
         let q = dest.clone();
         let _h = publish::on_before_swap(&dest, move || std::fs::write(&q, b"late").unwrap());
-        let r = write_output(&dest, b"png", false, Observation::Absent).unwrap();
+        let r = write_output(&dest, b"png", false, false, Observation::Absent).unwrap();
         assert_eq!(r.unwrap().reason, NotWrittenReason::AppearedDuringExport);
         assert_eq!(std::fs::read(&dest).unwrap(), b"late");
     }
@@ -1041,6 +1104,291 @@ mod tests {
         assert_eq!(code, 3);
         let rows: Vec<_> = kept.iter().map(|k| k.path.clone()).collect();
         assert_eq!(rows, [theirs]);
+    }
+
+    /// HS10: the folder that can't be listed could be the way to any file that is there: `out` itself, a folder it holds a
+    /// junction to, or an unrelated one. Catches a guard that compares paths, and one that keeps new files out too.
+    #[test]
+    fn nothing_there_is_replaced_once_a_folder_cannot_be_read() {
+        for (unread, out) in [("out", "out"), ("tex", "tex/maps"), ("tex", "out")] {
+            let d = tempfile::tempdir().unwrap();
+            let rock = [("src", "rock", "tga"), ("src", "new", "tga")];
+            inputs(d.path(), &rock);
+            let [unread, out] =
+                [unread, out].map(|p| d.path().join(p).components().collect::<PathBuf>());
+            std::fs::create_dir_all(d.path().join("tex")).unwrap();
+            std::fs::create_dir_all(d.path().join("library")).unwrap();
+            if out.ends_with("maps") && !junction(&out, &d.path().join("library")) {
+                eprintln!("skipped: a junction cannot be created here");
+                continue;
+            }
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("rock.png"), b"theirs").unwrap();
+            files::hook::CUT.with_borrow_mut(|c| *c = Some((unread.clone(), 0)));
+            let named = [d.path().join("src"), unread];
+            let (code, kept) = collect(DilateArgs {
+                patterns: named.map(|p| p.to_string_lossy().into_owned()).into(),
+                recursive: true,
+                mask: None,
+                out: Some(out.clone()),
+                overwrite: true,
+                kind: None,
+            })
+            .unwrap();
+            assert_eq!((code, kept.len()), (1, 0), "{out:?}: {kept:?}");
+            assert_eq!(
+                std::fs::read(out.join("rock.png")).unwrap(),
+                b"theirs",
+                "{out:?}"
+            );
+            assert!(out.join("new.png").is_file(), "{out:?}");
+        }
+    }
+
+    /// `in` is cut after `only.png`, which nothing else names. Catches a listing that drops what it gave once it fails.
+    #[test]
+    fn what_a_folder_gave_before_its_listing_failed_is_written() {
+        let d = tempfile::tempdir().unwrap();
+        inputs(d.path(), &[("src", "rock", "tga"), ("in", "only", "png")]);
+        let (at, out) = (d.path().join("in"), d.path().join("out"));
+        let mask = d.path().join("src").join("rock_matid.png");
+        std::fs::remove_file(at.join("only_matid.png")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("rock.png"), b"theirs").unwrap();
+        files::hook::CUT.with_borrow_mut(|c| *c = Some((at.clone(), 1)));
+        let named = [d.path().join("src"), at];
+        let (code, _) = collect(DilateArgs {
+            patterns: named.map(|p| p.to_string_lossy().into_owned()).into(),
+            recursive: false,
+            mask: Some(mask),
+            out: Some(out.clone()),
+            overwrite: true,
+            kind: None,
+        })
+        .unwrap();
+        assert_eq!(code, 1);
+        assert!(out.join("only.png").is_file());
+        assert_eq!(std::fs::read(out.join("rock.png")).unwrap(), b"theirs");
+    }
+
+    /// `out\rock.png` is an input or the mask, and can't be resolved when the inputs are gathered, but can be when
+    /// `rock.tga` is written to it. Catches a run that forgets such an input.
+    #[test]
+    fn an_input_or_mask_that_cannot_be_resolved_stops_replacing() {
+        for as_mask in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            inputs(d.path(), &[("src", "rock", "tga"), ("out", "rock", "png")]);
+            let (src, out) = (d.path().join("src"), d.path().join("out"));
+            let theirs = out.join("rock.png");
+            image::GrayImage::from_fn(4, 4, |x, _| image::Luma([x as u8 * 60 + 1]))
+                .save(&theirs)
+                .unwrap();
+            let before = std::fs::read(&theirs).unwrap();
+            files::hook::gone(&theirs, 1);
+            let mut named = vec![src.join("rock.tga")];
+            let mut mask = src.join("rock_matid.png");
+            match as_mask {
+                true => mask = theirs.clone(),
+                false => named.push(theirs.clone()),
+            }
+            let (code, _) = collect(DilateArgs {
+                patterns: named.iter().map(|p| p.to_string_lossy().into()).collect(),
+                recursive: false,
+                mask: Some(mask),
+                out: Some(out),
+                overwrite: true,
+                kind: None,
+            })
+            .unwrap();
+            assert!(std::fs::read(&theirs).unwrap() == before, "mask {as_mask}");
+            assert_eq!(code, 1, "mask {as_mask}");
+        }
+    }
+
+    /// Catches a guard that takes an output it can't resolve for no input.
+    #[test]
+    fn an_output_that_cannot_be_resolved_is_not_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("foo_p.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"theirs").unwrap();
+        files::hook::gone(&dest, 1);
+        let (code, _) = collect(foo_run(d.path(), true)).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!(code, 1);
+    }
+
+    /// The file turns up after the look whether it is there. Catches `--overwrite` reaching the write of a run that could
+    /// not read a folder.
+    #[test]
+    fn a_file_that_turns_up_once_a_folder_cannot_be_read_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = foo_run(d.path(), true);
+        let (dest, tex) = (d.path().join("out").join("foo_p.png"), d.path().join("tex"));
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&tex).unwrap();
+        a.patterns.push(tex.to_string_lossy().into_owned());
+        files::hook::CUT.set(Some((tex, 0)));
+        files::hook::turns_up(&dest);
+        let (code, kept) = collect(a).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!((code, kept.len()), (1, 1));
+    }
+
+    /// Only a file that is surely not there is new. A name this long can't be looked up, which is an error of its own.
+    #[test]
+    fn a_file_that_cannot_be_looked_up_counts_as_there_once_a_folder_cannot_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("rock.png"), b"theirs").unwrap();
+        let guards = |name: &str| {
+            let dest = d.path().join(name);
+            kept_at(
+                Path::new("a.png"),
+                &dest,
+                true,
+                &HashSet::new(),
+                Some(d.path()),
+            )
+            .is_err()
+        };
+        assert!(guards("rock.png"));
+        assert!(!guards("new.png"));
+        assert!(guards(&"a".repeat(300)));
+    }
+
+    /// What `pattern` finds below `root`, and the number of folder listings it took.
+    fn found_by(root: &Path, pattern: &str, recursive: bool) -> (BTreeSet<PathBuf>, usize) {
+        files::hook::LISTED.with_borrow_mut(Vec::clear);
+        let mut found = BTreeSet::new();
+        expand(&root.join(pattern).to_string_lossy(), recursive, &mut found);
+        (found, files::hook::LISTED.with_borrow(Vec::len))
+    }
+
+    fn junction(link: &Path, target: &Path) -> bool {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output();
+        made.is_ok_and(|o| o.status.success())
+    }
+
+    /// Catches a walk that lists a folder once for each folder the `*` before a `..` matches.
+    #[test]
+    fn a_folder_is_listed_once_however_many_ways_lead_to_it() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        for sub in ["a", "b", "c"] {
+            std::fs::create_dir_all(tex.join(sub)).unwrap();
+        }
+        inputs(&tex, &[("maps", "rock", "png")]);
+        for (pattern, listings) in [
+            // `tex` and `maps`.
+            ("*/../maps", 2),
+            // `tex` once for each `*`, and `maps`.
+            ("*/../*/../maps", 3),
+            // `tex` twice, then the four folders in it.
+            ("*/../*/rock.png", 2),
+            ("*/../*", 6),
+        ] {
+            let (found, listed) = found_by(&tex, pattern, false);
+            assert_eq!((found.len(), listed), (1, listings), "{pattern}: {found:?}");
+        }
+    }
+
+    /// A junction back to a folder above it, and one beside its target. Catches a walk that goes round until the path is
+    /// too long; with two such junctions it would not end.
+    #[test]
+    fn a_junction_to_a_folder_of_the_walk_is_not_walked_again() {
+        for (link, target) in [("maps/loop", ""), ("way", "maps")] {
+            let d = tempfile::tempdir().unwrap();
+            let tex = d.path().join("tex");
+            inputs(&tex, &[("maps", "rock", "png")]);
+            let [link, target] =
+                [link, target].map(|p| tex.join(p).components().collect::<PathBuf>());
+            if !junction(&link, &target) {
+                eprintln!("skipped: a junction cannot be created here");
+                return;
+            }
+            let (found, listed) = found_by(&tex, "", true);
+            assert_eq!((found.len(), listed), (1, 2), "{found:?}");
+        }
+    }
+
+    /// `A\shared` and `B\shared` are one folder, but Windows takes the `..` from the path as spelled, so they lead to two
+    /// images. Catches a walk that follows only the first, and then replaces the other image.
+    #[test]
+    fn two_junctions_to_one_folder_lead_to_two_parents() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        std::fs::create_dir_all(d.path().join("library").join("child")).unwrap();
+        inputs(&tex, &[("A", "rock", "png"), ("B", "rock", "png")]);
+        let theirs = tex.join("B").join("rock.png");
+        image::GrayImage::from_fn(4, 4, |_, _| image::Luma([200]))
+            .save(&theirs)
+            .unwrap();
+        let before = std::fs::read(&theirs).unwrap();
+        for sub in ["A", "B"] {
+            if !junction(&tex.join(sub).join("shared"), &d.path().join("library")) {
+                eprintln!("skipped: a junction cannot be created here");
+                return;
+            }
+        }
+        let pattern = tex.join("*/shared/*/../../rock.png");
+        let (code, _) = collect(DilateArgs {
+            patterns: vec![pattern.to_string_lossy().into_owned()],
+            recursive: false,
+            mask: None,
+            out: Some(tex.join("B")),
+            overwrite: true,
+            kind: None,
+        })
+        .unwrap();
+        assert_eq!(code, 1);
+        assert!(
+            std::fs::read(&theirs).unwrap() == before,
+            "B's image was replaced"
+        );
+    }
+
+    /// Two junctions back to the pattern's own folder. A `..` pattern ends because each `*` takes one of its parts: `tex`,
+    /// `maps` and the two links are listed for the three `*`, then `tex` and `maps` once for `--recursive`.
+    #[test]
+    fn a_pattern_with_parent_folders_ends_at_junction_loops() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        inputs(&tex, &[("maps", "rock", "png")]);
+        for link in ["loop", "back"] {
+            if !junction(&tex.join("maps").join(link), &tex) {
+                eprintln!("skipped: a junction cannot be created here");
+                return;
+            }
+        }
+        let (found, listed) = found_by(&tex, "*/*/*/../../..", true);
+        assert_eq!((found.len(), listed), (1, 6), "{found:?}");
+    }
+
+    /// The `dilated` folder comes first among those the `*` matches, and first of the two ways to it. Catches a walk that
+    /// counts a folder as seen by the way that does not count, and then leaves the other out.
+    #[test]
+    fn a_dilated_folder_on_the_way_hides_no_input() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        std::fs::create_dir_all(tex.join("foo")).unwrap();
+        inputs(&tex, &[("", "rock", "png"), ("dilated", "done", "png")]);
+        let (found, _) = found_by(&tex, "*/../rock.png", false);
+        assert_eq!(found.len(), 1, "{found:?}");
+        if !junction(&tex.join("way"), &tex.join("dilated")) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+        for (pattern, recursive) in [("", true), ("*", false), ("*/*.png", false)] {
+            let (found, _) = found_by(&tex, pattern, recursive);
+            assert!(
+                found.contains(&tex.join("way").join("done.png")),
+                "{pattern}: {found:?}"
+            );
+        }
     }
 
     /// An `--overwrite` over an unchanged file still replaces it, so the guard above is not a command that never

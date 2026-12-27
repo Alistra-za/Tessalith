@@ -840,6 +840,8 @@ impl SetView {
 
     /// The tails this set's member names read (see [`Tails`]).
     pub fn tails(&self) -> Tails {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::TailWalks);
         if self.skin || self.shared {
             Tails::Skin
         } else if self.landscape_host() {
@@ -870,14 +872,14 @@ impl SetView {
             .filter_map(|k| Path::new(k).file_stem())
             .map(|s| s.to_string_lossy().to_lowercase())
             .collect();
-        let bases: Vec<String> = stems
+        let bases: HashSet<String> = stems
             .iter()
             .map(|s| engine::group::split_suffix_with(s, &BTreeMap::new()).base)
             .collect();
         stems.iter().any(|s| {
             engine::group::DETAIL_SPELLINGS.iter().any(|sp| {
                 s.strip_suffix(&format!("_{sp}"))
-                    .is_some_and(|b| bases.iter().any(|o| o == b))
+                    .is_some_and(|b| bases.contains(b))
             })
         })
     }
