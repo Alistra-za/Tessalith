@@ -299,6 +299,33 @@ pub fn focus_button<S>(h: &mut egui_kittest::Harness<'_, S>, label: &str) {
     );
 }
 
+/// Hovers over the control at `at` until `text` shows. It aims anew each time: a line that comes above moves the control.
+pub fn hover_says<S>(
+    h: &mut egui_kittest::Harness<'_, S>,
+    at: impl Fn(&egui_kittest::Harness<'_, S>) -> egui::Rect,
+    text: &str,
+) -> bool {
+    use egui_kittest::kittest::Queryable;
+    (0..10).any(|_| {
+        h.hover_at(at(h).center());
+        h.run_steps(4);
+        let says = h.query_all_by_label_contains(text).count() > 0;
+        says
+    })
+}
+
+/// Presses `key` and draws one frame: `key_press` and `step` draw a second one for the release.
+pub fn press_in_one_frame<S>(h: &mut egui_kittest::Harness<'_, S>, key: egui::Key) {
+    h.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+}
+
 /// Every pairing of a key egui turns into a click with a click by pointer (false) or AccessKit (true).
 pub const KEY_AND_CLICK: [(egui::Key, bool); 4] = [
     (egui::Key::Enter, false),

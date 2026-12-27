@@ -1232,6 +1232,15 @@ fn recipe_drags_in_the_also_export_tab_write_export_legacy() {
     brightness(&h).focus();
     h.run();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(eframe::egui::Event::Text("inf".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    let kept = h.state().also_config().legacy.brightness;
+    assert_eq!(kept, 0.9, "inf is no number");
+    brightness(&h).focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run();
     h.event(eframe::egui::Event::Text("0.7".into()));
     h.run();

@@ -721,7 +721,9 @@ fn collect(a: UvArgs, kept: &mut Vec<NotWritten>) -> Result<i32, EngineError> {
         let img = paint(&mask, w, l, pad);
         // A write failure is this texture's (exit 3); the rest are still written, as `sdc dilate` does.
         let written = crate::files::encode_png(&img.pixels, w, l, image::ExtendedColorType::L8)
-            .and_then(|bytes| crate::dilate::write_output(&dest, &bytes, a.overwrite, first));
+            .and_then(|bytes| {
+                crate::dilate::write_output(&dest, &bytes, a.overwrite, false, first)
+            });
         match written {
             Ok(None) => claims.wrote(&dest, src),
             Ok(Some(nw)) => {
@@ -1104,7 +1106,8 @@ mod tests {
         let dest = d.path().join("wall_uvmask.png");
         let q = dest.clone();
         let _h = publish::on_before_swap(&dest, move || std::fs::write(&q, b"late").unwrap());
-        let r = crate::dilate::write_output(&dest, b"mask", false, Observation::Absent).unwrap();
+        let r =
+            crate::dilate::write_output(&dest, b"mask", false, false, Observation::Absent).unwrap();
         assert_eq!(r.unwrap().reason, NotWrittenReason::AppearedDuringExport);
         assert_eq!(std::fs::read(&dest).unwrap(), b"late");
     }

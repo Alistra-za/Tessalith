@@ -739,7 +739,9 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
                     // One edit (one undo step) per drag, not per frame.
                     let (r, done) =
                         super::number_input::held_value(ui, "also-keep-strength", now, |ui, s| {
-                            let r = ui.add(egui::Slider::new(s, 0.0..=1.0));
+                            let slider = egui::Slider::new(s, 0.0..=1.0)
+                                .custom_parser(super::number_input::parse_number);
+                            let r = ui.add(slider.update_while_editing(false));
                             let v = *s;
                             r.widget_info(|| {
                                 egui::WidgetInfo::slider(
@@ -821,6 +823,39 @@ fn skip_list(ui: &mut egui::Ui, m: &AppModel, cfg: &ExportConfig, act: &mut Opti
             .auto_shrink([false, true])
             .show_rows(ui, row_h, pbr.len(), |ui, range| rows(ui, range, act));
     });
+}
+
+/// One row of a column, laid out only near the view (rule 9.2): a far one keeps the height it last had, a line until it
+/// was drawn. Eight rows past each edge are laid out too, because Tab reaches only those; the row it reaches comes into
+/// view. Drawn or not a row takes one automatic id, so the ones below it keep theirs.
+fn near_view(
+    ui: &mut egui::Ui,
+    row: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    let id = egui::Id::unique(("review-row", row));
+    let line = ui.spacing().interact_size.y;
+    let known: Option<f32> = ui.data(|d| d.get_temp(id));
+    let size = egui::vec2(ui.available_width(), known.unwrap_or(line));
+    let past = 8.0 * (line + ui.spacing().item_spacing.y);
+    let near = egui::Rect::from_min_size(ui.cursor().min, size).expand2(egui::vec2(0.0, past));
+    if !ui.is_rect_visible(near) {
+        ui.allocate_space(size);
+        return;
+    }
+    let r = ui.scope(add).response;
+    if (r.rect.height() - size.y).abs() > 0.5 {
+        ui.ctx().request_repaint();
+    }
+    ui.data_mut(|d| d.insert_temp(id, r.rect.height()));
+    let focused = ui
+        .memory(|m| m.focused())
+        .and_then(|f| ui.ctx().read_response(f));
+    if focused.is_some_and(|f| {
+        f.gained_focus() && f.layer_id == r.layer_id && r.rect.contains_rect(f.rect)
+    }) {
+        r.scroll_to_me(None);
+    }
 }
 
 pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
@@ -1170,53 +1205,59 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                         .wrap(),
                 );
             }
-            for p in choices.iter() {
-                ui.horizontal_wrapped(|ui| {
-                    let l = ui.colored_label(ui.visuals().error_fg_color, &p.text);
-                    if let Some(h) = &p.detail {
-                        l.on_hover_text(h);
-                    }
-                    if let At::Texture(k) = &p.at {
-                        if ui.link(k).on_hover_text("Open this texture").clicked() {
-                            act = Some(Act::Row(RowPick::Select(k.clone())));
+            for (i, p) in choices.iter().enumerate() {
+                near_view(ui, ("choice", i), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let l = ui.colored_label(ui.visuals().error_fg_color, &p.text);
+                        if let Some(h) = &p.detail {
+                            l.on_hover_text(h);
                         }
-                    }
-                    for fix in [&p.fix, &p.second_fix].into_iter().flatten() {
-                        if let Some(f) =
-                            super::problems::fix_click(ui, m, p, fix, off.as_deref(), None)
-                        {
-                            act = Some(Act::Fix(f, p.at.clone()));
+                        if let At::Texture(k) = &p.at {
+                            if ui.link(k).on_hover_text("Open this texture").clicked() {
+                                act = Some(Act::Row(RowPick::Select(k.clone())));
+                            }
                         }
-                    }
+                        for fix in [&p.fix, &p.second_fix].into_iter().flatten() {
+                            if let Some(f) =
+                                super::problems::fix_click(ui, m, p, fix, off.as_deref(), None)
+                            {
+                                act = Some(Act::Fix(f, p.at.clone()));
+                            }
+                        }
+                    });
                 });
             }
-            for b in blocks.iter() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(ui.visuals().error_fg_color, &b.text);
-                    // A project-wide issue has no set to go to.
-                    if !b.set_key.is_empty() && ui.button("Go to set").clicked() {
-                        act = Some(Act::GoTo(b.set_key.clone()));
-                    }
+            for (i, b) in blocks.iter().enumerate() {
+                near_view(ui, ("block", i), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, &b.text);
+                        // A project-wide issue has no set to go to.
+                        if !b.set_key.is_empty() && ui.button("Go to set").clicked() {
+                            act = Some(Act::GoTo(b.set_id.clone()));
+                        }
+                    });
                 });
             }
             // Note RL6: Export waits for one of the two answers to each. The count spares a clean project the walk.
             if open_questions > 0 {
                 let rows = crate::model::bottom::problems(m);
                 let mark_off = m.mark_off_reason();
-                for p in crate::model::bottom::questions(&rows) {
-                    ui.horizontal_wrapped(|ui| {
-                        let text = super::problems::row_name(p);
-                        ui.colored_label(ui.visuals().warn_fg_color, text);
-                        if let Some(f) = p.fix.as_ref().and_then(|fix| {
-                            super::problems::fix_click(ui, m, p, fix, off.as_deref(), None)
-                        }) {
-                            act = Some(Act::Fix(f, p.at.clone()));
-                        }
-                        if let Some((key, on, row)) =
-                            super::problems::mark_click(ui, p, mark_off.as_deref())
-                        {
-                            act = Some(Act::Mark(key, on, row));
-                        }
+                for (i, p) in crate::model::bottom::questions(&rows).enumerate() {
+                    near_view(ui, ("question", i), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let text = super::problems::row_name(p);
+                            ui.colored_label(ui.visuals().warn_fg_color, text);
+                            if let Some(f) = p.fix.as_ref().and_then(|fix| {
+                                super::problems::fix_click(ui, m, p, fix, off.as_deref(), None)
+                            }) {
+                                act = Some(Act::Fix(f, p.at.clone()));
+                            }
+                            if let Some((key, on, row)) =
+                                super::problems::mark_click(ui, p, mark_off.as_deref())
+                            {
+                                act = Some(Act::Mark(key, on, row));
+                            }
+                        });
                     });
                 }
             }
@@ -1227,22 +1268,26 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 let answer = r
                     .answer
                     .map(|c| c == crate::model::meshes::export::GuardChoice::Overwrite);
-                let text = format!("{} was not written by Tessalith", r.path);
-                ui.horizontal(|ui| {
-                    if let Some(o) = overwrite_row(ui, &text, answer) {
-                        act = Some(Act::Nif(r.path.clone(), o, sha));
-                    }
-                    // Note GF2: the edit panel's Diff view of this file against what the export writes.
-                    let diff = ui.button("Diff…");
-                    // ui-rules 8.4: the edit panel's footer has a Diff… too; this one names its NIF.
-                    let name = format!("Diff… {}", r.path);
-                    diff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-                    if diff
-                        .on_hover_text(format!("Show the changed blocks of {}", r.path))
-                        .clicked()
-                    {
-                        act = Some(Act::NifDiff(r.path.clone()));
-                    }
+                near_view(ui, ("nif", &r.path), |ui| {
+                    let text = format!("{} was not written by Tessalith", r.path);
+                    ui.horizontal(|ui| {
+                        if let Some(o) = overwrite_row(ui, &text, answer) {
+                            act = Some(Act::Nif(r.path.clone(), o, sha));
+                        }
+                        // Note GF2: the edit panel's Diff view of this file against what the export writes.
+                        let diff = ui.button("Diff…");
+                        // ui-rules 8.4: the edit panel's footer has a Diff… too; this one names its NIF.
+                        let name = format!("Diff… {}", r.path);
+                        diff.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, &name)
+                        });
+                        if diff
+                            .on_hover_text(format!("Show the changed blocks of {}", r.path))
+                            .clicked()
+                        {
+                            act = Some(Act::NifDiff(r.path.clone()));
+                        }
+                    });
                 });
             }
         }
@@ -1251,9 +1296,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 ui.weak("None");
             }
             for k in &undecided {
-                if let Some(p) = undecided_row(ui, m, k, off.as_deref()) {
-                    act = Some(Act::Row(p));
-                }
+                near_view(ui, ("undecided", k), |ui| {
+                    if let Some(p) = undecided_row(ui, m, k, off.as_deref()) {
+                        act = Some(Act::Row(p));
+                    }
+                });
             }
             let accept = ui
                 .add_enabled(
@@ -1367,9 +1414,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 super::header::set_meshes_view(ctx, false);
             }
         }),
-        Some(Act::GoTo(k)) => super::navigate(ui.ctx(), model, move |ctx, m| {
-            m.select_set(&k);
-            super::header::set_meshes_view(ctx, false);
+        Some(Act::GoTo(id)) => super::navigate(ui.ctx(), model, move |ctx, m| {
+            if let Some(target) = super::set_editor::target_now(m, &id) {
+                m.select_target(target);
+                super::header::set_meshes_view(ctx, false);
+            }
         }),
         Some(Act::Row(p @ RowPick::Select(_))) => {
             super::navigate(ui.ctx(), model, move |_, m| apply(m, p))
