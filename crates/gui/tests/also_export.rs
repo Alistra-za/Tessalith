@@ -2458,3 +2458,40 @@ fn leaving_the_untouched_strength_box_writes_nothing() {
     settle(&mut h);
     assert_eq!(h.state().project.as_ref().unwrap().text(), before);
 }
+
+/// B31: a press and release in one frame, over a folder name typed in Review's own Options: the name lands, nothing is
+/// exported over the old plan, and the line says to press again.
+#[test]
+fn a_one_frame_tap_after_a_typed_folder_name_says_to_press_again() {
+    use eframe::egui;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = reviewing(d.path(), 1600.0);
+    fn name(h: &H) -> egui_kittest::Node<'_> {
+        h.get_by_role_and_label(Role::TextInput, "Vanilla folder name")
+    }
+    name(&h).scroll_to_me();
+    h.run();
+    press(&mut h, name);
+    name(&h).type_text("Custom");
+    h.run();
+    let text = h.state().review_button_text();
+    let at = h.get_by_label(&text).rect().center();
+    h.hover_at(at);
+    h.run();
+    for pressed in [true, false] {
+        h.input_mut().events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        });
+    }
+    h.step();
+    settle(&mut h);
+    assert!(h.state().export.summary.is_none() && h.state().export.running.is_none());
+    assert_eq!(
+        h.state().also_config().names.vanilla.as_deref(),
+        Some("Custom")
+    );
+    h.get_by_label("The plan has changed. Check it, then press Export again.");
+}

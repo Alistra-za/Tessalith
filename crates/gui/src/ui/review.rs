@@ -264,12 +264,8 @@ enum Act {
     AcceptAll,
     Nif(String, bool, [u8; 32]),
     NifDiff(String),
-    /// Note NW8: the rows the press was made over (`ExportPress::rows`).
-    Export(Option<crate::model::RowsRev>),
     Close,
     OptOut(bool),
-    /// The button turned off under a held press.
-    PressLost,
 }
 
 /// Beside Export after a press that wrote nothing (`AppModel::plan_changed_noted`).
@@ -910,6 +906,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         .filter(|r| !nif_row_due(r) && r.blocked.as_deref() != Some(NO_EXPORT_FOLDER))
         .collect();
     let mut act = None;
+    // Apart from `act`: a press can fall in the frame in which a field under Options hands over its edit.
+    let mut export = None;
+    let mut press_lost = false;
     let also_blocked = also_err.is_some();
     let mut options_open = review.options_open || (also_blocked && !review.also_blocked);
     let before = review.presented;
@@ -1119,7 +1118,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 ui.ctx().request_repaint();
                             } else if r.clicked() {
                                 // A key or an AccessKit action has no press to latch.
-                                act = Some(Act::Export(if clicked { pressed } else { before }));
+                                export = Some(if clicked { pressed } else { before });
                             }
                             if !held {
                                 pressed = None;
@@ -1129,7 +1128,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             // A focused field's commit starts the plan under the press it was blurred by.
                             if review.pressed.is_some() && why == crate::model::review::REVIEW_PLANNING
                             {
-                                act = Some(Act::PressLost);
+                                press_lost = true;
                             }
                             if !archives {
                                 ui.add_enabled(false, button).on_disabled_hover_text(why);
@@ -1412,6 +1411,13 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         review.presented = presented;
         review.pressed = pressed;
     }
+    // Taken before this frame's edit is applied: it carries what the button showed, and is checked against what
+    // the edit leaves (Note NW8).
+    let export = export.map(|rows| {
+        let mut press = model.export_press();
+        press.rows = rows;
+        (press, writes.nif_paths())
+    });
     match act {
         Some(Act::AlsoTick(t, on)) => model.set_also_tick(t, on),
         Some(Act::AlsoSet(f)) => model.set_also_settings(f),
@@ -1449,19 +1455,18 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             m.nif_diff_request = Some(path);
             super::header::set_meshes_view(ctx, true);
         }),
-        // Export saves first: a focused field commits before it runs (Note FC8, supersedes CA14's refusal). Ruling
-        // 3c-38: the click carries what the button saw when it fired, in case it waits a frame.
-        Some(Act::Export(rows)) => {
-            let mut press = model.export_press();
-            press.rows = rows;
-            let nif_paths = writes.nif_paths();
-            super::after_commit(ui.ctx(), model, move |m| {
-                m.review_export_pressed(press, nif_paths)
-            });
-        }
         Some(Act::Close) => model.close_review(),
         Some(Act::OptOut(on)) => model.set_export_without_review(on),
-        Some(Act::PressLost) => model.review_press_lost(),
         None => {}
+    }
+    if press_lost {
+        model.review_press_lost();
+    }
+    // Export saves first: a focused field commits before it runs (Note FC8, supersedes CA14's refusal). Ruling
+    // 3c-38: the click carries what the button saw when it fired, in case it waits a frame.
+    if let Some((press, nif_paths)) = export {
+        super::after_commit(ui.ctx(), model, move |m| {
+            m.review_export_pressed(press, nif_paths)
+        });
     }
 }
