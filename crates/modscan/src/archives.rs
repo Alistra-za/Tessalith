@@ -86,41 +86,34 @@ const VANILLA: [&str; 18] = [
     "skyrim - patch.bsa",
 ];
 
-/// Top-level `.bsa` files of every loose origin, by lowercase name → (on-disk path, origin name, priority of the
-/// highest-priority origin providing it). One `read_dir` per origin.
-struct BsaIndex {
-    by_name: HashMap<String, (PathBuf, String, i32)>,
-    /// Lowercase names of `.bsa` files in the game Data origin.
-    data: Vec<String>,
-}
-
-impl BsaIndex {
-    fn build(loose: &[LooseOrigin]) -> BsaIndex {
-        let mut by_name: HashMap<String, (PathBuf, String, i32)> = HashMap::new();
-        let mut data = vec![];
-        for o in loose {
-            let Ok(rd) = std::fs::read_dir(&o.root) else {
+/// Top-level files of every loose origin with one of `exts`, by lowercase name → (path, file name as on disk, the
+/// highest-priority origin providing it). One `read_dir` per origin. `each` sees every hit, overridden ones too.
+pub(crate) fn top_level_files<'a>(
+    loose: &'a [LooseOrigin],
+    exts: &[&str],
+    mut each: impl FnMut(&LooseOrigin, &str),
+) -> HashMap<String, (PathBuf, String, &'a LooseOrigin)> {
+    let mut best: HashMap<String, (PathBuf, String, &LooseOrigin)> = HashMap::new();
+    for o in loose {
+        let Ok(rd) = std::fs::read_dir(&o.root) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let low = name.to_ascii_lowercase();
+            // Note IW: follow links like the loose walk does; a broken link or a folder link is not a file.
+            if !exts.iter().any(|x| low.ends_with(x))
+                || !std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())
+            {
                 continue;
-            };
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let low = name.to_ascii_lowercase();
-                // Note IW: follow links like the loose walk does; a broken link or a folder link is not a file.
-                if !low.ends_with(".bsa") || !std::fs::metadata(e.path()).is_ok_and(|m| m.is_file())
-                {
-                    continue;
-                }
-                if o.kind == OriginKind::GameData {
-                    data.push(low.clone());
-                }
-                let better = by_name.get(&low).is_none_or(|b| o.priority > b.2);
-                if better {
-                    by_name.insert(low, (e.path(), o.name.clone(), o.priority));
-                }
+            }
+            each(o, &low);
+            if best.get(&low).is_none_or(|b| o.priority > b.2.priority) {
+                best.insert(low, (e.path(), name, o));
             }
         }
-        BsaIndex { by_name, data }
     }
+    best
 }
 
 fn read_ini(p: &Path) -> Option<Ini> {
@@ -205,7 +198,13 @@ pub fn active_bsas_with(
     loose: &[LooseOrigin],
     ini_dir: Option<&Path>,
 ) -> (Vec<ActiveBsa>, Vec<String>) {
-    let idx = BsaIndex::build(loose);
+    // `.bsa` files in the game Data origin, lowercase.
+    let mut data = vec![];
+    let idx = top_level_files(loose, &[".bsa"], |o, low| {
+        if o.kind == OriginKind::GameData {
+            data.push(low.to_string());
+        }
+    });
     let mut notes = vec![];
     let mut out: Vec<ActiveBsa> = vec![];
     let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -214,23 +213,19 @@ pub fn active_bsas_with(
         if taken.contains(&low) {
             return;
         }
-        if let Some((path, m, _)) = idx.by_name.get(&low) {
+        if let Some((path, _, o)) = idx.get(&low) {
             taken.insert(low);
             let rank = out.len() as i32;
             out.push(ActiveBsa {
                 path: path.clone(),
-                providing_mod: Some(m.clone()).filter(|m| m != "Data"),
+                providing_mod: Some(o.name.clone()).filter(|m| m != "Data"),
                 rank,
             });
         }
     };
 
     // 1. Vanilla archives present in the game Data folder: always active, default SSE order, then the rest.
-    let mut vanilla: Vec<&String> = idx
-        .data
-        .iter()
-        .filter(|n| n.starts_with("skyrim - "))
-        .collect();
+    let mut vanilla: Vec<&String> = data.iter().filter(|n| n.starts_with("skyrim - ")).collect();
     vanilla.sort_by_key(|n| {
         (
             VANILLA.iter().position(|v| v == n).unwrap_or(VANILLA.len()),
@@ -259,7 +254,12 @@ pub fn active_bsas_with(
     }
 
     // 3. Plugin-attached archives: base masters, Skyrim.ccc entries absent from plugins.txt, plugins.txt.
-    for p in active_plugins(inst) {
+    // Only a plugin that is on disk is loaded, and attaches its archives.
+    let plugins = crate::plugins::plugin_files(loose);
+    for p in active_plugins(inst)
+        .into_iter()
+        .filter(|p| plugins.contains_key(&p.name))
+    {
         let stem = p
             .name
             .rsplit_once('.')

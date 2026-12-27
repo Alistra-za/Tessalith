@@ -172,12 +172,19 @@ impl Bsa {
         if pos.saturating_add(file_len as u64) > file_total {
             return Err(VfsError::Corrupt("name table past end of file".into()));
         }
+        // A file name is at most 255 bytes and its NUL; a longer table is damage, and costs memory to read and split.
+        if file_len > nfiles.saturating_mul(256) {
+            return Err(VfsError::Corrupt(
+                "name table longer than its files need".into(),
+            ));
+        }
         let mut names = vec![0u8; file_len];
         f.read_exact(&mut names)?;
         let names: Vec<&[u8]> = names
             .strip_suffix(&[0])
             .unwrap_or(&names)
             .split(|&c| c == 0)
+            .take(nfiles)
             .collect();
         if names.len() < nfiles {
             return Err(VfsError::Corrupt("fewer file names than records".into()));

@@ -1,5 +1,5 @@
 //! The plugin pass (esp scanner spec §2.2): active plugins found through the MO2 origins, load-order FormIDs.
-use crate::archives::active_plugins;
+use crate::archives::{active_plugins, top_level_files};
 use crate::mo2::{Instance, LooseOrigin};
 use crate::plugin_store::{PluginFile, PluginRow};
 use crate::scan::{md_mtime, Progress};
@@ -13,27 +13,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// Top-level `.esm/.esp/.esl` files of every loose origin, by lowercase name → (path, file name as on disk); the
-/// highest-priority origin wins (overwrite > mods by priority > game Data). One `read_dir` per origin.
+/// highest-priority origin wins (overwrite > mods by priority > game Data).
 pub fn plugin_files(loose: &[LooseOrigin]) -> HashMap<String, (PathBuf, String)> {
-    let mut best: HashMap<String, (PathBuf, String, i32)> = HashMap::new();
-    for o in loose {
-        let Ok(rd) = std::fs::read_dir(&o.root) else {
-            continue;
-        };
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            let low = name.to_ascii_lowercase();
-            let plugin = [".esm", ".esp", ".esl"].iter().any(|x| low.ends_with(x));
-            // Note IW: follow links like the loose walk does; a broken link or a folder link is not a file.
-            if !plugin || !std::fs::metadata(e.path()).is_ok_and(|m| m.is_file()) {
-                continue;
-            }
-            if best.get(&low).is_none_or(|b| o.priority > b.2) {
-                best.insert(low, (e.path(), name, o.priority));
-            }
-        }
-    }
-    best.into_iter().map(|(k, (p, n, _))| (k, (p, n))).collect()
+    top_level_files(loose, &[".esm", ".esp", ".esl"], |_, _| {})
+        .into_iter()
+        .map(|(k, (p, n, _))| (k, (p, n)))
+        .collect()
 }
 
 /// (base, mask) of each plugin's own FormIDs, in load order (ruling R2): full `LL << 24` / 0xFFFFFF with LL = the
@@ -180,6 +165,10 @@ pub fn scan_plugins(
         })
         .collect();
     st.cached = active.len() - work.len();
+    // The NIF winners are already the new ones: a kill during the reads must not leave the old record winners.
+    if !work.is_empty() {
+        store.unload_plugins()?;
+    }
     for (k, chunk) in work.chunks(CHUNK).enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(ScanError::Cancelled);

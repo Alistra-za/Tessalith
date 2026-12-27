@@ -905,7 +905,7 @@ Packs the `.dds` files under `textures\` of a folder (normally your export folde
 |---|---|
 | `<FOLDER>` | The folder to pack. |
 | `--out <dir>` | Where the archives go. Required. |
-| `--name <name>` | The base name of the archives. Default: the folder's name. Leave out `.bsa` or `.ba2`; a name ending in ` - Textures` is refused. |
+| `--name <name>` | The base name of the archives. Default: the folder's name. Leave out `.bsa` or `.ba2`; a name ending in ` - Textures`, or longer than 240 characters, is refused. |
 | `--max-size <size>` | The largest archive, in bytes or with `K`, `M` or `G`, and a decimal works with a suffix (`1.5G`, `1900M`). A value above the default and up to 2 GiB (`2G`) means the default; more is refused. Default: 2115271393 (1.97 GiB). The limit counts the archive's own bytes. <!-- D:IK4 --> |
 | `--keep-main-bsa-free` | Never write `<Name>.bsa`, so you can keep it for meshes and scripts. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
@@ -989,7 +989,7 @@ Packs a folder of any files (meshes, textures, sounds, scripts, interface) into 
 |---|---|
 | `<FOLDER>` | The folder to pack. Its sub-folders become the archives' folders, so put `meshes`, `textures` and the rest directly in it. |
 | `--out <dir>` | Where the archives go. Required. |
-| `--name <name>` | The base name of the archives. Default: the folder's name. Leave out `.bsa` or `.ba2`; a name ending in ` - Textures` is refused. |
+| `--name <name>` | The base name of the archives, by the rules of [sdc pack](#sdc-pack). Default: the folder's name. |
 | `--max-size <size>` | The largest archive, written as for `sdc pack` (`1.5G`, `1900M`, `2G` for the default). Default: 2115271393 (1.97 GiB). A file Create would pack that can't fit on its own in an empty archive (the archive's overhead counts) stops the run (exit 2); the message gives `--max-size <k>K`, a size in KiB that fits, or `--exclude` for the file. <!-- D:IM6 --> |
 | `--uncompressed` | Store every file as it is instead of LZ4. |
 | `--loader-plugin` | Also write a blank `<Name>.esp` (a light plugin) that loads the archives. |
@@ -1099,7 +1099,7 @@ A shape without vertex colours has no `_c`. To give it some, add an array of one
 
 Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose vertices are unchanged. Move vertices, UVs and weights in a 3D editor. <!-- D:KR5 -->
 
-The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place, and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes. <!-- D:KR2 -->
+The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place (with the rotation of the top node, which the game leaves out), and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes. <!-- D:KR2 -->
 
 ### Draw a mesh
 
@@ -1214,7 +1214,7 @@ Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled befor
 
 ### What it can't do
 
-Move vertices, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them. Doors, collision and converted meshes it makes were checked against the game's own files, not in the game itself. Try yours in the game before you release it.
+Move vertices, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them. I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
 
 ## Cubemaps from the command line
 
