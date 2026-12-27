@@ -149,23 +149,17 @@ impl OtherClaims {
     /// found under it (`paths`, the entries a question, hold, move or removal would act on) is the same file as a
     /// peer's output under another spelling, or could not be compared with one.
     pub fn protect_at(&self, name: &str, paths: &[PathBuf]) -> Option<Kept> {
-        let listed = self.records(name);
-        if !listed.is_empty() {
-            return Some(Kept::Listed(listed.to_vec()));
-        }
-        if !self.complete {
-            return Some(Kept::Unchecked);
-        }
+        let mut matched = self.records(name).to_vec();
         let key = name.to_ascii_lowercase();
         let mut others = self
             .identities
             .iter()
             .filter(|(k, ..)| *k != key)
             .peekable();
-        others.peek()?;
         let mut ours = Vec::with_capacity(paths.len());
         let mut unchecked = false;
-        for path in paths {
+        let looked: &[PathBuf] = if others.peek().is_some() { paths } else { &[] };
+        for path in looked {
             match self.lookup.identity(path) {
                 Identity::File(id) => ours.push(id),
                 Identity::Unknown => unchecked = true,
@@ -173,11 +167,7 @@ impl OtherClaims {
                 Identity::Missing | Identity::NotAFile => {}
             }
         }
-        if ours.is_empty() {
-            return unchecked.then_some(Kept::Unchecked);
-        }
-        let mut matched: Vec<String> = Vec::new();
-        for (_, theirs, record) in others {
+        for (_, theirs, record) in others.filter(|_| !ours.is_empty()) {
             match theirs {
                 Identity::File(id) if ours.contains(id) => matched.push(record.clone()),
                 Identity::Unknown => unchecked = true,
@@ -188,7 +178,7 @@ impl OtherClaims {
             matched.sort();
             matched.dedup();
             Some(Kept::Listed(matched))
-        } else if unchecked {
+        } else if unchecked || !self.complete {
             Some(Kept::Unchecked)
         } else {
             None
@@ -500,6 +490,46 @@ pub(crate) fn tuple_of(bytes: &[u8]) -> Tuple {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// L203: a peer that lists another name of the same file is named beside the one that lists this name, and is
+    /// named when the peer scan is incomplete.
+    #[test]
+    #[cfg(windows)]
+    fn every_peer_that_owns_a_file_is_named() {
+        let d = tempfile::tempdir().unwrap();
+        let (ours, alias) = (d.path().join("X.bsa"), d.path().join("Y.bsa"));
+        std::fs::write(&ours, b"x").unwrap();
+        std::fs::hard_link(&ours, &alias).unwrap();
+        let lookup = Lookup {
+            #[cfg(feature = "fault-inject")]
+            identity_as: Vec::new(),
+        };
+        let mut claims = OtherClaims {
+            by_output: HashMap::new(),
+            identities: vec![(
+                "y.bsa".into(),
+                lookup.identity(&alias),
+                "pack-y.json".into(),
+            )],
+            dest: d.path().to_path_buf(),
+            lookup,
+            unreadable: Vec::new(),
+            complete: false,
+        };
+        let named = |c: &OtherClaims| c.protect("X.bsa").map(|k| k.reason());
+        assert_eq!(
+            named(&claims).as_deref(),
+            Some("also listed by pack-y.json")
+        );
+        claims.complete = true;
+        claims
+            .by_output
+            .insert("x.bsa".into(), vec!["pack-z.json".into()]);
+        assert_eq!(
+            named(&claims).as_deref(),
+            Some("also listed by pack-y.json, pack-z.json")
+        );
+    }
 
     #[test]
     #[cfg(windows)]

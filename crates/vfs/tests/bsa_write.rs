@@ -380,8 +380,9 @@ fn names_checked() {
     let e = lz4("textures\\a.dds", 5, 9);
     let mut t = Tally::default();
     t.add(e.clone()).unwrap();
-    assert_eq!(t.len_with(&e), Err(NameError::Duplicate));
-    assert_eq!(t.add(e), Err(NameError::Duplicate));
+    let twice = NameError::Duplicate("textures\\a.dds".into());
+    assert_eq!(t.len_with(&e), Err(twice.clone()));
+    assert_eq!(t.add(e), Err(twice));
     assert_eq!(t.file_count(), 1);
 }
 

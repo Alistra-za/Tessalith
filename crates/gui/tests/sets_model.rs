@@ -6734,3 +6734,209 @@ fn a_loop_of_shares_gives_each_borrower_its_own_file() {
         );
     }
 }
+
+/// Duplicates the normal of `a` into the set of `b/<set>.png` and returns that set's normal.
+fn duplicate_normal(m: &mut sdc_gui::model::AppModel, src: &str, set: &str) -> Option<SlotFill> {
+    accept_drop(m, src, set, DropChoice::Duplicate).unwrap();
+    idle(m);
+    view(&set_views(m), set)
+        .slots
+        .get(&SlotKind::Normal)
+        .cloned()
+}
+
+fn own_fill(item: &str) -> Option<SlotFill> {
+    Some(SlotFill::Own { item: item.into() })
+}
+
+/// Note RU2: an `[inputs]` name is spoken for however it is spelled, also while its file is away.
+#[test]
+fn a_duplicate_takes_no_input_name_however_it_is_spelled() {
+    for (set, name, copy) in [
+        ("b/gold", "./a/gold_n.png", "a/gold-2_n.tga"),
+        ("b/gold.v2", "a/gold.v2_n", "a/gold.v2-2_n.tga"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let diffuse = format!("{set}.png");
+        let toml = format!("[inputs.\"a/gone.png\"]\nas = \"{name}\"\n");
+        let files = ["a/iron.png", "a/iron_n.tga", &diffuse];
+        let mut m = textures_fixture(d.path(), &files, &toml);
+        let got = duplicate_normal(&mut m, "a/iron_n.tga", set);
+        assert_eq!(got, own_fill(copy), "{name}");
+    }
+}
+
+/// Note RU2: a hand-written `remove` line speaks for its name, so the copy takes another and the line stays.
+#[test]
+fn a_duplicate_takes_no_name_a_remove_line_covers() {
+    let d = tempfile::tempdir().unwrap();
+    // `a/gold_n.png` is out of every set by its exact name, so only the `remove` line speaks for `a/gold_n.tga`.
+    let files = ["a/iron.png", "a/iron_n.tga", "a/gold_n.png", "b/gold.png"];
+    let mut m = textures_fixture(d.path(), &files, "");
+    let doc = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let own = "[project]\nno_set = [\"a/gold_n.png\"]\n\n\
+               [[sets]]\nid = \"b/gold\"\nremove = [\"a/gold_n\"]\n";
+    std::fs::write(&doc, own).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let got = duplicate_normal(&mut m, "a/iron_n.tga", "b/gold");
+    assert_eq!(got, own_fill("a/gold-2_n.tga"));
+    m.save().unwrap();
+    let saved = std::fs::read_to_string(&doc).unwrap();
+    assert!(saved.contains("remove = [\"a/gold_n\"]"), "{saved}");
+}
+
+/// Note RU2: two files that the plan leaves out for one output still have it.
+#[test]
+fn a_duplicate_takes_no_output_two_left_out_files_share() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/iron.png",
+        "a/iron_n.png",
+        "a/gold_n.tga",
+        "a/gold_normal.png",
+        "b/gold.png",
+    ];
+    let mut m = textures_fixture(d.path(), &files, "");
+    assert!(m.item("a/gold_n.tga").unwrap().job.is_none(), "premise");
+    accept_drop(&mut m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    assert!(m.item("a/gold-2_n.png").is_some_and(|i| i.job.is_some()));
+    assert!(m.item("a/gold_n.png").is_none());
+}
+
+/// Note RU2: `a/gold-2_n` would make a set `a/gold-2` that the lone detail map joins, and its saved rename would fail.
+#[test]
+fn a_duplicate_takes_no_name_that_empties_a_renamed_set() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/iron.png",
+        "a/iron_n.png",
+        "b/gold.png",
+        "a/gold-2_detail.png",
+    ];
+    let toml = "[files.\"a/gold_n.png\"]\nsubtype = \"normal\"\n\
+                [files.\"a/gold-2_detail.png\"]\nsubtype = \"normal\"\n";
+    let mut m = textures_fixture(d.path(), &files, toml);
+    m.edit_docs("rename", None, true, |_, s| {
+        s.rename_set("a/gold-2_detail", "a/tin")
+    });
+    idle(&mut m);
+    assert_eq!(
+        view(&set_views(&m), "a/tin").members,
+        ["a/gold-2_detail.png"],
+        "premise"
+    );
+    let got = duplicate_normal(&mut m, "a/iron_n.png", "b/gold");
+    assert_eq!(got, own_fill("a/gold-3_n.png"));
+    assert_eq!(
+        view(&set_views(&m), "a/tin").members,
+        ["a/gold-2_detail.png"]
+    );
+}
+
+/// `steel_b.png` is read as the backlight map of `steel`, so a diffuse copied into `armor/steel_b` keeps its own name.
+#[test]
+fn a_duplicate_into_a_set_named_like_a_map_stays_a_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["armor/wall.png", "other/iron.png"];
+    let mut m = textures_fixture(d.path(), &files, "");
+    m.rename_set("armor/wall", "armor/steel_b").unwrap();
+    idle(&mut m);
+    accept_drop(
+        &mut m,
+        "other/iron.png",
+        "armor/steel_b",
+        DropChoice::Duplicate,
+    )
+    .unwrap();
+    idle(&mut m);
+    let views = set_views(&m);
+    let got = view(&views, "armor/steel_b").slots.get(&SlotKind::Diffuse);
+    assert_eq!(got.cloned(), own_fill("other/iron-2.png"));
+}
+
+/// Note JN4 (B2-12): an input name removed or given since the last plan changes which set a file is in.
+#[test]
+fn a_clear_after_a_failed_plan_reads_a_changed_input_name() {
+    for (before, after, lender) in [
+        (Some("a/rock01_n.png"), None, "a/rock02"),
+        (None, Some("a/rock01_n.png"), "a/rock01"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            "a/leaf.png",
+            "a/rock01.png",
+            "a/rock02.png",
+            "a/rock02_n.png",
+            "a/x_n.png",
+        ];
+        let toml = before.map_or(String::new(), |n| {
+            format!("[inputs.\"a/x_n.png\"]\nas = \"{n}\"\n")
+        });
+        let mut m = textures_fixture(d.path(), &files, &toml);
+        m.edit_docs("chain", None, true, |_, s| {
+            s.set_borrow("a/leaf", 2, Some("a/rock01"));
+            s.set_borrow("a/rock01", 2, Some("a/rock02"));
+        });
+        idle(&mut m);
+        m.hold_plan_results = true;
+        m.edit_docs("name", None, true, |p, _| p.set_read_as("a/x_n.png", after));
+        fail_the_plan(&mut m);
+        m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
+            .unwrap();
+        let leaf = borrow_of(&m, "a/leaf", 2);
+        assert_eq!(leaf.as_deref(), Some(lender), "{after:?}");
+    }
+}
+
+/// The names are compared whole: a shorter one is not the longer one it ends.
+#[test]
+fn a_clear_after_a_failed_plan_reads_a_shortened_input_name() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/leaf.png",
+        "a/rock01.png",
+        "a/rock02.png",
+        "a/rock02_n.png",
+        "rock01_n.png",
+    ];
+    let toml = "[inputs.\"rock01_n.png\"]\nas = \"a/rock01_n.png\"\n";
+    let mut m = textures_fixture(d.path(), &files, toml);
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("a/leaf", 2, Some("a/rock01"));
+        s.set_borrow("a/rock01", 2, Some("a/rock02"));
+    });
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.edit_docs("name", None, true, |p, _| {
+        p.set_read_as("rock01_n.png", None)
+    });
+    fail_the_plan(&mut m);
+    m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
+        .unwrap();
+    assert_eq!(borrow_of(&m, "a/leaf", 2).as_deref(), Some("a/rock02"));
+}
+
+/// A dot in the set's name is no extension: `steel.v2_b.png` is read as a backlight map too.
+#[test]
+fn a_duplicate_into_a_dotted_set_named_like_a_map_stays_a_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["armor/wall.png", "other/iron.png"];
+    let mut m = textures_fixture(d.path(), &files, "");
+    m.rename_set("armor/wall", "armor/steel.v2_b").unwrap();
+    idle(&mut m);
+    accept_drop(
+        &mut m,
+        "other/iron.png",
+        "armor/steel.v2_b",
+        DropChoice::Duplicate,
+    )
+    .unwrap();
+    idle(&mut m);
+    let views = set_views(&m);
+    let got = view(&views, "armor/steel.v2_b")
+        .slots
+        .get(&SlotKind::Diffuse);
+    assert_eq!(got.cloned(), own_fill("other/iron-2.png"));
+}

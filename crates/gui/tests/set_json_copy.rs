@@ -1929,3 +1929,29 @@ fn undoing_the_copy_clears_its_result_line() {
     );
     assert_eq!(m.status_note, None);
 }
+
+/// The quoted spelling of a PGPatcher setting is in the way of a copy as the nested one is.
+#[test]
+fn an_inline_table_at_a_quoted_key_is_in_the_way() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = three_sets(d.path());
+    m.edit_docs("seed", None, false, |_, s| {
+        s.set_value(LEAF, "glint.screen_space_scale", Some(json!(1.0)));
+    });
+    m.save().unwrap();
+    let path = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let nested = "glint.screen_space_scale = 1.0";
+    assert!(text.contains(nested), "premise: {text}");
+    let quoted = "\"glint.screen_space_scale\" = { calibration = 3 }";
+    std::fs::write(&path, text.replace(nested, quoted)).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let rows = [row_of(
+        JsonGroup::Pgp,
+        "glint.screen_space_scale",
+        "Screen-space scale",
+        json!(2.0),
+    )];
+    skipped_everywhere(&mut m, LEAF, &rows, "has a hand-edited value in the way");
+}

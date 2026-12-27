@@ -11,7 +11,7 @@ use crate::pgp::prefix::{
     prefix_is_typed, prefix_of, slot_match_path, slot_suffixes, strip_lead, MATCH_KEYS,
 };
 use crate::pgp::settings::Settings;
-use crate::sets_doc::{DiffuseRecord, SetEntry, SetsDoc, SlotRef, SlotSource, TxstMap};
+use crate::sets_doc::{names_file, DiffuseRecord, SetEntry, SetsDoc, SlotRef, SlotSource, TxstMap};
 use engine::codes::{Code, Warning};
 use engine::config::{Subtype, Target};
 use engine::group::{base_of, split_vocab, VocabRole};
@@ -1542,16 +1542,20 @@ fn is_fuzz_member(key: &str) -> bool {
 /// ends with it, as `input_name_plan` checks), else its key. A refused alias (IN-ALIAS-INVALID) leaves the key.
 fn read_name(m: &AppModel, item: &TextureItem) -> String {
     let alias = m.read_as_of(&item.key).map(|a| a.replace('\\', "/"));
-    let applied = |a: &String| {
-        let (game, a) = (
-            super::rename::lower(super::input_name::no_ext(
-                item.job.as_ref().map_or("", |j| j.game_path.as_str()),
-            )),
-            super::rename::lower(super::input_name::no_ext(a)),
-        );
-        game == a || game.ends_with(&format!("/{a}"))
-    };
-    alias.filter(applied).unwrap_or_else(|| item.key.clone())
+    alias
+        .filter(|a| planned_as(item, a))
+        .unwrap_or_else(|| item.key.clone())
+}
+
+/// Whether the plan on screen reads `item` under the project-relative name `name`.
+fn planned_as(item: &TextureItem, name: &str) -> bool {
+    let (game, name) = (
+        super::rename::lower(super::input_name::no_ext(
+            item.job.as_ref().map_or("", |j| j.game_path.as_str()),
+        )),
+        super::rename::lower(super::input_name::no_ext(name)),
+    );
+    game == name || game.ends_with(&format!("/{name}"))
 }
 
 /// The stem the diffuse's output has when it mirrors its source (DECISIONS N2): the stem of the name it is read as
@@ -2402,16 +2406,21 @@ pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> 
     (!from_files || prefix_is_typed(&v.settings, v.path_match())).then_some(prefix)
 }
 
+/// Whether PBR set `v` writes under `textures\pbr\` (Note RL1, RL2): it writes an entry and no mapping places its files.
+fn takes_prefix(v: &SetView) -> bool {
+    if !v.json || v.txst.is_some() {
+        return false;
+    }
+    let derived = v.derived_match.as_deref().unwrap_or("");
+    let txst = v.cs_block(super::cs_pbr::Kind::Txst);
+    !(txst.is_some_and(|b| b.statics == super::cs_pbr::Statics::Never)
+        || crate::pgp::prefix::matches_nothing(&v.settings, derived))
+}
+
 /// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked
 /// (Note RL2): a scan that ends must not move files.
 fn set_prefix(v: &mut SetView) {
-    let derived = v.derived_match.as_deref().unwrap_or("");
-    let no_entry = |v: &SetView| {
-        let txst = v.cs_block(super::cs_pbr::Kind::Txst);
-        txst.is_some_and(|b| b.statics == super::cs_pbr::Statics::Never)
-            || crate::pgp::prefix::matches_nothing(&v.settings, derived)
-    };
-    v.own_prefix = v.pbr || (v.json && v.txst.is_none() && v.output_name.is_none() && !no_entry(v));
+    v.own_prefix = v.pbr || (v.output_name.is_none() && takes_prefix(v));
     let prefix = prefix_of(&v.settings, v.path_match());
     v.prefix_error = prefix.as_ref().err().map(|e| e.0.clone());
     v.prefix = prefix.ok();
@@ -2593,6 +2602,11 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             scope.contains(&v.key) || rebuild.contains(&fold_id(&v.id))
         })
         .collect();
+    // A small scope can reach a long chain of borrowers.
+    if affected.len() > 32 {
+        *views = build_views(m);
+        return;
+    }
     let mut rebuilt = vec![];
     let by_key = ItemsByKey::new(&m.items);
     let mut lent = Lent::new();
@@ -2782,23 +2796,32 @@ pub(super) fn plan_outputs(
     ENGINE_INPUT_BUILDS.with(|c| c.set(c.get() + 1));
     let edits = membership_edits(m.sets_doc.as_ref());
     let mut paths = BTreeMap::new();
-    // F3b D2: a set's `output_name` on any target; on CS a PBR set's prefix names its outputs instead.
-    let mut named = output_name_paths(m, views);
+    let cs = m.target == Target::Cs;
+    // F3b D2: a set's `output_name` on any target. On CS they are compared with the candidates (`add_stored_names`).
+    let mut named = if cs {
+        vec![]
+    } else {
+        output_name_paths(m, views)
+    };
     let record = super::txst_map::record_outputs(m, views);
-    if m.target != Target::Cs && record.is_empty() {
+    if !cs && record.is_empty() {
         paths.extend(named);
         return (edits, paths);
     }
     // Note HG (agent ruling, overrides the brief's insertion order): a record path beats every other path for its
     // key *before* the duplicate checks, so a name a record replaced reserves nothing. The checks below then run on
     // final paths, on every target, and a record path that loses one leaves its file on its default path.
-    let cs = m.target == Target::Cs;
     let rec_keys: BTreeSet<OutputKey> = record.iter().map(|(_, k, _, _)| k.clone()).collect();
     named.retain(|(k, _)| !rec_keys.contains(k));
     let mut candidates = if cs {
         output_candidates(m, views)
     } else {
         vec![]
+    };
+    let stored = if cs {
+        add_stored_names(m, views, &mut candidates)
+    } else {
+        BTreeSet::new()
     };
     candidates.retain(|(_, k, _)| !rec_keys.contains(k));
     // Mirrored outputs: textures with no explicit path, now or in the plan on screen, write their job key. An owned
@@ -2844,13 +2867,15 @@ pub(super) fn plan_outputs(
         // both as IN-DUPLICATE, the sets would stop being PBR sets, the paths would vanish, and the two-pass planning
         // would flip between two plans.)
         if seen.insert(rel.to_string_lossy().replace('\\', "/").to_lowercase()) {
-            if !owner.is_empty() {
+            // A stored name's file keeps its source's game folder, except where it moves under `textures\pbr\` (SA2).
+            let as_named = stored.contains(&key);
+            if !owner.is_empty() && (!as_named || rel.starts_with("textures/pbr")) {
                 if let Some(game) = game_paths.as_deref_mut() {
                     game.insert(key.clone(), rel.clone());
                 }
                 if let Some(own) = prefixed
                     .as_deref_mut()
-                    .filter(|_| no_albedo.contains(&*owner))
+                    .filter(|_| !as_named && no_albedo.contains(&*owner))
                 {
                     own.insert(key.clone());
                 }
@@ -2875,6 +2900,32 @@ pub(super) fn plan_outputs(
 /// suffix, the new base name. A PBR albedo set on CS is left out (its prefix and `rename` name its outputs), and
 /// so is a name `check_output_name` refuses (a hand edit).
 pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, PathBuf)> {
+    let all = stored_names(m, views).into_iter();
+    all.map(|(_, key, path)| (key, path)).collect()
+}
+
+/// Add the `output_name` requests to the CS candidates, in display order, so that two outputs at one path are seen
+/// whoever asks for it. A set with a stored name names its own files, whoever else uses them. Returns their keys.
+pub(super) fn add_stored_names(
+    m: &AppModel,
+    views: &[SetView],
+    candidates: &mut Vec<(String, OutputKey, PathBuf)>,
+) -> BTreeSet<OutputKey> {
+    let named = stored_names(m, views);
+    let keys: BTreeSet<OutputKey> = named.iter().map(|(_, k, _)| k.clone()).collect();
+    if !named.is_empty() {
+        candidates.retain(|(_, k, _)| !keys.contains(k));
+        candidates.extend(named);
+        let order: HashMap<&str, usize> = (views.iter().enumerate().rev())
+            .map(|(n, v)| (v.id.as_str(), n))
+            .collect();
+        candidates.sort_by_key(|(o, _, _)| order.get(o.as_str()).copied());
+    }
+    keys
+}
+
+/// `output_name_paths`, each with the id of the set whose name it is.
+fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let mut out = vec![];
     // Once per pass: the identity the engine accepts for every file.
@@ -2898,6 +2949,9 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
         if m.renames_outputs(v) {
             continue;
         }
+        // A PBR set's files lie where they lie without the name (SA2); its plain diffuse stays where the mesh has it (RL9).
+        let pbr_folder = m.target == Target::Cs && takes_prefix(v);
+        let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item);
         for key in &v.members {
             let Some(item) = m.item(key) else { continue };
             if item.job.is_none() || item.job_key.is_empty() {
@@ -2915,7 +2969,18 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
                 continue;
             };
             let prefix = prefix.get_or_insert_with(|| m.plan_prefix());
-            out.push((k, super::export_rel_in(prefix, &rel)));
+            let mut at = super::export_rel_in(prefix, &rel);
+            if let Some(prefix) = v.prefix.as_deref().filter(|_| pbr_folder) {
+                if let (Some(file), true) = (at.file_name(), diffuse != Some(key.as_str())) {
+                    let to = output_rel(prefix, "").with_file_name(file);
+                    // One place in two spellings keeps the file's: the record of an earlier export holds that one.
+                    let low = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+                    if low(&to) != low(&at) {
+                        at = to;
+                    }
+                }
+            }
+            out.push((v.id.clone(), k, at));
         }
     }
     out
@@ -3290,9 +3355,13 @@ pub(crate) mod linear {
         let (edits, _) = super::engine_inputs(m);
         let mut paths = BTreeMap::new();
         let views = views(m);
-        let mut named = output_name_paths(m, &views);
-        let record = super::super::txst_map::record_paths(m, &views);
         let cs = m.target == Target::Cs;
+        let mut named = if cs {
+            vec![]
+        } else {
+            output_name_paths(m, &views)
+        };
+        let record = super::super::txst_map::record_paths(m, &views);
         if !cs && record.is_empty() {
             paths.extend(named);
             return (edits, paths);
@@ -3303,6 +3372,9 @@ pub(crate) mod linear {
         } else {
             vec![]
         };
+        if cs {
+            super::add_stored_names(m, &views, &mut candidates);
+        }
         candidates.retain(|(_, k, _)| !record.iter().any(|(r, _)| r == k));
         let explicit = |k: &OutputKey| {
             candidates.iter().any(|(_, c, _)| c == k)
@@ -4363,18 +4435,43 @@ impl AppModel {
         };
         let entry = entry_of(&entries, &v.id);
         let own_name = entry.and_then(|e| e.renamed_from.as_ref()).unwrap_or(&v.id);
+        // The names the files are read as now. An `[inputs]` edit moves a file to another set with no membership edit.
+        let named = DefaultOutputs::new(self);
+        let read = |i: &TextureItem| {
+            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
+            file.map_or_else(
+                || i.key.clone(),
+                |f| f.rel.to_string_lossy().replace('\\', "/"),
+            )
+        };
         let automatic = |i: &TextureItem| {
-            let read = read_name(self, i);
+            let read = read(i);
             let bare = super::input_name::no_ext(&read);
             let stem = bare.rsplit('/').next().unwrap_or(bare);
             let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
             same_id(&bare[..bare.len() - tail.len()], own_name)
         };
-        let in_set = |i: &TextureItem| match said(&now, &i.key) {
-            e if e == said(&self.landed_membership, &i.key) => v.members.contains(&i.key),
-            Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
-            Some(_) => false,
-            None => automatic(i),
+        // The whole game path of the name now, against the landed one: a shorter name can end a longer one.
+        let same_name = |i: &TextureItem| {
+            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
+            let (Some(job), Some(f)) = (i.job.as_ref(), file) else {
+                return true;
+            };
+            let unaliased = f.game_path.is_empty();
+            let at = unaliased.then(|| engine::discover::game_path(&f.path, &f.rel));
+            let at = at.as_deref().unwrap_or(&f.game_path);
+            super::rename::lower(at) == super::rename::lower(&job.game_path)
+        };
+        let in_set = |i: &TextureItem| {
+            let said_now = said(&now, &i.key);
+            let as_landed = said_now == said(&self.landed_membership, &i.key)
+                && (said_now.is_some() || same_name(i));
+            match said_now {
+                _ if as_landed => v.members.contains(&i.key),
+                Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
+                Some(_) => false,
+                None => automatic(i),
+            }
         };
         (self.items.iter())
             .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
@@ -5116,9 +5213,14 @@ impl AppModel {
     /// and neither document may say anything about it: no `[files]` or `no_set` key names it, `[inputs]` has it on
     /// neither side, and no saved rename gives its set's id to another set (the engine refuses that rename).
     fn name_is_free(&self, root: &Path, key: &str, taken: &HashSet<String>) -> bool {
-        let bare = |p: &str| super::rename::lower(super::input_name::no_ext(p));
         let aliased = |(k, a): (&String, &engine::presets::ReadAs)| {
-            path_key_matches(k, key) || bare(&a.path) == bare(key)
+            // As the engine reads the name: without `./`, and only an input extension is one (`gold.v2_n`).
+            let to = engine::discover::read_as_name(&a.path, &a.path).unwrap_or_default();
+            let cut = match to.rsplit_once('.') {
+                Some((s, e)) if engine::discover::is_input_ext(&e.to_ascii_lowercase()) => s,
+                _ => &to,
+            };
+            path_key_matches(k, key) || path_key_matches(cut, key)
         };
         let spoken_for = self.project.as_ref().is_some_and(|p| {
             !p.matching_file_keys(key).is_empty() || p.read_as_all().iter().any(aliased)
@@ -5127,24 +5229,36 @@ impl AppModel {
             let (sets, _) = engine::group::group_sets_with(&[f], &self.suffix_aliases);
             Some(set_id(self.sets_root.as_deref()?, &sets.first()?.key))
         });
+        // Also: a lone detail or wet map would join the set this file makes, and its saved rename would fail.
         let renamed_to = |e: &SetEntry| {
-            e.renamed_from.is_some() && id.as_ref().is_some_and(|id| same_id(id, &e.id))
+            let (Some(from), Some(id)) = (&e.renamed_from, &id) else {
+                return false;
+            };
+            let stem = from.rsplit('/').next().unwrap_or(from);
+            let tail = member_tail(stem, Tails::Skin, &self.suffix_aliases);
+            same_id(id, &e.id) || !tail.is_empty() && same_id(id, &from[..from.len() - tail.len()])
         };
+        // `add_member` would rewrite the line instead of adding the file to the set.
+        let removed = |e: &SetEntry| e.remove.iter().any(|f| names_file(f, key));
         let doc = self.sets_doc.as_ref();
         !root.join(key).exists()
             && !self.mirror_key(key).is_some_and(|o| taken.contains(&o))
             && !spoken_for
             && !self.is_no_set(key)
-            && !doc.is_some_and(|d| d.entries().iter().any(renamed_to))
+            && !doc.is_some_and(|d| d.entries().iter().any(|e| renamed_to(e) || removed(e)))
     }
 
     /// Note RU2: the outputs a new file must not write: each file's own, in the last plan and by its name, also when the
-    /// file failed (the engine counts it as a duplicate all the same). A file in no set, `leaving` (it goes to no set in
-    /// the same step) and a DDS that isn't converted write none.
+    /// file failed or the plan left it out (two files at one output write none, but a third would join them). A file in no
+    /// set, `leaving` (it goes to no set in the same step) and a DDS that isn't converted write none.
     fn outputs_taken(&self, leaving: Option<&str>) -> HashSet<String> {
         let named = DefaultOutputs::new(self);
         let writers = (self.items.iter())
-            .filter(|i| writes_own_output(i) || matches!(i.status, ItemStatus::Failed(_)))
+            .filter(|i| match i.status {
+                ItemStatus::Failed(_) => true,
+                ItemStatus::Skipped(_) if i.kind == ItemKind::Image => true,
+                _ => writes_own_output(i),
+            })
             .filter(|i| Some(i.key.as_str()) != leaving && !self.is_no_set(&i.key));
         let mut taken: HashSet<String> = writers
             .flat_map(|i| {
@@ -5204,7 +5318,14 @@ impl AppModel {
             .unwrap_or_default();
         let tails = if joined { Tails::Skin } else { Tails::Plain };
         let tail = member_tail(&stem, tails, &self.suffix_aliases).to_string(); // e.g. "_roughness"
-        let set_base = set.rsplit('/').next().unwrap_or(set).to_string();
+        let mut set_base = set.rsplit('/').next().unwrap_or(set).to_string();
+        // `steel_b.png` reads as the backlight map of `steel`: a diffuse then keeps its own name (RU1).
+        if tail.is_empty()
+            && !member_tail(&set_base, Tails::Skin, &self.suffix_aliases).is_empty()
+            && !split_vocab(&set_base).is_some_and(|(_, v)| v.role == VocabRole::Colour)
+        {
+            set_base = stem.to_string();
+        }
         let dir = src
             .parent()
             .ok_or("the source has no folder")?

@@ -30,7 +30,7 @@ pub enum UnsafeName {
     Trailing,
     #[error("{0} is a Windows device name")]
     Device(String),
-    #[error("a part longer than 255 characters")]
+    #[error("a part longer than 255 UTF-16 units (some characters take two)")]
     TooLong,
 }
 
@@ -1111,5 +1111,17 @@ impl Tree {
             cur = at;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    /// L126: Windows counts UTF-16 units, so 128 characters can be over.
+    #[test]
+    fn the_part_limit_is_said_in_the_units_it_is_counted_in() {
+        let e = safe_rel("textures", &"\u{1f600}".repeat(128)).unwrap_err();
+        assert!(e.to_string().contains("255 UTF-16 units"), "{e}");
     }
 }

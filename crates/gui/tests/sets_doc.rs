@@ -1450,3 +1450,208 @@ fn a_table_without_a_name_keeps_what_it_holds() {
     s.save(false).unwrap();
     assert!(!SetsDoc::open(&file).read_only());
 }
+
+/// PX16 reads `slot02` as slot 2, so what clears or moves slot 2 finds that spelling too.
+#[test]
+fn a_zero_padded_slot_name_is_written_as_the_slot_it_reads_as() {
+    let text = "[[sets]]\nid = \"a\"\nlock = [\"slot02\"]\nno_fill = [\"slot02\"]\nborrow = { slot02 = \"b\" }\n";
+    let (_d, mut s) = doc(Some(text));
+    s.set_lock("a", 2, false);
+    s.set_no_fill("a", 2, false);
+    s.retarget_slot_borrows("b", 2, "c");
+    let e = s.entries()[0].clone();
+    assert!(e.lock.is_empty() && e.no_fill.is_empty(), "{}", s.text());
+    assert_eq!(
+        e.borrow.get(&2).map(String::as_str),
+        Some("c"),
+        "{}",
+        s.text()
+    );
+    s.set_borrow("a", 2, None);
+    assert!(s.entries()[0].borrow.is_empty(), "{}", s.text());
+}
+
+/// PX16 reads a quoted dotted key as the setting, so Reset and an edit write that key, not only a `glint` table.
+#[test]
+fn a_quoted_dotted_key_is_reset_and_edited() {
+    const KEY: &str = "glint.screen_space_scale";
+    let text = "[[sets]]\nid = \"a\"\nglint.density_randomization = 2\n\"glint.screen_space_scale\" = 5 # mine\n";
+    let (_d, mut s) = doc(Some(text));
+    s.set_value("a", KEY, Some(json!(7)));
+    assert_eq!(s.entries()[0].settings[KEY], json!(7), "{}", s.text());
+    assert!(
+        s.text().contains("\"glint.screen_space_scale\" = 7 # mine"),
+        "{}",
+        s.text()
+    );
+    s.set_value("a", KEY, None);
+    let settings = s.entries()[0].settings.clone();
+    assert!(!settings.contains_key(KEY), "{}", s.text());
+    assert_eq!(settings["glint.density_randomization"], json!(2));
+}
+
+/// PX16 reads a quoted dotted key only for a PGPatcher setting: skin and CS block fields are read nested.
+#[test]
+fn a_quoted_key_no_reader_takes_is_left_alone() {
+    use sdc_gui::model::cs_pbr::Kind;
+    let text = "[[sets]]\nid = \"a\"\n\"skin.Roughness\" = 0.2\nskin.Roughness = 0.5\n\n\
+                [sets.cs_txst]\n\"glintParameters.enabled\" = false # mine\nglintParameters = { enabled = false }\n";
+    let (d, mut s) = doc(Some(text));
+    s.set_value("a", "skin.Roughness", Some(json!(0.7)));
+    s.set_cs_value(
+        "a",
+        Kind::Txst,
+        "glintParameters.enabled",
+        Some(json!(true)),
+    );
+    s.save(false).unwrap();
+    let again = SetsDoc::open(d.path());
+    let e = again.entries()[0].clone();
+    assert_eq!(e.skin["Roughness"], json!(0.7), "{}", again.text());
+    let glint = &e.cs_txst.unwrap().values["glintParameters"];
+    assert_eq!(glint["enabled"], json!(true), "{}", again.text());
+    for kept in [
+        "\"skin.Roughness\" = 0.2",
+        "\"glintParameters.enabled\" = false # mine",
+    ] {
+        assert!(again.text().contains(kept), "{}", again.text());
+    }
+}
+
+/// A write of a setting replaces neither a hand-written table at its quoted key nor one at its nested name.
+#[test]
+fn a_write_replaces_no_table_under_either_spelling() {
+    const KEY: &str = "glint.screen_space_scale";
+    let quoted = "[[sets]]\nid = \"a\"\n\"glint.screen_space_scale\" = { old = 1 }\n";
+    let (_d, s) = doc(Some(quoted));
+    assert!(!s.path_open("a", KEY));
+    let both = "[[sets]]\nid = \"a\"\n\"glint.screen_space_scale\" = 5\nglint.screen_space_scale = { old = 1 }\n";
+    let (_d, mut s) = doc(Some(both));
+    assert!(s.path_open("a", KEY));
+    s.set_value("a", KEY, Some(json!(7)));
+    assert!(
+        s.text().contains("screen_space_scale = { old = 1 }"),
+        "{}",
+        s.text()
+    );
+    assert_eq!(s.entries()[0].settings[KEY], json!(7), "{}", s.text());
+    s.set_value("a", KEY, None);
+    assert!(
+        s.text().contains("screen_space_scale = { old = 1 }"),
+        "Reset: {}",
+        s.text()
+    );
+}
+
+/// A borrow or link line that can't be read is the user's: a rename and a borrow edit go by the last one that can.
+#[test]
+fn an_unreadable_slot_line_survives_a_rename_and_a_borrow_edit() {
+    let line = "{ set = \"a/iron\", pack = \"rmaos\", path = \"p\" }";
+    for (good, bad) in [("slot2", "slot02"), ("slot02", "slot2")] {
+        for swap in [false, true] {
+            let pair = |value: &str| {
+                let (g, b) = (
+                    format!("{good} = {value}"),
+                    format!("{bad} = {{ draft = \"keep\" }}"),
+                );
+                if swap {
+                    format!("{{ {b}, {g} }}")
+                } else {
+                    format!("{{ {g}, {b} }}")
+                }
+            };
+            let text = format!(
+                "[[sets]]\nid = \"x\"\nborrow = {}\nslot_links = {}\n",
+                pair("\"a/iron\""),
+                pair(line)
+            );
+            let (_d, mut s) = doc(Some(&text));
+            s.rename_set("a/iron", "a/steel");
+            let e = s.entries()[0].clone();
+            assert_eq!(e.borrow[&2], "a/steel", "{}", s.text());
+            assert!(
+                format!("{:?}", e.slot_links[&2].source).contains("a/steel"),
+                "{}",
+                s.text()
+            );
+            s.set_borrow("x", 2, None);
+            assert!(s.entries()[0].borrow.is_empty(), "{}", s.text());
+            assert_eq!(
+                s.text().matches("draft = \"keep\"").count(),
+                2,
+                "{}",
+                s.text()
+            );
+            s.set_borrow("x", 2, Some("a/tin"));
+            assert_eq!(s.entries()[0].borrow[&2], "a/tin", "{}", s.text());
+            assert_eq!(
+                s.text().matches("draft = \"keep\"").count(),
+                2,
+                "{}",
+                s.text()
+            );
+        }
+    }
+}
+
+/// The block takes a setting over and gives it back: a table the user wrote at the key is never written over.
+#[test]
+fn a_cs_block_round_trip_writes_over_no_table() {
+    use sdc_gui::model::cs_pbr::Kind;
+    const KEY: &str = "glint.screen_space_scale";
+    const TABLE: &str = "glint.screen_space_scale = { calibration = 3 }";
+    for quoted in ["\"glint.screen_space_scale\" = 5\n", ""] {
+        let (d, mut s) = doc(Some(&format!("[[sets]]\nid = \"a\"\n{quoted}{TABLE}\n")));
+        s.add_cs_block("a", Kind::Txst);
+        assert!(s.text().contains("calibration = 3"), "{}", s.text());
+        s.set_value("a", KEY, Some(json!(6)));
+        assert!(s.text().contains("calibration = 3"), "{}", s.text());
+        s.remove_cs_block("a", Kind::Txst);
+        s.save(false).unwrap();
+        let mut again = SetsDoc::open(d.path());
+        assert!(again.text().contains("calibration = 3"), "{}", again.text());
+        again.set_value("a", KEY, Some(json!(7)));
+        assert!(again.text().contains("calibration = 3"), "{}", again.text());
+        assert_eq!(
+            again.entries()[0].settings[KEY],
+            json!(7),
+            "{}",
+            again.text()
+        );
+    }
+    // A table under both spellings: there is nowhere to write.
+    let text = format!("[[sets]]\nid = \"a\"\n\"{KEY}\" = {{ old = 1 }}\n{TABLE}\n");
+    let (_d, mut s) = doc(Some(&text));
+    s.set_value("a", KEY, Some(json!(7)));
+    assert!(!s.is_dirty(), "{}", s.text());
+    assert_eq!(s.text(), text);
+}
+
+/// A rename changes the lender a slot link names and nothing else of the line.
+#[test]
+fn a_rename_keeps_the_rest_of_a_slot_link() {
+    let line = "{ set = \"a/iron\", pack = \"rmaos\", path = \"p\", draft = \"own\" }";
+    for (good, bad) in [("slot2", "slot02"), ("slot02", "slot2")] {
+        let text = format!(
+            "[[sets]]\nid = \"x\"\nslot_links = {{ {good} = {line}, {bad} = {{ draft = \"keep\" }} }}\n"
+        );
+        let (_d, mut s) = doc(Some(&text));
+        s.rename_set("a/iron", "a/steel");
+        let want = text.replace("a/iron", "a/steel");
+        assert!(
+            s.text().contains(want.lines().nth(2).unwrap()),
+            "{}",
+            s.text()
+        );
+    }
+    let text =
+        "[[sets]]\nid = \"x\"\n\n[sets.slot_links.slot3]\n# mine\nset = \"a/iron\" # lender\n\
+                pack = 'rmaos'\npath = \"p\"\nnote = \"x\"\n";
+    let (_d, mut s) = doc(Some(text));
+    s.rename_set("a/iron", "a/steel");
+    assert!(
+        s.text().contains(&text.replace("a/iron", "a/steel")),
+        "{}",
+        s.text()
+    );
+}
