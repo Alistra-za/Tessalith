@@ -1055,7 +1055,7 @@ impl AppModel {
             .then_some("Planning: the alias was not cleared; try again once the plan has finished.")
     }
 
-    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose automatic id that changes
+    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose automatic id changes with that
     /// (Note SL1) takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2); a set whose
     /// original id already has an entry keeps its entry and references (`split_kept_entries`). False, with nothing
     /// changed, while `sdc.toml` or `sdc-project.toml` is read-only or a plan is pending.

@@ -16,6 +16,7 @@ use crate::pgp::prefix::{
 };
 use crate::project::{without_ext, EntryMove, ProjectDoc};
 use crate::sets_doc::{SetEntry, SetsDoc};
+use engine::discover::is_input_ext;
 use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
 use engine::skeleton::Regrouped;
@@ -182,7 +183,11 @@ impl<'a> EntryIndex<'a> {
 /// The **That's intended** marks on the rows of packed files whose settings move (`moves`) go to the new name: their
 /// subject, and the old names in their sentence.
 fn move_marks(d: &mut SetsDoc, moves: &[EntryMove]) {
-    let stem = |k: &str| without_ext(k).unwrap_or(k).to_string();
+    // Only an input's extension: a set's name can hold a dot.
+    let stem = |k: &str| {
+        let ext_at = without_ext(k).filter(|s| is_input_ext(&k[s.len() + 1..].to_lowercase()));
+        ext_at.unwrap_or(k).to_string()
+    };
     let names: Vec<(String, String)> = moves.iter().map(|m| (stem(&m.from), stem(&m.to))).collect();
     let moved: Vec<_> = d
         .intended()
@@ -1566,6 +1571,29 @@ mod tests {
         let c = closest_first(segment_choices(&list, "armor/steel/shield", 2), "shield");
         assert_eq!(c[0].value, "shield_d");
         assert_eq!(c[1].value, "apron");
+    }
+
+    /// L263: a dot in a set's name is not an extension.
+    #[test]
+    fn a_mark_follows_a_packed_file_with_a_dot_in_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let mut doc = SetsDoc::open(d.path());
+        let key = |file: &str| crate::sets_doc::IntendedKey {
+            code: "PACK-CONFLICT".into(),
+            subject: format!("texture:{file}"),
+            sentence: format!("{file}.dds: kept"),
+        };
+        doc.set_intended(&key("a/rock.v2_rmaos"), true);
+        let entry = |from: &str, to: &str| EntryMove {
+            from: from.into(),
+            to: to.into(),
+            copy: false,
+        };
+        move_marks(
+            &mut doc,
+            &[entry("a/rock.v2_rmaos.dds", "a/stone.v2_rmaos.dds")],
+        );
+        assert_eq!(doc.intended(), [key("a/stone.v2_rmaos")]);
     }
 
     /// Note NW2: two sets returning to one vacant id: the first moves, the second is kept and warned; a set whose
