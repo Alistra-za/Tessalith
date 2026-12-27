@@ -14,13 +14,15 @@ use crate::model::bulk::MenuAction;
 use crate::model::fields::{
     bpp, channel_text, closed_format_label, field_hidden, field_lock, field_view, format_label,
     format_option_lock, landscape_bc1_lock, no_effect_reason, requested_pair, texture_encodings,
-    BC3_STORAGE_LABEL, PARALLAX_HOVER,
+    BC3_STORAGE_LABEL, PARALLAX_HOVER, PLAN_WAIT,
 };
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
 use crate::model::out_size::{human, SizeEst};
-use crate::model::pack_fills::{channel_helpers, channel_roles, fill_rows, FillRow};
+use crate::model::pack_fills::{
+    channel_helpers, channel_roles, fill_fields, fill_rows, has_direct_fill, FillRow,
+};
 use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
     editor_cells, is_json_set, link_only_rows, set_outputs, shows_json_panel, slot_clash_text,
@@ -29,16 +31,16 @@ use crate::model::sets::{
 };
 use crate::model::slot_paths::{path_hints, PathState};
 use crate::model::txst_map::record_fill_blocked;
-use crate::model::AppModel;
+use crate::model::{AppModel, SetTarget};
 use crate::pgp::prefix::{lock_key, pgp_locked};
 use crate::sets_doc::IntendedKey;
 use eframe::egui;
 use engine::config::{AlphaPolicy, ColorTag, Format, RawMap, ResizeMode, ResizeRelativeTo, Target};
 use engine::events::RecipeReport;
 use engine::pack::RecipeKind;
-use engine::policy::ResolvedJob;
+use engine::policy::{Provenance, ResolvedJob};
 use engine::shader::Shader;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Note AN: the caption across a PGPatcher-locked slot card.
@@ -375,16 +377,26 @@ fn mark_button(ui: &mut egui::Ui, model: &AppModel, v: &SetView, p: &Problem) ->
         .then(|| Act::Mark(key.clone(), !p.intended, row))
 }
 
+/// The set `id` as the plan in force knows it. A click that waits for a field to commit asks when it acts: a plan that
+/// lands meanwhile can give the set another key.
+pub(super) fn target_now(model: &AppModel, id: &str) -> Option<SetTarget> {
+    let views = views(model);
+    let v = views.iter().find(|v| engine::sets::same_id(&v.id, id))?;
+    Some(SetTarget::view(v))
+}
+
 /// Review E4: what a status line click asks for, applied after drawing.
 fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
     match act {
         Act::Reason(ReasonGo::Slot(kind)) => {
             // The mesh has no slot rows: the next frame draws them, the reveal and the Assign… focus.
-            let (key, id) = (v.key.clone(), slot_row_id(&v.id, kind).with("assign"));
+            let (set, id) = (v.id.clone(), slot_row_id(&v.id, kind).with("assign"));
             super::navigate(ui.ctx(), model, move |ctx, model| {
+                let Some(target) = target_now(model, &set) else {
+                    return;
+                };
                 model.set_preview_on(false);
-                // Slot reasons come from warnings on a keyed plan set.
-                model.go_to_set(&key, Some(SlotTarget::Slot(kind)));
+                model.go_to_target(target, Some(SlotTarget::Slot(kind)));
                 ctx.data_mut(|d| d.insert_temp(egui::Id::unique(ASSIGN_FOCUS), id));
             });
         }
@@ -393,7 +405,7 @@ fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
             if let Some(code) = p.code.filter(|_| is_hidden(&p, &model.hidden_kinds())) {
                 model.set_kind_hidden(code, false);
             }
-            model.open_set_problems(crate::model::SetTarget::view(v));
+            model.open_set_problems(SetTarget::view(v));
             super::problems::focus_row(ui.ctx(), super::problems::row_id(&p));
         }
         Act::Problems => {
@@ -549,7 +561,7 @@ pub fn draw(
             Act::Fill(k, role, v) => model.set_pack_fill(&k, role, v),
             Act::ChannelHelper(k, c, h) => model.set_channel_helper(&k, c, h.as_deref()),
             Act::AskOriginal(set, n) => model.ask_original_textures(&set, n),
-            Act::Slot(a) => super::slot_commands::run(model, cmds, a),
+            Act::Slot(a) => super::slot_commands::run(model, cmds, drops, a),
             Act::OpenSet(id) => {
                 // The link source owns a planned member output; a key-less view has no members.
                 if let Some(key) = views(model)
@@ -562,22 +574,12 @@ pub fn draw(
             }
             Act::FileDrop(set, slot) => file_drop(model, drops, &set, slot),
             Act::StopSharing(set, item) => {
-                if let Err(why) = model.stop_sharing(&set, &item) {
-                    drops.slot_note = Some(SlotNote {
-                        set,
-                        text: why,
-                        error: true,
-                    });
-                }
+                let done = model.stop_sharing(&set, &item);
+                answer(drops, set, done);
             }
             Act::RemoveMember(set, item) => {
-                if let Err(why) = model.remove_member(&set, &item) {
-                    drops.slot_note = Some(SlotNote {
-                        set,
-                        text: why,
-                        error: true,
-                    });
-                }
+                let done = model.remove_member(&set, &item);
+                answer(drops, set, done);
             }
             a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => status_act(ui, model, v, a),
         }
@@ -623,7 +625,9 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
                     }
                 }
                 (Some(p), _) if v.pbr || model.renames_outputs(v) => {
-                    ui.weak(format!("→ {p}"));
+                    // One long word wrapped at the full row's width from where the arrow stands. Cut, it is whole on hover.
+                    let text = egui::RichText::new(format!("→ {p}")).weak();
+                    ui.add(egui::Label::new(text).truncate());
                 }
                 (Some(_), _) => {}
                 (_, Some(e)) => {
@@ -958,7 +962,21 @@ fn file_drop(model: &mut AppModel, drops: &mut DropState, set: &str, slot: SlotK
     };
 }
 
-/// Item 17: the last file drop's error or note, under the slot cards of the set it was for.
+/// The line under the slot cards after a ✕: why it was refused, or none once it went through.
+fn answer(drops: &mut DropState, set: String, done: Result<(), String>) {
+    match done {
+        Ok(()) => drops.end_note(&set),
+        Err(text) => {
+            drops.slot_note = Some(SlotNote {
+                set,
+                text,
+                error: true,
+            });
+        }
+    }
+}
+
+/// Item 17: the last file drop's error or note, or a refused ✕, under the slot cards of the set it was for.
 fn slot_note(ui: &mut egui::Ui, drops: &DropState, set: &str) {
     if let Some(n) = drops.slot_note.as_ref().filter(|n| n.set == set) {
         if n.error {
@@ -1859,9 +1877,9 @@ fn format_combo(
 ) {
     let current = requested_pair(&job.profile);
     let marked = job.profile.stores_bc3_colour_as_bc1();
-    // Format and Opaque write `sdc.toml`: a read-only one would drop the edit silently.
+    // Note FS1: behind a plan `current` is the format before the edit, so a pick back to it would read as no change.
     let lock = model
-        .toml_read_only_reason()
+        .fix_off()
         .or(field_lock(model.target, &job.profile, "format")
             .or_else(|| model.row_owns(&i.key).format_off)
             .map(str::to_string));
@@ -2679,16 +2697,17 @@ fn cached_helpers(
 }
 
 /// The source picker of one channel: "Source: <file>" or "Source: value", listing the set's greyscale helpers and
-/// "Value". A pick other than the current source becomes `Act::ChannelHelper`.
+/// "Value". A pick other than the current source becomes `Act::ChannelHelper`; it waits for the plan, whose source it is
+/// compared with (Note FS1).
 fn source_picker(
     ui: &mut egui::Ui,
     model: &AppModel,
     packed: &str,
     label: &RoleLabel,
     current: Option<(&str, &str)>,
-    why: Option<&str>,
     acts: &mut Vec<Act>,
 ) -> egui::Response {
+    let off = model.fix_off();
     let channel = model
         .item(packed)
         .and_then(|i| i.job.as_ref()?.pack.as_ref())
@@ -2716,7 +2735,7 @@ fn source_picker(
         )
     });
     let w = if current.is_some() { SOURCE_W } else { VALUE_W };
-    let r = super::helper_panel::combo(ui, ("fill-source", packed, &label.id), painted, w, |ui| {
+    let open = |ui: &mut egui::Ui| {
         let now = current.map(|(k, _)| k);
         let helpers = cached_helpers(ui.ctx(), model, packed);
         // Review I1: only a helper's `helper.fills` can give the channel up; a file the engine does not
@@ -2746,7 +2765,13 @@ fn source_picker(
                 acts.push(Act::ChannelHelper(packed.into(), c as u8, None));
             }
         }
-    });
+    };
+    let r = ui
+        .add_enabled_ui(off.is_none(), |ui| {
+            let id = ("fill-source", packed, &label.id);
+            super::helper_panel::combo(ui, id, painted, w, open)
+        })
+        .inner;
     super::helper_panel::named(&r, egui::Role::ComboBox, &label.source, Some(&shown));
     // Every picker has the whole name on hover; a disabled one says the name, then why it is off (A2-6).
     let name = if current.is_some() {
@@ -2760,7 +2785,7 @@ fn source_picker(
         ui.set_max_width(ui.spacing().tooltip_width);
         ui.label(name);
     });
-    match why {
+    match off {
         Some(why) => r.on_disabled_hover_ui(|ui| {
             ui.set_max_width(ui.spacing().tooltip_width);
             ui.label(format!("{name}\n{why}"));
@@ -2788,6 +2813,38 @@ enum Names {
     Inline,
     /// Right-aligned `NAME_GAP` left of the lines, outside the `Ui`: the caller keeps `names_width`, given here, free.
     Left(f32),
+}
+
+/// The value the channel `role` of the packed output `key` has once the plan that is out lands, where `shown` is the
+/// landed one: what a number typed meanwhile is compared with. `None` where only that plan can tell: a value of the
+/// output's own that counted is gone from the document, or a change for every texture is out.
+fn fill_in_effect(model: &AppModel, key: &str, role: RawMap, shown: u8) -> Option<u8> {
+    let Some(job) = model.item(key).and_then(|i| i.job.as_ref()) else {
+        return Some(shown);
+    };
+    if !model.plan_wait() {
+        return Some(shown);
+    }
+    let name = items::virtual_key(key, job);
+    let was_own = |f: &String| job.provenance.get(f) == Some(&Provenance::ProjectFile);
+    // One from the texture's type or the defaults wins over the output's own inverse, which then doesn't count.
+    let inherited =
+        has_direct_fill(job, role) && !fill_fields(role).next().is_some_and(|f| was_own(&f));
+    let counted = if inherited { 1 } else { 2 };
+    // The channel's own field, which wins, then the one it takes inverted.
+    for (i, field) in fill_fields(role).take(counted).enumerate() {
+        let doc = model.project.as_ref();
+        let v = doc.and_then(|d| d.effective_value(&name, &field)?.as_u64());
+        if let Some(v) = v.and_then(|v| u8::try_from(v).ok()) {
+            return if i == 0 {
+                Some(v)
+            } else {
+                (255 - v == shown).then_some(shown)
+            };
+        }
+    }
+    let gone = fill_fields(role).take(counted).any(|f| was_own(&f));
+    (!gone && !model.plan_behind(&HashSet::new(), key)).then_some(shown)
 }
 
 /// One line per channel that a fill can stand in for (`rows`, `fill_rows` of `key`): its role, the source picker (Note
@@ -2834,7 +2891,7 @@ fn fill_controls(
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
-                    source_picker(ui, model, key, &label, Some((&src, &file)), why, acts);
+                    source_picker(ui, model, key, &label, Some((&src, &file)), acts);
                 });
             }
             FillRow::Value {
@@ -2843,12 +2900,13 @@ fn fill_controls(
                 own_key,
                 off,
             } => {
-                let why_value = why.or(off);
+                let now = fill_in_effect(model, key, role, shown);
+                let why_value = why.or(off).or(now.is_none().then_some(PLAN_WAIT));
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
-                    source_picker(ui, model, key, &label, None, why, acts);
-                    let mut v = shown;
+                    source_picker(ui, model, key, &label, None, acts);
+                    let mut v = now.unwrap_or(shown);
                     // The lines run past the scope that `packed_controls` disables them under, so the box and Reset
                     // each answer for themselves with the reason (a scope's response covers the box, as a DragValue's
                     // `settled_drag` does not hand its own back).
@@ -2856,7 +2914,7 @@ fn fill_controls(
                     let id = egui::Id::unique(("fill-value", key, role));
                     let own_id = egui::UiBuilder::new().scope_id(id);
                     let drag = ui.scope_builder(own_id, |ui| {
-                        if off.is_some() {
+                        if off.is_some() || now.is_none() {
                             ui.disable();
                         }
                         super::number_input::settled_drag(
@@ -2903,7 +2961,7 @@ fn unslotted(
     if v.members.iter().all(|m| shown.contains(&m.as_str())) {
         return;
     }
-    let why = model.toml_read_only_reason();
+    let (why, wait) = (model.toml_read_only_reason(), model.fix_off());
     let members: Vec<&TextureItem> = v.members.iter().filter_map(|m| model.item(m)).collect();
     let mut named: HashMap<&str, usize> = HashMap::new();
     for i in &members {
@@ -2965,13 +3023,15 @@ fn unslotted(
             if let Some(f) = &parallax {
                 ui.horizontal(|ui| {
                     let mut on = f.value.as_bool().unwrap_or(false);
+                    // Note FS1: behind a plan the box still shows the value before the edit.
+                    let off = wait.as_deref().or(f.lock);
                     let r = ui
                         .add_enabled(
-                            f.lock.is_none(),
+                            off.is_none(),
                             egui::Checkbox::new(&mut on, "Enable parallax"),
                         )
                         .on_hover_text(PARALLAX_HOVER)
-                        .on_disabled_hover_text(f.lock.unwrap_or_default());
+                        .on_disabled_hover_text(off.unwrap_or_default());
                     if r.changed() {
                         acts.push(Act::Parallax(item.key.clone(), on));
                     }

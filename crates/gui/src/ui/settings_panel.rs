@@ -90,6 +90,7 @@ impl Surface {
 /// Note HI4: an image's Helper row. `on` is the ticked box before a role is picked, held only in egui temp data (HI5);
 /// `none` is a file the user unticked (`helper.role = "none"`).
 struct HelperTick {
+    id: egui::Id,
     on: bool,
     none: bool,
 }
@@ -749,7 +750,8 @@ struct Pending {
     committed: bool,
 }
 
-/// A slider over `range` that returns a value only when the drag ends (or a click or key press settles it).
+/// A slider over `range` that returns a value only when the drag ends (or a click or key press settles it), and a typed
+/// one when its box is left (Esc keeps the old).
 /// `id` keeps the in-progress value between frames; `name` is the accessible name.
 pub fn commit_slider(
     ui: &mut egui::Ui,
@@ -767,14 +769,28 @@ pub fn commit_slider(
         }
     }
     let mut value = pending.map_or(current, |p| p.value);
-    let mut slider = egui::Slider::new(&mut value, range);
-    // A mixed value shows as text until the user drags; only a drag writes.
-    if mixed && pending.is_none() {
+    // Typing `current` over "mixed" is no change to egui, and still a value for every row.
+    let typed = std::cell::Cell::new(false);
+    // A mixed value shows as text until the user gives one.
+    let unset = mixed && pending.is_none();
+    let mut slider = egui::Slider::new(&mut value, range)
+        .update_while_editing(false)
+        .custom_parser(|s| {
+            let v = super::number_input::parse_number(s);
+            typed.set(unset && v.is_some());
+            v
+        });
+    if unset {
         slider = slider.custom_formatter(|_, _| "— mixed".to_string());
     }
     let r = ui.add(slider);
     r.widget_info(|| egui::WidgetInfo::slider(r.enabled(), f64::from(value), name));
-    if r.changed() {
+    if super::number_input::left_by_esc(ui, id, &r) {
+        pending = pending.filter(|p| p.committed);
+    } else if r.changed() || typed.get() {
+        if typed.get() {
+            super::number_input::text_done(ui, id);
+        }
         pending = Some(Pending {
             value,
             committed: false,
@@ -1627,12 +1643,14 @@ fn least_col(ui: &egui::Ui, cx: &Ctx) -> f32 {
 }
 
 /// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
-// shortcut: the two bake rows and Green direction only; upgrade by naming every row's, with the tests that find a reset by "↺".
+// shortcut: these rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
 pub(super) fn reset_name(field: &str) -> Option<&'static str> {
     match field {
         VARIANCE_BAKE => Some("Reset Variance bake"),
         BAKE_LIMIT => Some("Reset Bake limit"),
         f if f == GREEN_FIELD.0 => Some("Reset Green direction"),
+        "format" => Some("Reset Format"),
+        "subtype" => Some("Reset Texture type"),
         _ => None,
     }
 }
@@ -1823,7 +1841,6 @@ fn helper_role_row(
 /// user unticked says so, with the way back to the guessed role.
 fn helper_tick_row(
     ui: &mut egui::Ui,
-    key: &str,
     t: &HelperTick,
     edit_off: &Option<String>,
     actions: &mut Vec<Action>,
@@ -1834,12 +1851,11 @@ fn helper_tick_row(
         super::helper_panel::helper_tick(ui, t.on, 0, edit_off)
     });
     if r.changed() {
-        let id = super::helper_panel::tick_id(key);
         ui.data_mut(|d| {
             if t.on {
-                d.remove_temp::<bool>(id);
+                d.remove_temp::<bool>(t.id);
             } else {
-                d.insert_temp(id, true);
+                d.insert_temp(t.id, true);
             }
         });
     }
@@ -2030,7 +2046,7 @@ fn first_screen(
                     field_row(ui, cx, f, actions);
                 }
                 if let Some(t) = tick {
-                    helper_tick_row(ui, cx.key, t, &cx.edit_off, actions);
+                    helper_tick_row(ui, t, &cx.edit_off, actions);
                 }
             }
             if let Some(f) = green {
@@ -2977,11 +2993,10 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     // Note HI4 (DY17): any image can be made a helper from its Helper tick, one with no helper suffix too (HI15: one in
     // no set as well). A file the user unticked (`helper.role = "none"`) reads unticked, "set by you".
     let tick = (kind == ItemKind::Image && !compact).then(|| {
-        let on = ui
-            .data(|d| d.get_temp::<bool>(super::helper_panel::tick_id(key)))
-            .unwrap_or(false);
+        let id = super::helper_panel::tick_id(model, key);
         HelperTick {
-            on,
+            id,
+            on: ui.data(|d| d.get_temp(id)).unwrap_or(false),
             none: model
                 .project
                 .as_ref()
@@ -3036,7 +3051,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                             let flow = || takes_flow(model, key);
                             helper_role_row(ui, key, &flow, &edit_off, &mut actions);
                         }
-                        helper_tick_row(ui, key, t, &edit_off, &mut actions);
+                        helper_tick_row(ui, t, &edit_off, &mut actions);
                     });
             }
         }
@@ -3219,7 +3234,8 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             Action::ShowAllInMeshes(t) => model.show_in_meshes = Some(t),
             Action::Reencode(on) => model.set_reencode(&[key.to_string()], on),
             Action::HelperRole(r) => {
-                ui.data_mut(|d| d.remove_temp::<bool>(super::helper_panel::tick_id(key)));
+                let id = super::helper_panel::tick_id(model, key);
+                ui.data_mut(|d| d.remove_temp::<bool>(id));
                 model.set_helper_role(key, r);
             }
             Action::SetGroupOpen(g, open) => set_group_open(model, g, open),
@@ -3332,5 +3348,44 @@ mod tests {
             size_unknown_text(false),
             "Output size unknown: the source size could not be read."
         );
+    }
+
+    /// T20: over a mixed value every typed number is one edit, the one the slider stands on too; text that is no number
+    /// is none, and neither is `inf` or `nan`, over a mixed value or a single one.
+    #[test]
+    fn a_number_typed_over_mixed_is_one_edit() {
+        use egui_kittest::kittest::Queryable as _;
+        let typed_over = |mixed: bool, text: &str, end: egui::Key| {
+            let draw = move |ui: &mut egui::Ui, out: &mut Vec<u32>| {
+                let id = egui::Id::unique("t");
+                out.extend(commit_slider(ui, false, id, 128, 0..=255, "t", mixed).0);
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::fonts::install_system_fonts(ctx).expect("system fonts");
+                })
+                .build_ui_state(draw, vec![]);
+            h.run();
+            h.get_by_role(egui::accesskit::Role::SpinButton).focus();
+            h.run();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(text.into()));
+            h.run();
+            h.key_press(end);
+            h.run();
+            h.state().clone()
+        };
+        for text in ["nan", "inf", "-inf", "1e999"] {
+            for mixed in [true, false] {
+                let out = typed_over(mixed, text, egui::Key::Enter);
+                assert!(out.is_empty(), "{text}, mixed {mixed}: {out:?}");
+            }
+        }
+        assert_eq!(typed_over(false, "200", egui::Key::Enter), [200]);
+        let typed = |text: &str, end: egui::Key| typed_over(true, text, end);
+        assert_eq!(typed("200", egui::Key::Enter), [200]);
+        assert_eq!(typed("128", egui::Key::Enter), [128]);
+        assert!(typed("x", egui::Key::Enter).is_empty());
+        assert!(typed("128", egui::Key::Escape).is_empty());
     }
 }

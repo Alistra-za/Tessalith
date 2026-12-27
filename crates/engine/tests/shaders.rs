@@ -1,7 +1,7 @@
 //! M6 Track A (DECISIONS Note S): shader choice, fallback and set warnings at plan level.
 use engine::api::*;
 use engine::codes::Code;
-use engine::config::Target;
+use engine::config::{AlphaPolicy, Target};
 use engine::events::*;
 use engine::overrides::{parse_set, Scope};
 use engine::policy::AcceptSuggestions;
@@ -690,6 +690,36 @@ fn a_pbr_landscape_normal_is_typed_pbr_normal() {
             engine::suggest::Confidence::High
         )
     );
+}
+
+/// Q9 of Note NR3a: the retype drops the `_n`'s alpha, though it varies. As the `landscape_normal` a plain PBR pick
+/// leaves it, the same file keeps it.
+#[test]
+fn a_pbr_landscape_normal_drops_its_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    for f in ["rock.png", "rock_rmaos.png"] {
+        put_rgb(d.path(), &format!("textures/landscape/{f}"), [128, 90, 70]);
+    }
+    put_rgba(d.path(), "textures/landscape/rock_n.png", |x, y| {
+        [128, 128, 255, (x * 15 + y) as u8]
+    });
+    for (shader, subtype, policy) in [
+        (Shader::PbrLandscape, "pbr_normal", AlphaPolicy::Remove),
+        (Shader::Pbr, "landscape_normal", AlphaPolicy::Data),
+    ] {
+        let (p, _) = plan(
+            d.path(),
+            Target::Cs,
+            &[],
+            &[("textures/landscape/rock", shader)],
+        );
+        let n = &job(&p, "rock_n.dds").profile;
+        assert_eq!(
+            (n.subtype.id(), n.alpha.policy),
+            (subtype, policy),
+            "{shader:?}"
+        );
+    }
 }
 
 /// Note BM, NR3a: a CS PBR set on a landscape path, or one the GUI says has a texture-set block, auto-picks
