@@ -13,7 +13,12 @@ half.workspace = true
 serde = { workspace = true, optional = true, features = ["rc"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 walkdir.workspace = true
+
+[[test]]
+name = "clipfile"
+required-features = ["serde"]
 
 [features]
 serde = ["dep:serde"]

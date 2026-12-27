@@ -1330,7 +1330,7 @@ fn r_with(dir: &Path, files: &[&str], h: &str, c: &str) -> AppModel {
     project_toml(dir, files, &r_toml(h, c))
 }
 
-fn r(dir: &Path) -> AppModel {
+pub fn r(dir: &Path) -> AppModel {
     r_with(dir, R_FILES, "", "")
 }
 
@@ -3115,4 +3115,44 @@ fn render_picker_shots() {
         h.get_by_role_and_label(Role::Button, "Cancel").click();
         h.run();
     }
+}
+
+/// Two slots with a stored link in a set that writes no entry each say what the link keeps out, which is in the set's entry.
+/// A frame that changes nothing searches no entry for it, and an edit shows at once.
+#[test]
+fn a_still_frame_of_link_rows_searches_no_entry() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    use sdc_gui::model::txst_map::FILL_LOOKUPS;
+    const LEAF: &str = "arch/leaf";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::no_albedo_pair(d.path());
+    m.add_cs_block(LEAF, Kind::Txst);
+    m.set_cs_statics(LEAF, Statics::Never);
+    m.edit_docs("Map a record", None, true, |_, s| {
+        let slots = [(4, "textures/other/p.dds"), (5, "textures/other/e.dds")];
+        s.set_txst(LEAF, Some(&record(&slots)));
+        for n in [4, 5] {
+            let path = Some(serde_json::json!(r"textures\cube\x.dds"));
+            s.set_value(LEAF, &format!("slot{n}"), path);
+        }
+    });
+    idle(&mut m);
+    let key = sdc_gui::model::sets::views(&m);
+    let key = key.iter().find(|v| v.id == LEAF).unwrap().key.clone();
+    m.select_set(&key);
+    let mut h = harness(m, 1400.0);
+    let kept = |h: &Harness<'static, AppModel>, n: u8| {
+        let says = format!("keeps a record from filling slot {n}.");
+        h.query_by_label_contains(&says).is_some()
+    };
+    assert!(kept(&h, 4) && kept(&h, 5), "premise");
+    let searched = || FILL_LOOKUPS.with(std::cell::Cell::get);
+    let before = searched();
+    h.run_steps(3);
+    assert_eq!(searched(), before);
+    h.state_mut()
+        .edit_docs("No fill", None, true, |_, s| s.set_no_fill(LEAF, 4, true));
+    idle(h.state_mut());
+    h.run();
+    assert_eq!((kept(&h, 4), kept(&h, 5)), (false, true));
 }

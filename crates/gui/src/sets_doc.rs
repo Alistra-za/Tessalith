@@ -12,6 +12,7 @@ use crate::project::{
     dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element, remove_key,
     set_key, set_value, sub_table, toml_to_json, SaveError, TomlFile,
 };
+use crate::project_clean::{self, Cleaned};
 use engine::config::Subtype;
 use engine::publish::{Claim, FileLock, NotWrittenReason, Observation, Outcome};
 use engine::sets::{fold_id, same_id};
@@ -26,6 +27,7 @@ use toml_edit::{Array, ArrayOfTables, Item, Table, TableLike, Value};
 pub const FILE_NAME: &str = "sdc-project.toml";
 const GENERATED: &str = "generated";
 const GROUPS: &str = "groups";
+const SETS: &str = "sets";
 
 /// `json_to_toml` that also writes objects, as nested inline tables; `null` members are dropped.
 fn json_to_toml_deep(v: &Json) -> Option<Value> {
@@ -54,8 +56,63 @@ fn project_value_same(doc: &toml_edit::DocumentMut, key: &str, v: &Option<Value>
     }
 }
 
-/// `set_project`'s write into `doc`; false when no `[project]` table can be made there.
+/// Whether `[project] key` is a record of Tessalith's and `item` can't be one (Note PV).
+fn no_record(key: &str, item: &Item) -> bool {
+    match key {
+        "auto_pbr" | "auto_data" => !item.is_array(),
+        LAST_SHA => !item.is_str(),
+        "auto_normal" => !item.is_table_like(),
+        _ => (SKIN_KEYS.contains(&key) || HASH_KEYS.contains(&key)) && !item.is_table_like(),
+    }
+}
+
+/// `v` as the new value of the record `key`, with the entries of the stored `old` that can't be read (Note PV).
+fn with_unread(old: &Item, key: &str, v: Option<Value>) -> Option<Value> {
+    if let ("auto_pbr" | "auto_data", Some(list)) = (key, old.as_array()) {
+        if !list.iter().any(no_text) {
+            return v;
+        }
+        let new = v.map(Item::Value);
+        let arr = list_beside(Some(old), &strings(new.as_ref()), no_text);
+        return Some(Value::Array(arr));
+    }
+    let words = key == "auto_normal" || (HASH_KEYS.contains(&key) && key != LAST_SHA);
+    let Some(t) = old.as_table_like().filter(|_| words) else {
+        return v;
+    };
+    let unread = t.iter().filter(|(_, i)| !i.is_str());
+    let mut unread = unread
+        .filter_map(|(k, i)| Some((k, i.clone().into_value().ok()?)))
+        .peekable();
+    if unread.peek().is_none() {
+        return v;
+    }
+    let mut all = match v {
+        Some(Value::InlineTable(t)) => t,
+        _ => Default::default(),
+    };
+    for (k, mut x) in unread {
+        // `set_value` puts the comments above the key.
+        x.decor_mut().clear();
+        all.insert(k, x);
+    }
+    Some(Value::InlineTable(all))
+}
+
+/// `[project] key` of `doc` becomes `v`, or goes with `None`; true when that changed something. A record that can't be read
+/// stays as the user wrote it, whole or by the entry.
 fn put_project(doc: &mut toml_edit::DocumentMut, key: &str, v: Option<Value>) -> bool {
+    let old = doc.get("project").and_then(|p| p.get(key));
+    if old.is_some_and(|i| no_record(key, i)) {
+        return false;
+    }
+    let v = match old {
+        Some(old) => with_unread(old, key, v),
+        None => v,
+    };
+    if project_value_same(doc, key, &v) {
+        return false;
+    }
     let Some(p) = sub_table(doc.as_table_mut(), "project", || Item::Table(Table::new())) else {
         return false;
     };
@@ -77,11 +134,100 @@ fn put_project(doc: &mut toml_edit::DocumentMut, key: &str, v: Option<Value>) ->
                 }
             }
         }
-        None => {
-            p.remove(key);
-        }
+        None => take_out(doc, "project", key),
     }
     true
+}
+
+/// What of `doc` is in another form than the tables or the list it can only be (Note RS3), and how to write it: no edit could
+/// go beside such a text.
+fn unusable(doc: &toml_edit::DocumentMut) -> Option<String> {
+    // An empty list has nothing to lose.
+    let empty = |i: &Item| i.as_array().is_some_and(Array::is_empty);
+    let other = |i: &Item| !i.is_array_of_tables() && !empty(i);
+    let mut lists = [SETS, GROUPS, SECTIONS].into_iter();
+    if let Some(name) = lists.find(|n| doc.get(n).is_some_and(other)) {
+        let how = format!("write each entry as a [[{name}]] table");
+        return Some(format!("\"{name}\" can't be used: {how}"));
+    }
+    let project = doc.get("project")?;
+    let mut lists = [("no_set", "a/b.png"), ("order", "a/b")].into_iter();
+    let (name, like) = lists.find(|(n, _)| project.get(n).is_some_and(|i| !i.is_array()))?;
+    let how = format!("write it as a list, like {name} = [\"{like}\"]");
+    Some(format!("\"{name}\" in [project] can't be used: {how}"))
+}
+
+/// Why `sdc-project.toml` can't take `text`: `not_toml`, or [`unusable`].
+pub(crate) fn unrestorable(text: &str) -> Option<String> {
+    crate::project::not_toml(text).or_else(|| unusable(&text.parse().ok()?))
+}
+
+/// `key` goes from the table `up` of `doc`, or from its top level with `""`. The comments above, beside and in it stay
+/// where it stood.
+fn take_out(doc: &mut toml_edit::DocumentMut, up: &str, key: &str) {
+    fn table<'a>(doc: &'a mut toml_edit::DocumentMut, up: &str) -> Option<&'a mut dyn TableLike> {
+        if up.is_empty() {
+            return Some(doc.as_table_mut());
+        }
+        doc.get_mut(up)?.as_table_like_mut()
+    }
+    // A table can have the name `""` too.
+    let inline = doc.get_mut(up).filter(|_| !up.is_empty());
+    let inline = inline.and_then(Item::as_inline_table_mut);
+    if let Some(t) = inline {
+        remove_key(t, key);
+        return;
+    }
+    let Some(t) = table(doc, up) else {
+        return;
+    };
+    if !noted(t, key) {
+        t.remove(key);
+        return;
+    }
+    let mark = free_mark(doc);
+    let Some(t) = table(doc, up) else {
+        return;
+    };
+    set_value(t, key, Value::from(mark.as_str()));
+    match cut_marked(doc, &mark) {
+        Some(cut) => *doc = cut,
+        None => {
+            table(doc, up).and_then(|t| t.remove(key));
+        }
+    }
+}
+
+/// Whether a comment can stand above, beside or in `key` of `t`.
+fn noted(t: &dyn TableLike, key: &str) -> bool {
+    let above = t.key(key).and_then(|k| k.leaf_decor().prefix()?.as_str());
+    above.is_some_and(|a| a.contains('#'))
+        || match t.get(key) {
+            Some(Item::Value(v)) => v.to_string().contains('#'),
+            other => other.is_some(),
+        }
+}
+
+/// A text that `doc` doesn't have, for `cut_marked`.
+fn free_mark(doc: &toml_edit::DocumentMut) -> String {
+    let text = doc.to_string();
+    let mut mark = "taken out".to_owned();
+    while text.contains(&mark) {
+        mark.push('_');
+    }
+    mark
+}
+
+/// `doc` without the settings that hold `mark`, each on a line of its own. `set_value` has gathered the comments in what
+/// stood there above the key, so that line is all there is to cut, but for the comment beside it.
+fn cut_marked(doc: &toml_edit::DocumentMut, mark: &str) -> Option<toml_edit::DocumentMut> {
+    let mut text = doc.to_string();
+    while let Some((a, b)) = text.split_once(&format!("\"{mark}\"")) {
+        let above = &a[..a.rfind('\n').map_or(0, |i| i + 1)];
+        let (beside, below) = b.split_at(b.find('\n').map_or(b.len(), |i| i + 1));
+        text = format!("{above}{}{below}", beside.trim_start());
+    }
+    text.parse().ok()
 }
 
 /// A hash table as the document stores it (`None`: an empty table is removed).
@@ -95,7 +241,7 @@ fn shas_value(shas: &BTreeMap<String, String>) -> Option<Value> {
 
 /// The `[project]` tables of what shader picks wrote (Note PW). `auto_skin` holds Advanced Skin's alone, as up to 3.6: the
 /// type written before ("" for none). `auto_type` holds `now` with `before`, or `inferred` where none was written.
-const SKIN_KEYS: [&str; 2] = ["auto_skin", "auto_type"];
+pub(crate) const SKIN_KEYS: [&str; 2] = ["auto_skin", "auto_type"];
 
 /// The type of a set's own diffuse before a shader pick changed it (Note PW). It counts while `[files]` still holds `now`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +253,31 @@ pub struct DiffuseRecord {
     pub now: Subtype,
 }
 
+/// The type `word` names in a [`DiffuseRecord`]: a diffuse's, else `None`.
+pub(crate) fn diffuse_type(word: &str) -> Option<Subtype> {
+    Subtype::from_id(word).filter(|st| slot_kind(*st) == Some(SlotKind::Diffuse))
+}
+
+/// Whether `v` can't be an entry of `table`, one of `SKIN_KEYS` (Note RS1).
+fn no_entry(table: &str, v: &Value) -> bool {
+    match table {
+        "auto_skin" => v.as_str() != Some("") && v.as_str().and_then(diffuse_type).is_none(),
+        _ => DiffuseRecord::of_facts(v).is_none(),
+    }
+}
+
 impl DiffuseRecord {
+    /// An entry of `auto_type`.
+    fn of_facts(v: &Value) -> Option<DiffuseRecord> {
+        let t = v.as_inline_table()?;
+        let typed = |v: &Value| diffuse_type(v.as_str()?);
+        Some(DiffuseRecord {
+            before: typed(t.get("before").or(t.get("inferred"))?)?,
+            written: t.contains_key("before"),
+            now: typed(t.get("now")?)?,
+        })
+    }
+
     /// The entry of `auto_skin`, for the `now` that has one.
     fn string(self) -> Option<Value> {
         let skin = self.now == Subtype::SkinAlbedo;
@@ -122,18 +292,8 @@ impl DiffuseRecord {
 
     /// Its entries in the two tables. A 3.6 that runs in between changes `auto_skin` alone, so that one decides: `auto_type`
     /// counts where both agree. `None` for anything that is no diffuse's type.
-    fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
-        let typed = |v: &Value| {
-            let st = serde_json::from_value::<Subtype>(v.as_str()?.into()).ok()?;
-            (slot_kind(st) == Some(SlotKind::Diffuse)).then_some(st)
-        };
-        let facts = facts.and_then(Value::as_inline_table).and_then(|t| {
-            Some(DiffuseRecord {
-                before: typed(t.get("before").or(t.get("inferred"))?)?,
-                written: t.contains_key("before"),
-                now: typed(t.get("now")?)?,
-            })
-        });
+    pub(crate) fn read(string: Option<&Value>, facts: Option<&Value>) -> Option<DiffuseRecord> {
+        let facts = facts.and_then(DiffuseRecord::of_facts);
         let string = string.map(Value::as_str);
         let same = |r: &DiffuseRecord| r.string().as_ref().map(Value::as_str) == string;
         facts.filter(same).or_else(|| {
@@ -141,13 +301,23 @@ impl DiffuseRecord {
             Some(DiffuseRecord {
                 before: match was {
                     "" => Subtype::Diffuse,
-                    was => typed(&was.into())?,
+                    was => diffuse_type(was)?,
                 },
                 written: !was.is_empty(),
                 now: Subtype::SkinAlbedo,
             })
         })
     }
+}
+
+/// The two tables of [`SKIN_KEYS`] in `file`, as [`DiffuseRecord::read`] takes their entries.
+pub(crate) fn records_of_picks(file: &Table) -> [toml_edit::InlineTable; 2] {
+    SKIN_KEYS.map(|name| {
+        let t = file.get("project").and_then(|p| p.get(name));
+        let v = t.cloned().and_then(|t| t.into_value().ok());
+        v.and_then(|v| v.as_inline_table().cloned())
+            .unwrap_or_default()
+    })
 }
 
 fn word(st: Subtype) -> Value {
@@ -194,7 +364,7 @@ fn put_side_records(
         let Some(v) = side_record(side, key) else {
             continue;
         };
-        changed |= !project_value_same(doc, key, &v) && put_project(doc, key, v);
+        changed |= put_project(doc, key, v);
     }
     changed
 }
@@ -512,7 +682,7 @@ pub struct RecordPreview {
 
 impl RecordPreview {
     fn project(&mut self, key: &str, v: Option<Value>) {
-        if !self.read_only && !project_value_same(&self.doc, key, &v) {
+        if !self.read_only {
             put_project(&mut self.doc, key, v);
         }
     }
@@ -573,7 +743,7 @@ const CS_SKIN_SHA: &str = "cs_skin_sha256";
 /// Note PP: `[project] hair_json_sha256` (and the sidecar table), absolute path as written (`history::record_key`) →
 /// hash of the `<normal>.json` sdc last wrote there.
 const HAIR_SHA: &str = "hair_json_sha256";
-const HASH_KEYS: [&str; 8] = [
+pub(crate) const HASH_KEYS: [&str; 8] = [
     COPY_SHA,
     LAST_SHA,
     PGP_SHA,
@@ -584,7 +754,7 @@ const HASH_KEYS: [&str; 8] = [
     HAIR_SHA,
 ];
 /// Keys of a `[[sets]]` table that are not JSON settings.
-const RESERVED: [&str; 18] = [
+pub(crate) const RESERVED: [&str; 18] = [
     "id",
     "created",
     "renamed_from",
@@ -635,7 +805,7 @@ pub enum PackFamily {
 }
 
 impl PackFamily {
-    const ALL: [PackFamily; 3] = [PackFamily::Rmaos, PackFamily::P, PackFamily::M];
+    pub(crate) const ALL: [PackFamily; 3] = [PackFamily::Rmaos, PackFamily::P, PackFamily::M];
 
     /// The word `[sets.slot_links]` stores.
     pub fn word(self) -> &'static str {
@@ -683,6 +853,27 @@ impl SlotSource {
 pub struct SlotRef {
     pub source: SlotSource,
     pub path: String,
+}
+
+impl SlotRef {
+    /// The line whose key `k` holds the text `text(k)`; `None` for one that names no texture or no path. What else it
+    /// holds counts for nothing.
+    pub(crate) fn read<'a>(text: impl Fn(&str) -> Option<&'a str>) -> Option<SlotRef> {
+        let source = match text("file") {
+            Some(file) => SlotSource::File(file.into()),
+            None => SlotSource::Pack {
+                set: text("set")?.into(),
+                family: PackFamily::of_suffix(text("pack")?)?,
+            },
+        };
+        let path = text("path")?.into();
+        Some(SlotRef { source, path })
+    }
+
+    pub(crate) fn of_item(line: &Item) -> Option<SlotRef> {
+        let line = line.as_table_like()?;
+        SlotRef::read(|k| line.get(k)?.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -782,12 +973,17 @@ fn fold_subject(subject: &str) -> String {
     subject.to_string()
 }
 
-fn push_intended(arr: &mut Array, key: &IntendedKey) {
+/// The line of `[project] intended` for `key`.
+pub(crate) fn intended_line(key: &IntendedKey) -> Value {
     let mut t = toml_edit::InlineTable::new();
     t.insert("code", key.code.as_str().into());
     t.insert("subject", key.subject.as_str().into());
     t.insert("sentence", key.sentence.as_str().into());
-    insert_element(arr, arr.len(), Value::InlineTable(t));
+    Value::InlineTable(t)
+}
+
+fn push_intended(arr: &mut Array, key: &IntendedKey) {
+    insert_element(arr, arr.len(), intended_line(key));
 }
 fn remove_entries(arr: &mut Array, gone: impl Fn(&Value) -> bool) {
     for i in (0..arr.len()).rev() {
@@ -905,7 +1101,8 @@ impl HeldLists {
         }
     }
 
-    /// `record` for `key`, or none. The other entries stay as they are.
+    /// `record` for `key`, or none. The other entries stay as they are, and with none so does one that can't be read; the
+    /// caller asks `record_blocked` before it stores one.
     pub(crate) fn put_skin(&mut self, key: &str, record: Option<DiffuseRecord>) {
         let facts = record.map(|r| {
             let mut t = toml_edit::InlineTable::new();
@@ -918,13 +1115,13 @@ impl HeldLists {
         });
         let entries = [record.and_then(DiffuseRecord::string), facts];
         let tables = self.skin.iter_mut().zip(&mut self.skin_changed);
-        for ((t, changed), v) in tables.zip(entries) {
+        for (((t, changed), v), name) in tables.zip(entries).zip(SKIN_KEYS) {
             *changed |= match v {
                 Some(v) => {
                     set_key(t, key, v);
                     true
                 }
-                None => remove_key(t, key),
+                None => !t.get(key).is_some_and(|v| no_entry(name, v)) && remove_key(t, key),
             };
         }
     }
@@ -965,7 +1162,7 @@ fn strip_removed_keys(doc: &mut toml_edit::DocumentMut) -> Vec<&'static str> {
 }
 
 /// Note FC11: the `[project]` key of the current PGPatcher JSON's hash (also a sidecar key).
-const LAST_SHA: &str = "last_json_sha256";
+pub(crate) const LAST_SHA: &str = "last_json_sha256";
 
 /// Flatten a table into `prefix.key` paths; values only (nested tables recurse).
 fn flatten(t: &dyn TableLike, prefix: &str, out: &mut Settings) {
@@ -975,16 +1172,24 @@ fn flatten(t: &dyn TableLike, prefix: &str, out: &mut Settings) {
         } else {
             format!("{prefix}.{k}")
         };
-        match item.as_table_like() {
-            Some(sub) if !item.is_value() || item.as_inline_table().is_some() => {
-                flatten(sub, &path, out)
-            }
-            _ => {
-                if let Some(v) = toml_to_json(item) {
-                    out.insert(path, v);
-                }
-            }
-        }
+        flatten_item(item, &path, out);
+    }
+}
+
+/// `flatten` for the value or table at `path`.
+fn flatten_item(item: &Item, path: &str, out: &mut Settings) {
+    use crate::pgp::schema::{spec, KeyKind};
+    let before = out.len();
+    if let Some(t) = item.as_table_like() {
+        flatten(t, path, out);
+    } else if let Some(v) = toml_to_json(item) {
+        out.insert(path.to_string(), v);
+    }
+    // Note NW10: tables without a value at a colour's key are a value the writer leaves out, not an unset one.
+    let colour = |k: &str| spec(k).is_some_and(|s| matches!(s.kind, KeyKind::Rgb | KeyKind::Rgba));
+    let tables = item.is_table_like() || item.is_array_of_tables();
+    if tables && out.len() == before && colour(path) {
+        out.insert(path.to_string(), Json::Object(Default::default()));
     }
 }
 
@@ -1003,6 +1208,19 @@ fn strings(item: Option<&Item>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The number of a slot's name in `borrow`, `txst`, `slot_links`, `lock` and `no_fill`, `slot02` included.
+pub(crate) fn slot_no(name: &str) -> Option<u8> {
+    name.strip_prefix("slot")?.parse().ok()
+}
+
+/// The entries an export reads: the first of each id, as ids compare.
+pub(crate) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .iter()
+        .filter(move |e| seen.insert(engine::sets::fold_id(&e.id)))
+}
+
 fn entry_of(t: &Table) -> Option<SetEntry> {
     let id = t.get("id")?.as_str()?.to_string();
     let mut settings = Settings::new();
@@ -1010,16 +1228,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         if RESERVED.contains(&k) {
             continue;
         }
-        match item.as_table_like() {
-            Some(sub) if item.as_value().is_none() || item.as_inline_table().is_some() => {
-                flatten(sub, k, &mut settings)
-            }
-            _ => {
-                if let Some(v) = toml_to_json(item) {
-                    settings.insert(k.to_string(), v);
-                }
-            }
-        }
+        flatten_item(item, k, &mut settings);
     }
     let block = |k: Kind| {
         t.get(k.key())
@@ -1039,10 +1248,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         .and_then(Item::as_table_like)
         .map(|b| {
             b.iter()
-                .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
-                    Some((n, v.as_str()?.to_string()))
-                })
+                .filter_map(|(k, v)| Some((slot_no(k)?, v.as_str()?.to_string())))
                 .collect()
         })
         .unwrap_or_default();
@@ -1061,7 +1267,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             slots: b
                 .iter()
                 .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
+                    let n = slot_no(k)?;
                     (1..=8).contains(&n).then_some((n, v.as_str()?.to_string()))
                 })
                 .collect(),
@@ -1073,18 +1279,8 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         .map(|b| {
             b.iter()
                 .filter_map(|(k, v)| {
-                    let n: u8 = k.strip_prefix("slot")?.parse().ok()?;
-                    let v = v.as_table_like().filter(|_| (1..=8).contains(&n))?;
-                    let text = |k: &str| v.get(k).and_then(Item::as_str).map(str::to_string);
-                    let source = match text("file") {
-                        Some(file) => SlotSource::File(file),
-                        None => SlotSource::Pack {
-                            set: text("set")?,
-                            family: PackFamily::of_suffix(&text("pack")?)?,
-                        },
-                    };
-                    let path = text("path")?;
-                    Some((n, SlotRef { source, path }))
+                    let n = slot_no(k).filter(|n| (1..=8).contains(n))?;
+                    Some((n, SlotRef::of_item(v)?))
                 })
                 .collect()
         })
@@ -1106,12 +1302,12 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             .and_then(|s| serde_json::from_value(Json::String(s.to_string())).ok()),
         lock: strings(t.get("lock"))
             .iter()
-            .filter_map(|s| s.strip_prefix("slot")?.parse().ok())
+            .filter_map(|s| slot_no(s))
             .collect(),
         txst,
         no_fill: strings(t.get("no_fill"))
             .iter()
-            .filter_map(|s| s.strip_prefix("slot")?.parse().ok())
+            .filter_map(|s| slot_no(s))
             .collect(),
         slot_links,
         output_name: t
@@ -1140,6 +1336,7 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LIST_WRITES: std::cell::Cell<[usize; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 
 /// Tests (Note PB5): how many times this thread has read one of the whole lists of what Tessalith wrote (`auto_pbr`,
@@ -1154,9 +1351,38 @@ fn list_read() {
     LIST_READS.with(|c| c.set(c.get() + 1));
 }
 
+/// Tests (Note PB5): how many times this thread has written `auto_pbr`, `auto_skin`, `auto_type`, `auto_normal` and
+/// `auto_data` into a document, in this order.
+#[cfg(feature = "test-hooks")]
+pub fn list_writes() -> [usize; 5] {
+    LIST_WRITES.with(std::cell::Cell::get)
+}
+
+/// Counts a write of `[project] key` where that is one of the lists.
+fn list_write(_key: &str) {
+    #[cfg(feature = "test-hooks")]
+    {
+        let lists = [
+            "auto_pbr",
+            "auto_skin",
+            "auto_type",
+            "auto_normal",
+            "auto_data",
+        ];
+        if let Some(i) = lists.iter().position(|l| *l == _key) {
+            LIST_WRITES.with(|c| {
+                let mut n = c.get();
+                n[i] += 1;
+                c.set(n);
+            });
+        }
+    }
+}
+
 impl SetsDoc {
     pub fn open(root: &Path) -> SetsDoc {
         let mut d = Self::of(TomlFile::open(root.join(FILE_NAME)));
+        d.refuse_unusable();
         d.load_sidecar();
         d.drop_removed_keys();
         d
@@ -1187,8 +1413,30 @@ impl SetsDoc {
     pub fn reload(&mut self) {
         self.lists = None;
         self.f.reload();
+        self.refuse_unusable();
         self.load_sidecar();
         self.drop_removed_keys();
+    }
+
+    /// Takes a file with something [`unusable`] as `TomlFile::reload` takes broken TOML.
+    fn refuse_unusable(&mut self) {
+        let Some(why) = unusable(&self.f.doc) else {
+            return;
+        };
+        self.f.error = Some(format!("{}: {why}", self.f.path.display()));
+        self.f.doc = Default::default();
+        self.f.saved_text.clear();
+        self.f.baseline_text.clear();
+    }
+
+    /// Note PX27: takes out of the document what an export can't use. The file stays as it is.
+    pub(crate) fn clean(&mut self) -> Cleaned {
+        let was = self.text();
+        let cleaned = project_clean::clean(&mut self.f.doc);
+        if self.text() != was {
+            self.f.touch();
+        }
+        cleaned
     }
 
     /// Note IO1: remove the keys PGPatcher 2.5.0 dropped from every `[[sets]]` and `[[pgp_sections]]` table. The change
@@ -1243,6 +1491,12 @@ impl SetsDoc {
         self.side_link
     }
 
+    /// The last read saw something at `_sdc/generated.json` that takes no record: a link, bytes that are no JSON object, or
+    /// what can't be read.
+    pub(crate) fn sidecar_refused(&self) -> bool {
+        self.side_refused
+    }
+
     /// Note FC11: read the sidecar as the writer sees it (`see_sidecar`: the link check first, then one read).
     fn load_sidecar(&mut self) {
         let seen = see_sidecar(&self.sidecar_path());
@@ -1280,13 +1534,17 @@ impl SetsDoc {
     /// A recovered `sdc-project.toml` as a restore takes it, and the removed keys it held (Note IO1): without them, and
     /// with the sidecar's hash records in place of its own, which describe the files on disk and may be newer than the
     /// crash (Note PX). Its text is `None` when it holds nothing to restore: blank, or no value beside those records
-    /// that this document lacks. `None` when it does not parse.
-    pub(crate) fn recovered_text(&self, text: &str) -> Option<(Option<String>, Vec<&'static str>)> {
+    /// that `own`, this document's text, lacks. `None` when it does not parse.
+    pub(crate) fn recovered_text(
+        &self,
+        own: &str,
+        text: &str,
+    ) -> Option<(Option<String>, Vec<&'static str>)> {
         let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
         let keys = strip_removed_keys(&mut doc);
         // Before the records go in: a table they replace loses its spelling and comments.
         let values = values_beside_records(&self.side, &doc.to_string());
-        let own = values_beside_records(&self.side, &self.text());
+        let own = values_beside_records(&self.side, own);
         let same = values.zip(own).is_some_and(|(a, b)| same_toml(&a, &b));
         if same || text.trim().is_empty() {
             return Some((None, keys));
@@ -1322,21 +1580,49 @@ impl SetsDoc {
         written
     }
 
+    /// The keys of `[project]` that `changes` names, each with whether this document's copy holds what they record.
+    fn held_kinds<'a>(&'a self, changes: &'a SideChanges) -> impl Iterator<Item = (&'a str, bool)> {
+        let tables = changes.tables.iter().filter(|(_, d)| !d.is_empty());
+        let tables = tables.map(|(kind, delta)| {
+            let held = self.doc_shas(kind);
+            let same = delta.iter().all(|(p, sha)| held.get(p) == sha.as_ref());
+            (kind.as_str(), same)
+        });
+        let last = changes.last_json_sha256.iter();
+        tables.chain(last.map(|sha| (LAST_SHA, self.project_str(LAST_SHA) == *sha)))
+    }
+
+    /// The first key of `[project]` whose text keeps a hash of `changes` out of this document (Note RS1).
+    pub(crate) fn unrecorded(&self, changes: &SideChanges) -> Option<String> {
+        let (key, _) = self.held_kinds(changes).find(|(_, held)| !held)?;
+        Some(format!("project.{key}"))
+    }
+
     /// A record the sidecar did not take is read from the document's copy: dropped from the in-memory sidecar when the
-    /// document is writable, which holds it.
+    /// document is writable and holds it. Of a table that the document took in part, the sidecar's copy gets that part and
+    /// keeps its old records of the rest.
     fn forget_in_side(&mut self, changes: &SideChanges) {
         if self.read_only() {
             return;
         }
-        let side = Arc::make_mut(&mut self.side);
+        let held: Vec<String> = (self.held_kinds(changes))
+            .filter(|(_, held)| *held)
+            .map(|(key, _)| key.to_string())
+            .collect();
+        let mut side = (*self.side).clone();
         for (kind, delta) in &changes.tables {
-            if !delta.is_empty() {
-                side.remove(kind);
+            let doc = self.doc_shas(kind);
+            if let Some(Json::Object(old)) = side.get_mut(kind) {
+                for (p, sha) in delta.iter().filter(|(p, sha)| doc.get(*p) == sha.as_ref()) {
+                    match sha {
+                        Some(sha) => old.insert(p.clone(), sha.as_str().into()),
+                        None => old.remove(p),
+                    };
+                }
             }
         }
-        if changes.last_json_sha256.is_some() {
-            side.remove(LAST_SHA);
-        }
+        side.retain(|key, _| !held.contains(key));
+        self.side = side.into();
         self.f.rev = next_rev();
     }
 
@@ -1513,13 +1799,17 @@ impl SetsDoc {
     /// Whether what `rename_refs` and `retarget_autos` can change differs from what the file has: the sets, the groups,
     /// their order and the intended marks. The other settings of `[project]` hold no set id.
     pub(crate) fn sets_unsaved(&self) -> bool {
-        let sets = |text: &str| {
+        let sets = |text: &str| -> Option<toml::Value> {
             let mut all: toml::Table = toml::from_str(text).ok()?;
-            let project = all.remove("project");
-            let of = |key| project.as_ref()?.get(key).cloned();
-            Some((all, of("order"), of("intended")))
+            let mut project = all.remove("project");
+            let project = project.as_mut().and_then(toml::Value::as_table_mut);
+            let mut project = project.map(std::mem::take).unwrap_or_default();
+            project.retain(|key, _| ["order", "intended"].contains(&key));
+            all.insert("project".into(), project.into());
+            Some(all.into())
         };
-        sets(self.saved_text()) != sets(&self.text())
+        let (saved, now) = (sets(self.saved_text()), sets(&self.text()));
+        !saved.zip(now).is_some_and(|(a, b)| same_toml(&a, &b))
     }
     /// `TomlFile::write_off`.
     pub(crate) fn write_off(&self) -> Option<crate::project::SaveError> {
@@ -1538,9 +1828,7 @@ impl SetsDoc {
             .parse()
             .expect("saved text is serialized TOML");
         let listing = shas_value(&Self::normal_listing(&self.f.doc));
-        project_value_same(&saved, "auto_normal", &listing)
-            || !put_project(&mut saved, "auto_normal", listing)
-            || saved.to_string() != self.text()
+        !put_project(&mut saved, "auto_normal", listing) || saved.to_string() != self.text()
     }
 
     pub fn user_dirty(&self) -> bool {
@@ -1642,9 +1930,13 @@ impl SetsDoc {
         }
     }
 
-    /// Replace the document with `text` (undo/redo): an unsaved change. Ignored while read-only.
+    /// Replace the document with `text` (undo/redo): an unsaved change. Ignored while read-only, and for a text that is
+    /// [`unrestorable`].
     pub fn restore(&mut self, text: &str) {
         self.lists = None;
+        if unrestorable(text).is_some() {
+            return;
+        }
         self.f.restore(text);
     }
 
@@ -1724,9 +2016,10 @@ impl SetsDoc {
     }
 
     fn set_project(&mut self, key: &str, v: Option<Value>) {
-        if self.read_only() || project_value_same(&self.f.doc, key, &v) {
+        if self.read_only() {
             return;
         }
+        list_write(key);
         if put_project(&mut self.f.doc, key, v) {
             self.f.touch();
         }
@@ -1741,6 +2034,7 @@ impl SetsDoc {
         let stored = self.f.doc.get_mut("project").and_then(|p| p.get_mut(key));
         match (stored.and_then(Item::as_value_mut), v) {
             (Some(old), Some(v)) if old.type_name() == v.type_name() => {
+                list_write(key);
                 if old.to_string() != v.to_string() {
                     *old = v;
                     self.f.touch();
@@ -1911,7 +2205,7 @@ impl SetsDoc {
             .baseline_text
             .parse::<toml_edit::DocumentMut>()
             .expect("baseline is serialized TOML");
-        if !project_value_same(&baseline, key, &value) && put_project(&mut baseline, key, value) {
+        if put_project(&mut baseline, key, value) {
             self.f.baseline_text = baseline.to_string();
         }
         self.f.update_user_dirty(&self.text());
@@ -2001,12 +2295,6 @@ impl SetsDoc {
         out
     }
 
-    /// Whether `groups` holds something else than `[[groups]]` tables, which a write would take the place of (Note PV).
-    pub fn groups_blocked(&self) -> bool {
-        let groups = self.f.doc.get(GROUPS);
-        groups.is_some_and(|g| !g.is_array_of_tables())
-    }
-
     /// Note HF4: store `groups`, the ones `SetsDoc::groups` read with one edit made to them, as the `[[groups]]` tables (none
     /// left: the key goes). A group goes with its last set. Only what the edit changed is written: a table that is not read
     /// as a group, a set that is listed again and an element that is no text stay (Note PV).
@@ -2023,7 +2311,7 @@ impl SetsDoc {
             .collect();
         let equal =
             groups.len() == current.len() && groups.iter().zip(&current).all(|((_, g), c)| *g == c);
-        if self.read_only() || self.groups_blocked() || equal {
+        if self.read_only() || equal {
             return;
         }
         let old = self.f.doc.get(GROUPS).and_then(Item::as_array_of_tables);
@@ -2052,7 +2340,14 @@ impl SetsDoc {
             let listed = strings(t.get("sets"));
             if was.map(|c| &c.sets) != Some(&g.sets) || listed.iter().any(|s| again(s) && moved(s))
             {
-                let stays = |v: &Value| v.as_str().is_none_or(|s| again(s) && !moved(s));
+                // A further listing of a set of this group has no effect, and stays with the set.
+                let seen = RefCell::new(HashSet::new());
+                let stays = |v: &Value| {
+                    v.as_str().is_none_or(|s| match again(s) {
+                        true => !moved(s),
+                        false => !seen.borrow_mut().insert(fold_id(s)),
+                    })
+                };
                 let sets = list_beside(t.get("sets"), &g.sets, stays);
                 set_value(&mut t, "sets", Value::Array(sets));
             }
@@ -2076,17 +2371,24 @@ impl SetsDoc {
         if out.is_empty() {
             self.f.doc.remove(GROUPS);
         } else {
-            let mut tables = ArrayOfTables::new();
+            let tables = self.tables_mut(GROUPS);
+            tables.clear();
             out.into_iter().for_each(|(_, t)| tables.push(t));
-            self.f.doc.insert(GROUPS, Item::ArrayOfTables(tables));
         }
         self.f.touch();
     }
 
-    /// Note HF4: put each of `ids` in the group `target` (`None`: in none), after taking it out of the group it was in.
-    /// A group left with no sets goes. The caller has checked the target (`Existing` exists, `New` is unused).
+    /// Note HF4: put each of `ids` in the group `target` (`None`: in none), after taking it out of the group it was in; one
+    /// that is in `target` keeps its place. A group left with no sets goes. The caller has checked the target (`Existing`
+    /// exists, `New` is unused).
     pub fn move_to_group(&mut self, ids: &[String], target: &GroupTarget) {
         let mut groups = self.groups();
+        let at = match target {
+            GroupTarget::Existing(n) => groups.iter().find(|g| same_id(&g.name, n)),
+            _ => None,
+        };
+        let there = |id: &str| at.is_some_and(|g| g.sets.iter().any(|s| same_id(s, id)));
+        let ids: Vec<String> = ids.iter().filter(|i| !there(i)).cloned().collect();
         for g in &mut groups {
             g.sets.retain(|s| !ids.iter().any(|i| same_id(i, s)));
         }
@@ -2099,7 +2401,7 @@ impl SetsDoc {
             }
             GroupTarget::New(n) => groups.push(SetGroup {
                 name: n.clone(),
-                sets: ids.to_vec(),
+                sets: ids,
                 excluded: false,
             }),
         }
@@ -2338,6 +2640,7 @@ impl SetsDoc {
         }
     }
     fn listed(&self, list: &str, key: &str) -> bool {
+        list_read();
         let l = self.f.doc.get("project").and_then(|p| p.get(list));
         l.and_then(Item::as_array)
             .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(key)))
@@ -2367,23 +2670,28 @@ impl SetsDoc {
             .collect()
     }
 
-    /// The first of the tables `record` needs an entry in that holds something else (Note PV).
-    pub(crate) fn record_blocked(&self, record: DiffuseRecord) -> Option<&'static str> {
+    /// The place that keeps `record` from being stored for `key` (Note PV): a table it needs an entry in that holds
+    /// something else, or an entry of `key` that can't be read. That one counts in both tables: they are read together.
+    pub(crate) fn record_blocked(&self, key: &str, record: DiffuseRecord) -> Option<String> {
         let project = self.f.doc.get("project")?;
         let needed = [record.string().is_some(), true];
-        let mut keys = SKIN_KEYS.into_iter().zip(needed);
-        let blocked = |k: &str| project.get(k).is_some_and(|t| !t.is_table_like());
-        Some(keys.find(|(k, needed)| *needed && blocked(k))?.0)
+        SKIN_KEYS
+            .into_iter()
+            .zip(needed)
+            .find_map(|(name, needed)| {
+                let table = project.get(name)?;
+                if no_record(name, table) {
+                    return needed.then(|| format!("project.{name}"));
+                }
+                let entry = table.get(key)?.clone().into_value();
+                let unread = entry.map_or(true, |v| no_entry(name, &v));
+                unread.then(|| format!("project.{name}.{key}"))
+            })
     }
 
     fn skin_tables(&self) -> [toml_edit::InlineTable; 2] {
         list_read();
-        SKIN_KEYS.map(|name| {
-            let t = self.f.doc.get("project").and_then(|p| p.get(name));
-            let v = t.cloned().and_then(|t| t.into_value().ok());
-            v.and_then(|v| v.as_inline_table().cloned())
-                .unwrap_or_default()
-        })
+        records_of_picks(&self.f.doc)
     }
 
     /// Note JS5 (N-17, N-27): the tangent-space normal sub-types Tessalith wrote, each with the word it wrote
@@ -2408,7 +2716,7 @@ impl SetsDoc {
         t.and_then(Item::as_table_like)
             .map(|t| {
                 t.iter()
-                    .map(|(k, v)| (k.to_string(), v.as_str().unwrap_or("").to_string()))
+                    .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
                     .collect()
             })
             .unwrap_or_default()
@@ -2469,10 +2777,7 @@ impl SetsDoc {
                 listing.insert(key.clone(), word.clone());
             }
         }
-        let value = shas_value(&listing);
-        if !project_value_same(&doc, "auto_normal", &value)
-            && put_project(&mut doc, "auto_normal", value)
-        {
+        if put_project(&mut doc, "auto_normal", shas_value(&listing)) {
             *text = doc.to_string();
         }
         removed
@@ -2591,24 +2896,11 @@ impl SetsDoc {
         if self.read_only() {
             return;
         }
-        if !self
-            .f
-            .doc
-            .get(SECTIONS)
-            .is_some_and(Item::is_array_of_tables)
-        {
-            self.f
-                .doc
-                .insert(SECTIONS, Item::ArrayOfTables(ArrayOfTables::new()));
-        }
         let mut t = Table::new();
         for (k, v) in keys {
             write_path(&mut t, k, Some(v.clone()));
         }
-        self.f.doc[SECTIONS]
-            .as_array_of_tables_mut()
-            .expect("just made")
-            .push(t);
+        self.tables_mut(SECTIONS).push(t);
         self.f.touch();
     }
 
@@ -2653,15 +2945,16 @@ impl SetsDoc {
         }
     }
 
-    fn tables_mut(&mut self) -> &mut ArrayOfTables {
-        if !self.f.doc.get("sets").is_some_and(Item::is_array_of_tables) {
-            self.f
-                .doc
-                .insert("sets", Item::ArrayOfTables(ArrayOfTables::new()));
+    /// The tables `[[name]]`, made when missing. Only an empty list can stand in their place (`unusable`).
+    fn tables_mut(&mut self, name: &str) -> &mut ArrayOfTables {
+        let doc = &mut self.f.doc;
+        if !doc.get(name).is_some_and(Item::is_array_of_tables) {
+            if doc.contains_key(name) {
+                take_out(doc, "", name);
+            }
+            doc.insert(name, Item::ArrayOfTables(ArrayOfTables::new()));
         }
-        self.f.doc["sets"]
-            .as_array_of_tables_mut()
-            .expect("just made")
+        doc[name].as_array_of_tables_mut().expect("just made")
     }
 
     /// The table of set `id`, if it has one (ids compare case-insensitively).
@@ -2675,7 +2968,7 @@ impl SetsDoc {
     /// something off a set asks `table` first, so a set without an entry gets none.
     fn table_mut(&mut self, id: &str) -> &mut Table {
         let lower = fold_id(id);
-        let tables = self.tables_mut();
+        let tables = self.tables_mut(SETS);
         let i = tables.iter().position(|t| is_id(t, &lower));
         let i = match i {
             Some(i) => i,
@@ -2689,14 +2982,15 @@ impl SetsDoc {
                 i
             }
         };
-        self.tables_mut().get_mut(i).expect("index in range")
+        self.tables_mut(SETS).get_mut(i).expect("index in range")
     }
 
     pub fn create_set(&mut self, id: &str) {
         if self.read_only() {
             return;
         }
-        self.table_mut(id).insert("created", toml_edit::value(true));
+        let t = self.table_mut(id);
+        t.insert("created", toml_edit::value(true));
         self.f.touch();
     }
 
@@ -2902,7 +3196,7 @@ impl SetsDoc {
             return refs;
         }
         for (i, m, to) in writes {
-            let t = self.tables_mut().get_mut(i).expect("index in range");
+            let t = self.tables_mut(SETS).get_mut(i).expect("index in range");
             match m {
                 Retarget::Named(id) if !same_id(id, to) => {
                     t.insert("renamed_from", toml_edit::value(to));
@@ -3272,7 +3566,7 @@ impl SetsDoc {
                 // A table holding only its id says nothing; an entry with no mapping is no entry.
                 if t.len() == 1 {
                     let lower = fold_id(id);
-                    self.tables_mut().retain(|t| !is_id(t, &lower));
+                    self.tables_mut(SETS).retain(|t| !is_id(t, &lower));
                 }
             }
             Some(m) => {
@@ -3364,6 +3658,16 @@ impl SetsDoc {
     /// Set (or with `None` remove) JSON setting `key` (a dotted schema path) of set `id`. On a set with a texture-set
     /// block a mapped key lands in the block (design §5.1: one source, so the two files cannot drift).
     pub fn set_value(&mut self, id: &str, key: &str, v: Option<Json>) {
+        self.write_value(id, key, v, false);
+    }
+
+    /// `set_value` for a value a tick brings along (`fillable`): where the block holds one, the setting beside it is the
+    /// user's and stays (Note RS4).
+    pub(crate) fn fill_value(&mut self, id: &str, key: &str, v: Option<Json>) {
+        self.write_value(id, key, v, true);
+    }
+
+    fn write_value(&mut self, id: &str, key: &str, v: Option<Json>, fill: bool) {
         if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
@@ -3372,12 +3676,16 @@ impl SetsDoc {
         let t = self.table_mut(id);
         if t.get(Kind::Txst.key()).is_some_and(Item::is_table_like) {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
-                let mut hit = write_path(t, key, None);
-                if let Some(b) = sub_table(t, Kind::Txst.key(), || Item::Table(Table::new())) {
-                    hit |= match &cv {
+                let held = t.get(Kind::Txst.key()).and_then(|b| b.get(cs));
+                let beside = fill && held.is_some();
+                let mut hit = !beside && write_path(t, key, None);
+                let follows = mato_follows(t, cs.split('.').next().unwrap_or(cs));
+                for kind in [Some(Kind::Txst), follows.then_some(Kind::Mato)] {
+                    let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());
+                    hit |= b.is_some_and(|b| match &cv {
                         Some(x) => write_json(b, cs, x),
                         None => write_path(b, cs, None),
-                    };
+                    });
                 }
                 if hit {
                     self.f.touch();
@@ -3593,24 +3901,37 @@ impl SetsDoc {
     }
 
     /// Design §4: the template's values replace the block's known fields (unknown keys stay) and it is recorded as
-    /// `template`; a block with no EDIDs takes the template's (plan ruling R8).
+    /// `template`; a block with no EDIDs takes the template's (plan ruling R8). A material object that follows the texture
+    /// set takes the shared fields too (Note BM16).
     pub fn apply_cs_template(&mut self, id: &str, t: &Template) {
         if self.read_only() {
             return;
         }
         self.add_cs_block(id, t.kind);
+        let before = self.f.doc.clone();
+        let mark = free_mark(&before);
         let tbl = self.table_mut(id);
-        let Some(b) = sub_table(tbl, t.kind.key(), || Item::Table(Table::new())) else {
+        let shared = cs_pbr::SHARED_FIELDS.into_iter();
+        let shared: Vec<&str> = shared
+            .filter(|f| t.kind == Kind::Txst && mato_follows(tbl, f))
+            .collect();
+        let block = tbl.get_mut(t.kind.key());
+        let Some(block) = block.filter(|b| b.is_table_like()) else {
             return;
         };
         for f in fields(t.kind) {
-            b.remove(f.name);
+            if !t.values.contains_key(f.name) {
+                put_field(block, f.name, None, &mark);
+            }
         }
         for (k, v) in &t.values {
             if field(t.kind, k).is_some() {
-                write_json(b, k, v);
+                put_field(block, k, Some(v), &mark);
             }
         }
+        let Some(b) = block.as_table_like_mut() else {
+            return;
+        };
         set_value(b, "template", Value::from(t.name.as_str()));
         if strings(b.get("edids")).is_empty() {
             let mut arr = Array::new();
@@ -3619,21 +3940,23 @@ impl SetsDoc {
             }
             set_value(b, "edids", Value::Array(arr));
         }
+        if let Some(mato) = tbl.get_mut(Kind::Mato.key()) {
+            for f in shared {
+                put_field(mato, f, t.values.get(f), &mark);
+            }
+        }
+        // Each mark stands on a line of its own, so the rest always parses.
+        self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or(before);
         self.f.touch();
     }
 }
 
 impl SetsDoc {
-    /// Whether a write of a plain value at dotted `path` under set `id`'s entry can land and replaces no table: the
-    /// top-level `sets` item is absent or an array of tables (any other shape reads as no entries, and the first write
-    /// would replace it whole, `tables_mut`); every dotted parent of `path` under the set's entry is absent or a table
+    /// Whether a write of a plain value at dotted `path` under set `id`'s entry can land and replaces no table:
+    /// every dotted parent of `path` under the set's entry is absent or a table
     /// (the rule of `sub_table`, which refuses a plain value); the last key is absent or a plain value (`set_value`
     /// would replace a table there whole). A set with no entry passes the last two: its entry is created empty.
     pub fn path_open(&self, id: &str, path: &str) -> bool {
-        let sets = self.f.doc.get("sets");
-        if sets.is_some_and(|s| !s.is_array_of_tables()) {
-            return false;
-        }
         let Some(entry) = self.table(id) else {
             return true;
         };
@@ -3656,9 +3979,12 @@ impl SetsDoc {
     /// Note NS13: whether a switch may fill companion `key` of set `id` from what the TOML holds raw: absent, or a
     /// finite number or an array of them that `key_is_dead` accepts. Anything else (a string, a non-finite float the
     /// reader turns into null, a table, a live number) is the user's and stays, even where a texture-set block hides
-    /// it from the settings.
+    /// it from the settings. Where the block holds the value too, that one is in use and decides.
     pub fn fillable(&self, id: &str, key: &str) -> bool {
-        if !self.path_open(id, key) {
+        let entry = self.table(id);
+        let block = entry.and_then(|t| t.get(Kind::Txst.key())?.as_table_like());
+        let of_block = cs_pbr::pgp_to_cs(key, None).and_then(|(cs, _)| block?.get(cs));
+        if of_block.is_none() && !self.path_open(id, key) {
             return false;
         }
         let finite = |v: &Value| match v {
@@ -3666,7 +3992,7 @@ impl SetsDoc {
             Value::Float(f) => f.value().is_finite(),
             _ => false,
         };
-        let Some(item) = self.table(id).and_then(|t| t.get(key)) else {
+        let Some(item) = of_block.or_else(|| entry?.get(key)) else {
             return true;
         };
         let readable = match item.as_value() {
@@ -3724,6 +4050,71 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
                 hit || pruned
             }
             remove(t, &parts)
+        }
+    }
+}
+
+/// Note BM16: whether the material object of set table `t` follows its texture set in the block field `field`, so that a
+/// write of the one goes to both. A value that can't be used in either is left out of it.
+fn mato_follows(t: &Table, field: &str) -> bool {
+    let block = |k: Kind| Some(block_of(t.get(k.key())?.as_table_like()?, k));
+    let (Some(txst), Some(mato)) = (block(Kind::Txst), block(Kind::Mato)) else {
+        return false;
+    };
+    let usable = |b: &CsBlock| !b.bad.iter().any(|k| k == field);
+    cs_pbr::SHARED_FIELDS.contains(&field)
+        && cs_pbr::mato_synced(Some(&txst), &mato, field)
+        && usable(&txst)
+        && usable(&mato)
+}
+
+/// `key` goes from the table `item`, and its comments stay: at once from an inline table; else it holds `mark` until
+/// `cut_marked`, when there are any.
+fn drop_key(item: &mut Item, key: &str, mark: &str) {
+    if let Some(t) = item.as_inline_table_mut() {
+        remove_key(t, key);
+    } else if let Some(t) = item.as_table_like_mut() {
+        if noted(t, key) {
+            set_value(t, key, mark.into());
+        } else {
+            t.remove(key);
+        }
+    }
+}
+
+/// `block` takes the template's value `v` of its known field `name`, or loses the field with `None`. Of a glint table only
+/// the members CS reads change; the others and the comments are the user's (Note RS6). `mark`: as for `drop_key`.
+fn put_field(block: &mut Item, name: &str, v: Option<&Json>, mark: &str) {
+    let known = |k: &str| k == "enabled" || cs_pbr::GLINT_FIELDS.iter().any(|g| g.name == k);
+    let glint = field(Kind::Txst, name).is_some_and(|f| f.kind == cs_pbr::FieldKind::Glint);
+    let stored = block.get(name).and_then(Item::as_table_like);
+    let stored = stored.filter(|_| glint).into_iter().flat_map(|t| t.iter());
+    let stored: Vec<String> = stored.map(|(k, _)| k.to_string()).collect();
+    let Some(v) = v else {
+        if stored.iter().all(|k| known(k)) {
+            return drop_key(block, name, mark);
+        }
+        let known = stored.iter().filter(|k| known(k));
+        return known.for_each(|k| drop_key(&mut block[name], k, mark));
+    };
+    let new = |k: &str| v.get(k).is_some();
+    for k in stored.iter().filter(|k| known(k) && !new(k)) {
+        drop_key(&mut block[name], k, mark);
+    }
+    let Some(b) = block.as_table_like_mut() else {
+        return;
+    };
+    if glint && b.get(name).is_some_and(|i| !i.is_table_like()) {
+        // A member can't go into a plain value; this one keeps its comment.
+        set_value(b, name, toml_edit::InlineTable::new().into());
+    }
+    let Some(new) = v.as_object() else {
+        write_json(b, name, v);
+        return;
+    };
+    for (k, x) in new {
+        if known(k) || !stored.contains(k) {
+            write_json(b, &format!("{name}.{k}"), x);
         }
     }
 }
@@ -3793,6 +4184,25 @@ mod tests {
         }
     }
     use serde_json::json;
+
+    /// A `nan` the user wrote is no unsaved change, and a real change beside it still is one.
+    #[test]
+    fn a_nan_is_no_unsaved_change_of_the_sets() {
+        let d = tempfile::tempdir().unwrap();
+        for odd in [
+            "[[sets]]\nid = \"a/x\"\nglow = nan\n",
+            "shiny = nan\n",
+            "[project]\norder = [\"a/x\", nan]\nintended = [{ code = nan }]\n",
+        ] {
+            std::fs::write(d.path().join(FILE_NAME), odd).unwrap();
+            let mut s = SetsDoc::open(d.path());
+            assert!(!s.sets_unsaved(), "{odd}");
+            s.set_json_name(Some("n"));
+            assert!(!s.sets_unsaved(), "{odd}");
+            s.set_order(&["b".into()]);
+            assert!(s.sets_unsaved(), "{odd}");
+        }
+    }
 
     fn mark_key(n: usize) -> IntendedKey {
         IntendedKey {
@@ -4435,6 +4845,31 @@ mod tests {
             s.doc_shas(CS_SHA),
             shas(&[("a.json", "1"), ("b.json", "2"), ("x.json", "0")])
         );
+    }
+
+    /// Note RS1: one record of a refused write that the document can't take hides none that it took. Catches a table that
+    /// is read from one of the two files as a whole.
+    #[test]
+    fn a_refused_write_is_read_path_by_path() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("_sdc").join("generated.json");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, br#"{"cs_pbr_sha256":{"a.json":"0","x.json":"0"}}"#).unwrap();
+        let text = "[project]\ncs_pbr_sha256 = { \"a.json\" = 7 }\n";
+        std::fs::write(d.path().join(FILE_NAME), text).unwrap();
+        let mut s = SetsDoc::open(d.path());
+        let q = p.clone();
+        let hook = engine::publish::on_before_swap(&p, move || {
+            std::fs::write(&q, b"{}").unwrap();
+        });
+        let mut both = record(CS_SHA, "a.json", "1");
+        let b = record(CS_SHA, "b.json", "2").tables.remove(CS_SHA).unwrap();
+        both.tables.get_mut(CS_SHA).unwrap().extend(b);
+        refusal(s.record_changes(&both).unwrap());
+        drop(hook);
+        assert!(s.text().contains("\"a.json\" = 7"), "{}", s.text());
+        let want = shas(&[("a.json", "0"), ("b.json", "2"), ("x.json", "0")]);
+        assert_eq!(s.recorded_shas(HashTable::CsPbr), want);
     }
 
     /// Task 13: two instances record different kinds; the file holds both. Catches a write of the instance's own

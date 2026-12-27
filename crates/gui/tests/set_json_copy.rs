@@ -918,7 +918,7 @@ fn a_hand_edited_value_in_the_way_is_skipped_not_counted() {
         );
         skipped_everywhere(&mut m, &b, &rows, way);
     }
-    // The root: a top-level `sets` that is not an array of tables, on an automatic JSON target with no entry.
+    // The root: with a top-level `sets` that is not an array of tables the file takes no edit at all (Note RS3).
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.decide(LEAF_FILE, Answer::Subtype(Subtype::PbrAlbedo));
@@ -926,18 +926,10 @@ fn a_hand_edited_value_in_the_way_is_skipped_not_counted() {
     let root = d.path().join("textures");
     std::fs::write(root.join("sdc-project.toml"), "sets = \"hand\"\n").unwrap();
     m.sets_doc = Some(SetsDoc::open(&root));
-    assert!(!m.sets_doc.as_ref().unwrap().read_only());
-    assert!(m.sets_doc.as_ref().unwrap().entries().is_empty());
+    assert!(m.sets_doc.as_ref().unwrap().read_only());
     assert!(
         is_json_set(&view(&m, LEAF), m.target),
         "premise: leaf is a JSON set"
-    );
-    assert!(
-        !m.sets_doc
-            .as_ref()
-            .unwrap()
-            .path_open(LEAF, "roughness_scale"),
-        "premise: the root blocks the write"
     );
     let rows = [row_of(
         JsonGroup::Pgp,
@@ -945,7 +937,15 @@ fn a_hand_edited_value_in_the_way_is_skipped_not_counted() {
         "Roughness scale",
         json!(0.8),
     )];
-    skipped_everywhere(&mut m, LEAF, &rows, way);
+    let (undo, text) = (m.history.undo.len(), doc_text(&m));
+    m.apply_copy_set_json("source", false, &[LEAF.to_string()], &rows);
+    assert_eq!((m.history.undo.len(), doc_text(&m)), (undo, text));
+    assert!(
+        m.status_line
+            .contains("write each entry as a [[sets]] table"),
+        "{}",
+        m.status_line
+    );
 }
 
 /// `skin.Roughness = { old = 1 }`: the final item is an inline table, which the write would replace whole.

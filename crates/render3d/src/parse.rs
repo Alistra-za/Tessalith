@@ -2,6 +2,7 @@
 //! thread keeps drawing. A shape's `world` is the root..parent NiNode chain x its own transform (`Mesh.transform`, local); a block
 //! with no parent entry keeps its own transform. A skin's is that of its skin data ([`skin_place`]).
 use crate::particles::{Facing, Settled, Sim, System};
+use nif::collision::Body;
 use nif::graph::{Mat3x4, IDENTITY};
 use nif::header::Header;
 use nif::material::MaterialState;
@@ -51,6 +52,10 @@ pub struct ParsedNif {
     pub shapes: Vec<ParsedShape>,
     /// The shapes with an effect shader: drawn, but no material to edit (Note KM).
     pub effects: Vec<ParsedEffect>,
+    /// What Havok has, drawn when it is asked for.
+    pub collision: Vec<ParsedBody>,
+    /// [`nif::collision::stamp`] of what `collision` was read from.
+    pub havok: u64,
     /// The particle systems as they were simulated, for [`parse_again`].
     pub systems: Settled,
     pub skipped: Vec<(ShapeId, String)>,
@@ -59,6 +64,16 @@ pub struct ParsedNif {
     /// The NIF is a head part (Note BA: a facegendata NIF or an HDPT model): every shape is CS "head". `parse`
     /// cannot know it (it needs the NIF path and the plugins); the caller sets it before loading.
     pub head_part: bool,
+}
+
+/// The collision of one node, or of a shape.
+#[derive(Debug, Clone)]
+pub struct ParsedBody {
+    /// The collision object: no shape has its number.
+    pub id: ShapeId,
+    /// Of its node.
+    pub world: Mat3x4,
+    pub body: Arc<Body>,
 }
 
 /// Where the bones hold a skin at rest: the skin data's own transform, undone. The parts of one file were often stored
@@ -102,6 +117,25 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
     let graph = nif::graph::read_graph(&header, nif_bytes);
     out.warnings
         .extend(graph.problems.iter().map(|p| format!("NIF: {p}")));
+    let place = |body: Arc<Body>| ParsedBody {
+        id: ShapeId(body.object),
+        world: nif::graph::place(&graph, &header, nif_bytes, body.node).unwrap_or(IDENTITY),
+        body,
+    };
+    // An editor parses at each step of a drag, and some collision takes long to read.
+    out.havok = nif::collision::stamp(&header, nif_bytes);
+    out.collision = match out.havok == old.havok {
+        true => old
+            .collision
+            .iter()
+            .map(|c| c.body.clone())
+            .map(place)
+            .collect(),
+        false => {
+            let bodies = nif::collision::read(&header, nif_bytes);
+            bodies.into_iter().map(Arc::new).map(place).collect()
+        }
+    };
     use nif::shape_head::ShapeKind::{BSStripParticleSystem, NiParticleSystem};
     let drawn = |r: &nif::scan::ShapeRow| {
         r.head.kind == NiParticleSystem

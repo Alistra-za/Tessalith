@@ -296,3 +296,151 @@ fn a_detail_map_typed_normal_is_listed_once_typed_skin_detail() {
     idle(&mut m);
     assert!(listed(&m));
 }
+
+/// The whole text of both documents, and the files beside the sets.
+fn state(m: &AppModel, dir: &Path) -> (String, String, Vec<String>) {
+    let mut files: Vec<_> = std::fs::read_dir(dir.join("m"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    (
+        m.project.as_ref().unwrap().text(),
+        m.sets_doc.as_ref().unwrap().text(),
+        files,
+    )
+}
+
+fn undo_or_redo(m: &mut AppModel, undo: bool) {
+    if undo {
+        m.undo();
+    } else {
+        m.redo();
+    }
+    assert_eq!(m.dialog, None);
+    idle(m);
+}
+
+/// Note RU1: a copy made by "Duplicate the source for this set" fills the slot its source fills. m/body is a skin set
+/// only by its chosen shader, so the copy's name alone wouldn't do.
+#[test]
+fn a_duplicated_wet_or_detail_map_fills_the_same_slot() {
+    use sdc_gui::model::sets::DropChoice;
+    let own = |k: &str| Some(SlotFill::Own { item: k.into() });
+    let mut lost = vec![];
+    for (src, copy, kind, sub) in [
+        (
+            "m/rock02_wet.png",
+            "body-2_wet.png",
+            SlotKind::SkinWet,
+            Subtype::SkinWet,
+        ),
+        (
+            "m/rock02_detail_n.png",
+            "body-2_detail_n.png",
+            SlotKind::SkinDetail,
+            Subtype::SkinDetail,
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path());
+        let before = state(&m, d.path());
+        support::accept_drop(&mut m, src, "m/body", DropChoice::Duplicate).unwrap();
+        idle(&mut m);
+        let slots = view(&m, "m/body").slots;
+        let key = format!("m/{copy}");
+        if slots.get(&kind).cloned() != own(&key) {
+            lost.push((src, slots, state(&m, d.path()).2));
+            continue;
+        }
+        assert_eq!(slots.get(&SlotKind::Diffuse).cloned(), own("m/body.png"));
+        assert_eq!(slots.get(&SlotKind::Normal).cloned(), own("m/body_n.png"));
+        assert_eq!(
+            m.item(&key).unwrap().job.as_ref().unwrap().profile.subtype,
+            sub
+        );
+        let after = state(&m, d.path());
+        undo_or_redo(&mut m, true);
+        assert_eq!(state(&m, d.path()), before);
+        undo_or_redo(&mut m, false);
+        assert_eq!(state(&m, d.path()), after);
+        assert_eq!(view(&m, "m/body").slots, slots);
+    }
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+/// Note RU1: the same over a wet map the set has: Replace asks for it, and the copy has the slot it leaves.
+#[test]
+fn a_duplicated_wet_map_takes_the_slot_a_replace_empties() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path());
+    m.decide("m/body_wet.png", Answer::Subtype(Subtype::SkinWet));
+    idle(&mut m);
+    support::accept_drop(&mut m, "m/body_wet.png", "m/body", DropChoice::Move).unwrap();
+    idle(&mut m);
+    let before = state(&m, d.path());
+    let old = SlotFill::Own {
+        item: "m/body_wet.png".into(),
+    };
+    assert_eq!(
+        m.drop_choice("m/rock02_wet.png", "m/body", DropChoice::Duplicate),
+        DropOutcome::AskReplace {
+            kind: SlotKind::SkinWet,
+            existing: old.clone(),
+        }
+    );
+    assert_eq!(state(&m, d.path()), before, "nothing before the answer");
+    m.drop_replace(
+        "m/rock02_wet.png",
+        "m/body",
+        DropChoice::Duplicate,
+        SlotKind::SkinWet,
+        &old,
+    )
+    .unwrap();
+    idle(&mut m);
+    assert_eq!(
+        view(&m, "m/body").slots.get(&SlotKind::SkinWet),
+        Some(&SlotFill::Own {
+            item: "m/body-2_wet.png".into()
+        })
+    );
+    assert!(m.is_no_set("m/body_wet.png"));
+    undo_or_redo(&mut m, true);
+    assert_eq!(state(&m, d.path()), before);
+}
+
+/// Note RU1: the same for a landscape set's projected noise, whose name asks for a type in any other set.
+#[test]
+fn a_duplicated_noise_map_fills_the_same_slot() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/rock.png",
+        "a/rock_n.png",
+        "a/rock_noise.png",
+        "a/wall.png",
+    ];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    m.set_shader("a/rock", Some(engine::shader::Shader::Landscape));
+    idle(&mut m);
+    let noise =
+        |m: &AppModel, set: &str| view(m, set).slots.get(&SlotKind::ProjectedNoise).cloned();
+    let own = |k: &str| Some(SlotFill::Own { item: k.into() });
+    assert_eq!(noise(&m, "a/rock"), own("a/rock_noise.png"), "premise");
+    support::accept_drop(&mut m, "a/rock_noise.png", "a/wall", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    assert_eq!(noise(&m, "a/wall"), own("a/wall_noise.png"));
+    let status = &m
+        .item("a/wall_noise.png")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .status;
+    assert!(
+        !matches!(status, engine::policy::JobStatus::Unresolved { .. }),
+        "{status:?}"
+    );
+}

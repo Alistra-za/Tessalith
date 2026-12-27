@@ -16,7 +16,7 @@ impl<'a> Cursor<'a> {
     pub fn remaining(&self) -> usize {
         self.buf.len().saturating_sub(self.pos)
     }
-    fn take(&mut self, n: usize) -> Result<&'a [u8], NifError> {
+    pub fn take(&mut self, n: usize) -> Result<&'a [u8], NifError> {
         let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len());
         match end {
             Some(e) => {

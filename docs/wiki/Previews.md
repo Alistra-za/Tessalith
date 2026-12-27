@@ -31,7 +31,7 @@ The texture's settings sit in a panel on the right of the picture; in a narrow w
 - **What you see is what you get.** Each previewed mip is byte-identical to the same mip of the DDS Export writes.
 - **Seams:** **Tile 3×3** (**T**) repeats the picture to check seams.
 - **Size limit:** the preview encodes only mips up to 4096 px on the larger side, and lower if your GPU can't hold that; it says so.
-- **BC6H, RGBA16F and DDS inputs:** a colour map in BC6H or RGBA16F looks as its BC7 form would, and **sRGB** / **UNORM** work on it as on BC7. Only real HDR is tone-mapped, with an exposure slider: a sky, or a float source with values above 1, such as a glow or an emissive. A DDS input previews as stored, with no source side, and a BC6H or float one is tone-mapped. BC2 and signed BC6H show "cannot be previewed". <!-- D:NC6 -->
+- **BC6H, RGBA16F and DDS inputs:** a colour map in BC6H or RGBA16F looks as its BC7 form would, and **sRGB** / **UNORM** work on it as on BC7. Only real HDR is tone-mapped, with an exposure slider: a sky, or a float source with values above 1, such as a glow or an emissive. A DDS input previews as stored, with no source side; a BC6H or float one is tone-mapped, and a BC5 or RG8 one named as a normal map gets its blue rebuilt. BC2 and signed BC6H show "cannot be previewed". <!-- D:NC6,RV2 -->
 - **No usable GPU:** a texture's preview says so, and a set has no **Preview** button and shows its slots. Deciding, editing and Export still work. <!-- D:RA1 -->
 
 ## See the set on a mesh (3D)
@@ -53,6 +53,16 @@ The 3D view renders with Direct3D 11 and the Community Shaders shader files buil
 - **Debug view** (**V** steps through): *Lit* is the normal Community Shaders render; *Albedo*, *Normals*, *Roughness*, *Metallic* and *AO* show one channel. They are offered only when a shape has that channel; the hover names a stand-in (non-PBR roughness as 1 − specular mask, vertex AO).
 - **Accurate (deferred)** is on by default: opaque shapes draw through Community Shaders' own deferred pass, as in game. If it can't run, the view falls back to forward and a notice says why.
 - **Effects** is on by default: particles and shapes with an effect shader (smoke, haze, glow, flame) are drawn. Turn it off to see the surface behind them. A debug view and **Show only this shape** in the NIF editor leave them out.
+- **Collision** draws what the game's physics has in the mesh over the model, faint where the model covers it. It is off when Tessalith starts. <!-- D:KW2 -->
+
+  | Colour | What moves it |
+  |---|---|
+  | Blue | Nothing: walls, furniture |
+  | Orange | A moving part of the mesh: a door, a trap |
+  | Green | Physics: weapons, clutter |
+  | Purple | It is a trigger: things pass through |
+
+  Press **Play** in the NIF editor to see whether the collision of a door goes with it. Blue collision stays where it is while the door opens.
 - **Missing textures** draw in solid magenta (colour slots only; a missing normal, glow, specular or RMAOS map draws neutral) and are listed above the frame, with *Open in Textures* for a path in the open folder. In a NIF edit's **Source** view, a path that no mod ships but PGPatcher's JSON replaces at run time is not listed as missing: one grey line says so, and **In game** shows the replacement.
 
 ## What the 3D view assumes

@@ -83,7 +83,7 @@ fn presets_schema_prints_one_schema_or_writes_all() {
     let dir = d.path().join("out");
     let (code, _, _) = stdout_of(&["presets", "schema", "all", "--out", dir.to_str().unwrap()]);
     assert_eq!(code, 0);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 7);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 8);
     let (code, out, _) = stdout_of(&[
         "presets",
         "schema",
@@ -98,7 +98,7 @@ fn presets_schema_prints_one_schema_or_writes_all() {
 }
 
 /// P3: a hand-edited schema file is kept and listed (exit 1), the others are written; `--overwrite` replaces it.
-/// Catches the old unconditional write (exit 0, file lost) and a refusal that stops the other six.
+/// Catches the old unconditional write (exit 0, file lost) and a refusal that stops the other seven.
 #[test]
 fn schema_out_keeps_a_hand_edited_file() {
     let d = tempfile::tempdir().unwrap();
@@ -110,7 +110,7 @@ fn schema_out_keeps_a_hand_edited_file() {
     let (code, _, err) = stdout_of(&args);
     assert_eq!(code, 1, "{err}");
     assert_eq!(std::fs::read(&hand).unwrap(), b"{\"hand\": true}");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 7);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 8);
     assert!(
         err.contains("Not written (1):") && err.contains("profile.schema.json"),
         "{err}"
@@ -122,6 +122,41 @@ fn schema_out_keeps_a_hand_edited_file() {
     assert_eq!(code, 0, "{err}");
     let want = engine::schemas::schema_json(engine::schemas::SchemaKind::Profile);
     assert_eq!(std::fs::read_to_string(&hand).unwrap(), want);
+}
+
+/// Note PX: `sdc` prints and writes the schema of `sdc-project.toml` by itself, as it is committed. Catches a kind that is
+/// missing from the list `all` writes, and a text that differs from the committed file.
+#[test]
+fn presets_schema_project_prints_and_writes_it() {
+    let committed = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../schema/project.schema.json"
+    ))
+    .unwrap_or_default();
+    let (code, out, err) = stdout_of(&["presets", "schema", "project"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out, committed);
+    let sets = serde_json::from_str::<serde_json::Value>(&out).unwrap();
+    assert_eq!(sets["properties"]["sets"]["type"], "array");
+
+    let d = tempfile::tempdir().unwrap();
+    for which in ["project", "all"] {
+        let dir = d.path().join(which);
+        let file = dir.join("project.schema.json");
+        let args = ["presets", "schema", which, "--out", dir.to_str().unwrap()];
+        let (code, _, err) = stdout_of(&args);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), committed);
+
+        std::fs::write(&file, b"{\"hand\": true}").unwrap();
+        let (code, _, err) = stdout_of(&args);
+        assert_eq!(code, 1, "{err}");
+        assert!(
+            err.contains("Not written (1):") && err.contains("project.schema.json"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), b"{\"hand\": true}");
+    }
 }
 
 /// Review T8: the single-kind form `schema <kind> --out` has the same safety: a file with differing bytes is kept

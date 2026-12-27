@@ -346,3 +346,570 @@ fn a_tab_click_commits_the_focused_field_before_switching() {
     assert_eq!(name.as_deref(), Some("My Pack"));
     assert_eq!(h.state().history.undo.len(), steps + 1);
 }
+
+/// A plan that only gives the selected set another key (its output root moved) is no new selection: the tool in front
+/// stays there. Catches a comparison by the key.
+#[test]
+fn a_plan_that_moves_the_selected_sets_key_leaves_the_tool_in_front() {
+    use sdc_gui::model::Selection;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    choose_export(&mut m, d.path().join("one"));
+    let rock = |m: &AppModel| {
+        let s = m.sets.iter().find(|s| s.key.ends_with("landscape/rock01"));
+        s.expect("the rock set").key.clone()
+    };
+    let old = rock(&m);
+    m.select_set(&old);
+    m.open_json_editor();
+    let mut h = harness(m);
+    assert_eq!(h.state().centre_front(), CentreTab::Json, "premise");
+    choose_export(h.state_mut(), d.path().join("two"));
+    h.run_steps(3);
+    let new = rock(h.state());
+    assert_ne!(new, old, "premise: the key moved");
+    assert_eq!(h.state().selection, Selection::Set(new), "premise");
+    assert_eq!(h.state().centre_front(), CentreTab::Json);
+    assert_in_centre(&h, NAME_LABEL);
+}
+
+// ---- Two windows: a popped-out view in a viewport of its own (Note RT) ----
+
+/// A popped-out view's window: what the test sends it, and what it drew and copied last.
+#[derive(Default)]
+struct Popped {
+    /// One event a frame, as kittest gives them to the main window.
+    events: egui::mutex::Mutex<Vec<egui::Event>>,
+    tree: std::cell::RefCell<Option<egui_kittest::kittest::State>>,
+    /// The next frame carries the title bar's X.
+    close: std::cell::Cell<bool>,
+    copied: std::cell::RefCell<Vec<String>>,
+}
+
+impl Popped {
+    fn node<R>(&self, role: Role, name: &str, f: impl FnOnce(egui_kittest::Node<'_>) -> R) -> R {
+        let tree = self.tree.borrow();
+        let root = tree.as_ref().expect("the window was drawn").root();
+        f(egui_kittest::Node::new(root, &self.events, 1.0).get_by_role_and_label(role, name))
+    }
+    fn click(&self, role: Role, name: &str) {
+        self.node(role, name, |n| n.click());
+    }
+    fn send(&self, e: egui::Event) {
+        self.events.lock().push(e);
+    }
+    fn key(&self, modifiers: egui::Modifiers, key: egui::Key) {
+        for pressed in [true, false] {
+            self.send(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            });
+        }
+    }
+}
+
+type Windows =
+    std::rc::Rc<std::cell::RefCell<std::collections::BTreeMap<String, std::rc::Rc<Popped>>>>;
+
+/// [`harness`] with every popped-out view in a viewport of its own, with its own input and keyboard focus, as eframe
+/// shows it. By default a kittest context draws such a view inside the main window, where both share one focus.
+fn two_windows(m: AppModel) -> (H, Windows) {
+    let windows = Windows::default();
+    let seen = windows.clone();
+    egui::Context::set_immediate_viewport_renderer(move |ctx, mut v| {
+        let title = v.builder.title.clone().expect("a title");
+        let w = seen.borrow_mut().entry(title).or_default().clone();
+        let events = {
+            let mut q = w.events.lock();
+            let n = q.len().min(1);
+            q.drain(..n).collect()
+        };
+        let mut info = egui::ViewportInfo {
+            parent: Some(v.ids.parent),
+            ..Default::default()
+        };
+        if w.close.take() {
+            info.events.push(egui::ViewportEvent::Close);
+        }
+        let mut raw = egui::RawInput {
+            viewport_id: v.ids.this,
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(980.0, 760.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        raw.viewports.insert(v.ids.this, info);
+        let mut out = ctx.run_ui(raw, |ui| (v.viewport_ui_cb)(ui));
+        out.textures_delta.clear();
+        let copied = out.platform_output.commands.iter().filter_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        });
+        w.copied.borrow_mut().extend(copied);
+        let update = out.platform_output.accesskit_update.expect("AccessKit");
+        let mut tree = w.tree.borrow_mut();
+        match tree.as_mut() {
+            Some(t) => t.update(update),
+            None => *tree = Some(egui_kittest::kittest::State::new(update)),
+        }
+    });
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            ctx.set_embed_viewports(false);
+        })
+        .with_size(egui::vec2(1400.0, 1000.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run_steps(3);
+    (h, windows)
+}
+
+fn window(all: &Windows, title: &str) -> std::rc::Rc<Popped> {
+    let all = all.borrow();
+    let found = all.iter().find(|(t, _)| t.starts_with(title));
+    found
+        .unwrap_or_else(|| panic!("no window {title}"))
+        .1
+        .clone()
+}
+
+const NAME_BOX: &str = "JSON file name";
+const TYPED: &str = "My Pack";
+
+fn json_name(m: &AppModel) -> Option<String> {
+    m.sets_doc.as_ref().unwrap().json_name()
+}
+
+/// What sdc-project.toml holds.
+fn on_disk(m: &AppModel) -> String {
+    std::fs::read_to_string(m.root.as_ref().unwrap().join("sdc-project.toml")).unwrap_or_default()
+}
+
+/// Types the JSON name into its box in the popped-out editor's window and leaves the caret there.
+fn type_name(h: &mut H, w: &Popped) {
+    w.click(Role::TextInput, NAME_BOX);
+    h.run_steps(5);
+    w.send(egui::Event::Text(TYPED.into()));
+    h.run_steps(3);
+    assert!(
+        w.node(Role::TextInput, NAME_BOX, |n| n.is_focused()),
+        "premise: the caret is in the popped-out window"
+    );
+    assert!(
+        !h.ctx.egui_wants_keyboard_input(),
+        "premise: and not in the main window"
+    );
+    assert_eq!(json_name(h.state()), None, "premise: still being typed");
+}
+
+/// A saved project with the JSON editor popped out and a name being typed in it: the only change.
+fn typing_popped(d: &std::path::Path) -> (H, std::rc::Rc<Popped>) {
+    let mut m = pbr_opened(d);
+    m.json_editor_popped = true;
+    m.open_json_editor();
+    m.save().unwrap();
+    let (mut h, all) = two_windows(m);
+    assert!(!h.state().save_pending(), "premise: nothing to save");
+    assert_eq!(windows(&h), 0, "premise: a window of its own");
+    let w = window(&all, WINDOW_TITLE);
+    type_name(&mut h, &w);
+    (h, w)
+}
+
+fn command(h: &H, key: egui::Key) {
+    h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+}
+
+#[track_caller]
+fn assert_saved(h: &H, how: &str) {
+    assert_eq!(json_name(h.state()).as_deref(), Some(TYPED), "{how}");
+    assert!(on_disk(h.state()).contains(TYPED), "{how}: in the file");
+    assert!(!h.state().save_pending(), "{how}: nothing is left");
+}
+
+/// Note FC8 across windows: every way to save from the main window writes what is being typed in a popped-out one, as
+/// one Undo step. Catches a Save that looks at the main window's focus only.
+#[test]
+fn the_main_window_saves_what_is_typed_in_a_popped_out_view() {
+    type Way = (&'static str, fn(&mut H));
+    let ways: [Way; 4] = [
+        ("Save", |h| h.get_by_label("Save").click()),
+        ("Save by AccessKit", |h| {
+            h.get_by_label("Save").click_accesskit()
+        }),
+        ("Ctrl+S", |h| command(h, egui::Key::S)),
+        ("the palette's Save", |h| {
+            command(h, egui::Key::K);
+            h.run_steps(4);
+            h.event(egui::Event::Text("save".into()));
+            h.run_steps(3);
+            h.key_press(egui::Key::Enter);
+        }),
+    ];
+    for (how, save) in ways {
+        for dirty in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut h, _w) = typing_popped(d.path());
+            if dirty {
+                // Another edit that waits for Save.
+                h.state_mut().edit_docs("hair", None, false, |_, s| {
+                    s.set_value("landscape/rock01", "hair", Some(serde_json::json!(true)))
+                });
+                h.run_steps(2);
+            }
+            let steps = h.state().history.undo.len();
+            save(&mut h);
+            h.run_steps(6);
+            assert_saved(&h, &format!("{how}, dirty {dirty}"));
+            assert_eq!(h.state().history.undo.len(), steps + 1, "{how}: one step");
+        }
+    }
+}
+
+/// With the popped-out view docked or closed, nothing is being typed: Save is off again. Catches a kept record.
+#[test]
+fn save_is_off_again_once_nothing_is_typed() {
+    for name in ["Dock", "Close"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, w) = typing_popped(d.path());
+        let off = |h: &H| h.get_by_label("Save").accesskit_node().is_disabled();
+        assert!(!off(&h), "Save is on while text is typed");
+        // Esc takes the typed text back.
+        w.key(egui::Modifiers::NONE, egui::Key::Escape);
+        h.run_steps(4);
+        assert!(off(&h), "{name}: after Esc");
+        type_name(&mut h, &w);
+        w.key(egui::Modifiers::NONE, egui::Key::Escape);
+        w.click(Role::Button, &format!("{name} {WINDOW_TITLE}"));
+        h.run_steps(8);
+        assert!(!h.state().json_editor_open || !h.state().json_editor_popped);
+        assert!(off(&h), "{name}");
+        assert_eq!(json_name(h.state()), None, "{name}: Esc kept nothing");
+    }
+}
+
+/// A press in another window ends the typing, as a press beside a box does in its own window. Catches text that a
+/// rename, a delete or another selection in the main window leaves behind.
+#[test]
+fn a_press_in_another_window_commits_the_typed_text() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _w) = typing_popped(d.path());
+    h.query_all_by_label("landscape/rock01")
+        .find(|n| in_sets_column(&h, n.rect()))
+        .expect("the rock set's card")
+        .click();
+    h.run_steps(4);
+    assert_eq!(json_name(h.state()).as_deref(), Some(TYPED), "main window");
+    // From one popped-out window to another.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.json_editor_popped = true;
+    m.open_json_editor();
+    m.settings_tab_popped = true;
+    m.open_settings_tab();
+    let (mut h, all) = two_windows(m);
+    type_name(&mut h, &window(&all, WINDOW_TITLE));
+    window(&all, "Settings").click(Role::CheckBox, "Validate exported DDS");
+    h.run_steps(5);
+    assert_eq!(json_name(h.state()).as_deref(), Some(TYPED), "two popped");
+}
+
+/// The other way round: Ctrl+S in a popped-out window writes what is being typed in the main one. Catches a save that
+/// runs before the main window has drawn its box again.
+#[test]
+fn a_popped_out_window_saves_what_is_typed_in_the_main_window() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.open_json_editor();
+    m.settings_tab_popped = true;
+    m.open_settings_tab();
+    m.save().unwrap();
+    let (mut h, all) = two_windows(m);
+    h.get_by_role_and_label(Role::TextInput, NAME_BOX).click();
+    h.run_steps(3);
+    h.event(egui::Event::Text(TYPED.into()));
+    h.run_steps(3);
+    assert!(h.ctx.egui_wants_keyboard_input(), "premise");
+    assert_eq!(json_name(h.state()), None, "premise");
+    window(&all, "Settings").key(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(6);
+    assert_saved(&h, "Ctrl+S");
+}
+
+/// The title bar's X closes the window and keeps what was typed, as its Close does; Esc before it takes the text back.
+#[test]
+fn the_x_of_a_popped_out_window_keeps_what_was_typed() {
+    for esc in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut h, w) = typing_popped(d.path());
+        if esc {
+            w.key(egui::Modifiers::NONE, egui::Key::Escape);
+            h.run_steps(3);
+        }
+        w.close.set(true);
+        h.run_steps(4);
+        assert!(!h.state().json_editor_open, "closed");
+        let want = (!esc).then(|| TYPED.to_string());
+        assert_eq!(json_name(h.state()), want, "after Esc: {esc}");
+        // Opened again, the box shows the project's name.
+        h.state_mut().open_json_editor();
+        h.run_steps(3);
+        let shown = w.node(Role::TextInput, NAME_BOX, |n| n.accesskit_node().value());
+        assert_eq!(shown.unwrap_or_default(), want.unwrap_or_default());
+    }
+}
+
+/// The Global shortcuts work in a popped-out window as in the main one; the grid's stay the main window's. Catches keys
+/// read in the main window only, and arrows or Ctrl+A that move a selection behind the window.
+#[test]
+fn global_shortcuts_work_in_a_popped_out_window() {
+    use egui::{Key, Modifiers};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.json_editor_popped = true;
+    m.open_json_editor();
+    m.save().unwrap();
+    let (mut h, all) = two_windows(m);
+    let w = window(&all, WINDOW_TITLE);
+    h.state_mut().set_json_name(TYPED);
+    h.run_steps(2);
+    let selected = (h.state().selection.clone(), h.state().multi.keys.clone());
+    for (mods, key) in [
+        (Modifiers::COMMAND, Key::A),
+        (Modifiers::NONE, Key::ArrowRight),
+        (Modifiers::NONE, Key::Enter),
+    ] {
+        w.key(mods, key);
+        h.run_steps(4);
+        let now = (h.state().selection.clone(), h.state().multi.keys.clone());
+        assert_eq!(now, selected, "{key:?} is the grid's");
+    }
+    w.key(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(json_name(h.state()), None, "Ctrl+Z");
+    w.key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run_steps(4);
+    assert_eq!(json_name(h.state()).as_deref(), Some(TYPED), "Ctrl+Shift+Z");
+    assert!(h.state().save_pending(), "premise");
+    // A dialog in the main window owns the keys of every window.
+    h.state_mut().dialog = Some(sdc_gui::model::Dialog::About);
+    h.run_steps(2);
+    w.key(Modifiers::COMMAND, Key::S);
+    h.run_steps(4);
+    assert!(h.state().save_pending(), "Ctrl+S under a dialog");
+    h.state_mut().dialog = None;
+    h.run_steps(2);
+    w.key(Modifiers::COMMAND, Key::S);
+    h.run_steps(4);
+    assert_saved(&h, "Ctrl+S");
+}
+
+/// In a text box of a popped-out window Ctrl+Z stays the box's own, and Ctrl+S ends the edit and saves (Note FC8).
+#[test]
+fn a_box_of_a_popped_out_window_keeps_its_keys() {
+    use egui::{Key, Modifiers};
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, w) = typing_popped(d.path());
+    let steps = h.state().history.undo.len();
+    w.key(Modifiers::COMMAND, Key::Z);
+    h.run_steps(4);
+    assert_eq!(h.state().history.undo.len(), steps, "no step is undone");
+    assert!(w.node(Role::TextInput, NAME_BOX, |n| n.is_focused()));
+    w.key(Modifiers::COMMAND, Key::A);
+    w.send(egui::Event::Text(TYPED.into()));
+    h.run_steps(4);
+    w.key(Modifiers::COMMAND, Key::S);
+    h.run_steps(6);
+    assert_saved(&h, "Ctrl+S in the box");
+}
+
+/// Ctrl+K and F1 in a popped-out window open in the main window, which comes to the front to take the typing.
+#[test]
+fn the_palette_and_the_sheet_bring_the_main_window_forward() {
+    use egui::{Key, Modifiers, ViewportCommand, ViewportId};
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, w) = typing_popped(d.path());
+    for (mods, key) in [(Modifiers::COMMAND, Key::K), (Modifiers::NONE, Key::F1)] {
+        w.key(mods, key);
+        let mut focused = false;
+        for _ in 0..4 {
+            h.run_steps(1);
+            let root = &h.output().viewport_output[&ViewportId::ROOT];
+            focused |= root.commands.contains(&ViewportCommand::Focus);
+        }
+        assert!(focused, "{key:?}");
+        let nav = &h.state().nav;
+        assert!(if key == Key::K {
+            nav.palette.is_some()
+        } else {
+            nav.sheet
+        });
+        assert_eq!(json_name(h.state()).as_deref(), Some(TYPED), "committed");
+        h.key_press(Key::Escape);
+        h.run_steps(3);
+    }
+}
+
+/// Note NX2 in a popped-out window: with a selected label, Ctrl+C in a box copies the box's text.
+#[test]
+fn copying_in_a_popped_out_window_copies_the_boxes_text() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, w) = typing_popped(d.path());
+    let at = w.node(Role::Label, NAME_LABEL, |n| n.rect().center());
+    w.send(egui::Event::PointerMoved(at));
+    for pressed in [true, false, true, false] {
+        w.send(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    w.send(egui::Event::PointerGone);
+    h.run_steps(8);
+    w.send(egui::Event::Copy);
+    h.run_steps(2);
+    assert_eq!(w.copied.take().len(), 1, "premise: a label is selected");
+    w.node(Role::TextInput, NAME_BOX, |n| n.focus());
+    h.run_steps(3);
+    w.key(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(3);
+    w.send(egui::Event::Copy);
+    h.run_steps(2);
+    assert_eq!(w.copied.take(), [TYPED]);
+}
+
+/// Ctrl+M in a popped-out window opens Messages in the main window and brings that forward; the press that closes
+/// Messages leaves the windows as they are.
+#[test]
+fn messages_opened_from_a_popped_out_window_brings_the_main_window_forward() {
+    use egui::{Key, Modifiers, ViewportCommand, ViewportId};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.settings_tab_popped = true;
+    m.open_settings_tab();
+    let (mut h, all) = two_windows(m);
+    let w = window(&all, "Settings");
+    for opens in [true, false] {
+        w.key(Modifiers::COMMAND, Key::M);
+        let mut focused = false;
+        for _ in 0..4 {
+            h.run_steps(1);
+            let root = &h.output().viewport_output[&ViewportId::ROOT];
+            focused |= root.commands.contains(&ViewportCommand::Focus);
+        }
+        assert_eq!(h.state().messages.is_open(), opens, "premise");
+        assert_eq!(focused, opens);
+    }
+}
+
+/// Save's hover says "Nothing to save." only while Save is off. Catches a hover that knows nothing of the text being
+/// typed.
+#[test]
+fn save_does_not_say_nothing_to_save_while_text_is_typed() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, w) = typing_popped(d.path());
+    h.get_by_label("Save").hover();
+    h.run_steps(60);
+    assert!(h.query_by_label("Nothing to save.").is_none(), "typing");
+    w.key(egui::Modifiers::NONE, egui::Key::Escape);
+    h.run_steps(60);
+    h.get_by_label("Nothing to save.");
+}
+
+const TYPED_MATCH: &str = "landscape\\typed_rock";
+
+/// A project ready to export and the rock set's Match path being typed, in the popped-out JSON editor or a docked one.
+fn typing_a_match_path(d: &std::path::Path, review: bool, popped: bool) -> H {
+    let mut m = pbr_opened_chosen_decided(d);
+    // Its size is a warning, which no mark takes away, and the header's Export then opens Review.
+    std::fs::remove_file(m.root.as_ref().unwrap().join("landscape/odd.png")).unwrap();
+    m.replan();
+    idle(&mut m);
+    m.set_json_name("old");
+    m.set_export_without_review(!review);
+    let rows: Vec<_> = sdc_gui::model::bottom::problems(&m)
+        .iter()
+        .filter_map(|p| p.mark.clone())
+        .collect();
+    m.mark_intended_many(&rows);
+    m.save().unwrap();
+    m.json_editor_popped = popped;
+    m.open_json_editor();
+    if review {
+        m.open_review();
+    }
+    idle(&mut m);
+    let (mut h, all) = two_windows(m);
+    let text = egui::Event::Text(TYPED_MATCH.into());
+    if popped {
+        let w = window(&all, WINDOW_TITLE);
+        w.click(Role::TextInput, "Match path");
+        h.run_steps(5);
+        w.key(egui::Modifiers::COMMAND, egui::Key::A);
+        w.send(text);
+        h.run_steps(4);
+        assert!(w.node(Role::TextInput, "Match path", |n| n.is_focused()));
+    } else {
+        h.get_by_label("Match path").click();
+        h.run_steps(5);
+        command(&h, egui::Key::A);
+        h.event(text);
+        h.run_steps(4);
+        assert!(h.get_by_label("Match path").is_focused());
+    }
+    assert!(!h.state().unsaved(), "premise: still being typed");
+    h
+}
+
+/// The exported PGPatcher JSON, when there is one.
+fn exported_json(d: &std::path::Path) -> Option<String> {
+    std::fs::read_to_string(d.join("export/PBRNIFPatcher/old.json")).ok()
+}
+
+/// Note FC8 across windows: the header's Export writes the Match path being typed in a popped-out editor. Catches an
+/// export that starts before that box has committed, or before the plan the path starts.
+#[test]
+fn the_headers_export_writes_a_match_path_typed_in_a_popped_out_view() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = typing_a_match_path(d.path(), false, true);
+    let label = header_export_label(&h);
+    assert!(label.ends_with(" now"), "premise: no Review: {label}");
+    h.get_by_label(&label).click();
+    h.run_steps(6);
+    idle(h.state_mut());
+    h.run_steps(3);
+    idle(h.state_mut());
+    let json = exported_json(d.path()).expect("the export ran");
+    assert!(json.contains("typed_rock"), "{json}");
+}
+
+/// Notes FC8, NW8: a press on Review's Export commits the Match path typed in a popped-out editor, as in a docked one.
+/// The path starts a plan, during which the button is off, so that press writes nothing; the next one writes the path.
+#[test]
+fn reviews_export_writes_a_match_path_typed_in_a_popped_out_view() {
+    let press = |h: &mut H| {
+        let text = h.state().review_button_text();
+        h.get_by_label(&text).click();
+        h.run_steps(6);
+        idle(h.state_mut());
+        h.run_steps(3);
+        idle(h.state_mut());
+    };
+    for popped in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = typing_a_match_path(d.path(), true, popped);
+        press(&mut h);
+        assert!(h.state().unsaved(), "popped {popped}: the press commits");
+        let first = exported_json(d.path());
+        assert_eq!(first, None, "popped {popped}: rows never shown");
+        press(&mut h);
+        let json = exported_json(d.path()).expect("the second press exports");
+        assert!(json.contains("typed_rock"), "popped {popped}: {json}");
+    }
+}

@@ -104,8 +104,10 @@ fn a_diffuse_revert_leaves_a_colliding_listed_normal_alone() {
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("pbr_normal"));
 }
 
+/// The full name of the diffuse is the name without its extension of the set's normal. Catches a pick of the diffuse's type
+/// that the normal reads too, and a switch of the normal that reaches the diffuse.
 #[test]
-fn the_diffuse_switch_checks_the_table_created_by_the_pick() {
+fn a_type_pick_and_its_switch_write_a_table_each() {
     let d = tempfile::tempdir().unwrap();
     let t = wall(d.path());
     std::fs::remove_file(t.join("wall_n.png")).unwrap();
@@ -126,12 +128,14 @@ fn the_diffuse_switch_checks_the_table_created_by_the_pick() {
         held(&m, "test/wall.png", "subtype"),
         Some(json!("pbr_albedo"))
     );
-    assert!(!m
-        .sets_doc
-        .as_ref()
-        .unwrap()
-        .auto_pbr()
-        .contains(&"test/wall.png.tga".into()));
+    let doc = m.project.as_ref().unwrap();
+    assert_eq!(doc.exact_file_entry_text("test/wall.png"), None);
+    settle(&mut m);
+    let types = ["test/wall.png", "test/wall.png.tga"].map(|k| {
+        let job = m.item(k).unwrap().job.as_ref();
+        job.unwrap().profile.subtype
+    });
+    assert_eq!(types, [Subtype::PbrAlbedo, Subtype::PbrNormal]);
 }
 
 #[test]
@@ -146,6 +150,53 @@ fn auto_cannot_clear_the_shared_normal_table() {
     m.set_shader("test/wall", None);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("pbr_normal")));
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("pbr_normal"));
+}
+
+/// The table `wall_n.png` is read for `wall_n.png.tga` too. Catches a reset or an edit of either normal that changes what
+/// the other one gets.
+#[test]
+fn an_edit_of_a_normal_leaves_the_one_it_shares_a_table_with_alone() {
+    let d = tempfile::tempdir().unwrap();
+    wall(d.path());
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.set_field(WALL_N, "mips.levels", json!(3));
+    settle(&mut m);
+    let mut m = add_wall_collision(d.path(), &mut m);
+    let table = |m: &AppModel| {
+        let doc = m.project.as_ref().unwrap();
+        doc.exact_file_entry_text(WALL_N)
+    };
+    let profile = |m: &AppModel, k: &str| m.item(k).unwrap().job.as_ref().unwrap().profile.clone();
+    let levels = |m: &AppModel, k: &str| json!(profile(m, k).mips.levels);
+    let (kept, wall) = (table(&m), profile(&m, WALL_N));
+    assert_eq!([WALL_N, OTHER_WALL_N].map(|k| levels(&m, k)), [3, 3]);
+    let other = OTHER_WALL_N.to_string();
+    type Step<'a> = &'a dyn Fn(&mut AppModel);
+    let steps: [(Step, i32); 5] = [
+        (&|m| m.reset_all_settings(std::slice::from_ref(&other)), 3),
+        (&|m| m.clear_field(&other, "mips.levels"), 3),
+        (&|m| m.set_field(&other, "mips.levels", json!(2)), 2),
+        (&|m| m.clear_field(&other, "mips.levels"), 3),
+        (&|m| m.decide(&other, Answer::Alpha(AlphaPolicy::Data)), 3),
+    ];
+    for (n, (step, want)) in steps.iter().enumerate() {
+        step(&mut m);
+        settle(&mut m);
+        assert_eq!(table(&m), kept, "step {n}");
+        assert_eq!(profile(&m, WALL_N), wall, "step {n}");
+        assert_eq!(levels(&m, OTHER_WALL_N), json!(want), "step {n}");
+    }
+
+    // The other way round: the only name of `wall_n.png` alone is the one without its extension.
+    let other = profile(&m, OTHER_WALL_N);
+    m.set_field(WALL_N, "mips.filter", json!("box"));
+    settle(&mut m);
+    assert_eq!(json!(profile(&m, WALL_N).mips.filter), json!("box"));
+    assert_eq!(profile(&m, OTHER_WALL_N), other);
+    m.reset_all_settings(&[WALL_N.to_string()]);
+    settle(&mut m);
+    assert_eq!((table(&m), profile(&m, WALL_N)), (kept, wall));
+    assert_eq!(profile(&m, OTHER_WALL_N), other);
 }
 
 #[test]

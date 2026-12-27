@@ -22,19 +22,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// A PBR set with no diffuse, whose RMAOS is packed from its parts; `match1` is its entry's.
-const GATE: &str = "textures/arch/gate/Gate";
+pub(crate) const GATE: &str = "textures/arch/gate/Gate";
 const GATE_MATCH: &str = r"arch\gate\Gate.dds";
 const PARTS: &[&str] = &["_n", "_roughness", "_ao"];
-const NEW: [&str; 2] = [
+pub(crate) const NEW: [&str; 2] = [
     "textures/pbr/arch/gate/Gate_n.dds",
     "textures/pbr/arch/gate/Gate_rmaos.dds",
 ];
-const OLD: [&str; 2] = [
+pub(crate) const OLD: [&str; 2] = [
     "textures/arch/gate/Gate_n.dds",
     "textures/arch/gate/Gate_rmaos.dds",
 ];
 
-fn gate(dir: &Path, settings: &str) -> AppModel {
+pub(crate) fn gate(dir: &Path, settings: &str) -> AppModel {
     cape_project(dir, &[(GATE, PARTS, settings)])
 }
 

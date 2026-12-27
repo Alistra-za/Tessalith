@@ -4,9 +4,11 @@
 use super::cs_skin_json::rebased_game_path;
 use super::helpers::is_hair;
 use super::history::{normalized_records, one_regular_file, record_for, under_root};
+use super::json_finish::Due;
 use super::sets::{slot_kind, views, SlotKind};
 use super::xpmf_json::data_rel;
 use super::{AppModel, TextureItem};
+use engine::api::EngineError;
 use engine::config::{Subtype, Target};
 use engine::manifest::{written_subtype, Manifest, ManifestEntry};
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
@@ -274,7 +276,6 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
 /// `None` when the export can neither write nor meet a hair normal's JSON, and for Review (`for_export` false), which asks
 /// each second, when it has none to list.
 pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
-    let opened = m.root.as_ref()?;
     m.sets_doc.as_ref()?;
     let plan = plan(m);
     // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it.
@@ -314,7 +315,7 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         name_sets(m, &mut rows);
     }
     Some(PendingHair {
-        manifest_root: engine::discover::effective_output_root(opened, &root),
+        manifest_root: m.planned_root(&root)?,
         rows,
         left_out,
         partial,
@@ -322,11 +323,53 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     })
 }
 
+/// Files to look at, each with its set where that is known.
+pub(super) type Files = Vec<(Option<String>, PathBuf)>;
+
 impl PendingHair {
     /// The JSON files Review lists, relative to `root`.
     pub(super) fn expected(&self) -> Vec<String> {
         let rows = self.rows.iter().filter(|r| r.expected);
         rows.filter_map(|r| data_rel(&self.root, &r.json)).collect()
+    }
+
+    /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review lists,
+    /// and that of each normal on disk with a packed flow, one only the manifest names included. A normal that can't be
+    /// read counts, since the run can still read it. `None` when `stopped` says so, which is asked before each normal.
+    pub(super) fn foreseen(
+        &self,
+        entries: &BTreeMap<String, ManifestEntry>,
+        stopped: &dyn Fn() -> bool,
+    ) -> Option<Files> {
+        let recorded = self.recorded_packed(entries);
+        let mut out = vec![];
+        for r in self.rows.iter().chain(&recorded) {
+            if !r.expected {
+                if stopped() {
+                    return None;
+                }
+                let on_disk = self.on_disk(entries, &r.normal);
+                if !matches!(on_disk, Ok(Some(Subtype::HairNormalFlow)) | Err(_)) {
+                    continue;
+                }
+            }
+            out.push((r.set.as_deref().map(str::to_owned), r.json.clone()));
+        }
+        Some(out)
+    }
+
+    /// The records of the folder the normals are in; `Err` in the engine's words.
+    pub(super) fn records(&self) -> Result<BTreeMap<String, ManifestEntry>, EngineError> {
+        let manifest = Manifest::at(&self.manifest_root);
+        let failed = |e| EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()));
+        manifest.read().map_err(failed)
+    }
+
+    /// The refusal of each JSON that can't name its flow map, with that map's output (Note PX).
+    pub(super) fn refusals(&self) -> impl Iterator<Item = (Omission, &Path)> {
+        self.rows
+            .iter()
+            .filter_map(|r| Some((r.refusal()?, r.flow.as_ref()?.0.as_path())))
     }
 
     /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
@@ -421,6 +464,75 @@ impl PendingHair {
         }
         Ok(cleared)
     }
+
+    /// What the export makes of row `r`'s JSON, as [`Self::state`].
+    fn due(
+        &self,
+        on_disk: &mut dyn FnMut(&Path) -> Result<Option<Subtype>, String>,
+        r: &HairRow,
+        recorded: Option<&str>,
+        notes: &mut Vec<String>,
+    ) -> Due {
+        const WHY: &str = "its normal or flow map is not on disk as Tessalith exported it";
+        match self.state(on_disk, r, recorded, notes) {
+            Ok(Some(state)) => Due::Text(sidecar_text(&state)),
+            Ok(None) => {
+                // Beside another type of file that a gone texture left, the JSON is another kind's.
+                let other = r.gone && matches!(on_disk(&r.normal), Ok(Some(_)));
+                match r.expected && !other {
+                    true => Due::Not(WHY.into()),
+                    false => Due::Nothing,
+                }
+            }
+            Err(e) => Due::Unread(e),
+        }
+    }
+
+    /// [`Self::on_disk`] that hashes each file once: the normals of one set share its flow map.
+    fn reader<'a>(
+        &'a self,
+        entries: &'a BTreeMap<String, ManifestEntry>,
+    ) -> impl FnMut(&Path) -> Result<Option<Subtype>, String> + 'a {
+        let mut types: HashMap<PathBuf, Result<Option<Subtype>, String>> = HashMap::new();
+        move |p: &Path| {
+            let read = || self.on_disk(entries, p).map_err(|e| e.to_string());
+            types.entry(p.to_path_buf()).or_insert_with(read).clone()
+        }
+    }
+
+    /// What the next export makes of each JSON (Note PX), with the [`Self::records`] that [`Self::foreseen`] had and the
+    /// hashes `recorded`. `None`: it follows a texture that `changes`, so that run decides. All of it is `None` when
+    /// `stopped` says so, which is asked before each texture that is read; the run's own finisher never asks (Note PP).
+    pub(super) fn dues(
+        &self,
+        entries: &BTreeMap<String, ManifestEntry>,
+        recorded: &BTreeMap<String, String>,
+        changes: &dyn Fn(&Path) -> bool,
+        stopped: &dyn Fn() -> bool,
+    ) -> Option<Vec<(PathBuf, Option<Due>)>> {
+        let shas = normalized_records(recorded);
+        let mut read = self.reader(entries);
+        let mut out = vec![];
+        for r in self.rows.iter().chain(&self.recorded_packed(entries)) {
+            let mut by_run = false;
+            let mut on_disk = |p: &Path| match changes(p) {
+                true => {
+                    by_run = true;
+                    Ok(None)
+                }
+                // The row this makes is wrong, and goes with the rest.
+                false if stopped() => Ok(None),
+                false => read(p),
+            };
+            let last = record_for(&shas, &r.json);
+            let due = self.due(&mut on_disk, r, last, &mut vec![]);
+            out.push((r.json.clone(), (!by_run).then_some(due)));
+            if stopped() {
+                return None;
+            }
+        }
+        Some(out)
+    }
 }
 
 impl super::json_finish::Guarded for PendingHair {
@@ -468,30 +580,21 @@ impl super::json_finish::Guarded for PendingHair {
                 return out;
             }
         };
-        // The normals of one set share its flow map: each file is hashed once.
-        let mut types: HashMap<PathBuf, Result<Option<Subtype>, String>> = HashMap::new();
-        let mut on_disk = |p: &Path| {
-            let read = || self.on_disk(&entries, p).map_err(|e| e.to_string());
-            types.entry(p.to_path_buf()).or_insert_with(read).clone()
-        };
+        let mut on_disk = self.reader(&entries);
         let before = done.len();
         for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
             let last = record_for(&out, &r.json).map(str::to_owned);
-            let state = match self.state(&mut on_disk, r, last.as_deref(), &mut fin.notes) {
-                Ok(Some(s)) => s,
-                Ok(None) => {
-                    // Beside another type of file that a gone texture left, the JSON is another kind's.
-                    let other = r.gone && matches!(on_disk(&r.normal), Ok(Some(_)));
-                    if r.expected && !other {
-                        const WHY: &str =
-                            "its normal or flow map is not on disk as Tessalith exported it";
-                        fin.files.push(failed(r, WHY));
+            let text = match self.due(&mut on_disk, r, last.as_deref(), &mut fin.notes) {
+                Due::Text(text) => text,
+                due @ (Due::Not(_) | Due::Nothing) => {
+                    if let Due::Not(why) = due {
+                        fin.files.push(failed(r, &why));
                     }
                     // Not at the export's start: a packed normal on disk still gets its JSON.
                     fin.omissions.extend(r.refusal());
                     continue;
                 }
-                Err(e) => {
+                Due::Unread(e) => {
                     fin.notes
                         .push(format!("{}: hair JSON not written: {e}", r.json.display()));
                     fin.files.push(failed(r, &e));
@@ -500,7 +603,6 @@ impl super::json_finish::Guarded for PendingHair {
             };
             let approved = approved_for(approvals, &r.json);
             let kind = super::review::JsonKind::Hair;
-            let text = sidecar_text(&state);
             let set = r.set.as_deref();
             let file = guarded_write(&r.json, &text, kind, set, approved, &mut out, fin);
             fin.add(file, done);

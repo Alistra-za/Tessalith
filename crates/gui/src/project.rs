@@ -212,7 +212,17 @@ impl TomlFile {
             let (path, why) = (self.path.display(), NotWrittenReason::Link);
             return Some(SaveError::Io(format!("{path} {why}")));
         }
-        match std::fs::OpenOptions::new().write(true).open(&self.path) {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // A save moves the new file over this one, which takes the right to delete it.
+            const GENERIC_WRITE: u32 = 0x4000_0000;
+            const DELETE: u32 = 0x0001_0000;
+            options.access_mode(GENERIC_WRITE | DELETE);
+        }
+        match options.open(&self.path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(write_error(&self.path, e)),
             _ => None,
         }
@@ -290,6 +300,19 @@ fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
     if text == without {
         return Some(with.to_owned());
     }
+    put_back_lines(text, without, with).or_else(|| put_back_inside(text, without, with))
+}
+
+/// [`put_back`] for part of a line, an entry of an inline table: only where `text` reads as `without` up to its place.
+fn put_back_inside(text: &str, without: &str, with: &str) -> Option<String> {
+    let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
+    let (head, tail) = without.split_at_checked(same.count())?;
+    let taken = with.strip_prefix(head)?.strip_suffix(tail)?;
+    let back = format!("{head}{taken}{}", text.strip_prefix(head)?);
+    back.parse::<DocumentMut>().is_ok().then_some(back)
+}
+
+fn put_back_lines(text: &str, without: &str, with: &str) -> Option<String> {
     let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
     let line = without.as_bytes()[..same.count()]
         .iter()
@@ -310,16 +333,31 @@ fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
     back.parse::<DocumentMut>().is_ok().then_some(back)
 }
 
+/// `text` as a string or a quoted key of a toml file, for a line someone is told to write there. Rust's `{:?}` makes
+/// escapes no TOML reader takes.
+pub(crate) fn toml_text(text: &str) -> String {
+    Value::from(text).to_string()
+}
+
+/// `list` as an array of strings, likewise.
+pub(crate) fn toml_list(list: &[String]) -> String {
+    Array::from_iter(list).to_string()
+}
+
 /// A planner decision may fill an absent field or replace a particular previously recorded value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoWrite {
+    /// The file.
     pub key: String,
+    /// The `[files]` table it was recorded in, which no other file reads: the other documents take it there too, or in a new
+    /// table of that name (Note RO1).
+    pub table: String,
     pub field: &'static str,
     pub value: Json,
     pub only_if: Option<Json>,
 }
 
-/// Use the live editor's key matching, dotted fields and comment preservation on a history snapshot.
+/// Use the live editor's dotted fields and comment preservation on a history snapshot.
 pub fn apply_auto(text: &str, writes: &[AutoWrite]) -> String {
     apply_auto_beside(text, &Default::default(), writes)
 }
@@ -548,6 +586,31 @@ type KeyIndex = HashMap<String, Vec<String>>;
 
 type AliasIndex = HashMap<String, Vec<(String, String)>>;
 
+/// What [`ProjectDoc::input_keys`] reads.
+pub(crate) type AliasKeys = HashMap<String, Vec<(String, Option<String>)>>;
+
+/// What one file's new name changes in `[inputs]`.
+#[derive(Default)]
+pub(crate) struct AliasEdit {
+    /// The key and its new alias.
+    pub write: Option<(String, String)>,
+    /// The keys that go.
+    pub drop: Vec<String>,
+}
+
+/// The entries of `keys`, by lower-cased key, that name file `file`, in the order the engine tries them
+/// (`discover::apply_read_as`, Note NW3).
+pub(crate) fn keys_of<'a, A: Ord>(
+    keys: &'a HashMap<String, Vec<(String, A)>>,
+    file: &str,
+) -> Vec<&'a (String, A)> {
+    let lower = file.to_lowercase();
+    let forms = [Some(lower.as_str()), without_ext(&lower)].into_iter();
+    let mut found: Vec<_> = (forms.flatten().filter_map(|f| keys.get(f)).flatten()).collect();
+    found.sort_unstable();
+    found
+}
+
 /// Each value in `v` by its keys from the top.
 fn leaves(v: &Json) -> BTreeMap<Vec<&str>, &Json> {
     fn walk<'a>(v: &'a Json, at: &mut Vec<&'a str>, out: &mut BTreeMap<Vec<&'a str>, &'a Json>) {
@@ -586,6 +649,12 @@ pub(crate) fn json_to_toml(v: &Json) -> Option<Value> {
         }
         Json::Null | Json::Object(_) => return None,
     })
+}
+
+/// Why a crash's `text` can't be restored into either project file, as a sentence without its full stop.
+pub(crate) fn not_toml(text: &str) -> Option<String> {
+    let bad = text.parse::<DocumentMut>().is_err();
+    bad.then(|| "It is not valid TOML".into())
 }
 
 pub(crate) fn toml_to_json(v: &Item) -> Option<Json> {
@@ -767,15 +836,26 @@ pub(crate) fn list_beside(
     items: &[String],
     stays: impl Fn(&Value) -> bool,
 ) -> Array {
-    let mut new: Array = items.iter().map(String::as_str).collect();
+    // The place behind each item; the first of two equal ones counts.
+    let behind = items.iter().enumerate().rev();
+    let behind: HashMap<&str, usize> = behind.map(|(i, s)| (s.as_str(), i + 1)).collect();
+    let mut kept: Vec<(usize, &Value)> = vec![];
     let mut at = 0;
     for v in old.and_then(Item::as_array).into_iter().flatten() {
         if stays(v) {
-            new.insert(at, v.clone());
-            at += 1;
-        } else if let Some(i) = new.iter().position(|n| n.as_str() == v.as_str()) {
-            at = i + 1;
+            kept.push((at, v));
+        } else if let Some(i) = v.as_str().and_then(|s| behind.get(s)) {
+            at = *i;
         }
+    }
+    kept.sort_by_key(|(at, _)| *at);
+    let mut kept = kept.into_iter().peekable();
+    let mut new = Array::new();
+    for i in 0..=items.len() {
+        while let Some((_, v)) = kept.next_if(|(at, _)| *at == i) {
+            new.push(v.clone());
+        }
+        new.extend(items.get(i).map(String::as_str));
     }
     new
 }
@@ -974,22 +1054,56 @@ impl ProjectDoc {
     fn apply_writes(&mut self, writes: &[AutoWrite]) -> bool {
         let mut changed = false;
         for w in writes {
-            if self.entry_has_skipped(&w.key) {
+            let Some(table) = self.auto_table(w) else {
                 continue;
-            }
-            let free = match &w.only_if {
-                None => !self.written(&w.key, w.field),
-                want => self.file_value(&w.key, w.field) == *want,
             };
-            if free {
-                changed |= if w.value.is_null() {
-                    self.remove_field(&w.key, w.field)
-                } else {
-                    self.write_field(&w.key, w.field, &w.value, true)
-                };
-            }
+            changed |= if w.value.is_null() {
+                !self.read_only()
+                    && (self.remove_in(&table, w.field, false) || self.drop_empty(&table))
+            } else {
+                self.write_field(&table, w.field, &w.value, false)
+            };
         }
         changed
+    }
+
+    /// An automatic write of `field` for file `key`, to the table an edit would write now.
+    pub(crate) fn auto_write(
+        &self,
+        key: &str,
+        field: &'static str,
+        value: Json,
+        only_if: Option<Json>,
+    ) -> AutoWrite {
+        AutoWrite {
+            key: key.to_owned(),
+            table: self.file_table_key(key).unwrap_or_else(|| key.to_owned()),
+            field,
+            value,
+            only_if,
+        }
+    }
+
+    /// Where `w` goes in this document: `w.table`, as it is spelled here. `None` where the file has a value it may not
+    /// replace, or text that can't be used (Note PV).
+    pub(crate) fn auto_table(&self, w: &AutoWrite) -> Option<String> {
+        let mut same = self.spellings(&w.table.to_lowercase());
+        let at = same.iter().position(|t| *t == w.table).unwrap_or(0);
+        let there = !same.is_empty();
+        let table = if there {
+            same.swap_remove(at)
+        } else {
+            w.table.clone()
+        };
+        let free = match &w.only_if {
+            None => !self.written(&w.key, w.field) && !(there && self.written(&table, w.field)),
+            want => {
+                self.file_value(&w.key, w.field) == *want
+                    && self.exact_value(&table, w.field) == *want
+            }
+        };
+        let bad = self.entry_has_skipped(&w.key) || self.has_skipped(&["files", &table]);
+        (free && !bad).then_some(table)
     }
 
     pub(crate) fn touch_auto(&mut self, writes: &[AutoWrite], baseline: &[AutoWrite]) {
@@ -1014,13 +1128,15 @@ impl ProjectDoc {
         };
         let (mut out, mut writes) = (vec![], vec![]);
         for &field in fields {
-            let (now, was) = (held.file_value(key, field), saved.file_value(key, field));
+            let table = held.file_table_key(key).unwrap_or_default();
+            let (now, was) = (
+                held.exact_value(&table, field),
+                saved.exact_value(&table, field),
+            );
             if now != was {
-                let write = |value: &Option<Json>, only_if: &Option<Json>| AutoWrite {
-                    key: key.to_string(),
-                    field,
-                    value: value.clone().unwrap_or(Json::Null),
-                    only_if: only_if.clone(),
+                let write = |value: &Option<Json>, only_if: &Option<Json>| {
+                    let value = value.clone().unwrap_or(Json::Null);
+                    held.auto_write(key, field, value, only_if.clone())
                 };
                 out.push(write(&was, &now));
                 writes.push(write(&now, &was));
@@ -1350,6 +1466,12 @@ impl ProjectDoc {
             depth -= 1;
         }
         let (up, key) = (&path[..depth], path[depth]);
+        if let Some(t) = inline_at(self.f.doc.as_table_mut(), up) {
+            remove_key(t, key);
+            self.forget_place(&path[..=depth]);
+            return true;
+        }
+        let doc = self.f.doc.as_table_mut();
         // Tables can stand in the text in another order than in the document's tree, so the place is found in the text.
         let mut comments = String::new();
         let commented = node_at(doc, up).is_some_and(|n| n.commented(key));
@@ -1372,13 +1494,6 @@ impl ProjectDoc {
         };
         if let Some(n) = node_at(self.f.doc.as_table_mut(), up) {
             n.remove(key);
-        }
-        if let ["files", table] = path[..=depth] {
-            if let Some(index) = self.key_index.get_mut() {
-                if let Some(same) = index.get_mut(&table.to_lowercase()) {
-                    same.retain(|k| k != table);
-                }
-            }
         }
         if let Some(next) = next {
             let above = |raw: Option<&RawString>| {
@@ -1407,6 +1522,8 @@ impl ProjectDoc {
                 }
             }
         } else if let Some(marked) = marked {
+            #[cfg(feature = "test-hooks")]
+            CONFIG_PARSES.with(|c| c.set(c.get() + 1));
             let text = self.f.doc.to_string();
             let split = |at: usize| Some((text.get(..at)?, text.get(at..)?));
             let placed = (marked.to_string().find(MARK).and_then(split))
@@ -1419,8 +1536,20 @@ impl ProjectDoc {
                 self.f.doc.set_trailing(comments);
             }
         }
-        self.skips.get_mut().forget(&path[..=depth]);
+        self.forget_place(&path[..=depth]);
         true
+    }
+
+    /// What stood at `path` was removed.
+    fn forget_place(&mut self, path: &[&str]) {
+        if let ["files", table] = path {
+            if let Some(index) = self.key_index.get_mut() {
+                if let Some(same) = index.get_mut(&table.to_lowercase()) {
+                    same.retain(|k| k != table);
+                }
+            }
+        }
+        self.skips.get_mut().forget(path);
     }
 
     /// The project's Archive size setting, read directly from the editable document.
@@ -1766,6 +1895,8 @@ impl ProjectDoc {
             .chain(field.split('.'))
             .collect();
         let files = self.f.doc.get_mut("files");
+        // Not `Item::get_mut`, which leaves an empty place for a table that isn't there.
+        let files = files.and_then(Item::as_table_like_mut);
         let entry = files.and_then(|files| files.get_mut(table)?.as_table_like_mut());
         if let Some(t) =
             entry.filter(|t| field.starts_with("mips.") && field_value(*t, field).is_some())
@@ -2026,39 +2157,16 @@ impl ProjectDoc {
         self.touch();
     }
 
-    /// The `[inputs]` keys that name file `key`, matched as the engine matches them and in the order it tries them
-    /// (`discover::apply_read_as`, Note NW3), each with whether the engine takes its alias: at most one is.
-    fn read_as_keys(&self, key: &str) -> Vec<(String, bool)> {
-        let Some(t) = self.f.doc.get("inputs").and_then(Item::as_table_like) else {
-            return vec![];
-        };
-        alias_walked();
-        let forms = engine::overrides::KeyForms::of(key);
-        let mut found: Vec<_> = t
-            .iter()
-            .filter(|(k, _)| forms.matches(k))
-            .map(|(k, v)| (k, v.get("as").and_then(Item::as_str)))
-            .collect();
-        found.sort_unstable();
-        let used = found
-            .iter()
-            .position(|(_, a)| a.is_some_and(|a| !engine::discover::read_as_refused(a, key)));
-        let keys = found.into_iter().enumerate();
-        keys.map(|(i, (k, _))| (k.to_owned(), Some(i) == used))
-            .collect()
-    }
-
-    /// The `[inputs]` keys that name file `key` but whose alias the engine does not take for it.
-    pub(crate) fn spare_read_as_keys(&self, key: &str) -> Vec<String> {
-        let keys = self.read_as_keys(key).into_iter();
-        keys.filter(|(_, used)| !used).map(|(k, _)| k).collect()
-    }
-
     /// F3b: the path file `key` is read as: the first of its `[inputs]` aliases the engine takes (Note NW3), or the
     /// first one when it takes none, so a refused alias still shows.
-    // shortcut: an alias refused because another file has that name counts as taken here; upgrade to
-    // `apply_read_as` over the project's files if a file with two keys and such a first alias turns up.
+    // shortcut: an alias refused because another file has that name counts as taken here; `AppModel::read_as_of` asks the
+    // engine.
     pub fn read_as(&self, key: &str) -> Option<String> {
+        self.read_as_first(key).map(|(alias, _)| alias)
+    }
+
+    /// [`Self::read_as`], and whether another key names the file too.
+    pub(crate) fn read_as_first(&self, key: &str) -> Option<(String, bool)> {
         let rev = self.f.rev;
         if self.alias_cache.borrow().0 != Some(rev) {
             alias_walked();
@@ -2072,19 +2180,10 @@ impl ProjectDoc {
         if cache.1.is_empty() {
             return None;
         }
-        let lower = key.to_lowercase();
-        let forms = [Some(lower.as_str()), without_ext(&lower)];
-        let mut found: Vec<&(String, String)> = forms
-            .into_iter()
-            .flatten()
-            .filter_map(|form| cache.1.get(form))
-            .flatten()
-            .collect();
-        found.sort_unstable();
-        let mut aliases = found.into_iter().map(|(_, a)| a);
-        let first = aliases.clone().next()?;
-        let used = aliases.find(|a| !engine::discover::read_as_refused(a, key));
-        Some(used.unwrap_or(first).clone())
+        let found = keys_of(&cache.1, key);
+        let used = (found.iter()).find(|(_, a)| !engine::discover::read_as_refused(a, key));
+        let alias = used.or(found.first())?.1.clone();
+        Some((alias, found.len() > 1))
     }
 
     /// The `[inputs]` alone, to try names on.
@@ -2118,59 +2217,83 @@ impl ProjectDoc {
             .collect()
     }
 
-    /// [`Self::set_read_as_beside`] for a file that shares no key.
-    pub fn set_read_as(&mut self, key: &str, alias: Option<&str>) {
-        self.set_read_as_beside(key, alias, &[]);
+    /// The `[inputs]` keys by their lower-case spelling, each with its alias, `None` for one that is no text.
+    pub(crate) fn input_keys(&self) -> AliasKeys {
+        alias_walked();
+        let mut keys = AliasKeys::new();
+        let table = self.f.doc.get("inputs").and_then(Item::as_table_like);
+        for (k, v) in table.into_iter().flat_map(TableLike::iter) {
+            let alias = v.get("as").and_then(Item::as_str).map(str::to_string);
+            let same = keys.entry(k.to_lowercase()).or_default();
+            same.push((k.to_string(), alias));
+        }
+        keys
     }
 
-    /// F3b: set file `key`'s alias to `alias`, on the key the engine reads for it, or with `None` remove that key and
-    /// every other one that names the file (an empty `[inputs]` goes too). `shared` holds the keys that name another
-    /// file too: one the engine does not read for this file is left as it is, and the alias goes on a key of its own
-    /// (Note NW3).
-    // shortcut: a shared key the engine does read here is written or removed for the other file too (a new key would
-    // come after it and be refused); upgrade to a key per file if an alias without an extension, the only kind two
-    // files can both take, turns up on a shared key.
-    pub(crate) fn set_read_as_beside(&mut self, key: &str, alias: Option<&str>, shared: &[String]) {
+    /// F3b: set file `key`'s alias to `alias`, on the key the engine reads for it, or with `None` remove every key that
+    /// names the file. Only for a file that shares no key: `AppModel::alias_edits` knows the others.
+    pub fn set_read_as(&mut self, key: &str, alias: Option<&str>) {
+        let keys = self.input_keys();
+        let found = keys_of(&keys, key);
+        let taken = |a: &String| !engine::discover::read_as_refused(a, key);
+        let used = found.iter().find(|(_, a)| a.as_ref().is_some_and(taken));
+        let name = used.or(found.first()).map_or(key, |(k, _)| k);
+        let edit = match alias {
+            Some(a) => AliasEdit {
+                write: Some((name.to_string(), a.to_string())),
+                ..AliasEdit::default()
+            },
+            None => AliasEdit {
+                drop: found.iter().map(|(k, _)| k.clone()).collect(),
+                ..AliasEdit::default()
+            },
+        };
+        self.edit_aliases(&[edit]);
+    }
+
+    /// Makes `edits`, whose keys are those of [`Self::input_keys`], or new ones. An empty `[inputs]` goes too.
+    pub(crate) fn edit_aliases(&mut self, edits: &[AliasEdit]) {
         if self.read_only() {
             return;
         }
-        let mut existing = self.read_as_keys(key);
-        existing.retain(|(k, used)| *used || !shared.contains(k));
-        match alias {
-            Some(a) => {
-                let Some(inputs) = own_table(self.f.doc.as_table_mut(), "inputs", || {
-                    let mut t = Table::new();
-                    t.set_implicit(true);
-                    Item::Table(t)
-                }) else {
-                    return;
-                };
-                let used = existing.iter().find(|(_, used)| *used);
-                let name = used.or(existing.first()).map_or(key, |(k, _)| k);
-                let Some(entry) = own_table(inputs, name, || Item::Table(Table::new())) else {
-                    return;
-                };
-                let mut homeless = String::new();
-                set_value_or(entry, "as", Value::from(a), &mut homeless);
-                let at = ["inputs", name, "as"];
-                above_inline(self.f.doc.as_table_mut(), &at, &homeless);
+        let mut changed = false;
+        for e in edits {
+            if let Some((name, alias)) = &e.write {
+                changed |= self.write_alias(name, alias).is_some();
             }
-            None => {
-                if existing.is_empty() {
-                    return;
-                }
-                // The alias alone: another key of the entry goes only with an entry that is then empty.
-                for (name, _) in &existing {
-                    let entry = self.f.doc["inputs"].get(name.as_str());
-                    let whole = entry
-                        .and_then(Item::as_table_like)
-                        .is_none_or(TableLike::is_empty);
-                    let path = ["inputs", name, "as"];
-                    self.take_own(&path[..if whole { 2 } else { 3 }], 0);
-                }
+            for name in &e.drop {
+                self.take_alias(name);
+                changed = true;
             }
         }
-        self.touch();
+        if changed {
+            self.touch();
+        }
+    }
+
+    /// Writes `alias` to the `[inputs]` key `name`; `None` where there is no place for it.
+    fn write_alias(&mut self, name: &str, alias: &str) -> Option<()> {
+        let inputs = own_table(self.f.doc.as_table_mut(), "inputs", || {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        })?;
+        let entry = own_table(inputs, name, || Item::Table(Table::new()))?;
+        let mut homeless = String::new();
+        set_value_or(entry, "as", Value::from(alias), &mut homeless);
+        let at = ["inputs", name, "as"];
+        above_inline(self.f.doc.as_table_mut(), &at, &homeless);
+        Some(())
+    }
+
+    /// Takes the alias from the `[inputs]` key `name`: another key of the entry goes only with an entry that is then empty.
+    fn take_alias(&mut self, name: &str) {
+        let entry = self.f.doc["inputs"].get(name);
+        let whole = entry
+            .and_then(Item::as_table_like)
+            .is_none_or(TableLike::is_empty);
+        let path = ["inputs", name, "as"];
+        self.take_own(&path[..if whole { 2 } else { 3 }], 0);
     }
 
     pub fn file_keys(&self) -> Vec<String> {
@@ -2409,7 +2532,8 @@ thread_local! {
     static CONFIG_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Tests (Note PB5): how many times this thread has written out and parsed the whole of `sdc.toml` (`ProjectDoc::read`).
+/// Tests (Note PB5): how many times this thread has written out and parsed the whole of `sdc.toml` (`ProjectDoc::read` and
+/// `take_at`).
 #[cfg(feature = "test-hooks")]
 pub fn config_parses() -> usize {
     CONFIG_PARSES.with(std::cell::Cell::get)
@@ -2557,6 +2681,15 @@ fn node_at<'a>(root: &'a mut dyn TableLike, path: &[&str]) -> Option<Node<'a>> {
         })
 }
 
+/// The inline table that the table keys `path` lead to.
+fn inline_at<'a>(root: &'a mut Table, path: &[&str]) -> Option<&'a mut InlineTable> {
+    let (first, rest) = path.split_first()?;
+    let item = rest
+        .iter()
+        .try_fold(root.get_mut(first)?, |i, k| i.get_mut(*k))?;
+    item.as_inline_table_mut()
+}
+
 impl Node<'_> {
     fn len(&self) -> usize {
         match self {
@@ -2693,14 +2826,26 @@ pub(crate) fn remove_key(t: &mut InlineTable, key: &str) -> bool {
         .nth(1);
     let next = next.map(|(k, _)| k.to_owned());
     t.remove(key);
+    // What follows one that began its line takes its place there, or keeps its own line without a line of blanks above it.
+    let joined = |after: &str| {
+        let above = kept.trim_end_matches([' ', '\t']).strip_suffix('\n');
+        match above {
+            // `\r\n` in a file with those line ends.
+            Some(above) if after.trim_start_matches('\r').starts_with('\n') => {
+                format!("{above}{after}")
+            }
+            Some(_) => format!("{kept}{}", after.trim_start_matches([' ', '\t'])),
+            None => format!("{kept}{after}"),
+        }
+    };
     match next.and_then(|n| t.key_mut(&n)) {
         Some(mut next) => {
             let after = next.leaf_decor().prefix().and_then(RawString::as_str);
-            let after = kept + after.unwrap_or_default();
+            let after = joined(after.unwrap_or_default());
             next.leaf_decor_mut().set_prefix(after);
         }
         None => {
-            let after = kept + t.trailing().as_str().unwrap_or_default();
+            let after = joined(t.trailing().as_str().unwrap_or_default());
             t.set_trailing(after);
         }
     }
@@ -2816,15 +2961,37 @@ enum Follower {
     End,
 }
 
+/// Whether `t` has a header in the text.
+fn has_header(t: &Table) -> bool {
+    !t.is_dotted() && (!t.is_implicit() || t.iter().any(|(_, i)| i.is_value()))
+}
+
+/// The positions of the headers of `t` and of the tables in it, in the order [`take_table_comments`] walks them. `None`
+/// where one was added since the text was parsed.
+fn headers(t: &Table, out: &mut Vec<isize>) -> Option<()> {
+    if has_header(t) {
+        out.push(t.position()?);
+    }
+    t.iter().try_for_each(|(_, i)| match i {
+        Item::Table(t) => headers(t, out),
+        Item::ArrayOfTables(a) => a.iter().try_for_each(|t| headers(t, out)),
+        _ => Some(()),
+    })
+}
+
 /// What follows the setting `key` of the table at `up` in the text of `root`, or `None` where it takes the text to tell: a
-/// dotted key beside it, a table in it, or a table added since the text was parsed.
+/// dotted key beside it, a table in it that stands before it or behind another one, or a table added since the text was
+/// parsed.
+// shortcut: with the headers of the entries interleaved (all `[files.x]`, then all `[files.x.mips]`) each removal writes and
+// parses the whole text; upgrade to one reading of the header order for a batch if such a file resets slowly.
 fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
     let dotted = |i: &Item| i.as_table().is_some_and(Table::is_dotted);
     let mut table = root;
     for k in up {
         table = table.get(k)?.as_table()?;
     }
-    let from = match table.get(key)? {
+    let mut gone = None;
+    let (from, last) = match table.get(key)? {
         Item::Value(_) => {
             if table.is_dotted() || table.iter().any(|(_, i)| dotted(i)) {
                 return None;
@@ -2833,27 +3000,30 @@ fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
             if let Some((k, _)) = rest.find(|(_, i)| i.is_value()) {
                 return Some(Follower::Key(k.to_owned()));
             }
-            if up.is_empty() {
+            let at = if up.is_empty() {
                 isize::MIN
             } else {
                 table.position()?
-            }
-        }
-        Item::Table(t) => {
-            let plain = |i: &Item| match i {
-                Item::Table(t) => t.is_dotted(),
-                i => i.is_value(),
             };
-            if t.is_dotted() || !t.iter().all(|(_, i)| plain(i)) {
+            (at, at)
+        }
+        Item::Table(t) if !t.is_dotted() => {
+            let mut own = vec![];
+            headers(t, &mut own)?;
+            if !own.is_sorted() {
                 return None;
             }
-            t.position()?
+            gone = Some(t);
+            (*own.first()?, *own.last()?)
         }
         _ => return None,
     };
     let mut next: Option<isize> = None;
     let mut open = vec![root];
     while let Some(t) = open.pop() {
+        if gone.is_some_and(|gone| std::ptr::eq(t, gone)) {
+            continue;
+        }
         for (_, i) in t {
             match i {
                 Item::Table(t) => open.push(t),
@@ -2861,12 +3031,14 @@ fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
                 _ => {}
             }
         }
-        let shown = !t.is_dotted() && (!t.is_implicit() || t.iter().any(|(_, i)| i.is_value()));
-        if std::ptr::eq(t, root) || !shown {
+        if std::ptr::eq(t, root) || !has_header(t) {
             continue;
         }
         let at = t.position()?;
-        if at > from {
+        if (from..last).contains(&at) {
+            return None;
+        }
+        if at > last {
             next = Some(next.map_or(at, |n| n.min(at)));
         }
     }
@@ -2905,14 +3077,18 @@ fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
     }
 }
 
+/// The comments in `text`, which stands between two values, each on its own line.
+fn comment_lines(text: &str, out: &mut String) {
+    for line in text.lines().filter(|l| l.contains('#')) {
+        out.push_str(line.trim());
+        out.push('\n');
+    }
+}
+
 /// The comments between the brackets of `v`, each on its own line.
 fn inner_comments(v: &Value, out: &mut String) {
     fn lines(raw: Option<&RawString>, out: &mut String) {
-        let text = raw.and_then(RawString::as_str).unwrap_or_default();
-        for line in text.lines().filter(|l| l.contains('#')) {
-            out.push_str(line.trim());
-            out.push('\n');
-        }
+        comment_lines(raw.and_then(RawString::as_str).unwrap_or_default(), out);
     }
     fn whole(v: &Value, out: &mut String) {
         lines(v.decor().prefix(), out);
@@ -3123,18 +3299,14 @@ mod tests {
                 }
                 7 | 8 => {
                     for _ in 0..3 {
-                        let write = AutoWrite {
-                            key: KEYS[pick(KEYS.len())].into(),
-                            field: "mips.levels",
-                            value: if pick(2) == 0 {
-                                Json::Null
-                            } else {
-                                level.clone()
-                            },
-                            only_if: None,
+                        let key = KEYS[pick(KEYS.len())];
+                        let value = if pick(2) == 0 {
+                            Json::Null
+                        } else {
+                            level.clone()
                         };
-                        let only_if = p.file_value(&write.key, write.field);
-                        p.apply_writes(&[AutoWrite { only_if, ..write }]);
+                        let only_if = p.file_value(key, "mips.levels");
+                        p.apply_writes(&[p.auto_write(key, "mips.levels", value, only_if)]);
                         same_as_a_walk(&p, "one automatic write");
                     }
                     "automatic writes"
@@ -3321,8 +3493,7 @@ mod tests {
         let text = p.text();
         let more = "coverage = 'auto', # last\n    coverage_rank = \"tent\",\n}\n";
         assert!(text.contains(more), "{text}");
-        // A removal puts the comment it moves right after the comma.
-        let width = "    # Leave this one alone\n    kaiser_width = 0x04,# four is enough\n";
+        let width = "    # Leave this one alone\n    kaiser_width = 0x04, # four is enough\n    normal_base = 'renormalize',\n";
         assert!(
             text.contains(width) && !text.contains("normal = "),
             "{text}"
