@@ -129,9 +129,10 @@ impl PackReport {
 fn size_text(b: u64) -> String {
     const KIB: f64 = 1024.0;
     let f = b as f64;
-    if f >= KIB * KIB * KIB {
+    // 1023.95 of a unit prints as "1024.0", so it takes the next one.
+    if f >= 1023.95 * KIB * KIB {
         format!("{:.2} GiB", f / (KIB * KIB * KIB))
-    } else if f >= KIB * KIB {
+    } else if f >= 1023.95 * KIB {
         format!("{:.1} MiB", f / (KIB * KIB))
     } else {
         format!("{:.1} KiB", f / KIB)
@@ -375,22 +376,20 @@ pub enum CreateError {
     Pack(#[from] PackError),
 }
 
-/// `NothingToPack`'s text: "every eligible file ... is excluded" when a file was left out by `Excluded`.
-///
-/// shortcut: a run whose other eligible files all grew past the reader limit after the walk also gets the
-/// "excluded" wording when one file was excluded; upgrade if a user reports the wording misled them.
+/// `NothingToPack`'s text. "every eligible file ... is excluded" only when nothing else kept a file out.
 fn nothing_text(input: &Path, loose: &[Loose]) -> String {
-    if loose.iter().any(|l| l.reason == LooseReason::Excluded) {
-        format!(
-            "nothing to pack: every eligible file in a sub-folder of {} is excluded",
-            input.display()
-        )
-    } else {
-        format!(
-            "nothing to pack: no file in a sub-folder of {}",
-            input.display()
-        )
+    use LooseReason::{AtRoot, Excluded, NotTexture};
+    let input = input.display();
+    if !loose.iter().any(|l| l.reason == Excluded) {
+        return format!("nothing to pack: no file in a sub-folder of {input}");
     }
+    let refused = loose
+        .iter()
+        .any(|l| !matches!(l.reason, Excluded | AtRoot | NotTexture));
+    let or_refused = if refused { " or cannot be packed" } else { "" };
+    format!(
+        "nothing to pack: every eligible file in a sub-folder of {input} is excluded{or_refused}"
+    )
 }
 
 /// "<n> files are in the way:", then "<path>: <why>" per file.
@@ -598,6 +597,9 @@ fn is_device_name(name: &str) -> bool {
         || numbered("LPT")
 }
 
+/// shortcut: a split pack of a name of 238 to 240 still fails at `<name>1 - Textures.bsa`; lower it if anyone meets that.
+const MAX_NAME: usize = 255 - " - Textures.bsa".len();
+
 /// A name every archive and plugin name is built from (Notes IK2, IY1): ASCII, a valid Windows file name, never one
 /// that makes `<name>1.esp` a device name, and not one ending in `.bsa`, `.ba2` or ` - Textures`.
 pub fn check_pack_name(name: &str) -> Result<(), String> {
@@ -631,6 +633,12 @@ pub fn check_pack_name(name: &str) -> Result<(), String> {
     }
     // Tessalith adds `.bsa`, ` - Textures.bsa` and `1.esp` itself (Note IY1); the name is ASCII here, so slicing is safe.
     let tail = |n: usize| name.len().checked_sub(n).map(|at| &name[at..]);
+    // Windows stops a file name at 255, and the name gets " - Textures.bsa".
+    if name.len() > MAX_NAME {
+        return err(
+            "is longer than 240 characters, too long for the files Tessalith names after it",
+        );
+    }
     if let Some(ext) =
         tail(4).filter(|t| t.eq_ignore_ascii_case(".bsa") || t.eq_ignore_ascii_case(".ba2"))
     {
@@ -1803,7 +1811,11 @@ fn pack_impl(
             Recipe::Pack => format!("these archives load only beside a plugin named {base}.esp, .esm or .esl"),
         });
     }
-    if same {
+    // Loose files win over archives beside the folder that holds `textures\`, which may be above the input.
+    let above = matches!(job.recipe, Recipe::Pack)
+        && input_is_textures
+        && input.parent().is_some_and(|p| same_path(&dirs.dest, p));
+    if same || above {
         let mut warning = format!(
             "the loose copies of packed files in {} override the archives in game. Remove only those copies from the upload.",
             root.display()
@@ -2266,7 +2278,9 @@ impl<'a> ArchiveCheck<'a> {
                     .protect_at(name, std::slice::from_ref(&path))
                     .is_none()
             {
-                warnings.push(format!("{name} is here and is not recorded as Tessalith's"));
+                warnings.push(format!(
+                    "{name} is here and is not recorded as Tessalith's; the game still loads it beside an active plugin of its name"
+                ));
             }
         }
     }
@@ -2921,13 +2935,12 @@ fn fill_order(recipe: Recipe, mut files: Vec<Candidate>, loose: &mut Vec<Loose>)
     }
     let mut kept: Vec<Candidate> = Vec::with_capacity(files.len());
     for c in files {
-        if kept.last().is_some_and(|k| k.name == c.name) {
-            loose.push(Loose {
+        match kept.last().filter(|k| k.name == c.name) {
+            Some(k) => loose.push(Loose {
                 rel: c.rel,
-                reason: LooseReason::Name(NameError::Duplicate),
-            });
-        } else {
-            kept.push(c);
+                reason: LooseReason::Name(NameError::Duplicate(k.rel.display().to_string())),
+            }),
+            None => kept.push(c),
         }
     }
     kept
@@ -3775,6 +3788,30 @@ mod tests {
     }
 
     #[test]
+    fn sizes_just_below_a_unit_take_the_unit() {
+        assert_eq!(size_text((1 << 20) - 1), "1.0 MiB");
+        assert_eq!(size_text((1 << 30) - 1), "1.00 GiB");
+        assert_eq!(size_text(1000 << 10), "1000.0 KiB");
+    }
+
+    #[test]
+    fn nothing_to_pack_says_excluded_only_of_what_was_excluded() {
+        let loose = |reason| Loose {
+            rel: PathBuf::from(r"a\b.dds"),
+            reason,
+        };
+        let text = |l: &[Loose]| nothing_text(Path::new("Mod"), l);
+        let excluded = loose(LooseReason::Excluded);
+        let root = loose(LooseReason::AtRoot);
+        assert!(text(&[excluded.clone(), root]).ends_with("Mod is excluded"));
+        let mixed = text(&[excluded, loose(LooseReason::OverReaderLimit)]);
+        assert!(
+            mixed.ends_with("is excluded or cannot be packed"),
+            "{mixed}"
+        );
+    }
+
+    #[test]
     fn a_second_file_with_one_stored_name_stays_loose() {
         let c = |rel: &str, name: &str| Candidate {
             path: PathBuf::from(rel),
@@ -3793,6 +3830,9 @@ mod tests {
             &mut loose,
         );
         let names: Vec<&Path> = kept.iter().map(|k| k.rel.as_path()).collect();
+        // L169: the line names the file that was packed.
+        let why = loose[0].reason.to_string();
+        assert!(why.contains(r"Textures\A.dds"), "{why}");
         assert_eq!(
             names,
             [Path::new(r"Textures\A.dds"), Path::new(r"textures\b.dds")]
@@ -3801,7 +3841,7 @@ mod tests {
             loose,
             [Loose {
                 rel: PathBuf::from(r"textures\a.dds"),
-                reason: LooseReason::Name(NameError::Duplicate)
+                reason: LooseReason::Name(NameError::Duplicate(r"Textures\A.dds".into()))
             }]
         );
     }

@@ -1483,6 +1483,29 @@ fn a_read_only_recorded_file_is_refused_before_anything_changes() {
     }
 }
 
+/// F36: loose files beside the archives win in game, also when the input is the `textures` folder itself.
+#[test]
+fn a_textures_input_packed_beside_itself_warns_of_the_loose_copies() {
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let warned = |dest: &Path| {
+        let o = opts_for(&fx.input.join("textures"), dest, CAP3);
+        let r = run(&o).unwrap();
+        r.warnings.iter().any(|w| w.contains("loose copies"))
+    };
+    assert!(warned(&fx.input));
+    assert!(!warned(&fx.dest));
+}
+
+/// L156: the longest file name a run makes must fit Windows' 255.
+#[test]
+fn a_name_too_long_for_its_archives_is_refused() {
+    let ok = "a".repeat(240);
+    assert_eq!(check_pack_name(&ok), Ok(()));
+    let e = check_pack_name(&"a".repeat(241)).unwrap_err();
+    assert!(e.contains("240"), "{e}");
+}
+
 #[test]
 fn displacement_never_lands_on_an_existing_file() {
     // Leftovers of earlier runs, one in the folder this run tries first: all survive and are named.
