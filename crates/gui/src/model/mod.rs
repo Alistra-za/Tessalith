@@ -763,6 +763,7 @@ struct EngineInputs {
     // Note NP3: a plan that changes a type can move the borrow to another file, and the settled plan must block that
     // file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not rely on that.
     borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
+    blue_read_normals: std::collections::BTreeSet<PathBuf>,
     set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
@@ -786,6 +787,7 @@ impl EngineInputs {
             shared_roughness: sets::shared_roughness(m),
             borrowed_normal,
             borrowed_normal_input,
+            blue_read_normals: txst_map::blue_read_normals(m),
             set_shaders: sets::set_shaders(m),
             pinned_files: sets::pinned_files(m),
             mesh_votes: m.mesh_votes.clone(),
@@ -1707,6 +1709,8 @@ pub struct AppModel {
     pending_cm: Option<cm_json::PendingCm>,
     /// Note GI: the XPMF profiles the running export writes afterwards.
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
+    /// Note SG: the recorded XPMF profiles on disk (`refresh_left_profiles`).
+    left_profiles: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
     /// Note PP: the hair JSON files the running export writes or corrects afterwards.
@@ -2117,6 +2121,7 @@ impl AppModel {
             pending_cs: None,
             pending_cm: None,
             pending_xpmf: None,
+            left_profiles: Default::default(),
             pending_cs_skin: None,
             pending_hair: None,
             nif_rows: vec![],
@@ -2377,6 +2382,7 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
+        self.refresh_left_profiles();
         self.replan();
         // E3: a new folder has no settled answer; the label reads Review until its plan settles.
         (self.settled_writes_now, self.settled_export_files) = (false, 0);
@@ -2573,6 +2579,7 @@ impl AppModel {
         req.output_paths = paths;
         req.shared_roughness_groups = sets::shared_roughness(self);
         (req.borrowed_normal, req.borrowed_normal_input) = sets::borrowed_normals(self);
+        req.blue_read_normals = txst_map::blue_read_normals(self);
         req.set_shaders = sets::set_shaders(self);
         req.pinned_files = sets::pinned_files(self);
         req.mesh_shaders = self.mesh_votes.clone();
@@ -2948,6 +2955,7 @@ impl AppModel {
             shared_roughness: req.shared_roughness_groups.clone(),
             borrowed_normal: req.borrowed_normal.clone(),
             borrowed_normal_input: req.borrowed_normal_input.clone(),
+            blue_read_normals: req.blue_read_normals.clone(),
             set_shaders: req.set_shaders.clone(),
             pinned_files: req.pinned_files.clone(),
             mesh_votes: req.mesh_shaders.clone(),
@@ -3657,6 +3665,7 @@ impl AppModel {
         self.finish_cm_json(cm);
         let xpmf = self.pending_xpmf.take();
         self.finish_xpmf(xpmf);
+        self.refresh_left_profiles();
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
         let hair = self.pending_hair.take();
@@ -4499,6 +4508,10 @@ impl AppModel {
         }
         if self.refuse_failed_export_plan() {
             return;
+        }
+        // Note SG: a profile deleted since the last look plans again, and this export waits for that plan.
+        if self.refresh_left_profiles() {
+            self.replan_if_unsettled();
         }
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
@@ -6766,6 +6779,12 @@ impl AppModel {
         }
         if let Some(files_edit) = self.record_step(label, merge, before, dirty, previous_type_alpha)
         {
+            // Note SG: an XPMF profile or a slot path asks for no plan, but can change who reads a normal.
+            let replan = replan
+                || self
+                    .last_inputs
+                    .as_ref()
+                    .is_some_and(|l| l.blue_read_normals != txst_map::blue_read_normals(self));
             if replan {
                 self.replan_after_edit(files_edit);
             } else if let Some(before) = write_only {
@@ -8731,6 +8750,7 @@ impl AppModel {
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
+        self.refresh_left_profiles();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of

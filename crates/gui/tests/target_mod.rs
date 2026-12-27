@@ -98,6 +98,11 @@ const NEW_ENTRIES: &[&str] = &["arch\\leaf.dds"];
 fn a_skyrim_shaped_project_keeps_its_output() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skyrim_shaped(d.path());
+    // The pin holds BC7 `_n` bytes, and BC5 is the PBR default (Note SG).
+    for n in ["arch/wall_n.png", "arch/leaf_n.png"] {
+        m.set_field(n, "format", serde_json::json!("bc7"));
+        idle(&mut m);
+    }
     export_through(&mut m);
     idle(&mut m);
     let mut got = collect(&m);
@@ -1936,4 +1941,29 @@ fn a_tick_without_an_export_folder_refuses_no_target() {
     assert!(m.also_on() && m.export_folder_chosen().is_none(), "guard");
     assert_eq!(m.set_target_mod(Some(root)), Ok(()));
     assert!(!blocked_row(&m));
+}
+
+/// Note SG (review C3): a PBR set mapped to a shared vanilla path writes its `_n` outside `textures\pbr\`, where any
+/// mesh may read it, so it keeps BC7, scan finished or not.
+#[test]
+fn a_pbr_normal_mapped_outside_textures_pbr_keeps_bc7() {
+    use engine::config::Format;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, id) = lonely(d.path(), true);
+    let format = |m: &AppModel| {
+        let item = m.item("armor/lonely_n.png").unwrap();
+        item.job.as_ref().unwrap().profile.format
+    };
+    assert_eq!(format(&m), Format::Bc5);
+    m.map_target(
+        &id,
+        TargetPick::Files(files("textures/armor/common", &[2, 6])),
+    )
+    .unwrap();
+    idle(&mut m);
+    assert_eq!(format(&m), Format::Bc7);
+    m.scan_started();
+    m.replan();
+    idle(&mut m);
+    assert_eq!(format(&m), Format::Bc7, "a scan is running");
 }

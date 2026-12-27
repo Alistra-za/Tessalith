@@ -170,8 +170,12 @@ fn export(
     req.recursive = true;
     req.accept = engine::policy::AcceptSuggestions::High;
     req.on_existing = OnExisting::Overwrite;
+    // A1 weights BC7 alone, and BC5 is the PBR default (Note SG), so a `pbr_normal` row here chooses BC7.
+    let bc7 =
+        sets.contains(&"subtype=pbr_normal") && !sets.iter().any(|s| s.starts_with("format="));
     req.overrides = sets
         .iter()
+        .chain(bc7.then_some(&"format=bc7"))
         .map(|s| engine::overrides::parse_set(s).unwrap())
         .collect();
     setup(&mut req);

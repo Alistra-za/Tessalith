@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
 - Fixed: when **Pack** or **Create** could not put your old file back, it did not say why.
 - Fixed: **Create** read every archive already there in full before replacing it, so **Cancel** had to wait, and one that could not be read stopped the run.
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
