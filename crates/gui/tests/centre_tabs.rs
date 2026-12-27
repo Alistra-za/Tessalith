@@ -913,3 +913,25 @@ fn reviews_export_writes_a_match_path_typed_in_a_popped_out_view() {
         assert!(json.contains("typed_rock"), "popped {popped}: {json}");
     }
 }
+
+/// F26: looking at the JSON name is no edit, so a stored name keeps its leading space.
+#[test]
+fn leaving_the_json_name_untouched_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.edit_docs("seed", None, false, |_, s| {
+        s.set_json_name(Some(" My Pack"))
+    });
+    idle(&mut m);
+    m.open_json_editor();
+    m.save().unwrap();
+    assert_eq!(json_name(&m).as_deref(), Some(" My Pack"), "premise");
+    let steps = m.history.undo.len();
+    let mut h = harness(m);
+    h.get_by_role_and_label(Role::TextInput, NAME_BOX).click();
+    h.run_steps(3);
+    command(&h, egui::Key::S);
+    h.run_steps(4);
+    assert_eq!(json_name(h.state()).as_deref(), Some(" My Pack"));
+    assert_eq!(h.state().history.undo.len(), steps);
+}

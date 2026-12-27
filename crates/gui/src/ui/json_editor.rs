@@ -147,8 +147,10 @@ fn name_field(ui: &mut egui::Ui, model: &mut AppModel) {
         }
         if r.lost_focus() {
             ui.data_mut(|d| d.remove::<String>(id));
+            // Only typed text is written: a stored name keeps its spaces when the box is merely left.
+            let stored = model.sets_doc.as_ref().and_then(|d| d.json_name());
             // Esc cancels (AG10/AG11, trace-debug #57): egui drops the focus on it.
-            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if t != stored.unwrap_or_default() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 model.set_json_name(&t);
             }
         }
