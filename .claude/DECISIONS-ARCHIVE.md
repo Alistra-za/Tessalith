@@ -442,6 +442,10 @@ ARCHIVED (wording before the edit; superseded in part by Note RL, 2026-12-25)
 ARCHIVED (wording before the edit, 2026-12-26)
 - **FM23 The Also export writes no zip, sums file or conversion report; Krita and OpenRaster files are not read (plan task 12, controller rulings).** An Also export writes the PBR, Vanilla and CM folders and nothing beside them. Gone: `[export] zip`, `engine::zip`, `also::report`, `AlsoSummary::{report, zips, zip_failed, report_failed}`, `AlsoSpec::inner_layer_sets`, the Review checkbox "Also write a zip of each folder" with its Blockers row, `AppModel::set_zip_limits`, and the codes `ALSO-ZIP-FAILED` and `ALSO-REPORT-FAILED`. The key and both codes are skipped in a file with a warning (PV1); `zip` needs no choice (PV2). The `start_also` / `finish_also` split and the GUI hand-off stay: `finish_also(run, extra, cancel)` walks each folder that ran and notes every file this run did not write (`NOT_WRITTEN`, CN94; ruling P12), the `extra` files counting as written; an export that a cancel or an engine error stopped, a cancel during the walk included, notes none (PX9). `derive_error` and the skipped-set `SetNote`s (`skipped_sets`) moved from `report.rs` to `also/mod.rs`. The CLI prints `AlsoSummary::notes` and `AlsoSummary::sets` after an Also export as plain lines on stderr, one per note ("not written by this export", "not derived: N maps undecided"), where the GUI lists them in its export notes. The `_sdc/also.json` record is gone with `OwnedFiles`, `OwnedWriteError`, the code `ALSO-OWNED-UNREADABLE` and the Problems row and button **Reset also.json**; an `also.json` a 1.x export left is never read, rewritten or deleted. `.kra` and `.ora` stay discovered as inputs and are `IN-DECODE` with "Krita and OpenRaster files are not read; export the image as PNG" from `load_image`, `load_image_meta` and `image_size`; `engine::archive` and its inflation caps go, and `flate2` is a dev-dependency of the engine (a test fixture). No encoded byte changes, and `identity.json` is untouched.
 
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+  - **The feature.** `sdc-gui` has a `test-hooks` feature, off by default; it also turns on the `render3d`, `modscan` and `pgpsim` hooks (Note GJ2). Its own dev-dependency (`sdc-gui = { path = ".", features = ["test-hooks"] }`, the engine's pattern, Note K) turns it on for `cargo test` and `--all-targets`; `cargo build --release` never enables it (resolver 2). `#[doc(hidden)]` is not used in `crates/gui/src`.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -1356,6 +1360,26 @@ ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RT1, 2026-12-26)
 - Save, header Export, Review's Export and the centre tab strip (Note HS9) blur a focused text field on press so it commits and the release clicks; when that commit starts a plan or changes the NIF edit, Review's Export writes nothing and needs a second press (NW8, IV1). A NIF edit changed after the press, while the textures export, is skipped with a message (IV2). Ctrl+S in a text field ends the edit and saves next frame. [FC8, FC14]
 
+ARCHIVED (wording before the removal; the method had no caller and was taken out, 2026-12-27)
+- `Store::nifs_using_canonical_texture(slot, path, limit)` returns the same `MatchRow`s as `nifs_using_texture` for every raw spelling of one canonical texture path, through the `path.p = ?` index (a test pins the plan). It is a method, not a new `TexKey` variant, because the GUI matches `TexKey` exhaustively. [CK, CK1, CK2]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- MO2 text files are read per line: a UTF-8 BOM is dropped, a valid UTF-8 line stays, any other line decodes as Latin-1. [DA1, CV25]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- OPEN (NIF team): non-UTF-8 lines decode as Latin-1, so an ANSI en dash or curly quote (0x80-0x9F) in a mod or plugin name becomes a control character; the `shortcut:` in `modscan/src/lib.rs` and `qtini.rs` asks for a Windows-1252 table. [GJ9]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- Test-only hooks sit behind each crate's `test-hooks` feature (off by default, on through the crate's own dev-dependency, never in release); `sdc-gui`'s also forwards render3d, modscan, pgpsim and encoders-sys `test-hooks`; `engine`'s forwards encoders-sys's, which caps the ISPC path at AVX2; render3d's hooks are `#[doc(hidden)]`. [K, FM27, GJ2, HZ3]
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- Golden fixtures come from the golden-capture workflow (`SDC_GOLDEN`, folder `cs-1.9.0-d2026.10.11.0`), keyed by CS version; scene WhiterunDragonsReach01 (hour 7.5, Linear Lighting on); skin and hair specular follow CS's default settings, as bundled (GT4). [CJ1, CJ2, CJ3]
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- `extraction_matches_capture` prints, never asserts; `trace_values_match_unit_functions` counts a trace only where replay depth is within 2 D24 steps of SV_POSITION.z. The perf gate uses fresh frames; the GUI cannot see which permutation was drawn. [CJ13, CJ14, CJ20]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -1599,6 +1623,10 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
 - **IB1 The GUI has no UV coverage checker; `CHK-UV-GUTTER` is removed.** Gone: the preview's "UV coverage" toggle and its overlay (so the whole preview overlay module, `ViewState::overlay` and the overlay worker message), "Check all UV coverage" and "Stop checking UV coverage", the Advanced → Checks "UV coverage" box (three boxes remain), the Problems row, `Check::Uv`, the UV worker messages and `v2_jobs_pending` (the overlay and UV reads were its only jobs), the `uv_reads_on_this_thread` test hook and the `code_text` entry. `ChecksSettings` has no `uv`; an old `[checks] uv` in `gui.toml` loads without a message and is dropped on the next save. `Code::parse` returns `None` for `CHK-UV-GUTTER`, and `migrate::REMOVED` has an `allow` row, so an `allow` list, `--allow` or `--set` that names it is refused with "removed in 3.0" and a hint to use `sdc uv`. The schemas lose the string. This supersedes the UV items of Note CL (CL28's UV use, CL30 to CL34, CL39 and CL44; the frozen 1.x file is unchanged).
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+- **IB7 modscan gained two read-only queries and a default-path function for `sdc uv`.** `Store::used_texture_paths()` lists the texture paths for which `winning_shapes_of_texture` finds a shape (one shared query body, so the list never names a texture the lookup cannot find); `Store::winning_shapes_of_texture(norm)` returns (copy to read, NIF path, block) for the game-winning copies (a derived winner on its source copy, as `nifs_using_canonical_texture` does) whose shape uses the texture in any lighting slot or as an effect source (slot 0, not the greyscale slot). The pattern is matched against the first list in the CLI, so no new index is needed. Test: `crates/modscan/tests/uv_queries.rs`.
 
 ## Note HY — bcenc, rgbcx's block encoders in Rust (main team, 2026-11-13)
 
@@ -3040,6 +3068,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RQ, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note RU, 2026-12-26)
 - **LY16 Not in this plan.** Kept as they are: BR8's `gui.toml.bad` replacement for unreadable or malformed regular files (LY19); `write_atomic`'s `TempGuard` unlinking its own exclusively created temp by name; the crash log append; clearing a project document's read-only flag (the user asked); the analysis cache's own publication and touch (only the prune changed). Deferred by the controller: closing the window with a dirty preset, Undo of Duplicate's own hash-then-unlink (it can delete a file another program put at that name in the instant between its hash check and the delete; the Undo of an unreadable copy treats it as gone), planner thread spawn panics, the PGPatcher editor's repaint cost, and three set-editor minors. Known limits after the end-of-plan triage: an index retry replays saved name changes and can revive a retired recovery record, so if two Tessalith windows on one project save at the same instant one is writing a crash recovery, a later Save may remove a file at a vacated recovery name that holds exactly Tessalith's recovery text (FS-C108 makes that copy Tessalith's under FS-T2); the PowerShell entry points of `doc-shots.ps1` and `ui-drive.ps1` write their logs before the Rust guard refuses a protected `-Out` (a new file only). Build scripts, repository pins, examples and bench tools are not runtime writes.
 
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-27)
+  - Crash recovery: the new text is indexed first (`<file>.recovery.index.json`, published bound to the index's own previous hash), then published no-clobber at the first free `<file>.recovery.new-<n>`; a plain file at `<file>.recovery` moves with `rename_noclobber` to the first free `<file>.recovery.<yyyymmddThhmmss>-<n>`; the new one moves to `.recovery`, and the index learns the names. A failed step leaves both files where they are; a link or folder at `.recovery` is left alone, and the text stays at `.new-<n>`. The name searches have no cap below `u32::MAX` (FS-C112). The index (a recorded hash plus its last known name) is the only authority to delete a recovery file: discovery offers each indexed text found at any of Tessalith's exact names (`.recovery`, `.recovery.new-<digits>`, `.recovery.<8 digits>T<6 digits>-<digits>`), newer than the document (the one recovery a read-only document's banner named skips that test, NP2), newest first (FS-C108); an unindexed file, or one edited by hand so it matches no record, is the user's and is never offered or deleted (FS-C115). Discard re-reads the index before each removal and removes with `remove_if` on the recorded hash (FS-C107); a file that no longer matches is kept and its record leaves the index; `Removed::Unreadable` keeps the record, `KeptAs` is reported (FS-C111). An Empty newest recovery discards only itself (FS-C105). An index refusal reloads, re-applies this writer's changes and retries once, then reports (FS-C109); a refused final index save is returned and logged. Save removes only indexed plain files, and none of a document that was read-only at its last load or whose last load could not read a place a recovery may be (NP1); a link at `.recovery` is never removed (FS-C101). A `.recovery` written by a build before the index is unindexed: never offered or deleted, moved to a stamped name by the next crash (`shortcut: FS-C106`). Tests: `crash_log::tests::{a_second_crash_keeps_the_first_unrestored_recovery, a_recovery_that_appears_after_rotation_is_not_overwritten, discovery_finds_a_recovery_left_at_a_fallback_name, discard_keeps_a_recovery_edited_before_discovery, discovery_ignores_a_user_file_with_a_recovery_prefix, a_crash_after_the_old_recovery_moved_still_finds_both, a_refused_final_index_save_is_reported, an_index_removed_by_another_save_is_not_revived, a_link_at_the_recovery_name_is_never_rotated_or_written_through}`, `it recovery::an_empty_newest_recovery_leaves_an_older_backup`.
+
 ## Note HB — CS Advanced Skin material files (main team, 2026-11-05)
 
 ARCHIVED (wording before the edit; superseded in part by Note NH, 2026-12-02)
@@ -3299,6 +3330,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IO, 2026-12-06)
 ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 - **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers the first candidate only. A newest recovery equal to disk with no retired key takes the same loop. Known limits (owner, 2026-12-07): an older recovery that cannot be read during the load (another program holds it) is skipped, and a Save in that session still deletes it with the other indexed recoveries; and if the recovery a read-only document's banner named is removed before the reload, the age exemption goes to the first recovery that reload finds instead.
 
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+- **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers only the recovery its banner named (NP2). A newest recovery equal to disk with no retired key takes the same loop. A load that could not read a recovery keeps Save from cleaning that document's recoveries (NP1).
+
 ## Note NH - BC3 with alpha removed is stored as BC1 (owner, 2026-12-02)
 
 ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
@@ -3352,6 +3386,20 @@ ARCHIVED (wording before the edit; superseded in part by Note IR and Note NT, 20
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
 - **NP2 The held exemption is one file.** A read-only document remembers the hash of the recovery its banner names (`held_recovery`), recorded by `refresh_banner` from the discovery that draws the line, so a recovery written by a later crash moves the hold with the banner. That happens in any read-only state, a plan blame included. A refresh that draws no line (another program holds the named file) keeps the hold. On the reload after the document is fixed, only that hash skips the age test; every other recovery is offered only when it is newer than the document. The hold survives a reload that is still read-only, and an editable load drops it only after a discovery that read everything, so a named file that load could not read stays eligible for the reopen its warning asks for. Known limits:
   - The hold is in memory only (owner 2026-12-09, "Known limit"; `shortcut:` on `held_recovery`). Quit, fix the file by hand and relaunch, and the named recovery is older than the document: it is not offered, and the first Save that writes the document deletes it unseen.
+  - FB5's "a plain Ctrl+Z keeps the file, so the next open restores it again" does not hold for a held document. Once the reload after the fix restores the named file, the hold is gone, so after a Ctrl+Z a reopen does not offer it (it is older than the document), and the next Save that writes the document deletes it.
+
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+    - Once a Save has written the document, the kept file is older than it, so a later load does not offer it, and a Save in a session that reads it removes it.
+
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+  - The document goes into `AppModel::recovery_unread`, and so does a document that is read-only at the load: it restores nothing, and a focus reload that makes it editable does not look again. Save and Overwrite skip a marked document's recovery cleanup (`discard_saved_recovery`), and Review does not list a removal Save will not make.
+  - The mark resets at the next `apply_recovery`: an open or `reload_documents` (the banner's Reload). The external-change dialog's Reload and the focus reload (`check_sources`) keep it.
+    - Once a Save has written the document, the kept file is older than it, so no later load offers it; the next load that reads everything lets go of it (SH3).
+    - Another window rotating the recoveries during the listing shows as "not found", which is not counted unread, so a Save in that session can remove the rotated file.
+    - A same-session reopen can offer the kept crash text over the saved text, as one Undo step with the restore toast, in two cases: a read-only `sdc.toml` fixed on disk, taken back by the focus check (`check_sources`, which reloads without `apply_recovery`) and saved in that session; and a load that restored the named file but could not read some other recovery path. In both, Save kept the files and the hold (NP2) still exempts the named one from the age test. After the banner's Reload instead, `apply_recovery` restores the named file and clears the hold and the mark, so Save removes the files.
+  - The hold is in memory only (owner 2026-12-09, "Known limit"; `shortcut:` on `held_recovery`). Quit, fix the file by hand and relaunch, and the named recovery is older than the document: it is not offered, and the first Save that writes the document deletes it unseen.
+
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-27)
   - FB5's "a plain Ctrl+Z keeps the file, so the next open restores it again" does not hold for a held document. Once the reload after the fix restores the named file, the hold is gone, so after a Ctrl+Z a reopen does not offer it (it is older than the document), and the next Save that writes the document deletes it.
 
 ## Note HT — audit 2026-11-10: one guarded write, per-crate test runs (main team, 2026-11-10)
@@ -4137,6 +4185,9 @@ ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RP, 2026-12-26)
   - A rename is unsaved while the `[inputs]` names or the ids under `[export] skip` differ from the file's, and so do the sets, the groups, their order or the intended marks (`AppModel::rename_unsaved`). Nothing is kept for it, so it holds over Undo, Redo and a crash recovery. Two such changes count too when no rename made them.
 
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+  - Such a save writes nothing either while `sdc-project.toml` can't be replaced: it is read-only, a link or held open (`TomlFile::write_off`).
+
 ## Note RL - A PBR set without a diffuse writes into textures\pbr (owner, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix L12, 2026-12-26)
@@ -4180,6 +4231,10 @@ ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
 
 - Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.5.
 
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
@@ -4269,6 +4324,29 @@ The owner asked for collision making and approved the plans. The details are age
 
 ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
 - **KF4 A colour's three numbers** go on a line of their own when the panel has no room for three of five decimals beside the swatch. The visible width alone decides, and the line never wraps by itself, so a drag that changes a number's length never moves the box under the pointer.
+
+## Note RN - Moves, closing and clicks that did more than asked (owner and builder, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+- **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window (test `app_shell::keeping_the_window_brings_back_the_form_the_question_covered`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
+
+## Note RS - Hand-written text in sdc-project.toml (main team, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+- **RS3 `sdc-project.toml` can't be used as a whole when `sets`, `groups` or `pgp_sections` isn't `[[…]]` tables, or `no_set` or `order` isn't a list** (`sets_doc::unusable`). It loads as a file with broken TOML does (P8): read-only, nothing in it is read, and the message says how to write the value. A gate per command would let one half of an edit through, such as the type of a shader pick in `sdc.toml`. A filled inline list of tables (`sets = [{…}]`) is one of these forms. A crash's text with such a value, or one that is no TOML, isn't restored: its file leaves the recovery index, so no **Save** or **Overwrite** of this session or a later one removes it, a warning names the file and the reason, and so does the banner of a read-only document, and the next older recovery is offered (`crash_log::release`). Where the index can't be written, that session keeps the document's recoveries (NP1) and each load tries again to let go of each such file (`AppModel::unreleased`). An empty list has nothing to lose and is replaced; an odd element in a list stays (PV).
+
+## Note IU - The GUI reads scan.db through typed queries (NIF team, 2026-12-12)
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+- **IU2 `Store::conn()` is for tests and fixtures.** Its doc says product code reads through the typed queries; `git grep -n "conn()" crates/gui/src crates/cli/src crates/engine/src` lists no production read. No GUI read carries a raw-SQL `shortcut:`; `scan_root`'s own `shortcut:` (an MO2 overwrite outside the instance, the file time) is about something else. `rusqlite` is a dev-dependency of `sdc-gui` (test fixtures).
+
+## Note OD - 3D view: shapes the CS shaders cannot build (agent, 2026-12-27)
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- **OD1 A static shape (no skeleton) is drawn without what Lighting.hlsl cannot compile for it** (`permutation::defines`), so that it shows at all: an eye loses its eye technique; with model-space normals an env map or multilayer shape loses Extended Materials, multilayer also its inner layer, and hair loses Community Shaders' hair shading for the game's own. No capture says what the game draws. Tests `compile::a_static_eye_compiles`, `compile::a_static_shape_with_model_space_normals_compiles`.
+- **OD2 Vertex colours in the 3D view follow the mesh, not SLSF2 Vertex_Colors,** on lighting shapes (`permutation::defines`), as KQ5 says the engine does. Effect shaders there still need the flag: the engine evidence covers lighting shapes alone.
 
 ## Note PB - 3.6 fixes: alpha checks, bulk edits, undo and the set waits (owner and main team, 2026-12-15 and 2026-12-16)
 

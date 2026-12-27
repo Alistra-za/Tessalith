@@ -1,10 +1,11 @@
 //! Shapes with a `BSEffectShaderProperty`, drawn by CS's `Effect.hlsl` (Note KM). Which switches a mesh asks for and
 //! what the constants hold was read from draws the game made (`plan/effects`, RenderDoc captures of CS 1.9.0).
 use crate::cbuffer::CbWriter;
+use crate::compile::to_defines;
 use crate::material::pipe;
 use crate::parse::ParsedEffect;
 use crate::permutation::{Defines, Stage};
-use crate::scene::{srgb_to_linear, View};
+use crate::scene::{srgb_to_linear, PointLight, View};
 use nif::geom::Mesh;
 use nif::graph::Mat3x4;
 
@@ -63,7 +64,8 @@ pub fn descriptor(e: &ParsedEffect) -> u32 {
     let blend = pipe(&e.state).blend;
     let atlas = e.particles.as_ref().is_some_and(|p| !p.atlas.is_empty());
     [
-        (bit(f2, 5) && e.state.has_vertex_colors, VC),
+        // From the mesh, not SLSF2.5, which the engine sets itself (owner; seen on an effect draw, Note OG).
+        (e.state.has_vertex_colors, VC),
         (true, TEXCOORD),
         (e.state.skinned, SKINNED),
         (falloff, NORMALS | FALLOFF),
@@ -110,15 +112,10 @@ pub fn defines(e: &ParsedEffect, stage: Stage, features: &[&str]) -> Defines {
         Stage::Pixel => "PSHADER",
     };
     let own = NAMES.iter().filter(|(b, _)| d & b != 0).map(|(_, n)| *n);
-    Defines(
+    to_defines(
         std::iter::once(stage)
             .chain(own)
-            .chain(features.iter().copied())
-            .map(|n| match n.split_once('=') {
-                Some((k, v)) => (k.to_string(), v.to_string()),
-                None => (n.to_string(), "1".to_string()),
-            })
-            .collect(),
+            .chain(features.iter().copied()),
     )
 }
 
@@ -172,6 +169,69 @@ pub fn write_depth(w: &mut CbWriter, e: &ParsedEffect, near: f32, far: f32) -> b
     );
     let b = w.set("CameraDataEffect", &[0.0, near, far - near, 0.0]);
     a || b
+}
+
+/// Light 0 of a lit effect (SLSF2.30) is the preview's point light, in the space the vertex shader hands
+/// `GetLightingColor` as `MSPosition`: the mesh's own, or camera-relative for a skin. The shader scales the colour.
+pub fn write_point(
+    w: &mut CbWriter,
+    e: &ParsedEffect,
+    light: &PointLight,
+    model: &Mat3x4,
+    eye: [f32; 3],
+) -> bool {
+    if descriptor(e) & LIGHTING == 0 {
+        return false;
+    }
+    // (position, how much larger the world is than that space, squared)
+    let place = match e.state.skinned {
+        true => Some((crate::scene::sub(light.position, eye), 1.0)),
+        false => inverse(model).map(|i| {
+            let scale2 = model.iter().map(|row| row[0] * row[0]).sum();
+            (placed(&light.position, &i), scale2)
+        }),
+    };
+    let brightness = place.map_or(0.0, |_| light.brightness.max(0.0));
+    let (at, scale2) = place.unwrap_or_default();
+    let radius = light.radius.max(1e-3);
+    // The shader adds up four lights' fades for light 0's colour: the other three stand far past their radius.
+    let lanes = |ours: f32, rest: f32| [ours, rest, rest, rest];
+    let mut any = false;
+    for (name, v) in [
+        ("PLightPositionX", lanes(at[0], 1e6)),
+        ("PLightPositionY", lanes(at[1], 1e6)),
+        ("PLightPositionZ", lanes(at[2], 1e6)),
+        (
+            "PLightingRadiusInverseSquared",
+            lanes(scale2 / (radius * radius), 1.0),
+        ),
+        ("PLightColorR", lanes(brightness, 0.0)),
+        ("PLightColorG", lanes(brightness, 0.0)),
+        ("PLightColorB", lanes(brightness, 0.0)),
+    ] {
+        any |= w.set(name, &v);
+    }
+    any
+}
+
+/// The inverse of an affine transform; `None` for one that flattens.
+pub(crate) fn inverse(m: &Mat3x4) -> Option<Mat3x4> {
+    let c = |r: usize, k: usize| {
+        let (a, b, d, e) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
+        m[a][d] * m[b][e] - m[a][e] * m[b][d]
+    };
+    let det: f32 = (0..3).map(|k| m[0][k] * c(0, k)).sum();
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let mut out = [[0.0; 4]; 3];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (k, v) in row.iter_mut().take(3).enumerate() {
+            *v = c(k, r) / det;
+        }
+        row[3] = -(0..3).map(|k| row[k] * m[k][3]).sum::<f32>();
+    }
+    Some(out)
 }
 
 /// Where a shape is for the draw order: the middle the file gives it, else that of its vertices.

@@ -11,7 +11,7 @@ use crate::model::meshes::{
     alpha_line, display_path, overridden_text, plugins_line, shader_type_name, slot_name, Banner,
     MeshesModel, ScanTarget, LE_WARNING,
 };
-use crate::model::picker::{self, PickerPurpose, PickerSpec};
+use crate::model::picker::{PickerPurpose, PickerSpec};
 use eframe::egui;
 use modscan::plugin_store::record_label;
 use modscan::store::{NifRow, ShapeView, TexResolution, KIND_BSA, KIND_DATA};
@@ -95,14 +95,12 @@ mod curve;
 mod edit_ctrl;
 mod edit_extra;
 mod edit_fields;
-#[cfg(feature = "test-hooks")]
-pub use edit_fields::browse_list_clones;
 mod edit_panel;
 #[cfg(feature = "test-hooks")]
 pub use edit_panel::{draft_text_builds, layout_rects, writes_builds, EditPanelRects};
 mod skin_preview;
 #[cfg(feature = "test-hooks")]
-pub use skin_preview::{project_browse, project_filters, project_hit_clones};
+pub use skin_preview::{project_browse, project_filters};
 mod txst_preview;
 use crate::model::meshes::skin_preview::has_skin_card;
 use skin_preview::SkinAct;
@@ -1874,27 +1872,40 @@ fn shape_details(ui: &mut egui::Ui, winners: &[(usize, String)]) {
     }
 }
 
-/// The Meshes dialogs (the MO2 question can come from the header's MO2… button in either view).
+/// The Meshes dialogs (the MO2 question can come from the header's MO2… button in either view). Esc closes the
+/// question without an answer, and it comes back at the next start.
 pub fn scan_dialogs(ctx: &egui::Context, m: &mut MeshesModel) {
-    if let Some(d) = m.dialog.clone() {
-        let (mut use_it, mut choose, mut folder) = (false, false, false);
-        egui::Modal::new(egui::Id::unique("meshes-mo2")).show(ctx, |ui| {
-            ui.set_max_width(480.0);
+    use super::dialogs::Role;
+    let Some(d) = m.dialog.clone() else { return };
+    let off = m.picker.off();
+    let free = off.is_none();
+    let (keys, clicked) = super::dialogs::dialog_hover(
+        ctx,
+        "meshes-mo2",
+        false,
+        480.0,
+        "Mod Organizer 2",
+        &[
+            ("Open a folder instead", Role::Plain, free),
+            ("Choose instance…", Role::Plain, free),
+            ("Use this instance", Role::Default, true),
+        ],
+        &[off, off, None],
+        |ui| {
             ui.label(d.text());
-            ui.horizontal(|ui| {
-                use_it = ui.button("Use").clicked();
-                choose = picker::button(ui, &m.picker, egui::Button::new("Choose instance…"));
-                folder = picker::button(ui, &m.picker, egui::Button::new("Open a folder instead"));
-            });
-        });
-        if use_it {
-            m.dialog_use();
-        } else if choose {
-            m.picker
-                .request(ctx, PickerPurpose::ChooseMo2, None, PickerSpec::folder());
-        } else if folder {
-            m.picker
-                .request(ctx, PickerPurpose::ScanFolder, None, PickerSpec::folder());
+        },
+    );
+    let purpose = match clicked {
+        Some(0) => PickerPurpose::ScanFolder,
+        Some(1) => PickerPurpose::ChooseMo2,
+        Some(_) => return m.dialog_use(),
+        None if keys.enter => return m.dialog_use(),
+        None => {
+            if keys.cancel {
+                m.dialog = None;
+            }
+            return;
         }
-    }
+    };
+    m.picker.request(ctx, purpose, None, PickerSpec::folder());
 }

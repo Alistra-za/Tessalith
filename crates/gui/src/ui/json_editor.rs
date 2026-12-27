@@ -9,7 +9,9 @@ use super::pgp_fields::{
 };
 use crate::look::Combo036 as _;
 use crate::model::pbr_export::{json_issues, json_name, written_json_entries, JsonIssues};
-use crate::model::sections::{delete_hits, not_written_reason, DeleteHit};
+use crate::model::sections::{
+    delete_hits, match_warnings, names_drive, not_written_reason, DeleteHit,
+};
 use crate::model::sets::{free_slots, SetView};
 use crate::model::{AppModel, SetTarget};
 use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match};
@@ -106,7 +108,7 @@ pub const NAME_LABEL: &str = "JSON name:";
 /// Note BH7: the PGPatcher JSON name, the editor's top field (it was in the header). The default shows as hint text;
 /// empty restores it. One undo step per committed edit (`AppModel::set_json_name`), on focus loss.
 fn name_field(ui: &mut egui::Ui, model: &mut AppModel) {
-    let id = egui::Id::unique("json-name");
+    let id = draft_id(ui, "json-name");
     let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| {
         model
             .sets_doc
@@ -147,8 +149,10 @@ fn name_field(ui: &mut egui::Ui, model: &mut AppModel) {
         }
         if r.lost_focus() {
             ui.data_mut(|d| d.remove::<String>(id));
+            // Only typed text is written: a stored name keeps its spaces when the box is merely left.
+            let stored = model.sets_doc.as_ref().and_then(|d| d.json_name());
             // Esc cancels (AG10/AG11, trace-debug #57): egui drops the focus on it.
-            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if t != stored.unwrap_or_default() && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 model.set_json_name(&t);
             }
         }
@@ -161,6 +165,8 @@ fn show_set(ctx: &egui::Context, model: &mut AppModel, target: SetTarget) {
 
 /// The editor, in the centre column or in its popped-out window (Note FB7).
 pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
+    let epoch = model.folder_epoch;
+    ui.data_mut(|d| d.insert_temp(epoch_id(), epoch));
     let nav_id = egui::Id::unique("json-editor-nav");
     let mut nav = ui.data(|d| d.get_temp::<Nav>(nav_id)).unwrap_or_default();
     // Show is below the fields. Start its commit before they draw so each can observe focus loss.
@@ -176,6 +182,9 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         ui.heading(WINDOW_TITLE);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             super::centre_tabs::controls(ui, model, crate::model::CentreTab::Json);
+            if model.target != Target::Cs {
+                return;
+            }
             let r = ui
                 .add_enabled(
                     read_only.is_none(),
@@ -272,6 +281,21 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                         Vec::new()
                     };
                     set_pending(ui, &Owner::Section(j), next);
+                    // What a match box holds but has not stored (a refused path) moves up with its section.
+                    for mode in (1..=8).map(Mode::Exact).chain([Mode::Contains]) {
+                        let id = |s: usize| {
+                            let salt = Owner::Section(s).salt();
+                            draft_id(ui, ("json-match", salt, mode.key()))
+                        };
+                        // Taken before `data_mut`: `draft_id` reads egui's data itself.
+                        let (to, from) = (id(j), id(j + 1));
+                        ui.data_mut(|d| match d.get_temp::<String>(from).filter(|_| j + 1 < n) {
+                            Some(t) => {
+                                d.insert_temp(to, t);
+                            }
+                            None => d.remove::<String>(to),
+                        });
+                    }
                 }
                 model.remove_section(i);
             }
@@ -355,14 +379,28 @@ fn remove_button(ui: &mut egui::Ui) -> bool {
         .clicked()
 }
 
+/// Where [`view`] leaves the opened folder's epoch for [`draft_id`].
+fn epoch_id() -> egui::Id {
+    egui::Id::unique("json-epoch")
+}
+
+/// The id of what is typed and not yet written. The opened folder is part of it: a draft typed in one project is never
+/// written into another.
+fn draft_id(ui: &egui::Ui, of: impl std::hash::Hash + std::fmt::Debug) -> egui::Id {
+    let epoch: u64 = ui.data(|d| d.get_temp(epoch_id())).unwrap_or_default();
+    egui::Id::unique((of, epoch))
+}
+
 /// Keys added from the + menu that have no value yet (a text key cannot be stored empty).
 fn pending(ui: &egui::Ui, owner: &Owner) -> Vec<String> {
-    ui.data(|d| d.get_temp::<Vec<String>>(egui::Id::unique(("json-pending", owner.salt()))))
+    let id = draft_id(ui, ("json-pending", owner.salt()));
+    ui.data(|d| d.get_temp::<Vec<String>>(id))
         .unwrap_or_default()
 }
 
 fn set_pending(ui: &egui::Ui, owner: &Owner, keys: Vec<String>) {
-    ui.data_mut(|d| d.insert_temp(egui::Id::unique(("json-pending", owner.salt())), keys));
+    let id = draft_id(ui, ("json-pending", owner.salt()));
+    ui.data_mut(|d| d.insert_temp(id, keys));
 }
 
 fn text_of<'a>(s: &'a Settings, key: &str) -> Option<&'a str> {
@@ -487,8 +525,23 @@ fn match_pill(
             ];
             acts.push(Act::Edits(owner.clone(), edits));
         }
-        let id = egui::Id::unique(("json-match", owner.salt(), mode.key()));
-        if let Some(t) = text_box(ui, id, "Match path", path, 260.0) {
+        let id = draft_id(ui, ("json-match", owner.salt(), mode.key()));
+        let section = matches!(owner, Owner::Section(_)) && mode != Mode::Contains;
+        let typed = text_box(ui, id, "Match path", path, 260.0);
+        if let Some(t) = typed.as_ref().filter(|t| section && names_drive(t)) {
+            ui.data_mut(|d| d.insert_temp(id, t.clone()));
+        }
+        if section
+            && ui
+                .data(|d| d.get_temp::<String>(id))
+                .is_some_and(|t| names_drive(&t))
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "A path with a drive is not stored",
+            );
+        }
+        if let Some(t) = typed.filter(|t| !(section && names_drive(t))) {
             let (k, v) = if t.is_empty() {
                 acts.push(Act::Unpend(owner.clone(), mode.key()));
                 unstore(owner, mode)
@@ -535,7 +588,7 @@ fn nif_pill(ui: &mut egui::Ui, model: &AppModel, owner: &Owner, value: &str, act
     pill(ui, |ui| {
         ui.label(egui::RichText::new("mesh path contains").small())
             .on_hover_text("nif_filter: only meshes whose path contains this text");
-        let id = egui::Id::unique(("json-nif", owner.salt()));
+        let id = draft_id(ui, ("json-nif", owner.salt()));
         if let Some(t) = text_box(ui, id, "Mesh path contains", value, 220.0) {
             let t = t.replace('/', "\\");
             acts.push(Act::Edit(
@@ -927,6 +980,9 @@ fn section_entry(
             }
         });
         if let Some(why) = not_written_reason(s) {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        }
+        for why in match_warnings(s) {
             ui.colored_label(ui.visuals().warn_fg_color, why);
         }
         for h in hits.iter().filter(|h| h.section == i) {

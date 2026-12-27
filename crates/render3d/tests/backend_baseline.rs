@@ -139,25 +139,10 @@ fn scene_stats(p: &ParsedNif) -> String {
     )
 }
 
-/// The renderer's `old_ll` test: an old Linear Lighting build gets no `ENABLE_LL` define on Lighting.hlsl.
-fn old_ll(set: &SourceSet) -> bool {
-    set.get(Path::new("Lighting.hlsl"))
-        .is_ok_and(|s| s.text.contains("isDirLightLinear"))
-}
-
 /// The (VS, PS) define sets `Renderer::wanted` makes for every drawn shape of `p` (no projected layer, no skin
 /// preview, Lit debug view), distinct pairs only.
-fn scene_defines(
-    p: &ParsedNif,
-    features: &[String],
-    old_ll: bool,
-    deferred: bool,
-) -> Vec<(Defines, Defines)> {
-    let f: Vec<&str> = features
-        .iter()
-        .map(String::as_str)
-        .filter(|d| !(old_ll && *d == "ENABLE_LL"))
-        .collect();
+fn scene_defines(p: &ParsedNif, features: &[String], deferred: bool) -> Vec<(Defines, Defines)> {
+    let f: Vec<&str> = features.iter().map(String::as_str).collect();
     let mut out: Vec<(Defines, Defines)> = vec![];
     for s in p.shapes.iter().filter(|s| !s.material.hidden) {
         let pm = perm_material(&s.material);
@@ -464,7 +449,7 @@ fn compile_check(parsed: &ParsedNif, tex: &Textures) -> Result<Vec<String>, Stri
     let src = set.get(Path::new("Lighting.hlsl"))?;
     let t_expand = ms(t);
     let features = preview_defines(defaults(), true);
-    let pairs = scene_defines(parsed, &features, old_ll(&set), false);
+    let pairs = scene_defines(parsed, &features, false);
     let (mut vs_ms, mut ps_ms) = (vec![], vec![]);
     for (vs, ps) in &pairs {
         let t = Instant::now();
@@ -568,9 +553,8 @@ fn render_backend_baseline() {
             q(&mut pt, 0.95)
         ));
         let features = preview_defines(defaults(), true);
-        let set = SourceSet::new(ShaderSource::Bundled);
-        let fwd = scene_defines(&parsed, &features, old_ll(&set), false).len();
-        let dfr = scene_defines(&parsed, &features, old_ll(&set), true).len();
+        let fwd = scene_defines(&parsed, &features, false).len();
+        let dfr = scene_defines(&parsed, &features, true).len();
         md.push(format!(
             "- distinct programs (VS+PS pairs): forward {fwd}, deferred {dfr}"
         ));
@@ -669,8 +653,7 @@ fn dump_permutations() {
     println!("source: {source:?}");
     let set = SourceSet::new(source);
     let features = preview_defines(defaults(), true);
-    let ll_old = old_ll(&set);
-    println!("default features {features:?}; old LL {ll_old}");
+    println!("default features {features:?}");
     let mut perms = Perms::default();
     let lighting = "Lighting.hlsl";
     let composite = render3d::composite::SOURCE;
@@ -751,7 +734,7 @@ fn dump_permutations() {
             let path = acherus.join("mods").join(modname).join(rel);
             let parsed = parse(&std::fs::read(&path).unwrap());
             for deferred in [false, true] {
-                for (vs, ps) in scene_defines(&parsed, &features, ll_old, deferred) {
+                for (vs, ps) in scene_defines(&parsed, &features, deferred) {
                     let g = format!("b:{label}");
                     perms.add(&g, lighting, "vs_5_0", "main", pairs(&vs));
                     perms.add(&g, lighting, "ps_5_0", "main", pairs(&ps));

@@ -1330,3 +1330,164 @@ fn a_rename_is_not_saved_beside_a_sets_file_that_cannot_be_read() {
         assert_eq!(std::fs::read(&toml).unwrap(), before, "held {held}");
     }
 }
+
+/// The changed `sdc-project.toml` is read again before **Overwrite both files** writes either: one that broke under the
+/// question stops both. With nothing of this window's to write into it, the names would else be saved alone.
+#[test]
+fn overwrite_both_files_writes_neither_over_a_sets_file_that_broke_under_the_question() {
+    for json_name in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        let [toml, sets] = ["sdc.toml", "sdc-project.toml"].map(|f| root.join(f));
+        assert!(rename_inputs(
+            &mut m,
+            &[("landscape/rock01.png", "landscape/x.png")]
+        ));
+        if json_name {
+            m.set_json_name("mine");
+        }
+        let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+        other.set_value(SET, "specular_level", Some(json!(0.5)));
+        other.save(false).unwrap();
+        let before = std::fs::read(&toml).unwrap();
+        assert!(m.save().is_err());
+        assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{json_name}");
+        std::fs::write(&sets, "[[sets]\n").unwrap();
+        m.resolve_rename_conflict(true);
+        assert_eq!(
+            std::fs::read(&toml).unwrap(),
+            before,
+            "{json_name}: written"
+        );
+        assert_eq!(std::fs::read(&sets).unwrap(), b"[[sets]\n", "{json_name}");
+        let Some(Dialog::Error(why)) = &m.dialog else {
+            panic!("{json_name}: {:?}", m.dialog);
+        };
+        assert!(why.contains("sdc-project.toml"), "{why}");
+        assert!(m.unsaved(), "{json_name}: the rename stays");
+    }
+}
+
+/// Rock's set renamed and not saved, then settings for its old id in the file on disk, as another window writes them.
+fn renamed_beside_another_window() -> (tempfile::TempDir, sdc_gui::model::AppModel) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.save().unwrap();
+    assert!(rename_inputs(
+        &mut m,
+        &[("landscape/rock01.png", "landscape/x.png")]
+    ));
+    other_window_sets(m.root.as_deref().unwrap());
+    (d, m)
+}
+
+fn other_window_sets(root: &std::path::Path) {
+    let mut other = sdc_gui::sets_doc::SetsDoc::open(root);
+    other.set_value(SET, "specular_level", Some(json!(0.5)));
+    other.save(false).unwrap();
+}
+
+fn both_files(m: &sdc_gui::model::AppModel) -> [String; 2] {
+    ["sdc.toml", "sdc-project.toml"]
+        .map(|f| std::fs::read_to_string(m.root.as_ref().unwrap().join(f)).unwrap())
+}
+
+/// Note SH8: a save that comes by itself over a changed `sdc-project.toml`, beside an unsaved rename, asks nothing and
+/// writes nothing: the value waits, a close asks, and the next Save asks about both files. Whatever a question had
+/// offered, names are never parted from ids, and `sdc.toml` is not overwritten.
+#[test]
+fn a_save_by_itself_waits_beside_an_unsaved_rename_and_a_changed_file() {
+    use sdc_gui::model::{AppModel, DocKind};
+    type Pick = fn(&mut AppModel);
+    let picks: [(&str, Pick); 3] = [
+        ("export_folder", |m| {
+            m.set_export_folder(m.root.clone().unwrap().join("picked"))
+        }),
+        ("target_mod", |m| {
+            let root = m.root.clone().unwrap();
+            m.set_target_mod(Some(root.parent().unwrap().join("picked_mod")))
+                .unwrap();
+        }),
+        ("export_without_review", |m| {
+            m.set_export_without_review(true)
+        }),
+    ];
+    for (key, pick) in picks {
+        // Each answer a question could have offered, for one file.
+        for overwrite in [false, true] {
+            let what = format!("{key}, overwrite {overwrite}");
+            let (_d, mut m) = renamed_beside_another_window();
+            let before = both_files(&m);
+            pick(&mut m);
+            let asked = m.dialog.clone();
+            match asked {
+                Some(Dialog::RenameConflict) => m.resolve_rename_conflict(overwrite),
+                Some(Dialog::ExternalChange(DocKind::Project)) => {
+                    m.resolve_external_change(DocKind::Project, overwrite);
+                    idle(&mut m);
+                    let _ = m.save();
+                    let [toml, sets] = both_files(&m);
+                    assert!(
+                        !(toml.contains("landscape/x") && sets.contains(SET)),
+                        "{what}: parted\n{toml}\n{sets}"
+                    );
+                }
+                _ => {}
+            }
+            idle(&mut m);
+            assert_eq!(asked, None, "{what}");
+            assert_eq!(both_files(&m), before, "{what}: nothing is written");
+            assert!(
+                m.status_line.contains("next Save"),
+                "{what}: {}",
+                m.status_line
+            );
+            // The value is unsaved by itself, with the rename taken back too.
+            m.undo();
+            idle(&mut m);
+            assert!(m.unsaved() && !m.request_close(), "{what}: a close asks");
+            m.dialog = None;
+            m.redo();
+            idle(&mut m);
+            assert!(m.save().is_err(), "{what}");
+            assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{what}");
+            m.resolve_rename_conflict(true);
+            idle(&mut m);
+            assert!(both_files(&m)[1].contains(key), "{what}: saved");
+            assert!(!m.status_line.contains("next Save"), "{what}");
+        }
+    }
+}
+
+/// Note SH8: the hash of a JSON that an export writes waits the same way.
+#[test]
+fn a_json_hash_waits_beside_a_rename_made_during_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, json) = pbr_clean_exported(d.path());
+    let first = std::fs::read(&json).unwrap();
+    m.edit_docs("level", None, false, |_, s| {
+        s.set_value(SET, "specular_level", Some(json!(0.7)));
+    });
+    idle(&mut m);
+    m.save().unwrap();
+    m.export_clicked();
+    assert!(m.export.running.is_some(), "premise: the export runs");
+    // The leaf's set holds no setting, so the rename leaves the sets text alone.
+    assert!(rename_inputs(
+        &mut m,
+        &[("landscape/leaf.png", "landscape/x.png")]
+    ));
+    let mut other = sdc_gui::sets_doc::SetsDoc::open(m.root.as_deref().unwrap());
+    other.set_value("landscape/leaf", "specular_level", Some(json!(0.5)));
+    other.save(false).unwrap();
+    let before = both_files(&m);
+    idle_long(&mut m);
+    assert_ne!(std::fs::read(&json).unwrap(), first, "premise: a new hash");
+    assert_eq!(m.dialog, None);
+    assert_eq!(both_files(&m), before, "nothing is written");
+    m.undo();
+    idle(&mut m);
+    assert!(m.unsaved(), "the hash is kept for a Save");
+}

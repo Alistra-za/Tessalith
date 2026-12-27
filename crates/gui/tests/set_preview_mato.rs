@@ -418,7 +418,7 @@ fn missing_texture_lines() {
         s.mato_lines(),
         vec![
             "No MATO record in the load order; showing default coverage".to_string(),
-            "textures/effects/projectednoise.dds is not in the load order; showing a plain fallback"
+            "textures/effects/projectednoise.dds could not be used; showing a plain fallback"
                 .to_string(),
         ]
     );

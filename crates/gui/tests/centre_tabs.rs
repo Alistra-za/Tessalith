@@ -913,3 +913,211 @@ fn reviews_export_writes_a_match_path_typed_in_a_popped_out_view() {
         assert!(json.contains("typed_rock"), "popped {popped}: {json}");
     }
 }
+
+#[derive(Debug)]
+struct DroppedFolder(std::path::PathBuf);
+
+impl egui::DroppedFile for DroppedFolder {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("a folder".into())
+    }
+}
+
+/// F26: a folder dropped while the JSON name is being typed, docked or in its own window, waits for the box to commit.
+/// The name stays with the project it was typed in, which then asks about its unsaved changes.
+#[test]
+fn a_dropped_folder_waits_for_the_name_being_typed() {
+    for popped in [false, true] {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let other = pbr_opened(b.path()).root.unwrap();
+        let mut h = if popped {
+            typing_popped(a.path()).0
+        } else {
+            let mut m = pbr_opened(a.path());
+            m.open_json_editor();
+            m.save().unwrap();
+            let mut h = harness(m);
+            h.get_by_role_and_label(Role::TextInput, NAME_BOX).click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::TextInput, NAME_BOX)
+                .type_text(TYPED);
+            h.run_steps(3);
+            h
+        };
+        assert_eq!(json_name(h.state()), None, "premise: still being typed");
+        let root = h.state().root.clone();
+        h.input_mut()
+            .dropped_files
+            .push(std::sync::Arc::new(DroppedFolder(other)));
+        h.run_steps(8);
+        assert_eq!(h.state().root, root, "popped {popped}: A asks first");
+        assert!(
+            matches!(
+                h.state().dialog,
+                Some(sdc_gui::model::Dialog::OpenUnsaved(_))
+            ),
+            "popped {popped}"
+        );
+        assert_eq!(
+            json_name(h.state()).as_deref(),
+            Some(TYPED),
+            "popped {popped}"
+        );
+    }
+}
+
+/// F26: the Meshes view opens a dropped folder at once. A name typed in project A still never reaches project B.
+#[test]
+fn a_typed_name_is_never_written_into_another_project() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let other = pbr_opened(b.path()).root.unwrap();
+    let (mut h, _w) = typing_popped(a.path());
+    h.state_mut().dropped(std::slice::from_ref(&other));
+    h.run_steps(4);
+    assert_eq!(h.state().root.as_ref(), Some(&other), "premise: B is open");
+    // Away from the box, so it loses its focus.
+    command(&h, egui::Key::S);
+    h.run_steps(8);
+    assert_eq!(json_name(h.state()), None);
+    assert!(!on_disk(h.state()).contains(TYPED));
+}
+
+/// F26: looking at the JSON name is no edit, so a stored name keeps its leading space.
+#[test]
+fn leaving_the_json_name_untouched_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.edit_docs("seed", None, false, |_, s| {
+        s.set_json_name(Some(" My Pack"))
+    });
+    idle(&mut m);
+    m.open_json_editor();
+    m.save().unwrap();
+    assert_eq!(json_name(&m).as_deref(), Some(" My Pack"), "premise");
+    let steps = m.history.undo.len();
+    let mut h = harness(m);
+    h.get_by_role_and_label(Role::TextInput, NAME_BOX).click();
+    h.run_steps(3);
+    command(&h, egui::Key::S);
+    h.run_steps(4);
+    assert_eq!(json_name(h.state()).as_deref(), Some(" My Pack"));
+    assert_eq!(h.state().history.undo.len(), steps);
+}
+
+/// F26: an export told to stop so that `other` can open ends after its current file.
+fn stop_for(m: &mut AppModel, other: &std::path::Path) {
+    use sdc_gui::model::AfterExport;
+    m.export.running = Some(engine::api::CancelToken::default());
+    assert!(!m.request_open(other.into()));
+    m.resolve_export_running(AfterExport::Open(other.into()), true);
+}
+
+/// The export's last file is done: the folder that waited may open.
+fn export_ends(h: &mut H) {
+    h.state_mut()
+        .sender()
+        .send(sdc_gui::worker::WorkerMsg::ExportDone(Ok(
+            engine::api::BatchSummary::default(),
+        )))
+        .unwrap();
+    h.state_mut().poll();
+    h.run_steps(8);
+}
+
+/// F26: a name typed while an export is stopping is committed to its own project before the waiting folder opens, which
+/// then asks about it, and Cancel keeps it.
+#[test]
+fn a_folder_that_waited_for_an_export_waits_for_the_name_typed_meanwhile() {
+    use sdc_gui::model::Dialog;
+    for popped in [false, true] {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let other = pbr_opened(b.path()).root.unwrap();
+        let mut m = pbr_opened(a.path());
+        m.json_editor_popped = popped;
+        m.open_json_editor();
+        m.save().unwrap();
+        let mut h = if popped {
+            let (mut h, all) = two_windows(m);
+            stop_for(h.state_mut(), &other);
+            h.run_steps(3);
+            type_name(&mut h, &window(&all, WINDOW_TITLE));
+            h
+        } else {
+            let mut h = harness(m);
+            stop_for(h.state_mut(), &other);
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::TextInput, NAME_BOX).click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::TextInput, NAME_BOX)
+                .type_text(TYPED);
+            h.run_steps(3);
+            h
+        };
+        assert_eq!(json_name(h.state()), None, "premise: still being typed");
+        let root = h.state().root.clone();
+        export_ends(&mut h);
+        assert_eq!(h.state().root, root, "popped {popped}: A asks first");
+        assert!(
+            matches!(h.state().dialog, Some(Dialog::OpenUnsaved(_))),
+            "popped {popped}"
+        );
+        assert_eq!(
+            json_name(h.state()).as_deref(),
+            Some(TYPED),
+            "popped {popped}"
+        );
+        h.key_press(egui::Key::Escape);
+        h.run_steps(8);
+        assert_eq!(h.state().dialog, None, "popped {popped}");
+        assert_eq!(h.state().root, root, "popped {popped}: Cancel stays in A");
+        assert_eq!(
+            json_name(h.state()).as_deref(),
+            Some(TYPED),
+            "popped {popped}"
+        );
+    }
+}
+
+/// The wait for a field never keeps the folder shut: with nothing focused it opens, and a popped-out window closed
+/// while its field had the caret hands over its text first.
+#[test]
+fn a_folder_that_waited_still_opens_without_focus_or_after_its_window_closed() {
+    use sdc_gui::model::Dialog;
+    for popped in [false, true] {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let other = pbr_opened(b.path()).root.unwrap();
+        let mut m = pbr_opened(a.path());
+        m.json_editor_popped = popped;
+        m.open_json_editor();
+        m.save().unwrap();
+        let mut h = harness(m);
+        stop_for(h.state_mut(), &other);
+        h.run_steps(3);
+        export_ends(&mut h);
+        assert_eq!(h.state().root.as_ref(), Some(&other), "popped {popped}");
+    }
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let other = pbr_opened(b.path()).root.unwrap();
+    let mut m = pbr_opened(a.path());
+    m.json_editor_popped = true;
+    m.open_json_editor();
+    m.save().unwrap();
+    let (mut h, all) = two_windows(m);
+    stop_for(h.state_mut(), &other);
+    h.run_steps(3);
+    let w = window(&all, WINDOW_TITLE);
+    type_name(&mut h, &w);
+    w.close.set(true);
+    h.run_steps(5);
+    export_ends(&mut h);
+    assert!(matches!(h.state().dialog, Some(Dialog::OpenUnsaved(_))));
+    assert_eq!(json_name(h.state()).as_deref(), Some(TYPED));
+}

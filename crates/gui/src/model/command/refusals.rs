@@ -23,12 +23,20 @@ pub(super) struct Foreseen<'a> {
     pub(super) m: &'a AppModel,
     pub(super) ready: &'a dyn Fn(&Path) -> bool,
     outputs: OnceCell<HashMap<String, &'a TextureItem>>,
+    /// The first item of each output whose packed file is refused.
+    refused: OnceCell<HashMap<&'a Path, &'a TextureItem>>,
 }
 
 impl<'a> Foreseen<'a> {
     pub(super) fn new(m: &'a AppModel, ready: &'a dyn Fn(&Path) -> bool) -> Self {
         let outputs = OnceCell::new();
-        Foreseen { m, ready, outputs }
+        let refused = OnceCell::new();
+        Foreseen {
+            m,
+            ready,
+            outputs,
+            refused,
+        }
     }
 
     /// The texture that writes `output`, a file of the PBR folder or the Vanilla one.
@@ -121,11 +129,18 @@ impl<'a> Foreseen<'a> {
     /// A packed file whose recipe the plan refuses. Note PY7: two of them can have one `[files]` key, which is made of the
     /// real folder of the set's diffuse (else of the first map) and the set's name.
     fn refused_pack(&self, set: &str, what: &str, output: &Path) -> Issue {
-        let refused = |i: &&TextureItem| {
-            let job = i.job.as_ref().filter(|j| j.output == output);
-            job.is_some_and(|j| refused_name(j).is_some())
-        };
-        let item = self.m.items.iter().find(refused);
+        let all = self.refused.get_or_init(|| {
+            let mut all = HashMap::new();
+            for i in &self.m.items {
+                super::super::pbr_export::key_look();
+                let job = i.job.as_ref().filter(|j| refused_name(j).is_some());
+                if let Some(job) = job {
+                    all.entry(job.output.as_path()).or_insert(i);
+                }
+            }
+            all
+        });
+        let item = all.get(output).copied();
         let warning = item.and_then(|i| i.warnings.first());
         let why = warning.map_or("its packed file is refused", |w| w.message.as_str());
         let owner = item.and_then(|i| i.set_key.as_deref());

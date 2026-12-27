@@ -18,7 +18,7 @@ use nif::anim::{apply_anim, clip_tracks_in, cycle_end, free_tracks_in, Track};
 use nif::edit::validate::{
     demote_source, new_errors, validate, validate_ops, Level, Target, Warning,
 };
-use nif::edit::{Anchor, Op, Outcome};
+use nif::edit::{anchor_mut, Op, Outcome};
 use nif::fields::{Field, Value};
 use nif::keys::KeyData;
 use nif::material::{MaterialState, SLSF2_TRUE_PBR};
@@ -221,8 +221,6 @@ pub struct NifEdit {
     /// Ruling E6-J: the SHA-256 of the source the export record was built from (taken from the record, or set by an
     /// export); None without a record. A source change forces a re-export only when the source differs from it.
     record_source: Option<String>,
-    /// Note CQ5: "Exported without cleanup: <reason>." after an export that wrote the patch uncompacted.
-    pub cleanup_note: Option<String>,
     /// Export is blocked with this reason: the export folder's record did not load (Note GD12), or (`switch_failed`)
     /// a project switch could not save the edits anywhere and they are still open here.
     pub retarget_error: Option<String>,
@@ -231,9 +229,6 @@ pub struct NifEdit {
     retarget_fail: Option<RetargetKey>,
     /// Note GD23: `doc.pending()` (it serialises and hashes the ops) keyed on (rev, op count, export record's hash).
     pending_cache: std::cell::RefCell<Option<PendingKey>>,
-    /// Meshes UI T3: the last export wrote exactly these ops ("Export NIF again"); kept here so the panel never hashes
-    /// the ops per frame.
-    pub up_to_date: bool,
     /// Meshes UI T5b: the other weight file (`x_0.nif` ↔ `x_1.nif`) when the scan has it, set when the session opens.
     /// The game uses `_1` only at weight 100, so a heel height belongs in both; the editor edits one file at a time.
     pub weight_sibling: Option<String>,
@@ -309,7 +304,7 @@ pub const NO_EDITS: &str = "No edits to export.";
 pub const RERUN_PGPATCHER: &str = "Re-run PGPatcher so its output includes this edit.";
 /// No export folder chosen: the edit works and autosaves, its export waits (Note GD5); FB1's reason, word for word.
 pub const NO_EXPORT_FOLDER: &str = crate::model::review::NO_EXPORT_FOLDER;
-/// Note GD2: why `export_nif_edits` skips a row with a file Tessalith did not write.
+/// Note GD2: why the export skips a row with a file Tessalith did not write.
 pub const NIF_UNANSWERED: &str =
     "the file on disk was not written by Tessalith: answer Keep or Overwrite on its row";
 pub const NIF_KEPT: &str = "you kept the file on disk";
@@ -416,7 +411,7 @@ pub(super) struct ClosedEdit {
 
 /// `MeshesModel::mo2_look`: the scanned MO2 instance (None: a plain folder is scanned), and whether its modlist names the
 /// export mod.
-struct Mo2Look {
+pub(super) struct Mo2Look {
     instance: Option<Option<Instance>>,
     listed: std::cell::OnceCell<bool>,
 }
@@ -784,23 +779,6 @@ fn env_scale_ctrl(m: &NifModel, sm: &ShapeModel) -> Option<u32> {
             &*c.class == "BSLightingShaderPropertyFloatController" && c.var == Some(8)
         })
     })
-}
-
-fn anchor_mut(op: &mut Op) -> &mut Anchor {
-    match op {
-        Op::SetField { at, .. }
-        | Op::SetBits { at, .. }
-        | Op::SetTexturePath { at, .. }
-        | Op::SplitAlpha { at }
-        | Op::AddAlpha { at, .. }
-        | Op::RemoveAlpha { at }
-        | Op::AddExtra { at, .. }
-        | Op::EditExtra { at, .. }
-        | Op::RemoveExtra { at }
-        | Op::AddController { at, .. }
-        | Op::RemoveController { at }
-        | Op::SetKeys { at, .. } => at,
-    }
 }
 
 /// `op` (a later tick of the same drag as `old`) takes `old`'s base: the value the drag started from.
@@ -1389,11 +1367,9 @@ impl NifEdit {
             nif_drift: false,
             record_err: None,
             record_source: None,
-            cleanup_note: None,
             retarget_error: None,
             retarget_fail: None,
             pending_cache: Default::default(),
-            up_to_date: false,
             weight_sibling: None,
             session: next_key(),
             apply_err: None,
@@ -1422,7 +1398,7 @@ impl NifEdit {
         if e.record_path.is_some() {
             e.take_record(record);
         }
-        // Applying re-anchors each op on the current source: `nif::edit::rebase` and the patched bytes in one pass.
+        // Applying re-anchors each op on the current source: their new blocks and the patched bytes in one pass.
         let read = e.doc.ops.clone();
         e.reapply();
         if e.held_at.is_some() {
@@ -1620,7 +1596,6 @@ impl NifEdit {
                 ));
             }
         }
-        self.up_to_date = !self.pending() && self.doc.export.sha256.is_some();
         self.refresh_blocked();
         true
     }
@@ -1673,6 +1648,7 @@ impl NifEdit {
     /// The source copy's bytes changed on disk (export step 1): the ops are re-anchored on them and the statuses
     /// updated and saved in the draft. The export folder is not written (ruling E6-A): the forced re-export (GQ1) is
     /// in memory, and the next open works it out again from the record's source.
+    #[cfg(feature = "test-hooks")]
     pub fn reload_source(&mut self, source: Vec<u8>) -> Result<(), String> {
         self.reload_source_for_save(source, true)
     }
@@ -2025,7 +2001,7 @@ impl NifEdit {
         }
         // Note CQ: the file drops the blocks our edits appended that nothing reaches; on any doubt it is the patch
         // (`reapply` made both, Note GD2)
-        let (out, skipped) = (self.out.to_vec(), self.cleanup_skip.clone());
+        let out = self.out.to_vec();
         let path = self.export_path.clone();
         let (mut pre, previous_fp) = match self.pre_record(&record_path) {
             Ok(r) => r,
@@ -2228,12 +2204,10 @@ impl NifEdit {
         self.record_source = Some(self.doc.source.sha256.clone());
         self.partial = None;
         self.nif_drift = false; // the NIF just written is the one the record now names
-        self.up_to_date = true;
         self.foreign_record = None;
         self.record_fp = Some((record_path, fp));
         self.doc.known_record.clone_from(&self.record_fp);
         self.record_meta = self.record_path.as_deref().and_then(file_meta);
-        self.cleanup_note = skipped.map(|why| format!("Exported without cleanup: {why}."));
         ExportOutcome::Written {
             rerun_pgpatcher: self.copies.iter().any(|c| c.derived),
         }
@@ -2251,14 +2225,12 @@ impl NifEdit {
                 self.error = Some(e.to_string());
                 self.apply_err = Some(e.to_string());
                 self.read_err = None; // `apply_err` says why
-                self.up_to_date = false; // review Minor 3: the stale bytes are not what the last export wrote
                 self.refresh_blocked();
                 return;
             }
         };
         self.apply_err = None;
         self.export_note = None; // the last export's line no longer describes these edits
-        self.cleanup_note = None;
         for (d, o) in self.doc.ops.iter_mut().zip(&a.outcomes) {
             if let Outcome::ReAnchored { block } = o {
                 anchor_mut(&mut d.op).block = *block;
@@ -2291,7 +2263,6 @@ impl NifEdit {
                 self.record_sha.clone_from(&old.hash);
             }
         }
-        self.up_to_date = !self.pending() && self.doc.export.sha256.is_some();
         match read_model(&self.patched) {
             Ok(m) => self.model = m,
             Err(e) => self.error = Some(e.to_string()),
@@ -3062,7 +3033,6 @@ impl NifEdit {
         // ruling E6-I: a partial export belongs to the folder it was made in; another folder has its own record
         self.partial = None;
         self.take_record(record);
-        self.up_to_date = !self.pending() && self.doc.export.sha256.is_some();
         self.export_note = None;
         self.refresh_blocked();
         Ok(())
@@ -3206,11 +3176,6 @@ impl NifEdit {
         }
         self.reapply();
         self.ops_changed(true);
-    }
-
-    /// A conflict resolved for the source: the op is dropped (`nif::edit::take_source`).
-    pub fn take_source(&mut self, i: usize) {
-        self.revert(i);
     }
 
     /// The parsed patched NIF as the preview draws it: In game, each shape's simulated material (v2 B8); with Solo,
@@ -4278,6 +4243,7 @@ impl MeshesModel {
     /// each draft is read again (`load_closed`). A session still pending for a reason no badge knows (its exported file
     /// or its source changed) stays; one with no draft here any more goes. `bad`: the drafts that do not read.
     fn sync_closed(&mut self, bad: Vec<String>) {
+        self.mo2_kept = None; // the modlist may have changed with what made it run
         let open = self.edit.as_ref().map(|e| badge_key(&e.data_path));
         let waits =
             |b: Option<&DocBadge>| matches!(b, Some(DocBadge::Pending | DocBadge::Conflict));
@@ -4314,7 +4280,10 @@ impl MeshesModel {
         }
         let start = Instant::now();
         let (edit_mod, project) = (self.edit_mod(), self.project_root.clone());
-        let mo2 = self.mo2_look();
+        let mo2 = match self.mo2_kept.take() {
+            Some((m, t, look)) if m == edit_mod && t == self.target => look,
+            _ => self.mo2_look(),
+        };
         loop {
             let next = self.closed.iter().find(|(_, c)| c.stale);
             let Some(key) = next.map(|(key, _)| key.clone()) else {
@@ -4360,7 +4329,28 @@ impl MeshesModel {
                 break;
             }
         }
+        let waiting = self.closed_loading();
+        self.mo2_kept = waiting.then(|| (edit_mod, self.target.clone(), mo2));
         true
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn mo2_reads_for_test(&self) -> usize {
+        self.mo2_reads.get()
+    }
+
+    /// Marks the drafts of `paths` as waiting to be read.
+    #[cfg(feature = "test-hooks")]
+    pub fn stale_drafts_for_test(&mut self, paths: &[&str]) {
+        for p in paths {
+            self.closed.entry(badge_key(p)).or_default().stale = true;
+        }
+    }
+
+    /// Reads one waiting draft, as a frame whose time is used up does.
+    #[cfg(feature = "test-hooks")]
+    pub fn read_a_draft_for_test(&mut self) {
+        self.load_closed(Some(Duration::ZERO), true);
     }
 
     /// Note KG: every closed edit as its draft is on disk now, before Review opens or an export writes.
@@ -4483,6 +4473,7 @@ impl MeshesModel {
         e.anim_shown = Some(t);
     }
 
+    #[cfg(feature = "test-hooks")]
     pub fn edit_push(&mut self, ops: Vec<Op>, merge: Option<String>) {
         let Some(e) = &mut self.edit else { return };
         let before = e.materials();
@@ -4541,7 +4532,7 @@ impl MeshesModel {
         self.edit_checks();
     }
 
-    /// The Browse list: scanned winning texture paths that contain `filter` (at most `limit`).
+    /// The Browse list: scanned winning texture paths that contain every word of `filter` (at most `limit`).
     pub fn texture_paths(&self, filter: &str, limit: usize) -> Vec<String> {
         self.store
             .as_ref()
@@ -5028,6 +5019,7 @@ impl MeshesModel {
     /// Note GD2: writes every Review row that is not blocked and, when Tessalith did not write its file, is answered
     /// Overwrite for the bytes on disk now (read again here). The answers are used up. Ok(written) when nothing was
     /// skipped, else Err listing each skipped NIF and why. Each write is a line in Messages, with its placement.
+    #[cfg(feature = "test-hooks")]
     pub fn export_nif_edits(&mut self) -> Result<usize, String> {
         self.export_reviewed_nif_edits(None, None)
     }
@@ -5089,7 +5081,7 @@ impl MeshesModel {
         };
     }
 
-    /// `export_nif_edits` for what Review approved (`approved`). `approvals`: the overwrite approvals this one export
+    /// Writes what Review approved (`approved`). `approvals`: the overwrite approvals this one export
     /// carries (Note RD).
     pub(crate) fn export_reviewed_nif_edits(
         &mut self,
@@ -5367,12 +5359,13 @@ impl MeshesModel {
     }
 
     /// The chosen folder's export state, with each draft (the project's, or with none the autosaves) supplying the
-    /// current ops.
+    /// current ops (`read_badges`, for tests).
+    #[cfg(feature = "test-hooks")]
     pub fn pending_docs(&self) -> HashMap<String, DocBadge> {
         self.read_badges().0
     }
 
-    /// `pending_docs`, and the data paths of the project's drafts that do not read.
+    /// The export folder's state per NIF, and the data paths of the project's drafts that do not read.
     fn read_badges(&self) -> (HashMap<String, DocBadge>, Vec<String>) {
         let docs = super::export::pending_docs;
         let mut records: HashMap<_, _> = self
@@ -5420,6 +5413,8 @@ impl MeshesModel {
 
     /// The MO2 instance that is scanned; read once for many NIFs.
     fn mo2_look(&self) -> Mo2Look {
+        #[cfg(feature = "test-hooks")]
+        self.mo2_reads.set(self.mo2_reads.get() + 1);
         let instance = match &self.target {
             Some(ScanTarget::Mo2 { root, profile }) => {
                 Some(Instance::load(root, Some(profile)).ok())
@@ -5437,9 +5432,12 @@ impl MeshesModel {
         if e.edit_mod.as_os_str().is_empty() {
             return None;
         }
+        let Some(inst) = inst else {
+            return Some(Placement::Unread);
+        };
         // Only a folder directly in the instance's `mods` is an MO2 mod (Note CI29); its folder name is the mod name.
-        let name = match (e.edit_mod.parent(), e.edit_mod.file_name(), inst) {
-            (Some(parent), Some(name), Some(i)) if same_dir(parent, &i.mods) => {
+        let name = match (e.edit_mod.parent(), e.edit_mod.file_name()) {
+            (Some(parent), Some(name)) if same_dir(parent, &inst.mods) => {
                 name.to_string_lossy().into_owned()
             }
             _ => return Some(Placement::NotInMo2),
@@ -5450,9 +5448,8 @@ impl MeshesModel {
         }
         // Every NIF of one export goes to the one mod.
         let listed = mo2.listed.get_or_init(|| {
-            let origins = inst.as_ref();
-            origins
-                .and_then(|i| modscan::mo2::loose_origins(i).ok())
+            modscan::mo2::loose_origins(inst)
+                .ok()
                 .is_some_and(|(on, missing)| {
                     on.iter().any(|o| o.name.eq_ignore_ascii_case(&name))
                         || missing.iter().any(|n| n.eq_ignore_ascii_case(&name))

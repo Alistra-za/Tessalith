@@ -274,9 +274,9 @@ fn mo2_first_run_dialog_saves_the_answer() {
     h.get_by_label("Choose instance…");
     h.get_by_label("Open a folder instead");
     // egui hit-tests against the previous frame: let the pointer settle on the button first (as in ui_smoke.rs).
-    h.get_by_label("Use").hover();
+    h.get_by_label("Use this instance").hover();
     h.run();
-    h.get_by_label("Use").click();
+    h.get_by_label("Use this instance").click();
     h.run();
     let m = h.state_mut();
     assert!(m.dialog.is_none());
@@ -1744,7 +1744,10 @@ fn the_mod_picker_lists_mods_with_nifs_and_picking_one_lists_its_copies() {
     let (_d, mut m) = scanned();
     let pgp = mod_row(99, "PGPatcher output", 1, true);
     m.mods.push(pgp);
-    let names: Vec<&str> = m.picker_mods().map(|r| r.name.as_str()).collect();
+    let names: Vec<&str> = m
+        .picker_indices()
+        .map(|i| m.mods[i].name.as_str())
+        .collect();
     assert_eq!(
         names,
         ["B", "A"],
@@ -3932,5 +3935,107 @@ fn the_shape_cards_are_readable_in_both_themes() {
         h.get_by_label("Select shape #1 Second").hover();
         h.run_steps(4);
         support::readable::assert_readable(&h, 20, &format!("{theme:?}, the other pointed at"));
+    }
+}
+
+/// A folder that is not there is refused before the scan starts, so the scan on hand stays readable.
+#[test]
+fn a_folder_that_is_not_there_leaves_the_scan_on_hand_readable() {
+    let (d, mut m) = scanned();
+    let rock = m.nif_at(0).0.copy_id;
+    m.use_folder(d.path().join("gone"));
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    wait(&mut m);
+    let error = m.error.clone().unwrap_or_default();
+    assert!(error.contains("gone is not there"), "{error}");
+    m.select_nif(rock);
+    assert_eq!(m.selected_nif, Some(rock));
+}
+
+/// An instance that was moved or removed says why its profile list is empty, also when the view is first opened.
+#[test]
+fn an_instance_that_is_gone_says_why_its_profiles_are_empty() {
+    let d = tempfile::tempdir().unwrap();
+    let gone = d.path().join("moved");
+    let mut m = scan_model(d.path().join("scan.db"));
+    m.use_instance(gone.clone(), "Default".into());
+    let used = m.error.take().unwrap_or_default();
+    assert!(used.contains(&gone.display().to_string()), "{used}");
+    m.activate_with(None);
+    let opened = m.error.clone().unwrap_or_default();
+    assert!(opened.contains("ModOrganizer.ini"), "{opened}");
+    assert!(m.profiles().is_empty());
+}
+
+/// Esc closes the first-run question without an answer; its buttons are the shared dialog frame's.
+#[test]
+fn esc_closes_the_mo2_question() {
+    let mut m = MeshesModel::empty();
+    m.activate_with(Some((PathBuf::from("C:\\MO2\\Acherus"), "Nexus".into())));
+    let mut h = harness(m);
+    h.run();
+    h.run();
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    let m = h.state_mut();
+    assert!(m.dialog.is_none());
+    assert!(m.target.is_none());
+    assert!(m.take_settings().is_none());
+}
+
+struct Folders(PathBuf);
+
+impl sdc_gui::model::picker::PickerBackend for Folders {
+    fn pick(&self, _: &sdc_gui::model::picker::PickerSpec) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+}
+
+/// Enter is "Use this instance", and each of the other two buttons asks for its own folder.
+#[test]
+fn the_mo2_question_answers_enter_and_both_folder_buttons() {
+    use eframe::egui::Key;
+    let asked = || {
+        let mut m = MeshesModel::empty();
+        m.activate_with(Some((PathBuf::from("C:\\MO2\\Acherus"), "Nexus".into())));
+        let mut h = harness(m);
+        h.run();
+        h.run();
+        h
+    };
+    let mut h = asked();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(h.state().dialog.is_none());
+    assert!(
+        matches!(&h.state().target, Some(ScanTarget::Mo2 { profile, .. }) if profile == "Nexus")
+    );
+    // A folder with no ModOrganizer.ini: a folder to scan as it is, and no instance to choose.
+    let d = tempfile::tempdir().unwrap();
+    for (button, scanned) in [("Open a folder instead", true), ("Choose instance…", false)] {
+        let mut h = asked();
+        h.state()
+            .picker
+            .set_backend(Arc::new(Folders(d.path().to_path_buf())));
+        h.get_by_label(button).hover();
+        h.run_steps(2);
+        h.get_by_label(button).click();
+        h.run_steps(2);
+        let t = Instant::now();
+        while h.state().target.is_none() && h.state().error.is_none() {
+            assert!(t.elapsed() < Duration::from_secs(20), "{button}: no answer");
+            std::thread::sleep(Duration::from_millis(5));
+            h.state_mut().poll();
+        }
+        let m = h.state();
+        if scanned {
+            assert_eq!(m.target, Some(ScanTarget::Folder(d.path().to_path_buf())));
+        } else {
+            let why = m.error.clone().unwrap_or_default();
+            assert!(why.contains("has no ModOrganizer.ini"), "{why}");
+            assert_eq!(m.target, None);
+        }
     }
 }

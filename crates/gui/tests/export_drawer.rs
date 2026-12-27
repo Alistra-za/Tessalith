@@ -528,7 +528,7 @@ fn a_files_row_reveals_the_output_once_written_else_the_source() {
     // The row's button queues a Reveal.
     let mut h = drawer_harness(m);
     h.run();
-    h.get_by_label("Show in Explorer").click();
+    h.get_by_label("Show in Explorer: rock.dds").click();
     h.run();
     assert!(matches!(
         h.state_mut().0.take_shell().as_slice(),

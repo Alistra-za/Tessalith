@@ -1003,56 +1003,86 @@ fn dependency(
     })
 }
 
-/// The packed outputs of refused recipes, each with its set's id.
-fn refused_packs(m: &AppModel) -> Vec<(String, &TextureItem)> {
-    let sets_root = m.sets_root();
-    let refused = |i: &&TextureItem| i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
-    (m.items.iter())
-        .filter(refused)
-        .filter_map(|i| Some((engine::sets::set_id(&sets_root, i.set_key.as_ref()?), i)))
-        .collect()
+/// The packed outputs of refused recipes, each with its set's id, found by that id.
+struct RefusedPacks<'a> {
+    all: Vec<(String, &'a TextureItem)>,
+    /// The places in `all` of each set's, by its folded id.
+    of_set: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> RefusedPacks<'a> {
+    fn new(m: &'a AppModel) -> Self {
+        let sets_root = m.sets_root();
+        let refused = |i: &&TextureItem| i.job.as_ref().is_some_and(|j| refused_name(j).is_some());
+        let all: Vec<(String, &TextureItem)> = (m.items.iter())
+            .filter(refused)
+            .filter_map(|i| Some((engine::sets::set_id(&sets_root, i.set_key.as_ref()?), i)))
+            .collect();
+        let mut of_set: HashMap<String, Vec<usize>> = HashMap::new();
+        for (n, (set, _)) in all.iter().enumerate() {
+            of_set.entry(fold_id(set)).or_default().push(n);
+        }
+        RefusedPacks { all, of_set }
+    }
+
+    /// Those of the sets `ids`, in the order of the items.
+    fn of<'s>(
+        &'s self,
+        ids: impl Iterator<Item = &'s str>,
+    ) -> impl Iterator<Item = &'s (String, &'a TextureItem)> {
+        let mut at: Vec<usize> = ids
+            .filter_map(|id| self.of_set.get(&fold_id(id)))
+            .flatten()
+            .copied()
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        at.into_iter().map(|n| &self.all[n])
+    }
 }
 
 /// Note RL6: tells of a set whether every export leaves its entry out, by the dependencies the JSON is written by
 /// (`prepare_for`, `json_text`): a link to a texture that is gone, or a refused recipe of its own. One of a set it borrows
 /// from is no such case: an export without that set takes the file of an earlier one (`dep_ok`).
 pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
-    let refused = refused_packs(m);
+    let refused = RefusedPacks::new(m);
     move |v| {
-        let mut own = refused.iter().filter(|(set, _)| same_id(set, &v.id));
+        let own = refused.of(std::iter::once(v.id.as_str()));
         json_files(v).any(|f| matches!(f, JsonFile::Broken(..)))
-            || own.any(|r| refused_dependencies(std::slice::from_ref(r), v).count() > 0)
+            || !refused_dependencies(own, v).is_empty()
     }
 }
 
 /// The packed outputs of refused recipes, each with its set's id, that `v`'s entry would name: `v`'s own, or one it
 /// borrows, where nothing fills the slot and no `slotN` names it. A shared first source is another set's item, so the slot
 /// looks empty, and PGPatcher would find an earlier export's DDS at the set's own path (Note PY7).
-fn refused_dependencies<'a>(
-    refused: &'a [(String, &TextureItem)],
-    v: &'a SetView,
-) -> impl Iterator<Item = JsonDependency> + 'a {
-    refused.iter().filter_map(|(set, i)| {
-        let job = i.job.as_ref()?;
-        let kind = slot_kind(job.profile.subtype)?;
-        let lent = |m: &Missing| {
-            matches!(m, Missing::Borrow { slot, from, .. }
+fn refused_dependencies<'a, 'i: 'a>(
+    refused: impl Iterator<Item = &'a (String, &'i TextureItem)>,
+    v: &SetView,
+) -> Vec<JsonDependency> {
+    refused
+        .filter_map(|(set, i)| {
+            let job = i.job.as_ref()?;
+            let kind = slot_kind(job.profile.subtype)?;
+            let lent = |m: &Missing| {
+                matches!(m, Missing::Borrow { slot, from, .. }
                 if Some(*slot) == kind.slot_number() && same_id(from, set))
-        };
-        let named = (same_id(&v.id, set) || v.missing.iter().any(lent))
-            && !v.slots.get(&kind).is_some_and(SlotFill::is_filled)
-            && slot_string(&v.settings, kind.game_slot()?).is_none();
-        named.then(|| JsonDependency {
-            job_key: i.job_key.clone(),
-            output: job.output.clone(),
-            slot_file: None,
-            slot: None,
-            broken: None,
-            refused: true,
-            command: None,
-            needs_blue: None,
+            };
+            let named = (same_id(&v.id, set) || v.missing.iter().any(lent))
+                && !v.slots.get(&kind).is_some_and(SlotFill::is_filled)
+                && slot_string(&v.settings, kind.game_slot()?).is_none();
+            named.then(|| JsonDependency {
+                job_key: i.job_key.clone(),
+                output: job.output.clone(),
+                slot_file: None,
+                slot: None,
+                broken: None,
+                refused: true,
+                command: None,
+                needs_blue: None,
+            })
         })
-    })
+        .collect()
 }
 
 /// What an export about to start writes once it has ended: the PGPatcher JSON and the vanilla copies.
@@ -1189,7 +1219,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string())
     };
     let (mut entries, mut held, mut outside) = (vec![], vec![], BTreeSet::new());
-    let refused_packs = refused_packs(m);
+    let refused_packs = RefusedPacks::new(m);
     // Design §5.1: a set with a texture-set block gets its entry only for the statics that use its diffuse.
     for v in views.iter().filter(|v| writes_entry(m, v)) {
         let commands = has_slot_link(&v.settings) || has_slot_clear(&v.settings);
@@ -1205,7 +1235,14 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
                 let (e, winners) = entry_for(v, &views, &paths, m, &roots);
                 let deps = json_files(v)
                     .filter_map(|f| dependency(m, &views, &roots, f, &e, &winners))
-                    .chain(refused_dependencies(&refused_packs, v))
+                    .chain({
+                        let lenders = v.missing.iter().filter_map(|m| match m {
+                            Missing::Borrow { from, .. } => Some(from.as_str()),
+                            _ => None,
+                        });
+                        let ids = std::iter::once(v.id.as_str()).chain(lenders);
+                        refused_dependencies(refused_packs.of(ids), v)
+                    })
                     .collect();
                 entries.push((v.id.clone(), deps, e));
             }

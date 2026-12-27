@@ -1930,6 +1930,67 @@ fn undoing_the_copy_clears_its_result_line() {
     assert_eq!(m.status_note, None);
 }
 
+/// A switch the same copy turns off makes room for the one it turns on: the source's combination is legal.
+#[test]
+fn a_switch_turned_off_by_the_same_copy_blocks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = three_sets(d.path());
+    set(&mut m, ROCK, "glint_on", json!(true));
+    set(&mut m, ROCK, "fuzz_on", json!(false));
+    set(&mut m, LEAF, "fuzz_on", json!(true));
+    idle(&mut m);
+    let rows = pick(m.json_rows(ROCK), &["glint_on", "fuzz_on"]);
+    assert_eq!(rows.len(), 2, "premise: {rows:?}");
+    m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
+    idle(&mut m);
+    let leaf = entry(&m, LEAF).unwrap();
+    assert_eq!(leaf.settings.get("fuzz_on"), Some(&json!(false)));
+    assert_eq!(
+        leaf.settings.get("glint_on"),
+        Some(&json!(true)),
+        "{:?}",
+        report_lines(&m)
+    );
+}
+
+/// AG101, LJ1: Foliage is Subsurface for an incoming Hair or Multilayer.
+#[test]
+fn hair_and_multilayer_are_skipped_beside_foliage() {
+    for (key, label) in [("hair", "Hair"), ("multilayer", "Multilayer (coat)")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = three_sets(d.path());
+        set(&mut m, ROCK, key, json!(true));
+        set(&mut m, ROCK, "glint_on", json!(false));
+        set(&mut m, LEAF, "glint_on", json!(true));
+        set(&mut m, LEAF, "subsurface_foliage", json!(true));
+        idle(&mut m);
+        let rows = pick(m.json_rows(ROCK), &[key, "glint_on"]);
+        m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
+        idle(&mut m);
+        let leaf = entry(&m, LEAF).unwrap();
+        assert_eq!(leaf.settings.get(key), None, "{:?}", report_lines(&m));
+        assert_eq!(leaf.settings.get("glint_on"), Some(&json!(false)));
+        let want = format!("already uses Foliage subsurface, which can't be combined with {label}");
+        assert!(
+            report_lines(&m).iter().any(|l| l.ends_with(&want)),
+            "{:?}",
+            report_lines(&m)
+        );
+        // The same copy with Foliage turned off makes room.
+        set(&mut m, ROCK, "subsurface_foliage", json!(false));
+        idle(&mut m);
+        let rows = pick(m.json_rows(ROCK), &[key, "subsurface_foliage"]);
+        m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
+        idle(&mut m);
+        assert_eq!(
+            entry(&m, LEAF).unwrap().settings.get(key),
+            Some(&json!(true)),
+            "{:?}",
+            report_lines(&m)
+        );
+    }
+}
+
 /// The quoted spelling of a PGPatcher setting is in the way of a copy as the nested one is.
 #[test]
 fn an_inline_table_at_a_quoted_key_is_in_the_way() {

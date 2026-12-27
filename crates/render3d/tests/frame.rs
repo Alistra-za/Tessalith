@@ -34,7 +34,6 @@ const MATERIAL_NAMES: &[&str] = &[
     "PBRParams2",
     "MultiLayerParallaxData",
     "EmitColor",
-    "emissiveMult",
     "MaterialData",
     "AlphaTestRefRS",
     "PixelShaderDescriptor",

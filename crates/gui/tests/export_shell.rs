@@ -299,7 +299,7 @@ fn review_splits_will_be_written_from_up_to_date() {
     let files_path = files.path().to_owned();
     // A save of identical bytes adopts them (FS-C88) but still removes this document's recovery file, so Review lists
     // the document (FS-C89, 3c-48).
-    sdc_gui::crash_log::write_recovery_one(&files_path, "restore").unwrap();
+    shown_recovery(&mut m, &files_path, "restore");
     m.open_review();
     idle_long(&mut m);
     let writes = m.review_writes();
@@ -4873,7 +4873,7 @@ fn review_omits_an_unchanged_sdc_toml_whose_recovery_entry_is_a_dangling_link() 
 fn review_lists_an_unchanged_sdc_toml_whose_indexed_recovery_save_removes() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, file, _, _) = undone_to_saved_text(d.path());
-    let (rec, _) = sdc_gui::crash_log::write_recovery_one(&file, "# from a crash\n").unwrap();
+    let (rec, _) = shown_recovery(&mut m, &file, "# from a crash\n");
     let list = export_and_get_project_list(&mut m);
     idle_long(&mut m);
     assert!(list.contains(&file), "{list:?}");
@@ -5610,6 +5610,17 @@ fn a_foreign_nif_answered_keep_is_not_listed() {
         .any(|p| p.to_string_lossy().contains("x.nif")));
 }
 
+/// A crash recovery of `file` that the window has shown, which a Save removes (Note SH3).
+fn shown_recovery(
+    m: &mut AppModel,
+    file: &std::path::Path,
+    text: &str,
+) -> (std::path::PathBuf, String) {
+    let (at, sha256) = sdc_gui::crash_log::write_recovery_one(file, text).unwrap();
+    m.offer_recovery(&at, &sha256);
+    (at, sha256)
+}
+
 // ---- Task 4 fix round 1 (ruling 3c-48): what a listed write replaces or moves counts under it ----
 
 /// (a) Saving a listed document removes its crash `.recovery` sibling; the removal counts under the document.
@@ -5625,8 +5636,7 @@ fn a_recovery_file_removed_by_a_listed_save_counts_under_the_document() {
     );
     assert!(m.wait_idle(Duration::from_secs(60)));
     let toml = m.project.as_ref().unwrap().path().to_path_buf();
-    let (recovery, _) =
-        sdc_gui::crash_log::write_recovery_one(&toml, "# edits from a crash\n").unwrap();
+    let (recovery, _) = shown_recovery(&mut m, &toml, "# edits from a crash\n");
     let s = export_and_compare(&mut m, d.path());
     assert_eq!(listed_with(&s, HOVER_SDC_TOML), [toml]);
     // Decided before the run: not marked, and its hover is the file's alone.
@@ -5658,7 +5668,7 @@ fn a_rewritten_recovery_index_counts_under_the_saved_document() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     let toml = m.project.as_ref().unwrap().path().to_path_buf();
     sdc_gui::crash_log::write_recovery_one(&toml, "# first crash\n").unwrap();
-    let (second, _) = sdc_gui::crash_log::write_recovery_one(&toml, "# second crash\n").unwrap();
+    let (second, _) = shown_recovery(&mut m, &toml, "# second crash\n");
     let folder = toml.parent().unwrap();
     let backup = std::fs::read_dir(folder)
         .unwrap()
@@ -5815,8 +5825,7 @@ fn a_failed_second_save_credits_only_the_completed_settings_save() {
     m.set_field("m/iron.png", "mips.filter", serde_json::json!("tent"));
     idle_long(&mut m);
     let settings = m.project.as_ref().unwrap().path().to_owned();
-    let (recovery, _) =
-        sdc_gui::crash_log::write_recovery_one(&settings, "recover settings").unwrap();
+    let (recovery, _) = shown_recovery(&mut m, &settings, "recover settings");
     let doc = m.sets_doc.as_mut().unwrap();
     doc.set_json_name(Some("iron-project"));
     assert!(doc.is_dirty());

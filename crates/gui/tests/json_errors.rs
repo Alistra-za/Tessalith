@@ -321,3 +321,15 @@ fn a_rescan_refreshes_the_editor_without_an_edit() {
         "new known paths rebuild"
     );
 }
+
+/// The JSON, delete sections included, is written in cs mode only: no button that does nothing elsewhere.
+#[test]
+fn another_target_offers_no_delete_section_button() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_target(engine::config::Target::Vanilla);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let h = harness(m);
+    h.get_by_label_contains("written in cs mode only");
+    assert!(h.query_by_label("+ Add a delete section").is_none());
+}

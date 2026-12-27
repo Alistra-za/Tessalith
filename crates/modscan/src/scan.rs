@@ -137,6 +137,14 @@ pub fn run(
     let end = store.end_scan();
     let report = r?;
     end?;
+    // Another window sees a scan by the database file's date and size, and while a reader is open the commits stay in
+    // the `-wal`. Only a completed run: any other leaves nothing to read, and the answers that window holds are better.
+    // Passive: it waits for nobody, and what a reader mid-read holds back waits for the next checkpoint.
+    if !report.tainted {
+        let _ = store
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+    }
     Ok(report)
 }
 

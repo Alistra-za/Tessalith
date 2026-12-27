@@ -135,12 +135,25 @@ pub const SKIN_HEADING: &str = "Advanced skin (Community Shaders)";
 /// The heading of the last group: what no other group claims.
 pub const OTHER_HEADING: &str = "Other";
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static GROUP_BUILDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `subtype_groups` calls on this thread (tests: a view with no open list builds no groups).
+#[cfg(feature = "test-hooks")]
+pub fn group_builds() -> u32 {
+    GROUP_BUILDS.get()
+}
+
 /// The sub-types `keep` accepts, grouped for a dropdown: the PBR ones first (every `pbr_*`, `rmaos` and
 /// `coat_normal`) under `PBR_HEADING`, then the Advanced skin ones (skin_albedo, skin_rfaos, skin_sk, skin_wet, skin_detail) under `SKIN_HEADING`, then the
 /// rest by category (`hair_normal_flow`, a Normal, right after the plain normal), and `ui_sky` and `cubemap` last under
 /// `OTHER_HEADING`. Empty groups are left out.
 pub fn subtype_groups(keep: impl Fn(Subtype) -> bool) -> Vec<(&'static str, Vec<Subtype>)> {
     use engine::config::Category;
+    #[cfg(feature = "test-hooks")]
+    GROUP_BUILDS.set(GROUP_BUILDS.get() + 1);
     let is_pbr = |s: Subtype| {
         s.id().starts_with("pbr_") || matches!(s, Subtype::Rmaos | Subtype::CoatNormal)
     };
@@ -329,7 +342,7 @@ pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
 ];
 
 /// The types the target has, under their headings, and `current` whatever the target.
-fn type_options(target: Target, current: Option<Subtype>) -> Options {
+pub(super) fn type_options(target: Target, current: Option<Subtype>) -> Options {
     subtype_groups(|s| Some(s) == current || offered(target, s))
         .into_iter()
         .flat_map(|(heading, members)| {
@@ -967,7 +980,7 @@ pub(super) fn weighting_combo(
 pub(super) type RungHover<'a> = Option<&'a dyn Fn(&str) -> String>;
 
 /// Shown on an entry no selected texture can take.
-const NO_REACH_HOVER: &str = "None of the selected textures can take this";
+pub(super) const NO_REACH_HOVER: &str = "None of the selected textures can take this";
 
 /// E14: the bulk combo of a value-dependent row (filter, BC7 weighting, Format, DDS tag). Each entry reads "{option}
 /// ({k} of {total})" and is enabled when a write of it reaches some texture (`BulkField::option_reach`); a pick
@@ -3188,7 +3201,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     });
     for (k, f, v) in cube_edits {
         match v {
-            Some(v) => model.set_field(&k, &f, v),
+            Some(v) => model.set_cube_field(&k, &f, v),
             None => model.clear_field(&k, &f),
         }
     }

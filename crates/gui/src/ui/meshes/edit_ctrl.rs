@@ -3,8 +3,8 @@
 //! Interpolation, Remove controller, and an Add controller row per property.
 use super::curve::{self, Part};
 use super::edit_fields::{
-    drag_speed, exact_box, fit_width, float_named, from_picker, row_label, selected, set_name,
-    take_focus, warnings, Act, OUT_OF_RANGE,
+    drag_speed, exact_box, fit_width, float_named, from_picker, picker_button, row_label, selected,
+    set_name, take_focus, warnings, Act, OUT_OF_RANGE,
 };
 use crate::look::Combo036 as _;
 use crate::model::code_text::counted;
@@ -14,7 +14,9 @@ use crate::model::viewport3d::Clock;
 use crate::ui::number_input::add_box;
 use eframe::egui;
 use nif::ctrl::{Sequence, TimeCtrl};
-use nif::edit::validate::{ctrl_title, var_label, Target, ENV_SCALE_PBR};
+use nif::edit::validate::{
+    ctrl_title, var_label, Target, ENV_SCALE_PBR, LSCC, LSCF, LSCF_VARS, TESTREF,
+};
 use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Owner, Role};
 use nif::fields::{Field, Value};
 use nif::keys::{Key, KeyData, KeyGroup};
@@ -22,11 +24,7 @@ use nif::material::SLSF2_TRUE_PBR;
 use nif::model::{PropModel, ShapeModel};
 use nif::props::LightingTrailer;
 
-const LSCF: &str = "BSLightingShaderPropertyFloatController";
-const LSCC: &str = "BSLightingShaderPropertyColorController";
-const TEST_REF: &str = "BSNiAlphaPropertyTestRefController";
-/// The values the Variable combo offers on a float controller.
-const FLOAT_VARS: [u32; 10] = [0, 8, 9, 10, 11, 12, 20, 21, 22, 23];
+/// The values the Variable combo offers on a colour controller.
 const COLOR_VARS: [u32; 2] = [0, 1];
 const CYCLES: [&str; 3] = ["Loop", "Reverse", "Clamp"];
 
@@ -48,7 +46,7 @@ fn short_class(class: &str) -> &str {
 }
 
 fn editable(c: &TimeCtrl) -> bool {
-    c.known && matches!(&*c.class, LSCF | LSCC | TEST_REF)
+    c.known && matches!(&*c.class, LSCF | LSCC | TESTREF)
 }
 
 pub(super) fn controllers_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &mut Act) {
@@ -603,17 +601,8 @@ fn swatch(ui: &mut egui::Ui, keys: &KeyData, k: usize, name: &str) -> (Option<Ke
     // egui writes the picker's colour back through HSV every frame (not bit-exact): use it only on a change.
     let lin = v.map(egui::ecolor::linear_from_gamma);
     let mut picked = lin;
-    let (r, was, open) = ui
-        .add_enabled_ui(!hdr, |ui| {
-            // The id egui's colour button gives its popup (auto_id_with does not advance the id).
-            let popup = ui.auto_id_with("popup");
-            let was = egui::Popup::is_id_open(ui.ctx(), popup);
-            let r = ui.color_edit_button_rgb(&mut picked);
-            (r, was, egui::Popup::is_id_open(ui.ctx(), popup))
-        })
-        .inner;
+    let (r, done) = picker_button(ui, hdr, &mut picked);
     set_name(&r, egui::Role::ColorWell, name, None, None);
-    let done = (was && !open) || (open && ui.input(|i| i.pointer.any_released()));
     let changed = r.changed();
     if hdr {
         r.on_disabled_hover_text(OUT_OF_RANGE);
@@ -984,7 +973,7 @@ fn add_row(
         ui.horizontal(|ui| {
             row_label(ui, "Variable");
             let (class, offered): (&str, &[u32]) = match class_idx {
-                0 => (LSCF, &FLOAT_VARS),
+                0 => (LSCF, &LSCF_VARS),
                 _ => (LSCC, &COLOR_VARS),
             };
             let shown = format!("{} ({var})", var_label(class, var, slsf2));
@@ -1041,7 +1030,7 @@ fn add_row(
         let (class, var) = match owner {
             Owner::Shader if class_idx == 0 => (LSCF, Some(var)),
             Owner::Shader => (LSCC, Some(var)),
-            Owner::Alpha => (TEST_REF, None),
+            Owner::Alpha => (TESTREF, None),
         };
         let keys = flat_keys(e, prop, class, var, [0.0, 1.0]);
         let add = Op::AddController {
@@ -1176,7 +1165,7 @@ fn variable(
         let offered: &[u32] = if &*c.class == LSCC {
             &COLOR_VARS
         } else {
-            &FLOAT_VARS
+            &LSCF_VARS
         };
         let mut pick = v;
         let shown = var_label(&c.class, v, slsf2);

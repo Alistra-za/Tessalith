@@ -937,6 +937,36 @@ fn render_projected_skips_skinned() {
     r.render(&top_scene(), 64, 64).unwrap();
 }
 
+/// A new device gets the layer's textures again, and deferred mode stays on: the next load draws the same picture.
+#[test]
+fn render_projected_layer_and_deferred_survive_a_new_device() {
+    let cache = tempfile::tempdir().unwrap();
+    let Some(mut r) = cs_renderer(cache.path()) else {
+        return;
+    };
+    let parsed = render3d::ParsedNif {
+        shapes: vec![up_quad(0, grey_pbr())],
+        ..Default::default()
+    };
+    let red = common::dds_rgba8(1, 1, &[[255, 0, 0, 255]]);
+    r.set_deferred(true).unwrap();
+    r.set_projected_layer(Some(ash()), &|p| (p == DIFFUSE).then(|| red.clone()));
+    r.load_parsed(&parsed, &grey_textures);
+    let before = r.render(&top_scene(), 64, 64).unwrap();
+
+    r.rebuild_device_on(render3d::device::Gpu::new_warp().unwrap())
+        .unwrap();
+    let rep = r.load_parsed(&parsed, &grey_textures);
+    assert!(rep.compile_errors.is_empty(), "{rep:?}");
+    assert_eq!(r.projected_missing().len(), 3);
+    let (ps, ..) = r.draw_diag(ShapeId(0)).unwrap();
+    for define in ["DEFERRED", "PROJECTED_UV"] {
+        assert!(ps.iter().any(|(k, _)| k == define), "{define}: {ps:?}");
+    }
+    let after = r.render(&top_scene(), 64, 64).unwrap();
+    assert!(before == after, "the picture changed with the device");
+}
+
 #[test]
 fn render_projected_value_edit_is_cbuffer_only() {
     let cache = tempfile::tempdir().unwrap();

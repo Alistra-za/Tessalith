@@ -16,6 +16,7 @@ use modscan::plugins::PluginStats;
 use modscan::scan::{Report, Source};
 use modscan::store::{DerivedState, ModRow, NifRow, ShapeView, Store, TexResolution};
 use modscan::ScanError;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "test-hooks")]
@@ -752,6 +753,12 @@ pub struct MeshesModel {
     scan_rev: u64,
     /// H19: the store's presence answers for the simulation and the missing-file check (`pg_entries::Presence`).
     presence: pg_entries::Presence,
+    /// Where `mod_name` found its last answer.
+    mod_at: std::cell::Cell<usize>,
+    /// The MO2 look `load_closed` keeps while drafts wait, with the export folder and the target it was taken for.
+    mo2_kept: Option<(Option<PathBuf>, Option<ScanTarget>, nif_edit::Mo2Look)>,
+    #[cfg(feature = "test-hooks")]
+    mo2_reads: std::cell::Cell<usize>,
 }
 
 impl MeshesModel {
@@ -880,6 +887,10 @@ impl MeshesModel {
             mod_kinds: HashMap::new(),
             scan_rev: 0,
             presence: Default::default(),
+            mo2_kept: None,
+            mod_at: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            mo2_reads: Default::default(),
         }
     }
 
@@ -924,7 +935,7 @@ impl MeshesModel {
         }
     }
 
-    /// "Use" in the MO2 dialog.
+    /// "Use this instance" in the MO2 dialog.
     pub fn dialog_use(&mut self) {
         if let Some(MeshesDialog::Mo2 { root, profile }) = self.dialog.take() {
             self.use_instance(root, profile);
@@ -949,9 +960,11 @@ impl MeshesModel {
     }
 
     fn read_profiles(&mut self) {
+        let mut unread = None;
         let profiles = match &self.target {
             Some(ScanTarget::Mo2 { root, profile }) => Instance::load(root, Some(profile))
                 .or_else(|_| Instance::load(root, None))
+                .map_err(|e| unread = Some((root.clone(), e.to_string())))
                 .ok()
                 .and_then(|i| std::fs::read_dir(i.profiles).ok())
                 .map(|rd| {
@@ -967,6 +980,9 @@ impl MeshesModel {
             _ => vec![],
         };
         self.profiles = profiles;
+        if let Some((root, why)) = unread {
+            self.instance_unreadable(&root, why);
+        }
     }
 
     /// What the scan reads, in words (the MO2… button's hover text).
@@ -986,6 +1002,10 @@ impl MeshesModel {
             Ok(inst) => return self.use_instance(root, inst.profile),
             Err(e) => e.to_string(),
         };
+        self.instance_unreadable(&root, why);
+    }
+
+    fn instance_unreadable(&mut self, root: &Path, why: String) {
         let ini = root.join("ModOrganizer.ini").is_file();
         let root = root.display().to_string();
         let text = match ini {
@@ -1109,6 +1129,11 @@ impl MeshesModel {
         let source = match &self.target {
             None => {
                 self.error = Some("Choose an MO2 instance or a folder first.".into());
+                return;
+            }
+            // The scan refuses it too, but `finished` cannot tell that from a failed scan and would distrust the store.
+            Some(ScanTarget::Folder(f)) if !f.is_dir() => {
+                self.error = Some(format!("Scan failed: {} is not there", f.display()));
                 return;
             }
             Some(ScanTarget::Folder(f)) => Source::Folder(f.clone()),
@@ -1584,23 +1609,24 @@ impl MeshesModel {
             .or_else(|| self.find_row(id))
     }
 
-    /// The mod picker's entries after "Any mod": the mods that hold NIFs, in `Store::mods` order. PGPatcher-derived
-    /// mods are left out (their meshes show through their source mods).
-    pub fn picker_mods(&self) -> impl Iterator<Item = &ModRow> {
-        self.mods.iter().filter(|r| picker_lists(r))
-    }
-
-    /// `picker_mods` as indices into `mods`, for the picker's cached list.
+    /// The mod picker's entries after "Any mod", as indices into `mods`: the mods that hold NIFs, in `Store::mods`
+    /// order. PGPatcher-derived mods are left out (their meshes show through their source mods).
     pub fn picker_indices(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.mods.len()).filter(|&i| picker_lists(&self.mods[i]))
     }
 
     /// A mod's name, or "" for an id not in `mods`.
     pub fn mod_name(&self, id: i64) -> &str {
-        self.mods
-            .iter()
-            .find(|r| r.id == id)
-            .map_or("", |r| r.name.as_str())
+        // Each row of a picked mod asks, so the last place is tried first (`mods` is pub: it is checked, not trusted).
+        let at = self.mod_at.get();
+        let row = match self.mods.get(at).filter(|r| r.id == id) {
+            Some(r) => Some(r),
+            None => self.mods.iter().position(|r| r.id == id).map(|i| {
+                self.mod_at.set(i);
+                &self.mods[i]
+            }),
+        };
+        row.map_or("", |r| r.name.as_str())
     }
 
     /// The search as compared with stored paths: `/` slashes, lower case, no `meshes/` prefix.
@@ -2320,27 +2346,24 @@ impl MeshesModel {
         }
     }
 
-    /// Item 9: every texture path the shape cards and the users list show (each may get "Open in Textures").
-    pub fn listed_textures(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .shapes
+    /// Item 9: every texture path the shape cards and the users list show (each may get "Open in Textures"), with
+    /// repeats; asked every frame, so it gathers nothing.
+    pub fn listed_textures(&self) -> impl Iterator<Item = Cow<'_, str>> {
+        self.shapes
             .iter()
-            .flat_map(|s| s.textures.iter().flatten().cloned())
-            .chain(self.tex_users.as_ref().map(|(p, _)| p.clone()))
+            .flat_map(|s| s.textures.iter().flatten())
+            .chain(self.tex_users.as_ref().map(|(p, _)| p))
+            .map(|p| Cow::from(p.as_str()))
             // The edit panel's slots (an edited path is not on the cards).
             .chain(self.edit.iter().flat_map(|e| {
                 e.model.texsets.values().flat_map(|t| {
                     t.raw
                         .slots
                         .iter()
-                        .map(|s| nif::path::canon_texture(s).norm)
+                        .map(|s| Cow::from(nif::path::canon_texture(s).norm))
                         .filter(|p| !p.is_empty())
                 })
             }))
-            .collect();
-        v.sort();
-        v.dedup();
-        v
     }
 
     /// Click on a texture path: every NIF slot of the latest run that uses it.

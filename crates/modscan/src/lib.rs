@@ -49,8 +49,7 @@ fn join_paths(p: &[std::path::PathBuf]) -> String {
 }
 
 /// Reads a game text file: a UTF-8 BOM is dropped and each line decodes on its own, as UTF-8 when valid and as
-/// Latin-1 otherwise, so one ANSI name does not garble a UTF-8 one (Note DA).
-// shortcut: Latin-1, not Windows-1252, so bytes 0x80-0x9F become control characters; upgrade with a 1252 table.
+/// Windows-1252 otherwise, so one ANSI name does not garble a UTF-8 one (Notes DA, OI1).
 pub(crate) fn read_text(p: &std::path::Path) -> std::io::Result<String> {
     let b = std::fs::read(p)?;
     let b = b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b);
@@ -58,7 +57,7 @@ pub(crate) fn read_text(p: &std::path::Path) -> std::io::Result<String> {
     for line in b.split_inclusive(|&c| c == b'\n') {
         match std::str::from_utf8(line) {
             Ok(s) => out.push_str(s),
-            Err(_) => out.extend(line.iter().map(|&c| c as char)),
+            Err(_) => out.push_str(&nif::text::lossy(line)),
         }
     }
     Ok(out)

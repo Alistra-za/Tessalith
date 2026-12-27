@@ -131,8 +131,7 @@ fn json(
     look.go_on()?;
     if let Some(p) = pbr_export::prepare_for(m, true) {
         refused.extend(foreseen.pgpatcher(&p));
-        // Delete sections alone make no file.
-        if p.entries.iter().any(|(_, _, e)| !e.section) {
+        if pgp_due(&p) {
             let files = vec![(None, p.path)];
             look.files(FileKind::PgPatcher, &d.pgp_json_shas(), files)?;
         }
@@ -176,6 +175,14 @@ fn json(
         }
     }
     Ok(())
+}
+
+/// Whether the PGPatcher JSON of `p` can be due: delete sections alone make no file, nor does an entry of a set outside
+/// the run that a broken link leaves out.
+pub(super) fn pgp_due(p: &pbr_export::PendingJson) -> bool {
+    p.entries.iter().any(|(id, deps, e)| {
+        !e.section && !(p.outside.contains(id) && deps.iter().any(|d| d.broken.is_some()))
+    })
 }
 
 /// `publish` keeps a file that can't be read and fails on this.

@@ -1217,14 +1217,21 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
         "no undecided row is on screen, so the frame would not measure the rows"
     );
     h.get_by_label(&format!("Undecided ({undecided})"));
+    // Three caches of Review read the disk again once a second (`REVIEW_JSON_TTL`). All of them do so in this frame, so
+    // on a slow machine at most one of the next five does.
+    std::thread::sleep(sdc_gui::model::review::REVIEW_JSON_TTL);
+    let ((), refresh, _) = counted(|| h.step());
     let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups);
     let calls = five_frames(&mut h);
     let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups) - lookups;
-    let largest = *calls.iter().max().unwrap();
-    eprintln!("settled Review frame: calls {calls:?}, largest {largest} calls, {lookups} item lookups in 5 frames");
+    eprintln!("settled Review frame: calls {calls:?}, {refresh} when it reads the disk, {lookups} item lookups in 5 frames");
     assert!(
-        largest <= REVIEW_FRAME_CALLS,
-        "a settled Review frame made {largest} allocation calls, budget {REVIEW_FRAME_CALLS}"
+        refresh <= REVIEW_REFRESH_CALLS && calls.iter().all(|c| *c <= REVIEW_REFRESH_CALLS),
+        "a Review frame that reads the disk made {refresh} allocation calls, budget {REVIEW_REFRESH_CALLS}"
+    );
+    assert!(
+        calls.iter().filter(|c| **c > REVIEW_FRAME_CALLS).count() <= 1,
+        "settled Review frames made {calls:?} allocation calls, budget {REVIEW_FRAME_CALLS}"
     );
     assert!(
         lookups <= REVIEW_LOOKUPS,
@@ -1234,6 +1241,8 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
 // Measured 2026-12-26, 5 frames: 3661 calls in each; 24389 while every row was laid out. 3661 * 1.10 = 4028, rounded up
 // to two significant figures.
 const REVIEW_FRAME_CALLS: u64 = 4_100;
+// Measured 2026-12-27: 31,958 calls. 31958 * 1.10 = 35154, rounded up to two significant figures.
+const REVIEW_REFRESH_CALLS: u64 = 36_000;
 // Measured 2026-12-26: 10,250 lookups in 5 frames, two per undecided texture and one per row laid out; 15,190 while every
 // row was. 10250 * 1.10 = 11275, rounded up to two significant figures.
 const REVIEW_LOOKUPS: u64 = 12_000;
@@ -1527,6 +1536,8 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
     let copies = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies) - before;
     let largest = *calls.iter().max().unwrap();
     eprintln!("settled Review over {SKIPPED_PBR_SETS} JSON files: calls {calls:?}, {copies} copies of the lines");
+    // Its one line says what is written: the JSON lines are drawn from the shared list.
+    assert_eq!(sdc_gui::ui::review::footer_lines(), 1);
     assert_eq!(copies, 0, "Review copied the JSON lines");
     assert!(
         largest <= REVIEW_JSON_FRAME_CALLS,
@@ -1536,7 +1547,6 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
 // Measured 2026-12-20, 5 frames: 3314 calls in each; 3617 with the lines copied and listed each frame. The ceiling sits
 // 2.6 percent over the measurement so that the old count fails it.
 const REVIEW_JSON_FRAME_CALLS: u64 = 3_400;
-
 /// H02 through Review itself: five settled frames of Review over 300 skipped PBR sets search the skip list for a recipe
 /// set no time.
 #[test]
@@ -2464,4 +2474,206 @@ fn cached_export_blocks_with_an_also_tick_do_not_allocate() {
     let (second, calls, _) = counted(|| export_blocks(&m));
     assert!(std::sync::Arc::ptr_eq(&first, &second), "recomputed");
     assert_eq!(calls, 0, "a cached list allocated");
+}
+
+// Measured 2026-12-27: 2191 and 2341 calls. 2341 * 1.10 = 2575, rounded up to two significant figures.
+const GROUP_MENU_CALLS: u64 = 2_600;
+
+/// The open "Move to group" menu asks for its entries every frame: each set, member and selected id is folded a fixed
+/// number of times, not once per pair.
+#[test]
+fn the_group_menu_entries_fold_each_set_a_few_times() {
+    use sdc_gui::model::{bulk::MenuAction, set_groups::GroupTarget};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), 300);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids[..100], GroupTarget::New("Big".into()))
+        .expect("grouped");
+    assert_eq!(m.groups()[0].sets.len(), 100, "premise");
+    // 50 sets in no group, then every set of the group.
+    for (sel, group_off, none_off) in [(&ids[100..150], false, true), (&ids[..100], true, false)] {
+        m.group_entries(sel); // warm the views
+        let (menu, calls, _) = counted(|| m.group_entries(sel));
+        eprintln!(
+            "group_entries for {} of 300 sets: {calls} allocation calls",
+            sel.len()
+        );
+        let off = |a: MenuAction| {
+            menu.iter()
+                .find(|e| e.action == a)
+                .unwrap()
+                .disabled
+                .is_some()
+        };
+        assert_eq!(off(MenuAction::ToGroup("Big".into())), group_off);
+        assert_eq!(off(MenuAction::ToNoGroup), none_off);
+        assert!(
+            calls <= GROUP_MENU_CALLS,
+            "{calls} calls, budget {GROUP_MENU_CALLS}"
+        );
+    }
+}
+
+/// The words of the DDS files Re-encode leaves out are made with the bulk view, not by each frame.
+#[test]
+fn a_still_frame_words_no_left_out_dds_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let textures = tmp.path().join("textures");
+    std::fs::create_dir_all(&textures).unwrap();
+    let mut toml = "[files]\n".to_string();
+    let mut bytes = b"DDS ".to_vec();
+    bytes.extend_from_slice(&[0; 124]);
+    for n in ["a", "b"] {
+        std::fs::write(textures.join(format!("{n}.dds")), &bytes).unwrap();
+        std::fmt::Write::write_fmt(&mut toml, format_args!("\"{n}.dds\" = \"bad\"\n")).unwrap();
+    }
+    std::fs::write(textures.join("sdc.toml"), toml).unwrap();
+    let mut m = support::opened_as_the_app(textures, tmp.path().join("export"));
+    m.click_item("a.dds", false, false);
+    m.click_item("b.dds", true, false);
+    assert_eq!(m.bulk_view().reencode.2.len(), 2, "premise: two refused");
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+            m,
+        );
+    h.run();
+    let before = h.state().bulk_counts().2;
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(h.state().bulk_counts().2, before);
+}
+
+/// The Texture type list counts every type in one pass over the textures (backlog L48).
+#[test]
+fn the_type_reach_asks_each_texture_once_for_all_types() {
+    use engine::config::Subtype;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let files: Vec<String> = (0..40).map(|i| format!("t{i:02}.png")).collect();
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let m = support::flat_fixture(tmp.path(), &names, "");
+    let types: Vec<Subtype> = sdc_gui::ui::settings_panel::subtype_groups(|_| true)
+        .into_iter()
+        .flat_map(|(_, t)| t)
+        .collect();
+    let reach = |types: &[Subtype]| sdc_gui::model::bulk::type_reach(&m, &files, types);
+    reach(&types); // warm the views
+    let (_, one, _) = counted(|| reach(&types[..1]));
+    let (_, all, _) = counted(|| reach(&types));
+    eprintln!(
+        "type reach over 40 textures: {one} calls for one type, {all} for {}",
+        types.len()
+    );
+    assert!(all <= one + 10, "{all} calls for all types, {one} for one");
+}
+
+/// A still frame copies none of the reasons Re-encode leaves files out for, however many there are (backlog B40).
+#[test]
+fn a_still_frame_copies_no_left_out_reason() {
+    const FILES: usize = 40;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let textures = tmp.path().join("textures");
+    std::fs::create_dir_all(&textures).unwrap();
+    let mut bytes = b"DDS ".to_vec();
+    bytes.extend_from_slice(&[0; 124]);
+    let names: Vec<String> = (0..FILES)
+        .map(|i| format!("f{i:02}{}.dds", "x".repeat(80)))
+        .collect();
+    let mut toml = "[files]\n".to_string();
+    for n in &names {
+        std::fs::write(textures.join(n), &bytes).unwrap();
+        std::fmt::Write::write_fmt(&mut toml, format_args!("\"{n}\" = \"bad\"\n")).unwrap();
+    }
+    std::fs::write(textures.join("sdc.toml"), toml).unwrap();
+    let frame = |selected: usize| {
+        let mut m = support::opened_as_the_app(textures.clone(), tmp.path().join("export"));
+        for (i, n) in names.iter().take(selected).enumerate() {
+            m.click_item(n, i > 0, false);
+        }
+        assert_eq!(m.bulk_view().reencode.2.len(), selected, "premise: refused");
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::vec2(1280.0, 800.0))
+            .build_ui_state(
+                |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+                m,
+            );
+        h.run();
+        counted(|| h.step()).2
+    };
+    let (few, many) = (frame(2), frame(FILES));
+    eprintln!("still frame: {few} bytes with 2 left out, {many} with {FILES}");
+    assert!(
+        many < few + 4_000,
+        "{few} bytes with 2 left out, {many} with {FILES}"
+    );
+}
+
+/// What one hover frame of a set drag costs over a card, beyond the same frame off the cards, with one open group of
+/// `n` sets: the group's second set is carried over its third.
+fn drag_hover_calls(n: usize) -> u64 {
+    use eframe::egui;
+    use sdc_gui::model::set_groups::GroupTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), n);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids, GroupTarget::New("Big".into()))
+        .expect("grouped");
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let mut handles: Vec<egui::Rect> = h.query_all_by_label("≡").map(|n| n.rect()).collect();
+    handles.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let from = handles[1].center();
+    let over = handles[2].center() + egui::vec2(60.0, 4.0);
+    let off = egui::pos2(900.0, 500.0);
+    h.hover_at(from);
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.step();
+    let mut frame = |at: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(8);
+        five_frames(&mut h).into_iter().min().unwrap()
+    };
+    let away = frame(off);
+    let on = frame(over);
+    let line = support::shapes(&h)
+        .iter()
+        .any(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.width == 3.0));
+    assert!(line, "premise: the drag is over a card");
+    on.saturating_sub(away)
+}
+
+/// F35: hovering a dragged set over a card computes no new order: its cost does not grow with the group.
+#[test]
+fn hovering_a_dragged_set_does_not_grow_with_its_group() {
+    let (small, large) = (drag_hover_calls(10), drag_hover_calls(400));
+    eprintln!("set drag hover: {small} calls with 10 sets, {large} with 400");
+    assert!(
+        large <= small + 50,
+        "{small} calls with 10 sets, {large} with 400"
+    );
 }
