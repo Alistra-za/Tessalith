@@ -1763,14 +1763,15 @@ fn a_normal_added_after_a_pbr_landscape_pick_is_recorded_for_the_cli() {
     assert_eq!(gui.profile.subtype, Subtype::PbrNormal, "premise");
     assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
     let cli = cli_job(&m, &root, "rock_n.png");
-    let seen = |j: &engine::policy::ResolvedJob| {
-        (
-            j.profile.subtype,
-            j.profile.alpha.policy,
-            engine::encode::route(j),
-        )
-    };
+    let seen = |j: &engine::policy::ResolvedJob| (j.profile.subtype, j.profile.alpha.policy);
     assert_eq!(seen(&cli), seen(&gui));
+    // Note SG: the window writes a PBR set under `textures\pbr\`, `sdc convert` where the source lies, so only the
+    // window's file is BC5.
+    let format = |j: &engine::policy::ResolvedJob| j.profile.format;
+    assert_eq!(
+        (format(&cli), format(&gui)),
+        (engine::config::Format::Bc7, engine::config::Format::Bc5)
+    );
     m.set_shader("landscape/rock", None);
     settle(&mut m);
     assert_ne!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
