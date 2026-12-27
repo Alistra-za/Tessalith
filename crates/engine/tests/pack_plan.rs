@@ -840,3 +840,17 @@ fn a_refused_packed_or_cube_file_ends_every_source() {
     }
     assert_eq!(s.failed, 2, "{s:#?}");
 }
+
+/// HC1: a finished `_rmaos` joined with a loose specular is kept whatever `packing.prefer` says (the default is
+/// `prepacked`), so the reason names no setting.
+#[test]
+fn a_joined_image_kept_on_a_size_mismatch_names_no_setting() {
+    let d = tempfile::tempdir().unwrap();
+    prepacked(d.path());
+    put_wh(d.path(), "iron_specular.png", 64, 32, |_, _| 200);
+    let (_, ev) = plan(d.path(), Target::Cs, &[]);
+    assert_eq!(
+        recipes(&ev)[0].reason.as_deref(),
+        Some("sources have different aspect ratios; iron_rmaos.png is kept")
+    );
+}

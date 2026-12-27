@@ -1668,7 +1668,7 @@ pub fn plan_packing(
             // (`PackedSource`), never a conflict; on a size mismatch its own job stays, as M9 keeps one.
             if let Some(own) = pre.filter(|f| sources.contains(&f.path)) {
                 if mismatch.is_some() {
-                    kept = Some(name(&own.path).into_owned());
+                    kept = Some(format!("{} is kept", name(&own.path)));
                 } else {
                     jobs.retain(|j| j.input != own.path);
                 }
@@ -1706,7 +1706,7 @@ pub fn plan_packing(
                 }
                 if mismatch.is_some() {
                     // The recipe fails below; the pre-packed job stays: no `retain`, no `PACK-CONFLICT` skip.
-                    kept = Some(name(&pre).into_owned());
+                    kept = Some(format!("{} is kept (packing.prefer = raw)", name(&pre)));
                 } else {
                     report.reason =
                         Some(format!("{} is replaced (packing.prefer = raw)", name(&pre)));
@@ -1728,11 +1728,7 @@ pub fn plan_packing(
             if let Some(found) = mismatch {
                 report.status = RecipeStatus::Failed;
                 report.reason = Some(match kept {
-                    Some(pre) => {
-                        format!(
-                            "sources have different aspect ratios; {pre} is kept (packing.prefer = raw)"
-                        )
-                    }
+                    Some(kept) => format!("sources have different aspect ratios; {kept}"),
                     None => "sources have different aspect ratios".into(),
                 });
                 reports.push(report);
