@@ -935,7 +935,9 @@ fn a_moved_press_released_on_a_live_row_commits_nothing() {
         }
         settle(&mut h);
         let renamed = h.state().0.input_name_of("landscape/rocks/small");
-        if renamed.is_some() || h.state().0.history.undo.len() != steps {
+        // Enter rightly commits the typed text; Esc commits nothing.
+        let edited = h.state().0.history.undo.len() != steps;
+        if renamed.is_some() || (last == Key::Escape && edited) {
             wrong.push(format!("{last:?}: the pressed row was committed"));
         }
         // The key reached the box: it let go.
