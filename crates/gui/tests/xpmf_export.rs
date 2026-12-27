@@ -706,3 +706,49 @@ fn an_export_of_one_set_leaves_the_vanilla_folder_alone() {
         assert_eq!(omitted, None);
     }
 }
+
+fn dds_format(path: &Path) -> engine::dds::DdsPixelFormat {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    engine::dds::read_dds(&bytes).unwrap().format
+}
+
+/// Note SG: the projected-material shader reads an XPMF profile's normals with their stored blue, so the file a profile
+/// names, by default or by a typed path, keeps BC7 by default, and the plan follows the profile, undo included.
+#[test]
+fn a_normal_an_xpmf_profile_names_keeps_bc7() {
+    use engine::config::Format;
+    let normal = "pbr/landscape/rock01_normal.png";
+    let format = |m: &AppModel| m.item(normal).unwrap().job.as_ref().unwrap().profile.format;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    assert_eq!(format(&m), Format::Bc5, "no profile reads it");
+
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    assert_eq!(format(&m), Format::Bc7, "the default normalTexture");
+    export(&mut m);
+    let doc: Json =
+        serde_json::from_slice(&std::fs::read(profile_path(&m)).expect("the profile")).unwrap();
+    let named = doc["normalTexture"]
+        .as_str()
+        .expect("normalTexture")
+        .to_string();
+    assert_eq!(
+        dds_format(&m.output_root().join(&named)),
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
+
+    m.undo();
+    idle_long(&mut m);
+    assert_eq!(format(&m), Format::Bc5, "undone");
+
+    // Typed: the default is off (""), and the same file is named as the detail normal.
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    m.set_xpmf_value(PBR_ID, "normalTexture", Some(json!("")));
+    idle_long(&mut m);
+    assert_eq!(format(&m), Format::Bc5, "normalTexture is the game's own");
+    m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(named)));
+    idle_long(&mut m);
+    assert_eq!(format(&m), Format::Bc7, "a typed path");
+}

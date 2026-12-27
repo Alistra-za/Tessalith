@@ -464,6 +464,25 @@ fn a_borrower_without_a_pick_turns_the_default_back_to_bc7() {
     }
 }
 
+/// Note SG: a normal an export entry reads with its stored blue keeps BC7 by default, and a chosen BC5 stays.
+#[test]
+fn a_normal_read_with_its_stored_blue_keeps_bc7() {
+    for (sets, want) in [
+        (&[][..], Format::Bc7),
+        (&["file:**/iron_n.png.format=bc5"][..], Format::Bc5),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let input = source_n(d.path());
+        source_rmaos(d.path());
+        let mut req = request(d.path(), "out", sets);
+        req.set_shaders
+            .insert(IRON.into(), engine::shader::Shader::Pbr);
+        req.blue_read_normals.insert(input);
+        let plan = plan_of(req);
+        assert_eq!(planned(&plan, "iron_n.png").profile.format, want);
+    }
+}
+
 /// The `_n` record as 3.6 wrote it: its `pbr_normal` arm and engine version.
 fn as_3_6_wrote(out: &Path) {
     let m = out.join("_sdc/manifest.jsonl");

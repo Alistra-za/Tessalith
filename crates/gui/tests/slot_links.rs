@@ -5636,3 +5636,49 @@ fn a_typed_slot_3_path_in_a_skin_set_is_named_skin() {
     select_set(&mut m, PELT);
     titled_row(&harness(m), "Skin");
 }
+
+/// Note SG: the coat shader reads the coat normal's stored blue, so a `_n` that slot 7 takes keeps BC7 by default: a
+/// typed path to another set's or the set's own, and a link made or undone later.
+#[test]
+fn a_normal_a_coat_slot_takes_keeps_bc7() {
+    use engine::config::Format;
+    let format = |m: &AppModel, id: &str| {
+        let key = format!("{id}_n.png");
+        m.item(&key).unwrap().job.as_ref().unwrap().profile.format
+    };
+    for (from, lender) in [
+        (B, r"textures\pbr\b\cape_n.dds"),
+        (E, r"textures\pbr\e\cape_n.dds"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let settings = format!("slot7 = '{lender}'");
+        let mut m = cape_project(
+            d.path(),
+            &[(B, &["", "_n"], ""), (E, &["", "_n"], &settings)],
+        );
+        assert_eq!(format(&m, from), Format::Bc7, "{from}");
+        let other = if from == B { E } else { B };
+        assert_eq!(format(&m, other), Format::Bc5, "{other} is not on slot 7");
+        let doc = fresh_document(&mut m, "coat");
+        let named = disk_set(&doc, r"e\cape.dds")["slot7"]
+            .as_str()
+            .expect("slot7");
+        let bytes = std::fs::read(m.export_root().join(named.replace('\\', "/"))).unwrap();
+        assert_eq!(
+            engine::dds::read_dds(&bytes).unwrap().format,
+            engine::dds::DdsPixelFormat::Bc7 { srgb: false },
+            "{named}"
+        );
+    }
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    assert_eq!(format(&m, B), Format::Bc5);
+    m.set_slot_command(E, 7, SlotCommand::Path(r"textures\pbr\b\cape_n.dds".into()))
+        .unwrap();
+    settle(&mut m);
+    assert_eq!(format(&m, B), Format::Bc7, "linked");
+    m.undo();
+    settle(&mut m);
+    assert_eq!(format(&m, B), Format::Bc5, "undone");
+}

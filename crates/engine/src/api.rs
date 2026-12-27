@@ -180,6 +180,9 @@ pub struct BatchRequest {
     /// with no entry is checked against every member of the lender set. Empty for the CLI, which sends no borrowers
     /// (`borrowed_normal` is empty too).
     pub borrowed_normal_input: BTreeMap<String, PathBuf>,
+    /// GUI (Note SG): the inputs of the files an export entry reads as a normal with their stored blue (XPMF
+    /// profiles, coat slots). A `pbr_normal` among them keeps BC7 by default. Empty for the CLI.
+    pub blue_read_normals: BTreeSet<PathBuf>,
     /// GUI (M6, DECISIONS Note S-shader-2): set id → explicit shader. Empty for the CLI; `--set set:<id>.shader`
     /// beats it.
     pub set_shaders: BTreeMap<String, Shader>,
@@ -320,6 +323,7 @@ impl BatchRequest {
             shared_roughness_groups: Vec::new(),
             borrowed_normal: BTreeMap::new(),
             borrowed_normal_input: BTreeMap::new(),
+            blue_read_normals: BTreeSet::new(),
             set_shaders: BTreeMap::new(),
             pinned_files: BTreeSet::new(),
             mesh_shaders: BTreeMap::new(),
@@ -423,6 +427,7 @@ impl BatchRequest {
             shared_roughness_groups,
             borrowed_normal,
             borrowed_normal_input,
+            blue_read_normals,
             set_shaders,
             pinned_files,
             mesh_shaders,
@@ -453,7 +458,7 @@ impl BatchRequest {
             keep_lost: _,
             folder_guard: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 39] = [
+        let fields: [&dyn std::fmt::Debug; 40] = [
             inputs,
             output_root,
             target,
@@ -474,6 +479,7 @@ impl BatchRequest {
             shared_roughness_groups,
             borrowed_normal,
             borrowed_normal_input,
+            blue_read_normals,
             set_shaders,
             pinned_files,
             mesh_shaders,
@@ -4310,7 +4316,8 @@ impl Engine {
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
             let read_as_stored = read_elsewhere
                 || unpicked_sets.contains(&old.set_key)
-                || unpicked_inputs.contains(old.input.as_path());
+                || unpicked_inputs.contains(old.input.as_path())
+                || req.blue_read_normals.contains(&old.input);
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
                 && picks.get(&old.set_key).is_some_and(|p| {
                     let rebuilds = p.shader.rebuilds_bc5_normal_z();

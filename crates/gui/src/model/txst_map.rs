@@ -5,11 +5,13 @@ use super::items::{ItemKind, ItemStatus, TextureItem};
 use super::known_paths::TxstRecord;
 use super::pbr_export::writes_entry;
 use super::sets::{
-    entry_of, first_entries, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot,
-    member_output_key, missing_map_slot, projected_slot, recipe_suffix, renamed_output, slot_of,
-    slot_string, DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
+    entry_of, feature_slots, first_entries, has_slot_clear, has_slot_link, link_row_kind,
+    linked_map_slot, member_output_key, missing_map_slot, projected_slot, recipe_suffix,
+    renamed_output, slot_of, slot_string, DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink,
+    LAST_GAME_SLOT,
 };
 use super::target_mod::{FileBase, MeshPath};
+use super::xpmf_json::is_landscape;
 use super::AppModel;
 use crate::pgp::prefix::check_rel_path;
 use crate::sets_doc::{PackFamily, SetEntry, SlotSource, TxstMap};
@@ -18,7 +20,7 @@ use engine::config::{Subtype, Target};
 use engine::manifest::output_key;
 use engine::sets::{fold_id, same_id, OutputKey};
 use engine::shader::Shader;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -572,6 +574,50 @@ fn written_outputs<'a>(m: &'a AppModel, views: &'a [SetView]) -> HashMap<String,
                 });
             }
         }
+    }
+    out
+}
+
+/// `BatchRequest::blue_read_normals` (Note SG): XPMF's `normalTexture` and detail normal, the default or a typed path,
+/// and whatever a coat slot takes (linked, borrowed, typed or followed). Empty off `cs`.
+pub fn blue_read_normals(m: &AppModel) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    if m.target != Target::Cs {
+        return out;
+    }
+    let views = super::sets::views(m);
+    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let blocks: HashMap<String, _> = super::sets::first_entries(&entries)
+        .filter_map(|e| Some((fold_id(&e.id), e.xpmf.as_ref()?)))
+        .collect();
+    let written = std::cell::OnceCell::new();
+    for v in views.iter() {
+        let coat = feature_slots(v)
+            .get(&SlotKind::Coat)
+            .and_then(SlotFill::item);
+        let linked = v.linked.get(&7).and_then(|l| l.item.as_deref());
+        let mut items: Vec<&str> = coat.into_iter().chain(linked).collect();
+        let block = blocks.get(&fold_id(&v.id)).filter(|_| is_landscape(v));
+        if let Some(block) = block {
+            for (key, slot) in [
+                ("normalTexture", SlotKind::Normal),
+                ("detailNormalTexture", SlotKind::DetailNormal),
+            ] {
+                match block.get(key) {
+                    Some(serde_json::Value::String(path)) => {
+                        let path = slot_path_key(&path.replace('/', "\\"));
+                        let written = written.get_or_init(|| written_outputs(m, &views));
+                        items.extend(written.get(&path).map(|w| w.item));
+                    }
+                    _ => items.extend(v.slots.get(&slot).and_then(SlotFill::item)),
+                }
+            }
+        }
+        out.extend(
+            items
+                .into_iter()
+                .filter_map(|i| Some(m.item(i)?.job.as_ref()?.input.clone())),
+        );
     }
     out
 }
