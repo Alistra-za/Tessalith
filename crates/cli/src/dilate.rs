@@ -2,13 +2,13 @@
 //! they are (Note IB).
 use crate::args::{DilateArgs, DilateKind};
 use crate::files::{self, encode_png};
-use crate::not_written::{existing, Claims, OVERWRITE_HINT};
+use crate::not_written::{existing, same_output, Claims, OVERWRITE_HINT};
 use engine::api::EngineError;
 use engine::config::{Category, Subtype, Target};
 use engine::presets::{AlphaContent, PresetRegistry};
 use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 /// How an input's texels are filled.
@@ -56,17 +56,14 @@ fn is_image(p: &Path) -> bool {
 }
 
 /// The input images a PATTERN names: a file, a folder, or a glob on disk; skipped names removed.
-/// Returns whether the pattern matched any image, and the folders that could not be listed to their end and may hold an
-/// input.
-fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, files::Unread) {
+/// Returns them and the folders that could not be listed to their end and may hold an input.
+fn expand(pat: &str, recursive: bool) -> (BTreeSet<PathBuf>, files::Unread) {
     // Asked for a file in the folder: `is_skipped` looks at the folders above what it is given.
     let enter = |dir: &Path, root: &Path| !is_skipped(&dir.join("_"), root);
     let (root, mut found, mut unread) = files::expand(pat, recursive, &enter, &is_image);
     found.retain(|p| !is_skipped(p, &root));
     unread.retain(|(dir, _)| enter(dir, &root));
-    let any = !found.is_empty();
-    out.extend(found);
-    (any, unread)
+    (found, unread)
 }
 
 /// The mask beside `src`: `<base>_matid.(png|tga|tif|tiff)`, then `<base>_uvmask.png`, for the stem minus its texture
@@ -174,6 +171,32 @@ fn dest_of(src: &Path, stem: &str, a: &DilateArgs) -> PathBuf {
     dir.join(format!("{stem}.png"))
 }
 
+/// The images to process, from every spelling in the order the patterns named them, each with its real path (`None`
+/// where it can't be found) and its output. A real file is processed once, under its first such spelling (as RK5). Its
+/// place among the others, which decides who writes a shared output, is that spelling's in sorted order, or that of an
+/// earlier dropped one that leads to the same output (Note SF1).
+fn order(spellings: Vec<(PathBuf, Option<PathBuf>, PathBuf)>) -> Vec<PathBuf> {
+    // (place, spelling, output)
+    let mut images: Vec<(PathBuf, PathBuf, PathBuf)> = vec![];
+    let mut real_at = HashMap::new();
+    for (spelling, real, dest) in spellings {
+        match real.map(|real| *real_at.entry(real).or_insert(images.len())) {
+            Some(at) if at < images.len() => {
+                let (place, _, first) = &mut images[at];
+                if spelling < *place && same_output(first, &dest) {
+                    *place = spelling;
+                }
+            }
+            _ => images.push((spelling.clone(), spelling, dest)),
+        }
+    }
+    images.sort();
+    images
+        .into_iter()
+        .map(|(_, spelling, _)| spelling)
+        .collect()
+}
+
 /// A folder at the output is a write failure (spec C4, FS-C3), not a file to retry with `--overwrite`.
 pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
     if dest.is_dir() {
@@ -186,7 +209,7 @@ pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
 }
 
 /// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
-/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized;
+/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's images and masks, canonicalized;
 /// `unread` is the first folder or file the run could not read: any file that is there may then be an input it did not see
 /// (Note RX3).
 pub fn kept_at(
@@ -314,12 +337,20 @@ enum Done {
 fn process(
     src: &Path,
     stem: &str,
+    mask: Option<&Path>,
     a: &DilateArgs,
     reg: &PresetRegistry,
     inputs: &HashSet<PathBuf>,
     unread: Option<&Path>,
 ) -> Result<Done, (i32, String)> {
     let skip = |m: String| (1, format!("{}: {m}", src.display()));
+    // Before the image and the mask are read: a kept output needs neither (Note SF2).
+    let dest = dest_of(src, stem, a);
+    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs, unread)? {
+        return Ok(Done::Kept(nw));
+    }
+    // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
+    let first = publish::observe(&dest);
     let (img, info) = engine::load::load_image(src).map_err(|e| (1, e.to_string()))?;
     if info.is_float || !matches!(info.bit_depth, 8 | 16) {
         // shortcut: float images (a 32-bit TIFF) are refused, add them when a float push-pull is wanted.
@@ -332,15 +363,12 @@ fn process(
             "{what} is refused: dilate reads 8- and 16-bit images"
         )));
     }
-    let mask_path = match &a.mask {
-        Some(m) => m.clone(),
-        None => find_mask(src).ok_or_else(|| {
-            skip(format!(
-                "no mask: put {stem}_matid.png (or the base's _matid or _uvmask) beside it, or pass --mask"
-            ))
-        })?,
-    };
-    let (mask, _) = engine::load::load_image(&mask_path).map_err(|e| (1, e.to_string()))?;
+    let mask_path = mask.ok_or_else(|| {
+        skip(format!(
+            "no mask: put {stem}_matid.png (or the base's _matid or _uvmask) beside it, or pass --mask"
+        ))
+    })?;
+    let (mask, _) = engine::load::load_image(mask_path).map_err(|e| (1, e.to_string()))?;
     if (mask.width, mask.height) != (img.width, img.height) {
         return Err(skip(format!(
             "the mask {} is {}x{}, the image {}x{}",
@@ -357,12 +385,6 @@ fn process(
             .ends_with("_uvmask")
     });
     let valid = valid_of(&mask, uv);
-    let dest = dest_of(src, stem, a);
-    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs, unread)? {
-        return Ok(Done::Kept(nw));
-    }
-    // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
-    let first = publish::observe(&dest);
     encode_start();
     let (kind, what) = kind_of(stem, reg, a.kind);
 
@@ -466,19 +488,38 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
 }
 
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
-    let mut found = BTreeSet::new();
+    let mut found = vec![];
+    let mut spelled = HashSet::new();
     let mut missed = false;
     let mut unread = None;
     for p in &a.patterns {
-        let (any, unlisted) = expand(p, a.recursive, &mut found);
+        let (files, unlisted) = expand(p, a.recursive);
         for (dir, error) in unlisted {
             err!("{}: {error}", dir.display());
             missed = true;
             unread.get_or_insert(dir);
         }
-        if !any {
+        if files.is_empty() {
             err!("{p}: no image matches");
             missed = true;
+        }
+        for f in files {
+            if !spelled.insert(f.clone()) {
+                continue;
+            }
+            let real = match files::resolve(&f) {
+                Ok(real) => Some(real),
+                Err(e) => {
+                    err!("{}: {e}", f.display());
+                    missed = true;
+                    unread.get_or_insert(f.clone());
+                    None
+                }
+            };
+            // A name that is not Unicode writes nothing, so its lossy stem only places it.
+            let stem = f.file_stem().unwrap_or_default().to_string_lossy();
+            let dest = dest_of(&f, &stem, &a);
+            found.push((f, real, dest));
         }
     }
     if found.is_empty() {
@@ -488,17 +529,32 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             a.patterns.join(" ")
         )));
     }
+    let mut inputs: HashSet<PathBuf> = found
+        .iter()
+        .filter_map(|(_, real, _)| real.clone())
+        .collect();
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
-    let mut inputs = HashSet::new();
-    for p in found.iter().chain(a.mask.as_ref()) {
-        match files::resolve(p) {
+    // Each image's mask is picked before the first write, and protected as an input is (Note SF4).
+    let images: Vec<(PathBuf, Option<PathBuf>)> = order(found)
+        .into_iter()
+        .map(|src| {
+            let mask = a.mask.clone().or_else(|| find_mask(&src));
+            (src, mask)
+        })
+        .collect();
+    let mut asked = HashSet::new();
+    for m in images.iter().filter_map(|(_, mask)| mask.as_ref()) {
+        if !asked.insert(m) {
+            continue;
+        }
+        match files::resolve(m) {
             Ok(real) => {
                 inputs.insert(real);
             }
             Err(e) => {
-                err!("{}: {e}", p.display());
+                err!("{}: {e}", m.display());
                 missed = true;
-                unread.get_or_insert(p.clone());
+                unread.get_or_insert(m.clone());
             }
         }
     }
@@ -506,7 +562,7 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut kept = vec![];
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
     let mut claims = Claims::default();
-    for src in found {
+    for (src, mask) in images {
         let stem = match files::stem_of(&src) {
             Ok(s) => s,
             Err(e) => {
@@ -526,7 +582,8 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             code = code.max(1);
             continue;
         }
-        match process(&src, stem, &a, &reg, &inputs, unread.as_deref()) {
+        let mask = mask.as_deref();
+        match process(&src, stem, mask, &a, &reg, &inputs, unread.as_deref()) {
             Ok(Done::Wrote(line)) => {
                 claims.wrote(&dest, &src);
                 out!("{line}");
@@ -1205,6 +1262,57 @@ mod tests {
         }
     }
 
+    /// The mask the command finds by itself can't be resolved, so what is there may be it (RX3).
+    #[test]
+    fn a_found_mask_that_cannot_be_resolved_stops_replacing() {
+        let d = tempfile::tempdir().unwrap();
+        let a = foo_run(d.path(), true);
+        let dest = d.path().join("out").join("foo_p.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"theirs").unwrap();
+        files::hook::gone(&d.path().join("foo_matid.png"), 1);
+        let (code, _) = collect(a).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!(code, 1);
+    }
+
+    /// The spellings, their real paths and their outputs in `o`, by name.
+    fn ordered(spellings: &[(&str, &str, &str)]) -> Vec<String> {
+        let spellings = spellings.iter().map(|(spelling, real, output)| {
+            let output = Path::new("o").join(output);
+            (PathBuf::from(spelling), Some(PathBuf::from(real)), output)
+        });
+        let got = order(spellings.collect());
+        got.iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// Note SF1. A spelling that is dropped moves its image forward only where it led to the same output.
+    #[test]
+    fn the_order_of_the_images() {
+        let plain = [
+            ("b.png", "1", "b"),
+            ("c.png", "2", "c"),
+            ("a.png", "3", "a"),
+        ];
+        assert_eq!(ordered(&plain), ["a.png", "b.png", "c.png"]);
+        // `a` is a junction to `z`: `a/rock.png` had the output before it was dropped.
+        let junction = [
+            ("z/rock.png", "z", "rock"),
+            ("b/rock.png", "b", "rock"),
+            ("a/rock.png", "z", "rock"),
+        ];
+        assert_eq!(ordered(&junction), ["z/rock.png", "b/rock.png"]);
+        // `a/leaf.png` is a link to `z/rock.png`: it never competed for `o/rock`.
+        let link = [
+            ("b/rock.png", "b", "rock"),
+            ("z/rock.png", "z", "rock"),
+            ("a/leaf.png", "z", "leaf"),
+        ];
+        assert_eq!(ordered(&link), ["b/rock.png", "z/rock.png"]);
+    }
+
     /// Catches a guard that takes an output it can't resolve for no input.
     #[test]
     fn an_output_that_cannot_be_resolved_is_not_replaced() {
@@ -1259,8 +1367,7 @@ mod tests {
     /// What `pattern` finds below `root`, and the number of folder listings it took.
     fn found_by(root: &Path, pattern: &str, recursive: bool) -> (BTreeSet<PathBuf>, usize) {
         files::hook::LISTED.with_borrow_mut(Vec::clear);
-        let mut found = BTreeSet::new();
-        expand(&root.join(pattern).to_string_lossy(), recursive, &mut found);
+        let (found, _) = expand(&root.join(pattern).to_string_lossy(), recursive);
         (found, files::hook::LISTED.with_borrow(Vec::len))
     }
 

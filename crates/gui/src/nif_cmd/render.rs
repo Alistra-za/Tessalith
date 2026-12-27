@@ -1,6 +1,7 @@
 //! `render`: pictures of NIFs by the app's own renderer, lit so that a material shows how it reflects (Note KJ).
 use super::files::{collect, Input};
 use super::out::{kept, no_clash, real_output, usage, write, Looked, WriteTo};
+use super::pose::Posed;
 use super::rows::{Done, PictureRow, Row, SetState, Usage};
 use super::sources::Sources;
 use super::{guarded, Lookup, Tally};
@@ -24,6 +25,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Words are checked before anything is drawn.
@@ -35,7 +37,10 @@ pub struct RenderRequest {
     pub look_at: Option<String>,
     /// The mesh as this clip of its own has it: an opening door.
     pub clip: Option<String>,
-    /// The times in the clip, seconds; none for its start.
+    /// The mesh as this animation file has the bones of `skeleton`, both .hkx. On disk, in an archive, or by game path.
+    pub pose: Option<PathBuf>,
+    pub skeleton: Option<PathBuf>,
+    /// The times in the clip or the pose, seconds; none for its start.
     pub at: Vec<f32>,
     /// All files are one model.
     pub together: bool,
@@ -198,8 +203,18 @@ fn plan(req: &RenderRequest) -> Result<Plan, Usage> {
         }
         views.push(v);
     }
-    if req.clip.is_none() && !req.at.is_empty() {
-        return usage("--at is a time in a clip: name it with --clip".to_string());
+    if req.clip.is_some() && req.pose.is_some() {
+        return usage("--clip and --pose are two ways to move the mesh: name one of them".into());
+    }
+    match (&req.pose, &req.skeleton) {
+        (Some(_), None) => {
+            return usage("--pose needs --skeleton, the skeleton.hkx that the clip moves".into())
+        }
+        (None, Some(_)) => return usage("--skeleton is for --pose".into()),
+        _ => {}
+    }
+    if req.clip.is_none() && req.pose.is_none() && !req.at.is_empty() {
+        return usage("--at is a time in a clip: name it with --clip or --pose".into());
     }
     let mut at: Vec<Option<f32>> = vec![];
     for t in &req.at {
@@ -354,10 +369,18 @@ fn in_reach(mut points: impl Iterator<Item = [f32; 3]>) -> bool {
     points.all(|p| p.iter().all(|v| v.abs() < 1e15))
 }
 
+/// What moves the nodes of a file.
+enum By {
+    /// A clip of its own.
+    Clip(Motion),
+    /// An animation file, and which node goes with which of its bones.
+    Pose(Rc<Posed>, Vec<(u32, usize)>),
+}
+
 /// What the asked clip does to one of the files.
 struct Moves {
     rig: Rig,
-    motion: Motion,
+    by: By,
     /// The numbers of the shapes: in the file, in the model.
     ids: HashMap<ShapeId, ShapeId>,
     /// The materials outside the clip, and what the clip does to them.
@@ -366,12 +389,23 @@ struct Moves {
 
 impl Moves {
     fn places(&self, t: f32) -> Vec<Place> {
-        let pose = self.motion.pose(&self.rig.graph, t);
+        let pose = match &self.by {
+            By::Clip(m) => m.pose(&self.rig.graph, t),
+            By::Pose(p, nodes) => p.pose(&self.rig.graph, nodes, t),
+        };
         let mut places = self.rig.places(&pose);
         for p in &mut places {
             p.id = self.ids[&p.id];
         }
         places
+    }
+
+    /// The first and the last second.
+    fn range(&self) -> [f32; 2] {
+        match &self.by {
+            By::Clip(m) => [m.start, m.stop],
+            By::Pose(p, _) => [0.0, p.stop()],
+        }
     }
 }
 
@@ -420,6 +454,7 @@ fn read(
     effects: bool,
     collision: Option<&str>,
     clip: Option<&str>,
+    posed: Option<&Rc<Posed>>,
 ) -> Result<Model, String> {
     let only = collision == Some("only");
     let mut model = ParsedNif {
@@ -504,9 +539,31 @@ fn read(
             moves.push(Moves {
                 looks: looks.collect(),
                 rig,
-                motion,
+                by: By::Clip(motion),
                 ids: ids.clone(),
             });
+        } else if let Some(posed) = posed {
+            let rig = whole.as_ref().map(|(h, _)| (h, Rig::new(h, &bytes, &p)));
+            let on = rig.map(|(h, rig)| {
+                let on = posed.follow(h, &bytes, &rig.graph, rig.bones());
+                (on, rig)
+            });
+            match on.filter(|((nodes, _), _)| !nodes.is_empty()) {
+                Some(((nodes, notes), rig)) => {
+                    p.warnings.extend(notes);
+                    p.warnings.extend(rig.notes.iter().cloned());
+                    moves.push(Moves {
+                        looks: vec![],
+                        rig,
+                        by: By::Pose(posed.clone(), nodes),
+                        ids: ids.clone(),
+                    });
+                }
+                None => p.warnings.push(format!(
+                    "it has none of the bones of {} and stays as it is",
+                    posed.skeleton
+                )),
+            }
         } else if let Some(name) = clip {
             let own = whole.iter().flat_map(|(_, m)| &m.sequences);
             for n in own.filter_map(|s| s.name.as_deref()) {
@@ -547,6 +604,9 @@ fn read(
             }
         });
     }
+    if let Some(posed) = posed.filter(|_| moves.is_empty()) {
+        return Err(format!("none of the bones of {} is in it", posed.skeleton));
+    }
     Ok(Model {
         parsed: model,
         moves,
@@ -566,7 +626,7 @@ fn sweep<'a>(
 ) -> Result<[Option<Sphere>; 2], String> {
     let mut all: Vec<Place> = vec![];
     for m in &model.moves {
-        let (start, stop) = (m.motion.start, m.motion.stop);
+        let [start, stop] = m.range();
         let step = |i: usize| start + (stop - start) * i as f32 / (SWEEP - 1) as f32;
         let times = (0..SWEEP).map(step).chain(at.iter().flatten().copied());
         all.extend(times.filter(|t| t.is_finite()).flat_map(|t| m.places(t)));
@@ -638,7 +698,7 @@ impl Loaded {
         let Some(first) = self.moves.first() else {
             return Ok(None);
         };
-        let start = Some(first.motion.start).filter(|t| t.is_finite());
+        let start = Some(first.range()[0]).filter(|t| t.is_finite());
         let t = at.or(start).unwrap_or(0.0);
         let places: Vec<Place> = self.moves.iter().flat_map(|m| m.places(t)).collect();
         r.set_places(&places);
@@ -667,9 +727,10 @@ fn load(
     textures: &Sources,
     req: &RenderRequest,
     plan: &Plan,
+    posed: Option<&Rc<Posed>>,
 ) -> Result<Loaded, String> {
-    let collision = plan.collision;
-    let whole = read(files, !req.no_effects, collision, req.clip.as_deref())?;
+    let clip = req.clip.as_deref();
+    let whole = read(files, !req.no_effects, plan.collision, clip, posed)?;
     let unread = RefCell::new(vec![]);
     let rep = stage
         .r
@@ -677,7 +738,8 @@ fn load(
     let mut problems = rep.errors;
     problems.extend(rep.compile_errors);
     problems.extend(unread.into_inner());
-    let mut notes = rep.warnings;
+    let mut notes = posed.map(|p| p.notes.clone()).unwrap_or_default();
+    notes.extend(rep.warnings);
     notes.extend(stage.r.take_late_warnings());
     failed(&stage.r, &mut problems);
     let why = problems.iter().chain(&notes).next().cloned();
@@ -784,6 +846,12 @@ pub fn render(
     let plan = plan(req)?;
     let textures = Sources::new(&req.lookup)?;
     let (files, unread) = collect(inputs, recursive, &textures)?;
+    let posed = req.pose.as_deref().zip(req.skeleton.as_deref());
+    let posed = posed.map(|(clip, tree)| Posed::load([clip, tree], &plan.at, &textures));
+    let posed = posed.transpose()?.map(Rc::new);
+    let moved_by = req.pose.as_deref().and_then(Path::file_stem);
+    let moved_by = moved_by.map(|n| n.to_string_lossy().into_owned());
+    let moved_by = moved_by.as_deref().or(req.clip.as_deref());
     let out = real_output(&to.out, inputs)?;
     let jobs: Vec<&[Input]> = match req.together {
         // A folder that can't be read may hold a part of the model.
@@ -795,7 +863,7 @@ pub fn render(
         .iter()
         .flat_map(|job| plan.pictures().map(|(v, at)| (&job[0], v, at)))
         .map(|(f, v, at)| Input {
-            rel: picture_of(f, v, req.clip.as_deref(), at),
+            rel: picture_of(f, v, moved_by, at),
             ..f.clone()
         })
         .collect();
@@ -817,6 +885,7 @@ pub fn render(
             pictures,
             plan: &plan,
             textures: &textures,
+            posed: posed.as_ref(),
             req,
             to,
             out: &out,
@@ -848,6 +917,7 @@ struct Job<'a> {
     pictures: &'a [Input],
     plan: &'a Plan,
     textures: &'a Sources,
+    posed: Option<&'a Rc<Posed>>,
     req: &'a RenderRequest,
     to: &'a WriteTo,
     out: &'a Path,
@@ -896,7 +966,9 @@ impl Job<'_> {
                 let l = match &loaded {
                     Some(l) => l,
                     None => {
-                        loaded.insert(load(stage, self.files, self.textures, self.req, self.plan)?)
+                        let (req, plan) = (self.req, self.plan);
+                        let new = load(stage, self.files, self.textures, req, plan, self.posed)?;
+                        loaded.insert(new)
                     }
                 };
                 r.problems.clone_from(&l.problems);

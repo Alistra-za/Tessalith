@@ -58,6 +58,12 @@ pub struct Claims {
     kept: HashMap<String, (PathBuf, NotWritten)>,
 }
 
+/// Whether two output paths are one to the claims.
+pub fn same_output(a: &Path, b: &Path) -> bool {
+    let a: Vec<String> = keys(a).collect();
+    keys(b).any(|key| a.contains(&key))
+}
+
 /// The keys of an output path: its text, and with the links and short names on the way resolved, as far as its folders
 /// are there (one can go while the run writes). A link at `dest` itself is not followed, because a write there never
 /// reaches its target.

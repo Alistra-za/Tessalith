@@ -279,26 +279,32 @@ fn state_name(state: FileState) -> &'static str {
 /// The word for a planned file, and why it is not simply written.
 fn plan_state(state: &OutputState) -> (&'static str, String) {
     match state {
-        OutputState::WillWrite { exists: false } => ("to create", String::new()),
-        OutputState::WillWrite { exists: true } => ("to replace", String::new()),
-        OutputState::Current => ("up to date", String::new()),
+        OutputState::WillWrite { exists: false } => (TO_CREATE, String::new()),
+        OutputState::WillWrite { exists: true } => (TO_REPLACE, String::new()),
+        OutputState::Current => (UP_TO_DATE, String::new()),
         OutputState::DecidedByRun(why) => (BY_RUN, why.clone()),
-        OutputState::Kept(why) => ("kept", why.clone()),
+        OutputState::Kept(why) => (KEPT, why.clone()),
         OutputState::NotMade { code, reason, .. } => {
-            ("not made", skip_line(*code, &words(*code, reason)))
+            (NOT_MADE, skip_line(*code, &words(*code, reason)))
         }
         OutputState::Duplicate(owners) => {
             let owners = owners
                 .iter()
                 .map(|o| format!("{} ({})", o.source.display(), o.set));
             let owners = Vec::from_iter(owners).join(" and ");
-            ("not made", format!("the same path as {owners}"))
+            (NOT_MADE, format!("the same path as {owners}"))
         }
-        OutputState::Failed(why) => ("failing", why.clone()),
+        OutputState::Failed(why) => (FAILING, why.clone()),
     }
 }
 
 const BY_RUN: &str = "decided by the run";
+const TO_CREATE: &str = "to create";
+const TO_REPLACE: &str = "to replace";
+const UP_TO_DATE: &str = "up to date";
+const KEPT: &str = "kept";
+const NOT_MADE: &str = "not made";
+const FAILING: &str = "failing";
 
 /// `DDS 3 to create, 1 kept; PGPatcher 1 to create`, the states in the order of `states`.
 fn tally(files: &[(FileKind, &str)], states: &[&str]) -> String {
@@ -525,7 +531,7 @@ fn why(r: &ExportResult) -> Option<String> {
     };
     if r.dry_run {
         let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state).0));
-        for state in ["kept", "not made", "failing"] {
+        for state in [KEPT, NOT_MADE, FAILING] {
             let n = states.iter().filter(|s| **s == state).count();
             count(n, "file", &format!(" {state}"));
         }
@@ -689,18 +695,18 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
         })
     };
     const DONE: [(&str, &str); 3] = [
-        ("To create", "to create"),
-        ("To replace", "to replace"),
-        ("Up to date", "up to date"),
+        ("To create", TO_CREATE),
+        ("To replace", TO_REPLACE),
+        ("Up to date", UP_TO_DATE),
     ];
     if a.verbose {
         for (title, state) in DONE {
             t.list(title, of(state), "");
         }
     }
-    t.list("Would be kept", of("kept"), hint);
-    t.list("Would not be made", of("not made"), "");
-    t.list("Would fail", of("failing"), "");
+    t.list("Would be kept", of(KEPT), hint);
+    t.list("Would not be made", of(NOT_MADE), "");
+    t.list("Would fail", of(FAILING), "");
     t.list(
         "Decided by the run",
         of(BY_RUN),
@@ -720,7 +726,7 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
     let rows = failed.map(|e| format!("{}: {}", e.set, why(e)));
     t.list("Sets without a PGPatcher entry", rows, "");
     let states = DONE.map(|(_, state)| state).into_iter();
-    let states = states.chain([BY_RUN, "kept", "not made", "failing"]);
+    let states = states.chain([BY_RUN, KEPT, NOT_MADE, FAILING]);
     let count = Vec::from_iter(files.iter().map(|(f, (s, _))| (f.kind, *s)));
     let count = match count.is_empty() {
         true => "no files".to_string(),

@@ -485,6 +485,24 @@ fn a_move_that_changes_nothing_on_screen_is_refused() {
     assert_eq!(ids(&m), s(&["g/a", "g/b", "g/c", "g/d", "g/e"]));
 }
 
+/// Note RN1: a group's later member moved outside its block is refused.
+#[test]
+fn a_later_member_moved_outside_its_block_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = five(d.path());
+    new_group(&mut m, "Armor", &["g/b", "g/c", "g/d"]);
+    let (steps, doc) = (m.history.undo.len(), text(&m));
+    for (id, to) in [("g/c", 0), ("g/c", 4), ("g/d", 0)] {
+        assert!(!m.reorder_set(id, to), "{id} to {to}");
+        assert!(!m.busy(), "no re-plan");
+        assert_eq!((m.history.undo.len(), text(&m)), (steps, doc.clone()));
+        assert_eq!(ids(&m), s(&["g/a", "g/b", "g/c", "g/d", "g/e"]));
+    }
+    // Inside the block it still moves.
+    assert!(m.reorder_set("g/d", 1));
+    assert_eq!(ids(&m), s(&["g/a", "g/d", "g/b", "g/c", "g/e"]));
+}
+
 #[test]
 fn reordering_never_changes_membership() {
     let d = tempfile::tempdir().unwrap();
