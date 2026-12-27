@@ -2135,3 +2135,20 @@ fn a_link_in_an_also_folder_into_the_target_mod_writes_nothing_there() {
         }
     }
 }
+
+/// Note SJ: the manifest lies in the output root, which a junction can lead into the target mod while every DDS folder
+/// below it leads out again.
+#[test]
+fn an_output_root_in_the_target_mod_refuses_though_its_dds_folders_lead_out() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, target) = with_a_target(d.path());
+    link_at(d.path(), "export/textures", &target.join("textures"));
+    for (at, out) in [("textures/arch", "one"), ("textures/pbr", "two")] {
+        link_at(&target, at, &d.path().join("mods").join(out));
+    }
+    let before = crate::command_check::disk(&target);
+    export_through(&mut m);
+    idle(&mut m);
+    assert_eq!(crate::command_check::disk(&target), before, "{}", said(&m));
+    assert!(said(&m).contains("target mod"), "{}", said(&m));
+}

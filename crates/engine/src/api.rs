@@ -374,7 +374,7 @@ impl BatchRequest {
         self.export_root = moved.then_some(export);
     }
 
-    /// Asks `folder_guard` about the folder of each of `outputs`, once each.
+    /// Asks `folder_guard` about the output root and the folder of each of `outputs`.
     pub(crate) fn guard_folders<'a>(
         &self,
         outputs: impl Iterator<Item = &'a Path>,
@@ -383,7 +383,9 @@ impl BatchRequest {
             return Ok(());
         };
         let folders: BTreeSet<&Path> = outputs.filter_map(Path::parent).collect();
-        let mut asked = folders.into_iter().map(|folder| guard.ask(folder));
+        // The manifest and its folder are made in the output root, also by a run with no job.
+        let folders = [self.output_root.as_path()].into_iter().chain(folders);
+        let mut asked = folders.map(|folder| guard.ask(folder));
         asked.try_for_each(|a| a).map_err(EngineError::Usage)
     }
 
@@ -7533,6 +7535,15 @@ mod tests {
             "profiling an empty candidate must leave it to the planner"
         );
         assert!(recorder.report("empty", vec![]).inputs.is_empty());
+    }
+
+    /// Note SJ: the manifest and its folder are made in the output root, also by a run with no job.
+    #[test]
+    fn the_output_root_is_asked_without_any_output() {
+        let mut req = BatchRequest::new(vec![], PathBuf::from("out"), Target::Vanilla);
+        req.folder_guard = Some(FolderGuard::new(|f| Err(f.display().to_string())));
+        let e = req.guard_folders(std::iter::empty()).unwrap_err();
+        assert!(e.to_string().contains("out"), "{e}");
     }
 
     /// DECISIONS DS7: admission counts a cube DDS as the 6w x h strip it loads as, in both header forms.
