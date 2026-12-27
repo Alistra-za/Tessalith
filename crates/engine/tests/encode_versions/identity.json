@@ -665,9 +665,9 @@
     "width": 16
   },
   "textures/pbr/rock_n.dds": {
-    "format": "Bc7 { srgb: false }",
+    "format": "Bc5",
     "height": 16,
-    "payload_sha256@avx2": "139ccf4f0ed70ba4371c1f48b8dc65ba57f9a7a146eaf0b64a796519264dab47",
+    "payload_sha256": "4ad6b3c0f0872d08e31b5ee56f5aac31b8da0106b1c9f144ec1eb66f6485ca4e",
     "subtype": "pbr_normal",
     "width": 16
   },
@@ -686,9 +686,9 @@
     "width": 32
   },
   "textures/rnm/iron_n.dds": {
-    "format": "Bc7 { srgb: false }",
+    "format": "Bc5",
     "height": 32,
-    "payload_sha256@avx2": "07c8fe7460a326996db3a1266b406efa409491c90d3f521414298b8ea95b7216",
+    "payload_sha256": "bcd2d1c0a665e6de2486b285bc8f9ef33b9bc963ae5c7d111ffa8ab2cc1309d9",
     "subtype": "pbr_normal",
     "width": 32
   },

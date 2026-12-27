@@ -118,7 +118,8 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
         // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
         // (Note NZ1).
-        Subtype::PbrNormal => "3.5.0",
+        // 3.7: BC5 is its default under cs where the set's shader rebuilds Z (Note SG).
+        Subtype::PbrNormal => "3.7.0",
     }
 }
 
@@ -1150,14 +1151,21 @@ mod tests {
 
     /// Note PB2: 3.6 moves no mark. 3.7 moves the four types that bake a normal's variance (Note PS2), and
     /// `hair_normal_flow` is new in it (Note PP), and the two of menu and sky art, which has no mips (Note RM1); every
-    /// other sub-type stays on 3.5.0. The RDO ID is separate: 3.7 moves it, so an RDO output of 3.6 is an older encode.
+    /// other sub-type stays on 3.5.0, but `pbr_normal`, whose default 3.7 moves (Note SG). The RDO ID is separate: 3.7 moves it, so an RDO output of 3.6 is an older encode.
     #[test]
     fn the_baked_types_and_hair_normal_flow_are_marked_3_7_0() {
         use Subtype::*;
         for st in Subtype::ALL {
             let want = if matches!(
                 st,
-                HairNormalFlow | CoatNormal | Rmaos | SkinRfaos | ComplexMaterial | UiSky | HdrSky
+                HairNormalFlow
+                    | CoatNormal
+                    | Rmaos
+                    | SkinRfaos
+                    | ComplexMaterial
+                    | UiSky
+                    | HdrSky
+                    | PbrNormal
             ) {
                 "3.7.0"
             } else {

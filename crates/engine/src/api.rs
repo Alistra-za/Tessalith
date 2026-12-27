@@ -4298,16 +4298,20 @@ impl Engine {
             // Fuzz-1a: the other members of a set read with `f` are resolved against the copy.
             let read = member_set(set, f, &f_sets);
             let with_f = matches!(read, std::borrow::Cow::Owned(_));
-            // Notes IP1, IP2, IR, NZ: pass 1 had no pick, and BC5 or RG8 on a `pbr_normal` passes only where every set that reads
-            // the finished `_n` rebuilds Z. The owner's own pick that does not changes the resolve; a borrower's only
-            // adds the block afterwards (`block_bc5_read_beyond_owner`).
+            // Notes IP1, IP2, IR, NZ, SG: pass 1 had no pick, and a `pbr_normal`'s format depends on who reads it: BC5 is
+            // the default where the set's shader rebuilds Z, and a chosen BC5 or RG8 blocks where it does not. A borrower
+            // that does not keeps the default BC7 and only adds the block (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
-                && stores_two_channels(old.profile.format)
-                && picks
-                    .get(&old.set_key)
-                    .is_some_and(|p| !p.shader.rebuilds_bc5_normal_z());
+                && picks.get(&old.set_key).is_some_and(|p| {
+                    let rebuilds = p.shader.rebuilds_bc5_normal_z();
+                    if stores_two_channels(old.profile.format) {
+                        !rebuilds
+                    } else {
+                        rebuilds && !read_elsewhere && old.profile.format == Format::Bc7
+                    }
+                });
             // Note DV1: a chosen Advanced Skin makes the set skin (`chosen_recipe`), so its members are typed again
             // (not while its diffuse is pinned, Note DW1).
             if !picks.get(&old.set_key).is_some_and(|p| {
@@ -4350,10 +4354,11 @@ impl Engine {
                     analysis: &a,
                     info: &info,
                 };
-                let mut job = resolve_file_with(
+                let mut job = crate::policy::resolve_file_read_by(
                     &ctx,
                     &facts,
                     gras.contains(&crate::shader::gras_key(&f.game_path, &f.output)),
+                    read_elsewhere,
                 );
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
@@ -11690,8 +11695,13 @@ mod tests {
         j
     }
 
-    const A1_DEFAULT: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=default"];
-    const A1_ULTRAFAST: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=ultrafast"];
+    // BC7 is chosen: only a BC7 cell takes the direction weights (Note NL1), and BC5 is the default (Note SG).
+    const A1_DEFAULT: [&str; 3] = ["subtype=pbr_normal", "format=bc7", "encoder.effort=default"];
+    const A1_ULTRAFAST: [&str; 3] = [
+        "subtype=pbr_normal",
+        "format=bc7",
+        "encoder.effort=ultrafast",
+    ];
     /// R2-3 reaches only a `normal` with its alpha removed (Note NR12).
     const NORMAL_DEFAULT: [&str; 3] = [
         "subtype=normal",

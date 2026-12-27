@@ -119,7 +119,7 @@ fn a_pbr_normal_converts_to_bc5_and_keeps_x_and_y() {
 
     // The bake and the pack read the `_n` source, never its output (R9): the `_rmaos` bytes are the same as
     // beside a BC7 `_n`.
-    let s = convert(d.path(), "bc7", &[]);
+    let s = convert(d.path(), "bc7", &["file:**/iron_n.png.format=bc7"]);
     assert_eq!((s.converted, s.failed), (2, 0), "{s:?}");
     let (bc7_format, _) = decoded_mip0(&d.path().join("bc7/textures/pbr/iron_n.dds"));
     assert_ne!(bc7_format, format);
@@ -188,4 +188,201 @@ fn an_advanced_skin_normal_converts_to_bc5() {
     let (format, px) = decoded_mip0(&d.path().join("skin/textures/pbr/iron_n.dds"));
     assert_eq!(format, Format::Bc5.pixel_format(false));
     assert_xy_kept(d.path(), &px);
+}
+
+// Note SG: the default `pbr_normal` format under cs is BC5 where every reader rebuilds blue and nothing is lost.
+
+fn request(dir: &Path, out: &str, sets: &[&str]) -> BatchRequest {
+    let mut req = BatchRequest::new(vec![dir.join("in")], dir.join(out), Target::Cs);
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    req.validate = true;
+    req.overrides = sets.iter().map(|s| parse_set(s).unwrap()).collect();
+    req
+}
+
+fn plan_of(req: BatchRequest) -> Plan {
+    Engine::new()
+        .unwrap()
+        .plan(
+            req,
+            &Reporter::new(Arc::new(NullSink), "sg"),
+            &CancelToken::default(),
+        )
+        .unwrap()
+}
+
+/// The planned `_n` at `name`, which must not be stopped by anything.
+fn planned<'a>(plan: &'a Plan, name: &str) -> &'a engine::policy::ResolvedJob {
+    let j = plan
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with(name))
+        .unwrap_or_else(|| panic!("no job for {name}"));
+    assert_eq!(j.status, JobStatus::Ready, "{name}: {:?}", j.warnings);
+    assert_eq!(j.profile.subtype, Subtype::PbrNormal, "{name}");
+    j
+}
+
+fn source_flat(dir: &Path, rel: &str, alpha: Option<fn(u32) -> u8>) {
+    let p = dir.join("in").join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    match alpha {
+        Some(a) => ImageBuffer::from_fn(SIZE, SIZE, |x, _| Rgba([128, 128, 255, a(x)]))
+            .save(p)
+            .unwrap(),
+        None => ImageBuffer::from_fn(SIZE, SIZE, |_, _| Rgb([128u8, 128, 255]))
+            .save(p)
+            .unwrap(),
+    }
+}
+
+const IRON: &str = "textures/pbr/iron";
+const TYPED: &str = "file:**/iron_n.png.subtype=pbr_normal";
+
+#[test]
+fn the_default_is_bc5_where_the_shader_rebuilds_z() {
+    use engine::shader::Shader;
+    for shader in [
+        Shader::Pbr,
+        Shader::PbrGrass,
+        Shader::PbrLandscape,
+        Shader::AdvancedSkin,
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        source_n(d.path());
+        source_rmaos(d.path());
+        let sets: &[&str] = match shader {
+            Shader::AdvancedSkin => &[TYPED],
+            _ => &[],
+        };
+        let mut req = request(d.path(), "out", sets);
+        req.set_shaders.insert(IRON.into(), shader);
+        let plan = plan_of(req);
+        let j = planned(&plan, "iron_n.png");
+        assert_eq!(j.profile.format, Format::Bc5, "{shader:?}");
+    }
+}
+
+#[test]
+fn the_default_stays_bc7_where_bc5_would_lose_or_block_something() {
+    use engine::shader::Shader;
+    type Case = (
+        &'static str,
+        Shader,
+        Option<fn(u32) -> u8>,
+        &'static [&'static str],
+    );
+    let varying: fn(u32) -> u8 = |x| (x * 8) as u8;
+    let cases: [Case; 5] = [
+        ("reader does not rebuild", Shader::Default, None, &[TYPED]),
+        (
+            "kept alpha",
+            Shader::Pbr,
+            Some(varying),
+            &["file:**/iron_n.png.alpha.policy=data"],
+        ),
+        (
+            "keep base",
+            Shader::Pbr,
+            None,
+            &["file:**/iron_n.png.mips.normal_base=keep"],
+        ),
+        (
+            "srgb tag",
+            Shader::Pbr,
+            None,
+            &["file:**/iron_n.png.color.tag=srgb"],
+        ),
+        (
+            "chosen",
+            Shader::Pbr,
+            None,
+            &["file:**/iron_n.png.format=bc7"],
+        ),
+    ];
+    for (name, shader, alpha, sets) in cases {
+        let d = tempfile::tempdir().unwrap();
+        match alpha {
+            Some(a) => source_flat(d.path(), "textures/pbr/iron_n.png", Some(a)),
+            None => drop(source_n(d.path())),
+        }
+        source_rmaos(d.path());
+        let mut req = request(d.path(), "out", sets);
+        req.set_shaders.insert(IRON.into(), shader);
+        // Blocks BC7 too unless allowed; BC5 has no `_SRGB` form, which no `--allow` lifts.
+        req.allow.insert(engine::codes::Code::TagSrgbNonpbr);
+        let plan = plan_of(req);
+        let j = planned(&plan, "iron_n.png");
+        assert_eq!(j.profile.format, Format::Bc7, "{name}");
+    }
+    // No shader pick is no evidence: `inspect` and pass 1 keep BC7 (covered above by `Default`); a plain `normal` is
+    // another type and is not touched.
+    let d = tempfile::tempdir().unwrap();
+    source_n(d.path());
+    let mut req = request(d.path(), "out", &["file:**/iron_n.png.subtype=normal"]);
+    req.set_shaders.insert(IRON.into(), Shader::Pbr);
+    let plan = plan_of(req);
+    assert_eq!(plan.jobs[0].profile.format, Format::Bc7);
+}
+
+/// A lender `02/cloak` (PBR) and a `07/cloak` borrower whose shader reads Z directly.
+fn lent(dir: &Path, sets: &[&str]) -> BatchRequest {
+    use engine::shader::Shader;
+    source_flat(dir, "textures/pbr/02/cloak_n.png", None);
+    source_flat(dir, "textures/pbr/02/cloak_d.png", None);
+    source_flat(dir, "textures/pbr/07/cloak_d.png", None);
+    let mut req = request(dir, "out", sets);
+    req.set_shaders
+        .insert("textures/pbr/02/cloak".into(), Shader::Pbr);
+    req.set_shaders
+        .insert("textures/pbr/07/cloak".into(), Shader::Default);
+    req
+}
+
+fn borrow(req: &mut BatchRequest) {
+    req.borrowed_normal.insert(
+        "textures/pbr/07/cloak".into(),
+        "textures/pbr/02/cloak".into(),
+    );
+}
+
+#[test]
+fn a_borrower_that_reads_z_directly_turns_the_default_back_to_bc7() {
+    let d = tempfile::tempdir().unwrap();
+    let typed = ["file:**/02/cloak_n.png.subtype=pbr_normal"];
+    let mut req = lent(d.path(), &typed);
+    let plan = plan_of(req.clone());
+    assert_eq!(planned(&plan, "02/cloak_n.png").profile.format, Format::Bc5);
+    borrow(&mut req);
+    let plan = plan_of(req);
+    let n = planned(&plan, "02/cloak_n.png");
+    assert_eq!(n.profile.format, Format::Bc7);
+    assert!(n.read_by_non_pbr);
+}
+
+/// A 3.6 project's record is the default BC7 `_n`: written anew once, then up to date. A chosen BC7 is not.
+#[test]
+fn a_default_bc7_normal_is_written_anew_once() {
+    let d = tempfile::tempdir().unwrap();
+    source_n(d.path());
+    source_rmaos(d.path());
+    let run = |sets: &[&str]| {
+        let mut req = request(d.path(), "out", sets);
+        req.on_existing = engine::api::OnExisting::IfChanged;
+        req.set_shaders
+            .insert(IRON.into(), engine::shader::Shader::Pbr);
+        let engine = Engine::new().unwrap();
+        let sink = || Reporter::new(Arc::new(NullSink), "sg");
+        let plan = engine.plan(req, &sink(), &CancelToken::default()).unwrap();
+        let s = engine.run(plan, &sink(), &CancelToken::default()).unwrap();
+        assert_eq!(s.failed, 0, "{s:?}");
+        s.converted
+    };
+    // The 3.6 default profile is today's chosen BC7.
+    let old = ["file:**/iron_n.png.format=bc7"];
+    assert_eq!(run(&old), 2);
+    assert_eq!(run(&old), 0, "a chosen BC7 stays");
+    assert_eq!(run(&[]), 1, "the default is written anew");
+    assert_eq!(run(&[]), 0, "and is then up to date");
 }

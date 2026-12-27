@@ -4075,10 +4075,7 @@ fn a_bc5_pbr_n_leaves_the_vanilla_n_bc7_with_its_specular_alpha() {
         (pbr, van)
     };
     let (own, base) = van_n(&[]);
-    assert_eq!(
-        read_dds(&own).unwrap().format,
-        DdsPixelFormat::Bc7 { srgb: false }
-    );
+    assert_eq!(read_dds(&own).unwrap().format, DdsPixelFormat::Bc5);
     let (own, van) = van_n(&["file:**/steel_n.png.format=bc5"]);
     assert_eq!(read_dds(&own).unwrap().format, DdsPixelFormat::Bc5);
     assert_eq!(

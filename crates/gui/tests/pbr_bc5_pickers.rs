@@ -801,6 +801,9 @@ fn a_pbr_normal_lent_to_a_default_set_offers_no_bc5() {
             let mut m = model(d.path(), None, false);
             lend_to(&mut m, shader, true);
             assert_eq!(borrowed(&m).as_deref(), Some(N), "{shader:?}");
+            // BC7 is chosen: a current BC5 stays listed, and BC5 is the default where Z is rebuilt (Note SG).
+            m.set_format(N, Format::Bc7, ColorTag::Unorm);
+            idle_long(&mut m);
             let j = m.item(N).unwrap().job.as_ref().unwrap();
             assert_eq!(j.profile.format, Format::Bc7, "{shader:?}");
             (d, m)
@@ -812,7 +815,8 @@ fn a_pbr_normal_lent_to_a_default_set_offers_no_bc5() {
         let (_d, mut m) = lent();
         m.set_format(N, Format::Bc5, ColorTag::Unorm);
         idle_long(&mut m);
-        assert_eq!(file(&m, N, "format").is_some(), offers, "write, {shader:?}");
+        let wrote_bc5 = file(&m, N, "format") == Some(json!("bc5"));
+        assert_eq!(wrote_bc5, offers, "write, {shader:?}");
     }
 }
 

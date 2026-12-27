@@ -98,6 +98,11 @@ const NEW_ENTRIES: &[&str] = &["arch\\leaf.dds"];
 fn a_skyrim_shaped_project_keeps_its_output() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skyrim_shaped(d.path());
+    // The pin holds BC7 `_n` bytes, and BC5 is the PBR default (Note SG).
+    for n in ["arch/wall_n.png", "arch/leaf_n.png"] {
+        m.set_field(n, "format", serde_json::json!("bc7"));
+        idle(&mut m);
+    }
     export_through(&mut m);
     idle(&mut m);
     let mut got = collect(&m);
