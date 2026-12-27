@@ -1,7 +1,7 @@
 //! `sdc png`: the picture in a DDS as a PNG, or as an EXR for a float format, to check a DDS by eye (Note RK).
 use crate::args::{ChannelsArg, PngArgs};
 use crate::dilate::{encode_start, folder_at, kept_at, write_output};
-use crate::files::{below, encode_png, expand, expand_glob, glob_shape, stem_of};
+use crate::files::{below, climbs, encode_png, expand, resolve, stem_of};
 use crate::not_written::{Claims, OVERWRITE_HINT};
 use crate::verbs::format_name;
 use engine::api::EngineError;
@@ -236,21 +236,22 @@ fn write(
     channel: Option<char>,
     overwrite: bool,
     inputs: &HashSet<PathBuf>,
+    unread: Option<&Path>,
 ) -> Result<Option<NotWritten>, (i32, String)> {
-    if let Some(nw) = kept_at(src, dest, overwrite, inputs)? {
+    if let Some(nw) = kept_at(src, dest, overwrite, inputs, unread)? {
         return Ok(Some(nw));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4).
     let first = publish::observe(dest);
     encode_start();
     let bytes = encode(pic, channel).map_err(|e| (3, format!("{}: {e}", dest.display())))?;
-    write_output(dest, &bytes, overwrite, first).map_err(|e| (3, e))
+    write_output(dest, &bytes, overwrite, unread.is_some(), first).map_err(|e| (3, e))
 }
 
-/// Exit codes: 0 every image written; 1 some image was not (a pattern without a DDS, a DDS that cannot be read or lacks
-/// the level, one in a project without `--out`, an unsafe output path, an output another input holds, that is an input
-/// or that is there already); 2 a usage error, including patterns that match no DDS at all; 3 a write failed. Files
-/// kept are listed after the run.
+/// Exit codes: 0 every image written; 1 some image was not (a pattern without a DDS, a folder that cannot be listed, a
+/// DDS that cannot be read or lacks the level, one in a project without `--out`, an unsafe output path, an output
+/// another input holds, that is an input or that is there already); 2 a usage error, including patterns that match no
+/// DDS at all; 3 a write failed. Files kept are listed after the run.
 pub fn run(a: PngArgs) -> Result<i32, EngineError> {
     let (code, kept) = collect(&a)?;
     crate::not_written::print(&kept, OVERWRITE_HINT);
@@ -264,23 +265,32 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut inputs: HashSet<PathBuf> = HashSet::new();
     let (mut code, mut refused) = (0, false);
+    let mut unread = None;
     for p in &a.patterns {
-        let (root, files) = match glob_shape(p) {
-            (_, true) => {
-                err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
-                code = 1;
-                refused = true;
-                continue;
-            }
-            (true, _) => expand_glob(p, a.recursive, &is_dds),
-            _ => expand(p, a.recursive, &is_dds),
-        };
+        if climbs(p) {
+            err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
+            code = 1;
+            refused = true;
+            continue;
+        }
+        let (root, files, unlisted) = expand(p, a.recursive, &|_, _| true, &is_dds);
+        for (dir, error) in unlisted {
+            err!("{}: {error}", dir.display());
+            code = 1;
+            unread.get_or_insert(dir);
+        }
         if files.is_empty() {
             err!("{p}: no DDS file matches");
             code = 1;
         }
         for f in files {
-            if inputs.insert(std::fs::canonicalize(&f).unwrap_or_else(|_| f.clone())) {
+            let real = resolve(&f).unwrap_or_else(|e| {
+                err!("{}: {e}", f.display());
+                code = 1;
+                unread.get_or_insert(f.clone());
+                f.clone()
+            });
+            if inputs.insert(real) {
                 found.insert(f, root.clone());
             }
         }
@@ -356,7 +366,15 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                 code = code.max(1);
                 continue;
             }
-            match write(src, &dest, &pic, channel, a.overwrite, &inputs) {
+            match write(
+                src,
+                &dest,
+                &pic,
+                channel,
+                a.overwrite,
+                &inputs,
+                unread.as_deref(),
+            ) {
                 Ok(None) => {
                     claims.wrote(&dest, src);
                     out!(
@@ -399,6 +417,7 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
 mod tests {
     use super::*;
     use crate::dilate::on_encode_start;
+    use crate::files::hook;
     use engine::config::Format;
     use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
     use engine::publish::NotWrittenReason;
@@ -428,6 +447,37 @@ mod tests {
             out: Some(root.join("out")),
             overwrite,
         }
+    }
+
+    /// Catches a run that goes on replacing files when it can't tell which file an input is.
+    #[test]
+    fn an_input_that_cannot_be_resolved_stops_replacing() {
+        let d = tempfile::tempdir().unwrap();
+        let a = rocks(d.path(), &["a/rock"], true);
+        let dest = d.path().join("out").join("rock.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"theirs").unwrap();
+        hook::gone(Path::new(&a.patterns[0]), 1);
+        let (code, _) = collect(&a).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!(code, 1);
+    }
+
+    /// The file turns up after the look whether it is there. Catches `--overwrite` reaching the write of a run that could
+    /// not read a folder.
+    #[test]
+    fn a_file_that_turns_up_once_a_folder_cannot_be_read_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = rocks(d.path(), &["a/rock"], true);
+        let (dest, tex) = (d.path().join("out").join("rock.png"), d.path().join("tex"));
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&tex).unwrap();
+        a.patterns.push(tex.to_string_lossy().into_owned());
+        hook::CUT.set(Some((tex, 0)));
+        hook::turns_up(&dest);
+        let (code, kept) = collect(&a).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!((code, kept.len()), (1, 1));
     }
 
     /// Catches a destination observed after the encode: `--overwrite` would then replace a file that changed since.
