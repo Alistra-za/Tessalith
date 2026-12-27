@@ -4042,6 +4042,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
 
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for pictures of meshes from the command line, because agents kept writing their own render programs, and one of them drew metal without reflections. A function like the other NIF commands (Notes KB to KD), called by nothing yet. The details are agent rulings; the studio made in code is the owner's choice over an HDRI in the exe.
+
+
 ## Note RE - An output that only got a new name is copied from its old file (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RF, 2026-12-25)
@@ -4116,3 +4120,23 @@ ARCHIVED (wording before the edit; superseded in part by Note KX, 2026-12-26)
 - **KW5 `collision` makes a box, sphere, capsule or hull** around a render shape at or below a node, or around points of an npz (`<name>_v`; without `<name>_world` in the space of the node). Two to five shapes become a list, which has the material of the first, as most of the game's; more need a search tree, which isn't made yet. The use (`static`, `clutter`, `weapon`, `animated`) sets all values of the body to those most of the game's bodies of that use have; mass is 10 unless given, inertia, centre and penetration depth follow from the shape.
 - **KW9 Export this NIF waits while `sdc-project.toml` can't be used,** as while `sdc.toml` can't (Note PV): the file may name the export folder. Asked for by the main team beside their stop of the texture exports.
 - Left out: triggers and water, ragdolls and constraints, collision for skinned bodies, automatic convex parts. Collision from a whole mesh is the next step.
+
+## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.
+
+## Note KR - NIF commands: export to npz, and colours back from one (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye data; positions, normals, UVs and weights are work for a 3D editor. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+## Note KT - NIF commands: a new file, a new node, the order of children (2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+Agent rulings within the owner's approval of the plans. Functions like the other NIF commands, called by nothing yet.
+
+## Note KV - NIF commands: clips as text, and back (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet. Functions like the other NIF commands, called by nothing yet.
