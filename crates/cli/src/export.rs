@@ -743,20 +743,16 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
 /// What the window notes of each PGPatcher file it is done with, one that needed no change included.
 const JSON_WRITTEN: &str = "PGPatcher JSON written: ";
 
-/// Whether the note gives `why` as its reason: behind its colon or in its brackets, and not in a name, that of the export
-/// folder `folder` included.
-fn gives(note: &str, why: &str, folder: &str) -> bool {
-    let named = |at: usize| {
-        let mut all = note.match_indices(folder);
-        all.any(|(from, _)| from <= at && at + why.len() <= from + folder.len())
-    };
+/// Whether the note gives `why` as its reason, where a note has one: behind a colon, up to its end or a "; ", or in the
+/// brackets it ends with. Anywhere else it is part of a name, of a folder too.
+fn gives(note: &str, why: &str) -> bool {
     let reason = |(at, _): (usize, &str)| {
-        if named(at) {
-            return false;
-        }
         let (before, after) = (&note[..at], &note[at + why.len()..]);
-        (before.is_empty() || before.ends_with(": ") || before.ends_with('('))
-            && (after.is_empty() || after.starts_with([')', ';']))
+        if before.ends_with('(') {
+            return after == ")";
+        }
+        (before.is_empty() || before.ends_with(": "))
+            && (after.is_empty() || after.starts_with("; "))
     };
     !why.is_empty() && note.match_indices(why).any(reason)
 }
@@ -798,7 +794,6 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
         let files = plural(s.copied as usize, "Vanilla file");
         count = format!("{files} copied from the PBR folder");
     }
-    let folder = out_folder(r).display().to_string();
     let told = |n: &str| {
         let left = n.strip_suffix(NOT_WRITTEN);
         // Any file can be named here, so nothing but the name counts.
@@ -810,7 +805,7 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
             || copy.is_some_and(|(_, to)| copies.contains(to))
             || (n.split_once(" written: ")).is_some_and(|(what, _)| what.ends_with(" JSON"))
             || (also.is_some() && n.starts_with("Also export cancelled "))
-            || whys.iter().any(|why| gives(n, why, &folder))
+            || whys.iter().any(|why| gives(n, why))
     };
     all.extend(notes.filter(|n| !told(n)).map(say));
     all
@@ -2075,6 +2070,29 @@ mod tests {
         let r = ExportResult {
             exit_code: 1,
             roots: vec![out],
+            files: vec![kept.because(WHY)],
+            notes: vec![note.clone()],
+            ..ran(plain(nine()))
+        };
+        let t = said(&[], &events(), &r);
+        assert!(t.contains(&note), "{t}");
+    }
+
+    /// D354, an Also export: the PBR folder itself is named like the reason, below the folder the lists are shown from.
+    #[test]
+    fn an_also_folder_named_like_a_reason_keeps_the_notes_about_its_files() {
+        const WHY: &str = "changed since Tessalith wrote it";
+        let pbr = Path::new(OUT).join(format!("PBR ({WHY})"));
+        let kept = FileOutcome::new(FileKind::Dds, None, &pbr.join("a.dds"), FileState::Kept);
+        let json = pbr.join("PBRNIFPatcher");
+        let note = format!(
+            "{}: the PGPatcher JSON is now {}; the old file was left in place and PGPatcher still reads it",
+            json.join("old.json").display(),
+            json.join("new.json").display()
+        );
+        let r = ExportResult {
+            exit_code: 1,
+            roots: vec![pbr, Path::new(OUT).join("Vanilla")],
             files: vec![kept.because(WHY)],
             notes: vec![note.clone()],
             ..ran(plain(nine()))
