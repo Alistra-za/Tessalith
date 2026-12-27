@@ -8,7 +8,8 @@ use engine::config::{Category, Subtype, Target};
 use engine::presets::{AlphaContent, PresetRegistry};
 use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 /// How an input's texels are filled.
@@ -464,9 +465,11 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
 }
 
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
-    // Each real file once, by the spelling of the first pattern that names it (as RK5).
-    let mut found = BTreeSet::new();
-    let mut inputs = HashSet::new();
+    // Each real file once, processed under the spelling of the first pattern that names it (as RK5) but in the place of
+    // its first spelling in sorted order, which decides who writes a shared output (Note SF1).
+    let mut found: Vec<(PathBuf, PathBuf)> = vec![];
+    let mut spelled = HashSet::new();
+    let mut real_at: HashMap<PathBuf, usize> = HashMap::new();
     let mut missed = false;
     let mut unread = None;
     for p in &a.patterns {
@@ -481,20 +484,27 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             missed = true;
         }
         for f in files {
-            if found.contains(&f) {
+            if !spelled.insert(f.clone()) {
                 continue;
             }
             match files::resolve(&f) {
-                Ok(real) => {
-                    if inputs.insert(real) {
-                        found.insert(f);
+                Ok(real) => match real_at.entry(real) {
+                    Entry::Occupied(at) => {
+                        let place: &mut PathBuf = &mut found[*at.get()].0;
+                        if f < *place {
+                            *place = f;
+                        }
                     }
-                }
+                    Entry::Vacant(at) => {
+                        at.insert(found.len());
+                        found.push((f.clone(), f));
+                    }
+                },
                 Err(e) => {
                     err!("{}: {e}", f.display());
                     missed = true;
                     unread.get_or_insert(f.clone());
-                    found.insert(f);
+                    found.push((f.clone(), f));
                 }
             }
         }
@@ -506,6 +516,8 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             a.patterns.join(" ")
         )));
     }
+    found.sort();
+    let mut inputs: HashSet<PathBuf> = real_at.into_keys().collect();
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
     if let Some(m) = &a.mask {
         match files::resolve(m) {
@@ -523,7 +535,7 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut kept = vec![];
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
     let mut claims = Claims::default();
-    for src in found {
+    for (_, src) in found {
         let stem = match files::stem_of(&src) {
             Ok(s) => s,
             Err(e) => {

@@ -976,6 +976,36 @@ fn an_image_named_under_two_spellings_is_one_input() {
     assert!(out.starts_with(r"wrote dilated\rock_d.png:"), "{out}");
 }
 
+/// `a` is a junction to `z`, so `z/rock.png` and `a/rock.png` are one image, whose place among the others stays that of
+/// `a`: it wins the output over `b/rock.png`, whatever order the patterns name them in.
+#[test]
+fn a_second_spelling_dropped_changes_no_winner() {
+    let d = dir();
+    let (z, b, a, o) = (
+        d.path().join("z"),
+        d.path().join("b"),
+        d.path().join("a"),
+        d.path().join("o"),
+    );
+    for (folder, v) in [(&z, 90), (&b, 200)] {
+        write_png(&folder.join("rock.png"), 4, 4, 3, 8, &[v; 48]);
+        write_mask(&folder.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    }
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&a)
+        .arg(&z)
+        .output();
+    if !made.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: a junction cannot be created here");
+        return;
+    }
+    let [zr, br, ar] = [&z, &b, &a].map(|f| s(&f.join("rock.png")));
+    let (code, _, err) = run(&[&zr, &br, &ar, "--out", &s(&o), "--overwrite"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(read_png(&o.join("rock.png")).2[0], 90, "{err}");
+}
+
 /// Two junctions to one folder, a `..` behind each, lead a glob to one image twice (RX2).
 #[test]
 fn an_image_found_over_two_junctions_is_one_input() {
