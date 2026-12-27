@@ -1119,10 +1119,10 @@ fn a_stored_output_name_stays_under_pbr() {
     assert_eq!(export(&mut m).converted, 0, "ours by its record");
 }
 
-/// A project of 3.6 with a stored output name: its record names the files at the old place. They stay and are listed;
-/// the new ones are written under `textures\pbr\`, and the entry names them.
+/// Files exported at the old place stay when the stored output name moves the set under `textures\pbr\`, and the entry
+/// names the new ones. Old names lists those a new file was copied from, as here (Note RF1).
 #[test]
-fn an_old_output_name_writes_anew_and_keeps_the_old_files() {
+fn a_moved_stored_name_keeps_the_files_at_the_old_place() {
     let old = [
         "textures/arch/gate/rip_n.dds",
         "textures/arch/gate/rip_rmaos.dds",
@@ -1143,11 +1143,7 @@ fn an_old_output_name_writes_anew_and_keeps_the_old_files() {
     for p in old.iter().chain(&new) {
         assert!(m.export_root().join(p).is_file(), "{p}");
     }
-    assert_eq!(
-        m.old_names.rows.len(),
-        2,
-        "the Files tab lists the old ones"
-    );
+    assert_eq!(m.old_names.rows.len(), 2, "both were copied");
     let e = entry(&json_doc(&m), GATE_MATCH);
     assert_eq!([slot(&e, 2), slot(&e, 6)], new);
 }
