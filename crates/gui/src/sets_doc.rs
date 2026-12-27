@@ -4034,11 +4034,24 @@ impl SetsDoc {
 fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
     let parts: Vec<&str> = path.split('.').collect();
     let (last, dirs) = parts.split_last().expect("one part at least");
+    // PX16 reads a quoted `"a.b"` as the setting, so that key is the one written; a table `a` that says `b` goes.
+    let quoted = !dirs.is_empty() && t.contains_key(path);
     match v {
         Some(json_v) => {
             let Some(v) = json_to_toml(&json_v) else {
                 return false;
             };
+            if quoted {
+                let beside = remove_path(t, &parts);
+                if t.get(path)
+                    .and_then(toml_to_json)
+                    .is_some_and(|now| now == json_v)
+                {
+                    return beside;
+                }
+                set_value(t, path, v);
+                return true;
+            }
             let mut cur: &mut dyn TableLike = t;
             for d in dirs {
                 match sub_table(cur, d, dotted_table) {
@@ -4058,24 +4071,27 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
             true
         }
         None => {
-            fn remove(t: &mut dyn TableLike, parts: &[&str]) -> bool {
-                if parts.len() == 1 {
-                    return t.remove(parts[0]).is_some();
-                }
-                let Some(sub) = t.get_mut(parts[0]).and_then(Item::as_table_like_mut) else {
-                    return false;
-                };
-                let hit = remove(sub, &parts[1..]);
-                // Pruning an emptied (or already empty) sub-table is a change too: the caller touches.
-                let pruned = sub.is_empty();
-                if pruned {
-                    t.remove(parts[0]);
-                }
-                hit || pruned
-            }
-            remove(t, &parts)
+            let literal = quoted && t.remove(path).is_some();
+            remove_path(t, &parts) || literal
         }
     }
+}
+
+/// Remove the key at `parts` under `t`, and any sub-table it leaves empty. True when something changed.
+fn remove_path(t: &mut dyn TableLike, parts: &[&str]) -> bool {
+    if parts.len() == 1 {
+        return t.remove(parts[0]).is_some();
+    }
+    let Some(sub) = t.get_mut(parts[0]).and_then(Item::as_table_like_mut) else {
+        return false;
+    };
+    let hit = remove_path(sub, &parts[1..]);
+    // Pruning an emptied (or already empty) sub-table is a change too: the caller touches.
+    let pruned = sub.is_empty();
+    if pruned {
+        t.remove(parts[0]);
+    }
+    hit || pruned
 }
 
 /// Note BM16: whether the material object of set table `t` follows its texture set in the block field `field`, so that a

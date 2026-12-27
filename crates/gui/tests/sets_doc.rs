@@ -1470,3 +1470,22 @@ fn a_zero_padded_slot_name_is_written_as_the_slot_it_reads_as() {
     s.set_borrow("a", 2, None);
     assert!(s.entries()[0].borrow.is_empty(), "{}", s.text());
 }
+
+/// PX16 reads a quoted dotted key as the setting, so Reset and an edit write that key, not only a `glint` table.
+#[test]
+fn a_quoted_dotted_key_is_reset_and_edited() {
+    const KEY: &str = "glint.screen_space_scale";
+    let text = "[[sets]]\nid = \"a\"\nglint.density_randomization = 2\n\"glint.screen_space_scale\" = 5 # mine\n";
+    let (_d, mut s) = doc(Some(text));
+    s.set_value("a", KEY, Some(json!(7)));
+    assert_eq!(s.entries()[0].settings[KEY], json!(7), "{}", s.text());
+    assert!(
+        s.text().contains("\"glint.screen_space_scale\" = 7 # mine"),
+        "{}",
+        s.text()
+    );
+    s.set_value("a", KEY, None);
+    let settings = s.entries()[0].settings.clone();
+    assert!(!settings.contains_key(KEY), "{}", s.text());
+    assert_eq!(settings["glint.density_randomization"], json!(2));
+}
