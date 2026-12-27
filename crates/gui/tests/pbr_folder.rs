@@ -1111,6 +1111,12 @@ fn a_stored_output_name_stays_under_pbr() {
     assert_eq!(planned(&m, "a/wall"), want("a/wall"), "premise");
     seed_output_name(&mut m, "a/wall", "maple");
     assert_eq!(planned(&m, "a/wall"), want("b/maple"));
+    export(&mut m);
+    let at = want("b/maple").remove(0);
+    assert!(m.export_root().join(&at).is_file(), "{at}");
+    let doc = json_doc(&m);
+    assert_eq!(slot(&doc["entries"][0], 6), at, "{doc}");
+    assert_eq!(export(&mut m).converted, 0, "ours by its record");
 }
 
 /// A project of 3.6 with a stored output name: its record names the files at the old place. They stay and are listed;
