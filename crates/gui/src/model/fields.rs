@@ -940,7 +940,9 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
             Some("no effect while Resize is None")
         }
         // Its faces are never enlarged and its mips are built in direction space (Note LZ2).
-        "mips.edge" if p.subtype == Subtype::Cubemap => Some("no effect on a cubemap"),
+        "mips.filter" | "mips.edge" if p.subtype == Subtype::Cubemap => {
+            Some("no effect on a cubemap")
+        }
         _ => None,
     }
 }

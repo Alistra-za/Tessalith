@@ -1804,7 +1804,10 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
         } else if current == MipFilter::Tent && f.provenance == "fallback" {
             // Tent as a fallback is the range rule (Note LZ2): a static text, nothing built per frame.
             hint_label(ui, crate::model::fields::FILTER_RANGE_TEXT);
-        } else if let Some(reason) = f.lock {
+        } else if let Some(reason) = f
+            .lock
+            .or_else(|| crate::model::fields::no_effect_reason(&cx.job.profile, f.field))
+        {
             hint_label(ui, reason);
         } else {
             hint_label(ui, &provenance_text(&f.provenance));

@@ -568,6 +568,7 @@ fn export_matrix(
     std::collections::BTreeMap<String, Vec<u8>>,
 ) {
     use image::{ImageBuffer, Rgb};
+    use std::fmt::Write as _;
     let root = dir.join("textures");
     std::fs::create_dir_all(&root).unwrap();
     let mut toml = String::new();
@@ -578,9 +579,11 @@ fn export_matrix(
         })
         .save(root.join(format!("{name}.png")))
         .unwrap();
-        toml.push_str(&format!(
-            "[files.\"{name}.png\"]\nformat = \"rgba8\"\nmips.edge = \"{edge}\"\n{settings}\n"
-        ));
+        writeln!(
+            toml,
+            "[files.\"{name}.png\"]\nformat = \"rgba8\"\nmips.edge = \"{edge}\"\n{settings}"
+        )
+        .unwrap();
     };
     // 31 grows to 32; 32 keeps its size.
     for side in [31u32, 32] {
@@ -668,6 +671,50 @@ fn an_edge_the_panel_calls_idle_changes_no_byte() {
             "{filter}"
         );
     }
+}
+
+/// A cube's Filter and Edge rows are open and say they do nothing.
+#[test]
+fn a_cubes_filter_and_edge_rows_say_they_do_nothing() {
+    use egui_kittest::kittest::Queryable;
+    const IDLE: &str = "no effect on a cubemap";
+    let mut p = REG.base_profile(Target::Cs, Subtype::Cubemap);
+    for f in ["mips.filter", "mips.edge"] {
+        assert_eq!(no_effect_reason(&p, f), Some(IDLE), "{f}");
+        assert_eq!(field_lock(Target::Cs, &p, f), None, "{f}");
+    }
+    p.subtype = Subtype::Diffuse;
+    for f in ["mips.filter", "mips.edge"] {
+        assert_eq!(no_effect_reason(&p, f), None, "{f}");
+    }
+    const ROCK: &str = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(d.path().join("export")),
+        ..sdc_gui::settings::GuiSettings::default()
+    };
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"landscape/rock01.png\"]\nsubtype = \"cubemap\"\n",
+    )
+    .unwrap();
+    let mut m = sdc_gui::model::AppModel::new(settings, None, session());
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.select_item(ROCK);
+    open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, model),
+            m,
+        );
+    h.run();
+    assert_eq!(h.query_all_by_label(IDLE).count(), 2, "Filter and Edge");
 }
 
 /// F5: default `mips.edge` and `resize` are not serialised; the views fall back to their defaults.
