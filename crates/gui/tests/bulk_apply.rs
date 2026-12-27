@@ -629,27 +629,36 @@ fn copy_settings_writes_a_field_that_another_copied_field_unlocks() {
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
 }
 
-/// Note HS8: the edge, locked on a Box filter, is written when the copy also writes a filter that reads it.
+/// Note NS17: an enlarge reads the edge under Box, so a copy of the edge alone is written to a Box texture.
 #[test]
-fn copy_settings_writes_the_edge_with_a_non_box_filter() {
+fn copy_settings_writes_the_edge_on_a_box_filter() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
-    m.set_field(LEAF, "mips.filter", json!("tent"));
-    idle_long(&mut m);
     m.set_field(LEAF, "mips.edge", json!("clamp"));
     idle_long(&mut m);
     let rock = &m.item(ROCK).unwrap().job.as_ref().unwrap().profile;
     assert_eq!(rock.mips.filter, engine::config::MipFilter::Box, "fixture");
-    m.apply_copy_settings(
-        LEAF,
-        &strings(&[ROCK]),
-        &["mips.filter".into(), "mips.edge".into()],
-    );
+    m.apply_copy_settings(LEAF, &strings(&[ROCK]), &["mips.edge".into()]);
     idle_long(&mut m);
-    assert_eq!(file(&m, ROCK, "mips.filter"), Some(json!("tent")));
     assert_eq!(file(&m, ROCK, "mips.edge"), Some(json!("clamp")));
+    assert_eq!(file(&m, ROCK, "mips.filter"), None);
     let report = m.bulk.report.clone().unwrap();
     assert!(!report.contains("locked"), "{report}");
+}
+
+/// The same for a bulk edit.
+#[test]
+fn a_bulk_edit_writes_the_edge_on_box_textures() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.apply_bulk_edit(
+        &strings(&[ROCK, LEAF]),
+        "mips.edge",
+        BulkOp::Set(json!("clamp")),
+    );
+    for k in [ROCK, LEAF] {
+        assert_eq!(file(&m, k, "mips.edge"), Some(json!("clamp")), "{k}");
+    }
 }
 
 /// Note HS8 (Review Focus 1): the BC1 pair unlocks 1-bit alpha and the cutout policy unlocks the threshold, on a

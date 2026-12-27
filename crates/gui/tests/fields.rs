@@ -542,17 +542,132 @@ fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     );
 }
 
+/// Note NS17: an enlarge reads the edge whatever the filter, so no filter locks the row.
 #[test]
-fn edge_is_locked_while_the_filter_is_box() {
-    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
-    p.mips.filter = MipFilter::Box;
-    assert_eq!(
-        field_lock(Target::Cs, &p, "mips.edge"),
-        Some("only tent, Mitchell and Kaiser read the edge")
-    );
-    p.mips.filter = MipFilter::Kaiser;
-    assert_eq!(field_lock(Target::Cs, &p, "mips.edge"), None);
-    assert_eq!(field_lock(Target::Cs, &p, "mips.filter"), None);
+fn edge_is_open_under_every_filter() {
+    for st in [Subtype::Diffuse, Subtype::Normal, Subtype::GenericData] {
+        let mut p = REG.base_profile(Target::Cs, st);
+        for filter in [MipFilter::Box, MipFilter::Kaiser] {
+            p.mips.filter = filter;
+            assert_eq!(
+                field_lock(Target::Cs, &p, "mips.edge"),
+                None,
+                "{st:?} {filter:?}"
+            );
+        }
+    }
+}
+
+/// Exports the project of `export_matrix` with every edge set to `edge`: the model after its plan, and each written
+/// DDS by its stem.
+fn export_matrix(
+    dir: &std::path::Path,
+    edge: &str,
+) -> (
+    sdc_gui::model::AppModel,
+    std::collections::BTreeMap<String, Vec<u8>>,
+) {
+    use image::{ImageBuffer, Rgb};
+    let root = dir.join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut toml = String::new();
+    // No edge of an image continues into the opposite one, so wrap and clamp read different texels.
+    let mut file = |name: String, (w, h): (u32, u32), settings: &str| {
+        ImageBuffer::from_fn(w, h, |x, y| {
+            Rgb([(x * 7) as u8, (y * 7) as u8, ((x + 2 * y) * 3) as u8])
+        })
+        .save(root.join(format!("{name}.png")))
+        .unwrap();
+        toml.push_str(&format!(
+            "[files.\"{name}.png\"]\nformat = \"rgba8\"\nmips.edge = \"{edge}\"\n{settings}\n"
+        ));
+    };
+    // 31 grows to 32; 32 keeps its size.
+    for side in [31u32, 32] {
+        for resize in ["none", "half"] {
+            let size = format!("resize = \"{resize}\"\nresize_floor = 4");
+            for filter in ["box", "tent", "mitchell", "kaiser"] {
+                file(
+                    format!("d_{side}_{resize}_{filter}"),
+                    (side, side),
+                    &format!("subtype = \"diffuse\"\nmips.filter = \"{filter}\"\n{size}"),
+                );
+            }
+            file(
+                format!("n_{side}_{resize}"),
+                (side, side),
+                &format!("subtype = \"normal\"\n{size}"),
+            );
+        }
+    }
+    for filter in ["box", "tent", "mitchell", "kaiser"] {
+        file(
+            format!("cube_{filter}"),
+            (64, 48),
+            &format!(
+                "subtype = \"cubemap\"\ncubemap.layout = \"hcross\"\nmips.filter = \"{filter}\""
+            ),
+        );
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let export = dir.join("export");
+    let mut m = opened_as_the_app(root, export.clone());
+    idle_long(&mut m);
+    m.header_export_clicked();
+    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+    idle_long(&mut m);
+    m.export_from_review();
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let written = walkdir::WalkDir::new(export)
+        .into_iter()
+        .map(|e| e.unwrap().into_path())
+        .filter(|p| p.extension().is_some_and(|x| x == "dds"))
+        .map(|p| {
+            let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+            (stem, std::fs::read(&p).unwrap())
+        })
+        .collect();
+    (m, written)
+}
+
+/// Over filter, size, resize and cube: where the panel locks Edge or says it does nothing, both edges write the same
+/// bytes. The reverse is not asked: the panel does not know whether a texture grows.
+#[test]
+fn an_edge_the_panel_calls_idle_changes_no_byte() {
+    let (wrap_dir, clamp_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (m, wrap) = export_matrix(wrap_dir.path(), "wrap");
+    let (_, clamp) = export_matrix(clamp_dir.path(), "clamp");
+    assert_eq!(wrap.len(), 24, "{:?}", wrap.keys());
+    assert!(wrap.keys().eq(clamp.keys()));
+    let mut idle = 0;
+    for (name, bytes) in &wrap {
+        let job = m.item(&format!("{name}.png")).unwrap().job.clone().unwrap();
+        let p = &job.profile;
+        let locked = field_lock(m.target, p, "mips.edge");
+        if let Some(why) = locked.or_else(|| no_effect_reason(p, "mips.edge")) {
+            idle += 1;
+            assert!(
+                *bytes == clamp[name],
+                "{name}: \"{why}\", but the edge changed the file"
+            );
+        }
+    }
+    assert_eq!(idle, 4, "the four cubes");
+    // The premise, and the reason the row is open: a Box texture that grows reads the edge, as a filtered down resize
+    // does.
+    for name in ["d_31_none_box", "n_31_none", "d_32_half_tent"] {
+        assert!(
+            wrap[name] != clamp[name],
+            "{name}: the edge changes nothing"
+        );
+    }
+    // Note LZ2: a cube's mips are built in direction space, so no filter reaches them.
+    for filter in ["tent", "mitchell", "kaiser"] {
+        assert!(
+            wrap[&format!("cube_{filter}")] == wrap["cube_box"],
+            "{filter}"
+        );
+    }
 }
 
 /// F5: default `mips.edge` and `resize` are not serialised; the views fall back to their defaults.
@@ -587,10 +702,9 @@ fn a_hand_set_auto_edge_is_shown_and_kept() {
     let d = tempfile::tempdir().unwrap();
     let root = mod_folder(d.path());
     let toml = root.join("sdc.toml");
-    // Kaiser, so the Edge row is not locked (box reads no edge).
     std::fs::write(
         &toml,
-        "[files.\"landscape/rock01.png\"]\nsubtype = \"diffuse\"\nmips.filter = \"kaiser\"\nmips.edge = \"auto\"\n",
+        "[files.\"landscape/rock01.png\"]\nsubtype = \"diffuse\"\nmips.edge = \"auto\"\n",
     )
     .unwrap();
     let before = std::fs::read(&toml).unwrap();

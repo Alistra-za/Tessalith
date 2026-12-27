@@ -924,11 +924,6 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         CHANNEL_GUARD => hidden_reason(p, CHANNEL_GUARD),
         // The row's ticks lock one by one (`guard_channel_lock`): only A, only while on.
         "alpha.exact_opaque" => guard_channel_lock(p, 'A'),
-        // shortcut: with mips.coverage_rank = tent the edge also sets the rank alpha's taps, even under box; the lock
-        // and the help text (`field_help`) change with the GUI rows, phase 2 (Note LX6).
-        "mips.edge" if p.mips.filter == MipFilter::Box => {
-            Some("only tent, Mitchell and Kaiser read the edge")
-        }
         _ => None,
     }
 }
@@ -944,6 +939,8 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
         "resize_relative_to" | "resize_floor" if p.resize == ResizeMode::None => {
             Some("no effect while Resize is None")
         }
+        // Its faces are never enlarged and its mips are built in direction space (Note LZ2).
+        "mips.edge" if p.subtype == Subtype::Cubemap => Some("no effect on a cubemap"),
         _ => None,
     }
 }
@@ -1140,7 +1137,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "mips.coverage" => "Keeps a cutout from thinning out in smaller mipmaps. Applies to Cutout, Cutout + Blend, and Blend with BC1 1-bit alpha; Auto and On both turn it on there.",
         "mips.levels" => "How many mipmaps to write: the smaller copies the game shows at a distance.",
         "mips.filter" => "How each smaller mipmap is averaged. Box is the default. Kaiser keeps more detail. Hover over a greyed-out filter to see why.",
-        "mips.edge" => "How Tent, Mitchell and Kaiser read past the texture's edge: Wrap for a tiling texture, Clamp for one that doesn't tile. Box ignores it.",
+        "mips.edge" => "What lies past the texture's edge when it is enlarged, and when Tent, Mitchell or Kaiser shrinks it or makes its mipmaps: Wrap for a tiling texture, Clamp for one that doesn't tile.",
         VARIANCE_BAKE => super::labels::variance_bake_help(false),
         BAKE_LIMIT => "How strongly the normal bake can raise roughness in the smaller mipmaps. Lower keeps bumpy areas shinier, higher lets strong bumps get rougher. 0.25 is the default, 1 is no limit.",
         "mips.normal_base" => "Renormalise to unit length is the default. Keep as authored preserves the average authored length in lower mips of XYZ tangent-space base normals and coat normals, up to what XYZ can hold. Advanced Skin detail normals always start from unit length, as do tangent normal outputs in formats that drop Z. On other normal maps Keep preserves the full-size level only. Community Shaders renormalises tangent-space normals before lighting, so their authored length does not affect lighting. See Normal length by output in the wiki for exceptions.",

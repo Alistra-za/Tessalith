@@ -518,7 +518,7 @@
         },
         "edge": {
           "$ref": "#/$defs/MipEdge",
-          "description": "Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB)."
+          "description": "Edge handling: read by tent, Mitchell and Kaiser, by the tent that ranks the coverage fit (`coverage_rank = tent`), and by every enlarge, whatever the filter."
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"
@@ -735,7 +735,7 @@
         },
         "edge": {
           "$ref": "#/$defs/MipEdge",
-          "description": "Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB)."
+          "description": "Edge handling: read by tent, Mitchell and Kaiser, by the tent that ranks the coverage fit (`coverage_rank = tent`), and by every enlarge, whatever the filter."
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"
@@ -1272,7 +1272,7 @@
         },
         "edge": {
           "$ref": "#/$defs/MipEdge",
-          "description": "Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB)."
+          "description": "Edge handling: read by tent, Mitchell and Kaiser, by the tent that ranks the coverage fit (`coverage_rank = tent`), and by every enlarge, whatever the filter."
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"
