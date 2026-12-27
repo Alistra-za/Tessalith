@@ -1200,6 +1200,59 @@ mod tests {
         }
     }
 
+    /// `A\shared` and `B\shared` are one folder, but Windows takes the `..` from the path as spelled, so they lead to two
+    /// images. Catches a walk that follows only the first, and then replaces the other image.
+    #[test]
+    fn two_junctions_to_one_folder_lead_to_two_parents() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        std::fs::create_dir_all(d.path().join("library").join("child")).unwrap();
+        inputs(&tex, &[("A", "rock", "png"), ("B", "rock", "png")]);
+        let theirs = tex.join("B").join("rock.png");
+        image::GrayImage::from_fn(4, 4, |_, _| image::Luma([200]))
+            .save(&theirs)
+            .unwrap();
+        let before = std::fs::read(&theirs).unwrap();
+        for sub in ["A", "B"] {
+            if !junction(&tex.join(sub).join("shared"), &d.path().join("library")) {
+                eprintln!("skipped: a junction cannot be created here");
+                return;
+            }
+        }
+        let pattern = tex.join("*/shared/*/../../rock.png");
+        let (code, _) = collect(DilateArgs {
+            patterns: vec![pattern.to_string_lossy().into_owned()],
+            recursive: false,
+            mask: None,
+            out: Some(tex.join("B")),
+            overwrite: true,
+            kind: None,
+        })
+        .unwrap();
+        assert_eq!(code, 1);
+        assert!(
+            std::fs::read(&theirs).unwrap() == before,
+            "B's image was replaced"
+        );
+    }
+
+    /// Two junctions back to the pattern's own folder. A `..` pattern ends because each `*` takes one of its parts: `tex`,
+    /// `maps` and the two links are listed for the three `*`, then `tex` and `maps` once for `--recursive`.
+    #[test]
+    fn a_pattern_with_parent_folders_ends_at_junction_loops() {
+        let d = tempfile::tempdir().unwrap();
+        let tex = d.path().join("tex");
+        inputs(&tex, &[("maps", "rock", "png")]);
+        for link in ["loop", "back"] {
+            if !junction(&tex.join("maps").join(link), &tex) {
+                eprintln!("skipped: a junction cannot be created here");
+                return;
+            }
+        }
+        let (found, listed) = found_by(&tex, "*/*/*/../../..", true);
+        assert_eq!((found.len(), listed), (1, 6), "{found:?}");
+    }
+
     /// The `dilated` folder comes first among those the `*` matches, and first of the two ways to it. Catches a walk that
     /// counts a folder as seen by the way that does not count, and then leaves the other out.
     #[test]

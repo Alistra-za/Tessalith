@@ -25,8 +25,9 @@ struct Walk<'a> {
     /// Whether to look into a folder, asked with it and `root`.
     enter: &'a dyn Fn(&Path, &Path) -> bool,
     wanted: &'a dyn Fn(&Path) -> bool,
-    /// The folders listed, resolved, each with the number of pattern parts still to match in it: a link to one of them
-    /// (back to a folder above it, say) is no second folder.
+    /// The folders listed, each with the number of pattern parts still to match in it. Resolved, so a link to one of them
+    /// (back to a folder above it, say) is no second folder; as spelled while a `..` follows, which Windows takes from the
+    /// spelling. Each `*` uses up a part, so that ends too.
     listed: HashSet<(PathBuf, usize)>,
     /// Where each `..` led, with the same number: a folder for every match of the `*` before it, but one path.
     climbed: HashSet<(PathBuf, usize)>,
@@ -36,14 +37,18 @@ struct Walk<'a> {
 
 impl Walk<'_> {
     /// What `dir` holds, as far as its listing goes. One that fails puts the folder into `unread`. Nothing for a folder
-    /// listed before with as many parts `left`.
-    fn entries(&mut self, dir: &Path, left: usize) -> Vec<std::fs::DirEntry> {
+    /// listed before with the same `rest` of the pattern to match.
+    fn entries(&mut self, dir: &Path, rest: &[std::ffi::OsString]) -> Vec<std::fs::DirEntry> {
         // Asked first: a folder not entered by this path may be entered by another.
         if !(self.enter)(dir, &self.root) {
             return vec![];
         }
-        let real = std::fs::canonicalize(dir).unwrap_or_else(|_| absolute_or_same(dir));
-        if !self.listed.insert((real, left)) {
+        let spelled = absolute_or_same(dir);
+        let key = match rest.iter().any(|part| part == "..") {
+            true => spelled,
+            false => std::fs::canonicalize(dir).unwrap_or(spelled),
+        };
+        if !self.listed.insert((key, rest.len())) {
             return vec![];
         }
         #[cfg(test)]
@@ -81,7 +86,7 @@ impl Walk<'_> {
 
     /// Takes the wanted files in `dir` (and below it with `recursive`).
     fn files_in(&mut self, dir: &Path) {
-        for e in self.entries(dir, 0) {
+        for e in self.entries(dir, &[]) {
             let p = e.path();
             let wanted = (self.wanted)(&p);
             if !wanted && !self.recursive {
@@ -125,7 +130,7 @@ impl Walk<'_> {
             }
             return;
         }
-        for e in self.entries(&base, rest.len()) {
+        for e in self.entries(&base, rest) {
             if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
                 self.follow(e.path(), tail);
             }
