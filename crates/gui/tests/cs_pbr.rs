@@ -843,3 +843,30 @@ fn a_read_only_project_greys_the_card_and_keeps_the_typed_edid() {
         Some("MyRock")
     );
 }
+
+/// A block that cannot be written takes no EDID: the typed text stays, and the card says why.
+#[test]
+fn an_edid_the_block_cannot_take_stays_in_its_box() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let toml = "[[sets]]\nid = \"landscape/rock01\"\ncs_txst = \"legacy\"\n";
+    std::fs::write(d.path().join("sdc-project.toml"), toml).unwrap();
+    m.sets_doc = Some(SetsDoc::open(d.path()));
+    let mut h = edid_card(m);
+    type_edid(&mut h, "MyRock");
+    h.get_by_label("Add EDID").click();
+    h.run();
+    assert_eq!(
+        edid_box(&h).accesskit_node().value().as_deref(),
+        Some("MyRock")
+    );
+    h.get_by_label_contains("is not a table");
+    assert!(h
+        .state()
+        .sets_doc
+        .as_ref()
+        .unwrap()
+        .text()
+        .contains("cs_txst = \"legacy\""));
+}

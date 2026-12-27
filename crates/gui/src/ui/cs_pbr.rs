@@ -487,6 +487,18 @@ fn edids(
     if scanned.is_none() {
         ui.weak(NOT_CHECKED);
     }
+    // A block the file holds as anything but a table takes no write, so the typed text must stay.
+    let list = format!("{}.edids", kind.key());
+    let open = (m.sets_doc.as_ref()).is_none_or(|d| d.path_open(&v.id, &list));
+    if !open {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "[sets.{}] in sdc-project.toml is not a table, so no EDID can be added; correct it there",
+                kind.key()
+            ),
+        );
+    }
     let id = ui.make_persistent_id(("cs-edid-text", kind.key(), v.id.as_str()));
     let mut text: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
     ui.horizontal(|ui| {
@@ -494,7 +506,8 @@ fn edids(
             crate::look::text_box(ui, egui::TextEdit::singleline(&mut text)),
             "EDID to add",
         );
-        if ui.button("Add EDID").clicked() && !text.trim().is_empty() {
+        let add = ui.add_enabled(open, egui::Button::new("Add EDID"));
+        if add.clicked() && !text.trim().is_empty() {
             let mut l = b.edids.clone();
             l.push(text.trim().to_string());
             acts.push(Act::Edids(kind, l));
