@@ -4047,6 +4047,7 @@ fn old_recorded_bytes_at_an_emptied_name_are_not_ours() {
     let OldState::KeptAside {
         kept_at,
         name_taken: true,
+        why: None,
     } = &rows[0].state
     else {
         panic!("{rows:?}");
@@ -4085,6 +4086,7 @@ fn a_copy_of_the_new_archive_at_an_unreached_name_is_not_ours() {
         f.state,
         OldState::KeptAside {
             name_taken: true,
+            why: None,
             ..
         }
     )));
@@ -4136,6 +4138,7 @@ fn a_publish_that_stops_reports_every_old_file() {
                 OldState::KeptAside {
                     kept_at,
                     name_taken: true,
+                    why: None,
                 },
                 "X - Textures.bsa",
             ) => {
@@ -4851,4 +4854,50 @@ fn a_cancel_while_holding_old_archives_stops_before_the_next_one() {
         "{result:?}"
     );
     assert_eq!(listing(&fx.dest), before);
+}
+
+/// Gives `file` as many names as NTFS allows (1024), so no further link can be made to it.
+#[cfg(windows)]
+fn fill_links(file: &Path) {
+    for i in 0..1023 {
+        std::fs::hard_link(file, file.with_extension(i.to_string())).unwrap();
+    }
+}
+
+/// Q185: an old archive that cannot go back says why, and where it is.
+#[test]
+#[cfg(windows)]
+fn an_old_archive_that_cannot_be_put_back_says_why() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X.bsa");
+    let displaced = fx.dest.join("_sdc/displaced");
+    let hooks = TestHooks {
+        after_move: Some(Box::new(move |name| {
+            let run = std::fs::read_dir(&displaced).unwrap().next().unwrap();
+            fill_links(&run.unwrap().path().join(name));
+        })),
+        before_move: Some(Box::new(|n| n == "X.bsa")),
+        ..TestHooks::default()
+    };
+    let error = hooked(&opts, hooks).unwrap_err();
+    let text = error.to_string();
+    let (_, rows, _) = moved(error);
+    let OldState::KeptAside {
+        kept_at,
+        name_taken: false,
+        ..
+    } = &rows[0].state
+    else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(std::fs::read(kept_at).unwrap(), old);
+    let want = format!(
+        "The old archive is kept at {} and could not be put back at {} (",
+        kept_at.display(),
+        fx.dest.join("X.bsa").display()
+    );
+    assert!(text.contains(&want), "{text}");
+    assert!(text.contains("os error 1142"), "{text}");
 }

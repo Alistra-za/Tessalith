@@ -307,7 +307,7 @@ pub(super) fn publish(
                     }
                     // Something is at the move's destination: nothing was moved.
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        return Err(stopped(path, None, false, &written))
+                        return Err(stopped(path, None, None, &written))
                     }
                     Err(e) => return Err(failed(&path, None, &written, e)),
                 }
@@ -328,13 +328,12 @@ pub(super) fn publish(
                     (Some(aside), Some(back))
                 }
             };
-            let restored = matches!(back, Some(Ok(())));
             if collided || back.as_ref().is_some_and(is_taken) {
                 w.entry(&t.name, &written)?;
             }
             return Err(match cause {
-                None => stopped(path, kept_at, restored, &written),
-                Some(source) => failed(&path, kept_at, &written, source),
+                None => stopped(path, kept_at, back.as_ref(), &written),
+                Some(source) => failed(&path, kept_at, &written, with_back(source, back.as_ref())),
             });
         }
         hooks.at(Step::AfterInstallTarget(n), &dirs.sdc);
@@ -362,7 +361,7 @@ pub(super) fn publish(
             && match displace(&path, &aside) {
                 Ok(moved) => moved,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(stopped(path, None, false, &written))
+                    return Err(stopped(path, None, None, &written))
                 }
                 Err(e) => return Err(failed(&path, None, &written, e)),
             };
@@ -390,16 +389,18 @@ pub(super) fn publish(
     Ok(removed)
 }
 
+/// `back` is how putting the moved-aside file back went; `None` when nothing was moved.
 fn stopped(
     path: PathBuf,
     kept_at: Option<PathBuf>,
-    restored: bool,
+    back: Option<&io::Result<()>>,
     written: &[(String, Op)],
 ) -> PackError {
     PackError::PublishStopped {
         path,
         kept_at,
-        restored,
+        restored: matches!(back, Some(Ok(()))),
+        not_back: back.and_then(|b| b.as_ref().err()).map(why_not_back),
         written: written.to_vec(),
     }
 }
@@ -415,6 +416,28 @@ fn failed(
         kept_at,
         written: written.to_vec(),
         source,
+    }
+}
+
+fn why_not_back(e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        "the name is already taken".into()
+    } else {
+        e.to_string()
+    }
+}
+
+/// `cause` with why the moved-aside file did not go back, which `PublishFailed` has no place for.
+fn with_back(cause: io::Error, back: Option<&io::Result<()>>) -> io::Error {
+    match back {
+        Some(Err(e)) => io::Error::new(
+            cause.kind(),
+            format!(
+                "{cause}; the old file was not put back: {}",
+                why_not_back(e)
+            ),
+        ),
+        _ => cause,
     }
 }
 
@@ -437,8 +460,8 @@ fn undo(
     }
     let kept_at = Some(aside.to_path_buf());
     match cause {
-        None => stopped(path, kept_at, back.is_ok(), written),
-        Some(source) => failed(&path, kept_at, written, source),
+        None => stopped(path, kept_at, Some(&back), written),
+        Some(source) => failed(&path, kept_at, written, with_back(source, Some(&back))),
     }
 }
 
@@ -686,14 +709,14 @@ pub(super) fn write_record(
             // The entry itself must still be a file: a link is never read through or replaced.
             match std::fs::symlink_metadata(path) {
                 Ok(m) if super::is_link(&m) => {
-                    return Err(stopped(path.to_path_buf(), None, false, written))
+                    return Err(stopped(path.to_path_buf(), None, None, written))
                 }
                 _ => {}
             }
             match std::fs::read(path) {
                 Ok(b) if b == want => {}
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fail(e)),
-                _ => return Err(stopped(path.to_path_buf(), None, false, written)),
+                _ => return Err(stopped(path.to_path_buf(), None, None, written)),
             }
             temp.persist(&to).map(|_| ())
         }
@@ -701,7 +724,7 @@ pub(super) fn write_record(
     match result {
         Ok(()) => Ok(()),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(stopped(path.to_path_buf(), None, false, written))
+            Err(stopped(path.to_path_buf(), None, None, written))
         }
         Err(e) => Err(fail(e.error)),
     }

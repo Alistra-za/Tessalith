@@ -155,15 +155,16 @@ pub enum PackError {
     Busy(PathBuf),
     /// Publishing had started: `written` lists what was already done, per file. Pack did not replace `path`. When Pack
     /// had moved the file at `path` aside, `kept_at` names that copy (inside `_sdc\displaced\`), which Pack keeps
-    /// either way, and `restored` says whether a hard link also put it back at `path`.
+    /// either way, `restored` says whether a hard link also put it back at `path`, and `not_back` why it did not.
     #[error("{} changed while Pack was publishing, so Pack did not replace it.{} {} Pack again to finish",
             path.display(),
-            kept_text(kept_at.as_deref(), *restored, path, "Pack"),
+            kept_text(kept_at.as_deref(), *restored, not_back.as_deref(), path, "Pack"),
             done_text(written))]
     PublishStopped {
         path: PathBuf,
         kept_at: Option<PathBuf>,
         restored: bool,
+        not_back: Option<String>,
         written: Vec<(String, Op)>,
     },
     /// An I/O error after publishing had started at `path`. `written` lists what was already done, per file (`path`
@@ -227,15 +228,22 @@ fn done_text(done: &[(String, Op)]) -> String {
 }
 
 /// `PublishStopped`'s sentences on the moved-aside copy: where it is kept, and whether it is back at `path` (only
-/// when the hard link succeeded). `who` is "Pack" or "Create".
-fn kept_text(kept_at: Option<&Path>, restored: bool, path: &Path, who: &str) -> String {
+/// when the hard link succeeded, else why it did not). `who` is "Pack" or "Create".
+fn kept_text(
+    kept_at: Option<&Path>,
+    restored: bool,
+    not_back: Option<&str>,
+    path: &Path,
+    who: &str,
+) -> String {
     let Some(k) = kept_at else {
         return String::new();
     };
     let back = if restored {
         format!("{who} also put it back at {}.", path.display())
     } else {
-        format!("It was not put back at {}.", path.display())
+        let why = not_back.map(|w| format!(" ({w})")).unwrap_or_default();
+        format!("It was not put back at {}{why}.", path.display())
     };
     format!(
         " The file {who} had moved from there is kept at {}. {back}",
@@ -320,9 +328,18 @@ pub struct CreateReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OldState {
-    Replaced { kept_at: PathBuf },
-    PutBack { kept_at: PathBuf },
-    KeptAside { kept_at: PathBuf, name_taken: bool },
+    Replaced {
+        kept_at: PathBuf,
+    },
+    PutBack {
+        kept_at: PathBuf,
+    },
+    /// `why` it could not go back, when the name is not simply taken.
+    KeptAside {
+        kept_at: PathBuf,
+        name_taken: bool,
+        why: Option<String>,
+    },
     InPlace,
 }
 
@@ -457,11 +474,18 @@ fn create_pack_text(e: &PackError, show_empty: bool) -> String {
             path,
             kept_at,
             restored,
+            not_back,
             written,
         } => format!(
             "{} changed while Create was publishing, so Create did not replace it.{}{}",
             path.display(),
-            kept_text(kept_at.as_deref(), *restored, path, "Create"),
+            kept_text(
+                kept_at.as_deref(),
+                *restored,
+                not_back.as_deref(),
+                path,
+                "Create"
+            ),
             done(written),
         ),
         PackError::PublishFailed {
@@ -523,11 +547,12 @@ fn moved_text(
             OldState::KeptAside {
                 kept_at,
                 name_taken,
+                why,
             } => {
-                let reason = if *name_taken {
-                    " because the name is already taken"
-                } else {
-                    ""
+                let reason = match why {
+                    _ if *name_taken => " because the name is already taken".to_owned(),
+                    Some(why) => format!(" ({why})"),
+                    None => String::new(),
                 };
                 let _ = write!(
                     text,
@@ -2507,10 +2532,14 @@ impl CreatePublish<'_> {
             } else {
                 match publish::restore(&kept_at, &row.path) {
                     Ok(()) => OldState::PutBack { kept_at },
-                    Err(e) => OldState::KeptAside {
-                        kept_at,
-                        name_taken: e.kind() == io::ErrorKind::AlreadyExists,
-                    },
+                    Err(e) => {
+                        let name_taken = e.kind() == io::ErrorKind::AlreadyExists;
+                        OldState::KeptAside {
+                            kept_at,
+                            name_taken,
+                            why: (!name_taken).then(|| e.to_string()),
+                        }
+                    }
                 }
             };
             old.push(OldFile {
@@ -3776,6 +3805,7 @@ mod tests {
             path: path.clone(),
             kept_at: Some(kept.clone()),
             restored: true,
+            not_back: None,
             written,
         };
         for e in [failed, stopped] {

@@ -1363,6 +1363,7 @@ fn edit_between_check_and_publish_is_kept() {
             path,
             kept_at: Some(k),
             restored: true,
+            not_back: None,
             written,
         }) => {
             assert_eq!(path, t);
@@ -1394,6 +1395,7 @@ fn edit_between_check_and_publish_is_kept() {
             path,
             kept_at: Some(k),
             restored: true,
+            not_back: None,
             written,
         }) => {
             assert_eq!(path, s);
@@ -2328,6 +2330,7 @@ fn publish_errors_state_each_fact() {
             path: PathBuf::from(r"D:\out\X.esp"),
             kept_at: Some(PathBuf::from(r"D:\out\_sdc\displaced\1-a\X.esp")),
             restored,
+            not_back: None,
             written: vec![],
         }
         .to_string();
@@ -3166,4 +3169,34 @@ fn an_archive_from_3_6_is_replaced_and_an_edited_one_is_kept() {
             assert_eq!(accepted(&fx.record(), T0), [(sha(&now), now.len() as u64)]);
         }
     }
+}
+
+/// Q185: a file Pack moved and cannot put back says why.
+#[test]
+#[cfg(windows)]
+fn a_file_that_cannot_be_put_back_says_why() {
+    let fx = Fx::new();
+    fx.twelve();
+    let opts = fx.opts(CAP1);
+    run(&opts).unwrap();
+    fx.add(r"textures\l\00.dds", &noise(102_400, 100));
+    let sdc = fx.sdc();
+    let edit = move || {
+        let aside = std::fs::read_dir(sdc.join("displaced"))
+            .unwrap()
+            .map(|run| run.unwrap().path().join(T0))
+            .find(|p| p.is_file())
+            .expect("the old archive is aside");
+        std::fs::write(&aside, b"edited").unwrap();
+        // NTFS allows 1024 names for a file, so no link back can be made.
+        for i in 0..1023 {
+            std::fs::hard_link(&aside, aside.with_extension(i.to_string())).unwrap();
+        }
+    };
+    let fault = Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(edit));
+    let error = hooked(&opts, fault).unwrap_err();
+    let text = error.to_string();
+    let want = format!("It was not put back at {} (", fx.dest.join(T0).display());
+    assert!(text.contains(&want), "{text}");
+    assert!(text.contains("os error 1142"), "{text}");
 }
