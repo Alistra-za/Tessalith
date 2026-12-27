@@ -1186,19 +1186,10 @@ impl Viewport3d {
     /// thread after the load it follows. False when no load of this content has been sent yet (the caller then puts
     /// the material into a new content instead).
     pub fn set_material(&mut self, id: ShapeId, material: MaterialState) -> bool {
-        if !matches!(
-            self.content,
-            Some(Content::Parsed { .. } | Content::Builtin { .. })
-        ) {
-            return false;
-        }
-        if self.need_load || (self.loaded.is_none() && self.pending_load.is_none()) {
-            return false;
-        }
-        let Some(t) = &self.thread else {
+        let content = self.loaded.or(self.pending_load);
+        let (Some(t), Some(content)) = (self.content_thread(), content) else {
             return false;
         };
-        let content = self.loaded.or(self.pending_load).expect("checked above");
         let cmd = V3Cmd::SetMaterial {
             content,
             id,
@@ -1214,7 +1205,7 @@ impl Viewport3d {
     }
 
     /// The render thread, once a load of the current `Parsed`/`Builtin` content has been sent: the guard of every
-    /// edit that follows a load (texture swaps).
+    /// edit that follows a load.
     fn content_thread(&self) -> Option<Sender<V3Cmd>> {
         if !matches!(
             self.content,
@@ -1263,12 +1254,6 @@ impl Viewport3d {
         let Some(t) = self.content_thread() else {
             return false;
         };
-        if !matches!(
-            cmd,
-            V3Cmd::SwapTexture { .. } | V3Cmd::SetTextureVariant { .. }
-        ) {
-            return false;
-        }
         if t.send(cmd).is_err() {
             return false;
         }
@@ -1516,10 +1501,6 @@ impl Viewport3d {
                 self.reconf_sent += 1;
             }
         }
-    }
-
-    pub fn debug_support(&self) -> bool {
-        self.debug_support
     }
 
     /// The views the selector and the V key offer: Lit always; each other view when render3d supports

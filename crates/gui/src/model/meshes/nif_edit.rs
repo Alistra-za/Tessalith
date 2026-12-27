@@ -221,8 +221,6 @@ pub struct NifEdit {
     /// Ruling E6-J: the SHA-256 of the source the export record was built from (taken from the record, or set by an
     /// export); None without a record. A source change forces a re-export only when the source differs from it.
     record_source: Option<String>,
-    /// Note CQ5: "Exported without cleanup: <reason>." after an export that wrote the patch uncompacted.
-    pub cleanup_note: Option<String>,
     /// Export is blocked with this reason: the export folder's record did not load (Note GD12), or (`switch_failed`)
     /// a project switch could not save the edits anywhere and they are still open here.
     pub retarget_error: Option<String>,
@@ -231,9 +229,6 @@ pub struct NifEdit {
     retarget_fail: Option<RetargetKey>,
     /// Note GD23: `doc.pending()` (it serialises and hashes the ops) keyed on (rev, op count, export record's hash).
     pending_cache: std::cell::RefCell<Option<PendingKey>>,
-    /// Meshes UI T3: the last export wrote exactly these ops ("Export NIF again"); kept here so the panel never hashes
-    /// the ops per frame.
-    pub up_to_date: bool,
     /// Meshes UI T5b: the other weight file (`x_0.nif` ↔ `x_1.nif`) when the scan has it, set when the session opens.
     /// The game uses `_1` only at weight 100, so a heel height belongs in both; the editor edits one file at a time.
     pub weight_sibling: Option<String>,
@@ -1389,11 +1384,9 @@ impl NifEdit {
             nif_drift: false,
             record_err: None,
             record_source: None,
-            cleanup_note: None,
             retarget_error: None,
             retarget_fail: None,
             pending_cache: Default::default(),
-            up_to_date: false,
             weight_sibling: None,
             session: next_key(),
             apply_err: None,
@@ -1620,7 +1613,6 @@ impl NifEdit {
                 ));
             }
         }
-        self.up_to_date = !self.pending() && self.doc.export.sha256.is_some();
         self.refresh_blocked();
         true
     }
@@ -2025,7 +2017,7 @@ impl NifEdit {
         }
         // Note CQ: the file drops the blocks our edits appended that nothing reaches; on any doubt it is the patch
         // (`reapply` made both, Note GD2)
-        let (out, skipped) = (self.out.to_vec(), self.cleanup_skip.clone());
+        let out = self.out.to_vec();
         let path = self.export_path.clone();
         let (mut pre, previous_fp) = match self.pre_record(&record_path) {
             Ok(r) => r,
@@ -2228,12 +2220,10 @@ impl NifEdit {
         self.record_source = Some(self.doc.source.sha256.clone());
         self.partial = None;
         self.nif_drift = false; // the NIF just written is the one the record now names
-        self.up_to_date = true;
         self.foreign_record = None;
         self.record_fp = Some((record_path, fp));
         self.doc.known_record.clone_from(&self.record_fp);
         self.record_meta = self.record_path.as_deref().and_then(file_meta);
-        self.cleanup_note = skipped.map(|why| format!("Exported without cleanup: {why}."));
         ExportOutcome::Written {
             rerun_pgpatcher: self.copies.iter().any(|c| c.derived),
         }
@@ -2251,14 +2241,12 @@ impl NifEdit {
                 self.error = Some(e.to_string());
                 self.apply_err = Some(e.to_string());
                 self.read_err = None; // `apply_err` says why
-                self.up_to_date = false; // review Minor 3: the stale bytes are not what the last export wrote
                 self.refresh_blocked();
                 return;
             }
         };
         self.apply_err = None;
         self.export_note = None; // the last export's line no longer describes these edits
-        self.cleanup_note = None;
         for (d, o) in self.doc.ops.iter_mut().zip(&a.outcomes) {
             if let Outcome::ReAnchored { block } = o {
                 anchor_mut(&mut d.op).block = *block;
@@ -2291,7 +2279,6 @@ impl NifEdit {
                 self.record_sha.clone_from(&old.hash);
             }
         }
-        self.up_to_date = !self.pending() && self.doc.export.sha256.is_some();
         match read_model(&self.patched) {
             Ok(m) => self.model = m,
             Err(e) => self.error = Some(e.to_string()),
@@ -3062,7 +3049,6 @@ impl NifEdit {
         // ruling E6-I: a partial export belongs to the folder it was made in; another folder has its own record
         self.partial = None;
         self.take_record(record);
-        self.up_to_date = !self.pending() && self.doc.export.sha256.is_some();
         self.export_note = None;
         self.refresh_blocked();
         Ok(())
@@ -5392,12 +5378,13 @@ impl MeshesModel {
     }
 
     /// The chosen folder's export state, with each draft (the project's, or with none the autosaves) supplying the
-    /// current ops.
+    /// current ops (`read_badges`, for tests).
+    #[cfg(feature = "test-hooks")]
     pub fn pending_docs(&self) -> HashMap<String, DocBadge> {
         self.read_badges().0
     }
 
-    /// `pending_docs`, and the data paths of the project's drafts that do not read.
+    /// The export folder's state per NIF, and the data paths of the project's drafts that do not read.
     fn read_badges(&self) -> (HashMap<String, DocBadge>, Vec<String>) {
         let docs = super::export::pending_docs;
         let mut records: HashMap<_, _> = self

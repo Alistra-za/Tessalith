@@ -1744,7 +1744,10 @@ fn the_mod_picker_lists_mods_with_nifs_and_picking_one_lists_its_copies() {
     let (_d, mut m) = scanned();
     let pgp = mod_row(99, "PGPatcher output", 1, true);
     m.mods.push(pgp);
-    let names: Vec<&str> = m.picker_mods().map(|r| r.name.as_str()).collect();
+    let names: Vec<&str> = m
+        .picker_indices()
+        .map(|i| m.mods[i].name.as_str())
+        .collect();
     assert_eq!(
         names,
         ["B", "A"],

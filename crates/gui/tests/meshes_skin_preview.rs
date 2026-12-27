@@ -332,17 +332,11 @@ fn a_settled_project_browse_makes_no_filter_pass() {
         1,
         "one pass"
     );
-    let clones = sdc_gui::ui::meshes::project_hit_clones();
     h.run_steps(5);
     assert_eq!(
         sdc_gui::ui::meshes::project_filters() - before,
         1,
         "settled frames filter again"
-    );
-    assert_eq!(
-        sdc_gui::ui::meshes::project_hit_clones(),
-        clones,
-        "a settled frame copied the kept hits and their query text"
     );
 }
 

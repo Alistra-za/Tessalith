@@ -283,30 +283,11 @@ fn project_section(
     picked
 }
 
-/// The rows a query found in one list generation. Its `Clone` copies the query text, so a test build counts it.
-#[cfg_attr(not(feature = "test-hooks"), derive(Clone))]
+/// The rows a query found in one list generation. Never copied: it is read through its `Arc`.
 struct Hits {
     generation: u64,
     q: String,
     rows: Vec<usize>,
-}
-
-#[cfg(feature = "test-hooks")]
-impl Clone for Hits {
-    fn clone(&self) -> Self {
-        HIT_CLONES.with(|n| n.set(n.get() + 1));
-        Hits {
-            generation: self.generation,
-            q: self.q.clone(),
-            rows: self.rows.clone(),
-        }
-    }
-}
-
-/// Deep copies of a kept hit record this thread made (a settled popup makes none).
-#[cfg(feature = "test-hooks")]
-pub fn project_hit_clones() -> usize {
-    HIT_CLONES.with(std::cell::Cell::get)
 }
 
 /// Full filter passes over the project list this thread ran (a settled popup runs none).
@@ -318,7 +299,6 @@ pub fn project_filters() -> usize {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static PROJECT_FILTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static HIT_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn hash(v: &impl std::hash::Hash) -> u64 {

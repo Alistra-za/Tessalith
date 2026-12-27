@@ -16,6 +16,7 @@ use modscan::plugins::PluginStats;
 use modscan::scan::{Report, Source};
 use modscan::store::{DerivedState, ModRow, NifRow, ShapeView, Store, TexResolution};
 use modscan::ScanError;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 #[cfg(feature = "test-hooks")]
@@ -1608,13 +1609,8 @@ impl MeshesModel {
             .or_else(|| self.find_row(id))
     }
 
-    /// The mod picker's entries after "Any mod": the mods that hold NIFs, in `Store::mods` order. PGPatcher-derived
-    /// mods are left out (their meshes show through their source mods).
-    pub fn picker_mods(&self) -> impl Iterator<Item = &ModRow> {
-        self.mods.iter().filter(|r| picker_lists(r))
-    }
-
-    /// `picker_mods` as indices into `mods`, for the picker's cached list.
+    /// The mod picker's entries after "Any mod", as indices into `mods`: the mods that hold NIFs, in `Store::mods`
+    /// order. PGPatcher-derived mods are left out (their meshes show through their source mods).
     pub fn picker_indices(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.mods.len()).filter(|&i| picker_lists(&self.mods[i]))
     }
@@ -2350,27 +2346,24 @@ impl MeshesModel {
         }
     }
 
-    /// Item 9: every texture path the shape cards and the users list show (each may get "Open in Textures").
-    pub fn listed_textures(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .shapes
+    /// Item 9: every texture path the shape cards and the users list show (each may get "Open in Textures"), with
+    /// repeats; asked every frame, so it gathers nothing.
+    pub fn listed_textures(&self) -> impl Iterator<Item = Cow<'_, str>> {
+        self.shapes
             .iter()
-            .flat_map(|s| s.textures.iter().flatten().cloned())
-            .chain(self.tex_users.as_ref().map(|(p, _)| p.clone()))
+            .flat_map(|s| s.textures.iter().flatten())
+            .chain(self.tex_users.as_ref().map(|(p, _)| p))
+            .map(|p| Cow::from(p.as_str()))
             // The edit panel's slots (an edited path is not on the cards).
             .chain(self.edit.iter().flat_map(|e| {
                 e.model.texsets.values().flat_map(|t| {
                     t.raw
                         .slots
                         .iter()
-                        .map(|s| nif::path::canon_texture(s).norm)
+                        .map(|s| Cow::from(nif::path::canon_texture(s).norm))
                         .filter(|p| !p.is_empty())
                 })
             }))
-            .collect();
-        v.sort();
-        v.dedup();
-        v
     }
 
     /// Click on a texture path: every NIF slot of the latest run that uses it.
