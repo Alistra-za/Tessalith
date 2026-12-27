@@ -74,6 +74,13 @@ impl Pack {
     pub fn lost(&mut self, kind: &'static str, sign: u32, at: u32) {
         self.objects.push((at, kind, sign));
     }
+    /// The way over the ground of a clip: x, y, z and the turn of each moment.
+    pub fn way(&mut self, clip: usize, way: &[[f32; 4]]) -> usize {
+        let at = self.object("hkaDefaultAnimatedReferenceFrame", 0x6d85_e445, 72);
+        self.global.push([clip as u32 + 32, 2, at as u32]);
+        self.array(at + 56, way.len(), &floats(&way.concat()));
+        at
+    }
     /// `long`: frames of a block.
     pub fn spline(
         &mut self,

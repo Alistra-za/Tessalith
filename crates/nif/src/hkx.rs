@@ -79,6 +79,7 @@ const SKELETON: (&str, u32) = ("hkaSkeleton", 0x366e_8220);
 const BINDING: (&str, u32) = ("hkaAnimationBinding", 0x66ea_c971);
 const SPLINE: (&str, u32) = ("hkaSplineCompressedAnimation", 0x792e_e0bb);
 const INTERLEAVED: (&str, u32) = ("hkaInterleavedUncompressedAnimation", 0x930a_f031);
+const WAY: (&str, u32) = ("hkaDefaultAnimatedReferenceFrame", 0x6d85_e445);
 
 /// The objects of a packfile. All places count from the start of its data.
 struct Pack<'a> {
@@ -399,7 +400,7 @@ pub struct Clip {
     pub skeleton: String,
     /// How many seconds its frames last by the time that the file gives for one. [`Clip::locals`] goes by `duration`.
     pub held: Option<f32>,
-    /// The way over the ground is held apart from the bones; it isn't read.
+    /// It moves over the ground, which is held apart from the bones and left out of [`Clip::locals`].
     pub ground: bool,
     /// The bone of each track; empty when they are the skeleton's in order.
     bones: Vec<usize>,
@@ -447,8 +448,6 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
             });
         }
     }
-    let ground =
-        p.local.contains_key(&(at as u32 + 32)) || p.global.contains_key(&(at as u32 + 32));
     let mut held = None;
     let (frames, of) = match plain.contains(&at) {
         true => {
@@ -475,10 +474,32 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
         tracks,
         skeleton,
         held,
-        ground,
+        ground: moves(&p, at),
         bones,
         of,
     })
+}
+
+/// Whether a clip goes over the ground. Most clips of mods that hold a way stand still in it. One that can't be read may
+/// move.
+fn moves(p: &Pack, clip: usize) -> bool {
+    let Some(to) = p.global.get(&(clip as u32 + 32)) else {
+        return false;
+    };
+    let read = || {
+        let at = p
+            .all(WAY)
+            .ok()?
+            .into_iter()
+            .find(|at| at == &(*to as usize))?;
+        // x, y, z and the turn of each moment.
+        let all = p.array(at + 56, 16).ok()?.1.as_chunks::<4>().0;
+        let all: Vec<f32> = all.iter().map(|b| f32::from_le_bytes(*b)).collect();
+        let near =
+            |(i, v): (usize, &f32)| (v - all[i % 4]).abs() <= if i % 4 == 3 { 0.001 } else { 0.1 };
+        Some(!all.iter().enumerate().all(near))
+    };
+    read().unwrap_or(true)
 }
 
 fn spline_frames(p: &Pack, at: usize, tracks: usize) -> Result<(usize, Frames), HkxError> {

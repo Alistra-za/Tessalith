@@ -4154,3 +4154,15 @@ Agent rulings within the owner's approval of the plans. Functions like the other
 
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet. Functions like the other NIF commands, called by nothing yet.
+
+## Note KY - NIF commands: LE meshes as SE meshes (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet. A function like the other NIF commands, called by nothing yet.
+
+## Note KZ - NIF commands: a mesh in the pose of an animation file (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+
+The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
