@@ -4739,8 +4739,8 @@ The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD 
 - **OA4 It reads no project and no settings,** and writes nothing beside the output but the compiled shaders of `render`, in the folder of the 3D view's.
 - **OA5 Told by `sdc`, because the program could only say that it can't read the request:** a number that is none, a name that is not valid Unicode (for `set` the argument parser says it), a command of more than 64 KB.
 - **OA6 Rows go to stdout as they come, the totals to stderr.** With `--json` each row is a line and the result the last one, `"kind": "result"`; an error that stops the command is `sdc`'s one error object. Control characters of names are replaced in the text and in an error, not in the JSON of a row. The exit code is that of KB8, or 3 when the program fails.
-- **OA7 Ctrl+C ends it after the file it is at.** What is written stays whole. A command for one file finishes it and ends with 0. When nobody reads stdout any more, `info`, `check`, `diff` and `dump` stop; what writes files goes on.
-- **OA8 `copy` without `--under` takes the root,** as `node`, `order` and `collision` do. `set --shape`, `set --node` and `render --look-at` take `#` and a block number too, as the others do: names repeat within a mesh.
+- **OA7 Ctrl+C ends it after the file it is at.** What is written stays whole. A command that changes one file finishes it and ends with 0; `dump` and `render` stop between two blocks or pictures. When nobody reads stdout any more, `info`, `check`, `diff` and `dump` stop; what writes files goes on.
+- **OA8 `copy` without `--under` takes the root,** as `node`, `order` and `collision` do. `set --shape`, `set --node` and `render --look-at` take `#` and a block number too, as the others do: names repeat within a mesh. `set` refuses one for several files, where it would mean another shape in each.
 - Left out: `set` through the window's own edits, a list of files from stdin, a progress line.
 - Tests: `engine` test `nif_wire`; `sdc` tests `nif::tests` and `cli_nif`; `nif_run` gives each request to its command; `nif_cli::*` runs both programs.
 

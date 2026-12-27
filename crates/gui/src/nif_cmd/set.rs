@@ -43,6 +43,10 @@ pub fn set(
         [file] if alone => (vec![one_file(file, &sources)?], vec![]),
         _ => collect(&req.inputs, req.recursive, &sources)?,
     };
+    let mut names = req.shapes.iter().chain(&req.nodes);
+    if let Some(n) = names.find(|n| n.starts_with('#') && files.len() > 1) {
+        return usage(format!("{n} is for one file; name one .nif file"));
+    }
     no_clash(&req.out, &out, &files, &files, &sources)?;
     let to = WriteTo {
         out: req.out.clone(),

@@ -236,7 +236,8 @@ fn lines(row: &Row) -> Vec<String> {
             findings,
         } => {
             t.push(state(path, out, s));
-            for (word, all) in [("removed", removed), ("added", added)] {
+            let done = [("removed", removed), ("added", added)].into_iter();
+            for (word, all) in done.filter(|_| !matches!(s, SetState::Kept(_))) {
                 t.extend(all.iter().map(|(n, kind)| format!("  {word} #{n} {kind}")));
             }
             after(&mut t, notes, findings);
@@ -282,6 +283,8 @@ fn lines(row: &Row) -> Vec<String> {
             findings,
         } => {
             t.push(match s {
+                // An archive that stood in a folder.
+                SetState::Unchanged if out.is_empty() => format!("not opened: {path}"),
                 SetState::Unchanged => format!("for Skyrim SE already, so not written: {path}"),
                 s => state(path, out, s),
             });
@@ -875,6 +878,26 @@ mod tests {
             findings: vec![],
         };
         shows(row, "for Skyrim SE already, so not written: in.nif");
+        // An archive in a folder: nobody has looked into it.
+        let row = Row::Convert {
+            path: "Old.bsa".into(),
+            out: String::new(),
+            state: SetState::Unchanged,
+            head_part: None,
+            notes: vec!["an archive".into()],
+            findings: vec![],
+        };
+        shows(row, "not opened: Old.bsa\n  note: an archive");
+        let row = Row::Blocks {
+            path: "in.nif".into(),
+            out: "out.nif".into(),
+            state: SetState::Kept("it is there".into()),
+            removed: vec![(1, "NiNode".into())],
+            added: vec![(2, "BSTriShape".into())],
+            notes: vec![],
+            findings: vec![],
+        };
+        shows(row, "kept: out.nif: it is there");
     }
 
     #[test]
@@ -1244,7 +1267,8 @@ mod tests {
         };
         assert_eq!(set(&["a", "--clips", "c.json"]).unwrap(), clips);
         let why = |rest: &[&str]| set(rest).unwrap_err();
-        assert_eq!(why(&["scale=2"]), "Name a .nif file or a folder");
+        let name = "Name a .nif file or a folder. b=a.nif is taken for a value";
+        assert_eq!(why(&["b=a.nif"]), name);
         assert_eq!(why(&["a", "b", "--clips", "c"]), "--clips is for one file");
         let both = "--clips takes no other change, and scale=2 is one";
         assert_eq!(why(&["a", "scale=2", "--clips", "c"]), both);

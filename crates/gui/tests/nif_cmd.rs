@@ -622,6 +622,18 @@ fn both_shapes_of_one_name_change_and_no_other() {
         req.shapes = vec![none.into()];
         assert_eq!(run_set(&req).0.exit_code, 1, "{none}");
     }
+    // The numbers of another file mean other shapes.
+    put(d.path(), "in\\b.nif", &n.bytes());
+    for (shapes, nodes) in [(vec!["#2".into()], vec![]), (vec![], vec!["#0".into()])] {
+        let two = SetRequest {
+            inputs: vec![d.path().join("in")],
+            shapes,
+            nodes,
+            ..req.clone()
+        };
+        let why = set(&two, &CancelToken::default(), &mut |r| panic!("{r:?}")).unwrap_err();
+        assert!(why.text.contains("is for one file"), "{}", why.text);
+    }
     // The name is exact.
     req.shapes = vec!["a".into()];
     let (done, rows) = run_set(&req);

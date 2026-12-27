@@ -149,7 +149,8 @@ fn ctrl_break_ends_it_after_the_file_it_is_at() {
     let out = b.at.join("work/out");
     let made = || std::fs::read_dir(&out).map_or(0, |d| d.count());
     let since = Instant::now();
-    while made() == 0 {
+    // Two are done by then, for the last one can be half there: "1 file" has no s.
+    while made() < 3 {
         assert!(
             since.elapsed() < Duration::from_secs(120),
             "it does not start"

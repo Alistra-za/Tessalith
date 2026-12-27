@@ -611,7 +611,11 @@ fn set(a: &SetArgs) -> Result<NifCommand, String> {
     let (values, files): (Vec<_>, Vec<_>) = a.args.iter().partition(value);
     let inputs: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
     if inputs.is_empty() {
-        return Err("Name a .nif file or a folder".into());
+        let name = "Name a .nif file or a folder";
+        return Err(match values.first() {
+            Some(v) => format!("{name}. {v} is taken for a value"),
+            None => name.into(),
+        });
     }
     if let Some(from) = &a.clips {
         return match (&inputs[..], values.first()) {

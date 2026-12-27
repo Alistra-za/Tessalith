@@ -40,12 +40,17 @@ const A: &str = "meshes/x/a.nif";
 const B: &str = "meshes/x/b.nif";
 const LE: &str = "meshes/x/le.nif";
 
-/// Each command beside the function that does it. The meshes are found in the load order alone.
-fn commands(text: &Path) -> Vec<(NifCommand, Direct)> {
+/// A mesh with a list that is cut without `--full`.
+const LONG: &str = "meshes/x/long.nif";
+
+/// Each command beside the function that does it. The meshes are found in the load order alone; those that take many have
+/// `more` too, a folder with a mesh in the folder below it.
+fn commands(text: &Path, more: &Path) -> Vec<(NifCommand, Direct)> {
     use NifCommand as C;
     let go = CancelToken::default;
     let set = SetRequest {
-        inputs: vec![A.into()],
+        inputs: vec![A.into(), more.into()],
+        recursive: true,
         assignments: vec!["glossiness=5".into()],
         shapes: vec!["Leaf".into()],
         ..SetRequest::default()
@@ -65,14 +70,16 @@ fn commands(text: &Path) -> Vec<(NifCommand, Direct)> {
     };
     let mut out: Vec<(NifCommand, Direct)> = vec![];
     let mut add = |c, f: Direct| out.push((c, f));
-    let a = || many(&[A]).paths;
+    let all = many(&[A, more.to_str().unwrap()]);
+    let a = all.paths.clone();
     add(
-        C::Info(many(&[A])),
-        Box::new(move |at, _, row| cmd::info(&a(), true, at, &go(), row)),
+        C::Info(all.clone()),
+        Box::new(move |at, _, row| cmd::info(&a, true, at, &go(), row)),
     );
+    let a = all.paths.clone();
     add(
-        C::Check(many(&[A])),
-        Box::new(move |at, _, row| cmd::check(&a(), true, at, &go(), row)),
+        C::Check(all.clone()),
+        Box::new(move |at, _, row| cmd::check(&a, true, at, &go(), row)),
     );
     let (old, new) = (A.into(), B.into());
     add(
@@ -80,10 +87,11 @@ fn commands(text: &Path) -> Vec<(NifCommand, Direct)> {
         Box::new(|at, _, row| cmd::diff(A.as_ref(), B.as_ref(), at, row)),
     );
     for (block, full) in [(Some(3), false), (None, true)] {
-        let file = A.into();
+        let name = if full { LONG } else { A };
+        let file = name.into();
         add(
             C::Dump { file, block, full },
-            Box::new(move |at, _, row| cmd::dump(A.as_ref(), block, full, at, &go(), row)),
+            Box::new(move |at, _, row| cmd::dump(name.as_ref(), block, full, at, &go(), row)),
         );
     }
     add(
@@ -93,6 +101,7 @@ fn commands(text: &Path) -> Vec<(NifCommand, Direct)> {
                 lookup: at.clone(),
                 out: to.out.clone(),
                 dry_run: to.dry_run,
+                overwrite: to.overwrite,
                 ..set.clone()
             };
             cmd::set(&req, &go(), row)
@@ -103,22 +112,22 @@ fn commands(text: &Path) -> Vec<(NifCommand, Direct)> {
         C::SetClips { file, from },
         Box::new(move |at, to, row| cmd::set_clips(A.as_ref(), &given, at, to, row)),
     );
+    let a = all.paths.clone();
     add(
-        C::Clips(many(&[A])),
-        Box::new(move |at, to, row| cmd::clips(&a(), true, at, to, &go(), row)),
+        C::Clips(all.clone()),
+        Box::new(move |at, to, row| cmd::clips(&a, true, at, to, &go(), row)),
     );
+    let a = all.paths.clone();
     add(
-        C::Export(many(&[A])),
-        Box::new(move |at, to, row| cmd::export(&a(), true, at, to, &go(), row)),
+        C::Export(all),
+        Box::new(move |at, to, row| cmd::export(&a, true, at, to, &go(), row)),
     );
     let head_part = Some(true);
-    let inputs = many(&[LE]);
+    let inputs = many(&[LE, more.to_str().unwrap()]);
+    let le = inputs.paths.clone();
     add(
         C::Convert { inputs, head_part },
-        Box::new(move |at, to, row| {
-            let le = many(&[LE]).paths;
-            cmd::convert(&le, true, at, head_part, to, &go(), row)
-        }),
+        Box::new(move |at, to, row| cmd::convert(&le, true, at, head_part, to, &go(), row)),
     );
     let (file, block) = (A.into(), 2);
     add(
@@ -180,6 +189,12 @@ fn each_request_runs_its_command() {
         "/../nif/tests/fixtures/optimize_input_LE.nif"
     );
     put(LE, &std::fs::read(le).unwrap());
+    let mut long = builder::Nif::new(100);
+    long.block("NiNode", scenes::node(-1, &[], &[-1; 50]));
+    put(LONG, &long.bytes());
+    let more = d.path().join("more");
+    std::fs::create_dir_all(more.join("below")).unwrap();
+    std::fs::write(more.join("below/c.nif"), &door).unwrap();
     let text = d.path().join("clips.json");
     let gone = r#"{"format": "tessalith-clips-1", "clips": [{"name": "Open", "remove": true}]}"#;
     std::fs::write(&text, gone).unwrap();
@@ -187,11 +202,23 @@ fn each_request_runs_its_command() {
         data: vec![data],
         ..Lookup::default()
     };
-    for (i, (command, direct)) in commands(&text).into_iter().enumerate() {
-        for dry_run in [true, false] {
+    for (i, (command, direct)) in commands(&text, &more).into_iter().enumerate() {
+        use NifCommand as C;
+        let reads = matches!(
+            command,
+            C::Info(_) | C::Check(_) | C::Diff { .. } | C::Dump { .. }
+        );
+        // The files are there from the third time on.
+        for (time, dry_run, overwrite) in [
+            (1, true, false),
+            (2, false, false),
+            (3, false, false),
+            (4, false, true),
+        ] {
             let to = |who: &str| WriteTo {
-                out: d.path().join(format!("{who}-{i}-{dry_run}")),
+                out: d.path().join(format!("{who}-{i}")),
                 dry_run,
+                overwrite,
                 ..WriteTo::default()
             };
             let (want_to, got_to) = (to("own"), to("run"));
@@ -205,11 +232,9 @@ fn each_request_runs_its_command() {
             let go = CancelToken::default();
             let got = ran(|row| cmd::run(req, d.path().join("cache"), &go, row));
             let done = done.unwrap();
-            assert_eq!(
-                (done.exit_code, done.failed),
-                (0, 0),
-                "{command:?}: {want:?}"
-            );
+            assert_eq!(done.failed, 0, "{command:?}: {want:?}");
+            let kept = done.kept > 0;
+            assert_eq!(kept, time == 3 && !reads, "{command:?}: {want:?}");
             assert_eq!(got.0.unwrap(), done, "{command:?}");
             let plain = |rows: &[Row], to: &WriteTo| {
                 let text = serde_json::to_string(rows).unwrap();
@@ -223,12 +248,7 @@ fn each_request_runs_its_command() {
             );
             let made = files(&got_to.out);
             assert_eq!(made, files(&want_to.out), "{command:?}");
-            use NifCommand as C;
-            let reads = matches!(
-                command,
-                C::Info(_) | C::Check(_) | C::Diff { .. } | C::Dump { .. }
-            );
-            assert_eq!(made.len(), usize::from(!reads && !dry_run), "{command:?}");
+            assert_eq!(made.is_empty(), reads || dry_run, "{command:?}");
         }
     }
 }

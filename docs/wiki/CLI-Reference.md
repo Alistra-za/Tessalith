@@ -1036,7 +1036,7 @@ sdc nif set meshes\clutter\bucket02a.nif glossiness=30 flag.Double_Sided=on -o C
 sdc nif render C:\Work\out\bucket02a.nif --mo2 C:\MO2 -o C:\Work\pictures
 ```
 
-Notice: `info` prints `name=value` lines, and `set` takes them as they are.
+Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes around one with a space: `"shader_type=Environment Map"`.
 
 | Command | What it does |
 |---|---|
@@ -1060,7 +1060,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them as they are.
 - **A file or a folder.** Add `--recursive` for the folders below it. `diff`, `dump`, `copy`, `remove`, `node`, `order` and `collision` take single files. <!-- D:KS5 -->
 - **A mesh in an archive:** `Mod.bsa\meshes\clutter\cup.nif`, or `Mod.bsa\meshes\clutter\*.nif` for all of a folder. You don't have to extract it. <!-- D:KS1 -->
 - **A mesh of your load order:** `meshes\clutter\cup.nif` with `--mo2 <instance>`. It is the copy the game would load, archives included. `--data <folder>` looks in a folder like the game's Data folder instead, at loose files only. <!-- D:KS2 -->
-- **A shape or node inside a mesh:** by its name, or by `#` and its number in `info`. Put quotes around that one, `"#5"`: PowerShell takes a bare `#` for a comment.
+- **A shape or node inside a mesh:** by its name, or by `#` and its number in `info`. Put quotes around that one, `"#5"`: PowerShell takes a bare `#` for a comment. A number is for one mesh, so `set` refuses it for several.
 
 ### Where the files go
 
@@ -1073,7 +1073,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them as they are.
 ### Change values
 
 ```powershell
-sdc nif set meshes\armor\iron slot5=textures\cubemaps\chrome_e.dds -o C:\Work\out
+sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubemaps\chrome_e.dds -o C:\Work\out
 ```
 
 - **Without `--shape` and `--node` every shape is changed.** Give either one more than once to name several. A mesh that lacks one of them is listed as failed. <!-- D:KB2 -->
@@ -1202,13 +1202,13 @@ With `--json` each mesh or picture is one line on stdout, and the last line is t
 {"cancelled":false,"exit_code":0,"failed":0,"files":1,"kept":0,"kind":"result","schema":1}
 ```
 
-- **`row`** is the command that made it (`info`, `check`, `diff`, `set`, `export`, `clips`, `convert`), `block` for `dump`, `blocks` for the ones that add or remove blocks and for `set --clips`, `picture` for `render`, or `failed`, which has a `path` and a `why`.
+- **`row`** is the command that made it (`info`, `check`, `diff`, `set`, `export`, `clips`, `convert`), `block` for `dump`, `blocks` for the ones that change the blocks of one mesh and for `set --clips`, `picture` for `render`, or `failed`, which has a `path` and a `why`.
 - **`state`** is `"written"`, `"would_write"` or `"unchanged"`. For a file that was kept or refused it is an object with the reason: `{"kept":"..."}` or `{"refused":"..."}`.
 - **Without `--json`** the same rows are text on stdout, and the count of files is on stderr.
 - **An error that stops the command** is the [error object](#error-messages) instead.
 - **PowerShell garbles letters like ä or 門** when a script reads the output. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
 
-Ctrl+C ends a command after the mesh it is at, so a command for one mesh still finishes. <!-- D:OA7 -->
+Ctrl+C ends a command after the mesh it is at, so one that changes a single mesh still finishes. <!-- D:OA7 -->
 
 Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled before the last one; 2 a wrong argument, and nothing was started; 3 a crash; 4 `check` found an error. <!-- D:KB8 -->
 
