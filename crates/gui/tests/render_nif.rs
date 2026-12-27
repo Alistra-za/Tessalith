@@ -1,6 +1,8 @@
 //! `nif_cmd::render` (Note KJ): whole runs over built folders. Named `render_…` so that the gate runs it on one thread.
 #[path = "../../nif/tests/builder/mod.rs"]
 mod builder;
+#[path = "../../nif/tests/builder/hkx.rs"]
+mod hkx;
 #[path = "../../modscan/tests/common/mod.rs"]
 mod mo2;
 
@@ -936,6 +938,305 @@ fn a_time_needs_a_clip_and_is_a_number() {
     }
 }
 
+/// A skeleton: name, parent and x of each bone.
+fn skeleton(bones: &[(&str, i16, f32)]) -> Vec<u8> {
+    let bones: Vec<_> = bones.iter().map(|b| (b.0, b.1, at_x(b.2))).collect();
+    let mut p = hkx::Pack::default();
+    p.skeleton("NPC Root [Root]", &bones);
+    p.bytes()
+}
+
+fn at_x(x: f32) -> [f32; 10] {
+    let mut p = hkx::REST;
+    p[0] = x;
+    p
+}
+
+/// Two seconds in which the last of `bones`, each given by its x, goes a quarter about z.
+fn quarter(bones: &[f32]) -> Vec<u8> {
+    let mut places: Vec<[f32; 10]> = [bones, bones].concat().into_iter().map(at_x).collect();
+    let half = std::f32::consts::FRAC_PI_4;
+    let last = places.last_mut().unwrap();
+    last[3..7].copy_from_slice(&[0.0, 0.0, half.sin(), half.cos()]);
+    let mut p = hkx::Pack::default();
+    let clip = p.plain(2.0, bones.len(), &places);
+    p.binding(clip, &[], 0);
+    p.bytes()
+}
+
+/// The door with a skin, a skeleton that has its bone, and a clip that opens it.
+fn posed() -> (tempfile::TempDir, PathBuf, RenderRequest) {
+    let (d, file) = doors(&[], true);
+    let bones = [("NPC Root [Root]", -1, 0.0), ("door", 0, 10.0)];
+    put(d.path(), "skeleton.hkx", &skeleton(&bones));
+    put(d.path(), "open.hkx", &quarter(&[0.0, 10.0]));
+    let req = RenderRequest {
+        pose: Some(d.path().join("open.hkx")),
+        skeleton: Some(d.path().join("skeleton.hkx")),
+        ..small()
+    };
+    (d, file, req)
+}
+
+fn reds(rows: &[PictureRow]) -> Vec<usize> {
+    rows.iter().map(|p| share(&p.out, RED)).collect()
+}
+
+/// The leaf left its place between the first two pictures: hardly a pixel of it is red in both.
+fn gone(rows: &[PictureRow]) -> bool {
+    let [a, b] = [0, 1].map(|i| mask(&rows[i].out, RED));
+    let both = a.iter().zip(&b).filter(|(a, b)| **a && **b).count();
+    let some = |m: &[bool]| m.iter().filter(|m| **m).count();
+    some(&b) > 10 && both * 10 < some(&a)
+}
+
+fn noted(p: &PictureRow, words: &[&str]) -> bool {
+    let has = |n: &String| words.iter().all(|w| n.contains(w));
+    p.notes.iter().any(has)
+}
+
+/// Note KZ: the bones stand where the clip has them, and behind its end where it ends.
+#[test]
+fn a_pose_moves_the_bones_of_a_mesh() {
+    let (_d, file, mut req) = posed();
+    let (_out, still) = pictures(&file, &small());
+    req.at = vec![0.0, 1.0, 2.0, 9.0];
+    let (_out, rows) = pictures(&file, &req);
+    let red = reds(&rows);
+    assert!(red[0] > 100 && red[1] > 50 && red[1] < red[0], "{red:?}");
+    assert!(red[2] < 5 && red[3] == red[2], "{red:?}");
+    let names: Vec<String> = rows.iter().map(name).collect();
+    let want = ["0", "1", "2", "9"].map(|t| format!("door_front_open_{t}.png"));
+    assert_eq!(names, want);
+    assert!(noted(
+        &rows[0],
+        &["2.000 s", "2 frames", "2 tracks", "2 bones"]
+    ));
+    // The place at rest, drawn by the camera of the whole clip: its size alone differs.
+    let green = [&still[0], &rows[0]].map(|p| share(&p.out, GREEN));
+    assert!(green[0] > 100 && green[1] > 100, "{green:?}");
+    // Without a time, the start.
+    req.at.clear();
+    let (_out, rows) = pictures(&file, &req);
+    assert_eq!(
+        (name(&rows[0]), rows[0].at),
+        ("door_front_open.png".into(), Some(0.0))
+    );
+}
+
+/// A clip that moves nothing changes no pixel.
+#[test]
+fn a_pose_at_rest_is_todays_picture() {
+    let (d, file, req) = posed();
+    let mut p = hkx::Pack::default();
+    let clip = p.plain(1.0, 2, &[at_x(0.0), at_x(10.0)]);
+    p.binding(clip, &[], 0);
+    put(d.path(), "open.hkx", &p.bytes());
+    let [a, b] = [&small(), &req].map(|r| {
+        let (_out, rows) = pictures(&file, r);
+        image::open(&rows[0].out).unwrap().to_rgb8()
+    });
+    let off = a.pixels().zip(b.pixels());
+    let off = off.filter(|(a, b)| a.0.iter().zip(b.0).any(|(a, b)| a.abs_diff(b) > 8));
+    assert!(off.count() < 30);
+}
+
+#[test]
+fn a_bone_the_skeleton_lacks_is_named() {
+    let (d, file, mut req) = posed();
+    req.at = vec![0.0, 2.0];
+    // The door is not in it. The mesh's root is, and takes the door along.
+    let put_bone = |name: &str| {
+        put(d.path(), "skeleton.hkx", &skeleton(&[(name, -1, 0.0)]));
+        put(d.path(), "open.hkx", &quarter(&[0.0]));
+    };
+    put_bone("Root");
+    let (_out, rows) = pictures(&file, &req);
+    let red = reds(&rows);
+    assert!(red[0] > 100 && gone(&rows), "{red:?}");
+    assert!(
+        noted(&rows[0], &["with the bone above", "Door"]),
+        "{:?}",
+        rows[0].notes
+    );
+    // Another node of the mesh is.
+    let more = nif::nodes::NewNode {
+        kind: "NiNode",
+        name: b"Other",
+        under: b"",
+        at: [0.0; 3],
+        holds: &[],
+    };
+    let more = nif::nodes::add_node(&scenes::door(&[], true), &more).unwrap();
+    std::fs::write(&file, more.bytes).unwrap();
+    put_bone("Other");
+    let (_out, rows) = pictures(&file, &req);
+    let red = reds(&rows);
+    assert!(red[0] > 100 && red[1] == red[0], "{red:?}");
+    assert!(noted(&rows[0], &["at rest", "Door"]), "{:?}", rows[0].notes);
+    // Nothing is: another creature's.
+    put_bone("Tail");
+    let out = tempfile::tempdir().unwrap();
+    let r = run(std::slice::from_ref(&file), &req, out.path());
+    let Row::Failed { why, .. } = &r.rows[0] else {
+        panic!("{:?}", r.rows);
+    };
+    assert!(why.contains("none of the bones of skeleton.hkx"), "{why}");
+}
+
+/// Root, "Base" 5 to the side below it, and "Door" 5 further.
+fn nif_skeleton() -> Vec<u8> {
+    let mut n = builder::Nif::new(100);
+    let names = ["Scene", "BASE", "Door"].map(|s| n.string(s));
+    let turn = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    for (i, x) in [0.0, 5.0, 5.0].into_iter().enumerate() {
+        let w = scenes::net(names[i]).u32(14).fs(&[x, 0.0, 0.0]).fs(&turn);
+        let w = w.f(1.0).i32(-1).u32(u32::from(i < 2));
+        let w = if i < 2 { w.i32(i as i32 + 1) } else { w };
+        n.block("NiNode", w.u32(0).0);
+    }
+    n.roots = vec![0];
+    n.bytes()
+}
+
+/// Mods add bones to the .nif alone. What both have is where the .hkx says.
+#[test]
+fn a_nif_skeleton_beside_it_is_used() {
+    let (d, file, mut req) = posed();
+    req.at = vec![0.0, 2.0];
+    put(d.path(), "skeleton.hkx", &skeleton(&[("Base", -1, 5.0)]));
+    put(d.path(), "open.hkx", &quarter(&[5.0]));
+    put(d.path(), "skeleton.nif", &nif_skeleton());
+    let (_out, rows) = pictures(&file, &req);
+    let red = reds(&rows);
+    assert!(red[0] > 100 && gone(&rows), "{red:?}");
+    assert!(
+        noted(&rows[0], &["skeleton.nif", "1 more"]),
+        "{:?}",
+        rows[0].notes
+    );
+    assert!(!rows[0].notes.iter().any(|n| n.contains("Door")));
+    put(d.path(), "skeleton.nif", b"nothing");
+    let e = run_to(&[file], &req, &WriteTo::default()).err().unwrap();
+    assert!(e.text.contains("skeleton.nif"), "{}", e.text);
+}
+
+/// Both files, and the .nif that belongs to them, from an archive by its name and from the load order.
+#[test]
+fn a_pose_in_an_archive() {
+    let (d, file, mut req) = posed();
+    req.at = vec![0.0, 2.0];
+    let (hkx, clip) = (skeleton(&[("Base", -1, 5.0)]), quarter(&[5.0]));
+    let archive = bsa(&[
+        ("meshes\\actors\\x", "Skeleton.hkx", &hkx),
+        ("meshes\\actors\\x", "Skeleton.nif", &nif_skeleton()),
+        ("meshes\\actors\\x", "run.hkx", &clip),
+    ]);
+    put(d.path(), "Mod.bsa", &archive);
+    let ran = |req: &RenderRequest| {
+        let (_out, rows) = pictures(&file, req);
+        assert_eq!(name(&rows[0]), "door_front_run_0.png");
+        let red = reds(&rows);
+        assert!(red[0] > 100 && gone(&rows), "{red:?}");
+        assert!(noted(&rows[0], &["1 more"]), "{:?}", rows[0].notes);
+    };
+    let at = |folder: &str, name: &str| Some(PathBuf::from(folder).join(name));
+    let inside = d.path().join("Mod.bsa/meshes/actors/x");
+    let inside = inside.to_str().unwrap();
+    req.pose = at(inside, "run.hkx");
+    req.skeleton = at(inside, "skeleton.hkx");
+    ran(&req);
+
+    // The .nif is in another mod than the .hkx.
+    let data = tempfile::tempdir().unwrap();
+    put(data.path(), "a/meshes/actors/x/skeleton.hkx", &hkx);
+    put(data.path(), "a/meshes/actors/x/run.hkx", &clip);
+    put(
+        data.path(),
+        "b/meshes/actors/x/skeleton.nif",
+        &nif_skeleton(),
+    );
+    req.lookup.data = vec![data.path().join("a"), data.path().join("b")];
+    req.lookup.data.push(d.path().into());
+    req.pose = at("meshes/actors/x", "run.hkx");
+    req.skeleton = at("meshes/actors/x", "skeleton.hkx");
+    ran(&req);
+}
+
+#[test]
+fn one_camera_for_a_whole_pose() {
+    let (_d, file, mut req) = posed();
+    req.at = vec![0.0, 2.0];
+    let (_out, both) = pictures(&file, &req);
+    req.at = vec![0.0];
+    let (_out, alone) = pictures(&file, &req);
+    let [a, b] = [&both[0], &alone[0]].map(|p| std::fs::read(&p.out).unwrap());
+    assert!(a == b);
+}
+
+#[test]
+fn a_pose_that_cannot_work_is_refused() {
+    let (d, file, req) = posed();
+    let why = |f: &dyn Fn(&mut RenderRequest)| {
+        let mut req = req.clone();
+        f(&mut req);
+        match run_to(std::slice::from_ref(&file), &req, &WriteTo::default()) {
+            Err(e) => e.text,
+            Ok(r) => panic!("{:?}", r.rows),
+        }
+    };
+    let has = |text: String, words: &[&str]| {
+        assert!(words.iter().all(|w| text.contains(w)), "{text}");
+    };
+    has(why(&|r| r.skeleton = None), &["--pose", "--skeleton"]);
+    has(why(&|r| r.pose = None), &["--pose", "--skeleton"]);
+    has(
+        why(&|r| r.clip = Some("Open".into())),
+        &["--clip", "--pose"],
+    );
+    has(
+        why(&|r| r.pose = Some(d.path().join("none.hkx"))),
+        &["none.hkx"],
+    );
+    has(
+        why(&|r| r.pose = Some("meshes/none.hkx".into())),
+        &["none.hkx", "--mo2"],
+    );
+    has(why(&|r| r.pose = Some(d.path().into())), &["folder"]);
+    has(
+        why(&|r| r.pose.clone_from(&r.skeleton)),
+        &["skeleton.hkx", "no clip"],
+    );
+    has(
+        why(&|r| r.skeleton.clone_from(&r.pose)),
+        &["open.hkx", "no skeleton"],
+    );
+    has(
+        why(&|r| r.skeleton = Some(file.clone())),
+        &["door.nif", ".hkx"],
+    );
+    put(d.path(), "x.hkx", b"<?xml version=\"1.0\"?>");
+    has(
+        why(&|r| r.pose = Some(d.path().join("x.hkx"))),
+        &["x.hkx", "hkxc"],
+    );
+    // A clip of a creature with more bones.
+    put(d.path(), "x.hkx", &quarter(&[0.0, 1.0, 2.0]));
+    has(
+        why(&|r| r.pose = Some(d.path().join("x.hkx"))),
+        &["3 tracks", "2 bones"],
+    );
+    put(d.path(), "Mod.bsa", &bsa(&[("meshes", "a.hkx", b"")]));
+    has(
+        why(&|r| r.pose = Some(d.path().join("Mod.bsa/meshes/b.hkx"))),
+        &["b.hkx"],
+    );
+    has(
+        why(&|r| r.pose = Some(d.path().join("Mod.bsa"))),
+        &["archive"],
+    );
+}
+
 /// Note KS: a mesh in an archive finds its textures loose beside the archive, in it, and in the one that belongs to it.
 #[test]
 fn a_packed_mesh_finds_its_textures() {
@@ -972,7 +1273,7 @@ fn a_packed_mesh_finds_its_textures() {
 }
 
 /// Real meshes, for a look by eye. `SDC_RENDER` is a JSON object: `inputs`, `out`, and any of `data`, `mo2`, `views`,
-/// `clip`, `at`, `hdri`, `look_at`, `together`, `show`, `size`, `recursive`. Reads the inputs alone; the rows go to `<out>/rows.json`.
+/// `clip`, `pose`, `skeleton`, `at`, `hdri`, `look_at`, `together`, `show`, `size`, `recursive`. Reads the inputs alone; the rows go to `<out>/rows.json`.
 #[test]
 #[ignore = "needs SDC_RENDER"]
 fn render_real_meshes() {
@@ -987,6 +1288,8 @@ fn render_real_meshes() {
         views: list("views"),
         look_at: text("look_at"),
         clip: text("clip"),
+        pose: text("pose").map(PathBuf::from),
+        skeleton: text("skeleton").map(PathBuf::from),
         at: v["at"].as_array().map_or(vec![], |all| {
             all.iter().map(|t| t.as_f64().unwrap() as f32).collect()
         }),
