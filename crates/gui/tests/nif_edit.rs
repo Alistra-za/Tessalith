@@ -24528,3 +24528,11 @@ fn a_typed_speed_is_taken_on_enter_and_dropped_on_escape() {
         assert_eq!(h.state().v3.clock.unwrap().rate, rate, "{end:?}");
     }
 }
+
+/// A newer file is said to be newer even when a step in it is one this version does not know.
+#[test]
+fn a_newer_edit_file_with_an_unknown_step_says_it_is_newer() {
+    let text = "version = 2\n[[ops]]\nop = \"made_up\"\n";
+    let why = EditDoc::from_text(text).unwrap_err();
+    assert!(why.contains("newer sdc (version 2)"), "{why}");
+}

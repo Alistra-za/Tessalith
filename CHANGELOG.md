@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
 - Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.
 - Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.

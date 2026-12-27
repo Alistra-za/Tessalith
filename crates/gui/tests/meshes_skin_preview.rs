@@ -580,3 +580,25 @@ fn a_typed_wet_amount_is_taken_on_enter_and_dropped_on_escape() {
         assert_eq!(got, wet, "{end:?}");
     }
 }
+
+/// Each card's Browse keeps its own rows of the project list: switching between them filters nothing again.
+#[test]
+fn each_browse_popup_keeps_its_own_hits() {
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .build_ui(|ui| {
+            for (salt, q) in [("a", "one"), ("b", "two")] {
+                ui.push_id(salt, |ui| {
+                    sdc_gui::ui::meshes::project_browse(ui, Some("R"), 0, q, || {
+                        names(&["one.dds", "two.dds"])
+                    });
+                });
+            }
+        });
+    h.run();
+    let before = sdc_gui::ui::meshes::project_filters();
+    h.run_steps(3);
+    assert_eq!(sdc_gui::ui::meshes::project_filters(), before);
+}

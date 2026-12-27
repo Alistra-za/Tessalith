@@ -244,7 +244,8 @@ fn project_section(
 ) -> Option<String> {
     ui.label(egui::RichText::new("Project (Textures export folder)").strong());
     let cut = project_cut_hint(project.len());
-    let hid = egui::Id::unique("skin-card-project-hits");
+    // Under the popup's own id: each skin card keeps its rows.
+    let hid = ui.scope_id().with("skin-card-project-hits");
     // Behind an `Arc`, so a hit clones a pointer, not the query text.
     let hits = match ui.data(|d| d.get_temp::<Arc<Hits>>(hid)) {
         Some(h) if h.generation == generation && h.q == q => h,

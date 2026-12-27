@@ -752,6 +752,8 @@ pub struct MeshesModel {
     scan_rev: u64,
     /// H19: the store's presence answers for the simulation and the missing-file check (`pg_entries::Presence`).
     presence: pg_entries::Presence,
+    /// Where `mod_name` found its last answer.
+    mod_at: std::cell::Cell<usize>,
     /// The MO2 look `load_closed` keeps while drafts wait, with the export folder and the target it was taken for.
     mo2_kept: Option<(Option<PathBuf>, Option<ScanTarget>, nif_edit::Mo2Look)>,
     #[cfg(feature = "test-hooks")]
@@ -885,6 +887,7 @@ impl MeshesModel {
             scan_rev: 0,
             presence: Default::default(),
             mo2_kept: None,
+            mod_at: Default::default(),
             #[cfg(feature = "test-hooks")]
             mo2_reads: Default::default(),
         }
@@ -1618,10 +1621,16 @@ impl MeshesModel {
 
     /// A mod's name, or "" for an id not in `mods`.
     pub fn mod_name(&self, id: i64) -> &str {
-        self.mods
-            .iter()
-            .find(|r| r.id == id)
-            .map_or("", |r| r.name.as_str())
+        // Each row of a picked mod asks, so the last place is tried first (`mods` is pub: it is checked, not trusted).
+        let at = self.mod_at.get();
+        let row = match self.mods.get(at).filter(|r| r.id == id) {
+            Some(r) => Some(r),
+            None => self.mods.iter().position(|r| r.id == id).map(|i| {
+                self.mod_at.set(i);
+                &self.mods[i]
+            }),
+        };
+        row.map_or("", |r| r.name.as_str())
     }
 
     /// The search as compared with stored paths: `/` slashes, lower case, no `meshes/` prefix.
