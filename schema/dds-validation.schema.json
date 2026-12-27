@@ -52,6 +52,7 @@
     "Code": {
       "enum": [
         "LOSS-ALPHA-DATA",
+        "LOSS-ALPHA-SWIZZLE",
         "LOSS-CLAMP-HDR",
         "LOSS-REENCODE",
         "CHAN-NOT-GRAY",

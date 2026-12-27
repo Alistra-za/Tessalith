@@ -117,11 +117,11 @@ fn an_environment_lights_the_model_alike_shown_or_not() {
 #[test]
 fn a_hidden_shape_has_no_bounds() {
     let mut r = ball();
-    assert!(r.bounds_of("ball").is_some());
+    assert!(r.bounds_of(|_, name| name == "ball").is_some());
     let mut m = nif::material::MaterialState::builtin_default();
     m.hidden = true;
     r.set_material(ShapeId(0), m, &|_| None).unwrap();
-    assert_eq!(r.bounds_of("ball"), None);
+    assert_eq!(r.bounds_of(|_, name| name == "ball"), None);
 }
 
 #[test]

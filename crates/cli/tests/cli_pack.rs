@@ -351,3 +351,15 @@ fn warning_goes_to_stderr() {
     assert!(err.contains("sdc: warning:"), "{err}");
     assert!(!out.contains("warning:"), "{out}");
 }
+
+/// A count of one reads "1 file", as in `sdc bsa create`.
+#[test]
+fn one_file_is_counted_in_the_singular() {
+    let fx = Fx::new("X");
+    fx.add(r"textures\l\a.dds", &noise(1024, 1));
+    fx.add("readme.txt", b"loose");
+    let (code, out, err) = fx.run("X", &[]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.lines().any(|l| l.ends_with("  1 file")), "{out}");
+    assert!(out.lines().any(|l| l == "loose: 1 file"), "{out}");
+}

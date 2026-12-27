@@ -16,6 +16,7 @@ const RGBA8: SourceInfo = SourceInfo {
     has_alpha: true,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 
 fn run(
@@ -60,6 +61,7 @@ fn run_info(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let name = game.rsplit('/').next().unwrap();
     let f = InputFile {
@@ -123,6 +125,7 @@ fn run_picked(
         shaders: &shaders,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let name = game.rsplit('/').next().unwrap();
     let f = InputFile {
@@ -650,6 +653,7 @@ fn run_with(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let f = InputFile {
         path: rel.into(),
@@ -1164,6 +1168,7 @@ fn preset_alpha_policy_counts_as_explicit() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let j = resolve_file(&ctx("mine"), &facts);
     assert_eq!(
@@ -1429,6 +1434,7 @@ fn allow_cfg_unavailable_accepts_fallbacks_only() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let j = resolve_in(&ctx, "a/x_m.png", Some("m"), &m);
     assert_eq!(
@@ -1522,6 +1528,7 @@ fn builtin_presets_never_confirm_mesh_alpha() {
                 shaders: &NO_SHADERS,
                 mesh_alpha: &NO_MESH_ALPHA,
                 edge_evidence: &NO_EDGE_EVIDENCE,
+                export: std::path::Path::new(""),
             };
             let j = resolve_in(&ctx, "a/x.png", None, &img);
             match &j.status {
@@ -1560,6 +1567,7 @@ fn builtin_presets_never_confirm_mesh_alpha() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let j = resolve_in(&ctx, "a/x.png", None, &img);
     assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
@@ -2951,6 +2959,7 @@ const FLOAT_RGBA: SourceInfo = SourceInfo {
     has_alpha: true,
     is_float: true,
     stored_half: false,
+    reread: false,
 };
 
 /// A float source's facts with R, G, B maxima `rgb` and alpha maximum `a` (every minimum 0); no image exists, so the
@@ -2986,6 +2995,7 @@ fn range_job(a: &engine::analyse::Analysis, sets_cli: &[&str]) -> (ResolvedJob, 
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let f = InputFile {
         path: "x.png".into(),
@@ -3679,6 +3689,7 @@ fn cube_src_named(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let f = InputFile {
         path: name.into(),
@@ -3749,6 +3760,7 @@ fn hdr_cube_source_without_clamp_warns() {
         has_alpha: true,
         is_float: true,
         stored_half: false,
+        reread: false,
     };
     let hot = |a: &mut engine::analyse::Analysis| a.peak_luminance = 40.0;
     let j = cube_src((1024, 768), float, hot, &[]);

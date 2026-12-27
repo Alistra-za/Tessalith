@@ -91,6 +91,11 @@ pub enum Command {
     Pack(PackArgs),
     /// List, extract or create Skyrim SE BSA archives.
     Bsa(BsaArgs),
+    /// Look at, check, change, convert and draw Skyrim meshes (.nif).
+    ///
+    /// It needs the tessalith.exe of the same release beside sdc.exe, and opens no window. A command that changes a mesh
+    /// writes the new one into another folder; the input stays as it is.
+    Nif(crate::nif_args::NifArgs),
 }
 
 #[derive(Args)]

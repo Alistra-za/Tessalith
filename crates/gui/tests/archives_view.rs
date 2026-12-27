@@ -8232,6 +8232,7 @@ fn the_folded_options_summarise_their_values() {
     h.run();
     h.get_by_label_contains("split at 1900M · 1 leave-out");
     // Open, the summary is the section's own content.
+    wait(&mut h, "the count", count_done);
     h.get_by_role_and_label(Role::Button, "Options").click();
     h.run();
     assert!(h.query_by_label_contains("split at").is_none());

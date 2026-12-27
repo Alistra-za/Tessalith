@@ -80,8 +80,9 @@ pub enum NameError {
     /// Names the file already in the archive; for two different folder names with one hash, names that folder.
     #[error("same name hash as {0}")]
     Collision(String),
-    #[error("listed twice")]
-    Duplicate,
+    /// Names the file that has the stored name.
+    #[error("same stored name as {0}")]
+    Duplicate(String),
 }
 
 /// `(folder, file)` of a stored name, split at its last `\`.
@@ -166,7 +167,7 @@ impl Tally {
             if let Some(&i) = files.get(&file_hash(file.as_bytes())) {
                 let other = &self.entries[i].name;
                 return Err(if *other == e.name {
-                    NameError::Duplicate
+                    NameError::Duplicate(other.clone())
                 } else {
                     NameError::Collision(other.clone())
                 });

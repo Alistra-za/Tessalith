@@ -3,6 +3,21 @@
 ## Unreleased
 
 - A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
+- Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
+- Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
+- Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
+- Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
+- Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
+- Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
+- Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
+- Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
+- Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
+- Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
+- Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
+- Fixed: **Create** now says that the game still loads an archive it keeps, and names every other pack that lists a file.
+- New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
 - The NIF editor plays moving parts: a door opens, a lever turns, a chest lid lifts. Pick a clip under **Clips** and press **Play**. A mesh still opens as it is stored.
@@ -16,7 +31,7 @@
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
 - The 3D view shows Community Shaders' Subsurface Scattering on skin.
-- The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
+- The 3D view uses the shaders of Community Shaders 2.1.5 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
 - An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
 - Fixed: closing the window lost a NIF edit that couldn't be saved, without a word, for example with the project folder gone. Tessalith now tries once more and then asks.
 - Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
@@ -245,6 +260,15 @@
 - Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.
 - Fixed: in a set without a diffuse that has an old `output_name`, a packed file went to another folder than without the name when one of its maps came from another folder.
 - Fixed: **Duplicate the source for this set** could give the copy a name that `sdc.toml` or `sdc-project.toml` already says something about. The copy then took over settings meant for another file, brought a file back that you had put in no set, or undid the name of a renamed set. It now gets the next free number.
+- Fixed: a folder named `Sky` or `Interface` above `textures` (a mod folder, say) took the mipmaps from every texture in it. Those files are written again, with mipmaps.
+- Fixed: a JPEG or TIFF with an orientation tag, for example a phone photo, came out sideways or mirrored. It is now turned as the tag says, and the size follows. Outputs of such files are written again.
+- Fixed: a TIFF with premultiplied (associated) alpha was read as straight alpha, so soft edges came out dark. Outputs of such files are written again.
+- Fixed: an alpha made by `channels.swizzle` was dropped without a word on a source with no alpha, for example `rgb0` on a normal map, which then had full specular. The new warning `LOSS-ALPHA-SWIZZLE` says so; the files are written as before.
+- Fixed: a texture under a second `textures` folder (`textures\mod\textures\a`) took the edge setting of the meshes that use `textures\a`. Where that changes the setting, the file is written again.
+- Fixed: the published schemas of the manifest and of `--json` events now describe `edge_evidence`, which the profile of a texture with a mesh edge hint has; such a line did not validate.
+- Fixed: moving a set that is in a group, but is not its first, to a place outside the group (by dragging or **Move to**) took the whole group there, or left the set at the group's end. Such a move now does nothing; **Move to group** takes a set out.
+- Fixed: in the input name box, a slow or slightly moved press on a suggestion did nothing you could see, but a later Enter, Esc or click elsewhere then renamed the set to that suggestion.
+- Fixed: closing the window dropped a preset you hadn't saved, without a word. Tessalith now asks.
 - Fixed: in the set editor, a pick of **Format**, of a channel's **Source** or of **Enable parallax** made right after another change could be ignored, so a change back was lost. They now wait until that change is planned. A fill number typed at such a moment is kept.
 - Fixed: a number typed into the **Threshold** slider's box, or into the box of **Strength** under **Keep metal brightness**, was saved digit by digit, each digit with its own Undo step. It is now one change, made when you leave the box.
 - Fixed: Esc in a number box, such as a fill or **Bake limit**, saved the typed number. It now keeps the old one.
@@ -256,6 +280,12 @@
 - Fixed: a long output path without spaces made the set editor wider than its column. It is now cut, with the whole path on hover.
 - Fixed: the window was slow with hundreds of textures in one set, and Review with many undecided textures.
 - Fixed: a screen reader called the reset buttons of **Format** and **Texture type** only "↺". They now have names.
+- Fixed: `sdc inspect --json` and `--verbose` showed a temporary folder, and with it your user name, in the reason for two files writing one output.
+- Fixed: `sdc inspect --verbose` on a folder without images did not name the entries it could not read.
+- Fixed: `sdc dilate` ended with exit 1 when one image was named or found by two paths, although everything was written. It now takes each image once.
+- Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
+- Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
+- Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
 
 ## 3.6.0
 

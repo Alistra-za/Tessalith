@@ -276,6 +276,7 @@ fn hand_role_warning_points_to_none() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let f = engine::discover::InputFile {
         path: "x_mask.png".into(),
@@ -299,6 +300,7 @@ fn hand_role_warning_points_to_none() {
         has_alpha: false,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     let a = engine::analyse::analyse(&img, &info);
     let j = resolve_file(

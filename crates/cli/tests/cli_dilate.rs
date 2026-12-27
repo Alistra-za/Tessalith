@@ -677,6 +677,29 @@ fn an_existing_output_is_kept_without_overwrite() {
 }
 
 /// Catches a folder at the output listed as a file to overwrite (exit 1, `--overwrite` advice).
+/// The output is looked at before the image and the mask are read: a kept output is said, whatever else is wrong with
+/// the input. One that is also an input is still named as that.
+#[test]
+fn an_output_that_is_there_is_said_before_the_input_is_read() {
+    let d = dir();
+    let (src, out) = (d.path().join("in"), d.path().join("out"));
+    write_png(&src.join("bare.png"), 4, 4, 3, 8, &[90; 48]);
+    std::fs::write(src.join("broken.png"), b"not a png").unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    for name in ["bare.png", "broken.png"] {
+        std::fs::write(out.join(name), b"theirs").unwrap();
+    }
+    let (code, _, err) = run(&[&s(&src), "--out", &s(&out)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("bare.png: exists"), "{err}");
+    assert!(err.contains("broken.png: exists"), "{err}");
+    assert!(!err.contains("no mask"), "{err}");
+
+    let (code, _, err) = run(&[&s(&src.join("bare.png")), "--out", &s(&src)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("would replace an input of this run"), "{err}");
+}
+
 #[test]
 fn a_folder_at_the_output_is_exit_3_without_advice() {
     let d = dir();
@@ -933,6 +956,146 @@ fn an_output_that_would_replace_the_mask_file_is_refused() {
     assert_eq!(code, 1, "{out}{err}");
     assert!(!out.contains("wrote"), "{out}");
     assert_eq!(std::fs::read(b.join("m.png")).unwrap(), before);
+}
+
+/// RK5's rule for `sdc dilate`: an input is one path after links are followed, the first spelling of it.
+#[test]
+fn an_image_named_under_two_spellings_is_one_input() {
+    let d = dir();
+    write_png(&d.path().join("rock_d.png"), 4, 4, 3, 8, &[90; 48]);
+    write_mask(&d.path().join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    let o = common::sdc()
+        .current_dir(d.path())
+        .args(["dilate", "rock_d.png", r".\rock_d.png"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!((o.status.code(), err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.starts_with(r"wrote dilated\rock_d.png:"), "{out}");
+    assert_eq!(read_png(&d.path().join("dilated/rock_d.png")).2, [90; 48]);
+}
+
+/// `a` is a junction to `z`, so `z/rock.png` and `a/rock.png` are one image, whose place among the others stays that of
+/// `a`: it wins the output over `b/rock.png`, whatever order the patterns name them in.
+#[test]
+fn a_second_spelling_dropped_changes_no_winner() {
+    let d = dir();
+    let (z, b, a, o) = (
+        d.path().join("z"),
+        d.path().join("b"),
+        d.path().join("a"),
+        d.path().join("o"),
+    );
+    for (folder, v) in [(&z, 90), (&b, 200)] {
+        write_png(&folder.join("rock.png"), 4, 4, 3, 8, &[v; 48]);
+        write_mask(&folder.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    }
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&a)
+        .arg(&z)
+        .output();
+    if !made.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: a junction cannot be created here");
+        return;
+    }
+    let [zr, br, ar] = [&z, &b, &a].map(|f| s(&f.join("rock.png")));
+    let (code, _, err) = run(&[&zr, &br, &ar, "--out", &s(&o), "--overwrite"]);
+    assert_eq!(code, 1, "{err}");
+    assert_eq!(read_png(&o.join("rock.png")).2[0], 90, "{err}");
+}
+
+/// Two junctions to one folder, a `..` behind each, lead a glob to one image twice (RX2).
+#[test]
+fn an_image_found_over_two_junctions_is_one_input() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    let real = tex.join("real");
+    write_png(&real.join("rock.png"), 4, 4, 3, 8, &[90; 48]);
+    write_mask(&real.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    std::fs::create_dir_all(real.join("leaf")).unwrap();
+    for way in ["a", "b"] {
+        std::fs::create_dir_all(tex.join(way)).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(tex.join(way).join("shared"))
+            .arg(tex.join("real"))
+            .output();
+        if !made.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+    }
+    // Windows takes the `..` from the spelling: each junction is its own parent.
+    let pattern = format!(r"{}\*\shared\*\..\rock.png", s(&tex));
+    let (code, out, err) = run(&[&pattern]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert_eq!(read_png(&real.join("dilated/rock.png")).2, [90; 48]);
+}
+
+/// A link to an image file is no second input: only the first spelling's folder gets a copy.
+#[test]
+fn a_link_to_an_image_is_no_second_copy() {
+    let d = dir();
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    write_png(&b.join("rock.png"), 4, 4, 3, 8, &[90; 48]);
+    write_mask(&b.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    write_mask(&a.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    if let Err(e) = std::os::windows::fs::symlink_file(b.join("rock.png"), a.join("rock.png")) {
+        eprintln!("skipped: no file link here ({e})");
+        return;
+    }
+    let [br, ar] = [&b, &a].map(|f| s(&f.join("rock.png")));
+    let (code, out, err) = run(&[&br, &ar]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(read_png(&b.join("dilated/rock.png")).2, [90; 48]);
+    assert!(!a.join("dilated").exists(), "{out}");
+}
+
+/// The mask found beside an input is as protected as `--mask`. Here another input's output is that very file, by the
+/// mask's short (8.3) name.
+#[test]
+fn an_output_that_would_replace_a_found_mask_is_refused() {
+    let d = dir();
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    // The mask first: the folder's first short name of this stem goes to it.
+    let mask = a.join("longmaskname_matid.png");
+    write_mask(&mask, 4, 4, |x, _| x < 2);
+    write_png(&a.join("longmaskname.png"), 4, 4, 3, 8, &[90; 48]);
+    let short = a.join("longma~1.png");
+    let same = std::fs::canonicalize(&short).ok() == Some(std::fs::canonicalize(&mask).unwrap());
+    if !same {
+        eprintln!("skipped: the temp folder gives no such short name");
+        return;
+    }
+    write_png(&b.join("longma~1.png"), 4, 4, 3, 8, &[200; 48]);
+    write_mask(&b.join("longma~1_matid.png"), 4, 4, |x, _| x < 2);
+    let before = std::fs::read(&mask).unwrap();
+    let [one, two] = [a.join("longmaskname.png"), b.join("longma~1.png")].map(|p| s(&p));
+    let (code, _, err) = run(&[&one, &two, "--out", &s(&a), "--overwrite"]);
+    assert_eq!(std::fs::read(&mask).unwrap(), before, "{err}");
+    assert_eq!(code, 1, "{err}");
+}
+
+/// The mask beside `src` is a link to the very file the output would be.
+#[test]
+fn a_linked_mask_that_is_the_output_keeps_its_bytes() {
+    let d = dir();
+    let (src, out) = (d.path().join("src"), d.path().join("out"));
+    write_png(&src.join("rock.png"), 4, 4, 3, 8, &[90; 48]);
+    let mask = out.join("rock.png");
+    write_mask(&mask, 4, 4, |x, _| x < 2);
+    if let Err(e) = std::os::windows::fs::symlink_file(&mask, src.join("rock_matid.png")) {
+        eprintln!("skipped: no file link here ({e})");
+        return;
+    }
+    let before = std::fs::read(&mask).unwrap();
+    let (code, _, err) = run(&[&s(&src.join("rock.png")), "--out", &s(&out), "--overwrite"]);
+    assert_eq!(std::fs::read(&mask).unwrap(), before, "{err}");
+    assert_eq!(code, 1, "{err}");
 }
 
 /// `way` is a junction to `a`, so `a/rock.png` and `way/rock.tga` have one output. Catches claims by the path's text:

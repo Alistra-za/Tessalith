@@ -68,6 +68,10 @@ pub struct Analysis {
     /// the un-premultiplied statistics above. Set by the caller from `SourceMeta`; `None` for every other input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exr_stored: Option<ExrStoredStats>,
+    /// For an image in a cross's aspect ratio: the smallest R, G and B of the six cells a cubemap uses, leaving out the
+    /// unused ones (Note SD4). `None` for every other shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cross_min: Option<[f32; 3]>,
 }
 
 /// [`Analysis::exr_stored`]: per channel R, G, B, the smallest and the largest finite stored value (0 when there is
@@ -316,7 +320,34 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
             }),
         checks,
         exr_stored: None,
+        cross_min: cross_min(img),
     }
+}
+
+/// [`Analysis::cross_min`].
+fn cross_min(img: &Rgba32F) -> Option<[f32; 3]> {
+    use crate::config::CubeLayout;
+    let layout = crate::cube::layout::detect(img.width, img.height)
+        .filter(|l| matches!(l, CubeLayout::Hcross | CubeLayout::Vcross))?;
+    let (n, at) = crate::cube::layout::cells(layout, img.width, img.height)?;
+    let mut min = [f32::INFINITY; 3];
+    for (col, row) in at {
+        for y in row * n..(row + 1) * n {
+            let start = (y * img.width + col * n) as usize;
+            for p in &img.px[start..start + n as usize] {
+                for c in 0..3 {
+                    // As it will be written; `min` alone would pass over a NaN.
+                    let v = if p[c].is_finite() {
+                        p[c]
+                    } else {
+                        crate::ops::replacement(p[c], false)
+                    };
+                    min[c] = min[c].min(v);
+                }
+            }
+        }
+    }
+    Some(min)
 }
 
 #[cfg(test)]
@@ -331,6 +362,7 @@ mod tests {
         has_alpha: true,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
 
     /// PBR grass design R1: `corner_err` reads texel `(0, h - 1)` of any shape, ignores alpha, and is infinite for an

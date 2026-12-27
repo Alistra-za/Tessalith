@@ -159,6 +159,10 @@ pub struct RuleMatch {
     /// profile is layered, so a rule that names sub-types here never decides a sub-type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtypes: Vec<Subtype>,
+    /// `glob` reads the path in the game only, never the input-relative one. Set for the built-in base's rules, so a
+    /// mod folder named `Sky` above `textures` takes no mips away (Note SD1).
+    #[serde(skip)]
+    pub game_path_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1159,7 +1163,12 @@ impl PresetRegistry {
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
         let id = raw.get("id").and_then(toml::Value::as_str);
         let is_root = source == Source::Builtin && id == Some(BASE_ID);
-        let p = PresetFile::checked(raw.clone(), source.label(), is_root)?;
+        let mut p = PresetFile::checked(raw.clone(), source.label(), is_root)?;
+        if is_root {
+            for r in &mut p.rules {
+                r.matcher.game_path_only = true;
+            }
+        }
         self.insert(p, raw, source)
     }
 
@@ -1829,7 +1838,7 @@ pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) ->
 
 /// The profile fields a defaults table can't set, and why (backlog T10/T11): `finish_profile` overwrites `subtype`,
 /// `target` and `category`, and the planner sets the others in memory.
-pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
+pub(crate) const PLANNER_KEYS: [(&str, &str); 7] = [
     ("subtype", "it has no effect there"),
     ("target", "it has no effect there"),
     ("category", "it has no effect there"),
@@ -1841,6 +1850,7 @@ pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
         "edge_evidence",
         "Tessalith sets it from the scan; write mips.edge to decide an edge yourself",
     ),
+    ("source_reread", "Tessalith sets it from the source file"),
     (
         "format_requested",
         "the planner records it from the resolved format request",

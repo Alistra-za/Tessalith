@@ -56,6 +56,9 @@ pub struct ResolveCtx<'a> {
     /// Note NR9: `edge_evidence::edge_key` → the scanned meshes' clamp mode (`BatchRequest::edge_evidence`). Empty
     /// (`NO_EDGE_EVIDENCE`) = the seam ratio decides every `auto` edge.
     pub edge_evidence: &'a BTreeMap<String, crate::edge_evidence::EdgeEvidence>,
+    /// The export folder (`BatchRequest::export_root`, else the output root): where `edge_key` reads an output's path
+    /// from.
+    pub export: &'a std::path::Path,
 }
 
 /// For `ResolveCtx` literals made before the shaders are picked (pass 1, tests, `inspect`).
@@ -155,6 +158,11 @@ pub fn takes_green(st: Subtype) -> bool {
 /// input-relative path. A glob without '/' also matches the file name alone, so `file:*.png` and
 /// `file:wood01.png` work in any folder.
 pub(crate) fn glob_match_input(glob: &str, input: &InputFile) -> bool {
+    glob_match_paths(glob, input, false)
+}
+
+/// [`glob_match_input`]; `game_path_only` matches the path in the game alone (Note SD1).
+fn glob_match_paths(glob: &str, input: &InputFile, game_path_only: bool) -> bool {
     // The cache's hasher counts its hashes under test-hooks (`visits::CountingHasher`): one per map operation.
     #[cfg(feature = "test-hooks")]
     type GlobHasher = std::hash::BuildHasherDefault<crate::visits::CountingHasher>;
@@ -205,7 +213,9 @@ pub(crate) fn glob_match_input(glob: &str, input: &InputFile) -> bool {
         let name = rel.rsplit('/').next().unwrap_or_default();
         let test = |m: &Option<globset::GlobMatcher>| {
             m.as_ref().is_some_and(|m| {
-                m.is_match(game) || m.is_match(rel) || (!glob.contains('/') && m.is_match(name))
+                m.is_match(game)
+                    || !game_path_only
+                        && (m.is_match(rel) || (!glob.contains('/') && m.is_match(name)))
             })
         };
         GLOBS.with_borrow_mut(|c| {
@@ -246,7 +256,9 @@ pub fn rule_matches(
     st: Option<Subtype>,
     alpha: Option<AlphaContent>,
 ) -> bool {
-    m.glob.as_deref().is_none_or(|g| glob_match(g, f))
+    m.glob
+        .as_deref()
+        .is_none_or(|g| glob_match_paths(g, f.input, m.game_path_only))
         && m.suffix
             .as_deref()
             .is_none_or(|s| f.suffix.unwrap_or("").eq_ignore_ascii_case(s))
@@ -2453,6 +2465,25 @@ fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
     )
 }
 
+/// Note SD4: `channels.swizzle` makes an alpha that is not all white and `remove` drops it. Stored statistics only.
+fn drops_swizzled_alpha(p: &Profile, a: &Analysis) -> bool {
+    let lane = match alpha_letter(p) {
+        'r' => 0,
+        'g' => 1,
+        'b' => 2,
+        letter => return p.alpha.policy == AlphaPolicy::Remove && letter == '0',
+    };
+    // A cross's unused cells are never written.
+    let (min, nonfinite) = match a.cross_min {
+        Some(min) if p.subtype == Subtype::Cubemap => (min[lane], 0),
+        _ => {
+            let (min, _, nonfinite) = colour_lane(p, a, lane);
+            (min, nonfinite)
+        }
+    };
+    p.alpha.policy == AlphaPolicy::Remove && (nonfinite > 0 || crate::analyse::code8(min) != 255)
+}
+
 /// The letter `channels.swizzle` writes to alpha (`ops::swizzle`: a missing one is 0); `a` without a swizzle.
 fn alpha_letter(p: &Profile) -> char {
     match &p.channels.swizzle {
@@ -3205,6 +3236,14 @@ fn check_profile_with(
             );
         }
     }
+    // Note SD4: `written` above reads the source's alpha under `remove`, so the one a swizzle makes is asked about here.
+    if !explicit_remove && !alpha_is_data && st != Subtype::PbrNormal && drops_swizzled_alpha(p, a)
+    {
+        add(
+            LossAlphaSwizzle,
+            "the alpha made by channels.swizzle is not written (alpha is removed)".into(),
+        );
+    }
     // DECISIONS S1: a float source is linear light; Quantise clamps it to [0, 1] and encodes it per color.content.
     // Values outside that range are lost: a warning, never a block.
     if st == Subtype::Cubemap {
@@ -3757,7 +3796,7 @@ pub fn resolve_decided_inheriting(
 /// `resolve_edges` and the plan-time fill all read it.
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     if !ctx.edge_evidence.is_empty() && crate::edge_evidence::qualifies(job) {
-        job.profile.edge_evidence = crate::edge_evidence::edge_key(job)
+        job.profile.edge_evidence = crate::edge_evidence::edge_key(job, ctx.export)
             .and_then(|k| ctx.edge_evidence.get(&k))
             .copied();
     }
@@ -3953,7 +3992,9 @@ fn resolve_unhinted(
     warnings.extend(check_profile_with(
         &profile,
         f,
-        alpha_policy_explicit(ctx, &provenance),
+        // Analysis's own `remove` is a fact about the source, not a choice of the user's (Note SD4).
+        alpha_policy_explicit(ctx, &provenance)
+            && provenance.get("alpha.policy") != Some(&Provenance::Analysis),
         filter_key,
     ));
     if let Inherit::Filled(normal) = inherit {
@@ -4014,6 +4055,7 @@ fn resolve_unhinted(
     } else {
         JobStatus::Ready
     };
+    profile.source_reread = f.info.reread;
     let hdr_source = converts_above_one(&profile, f);
     let opaque_alpha = alpha_surely_opaque(&profile, f.analysis);
     let data_alpha = alpha_is_data(&profile, f.analysis);
@@ -4158,6 +4200,7 @@ mod tests {
                 channels: if has_alpha { 4 } else { 3 },
                 has_alpha,
                 stored_half: false,
+                reread: false,
             };
             let a = analyse(
                 &Rgba32F {
@@ -4234,6 +4277,7 @@ mod tests {
                 channels: 4,
                 has_alpha: true,
                 stored_half: false,
+                reread: false,
             };
             let mut a = analyse(&Rgba32F { width, height, px }, &info);
             let mut p = base.clone();
@@ -4319,6 +4363,7 @@ mod tests {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         let input = InputFile {
             path: "src/rock_n.png".into(),
@@ -4341,6 +4386,7 @@ mod tests {
             has_alpha: true,
             is_float: false,
             stored_half: false,
+            reread: false,
         };
         let a = crate::analyse::analyse(&crate::image::Rgba32F::new(4, 4, [0.5; 4]), &info);
         let facts = FileFacts {
@@ -4474,6 +4520,7 @@ mod tests {
             has_alpha: true,
             is_float: false,
             stored_half: false,
+            reread: false,
         };
         // Opaque mid-grey: grayscale, and a zero vector, so its length error is 1.
         let a = crate::analyse::analyse(
@@ -4647,6 +4694,7 @@ mod tests {
             has_alpha: true,
             is_float: false,
             stored_half: false,
+            reread: false,
         };
         let a = crate::analyse::analyse(
             &crate::image::Rgba32F::new(4, 4, [0.2, 0.5, 0.8, 1.0]),

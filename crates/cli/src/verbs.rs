@@ -358,15 +358,28 @@ fn strip_root(s: &str, root: &str) -> Option<String> {
     Some(rest.trim_start_matches('/').to_string())
 }
 
-fn relativise(v: &mut Value, root: &str) {
+/// The ways `root` begins a path inside an engine message: as spelled, with either separator, and lower-cased as a
+/// set key holds it.
+fn inside(root: &Path) -> [String; 3] {
+    let root = root.to_string_lossy();
+    let slashed = root.replace('\\', "/") + "/";
+    [slashed.to_lowercase(), slashed, format!("{root}\\")]
+}
+
+fn relativise(v: &mut Value, root: &str, inside: &[String; 3]) {
     match v {
         Value::String(s) => {
             if let Some(r) = strip_root(s, root) {
                 *s = r;
             }
+            for prefix in inside {
+                if s.contains(prefix.as_str()) {
+                    *s = s.replace(prefix.as_str(), "");
+                }
+            }
         }
-        Value::Array(a) => a.iter_mut().for_each(|x| relativise(x, root)),
-        Value::Object(m) => m.values_mut().for_each(|x| relativise(x, root)),
+        Value::Array(a) => a.iter_mut().for_each(|x| relativise(x, root, inside)),
+        Value::Object(m) => m.values_mut().for_each(|x| relativise(x, root, inside)),
         _ => {}
     }
 }
@@ -375,6 +388,7 @@ fn relativise(v: &mut Value, root: &str) {
 /// output of `inspect` does not depend on the temp folder it happened to use.
 struct RelativeRoot {
     root: String,
+    inside: [String; 3],
     inner: Arc<dyn EventSink>,
 }
 
@@ -383,7 +397,7 @@ impl EventSink for RelativeRoot {
         let rewritten = serde_json::to_value(ev)
             .ok()
             .map(|mut v| {
-                relativise(&mut v, &self.root);
+                relativise(&mut v, &self.root, &self.inside);
                 v
             })
             .and_then(|v| serde_json::from_value::<EngineEvent>(v).ok());
@@ -598,6 +612,13 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
         for w in checked.warnings {
             rep.emit(None, None, EventKind::Warning(w));
         }
+        // The summary counts them; with `--json` they are in no event (Note PT6).
+        if b.verbose && !json {
+            for u in &unread {
+                let w = Warning::new(Code::InUnreadable, format!("skipped: {u}"));
+                rep.emit(None, None, EventKind::Warning(w));
+            }
+        }
         sink.take().iter().for_each(print_event);
         if let Some(s) = text {
             out_raw!("{}", s.without_images(any_dds, unread));
@@ -621,6 +642,7 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
     let events = Arc::new(VecSink::default());
     let sink = RelativeRoot {
         root: root.to_string_lossy().replace('\\', "/").to_lowercase(),
+        inside: inside(root),
         inner: inspect_inner(json, &events, std::io::stdout()),
     };
     let mut sinks: Vec<Arc<dyn EventSink>> = vec![Arc::new(sink)];
@@ -1415,6 +1437,23 @@ mod tests {
         assert_eq!(s("c:/users/x/temp/sdc-inspect-abc/a"), None);
     }
 
+    /// A message holds the root as a path spells it, or lower-cased as a set key does.
+    #[test]
+    fn the_root_is_cut_from_the_middle_of_a_message() {
+        let spelled = r"C:\Temp\sdc-inspect-Ab";
+        let mut v = serde_json::json!({ "reason": [
+            r"a (C:\Temp\sdc-inspect-Ab\x.dds)",
+            "a (C:/Temp/sdc-inspect-Ab/x.dds)",
+            "a (c:/temp/sdc-inspect-ab/x.dds)",
+        ]});
+        let root = spelled.replace('\\', "/").to_lowercase();
+        relativise(&mut v, &root, &inside(Path::new(spelled)));
+        assert_eq!(
+            v["reason"],
+            serde_json::json!(["a (x.dds)", "a (x.dds)", "a (x.dds)"])
+        );
+    }
+
     /// With `--subtype` and `--alpha-policy` both given nothing infers, so the mip-0 level is not decoded; with either
     /// one missing it is.
     #[test]
@@ -1505,6 +1544,7 @@ mod tests {
         let feed = |inner: Arc<dyn EventSink>| {
             let sink = RelativeRoot {
                 root: root.clone(),
+                inside: inside(&dir.path().join("out")),
                 inner,
             };
             events.iter().for_each(|e| sink.emit(e));

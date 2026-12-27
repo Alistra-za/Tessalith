@@ -1569,6 +1569,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 - **HF10 Export set, Export n sets and Export group set a scope (owner's spec; agent rulings for the code).** `AppModel::export_sets(keys, label)` follows slot borrows and resolved slot links transitively, adding each lender as a whole set. Under HF11, a lender in an excluded group stays out unless explicitly selected, so its existing file serves the borrower. Export opens Review scoped to the resulting files, unless the project's Export without review is on and nothing needs a look. `export_group` takes the group's shown sets, excluded or not (asking by name is explicit), and leaves the flag. `in_run` answers the scope, so every reader of it (Problems rows, Review's columns, the undecided count, blocks, asks, the file count, the per-set JSON) covers the scope only; project-wide blocks (path collisions, JSON validation, the JSON name, the target mod, a missing export folder) still block. The scope is in `ViewKey` (`scope_rev`), which keys every view cache, so no cache serves a scoped answer outside it. Review's heading and button carry the label (`Export group Armor`, `Export set <id>`, `Export 3 sets`). The scope ends when Review closes, when the export ends, when a plain Export is clicked, and whenever no Review is open, no export runs, none is queued and no dialog is open (`end_idle_scope`, called after `export_sets` and every frame from `poll`; a dialog may park a scoped export, so its answer comes first), so a queued scoped export that is dropped or cancelled takes its scope with it. A queued export resumes through `export_go_with` at both plan-landing sites, so the scope stays. Every cache whose builder reads `item_in_run` keys on `scope_rev` and the sets-document revision: the view key, the Textures column's pill counts and lists, and the folder size. A scoped Review omits the Also options (JY5). **Export set** is off with "This set has no files to export" on a set with no key (all its files gone). While an export runs, Export set, Export group and Export n sets are off with "Wait for the export to finish", and `export_sets` does nothing: a scope set then would recount the running export's lists. Also export runs only unscoped (`also_runs`; owner: "Also export can be left to a whole project export"): a scope writes the PBR folder only, and a tick neither opens Review for it nor gates it. The *Not in a set* pill keeps its meaning (HF3): a set outside a scope is not "not in a set". Export set and Export group sit outside the editing lock, as Show in Explorer does: they edit nothing. Tests `crates/gui/tests/partial_export.rs`.
 
+ARCHIVED (wording before the edit; superseded in part by Note RN, 2026-12-26)
+- **HF5 The view order pulls a group behind its first member.** `build_views` does it right after the saved order (`pull_groups`), so `index`, Move up, Move down and Move to read what is on screen; the saved `order` is not rewritten by it, and a member with no card cannot place the block. `reorder_set` on a group's first member moves the whole block; any other set moves alone, and one that would land inside another group's block jumps it: stepping up from just below a group it lands before the block, stepping down from just above it lands after the block. Reordering never changes membership.
+
 ARCHIVED (wording before the edit, 2026-12-26)
 - **HF2 The engine side is one edit, `SetEdit::NoSet { file }`.** `engine_inputs` appends one per `no_set` entry after the other edits. `apply_set_edits` treats it as `Remove` (a one-file set), and `prepare` collects its paths (`sets::no_set_paths`) and leaves them out of the `counts` closure with `waiting_images`, so a no-set file blocks no same-named file with `IN-DUPLICATE` (`SetEdit::Remove` still does). A `no_set` change changes `set_edits`, so it is always a full plan. A key names every file the `[files]` rule names (the path, or the path without its last extension, case-insensitively: `sets::no_set_names`), and every hit is in no set; the GUI reads the same rule (`Plan::no_set` for the plan's jobs, `no_set_names` for the document), so a hand-written extension-less key behaves the same on both sides. The engine itself never writes a no-set file: `plan_sets` records the paths in `Plan::no_set`, and `Engine::run` drops their jobs first, whatever `write_only` says (`a_no_set_file_is_never_written`, with `write_only: None`). Since it never writes, `plan_sets` leaves its job out of the BV2 writer dedupe, which stays the backstop for every file that writes, so the twin is not `IN-DUPLICATE`. Test `crates/engine/tests/no_set_twin.rs`. The no-set drop is by set since HH4.
 
@@ -3576,6 +3579,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
 ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 - **NR5 Direct BC1 on `landscape_diffuse` when its alpha is removed (Q5, owner: "inferred").** Any resolved `remove` counts, explicit or inferred, and so does a `data` policy over a source with no alpha or alpha exactly 255 everywhere (FM39's `empty_data_alpha`). `FMT-LANDSCAPE-BC1` stays for a request that keeps alpha. The encode writes four-colour blocks only (`Profile::bc1_four_colour_only`: there is no alpha left to store, so the transparent entry of a three-colour block is never used). An Also-derived landscape diffuse still drops an inherited BC1 request (IP2, NR8). The GUI lock (`landscape_bc1_alpha_ok`) is stricter than validation for a `data` policy with exact-255 alpha (backlog); the engine side is exact.
 
+ARCHIVED (wording before the edit; superseded in part by Note SD, 2026-12-26)
+  - Evidence (IT1 N1, N2): lighting shapes count at every slot and effect shapes at slot 0 (IT1), a cubemap output never gets a hint (an env cubemap is sampled by direction), and the key is the full `textures/` game path of the final output (`edge_key`: from the last `textures` folder in the output path, so a GUI output path or Fuzz-10's `_f.dds` counts, NR12), folded per BF1.
+
 ## Note NS — 3.5 resize and RDO fixes, UX and contradiction fixes (main team, 2026-12-13 and 2026-12-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note RM, 2026-12-26)
@@ -3841,6 +3847,12 @@ ARCHIVED (wording before the edit; superseded in part by Note RQ1, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note RQ2, 2026-12-26)
 - **IK9 The GUI dialog.** **Pack…** in the Files tab (after the export folder button) is off while an export runs or while `export_folder_check` gives no folder, with that reason on hover; it opens **Pack textures into BSAs** with the export folder, its `default_name`, `<folder> packed` beside it and `DEFAULT_MAX_SIZE` (a Name and Destination still at that default follow another folder, RQ1), and runs `vfs::pack::pack` on a thread of its own, whose messages `AppModel::poll` drains (`pack_poll`) while `SdcApp::ui` asks for the 50 ms worker poll until the result lands. Pack is a Plain button that only a pointer or AccessKit click starts, since Enter never starts a write (FC5): the footer reads the source from Pack's own click (`Keys::key_click`: egui marks Enter or Space on focus and an AccessKit Click alike, so a click is from a key unless it is a primary pointer click or there is a Click request for that button), and a click only from a key is dropped, while a pointer or AccessKit click in a frame that also presses Enter or Space still starts it (contradictory inputs in one frame resolve to the button that does not write: Space on a focused Cancel plus an AccessKit Click on Pack closes the dialog, since the right-to-left footer keeps the last button it draws that was clicked, and that is Cancel); Esc closes while editing; while running only Cancel acts (it sets the cancel flag, and the dialog stays until the result; once Pack is stopping, Cancel is off with "Pack is already stopping" and the running line says it is stopping); once done, Close (Enter, Esc) and Open folder, whose state comes from the worker's last message (off with its reason when the destination was not a folder, or when the worker ended without its result, since the UI thread never stats it). The result (archives, plugins, removals, warnings, every loose file with its reason, or a failure's own text in the error colour with `NothingToPack`'s loose files) is one scroll area at most 60 % of the window high, its loose rows drawn only on screen, so the footer stays on screen; it stays until Close acknowledges it, and Pack… while a job runs or an unacknowledged result is there only shows the dialog again. A close request while Pack runs asks first (`Dialog::PackRunning`, as `ExportRunning`): Stop cancels it and the window closes once the worker has sent its result and been joined; Keep packing keeps the window, and a question still up when the job ends is dropped. Once Pack is stopping (its cancel set by Cancel or Stop), a close request asks nothing, since Keep could not undo the cancel: the window waits, the dialog says Pack is stopping, and the window closes once the job has ended. Pack's footers opt in (`dialogs::footer_dialog` with `Footer::describe`) to give each disabled button's reason as its AccessKit description as well as on hover; `dialog_hover` and the other dialogs keep hover-only reasons. A folder picker's answer applies only to the dialog generation it was opened for, while that dialog is open and editing (the marker's DT33 guard plus the generation and the state).
 
+ARCHIVED (wording before the edit; superseded in part by Note SF, 2026-12-26)
+- **IK8 `sdc pack`.** `sdc pack <folder> --out <dir>` (`--name`, `--max-size`, `--keep-main-bsa-free`, `--loader-plugin`) calls `vfs::pack::pack` and prints one line per archive, one per plugin written, one `removed <name>` per removed file, `loose: <n> files` with every loose file and its reason, the saving line, and warnings on stderr as `sdc: warning: <text>`. Exit 0 written; 1 cancelled, or publishing stopped part way (`PublishStopped`, `PublishFailed`: the error's own text lists what was written, and a second Pack finishes); 2 a usage error or a refusal before publishing (`NothingToPack` also lists every loose file on stderr); 3 an I/O or compress error, and the second Ctrl-C. Pack installs its own Ctrl-C handler (no I/O in the handler, a helper thread prints the note), and prints `packing <done>/<total>` every 2 s only when stderr is a terminal. Its timer reads done and total as one pair under a `Mutex`.
+
+ARCHIVED (wording before the edit; superseded in part by Note OF, 2026-12-27)
+- **IK6 Problem files stay loose** (spec deviation 3). A `.dds` under `textures\` with a non-ASCII or control-character name, a stored path over 255 bytes, a name hash already taken in its archive, the stored path of another file, or more than 512 MiB (at the walk, or grown before its read) is listed in `loose` with the reason, like files outside `textures\` or not `.dds`. When nothing packs, the run is `NothingToPack` and publishes and removes nothing. Folders named `_sdc` are skipped silently. The texture root is the input when its name is `textures`, else `input\textures`; a destination at or inside it is refused (a fresh one is resolved through its nearest existing parent; paths compare with verbatim and ordinary prefixes made one form, ASCII case-insensitively), a destination inside the input is not walked, and a destination equal to the input skips the recorded outputs at its top and warns that the loose copies override the archives.
+
 ## Note IJ — lz4f: own binding over liblz4 1.11.1 replaces lzzzz (NIF team, 2026-11-28)
 
 ARCHIVED (wording before the edit; superseded in part by Note PO, 2026-12-20)
@@ -4013,6 +4025,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** CS 2 ships no such file: ours holds the defaults of its C++ for the seven features the preview compiles (Note KK2). It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
 
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 76 files (767 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `Effect.hlsl` (Note KM), `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
+
 ## Note JU — Tests for UI invariants and the codes page (main team, 2026-11-18)
 
 ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
@@ -4062,6 +4078,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for pictures of meshes from the command line, because agents kept writing their own render programs, and one of them drew metal without reflections. A function like the other NIF commands (Notes KB to KD), called by nothing yet. The details are agent rulings; the studio made in code is the owner's choice over an HDRI in the exe.
+
 
 ## Note RE - An output that only got a new name is copied from its old file (owner, 2026-12-24)
 
@@ -4126,6 +4146,10 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
 
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
+
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-12-26)
@@ -4136,9 +4160,64 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-1
 ARCHIVED (wording before the edit; superseded in part by Note RS1, 2026-12-26)
 - **PV12 A type change is refused as a whole when a recipe or a fill it would move, drop or write over can't be used.** The same goes for a shader pick, a bulk edit and Copy settings. A shader pick that writes or takes back the diffuse's type (PW1) is also refused when that type itself can't be used, in any of the diffuse's entries: the user picked a shader, not a type to put in its place. So is one that has to store the type from before where `auto_skin` or `auto_type` holds something else than a table; of the two, only the one that gets an entry matters (`SetsDoc::record_blocked`). A pick of the recipe itself replaces an unusable recipe, and is refused by an unusable fill. A channel source is refused when another helper's list can't be used.
 
+## Note KO - Closing the window asks about a NIF edit that can't be saved (2026-12-25)
+
+ARCHIVED (wording before the edit; superseded in part by Note RN, 2026-12-26)
+- **KO2 When no save works, the window stays open and asks,** last of the close's questions, with the reason. **Close without saving** loses that edit as it is then and writes nothing more; a later change is asked about again. **Keep open**, Enter and Esc keep the window.
+
 ## Note KW - Collision: seen, and made from simple shapes (owner, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note KX, 2026-12-26)
 - **KW5 `collision` makes a box, sphere, capsule or hull** around a render shape at or below a node, or around points of an npz (`<name>_v`; without `<name>_world` in the space of the node). Two to five shapes become a list, which has the material of the first, as most of the game's; more need a search tree, which isn't made yet. The use (`static`, `clutter`, `weapon`, `animated`) sets all values of the body to those most of the game's bodies of that use have; mass is 10 unless given, inertia, centre and penetration depth follow from the shape.
 - **KW9 Export this NIF waits while `sdc-project.toml` can't be used,** as while `sdc.toml` can't (Note PV): the file may name the export folder. Asked for by the main team beside their stop of the texture exports.
 - Left out: triggers and water, ragdolls and constraints, collision for skinned bodies, automatic convex parts. Collision from a whole mesh is the next step.
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for collision making on 2026-12-25 and approved the plans. The details are agent rulings; the numbers come from the 11,077 vanilla meshes with Havok blocks. Nothing made here was tried in the game yet.
+
+## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.
+
+## Note KR - NIF commands: export to npz, and colours back from one (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye data; positions, normals, UVs and weights are work for a 3D editor. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+## Note KT - NIF commands: a new file, a new node, the order of children (2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+Agent rulings within the owner's approval of the plans. Functions like the other NIF commands, called by nothing yet.
+
+## Note KV - NIF commands: clips as text, and back (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet. Functions like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet.
+
+## Note KY - NIF commands: LE meshes as SE meshes (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet. A function like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet.
+
+## Note KZ - NIF commands: a mesh in the pose of an animation file (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+
+The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+## Note KX - Collision from a whole mesh, and long lists (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.

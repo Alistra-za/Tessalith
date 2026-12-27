@@ -42,7 +42,7 @@ pub const PREVIEW_FEATURES: &[(&str, &str)] = &[
     ("SubsurfaceScattering", "SSS"),
 ];
 
-/// The `Shaders/Features/*.ini` stems of the pinned CS (2.1.3): every feature counts as loaded in the
+/// The `Shaders/Features/*.ini` stems of the pinned CS (2.1.5): every feature counts as loaded in the
 /// bundled defaults. The test `feature_names_equal_the_pinned_features_folder` compares it with the folder.
 pub const FEATURE_NAMES: &[&str] = &[
     "AtmosphericOptics",

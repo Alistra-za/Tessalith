@@ -320,6 +320,7 @@ const UNREAD_SOURCE: engine::image::SourceInfo = engine::image::SourceInfo {
     has_alpha: true,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 
 /// What picking `pick` on the weighting row `row` writes into a texture's own entry, as (`encoder.perceptual`, the
