@@ -350,7 +350,7 @@ fn stored_mode_stores_everything() {
 fn textures_overflow_into_the_textures_archive() {
     let fx = Fx::new();
     let nt: Vec<(&str, Vec<u8>)> = vec![
-        (r"meshes\a\m0.nif", noise(2000, 1)),
+        (r"zoo\m0.nif", noise(2000, 1)),
         (r"meshes\a\m1.nif", noise(2100, 2)),
         (r"scripts\s.pex", noise(1900, 3)),
         (r"sound\x.wav", noise(2200, 4)),
@@ -394,12 +394,12 @@ fn textures_overflow_into_the_textures_archive() {
         (
             "X.bsa",
             strs(&[
-                r"meshes\a\m0.nif",
                 r"meshes\a\m1.nif",
                 r"scripts\s.pex",
                 r"sound\x.wav",
                 r"textures\a\t0.dds",
                 r"textures\a\t1.dds",
+                r"zoo\m0.nif",
             ]),
             (0x7, 0x1B),
         ),
@@ -1425,13 +1425,17 @@ fn a_link_at_an_archive_name_is_refused_unread() {
     assert!(!fx.record_path().exists());
 }
 
-const STEPS: [Step; 10] = [
+const STEPS: [Step; 14] = [
     Step::AfterWalk,
     Step::A,
     Step::BeforeTarget(0),
     Step::AfterDisplaceTarget(0),
     Step::AfterInstallTarget(0),
     Step::AfterTarget(0),
+    Step::BeforeTarget(1),
+    Step::AfterDisplaceTarget(1),
+    Step::AfterInstallTarget(1),
+    Step::AfterTarget(2),
     Step::BeforeStale(0),
     Step::AfterDisplaceStale(0),
     Step::AfterStale(0),
@@ -1921,6 +1925,21 @@ fn create_killed_at_each_step_then_rerun() {
                 let bytes = std::fs::read(e.path()).unwrap();
                 assert_eq!(old.get(&name), Some(&bytes), "{ctx}: {name} moved aside");
             }
+        }
+        // And none has gone: an old archive is deleted only after the whole run, so until then its bytes are at its
+        // name or aside.
+        let aside: Vec<Vec<u8>> = walkdir::WalkDir::new(fx.dest.join(r"_sdc\displaced"))
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|e| e.file_type().is_file())
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        for name in ["X - Textures.bsa", "X.bsa"] {
+            assert!(
+                std::fs::read(fx.dest.join(name)).is_ok_and(|now| now == old[name])
+                    || aside.contains(&old[name]),
+                "{ctx}: the old {name} is gone"
+            );
         }
         let r = run(&o).unwrap_or_else(|e| panic!("{ctx}: rerun: {e}"));
         let mut got = listing(&fx.dest);
@@ -2882,7 +2901,15 @@ fn a_survey_refuses_a_file_over_the_reader_limit() {
     let fx = Fx::new();
     fx.add(r"meshes\a.nif", b"small");
     // Sized, not written: the survey reads the length only.
-    let big = std::fs::File::create(fx.input.join(r"meshes\big.bin")).unwrap();
+    let path = fx.input.join(r"meshes\big.bin");
+    let big = std::fs::File::create(&path).unwrap();
+    // NTFS gives a file its whole length on `set_len` unless it is marked sparse first. Best effort: a volume
+    // without sparse files still runs the test.
+    #[cfg(windows)]
+    let _ = std::process::Command::new("fsutil")
+        .args(["sparse", "setflag"])
+        .arg(&path)
+        .output();
     big.set_len((512 << 20) + 1).unwrap();
     drop(big);
     let s = survey_of(&fx.opts());
@@ -2906,12 +2933,15 @@ fn a_survey_refuses_a_duplicate_stored_name() {
             .write(true)
             .create_new(true)
             .open(meshes.join(name))
-            .is_ok()
     };
-    assert!(twin("A.nif"));
-    if !twin("a.nif") {
-        eprintln!("skipped: this system refused a case-sensitive folder");
-        return;
+    twin("A.nif").unwrap();
+    match twin("a.nif") {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            eprintln!("skipped: this system refused a case-sensitive folder");
+            return;
+        }
+        Err(e) => panic!("a.nif: {e}"),
     }
     let s = survey_of(&fx.opts());
     assert_eq!((s.eligible, s.refused), (1, 1), "{s:?}");
