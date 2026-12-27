@@ -1960,8 +1960,8 @@ impl Store {
 
     /// Lighting shapes of game-winning NIFs whose slot matches `key` (spec §2.4), best first: non-skinned, fewest
     /// shapes in the NIF, then path and block. At most `limit` rows. A derived winner is matched on its source
-    /// copy's shapes. `Suffix`/`Contains` cannot use the path index (a scan of `path`); the caller runs this off the
-    /// UI thread.
+    /// copy's shapes. One call reads `tex_raw` once, and `path` too for `Suffix`/`Contains` (no index serves them);
+    /// the rest follows indexes from the textures found.
     pub fn nifs_using_texture(
         &self,
         key: &TexKey,
@@ -1970,7 +1970,7 @@ impl Store {
         if limit == 0 {
             return Ok(vec![]);
         }
-        let Some(q) = tex_query(key, EFF) else {
+        let Some(q) = user_query(key) else {
             return Ok(vec![]);
         };
         self.match_rows(q, limit)
@@ -2005,6 +2005,21 @@ impl Store {
             .prepare(&format!("EXPLAIN QUERY PLAN {}", match_sql(CANONICAL)))?;
         let v = st
             .query_map(params![0i64, "textures/a.dds"], |r| r.get(3))?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
+    /// `EXPLAIN QUERY PLAN` detail lines of [`Self::nifs_using_texture`]'s query for `key` (tests check the plan).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn match_query_plan(&self, key: &TexKey) -> Result<Vec<String>, ScanError> {
+        let Some((slot, cond, arg, _)) = user_query(key) else {
+            return Ok(vec![]);
+        };
+        let sql = format!("EXPLAIN QUERY PLAN {}", match_sql(&cond));
+        let mut st = self.conn.prepare(&sql)?;
+        let v = st
+            .query_map(params![slot as i64, arg], |r| r.get(3))?
             .collect::<Result<_, _>>()?;
         Ok(v)
     }
@@ -2298,17 +2313,41 @@ const EFF: &str = "lower(replace(coalesce(tr.raw, tp.p), char(92), '/'))";
 /// [`Store::nifs_using_canonical_texture`]'s condition: the canonical slot path itself (indexed).
 const CANONICAL: &str = "tp.p = ?2";
 
+/// The condition of [`Store::nifs_using_texture`]: the one on [`EFF`], behind the textures that can meet it, so the
+/// query starts from those instead of from every shape. They are the paths that meet it themselves (`path.p` is stored
+/// in `EFF`'s form) and the slot's path of every raw string that does; `EFF` then decides per shape.
+fn user_query(key: &TexKey) -> Option<TexQuery> {
+    let (slot, cond, arg, check) = tex_query(key, EFF)?;
+    let path = tex_query(key, "tp.p")?.1;
+    let raw = tex_query(key, "lower(replace(tr.raw, char(92), '/'))")?.1;
+    // A CASE, not `ts.t{slot}`: a slot past the last column is an empty answer, not an error.
+    let column: String = (0..MAX_SLOTS)
+        .map(|i| format!(" WHEN {i} THEN ts.t{i}"))
+        .collect();
+    let cond = format!(
+        "tp.id IN (SELECT tp.id FROM path tp WHERE {path}
+                   UNION
+                   SELECT CASE tr.slot{column} END FROM tex_raw tr
+                   CROSS JOIN shape s ON s.copy_id = tr.copy_id AND s.block = tr.block
+                   CROSS JOIN texset ts ON ts.id = s.texset_id
+                   WHERE tr.slot = ?1 AND {raw})
+               AND {cond}"
+    );
+    Some((slot, cond, arg, check))
+}
+
 /// The query behind [`Store::nifs_using_texture`]: lighting shapes of the latest winners (a derived winner on its
 /// source copy) whose `slot` meets `cond` (argument `?2`); column 9 is the effective slot string.
 fn match_sql(cond: &str) -> String {
     let eff = EFF;
+    // CROSS JOIN pins the order (SQLite never reorders it): textures, their sets, shapes, copies.
     format!(
             "SELECT wc.id, np.p, co.name, s.block, s.name, c.le_mesh, s.skinned, wc.is_derived, c.id, {eff},
                     (SELECT count(*) FROM shape s2 WHERE s2.copy_id = c.id) AS n_shapes
              FROM path tp
-             JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = ?1
-             JOIN shape s ON s.texset_id = tu.texset_id AND s.shader_kind = 1
-             JOIN nif_copy c ON c.id = s.copy_id
+             CROSS JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = ?1
+             CROSS JOIN shape s ON s.texset_id = tu.texset_id AND s.shader_kind = 1
+             CROSS JOIN nif_copy c ON c.id = s.copy_id
              LEFT JOIN tex_raw tr ON tr.copy_id = c.id AND tr.block = s.block AND tr.slot = ?1
              JOIN origin co ON co.id = c.origin_id AND co.enabled = 1
              JOIN nif_winner w ON w.path_id = c.path_id

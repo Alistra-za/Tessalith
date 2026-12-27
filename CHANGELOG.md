@@ -12,6 +12,7 @@
 - Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
 - Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
 - Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the window could freeze for a second or more for each PBR set while it looked up which meshes use its textures.
 - Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
 - Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.

@@ -959,6 +959,42 @@ fn matching_reads_the_raw_slot_1_string() {
     assert_eq!(q(&s, exact), [hit("b_plain", 1)]);
 }
 
+/// The query starts from the textures that can match and reaches the shapes by index, never the other way round.
+#[test]
+fn the_match_query_starts_from_the_candidate_textures() {
+    let (_d, s, _) = query_store();
+    let keys = [
+        TexKey::Suffix {
+            slot: 0,
+            stem: "reserve".into(),
+        },
+        TexKey::Contains {
+            slot: 1,
+            frag: "xmead".into(),
+        },
+        TexKey::Exact {
+            slot: 0,
+            path: r"textures\xmead\reserve.dds".into(),
+        },
+    ];
+    for key in keys {
+        let plan = s.match_query_plan(&key).unwrap();
+        let at = |start: &str| plan.iter().position(|l| l.starts_with(start));
+        let tp = at("SEARCH tp USING INTEGER PRIMARY KEY");
+        assert!(tp.is_some() && tp < at("SEARCH tu "), "{key:?}: {plan:?}");
+        assert!(
+            at("SEARCH s USING INDEX shape_texset").is_some(),
+            "{key:?}: {plan:?}"
+        );
+        for scan in ["tu", "s", "c"] {
+            assert!(
+                !plan.iter().any(|l| l.split(' ').take(2).eq(["SCAN", scan])),
+                "{key:?}: {plan:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn limit_zero_is_empty() {
     let (_d, s, _) = query_store();

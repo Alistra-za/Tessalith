@@ -624,8 +624,8 @@ pub(crate) fn stamp(db: Option<&Path>, scans: u64) -> Stamp {
 }
 
 /// The scan reads of the CS PBR section, the statics rule and the badges, for the session. shortcut: read on the UI
-/// thread on demand (card open, a badge, export start); move to a worker if a modlist makes
-/// them slow. Errors are cached like answers (an old-schema database is not re-opened every frame); everything is
+/// thread on demand (card open, a badge, export start), and a new key costs one pass over the scan's texture paths;
+/// move to a worker if a modlist makes them slow. Errors are cached like answers (an old-schema database is not re-opened every frame); everything is
 /// forgotten when the per-frame database stamp (`AppModel::poll`, Note BI4) changes (a new scan, or a running scan's
 /// checkpoint) and on "Refresh scan". Reads in one frame share one open database (Note BM, review M2).
 #[derive(Default)]
