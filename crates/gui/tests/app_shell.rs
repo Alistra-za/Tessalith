@@ -3554,6 +3554,36 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
+/// Note SH7: a lost device during an export leaves a mark, which the next open of the folder says once and removes. The
+/// lost device itself ends the process, so the test calls what runs before that.
+#[test]
+fn a_job_cut_by_a_lost_device_is_said_at_the_next_open() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let root = m.root.clone().unwrap();
+    let mark = root.join("sdc.toml.recovery.cut");
+    let mut h = app_harness::plain_harness(m);
+    h.state().mark_cut_job();
+    assert!(!mark.exists(), "no job, no mark");
+    h.state_mut().model.export_clicked();
+    assert!(h.state().model.export.running.is_some(), "premise");
+    h.state().mark_cut_job();
+    assert!(mark.is_file());
+    support::idle(&mut h.state_mut().model);
+    for told in [true, false] {
+        let mut next = AppModel::new(Default::default(), None, support::session());
+        next.open_folder(root.clone());
+        support::idle(&mut next);
+        let said = next
+            .messages
+            .entries()
+            .any(|e| e.text.contains("so it was cut"));
+        assert_eq!(said, told);
+        assert!(!mark.exists(), "the mark is taken");
+    }
+}
+
 /// Note RN3: an edited user preset and an untouched duplicate are asked about; Enter, Esc and **Keep open** keep the
 /// edit.
 #[test]

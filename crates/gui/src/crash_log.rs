@@ -277,6 +277,36 @@ pub fn set_recovery(files: Vec<(PathBuf, String)>) {
     }
 }
 
+/// What the next open says about a job a lost device cut (Note SH7), by `[export, Pack, Archives]`.
+const CUT: [&str; 3] = [
+    "The graphics device was lost during an export, so it was cut. Export again.",
+    "The graphics device was lost during Pack, so it was cut. Pack again.",
+    "The graphics device was lost during an Archives job, so it was cut. Run it again.",
+];
+
+fn cut_mark(folder: &Path) -> PathBuf {
+    suffixed(&recovery_path(&folder.join("sdc.toml")), ".cut")
+}
+
+/// Leaves a mark in the project `folder` when one of the jobs is `running`; the app ends without waiting for it.
+pub fn mark_cut(folder: &Path, running: [bool; 3]) {
+    let Some((_, said)) = running.into_iter().zip(CUT).find(|(running, _)| *running) else {
+        return;
+    };
+    if let Err(e) = engine::publish::publish_new(&cut_mark(folder), said.as_bytes()) {
+        log_line(&e.to_string());
+    }
+}
+
+/// What the mark in `folder` says, removing it. A file of another program at its name stays and says nothing.
+pub fn take_cut(folder: &Path) -> Option<&'static str> {
+    let mark = cut_mark(folder);
+    let text = std::fs::read(&mark).ok()?;
+    let said = CUT.into_iter().find(|said| said.as_bytes() == text)?;
+    let _ = engine::publish::remove_if(&mark, &engine::publish::sha256_hex(&text));
+    Some(said)
+}
+
 /// `sdc.toml` → `sdc.toml.recovery`, beside it.
 pub fn recovery_path(file: &Path) -> PathBuf {
     suffixed(file, ".recovery")

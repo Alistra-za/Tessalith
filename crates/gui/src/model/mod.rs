@@ -2388,6 +2388,10 @@ impl AppModel {
             self.export = export::ExportModel::default();
         }
         self.apply_recovery();
+        let cut = self.root.as_deref().filter(|_| !self.saves_nothing());
+        if let Some(said) = cut.and_then(crate::crash_log::take_cut) {
+            self.messages.notify(messages::Severity::Warning, said);
+        }
         self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
