@@ -5,7 +5,7 @@ use super::guarded;
 use super::out::usage;
 use super::rows::Usage;
 use super::sources::Sources;
-use nif::graph::{mul, read_graph, Mat3x4, NodeGraph, IDENTITY};
+use nif::graph::{mul, read_graph, Mat3x4, NodeGraph, IDENTITY, MAX_DEPTH};
 use nif::header::Header;
 use nif::hkx::{self, Clip};
 use nif::motion::Pose;
@@ -59,11 +59,18 @@ fn read<T>(f: &Input, of: impl FnOnce(&[u8]) -> Result<T, String>) -> Result<T, 
     read.or_else(|e| usage(format!("{}: {e}", f.path.display())))
 }
 
+/// `n` and the nodes above it. They can form a ring.
+fn upward(g: &NodeGraph, n: u32) -> impl Iterator<Item = u32> + '_ {
+    std::iter::successors(Some(n), |n| g.parent.get(n).copied()).take(MAX_DEPTH + 1)
+}
+
 /// The names of the nodes that have one.
 fn names(h: &Header, b: &[u8], g: &NodeGraph) -> BTreeMap<u32, String> {
     let name = |n: &u32| {
         let net = read_net(h, b, *n as usize).ok()?;
         let name = h.string(net.name).filter(|name| !name.is_empty())?;
+        // Many nodes can share one text, which the file makes as long as it likes.
+        let name = &name[..name.len().min(256)];
         Some((*n, String::from_utf8_lossy(name).into_owned()))
     };
     g.local.keys().filter_map(name).collect()
@@ -92,8 +99,13 @@ impl Posed {
             skeleton: file_name(&from),
             notes: vec![],
         };
+        let mut nowhere = vec![];
         for b in tree.bones {
-            p.add(b.name, b.parent, b.rest.matrix().unwrap_or(IDENTITY));
+            let rest = b.rest.matrix();
+            if rest.is_none() {
+                nowhere.push(b.name.clone());
+            }
+            p.add(b.name, b.parent, rest.unwrap_or(IDENTITY));
         }
         let (tracks, bones) = (p.clip.tracks, p.bones.len());
         if (0..tracks).any(|t| p.clip.bone_of(t) >= bones) {
@@ -117,6 +129,35 @@ impl Posed {
             told = format!("{told}, and {more} more of {}", nif.path.display());
         }
         p.notes.push(told);
+        let (made, own) = (&p.clip.skeleton, &tree.name);
+        if !made.is_empty() && !made.eq_ignore_ascii_case(own) {
+            p.notes.push(format!(
+                "the clip was made for a skeleton named {}, and this one is {}: if they are two creatures, the picture is \
+                 wrong",
+                label(made),
+                label(own)
+            ));
+        }
+        let (long, frames) = (p.clip.duration, p.clip.frames);
+        let off = |held: &f32| (held - long).abs() * (frames - 1) as f32 > *held;
+        if let Some(held) = p.clip.held.filter(off) {
+            p.notes.push(format!(
+                "its frames last {held:.3} s by their own time, and the clip {long:.3} s: they are spread over the clip, which \
+                 the game may not do"
+            ));
+        }
+        if p.clip.ground {
+            let way =
+                "a way over the ground is held apart from the bones and left out, if there is one";
+            p.notes.push(way.into());
+        }
+        if !nowhere.is_empty() {
+            p.notes.push(format!(
+                "bones that have no place in {} itself, put where the bone above them is: {}",
+                p.skeleton,
+                listed(&nowhere)
+            ));
+        }
         let mut without: Vec<String> = vec![];
         for t in at {
             for (track, place) in p.clip.locals(t.unwrap_or(0.0)).iter().enumerate() {
@@ -149,7 +190,7 @@ impl Posed {
         let names = names(&h, b, &g);
         let mut bone_of: HashMap<u32, usize> = HashMap::new();
         // Parents first.
-        let above = |n: &u32| std::iter::successors(Some(*n), |n| g.parent.get(n).copied()).count();
+        let above = |n: &u32| upward(&g, *n).count();
         let mut nodes: Vec<(usize, u32)> = g.local.keys().map(|n| (above(n), *n)).collect();
         nodes.sort_unstable();
         for (_, n) in nodes.into_iter().filter(|(above, _)| *above > 1) {
@@ -202,8 +243,7 @@ impl Posed {
             .collect();
         let (mut along, mut still) = (vec![], vec![]);
         for n in used.filter(|n| bone(n).is_none()) {
-            let mut above = std::iter::successors(Some(n), |n| g.parent.get(n).copied());
-            let to = if above.any(|n| bone(&n).is_some()) {
+            let to = if upward(g, n).any(|n| bone(&n).is_some()) {
                 &mut along
             } else {
                 &mut still

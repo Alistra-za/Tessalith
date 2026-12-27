@@ -23,7 +23,7 @@ fn bones() -> Vec<(&'static str, i16, [f32; 10])> {
     vec![
         ("Root", -1, REST),
         ("Arm", 0, at(10.0)),
-        ("Hand", 1, at(5.0)),
+        ("NPC L Hand [LHnd]", 1, at(5.0)),
     ]
 }
 
@@ -39,7 +39,8 @@ fn the_first_skeleton_is_read() {
     let s = skeleton(&skeletons()).unwrap();
     assert_eq!(s.name, "Anim");
     let names: Vec<_> = s.bones.iter().map(|b| (&*b.name, b.parent)).collect();
-    assert_eq!(names, [("Root", None), ("Arm", Some(0)), ("Hand", Some(1))]);
+    let hand = ("NPC L Hand [LHnd]", Some(1));
+    assert_eq!(names, [("Root", None), ("Arm", Some(0)), hand]);
     let want = Bone {
         name: "Arm".into(),
         parent: Some(0),
@@ -242,6 +243,80 @@ fn the_second_block_starts_one_frame_early() {
     assert!(e.to_string().contains("lie in each other"), "{e}");
 }
 
+/// A file can have more than one animation. The second one has other tracks here.
+#[test]
+fn the_animation_of_the_binding_is_read() {
+    let mut p = Pack::default();
+    p.plain(1.0, 1, &[REST]);
+    let at = p.plain(1.0, 2, &[REST; 2]);
+    p.binding(at, &[], 0);
+    assert_eq!(clip(&p.bytes()).unwrap().tracks, 2);
+    // One that is said to be at the end of all numbers.
+    p.lost("hkaAnimationBinding", 0x66ea_c971, 0xFFFF_FFF0);
+    assert_eq!(clip(&p.bytes()).unwrap().tracks, 2);
+}
+
+#[test]
+fn a_clip_names_its_skeleton() {
+    let with = |name: Option<&str>| {
+        let mut p = Pack::default();
+        let at = p.plain(1.0, 1, &[REST]);
+        let b = p.binding(at, &[], 0);
+        if let Some(name) = name {
+            p.string(b + 16, name);
+        }
+        clip(&p.bytes())
+    };
+    assert_eq!(with(Some("TailExport01")).unwrap().skeleton, "TailExport01");
+    assert_eq!(with(None).unwrap().skeleton, "");
+    assert_eq!(with(Some("PairedRoot")).unwrap_err(), HkxError::Paired);
+}
+
+/// What the file says beside its frames: how long one is, and that the way over the ground is held apart.
+#[test]
+fn what_a_clip_says_beside_its_frames() {
+    let with = |frame: f32, moves: bool| {
+        let mut b = Block::default();
+        b.track([0, 0, 0, 0], &[]);
+        let mut p = Pack::default();
+        let at = p.spline(1.0, 1, 5, 256, &[b.bytes()]);
+        p.put(at + 80, &frame.to_le_bytes());
+        if moves {
+            p.string(at + 32, "motion");
+        }
+        let c = clip(&p.bytes()).unwrap();
+        (c.held, c.ground)
+    };
+    assert_eq!(with(0.25, false), (Some(1.0), false));
+    assert_eq!(with(0.5, true), (Some(2.0), true));
+    for none in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(with(none, false), (None, false), "{none}");
+    }
+    let mut p = Pack::default();
+    p.plain(1.0, 1, &[REST]);
+    let c = clip(&p.bytes()).unwrap();
+    assert_eq!((c.held, c.ground), (None, false));
+}
+
+/// Two bytes a number in a scale too, and four numbers that lie at a multiple of four behind the head of their curve.
+#[test]
+fn wide_scales_and_whole_turns() {
+    let mut b = Block::default();
+    let grow = curve(2, 1, &[0, 0, 3, 3]);
+    let wide = [0u16, 32768].map(u16::to_le_bytes).concat();
+    b.track(
+        [1 << 6, 0, 0, 0b0001_0000],
+        &[&grow, &floats(&[1.0, 3.0]), &wide],
+    );
+    let turns = [floats(&about_z(0.0)), floats(&about_z(90.0))].concat();
+    b.track([5 << 2, 0, 0xF0, 0], &[&grow, &turns]);
+    let mut p = Pack::default();
+    p.spline(1.0, 2, 4, 256, &[b.bytes()]);
+    let l = clip(&p.bytes()).unwrap().locals(1.0);
+    near(&l[0].scale, &[2.0, 1.0, 1.0], 1e-3);
+    near(&l[1].rotation, &about_z(90.0), 1e-6);
+}
+
 /// A clip can move numbers beside bones; their bytes lie between.
 #[test]
 fn what_moves_no_bone_is_stepped_over() {
@@ -252,6 +327,17 @@ fn what_moves_no_bone_is_stepped_over() {
     p.put(at + 28, &2u32.to_le_bytes());
     let c = clip(&p.bytes()).unwrap();
     assert_eq!(c.locals(0.0)[0].translation, [1.0, 2.0, 3.0]);
+    // A curve starts at once behind the padding.
+    let mut b = vec![1, 0b0001_0000, 0, 0, 0xFF, 0, 0, 0];
+    b.extend(curve(2, 1, &[0, 0, 1, 1]));
+    b.resize(b.len().next_multiple_of(4), 0);
+    b.extend(floats(&[4.0, 8.0]));
+    b.extend([0, 0, 0xFF, 0xFF]);
+    let mut p = Pack::default();
+    let at = p.spline(1.0, 1, 2, 256, &[b]);
+    p.put(at + 28, &1u32.to_le_bytes());
+    let c = clip(&p.bytes()).unwrap();
+    assert_eq!(c.locals(1.0)[0].translation, [8.0, 0.0, 0.0]);
 }
 
 #[test]
@@ -411,6 +497,15 @@ fn real_files_are_read() {
                 };
                 say("clip".into());
                 let last = c.frames - 1;
+                if c.held
+                    .is_some_and(|h| (h - c.duration).abs() * last as f32 > h)
+                {
+                    say("a length that doesn't fit the frames".into());
+                }
+                if c.ground {
+                    say("the way over the ground apart".into());
+                }
+                say(format!("made for {}", c.skeleton));
                 let mut worst = 0.0f32;
                 for f in 0..=last.min(4000) {
                     let at = |f: f32| c.locals(f * c.duration / last.max(1) as f32);

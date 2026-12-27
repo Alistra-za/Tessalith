@@ -62,12 +62,17 @@ impl Pack {
         self.array(at + 56, n, &places);
         at
     }
-    pub fn binding(&mut self, clip: usize, bones: &[i16], hint: u8) {
+    pub fn binding(&mut self, clip: usize, bones: &[i16], hint: u8) -> usize {
         let at = self.object("hkaAnimationBinding", 0x66ea_c971, 72);
         self.global.push([at as u32 + 24, 2, clip as u32]);
         let table: Vec<u8> = bones.iter().flat_map(|b| b.to_le_bytes()).collect();
         self.array(at + 32, bones.len(), &table);
         self.put(at + 64, &[hint]);
+        at
+    }
+    /// An object that is said to be at `at`.
+    pub fn lost(&mut self, kind: &'static str, sign: u32, at: u32) {
+        self.objects.push((at, kind, sign));
     }
     /// `long`: frames of a block.
     pub fn spline(

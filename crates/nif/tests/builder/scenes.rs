@@ -1231,6 +1231,12 @@ pub fn skinned_tris(skins: &[[f32; 4]], effect_shader: bool) -> Vec<u8> {
 /// (4), a red one, goes to +X; with `skin` it hangs on the door as its only bone. Each of `clips` lasts a second and
 /// opens the door by 90 degrees about z; one named "Vanish" hides it at the half.
 pub fn door(clips: &[&str], skin: bool) -> Vec<u8> {
+    door_on(clips, usize::from(skin))
+}
+
+/// `door` whose skin has its bone as often as `bones` says; 0 for no skin.
+pub fn door_on(clips: &[&str], bones: usize) -> Vec<u8> {
+    let skin = bones > 0;
     use nif::keys::{encode_transform, encode_transform_interp};
     use nif::keys::{Key, KeyGroup, Rotation, TransformInterp, TransformKeys};
     let mut n = Nif::new(100);
@@ -1268,11 +1274,14 @@ pub fn door(clips: &[&str], skin: bool) -> Vec<u8> {
     n.block("BSShaderTextureSet", texset(&["textures\\green.dds"]));
     n.block("BSShaderTextureSet", texset(&["textures\\red.dds"]));
     if skin {
-        let w = W::default().i32(9).i32(-1).i32(0).u32(1).i32(1);
-        n.block("NiSkinInstance", w.0);
-        let w = W::default().fs(&turn).fs(&[0.0; 3]).f(1.0).u32(1).u8(0);
-        let w = w.fs(&turn).fs(&[-10.0, 0.0, 0.0]).f(1.0);
-        n.block("NiSkinData", w.fs(&[0.0; 4]).u16(0).0);
+        let w = W::default().i32(9).i32(-1).i32(0).u32(bones as u32);
+        n.block("NiSkinInstance", (0..bones).fold(w, |w, _| w.i32(1)).0);
+        let w = W::default().fs(&turn).fs(&[0.0; 3]).f(1.0);
+        let w = (0..bones).fold(w.u32(bones as u32).u8(0), |w, _| {
+            let w = w.fs(&turn).fs(&[-10.0, 0.0, 0.0]).f(1.0);
+            w.fs(&[0.0; 4]).u16(0)
+        });
+        n.block("NiSkinData", w.0);
     }
     let group = |keys: &[(f32, f32)]| KeyGroup {
         key_type: Some(1),
