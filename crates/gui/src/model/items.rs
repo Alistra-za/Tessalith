@@ -215,8 +215,13 @@ impl Producer {
     }
 }
 
+/// The usable `packing.recipe` entries of a plan request: packed name (lower case, no extension) -> spelling -> value.
+pub type Recipes = BTreeMap<String, BTreeMap<String, String>>;
+
 #[derive(Debug, Clone)]
 pub struct PlanView {
+    /// Of the request this plan was made from, set by the worker that made it.
+    pub recipes: Recipes,
     pub producers: BTreeMap<String, Vec<Producer>>,
     pub input_count: usize,
     pub target: Target,
@@ -687,6 +692,7 @@ impl PlanView {
             unmatched.retain(|k| !names.contains(&k.to_lowercase()));
         }
         PlanView {
+            recipes: Default::default(),
             producers,
             input_count: events
                 .iter()

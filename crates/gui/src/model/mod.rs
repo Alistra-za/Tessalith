@@ -47,6 +47,7 @@ pub mod pack_fills;
 pub mod panel_groups;
 pub mod pbr_export;
 mod pbr_follow;
+pub(crate) use pbr_follow::recipes_written;
 pub mod picker;
 pub mod presets;
 pub mod preview;
@@ -1557,8 +1558,8 @@ pub struct AppModel {
     /// Note FC3: `history.pushes` when `dropped_fills` and `encoding_note` were written: their rows offer Undo
     /// while it still is.
     pub(crate) dropped_fills_step: u64,
-    /// What `[files]` writes of the packed recipes, as asked and as landed (Note SN2).
-    recipes_seen: pbr_follow::RecipesSeen,
+    /// What the plans that gave the packed items were asked about their recipes (Note SN2).
+    recipes_landed: items::Recipes,
     pub(crate) encoding_note_step: u64,
     /// Note NC5 (P1): the textures a preset switch kept on their format, as (key, "{name} stays on {format}: {reason}",
     /// pinned (format, tag)) lines, and `history.pushes` when they were written (their Problems rows offer Undo while it
@@ -2088,7 +2089,7 @@ impl AppModel {
             undo_note_at: None,
             dropped_fills: Default::default(),
             dropped_fills_step: 0,
-            recipes_seen: Default::default(),
+            recipes_landed: Default::default(),
             encoding_note_step: 0,
             pin_note: None,
             kept_banner: None,
@@ -3078,7 +3079,6 @@ impl AppModel {
             }
         }
         self.plan_files = files;
-        self.recipes_asked();
         let sig = req.sig_without_files();
         self.plan_sig = (self.edit_seq, sig);
         if !files_edit || self.landed_sig != Some(sig) || self.dirty_keys.is_empty() {
@@ -3144,10 +3144,7 @@ impl AppModel {
                     && !shared
                 {
                     self.applied_seq = seq;
-                    // An older partial's request is not the one `recipes_seen` holds.
-                    if seq == self.edit_seq {
-                        self.recipes_seen.land();
-                    }
+                    self.land_recipes_of(&view.items, &view.recipes);
                     self.apply_partial(view, &scope, &new);
                 }
             }
@@ -5867,8 +5864,8 @@ impl AppModel {
         true
     }
 
-    fn apply_plan(&mut self, view: PlanView) {
-        self.recipes_seen.land();
+    fn apply_plan(&mut self, mut view: PlanView) {
+        self.recipes_landed = std::mem::take(&mut view.recipes);
         self.keep_type_base();
         // Look the expanded item's set up before the items are replaced: if the item vanishes, its set is the
         // fallback selection (Review Focus 1).

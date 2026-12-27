@@ -4893,7 +4893,7 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 ## Note SN - Marks, waits and inherited recipes (backlog batch 12, 2026-12-27)
 
 - **SN1 An IN-UNREADABLE mark's sentence is the entry's path below the project folder (amends JO4).** The shown sentence is the same for every entry, so it can't tell them apart.
-- **SN2 A type change to or from Skin albedo on a set with a packed output waits while `[files]` writes a `packing.recipe` for that set that the landed plan was not made from** (the recipe follow, DQ1, reads that plan). It is refused and nothing is written; after a failed plan the reason is "The plan must run again first."
+- **SN2 A type change to or from Skin albedo on a set with a packed output waits while `[files]` writes a `packing.recipe` for that set that the landed plan was not made from** (the recipe follow, DQ1, reads that plan). Every entry of the packed names counts, whatever its extension, and each landed output is judged by its own plan's request. It is refused and nothing is written; after a failed plan the reason is "The plan must run again first."
 - **SN3 Where a preset, config or rule gives a set's `_rfaos` output `rfaos` once no `[files]` entry says it, a type taken off Skin albedo writes no recipe and moves no fill, and a pick of RMAOS is refused with the reason (amends DQ1).** The plan resolves it for the packed output's own type.
 - **SN4 A failed or refused packed output is in the export with the set that makes it** (amends HF1, NW5), also where its first map is another set's helper or in no set.
 - **SN5 A kept DDS is judged as the type the engine suggests for its game path** when a row asks which member a shader leaves unread (amends PW2).

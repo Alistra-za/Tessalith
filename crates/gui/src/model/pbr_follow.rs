@@ -7,7 +7,7 @@
 //! `[files]` entries reject unknown keys. While `sdc-project.toml` is read-only (DECISIONS P8) the diffuse still
 //! changes but nothing propagates: there would be no way to find the members again to revert them.
 use super::fields::PACKED_TYPE;
-use super::items::Decision;
+use super::items::{Decision, Recipes, TextureItem};
 use super::sets::{is_pbr_diffuse, locked_items, views, SetView, SlotFill, SlotKind, PLAN_AGAIN};
 use super::AppModel;
 use crate::project::ProjectDoc;
@@ -20,30 +20,42 @@ use std::sync::Arc;
 
 const TYPE_WAITS: &str = "The set's packed output is still being planned after your last change. Set the type again in a moment.";
 
-/// The `packing.recipe` each packed name's `[files]` entries write, by its lower-cased name without an extension: in the
-/// latest plan request, and in the request of the latest plan that landed.
-#[derive(Default)]
-pub(super) struct RecipesSeen {
-    asked: BTreeMap<String, Value>,
-    landed: BTreeMap<String, Value>,
-}
-
-impl RecipesSeen {
-    /// The latest request's plan landed.
-    pub(super) fn land(&mut self) {
-        self.landed.clone_from(&self.asked);
-    }
-}
-
-/// The value the engine takes: of the entries that name `stem`, with an extension or without, the last in key order.
-fn recipe_of(p: &ProjectDoc, stem: &str) -> Option<Value> {
+/// Every usable `packing.recipe` the entries naming `stem` write, with an extension or without, by spelling. All of them:
+/// which one the engine takes hangs on the extension of a file only the plan knows (Note SN2).
+fn written_for(p: &ProjectDoc, stem: &str) -> BTreeMap<String, String> {
     let mut keys = p.spellings(stem);
     let exts = engine::discover::IMAGE_EXTS.iter();
     keys.extend(exts.flat_map(|e| p.spellings(&format!("{stem}.{e}"))));
-    keys.sort();
-    keys.iter()
-        .rev()
-        .find_map(|k| p.file_value(k, "packing.recipe"))
+    keys.into_iter()
+        .filter_map(|k| {
+            let v = usable_recipe(&p.file_value(&k, "packing.recipe")?)?;
+            Some((k.to_lowercase(), v))
+        })
+        .collect()
+}
+
+/// Text that is no recipe is left out on both sides: the plan never read it.
+fn usable_recipe(v: &Value) -> Option<String> {
+    v.as_str()
+        .filter(|s| ["auto", "rmaos", "rfaos"].contains(s))
+        .map(String::from)
+}
+
+/// [`written_for`] of every packed name a plan request writes a recipe for.
+pub(crate) fn recipes_written(req: &engine::api::BatchRequest) -> Recipes {
+    let mut out = Recipes::new();
+    for (k, v) in req.project_config_inline.iter().flat_map(|c| &c.files) {
+        let Some(v) = v.pointer("/packing/recipe").and_then(usable_recipe) else {
+            continue;
+        };
+        let k = k.to_lowercase();
+        let stem = match k.rsplit_once('.') {
+            Some((stem, ext)) if engine::discover::IMAGE_EXTS.contains(&ext) => stem,
+            _ => &k,
+        };
+        out.entry(stem.to_string()).or_default().insert(k, v);
+    }
+    out
 }
 
 /// The recipe a type change to (`new`) or from (`was`) Skin albedo takes the set's `packed` output to, when it has to move.
@@ -196,34 +208,33 @@ impl AppModel {
             .or_else(|| packed.strip_suffix("_rfaos"))
             .unwrap_or(packed)
             .to_lowercase();
-        let rfaos = Some(json!("rfaos"));
+        let none = BTreeMap::new();
         let sides = ["rfaos", "rmaos"].map(|s| {
             let stem = format!("{base}_{s}");
-            let landed = self.recipes_seen.landed.get(&stem).cloned();
-            (recipe_of(p, &stem), landed)
+            let landed = self.recipes_landed.get(&stem).unwrap_or(&none);
+            (written_for(p, &stem), landed)
         });
-        sides.iter().any(|(now, then)| now != then)
-            && (skin || sides.iter().any(|(a, b)| *a == rfaos || *b == rfaos))
+        let rfaos = |m: &BTreeMap<String, String>| m.values().any(|v| v == "rfaos");
+        sides.iter().any(|(now, then)| now != *then)
+            && (skin || sides.iter().any(|(a, b)| rfaos(a) || rfaos(b)))
     }
 
-    /// The recipe of each packed name that `[files]` writes in the request just sent ([`RecipesSeen`]).
-    pub(super) fn recipes_asked(&mut self) {
-        let Some(p) = &self.project else {
-            return;
-        };
-        let written = self.plan_files.iter();
-        let stems = written
-            .filter(|(_, v)| v.pointer("/packing/recipe").is_some())
-            .map(|(k, _)| {
-                let k = k.to_lowercase();
-                match k.rsplit_once('.') {
-                    Some((stem, ext)) if engine::discover::IMAGE_EXTS.contains(&ext) => stem.into(),
-                    _ => k,
-                }
-            });
-        self.recipes_seen.asked = stems
-            .filter_map(|s: String| recipe_of(p, &s).map(|v| (s, v)))
-            .collect();
+    /// The landed recipe values of the packed outputs a partial plan replaces, from that plan's own request.
+    pub(super) fn land_recipes_of(&mut self, items: &[TextureItem], recipes: &Recipes) {
+        for i in items {
+            let Some(base) =
+                (i.key.strip_suffix("_rmaos")).or_else(|| i.key.strip_suffix("_rfaos"))
+            else {
+                continue;
+            };
+            for s in ["rfaos", "rmaos"] {
+                let stem = format!("{}_{s}", base.to_lowercase());
+                match recipes.get(&stem) {
+                    Some(v) => self.recipes_landed.insert(stem, v.clone()),
+                    None => self.recipes_landed.remove(&stem),
+                };
+            }
+        }
     }
 
     /// The set's packed output and its new recipe when its Diffuse-slot member `key` moves onto `skin_albedo`

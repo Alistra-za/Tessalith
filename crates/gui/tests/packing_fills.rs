@@ -2177,9 +2177,9 @@ fn a_subtype_wide_rfaos_under_the_files_entry_keeps_the_fill() {
     let mut m = fixture_with(d.path(), TOML, false);
     assert_eq!(resolved(&m, DIFFUSE), Subtype::SkinAlbedo, "premise");
     assert_eq!(channel(&m, RFAOS, "pack.b"), "fill:99", "premise");
-    // A fast re-plan answers for the set from here: it must say the same.
-    m.set_pack_fill(RFAOS, RawMap::Ao, Some(98));
-    idle(&mut m);
+    // A fast re-plan alone answers for the set from here: it must say the same.
+    crate::packed_tables::fast_only(&mut m, |m| m.set_pack_fill(RFAOS, RawMap::Ao, Some(98)));
+    m.hold_plan_results = false;
     m.set_field(DIFFUSE, "subtype", json!(Subtype::PbrAlbedo));
     idle(&mut m);
     assert_eq!(resolved(&m, DIFFUSE), Subtype::PbrAlbedo);
@@ -2294,4 +2294,94 @@ fn after_a_failed_plan_a_type_change_asks_for_a_new_one() {
     assert!(said
         .unwrap_or_default()
         .contains("The plan must run again first."));
+}
+
+/// An entry under another extension is read for no file of the set today, and must not stand in for the one that is.
+const DORMANT: &str = "[files.\"m/rock01.png\"]\nsubtype = \"diffuse\"\n[files.\"m/rock01_rfaos.png\"]\npacking.recipe = \"rmaos\"\n[files.\"m/rock01_rfaos.tga\"]\npacking.recipe = \"rfaos\"\n";
+
+fn dormant(dir: &Path) -> AppModel {
+    std::fs::create_dir_all(dir.join("m")).unwrap();
+    grey(&dir.join("m"), "rock01_metallic.png", 5);
+    fixture_with(dir, DORMANT, false)
+}
+
+fn pick(m: &mut AppModel, st: Subtype) {
+    m.set_field(DIFFUSE, "subtype", json!(st));
+}
+
+fn refused(m: &mut AppModel, st: Subtype, when: &str) {
+    let before = texts(m);
+    pick(m, st);
+    assert_eq!(texts(m), before, "{when}");
+}
+
+#[test]
+fn a_dormant_recipe_under_another_extension_does_not_end_the_wait() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = dormant(d.path());
+    let metallic = channel(&m, RMAOS, "pack.g");
+    pick(&mut m, Subtype::SkinAlbedo);
+    refused(&mut m, Subtype::PbrAlbedo, "right after the pick");
+    idle(&mut m);
+    pick(&mut m, Subtype::PbrAlbedo);
+    idle(&mut m);
+    assert_eq!(channel(&m, RMAOS, "pack.g"), metallic);
+}
+
+#[test]
+fn undo_and_redo_of_a_pick_beside_a_dormant_recipe_are_waited_for() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = dormant(d.path());
+    let metallic = channel(&m, RMAOS, "pack.g");
+    pick(&mut m, Subtype::SkinAlbedo);
+    idle(&mut m);
+    m.undo();
+    refused(&mut m, Subtype::PbrAlbedo, "right after Undo");
+    idle(&mut m);
+    assert_eq!(channel(&m, RMAOS, "pack.g"), metallic);
+    m.redo();
+    refused(&mut m, Subtype::PbrAlbedo, "right after Redo");
+    idle(&mut m);
+    pick(&mut m, Subtype::PbrAlbedo);
+    idle(&mut m);
+    assert_eq!(channel(&m, RMAOS, "pack.g"), metallic);
+}
+
+/// A partial from an older edit can land after newer ones were made: the recipe values it brings are its own, so its
+/// outputs are never judged by another plan's.
+#[test]
+fn an_older_partial_brings_the_recipe_values_of_its_own_plan() {
+    use crate::fast_replan::collect;
+    use sdc_gui::worker::WorkerMsg;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("m")).unwrap();
+    grey(&d.path().join("m"), "rock01_metallic.png", 5);
+    let mut m = fixture_with(d.path(), CONFLICT, false);
+    m.set_field(DIFFUSE, "mips.levels", json!("none"));
+    idle(&mut m);
+    m.clear_packing_recipe(RFAOS);
+    idle(&mut m);
+    assert!(m.item(RMAOS).is_some(), "premise");
+    m.hold_plan_results = true;
+    m.undo();
+    // The full plan of this Undo has stored its skeleton, with both recipes back; it is not delivered.
+    collect(&mut m, 0, 1);
+    m.undo();
+    let (mut partials, _) = collect(&mut m, 1, 0);
+    m.redo();
+    m.redo();
+    let older = partials.pop().expect("the second Undo's partial");
+    assert!(
+        matches!(&older, WorkerMsg::Partial { result: Ok(_), .. }),
+        "premise"
+    );
+    m.handle_held(older);
+    assert!(m.item(RFAOS).is_some(), "premise: the older partial landed");
+    advanced_skin(&mut m);
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    advanced_skin(&mut m);
+    idle(&mut m);
+    assert_eq!(channel(&m, RFAOS, "pack.b"), "fill:99");
 }
