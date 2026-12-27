@@ -974,6 +974,7 @@ fn an_image_named_under_two_spellings_is_one_input() {
     assert_eq!((o.status.code(), err.as_str()), (Some(0), ""), "{out}");
     assert_eq!(out.lines().count(), 1, "{out}");
     assert!(out.starts_with(r"wrote dilated\rock_d.png:"), "{out}");
+    assert_eq!(read_png(&d.path().join("dilated/rock_d.png")).2, [90; 48]);
 }
 
 /// `a` is a junction to `z`, so `z/rock.png` and `a/rock.png` are one image, whose place among the others stays that of
@@ -1032,6 +1033,26 @@ fn an_image_found_over_two_junctions_is_one_input() {
     let (code, out, err) = run(&[&pattern]);
     assert_eq!((code, err.as_str()), (0, ""), "{out}");
     assert_eq!(out.lines().count(), 1, "{out}");
+    assert_eq!(read_png(&real.join("dilated/rock.png")).2, [90; 48]);
+}
+
+/// A link to an image file is no second input: only the first spelling's folder gets a copy.
+#[test]
+fn a_link_to_an_image_is_no_second_copy() {
+    let d = dir();
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    write_png(&b.join("rock.png"), 4, 4, 3, 8, &[90; 48]);
+    write_mask(&b.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    write_mask(&a.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    if let Err(e) = std::os::windows::fs::symlink_file(b.join("rock.png"), a.join("rock.png")) {
+        eprintln!("skipped: no file link here ({e})");
+        return;
+    }
+    let [br, ar] = [&b, &a].map(|f| s(&f.join("rock.png")));
+    let (code, out, err) = run(&[&br, &ar]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(read_png(&b.join("dilated/rock.png")).2, [90; 48]);
+    assert!(!a.join("dilated").exists(), "{out}");
 }
 
 /// The mask found beside an input is as protected as `--mask`. Here another input's output is that very file, by the
