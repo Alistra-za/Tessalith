@@ -3959,6 +3959,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RU, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note PX25, 2026-12-25)
 - **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again. A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again (not in the export mode of `sdc export`: PX25). A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
+
 ## Note GV — v3 generate from normal removed (owner, 2026-11-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
@@ -4053,6 +4056,7 @@ ARCHIVED (wording before the edit; superseded in part by the last review of sdc 
 
 ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
 - **PX25 In export mode the project's own exports are never its sources, whatever `-o` says.** `BatchRequest::own_exports` names the saved export folder and the saved Also location (with no tick on, its three folders), and with a tick on also the location in use. The walk skips them and `discover::root_prefix` doesn't read them as layout, so `-o` gives the files of a run without it, in another place. A folder that is or holds the project counts for nothing.
+  - The window and `sdc convert` leave the list empty. So the window still reads a saved export folder in the project as source while another Also location is in use, and the saved Also folders in the project while no tick is on. An Also folder named `textures` in the project can still change the paths of the others there.
 
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 
