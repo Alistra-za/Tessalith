@@ -205,6 +205,7 @@ mod tests {
             path: PathBuf::from(r"out\X1 - Textures.bsa"),
             kept_at: None,
             restored: false,
+            not_back: None,
             written: vec![("X - Textures.bsa".into(), Op::Replaced)],
         };
         let (code, text) = map_error(&e);
