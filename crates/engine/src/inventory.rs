@@ -7,7 +7,7 @@ use crate::api::{
 };
 use crate::codes::Code;
 use crate::events::{new_batch_id, NullSink, Reporter, SkipKind};
-use crate::manifest::{planned_record, Manifest, ManifestEntry};
+use crate::manifest::{Manifest, ManifestEntry};
 use crate::policy::{JobStatus, ResolvedJob, SourceStamp};
 use crate::publish::{observe, path_key, NotWrittenReason, Observation};
 use crate::session::AnalysisCache;
@@ -309,8 +309,15 @@ impl Listing {
     }
 
     /// The Vanilla `job`, whose PBR file `twin` this run writes and copies when it can. A missing file is written either
-    /// way, as a copy or an encode, and what stops the one stops the other.
-    pub(crate) fn await_twin(&mut self, req: &BatchRequest, job: &ResolvedJob, twin: &Path) {
+    /// way, as a copy or an encode, and what stops the one stops the other. `stands`: the copy's record would still fit
+    /// the PBR file written again, so the run would keep the copy without opening it.
+    pub(crate) fn await_twin(
+        &mut self,
+        req: &BatchRequest,
+        job: &ResolvedJob,
+        twin: &Path,
+        stands: impl FnOnce() -> bool,
+    ) {
         let output = &job.output;
         let state = match (req.on_existing, to_write(req, output)) {
             (OnExisting::Skip, _) if std::fs::metadata(output).is_ok() => {
@@ -323,45 +330,15 @@ impl Listing {
             }
             (_, state) => state,
         };
-        self.job(Phase::Vanilla, req, job, Some(twin), state);
-    }
-
-    /// A copy that waits for its PBR file and can't be opened is not known to fail while its record fits both files:
-    /// a PBR file encoded again to its old bytes is not written, and the run then keeps the copy without opening it.
-    fn copies_that_may_stand(
-        &mut self,
-        req: &BatchRequest,
-        existing: &BTreeMap<String, ManifestEntry>,
-    ) {
-        if !matches!(
-            req.on_existing,
-            OnExisting::IfChanged | OnExisting::Reencode
-        ) {
-            return;
-        }
-        let writes = self.pbr_writes.as_ref();
-        for row in &mut self.rows {
-            let Some(twin) = &row.copied_from else {
-                continue;
-            };
-            if row.phase != Phase::Vanilla
-                || !matches!(row.state, OutputState::Failed(_))
-                || !writes.is_some_and(|w| w.contains(twin))
-            {
-                continue;
-            }
-            let fits = planned_record(existing, req, &row.output).is_some_and(|e| {
-                e.copied_from.is_some()
-                    && e.output_stamp.is_some()
-                    && e.copied_from == SourceStamp::of(twin)
-                    && e.output_stamp == SourceStamp::of(&row.output)
-            });
-            if fits {
+        let state = match state {
+            OutputState::Failed(_) if stands() => {
                 let why =
                     "its PBR file is written first; the copy stays if that gives the old bytes";
-                row.state = OutputState::DecidedByRun(why.into());
+                OutputState::DecidedByRun(why.into())
             }
-        }
+            state => state,
+        };
+        self.job(Phase::Vanilla, req, job, Some(twin), state);
     }
 
     /// Every output of `plan`. `false`: the run would end with this folder, as in [`Listing::judge`] or because the
@@ -404,9 +381,6 @@ impl Listing {
             let text = format!("output root {root}: {file} is not a folder");
             self.unreadable(phase, plan, EngineError::Fatal(text))?;
             return Ok(false);
-        }
-        if phase == Phase::Vanilla {
-            self.copies_that_may_stand(req, existing);
         }
         let judged: Vec<Judged> = engine.judge_ready(plan, existing, cancel, |j| j)?;
         // Each look can read a whole file.

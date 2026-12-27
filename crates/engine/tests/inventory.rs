@@ -1570,6 +1570,24 @@ fn a_folder_in_the_manifest_locks_place_stops_the_export_before_it_writes() {
     assert!(stopped.is_err(), "{stopped:?}");
 }
 
+/// The copy's record can't fit a PBR file made from a changed source, so the run has to open the copy, and fails.
+#[cfg(windows)]
+#[test]
+fn a_locked_copy_of_a_changed_source_is_a_failure() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let _held = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("could not be read")),
+        "{got:?}"
+    );
+}
+
 /// An approval of a file no verdict reads (it has no record) is asked of the file itself.
 #[test]
 fn an_approval_of_an_unread_file_is_checked() {

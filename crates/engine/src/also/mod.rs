@@ -1722,7 +1722,24 @@ fn run_phases(
                 if own_stands(&j) {
                     keep.push(j);
                 } else {
-                    list.await_twin(&vreq, &j, &t.output);
+                    list.await_twin(&vreq, &j, &t.output, || {
+                        // Written again from the same source and settings, the PBR file records what it does now.
+                        let Some(e) = planned_record(&pbr_records, &pbr_req, &t.output) else {
+                            return false;
+                        };
+                        let ev = ev_covers(&vreq, e, t);
+                        if currency(e, t, &encoders, &bc6h, ev) != Currency::Current {
+                            return false;
+                        }
+                        let c = Copy {
+                            job: j.clone(),
+                            twin: e.clone(),
+                            twin_output: t.output.clone(),
+                        };
+                        let mine = planned_record(&van_records, &vreq, &j.output);
+                        let look = look_at_copy(&c, mine, &vreq, &encoders).2;
+                        matches!(look, CopyLook::UpToDate)
+                    });
                 }
                 continue;
             }
