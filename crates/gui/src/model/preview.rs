@@ -2,10 +2,11 @@
 //! requested, and which results are still wanted. All timing goes through [`AppModel::tick`], so tests drive time.
 use super::cube_cross;
 use super::items::{ItemKind, ItemStatus, TextureItem};
+use super::view::{channels_of, Channels};
 use super::AppModel;
 use crate::worker::{spawn_dds, spawn_encode, spawn_source};
 use engine::api::CancelToken;
-use engine::config::{Format, NormalFamily};
+use engine::config::{Format, NormalFamily, Subtype};
 use engine::dds::DdsPixelFormat;
 use engine::decode::decode_level_rgba;
 use engine::manifest::sha256_json;
@@ -34,6 +35,8 @@ pub const NO_GPU: &str = "No usable GPU: the preview is off; everything else wor
 #[derive(Debug)]
 pub struct PreviewOut {
     pub result: PreviewResult,
+    /// What the result was encoded as, for a kept DDS what its name says; `None` where nothing does.
+    pub subtype: Option<Subtype>,
     /// CPU decode of the encoded mips, each on its first read: [`PreviewOut::decoded_mip`].
     pub decoded: Decoded,
     /// A line for the preview notice that only the reader of the file knows (an array DDS shows one slice).
@@ -128,8 +131,9 @@ pub struct PreviewModel {
     next_token: u64,
     /// Everything that shapes the job's output; a change makes a finished result stale.
     profile_sig: Option<String>,
-    /// The stamp of the DDS input the preview was made from; a plan that finds another one reads the file again.
-    dds_stamp: Option<SourceStamp>,
+    /// The stamp and the type (`kept_dds_type`) of the DDS input the preview was made from; a plan that finds another
+    /// one reads the file again.
+    dds: (Option<SourceStamp>, Option<Subtype>),
     /// Note PQ5: whether the source read in flight, and the one on show, were asked for a single-vector normal.
     source_normal_asked: bool,
     source_normal: bool,
@@ -157,7 +161,7 @@ impl PreviewModel {
             encode_rdo: false,
             next_token: 0,
             profile_sig: None,
-            dds_stamp: None,
+            dds: (None, None),
             source_normal_asked: false,
             source_normal: false,
             heat: Default::default(),
@@ -421,6 +425,11 @@ impl From<Vec<Vec<[f32; 4]>>> for Decoded {
 }
 
 impl PreviewOut {
+    /// What the result's channels hold.
+    pub fn channels(&self) -> Channels {
+        channels_of(self.result.format, self.subtype)
+    }
+
     /// Mip `i` of the encoded levels (counted from the first one kept), decoded on first read.
     pub fn decoded_mip(&self, i: usize) -> Option<&[[f32; 4]]> {
         let slot = self.decoded.mips.get(i)?;
@@ -484,7 +493,7 @@ fn decode_mip(fmt: DdsPixelFormat, r: &PreviewResult, i: usize) -> Vec<[f32; 4]>
     cube_cross::cross_image(refs, dims[first + i].0).2
 }
 
-/// A DDS input as stored: its mips within `max`, no source side (M3a spec §2.2).
+/// A DDS input as stored: its mips within `max`, no source side (M3a spec §2.2) and no sub-type.
 pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let f = engine::dds::read_dds(&bytes).map_err(|e| e.to_string())?;
@@ -582,6 +591,7 @@ pub fn dds_preview(path: &std::path::Path, max: u32) -> Result<PreviewOut, Strin
     Ok(PreviewOut {
         decoded: Decoded::lazy(own_layout, n),
         result,
+        subtype: None,
         note,
     }
     .decode_if_cpu_path())
@@ -703,8 +713,9 @@ impl AppModel {
                 self.set_base_notice(Some(why));
             }
             Previewable::Dds => {
-                let path = item.input.clone();
-                self.preview.dds_stamp = item.stamp;
+                let (path, stamp) = (item.input.clone(), item.stamp);
+                let subtype = self.kept_dds_type(key);
+                self.preview.dds = (stamp, subtype);
                 self.preview.source = SourceState::Ready(Arc::new(SourceOut::new(SourcePreview {
                     first_level: 0,
                     dims: vec![],
@@ -712,7 +723,7 @@ impl AppModel {
                     display: None,
                 })));
                 self.set_base_notice(Some(DDS_NO_SOURCE.to_string()));
-                self.start_dds(path);
+                self.start_dds(path, subtype);
             }
             Previewable::Job(job) => {
                 let notice = status_notice(self, item);
@@ -756,7 +767,7 @@ impl AppModel {
         let notice = status_notice(self, item);
         match classify(item) {
             Previewable::Dds => {
-                if item.stamp != self.preview.dds_stamp {
+                if (item.stamp, self.kept_dds_type(&key)) != self.preview.dds {
                     self.preview_open(&key);
                 }
             }
@@ -934,7 +945,40 @@ impl AppModel {
         spawn_encode(self.tx.clone(), session, *job, max, cancel, token, rdo);
     }
 
-    fn start_dds(&mut self, path: std::path::PathBuf) {
+    /// The picture on show is a cube (a job says so before any encode, a kept DDS once it is read): no tiling, no heatmap,
+    /// face labels on offer.
+    pub fn shows_cube(&self) -> bool {
+        (self.preview.encoded.shown()).is_some_and(|o| o.result.faces == 6)
+            || (self.expanded_item())
+                .and_then(|i| i.job.as_ref())
+                .is_some_and(|j| j.cube.is_some())
+    }
+
+    /// The type of the kept DDS `key`, which has no job to say it: what the engine suggests for the suffix of
+    /// the name the plan read it as.
+    /// shortcut: a skin set's detail map (`_detail`) gets none, so a BC5 one shows its stored blue; ask the set's shader
+    /// if that matters.
+    fn kept_dds_type(&self, key: &str) -> Option<Subtype> {
+        use engine::suggest::{suggest, SuggestContext};
+        let game_path = self.item(key)?.game_path.as_deref()?;
+        let stem = std::path::Path::new(game_path).file_stem()?;
+        let split = engine::group::split_suffix_with(&stem.to_string_lossy(), &self.suffix_aliases);
+        let suffix = split.suffix?;
+        suggest(&SuggestContext {
+            target: self.target,
+            suffix: Some(&suffix),
+            game_path,
+            set_suffixes: &Default::default(),
+            alpha: engine::presets::AlphaContent::None,
+            is_float: false,
+            advanced_skin: false,
+            may_wait: false,
+        })
+        .first()
+        .map(|s| s.subtype)
+    }
+
+    fn start_dds(&mut self, path: std::path::PathBuf, subtype: Option<Subtype>) {
         if !self.gpu_available {
             return;
         }
@@ -942,7 +986,7 @@ impl AppModel {
         let (token, cancel) = self.preview.fresh_token();
         self.preview.inflight_encode = Some((token, cancel));
         self.preview.encoded = EncodedState::Encoding { previous: None };
-        spawn_dds(self.tx.clone(), path, max, token);
+        spawn_dds(self.tx.clone(), path, subtype, max, token);
     }
 
     pub(super) fn on_source(&mut self, token: u64, result: Result<Arc<SourceOut>, String>) {

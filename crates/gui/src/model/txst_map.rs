@@ -5,9 +5,9 @@ use super::items::{ItemKind, ItemStatus, TextureItem};
 use super::known_paths::TxstRecord;
 use super::pbr_export::writes_entry;
 use super::sets::{
-    entry_of, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot, member_output_key,
-    missing_map_slot, projected_slot, recipe_suffix, renamed_output, slot_of, slot_string,
-    DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
+    entry_of, first_entries, has_slot_clear, has_slot_link, link_row_kind, linked_map_slot,
+    member_output_key, missing_map_slot, projected_slot, recipe_suffix, renamed_output, slot_of,
+    slot_string, DefaultOutputs, SetView, SlotFill, SlotKind, SlotLink, LAST_GAME_SLOT,
 };
 use super::target_mod::{FileBase, MeshPath};
 use super::AppModel;
@@ -15,10 +15,12 @@ use crate::pgp::prefix::check_rel_path;
 use crate::sets_doc::{PackFamily, SetEntry, SlotSource, TxstMap};
 use engine::codes::Code;
 use engine::config::{Subtype, Target};
+use engine::manifest::output_key;
 use engine::sets::{fold_id, same_id, OutputKey};
 use engine::shader::Shader;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Where an output of the file `item_key` (relative to the input `root`) goes under the export folder so that its game
 /// path is `record`, by `engine::discover::game_path`'s rule: the first `textures` folder below the root, else the
@@ -110,7 +112,7 @@ pub(super) fn record_outputs(
         .flatten();
     // Ruling 3b-F21: the folders once per pass, not per member (`export_rel_in`).
     let mut prefix = None;
-    for e in entries.iter() {
+    for e in first_entries(&entries) {
         let Some(txst) = &e.txst else { continue };
         let Some(v) = views.iter().find(|v| same_id(&v.id, &e.id)) else {
             continue;
@@ -247,15 +249,38 @@ pub(super) fn game_key(rel: &str) -> String {
 }
 
 /// Whether a stored `slotN` on set `v` is what keeps a record from filling slot `n`: the set maps a record path for
-/// that slot, and `fill_from_records` would fill it without the `slotN`.
+/// that slot, and `fill_from_records` would fill it without the `slotN`. A frame asks for each such row, so the answers of
+/// the last set are kept with the views.
 pub(crate) fn record_fill_blocked(m: &AppModel, v: &SetView, n: u8) -> bool {
-    n >= 2
-        && v.txst.as_ref().is_some_and(|t| t.slots.contains_key(&n))
-        && !pbr_on_cs(m, &v.slots)
-        && m.sets_doc.as_ref().is_some_and(|d| {
-            entry_of(&d.entries(), &v.id)
-                .is_some_and(|e| !slot_taken(v, e, n) && !e.no_fill.contains(&n))
-        })
+    let kept = |c: &super::ViewCache| {
+        let (id, slots) = c.fill_blocked.as_ref()?;
+        (*id == v.id).then(|| slots.clone())
+    };
+    let keep = |c: &mut super::ViewCache, slots| c.fill_blocked = Some((v.id.clone(), slots));
+    super::cached(m, kept, keep, || blocked_fills(m, v)).contains(&n)
+}
+
+fn blocked_fills(m: &AppModel, v: &SetView) -> Arc<[u8]> {
+    let (Some(t), Some(d)) = (&v.txst, &m.sets_doc) else {
+        return [].into();
+    };
+    if pbr_on_cs(m, &v.slots) {
+        return [].into();
+    }
+    #[cfg(feature = "test-hooks")]
+    FILL_LOOKUPS.with(|c| c.set(c.get() + 1));
+    let entries = d.entries();
+    let Some(e) = entry_of(&entries, &v.id) else {
+        return [].into();
+    };
+    let kept_out = |n: &u8| *n >= 2 && !slot_taken(v, e, *n) && !e.no_fill.contains(n);
+    t.slots.keys().copied().filter(kept_out).collect()
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    /// The searches of the entries that `record_fill_blocked` made on this thread.
+    pub static FILL_LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Whether a source other than a `slotN` setting decided slot `n` of `v` (its entry is `e`) before any record: its own
@@ -761,8 +786,7 @@ pub(super) fn record_shared_sets(m: &AppModel, views: &[SetView]) -> Vec<String>
     if !entries.iter().any(|e| e.txst.is_some()) {
         return vec![];
     }
-    entries
-        .iter()
+    first_entries(&entries)
         .filter(|e| e.shader.is_none())
         .filter_map(|e| {
             let path = e.txst.as_ref()?.slots.get(&1)?;
@@ -958,7 +982,10 @@ impl AppModel {
         let (base, slots) = match pick {
             TargetPick::Record(r) => return self.map_record(id, r.to_map()),
             TargetPick::Mesh(p) => (p.base, p.slots),
-            TargetPick::Files(f) => (f.base, f.slots),
+            TargetPick::Files(f) => {
+                let slots = self.slots_like(id, &f);
+                (f.base, slots)
+            }
         };
         let base = Some(base);
         self.map_record(
@@ -969,6 +996,26 @@ impl AppModel {
                 ..TxstMap::default()
             },
         )
+    }
+
+    /// The slots of `f` as set `id` is mapped to them: where the target has more files for a slot (`_n` and `_msn`), the one
+    /// with the ending of the set's own map.
+    fn slots_like(&self, id: &str, f: &FileBase) -> BTreeMap<u8, String> {
+        let mut slots = f.slots.clone();
+        if f.more.is_empty() {
+            return slots;
+        }
+        let (Some(v), Some(defaults)) = (self.view_of(id), DefaultOutputs::new(self)) else {
+            return slots;
+        };
+        for item in v.members.iter().filter_map(|k| self.item(k)) {
+            let like = record_slot(item).and_then(|n| {
+                let name = defaults.key(item, &v.members)?;
+                Some((n, f.like(n, &name)?.clone()))
+            });
+            slots.extend(like);
+        }
+        slots
     }
 
     /// The written output paths of set `v` (`game_key`: lower case, from `textures`) that the target mod already
@@ -983,23 +1030,27 @@ impl AppModel {
             .is_some_and(TxstMap::is_base)
             .then(|| DefaultOutputs::new(self))
             .flatten();
-        let mut out: Vec<String> = v
-            .members
-            .iter()
-            .filter_map(|k| self.item(k))
-            .filter_map(|item| {
-                let mapped = txst.as_ref().and_then(|t| {
-                    let base = t.base.as_deref().zip(defaults.as_ref());
-                    member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
-                });
-                match mapped {
-                    Some(rel) => Some(game_key(&rel.to_string_lossy())),
-                    None => (item.job.is_some() && !item.job_key.is_empty())
-                        .then(|| game_key(&item.job_key)),
-                }
-            })
-            .filter(|p| t.files.iter().any(|f| f.slots.values().any(|s| s == p)))
-            .collect();
+        // The key of a file beside the plan's output root is its whole path (Note RL8), and a folder above the export can
+        // be named `textures` too.
+        let (out, prefix) = (self.output_root(), self.plan_prefix());
+        let at = |rel: &str| game_key(&output_key(&out, &prefix.join(rel)));
+        let mut out: Vec<String> =
+            v.members
+                .iter()
+                .filter_map(|k| self.item(k))
+                .filter_map(|item| {
+                    let mapped = txst.as_ref().and_then(|t| {
+                        let base = t.base.as_deref().zip(defaults.as_ref());
+                        member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
+                    });
+                    match mapped {
+                        Some(rel) => Some(at(&rel.to_string_lossy())),
+                        None => (item.job.is_some() && !item.job_key.is_empty())
+                            .then(|| at(&item.job_key)),
+                    }
+                })
+                .filter(|p| t.textures.contains(p))
+                .collect();
         out.sort();
         out.dedup();
         out

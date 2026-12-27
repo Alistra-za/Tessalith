@@ -243,7 +243,10 @@ fn fuzz_texture_row_and_a_filled_slot() {
     s.insert("fuzz.texture".into(), json!(true));
     assert_eq!(
         missing_texture_texts("a/b", &s, |_| false),
-        vec!["a/b: fuzz texture is on but the set has no fuzz texture (_f)".to_string()]
+        vec![(
+            "a/b: fuzz texture is on but the set has no fuzz texture (_f)".to_string(),
+            "fuzz.texture"
+        )]
     );
     assert!(missing_texture_texts("a/b", &s, |k| k == SlotKind::Fuzz).is_empty());
 }
@@ -569,7 +572,9 @@ fn dep(key: &str) -> JsonDependency {
         output: key.into(),
         slot_file: None,
         slot: None,
+        refused: false,
         broken: None,
+        command: None,
     }
 }
 
@@ -760,6 +765,7 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
         &p,
         &rows,
         &mut Default::default(),
+        &Default::default(),
         &Default::default(),
         &mut fin,
     );
@@ -1451,7 +1457,14 @@ fn a_recorded_copy_follows_its_owner() {
         })
         .collect();
     let mut fin = Finishing::default();
-    copy_files(&p, &rows, &mut shas, &Default::default(), &mut fin);
+    copy_files(
+        &p,
+        &rows,
+        &mut shas,
+        &Default::default(),
+        &Default::default(),
+        &mut fin,
+    );
     let notes = fin.notes;
     assert_eq!(
         std::fs::read(&want).unwrap(),

@@ -9,12 +9,12 @@ use super::sets::{
 use super::txst_map::record_entries;
 use super::{AppModel, Dialog};
 use crate::pgp::prefix::{check_file_name, prefix_of};
-use crate::project::ProjectDoc;
-use engine::discover::{canonicalise_outputs, InputFile, InputKind};
+use crate::project::{keys_of, without_ext, AliasEdit};
+use engine::discover::{canonicalise_outputs, read_as_name, InputFile, InputKind};
 use engine::sets::{fold_id, OutputKey};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -197,6 +197,20 @@ pub(crate) fn split_ext(name: &str) -> (&str, &str) {
 
 pub(super) fn lower(p: &str) -> String {
     p.replace('\\', "/").to_lowercase()
+}
+
+/// The key of `found`, those of `file` in the engine's order, that gives it the name `read` it is read under.
+fn key_in_use<'a>(
+    found: &[&'a (String, Option<String>)],
+    read: Option<&String>,
+    file: &str,
+) -> Option<&'a String> {
+    let read = Path::new(read?);
+    let gives = |alias: &Option<String>| {
+        let name = alias.as_ref().and_then(|a| read_as_name(a, file).ok());
+        name.is_some_and(|n| Path::new(&n) == read)
+    };
+    found.iter().find(|(_, a)| gives(a)).map(|(k, _)| k)
 }
 
 /// A file read as `rel`, for the engine's own naming rules.
@@ -884,29 +898,114 @@ impl AppModel {
         })
     }
 
-    /// The `[inputs]` keys of `p` that name texture `key` without giving its alias, and name another texture too.
-    pub(super) fn shared_alias_keys(&self, p: &ProjectDoc, key: &str) -> Vec<String> {
-        // Most files have one key, the one in use: then no texture is compared.
-        let mut shared = p.spare_read_as_keys(key);
-        shared.retain(|k| {
-            self.items.iter().any(|i| {
-                i.kind != ItemKind::Packed
-                    && i.key != key
-                    && engine::overrides::path_key_matches(k, &i.key)
-            })
-        });
-        shared
+    /// The files the landed plan read, by the lower-cased `[files]` and `[inputs]` keys that name them.
+    fn named_files(&self) -> HashMap<String, Vec<String>> {
+        let mut named: HashMap<String, Vec<String>> = HashMap::new();
+        for file in self.landed_files() {
+            let lower = file.to_lowercase();
+            for form in [Some(lower.as_str()), without_ext(&lower)]
+                .into_iter()
+                .flatten()
+            {
+                named.entry(form.into()).or_default().push(file.clone());
+            }
+        }
+        named
     }
 
-    /// Write texture `key`'s `[inputs]` alias, or remove it, without touching one another texture uses (Note NW3).
-    pub(crate) fn set_input_alias(&mut self, label: &str, key: &str, alias: Option<&str>) {
-        let Some(p) = self.project.as_ref() else {
-            return;
+    fn landed_files(&self) -> Vec<String> {
+        let items = self.items.iter().filter(|i| i.kind != ItemKind::Packed);
+        let mut files: Vec<String> = items.map(|i| i.key.clone()).collect();
+        // A six-face cube has one item for all six files.
+        let faces = self
+            .cube_face_keys()
+            .into_iter()
+            .flat_map(|(_, faces)| faces);
+        files.extend(faces.filter(|f| self.item(f).is_none()));
+        files
+    }
+
+    /// The name the engine reads each file with an alias under, as `sdc.toml` is now: another file of the landed plan can
+    /// have the name, or take it first (`discover::apply_read_as`).
+    fn read_names(&self) -> HashMap<String, String> {
+        use engine::discover::apply_read_as;
+        let (Some(p), Some(root)) = (self.project.as_ref(), self.root.as_deref()) else {
+            return HashMap::new();
         };
-        let shared = self.shared_alias_keys(p, key);
-        self.edit_docs(label, None, true, |p, _| {
-            p.set_read_as_beside(key, alias, &shared)
-        });
+        let file = |key: String| InputFile {
+            path: root.join(&key),
+            ..input_file(&key)
+        };
+        let mut files: Vec<InputFile> = self.landed_files().into_iter().map(file).collect();
+        apply_read_as(&mut files, root, root, &p.read_as_all());
+        let text = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
+        (files.into_iter())
+            .filter_map(|f| Some((text(f.real_rel?), text(f.rel))))
+            .collect()
+    }
+
+    /// What the new names of files (`names`, by item key; its own to clear the alias) change in `[inputs]`: each file the
+    /// key the engine reads for it, else one of its own (Note NW3). Refused where that key gives a file that isn't in
+    /// `names` its name (Note RO4), so it is asked before the first write.
+    pub(super) fn alias_edits(
+        &self,
+        names: &HashMap<&str, &str>,
+    ) -> Result<Vec<AliasEdit>, String> {
+        let Some(p) = self.project.as_ref() else {
+            return Ok(vec![]);
+        };
+        let mut cache = self.own_cache.borrow_mut();
+        cache.sync(self.items_rev(), p.rev());
+        let named = cache.named.get_or_init(|| self.named_files());
+        let read = cache.read_names.get_or_init(|| self.read_names());
+        let keys = p.input_keys();
+        let mut files: Vec<(&str, &str)> = names.iter().map(|(k, n)| (*k, *n)).collect();
+        // A key can be one file's full name and another's without its extension: the first has it, the longer one gets its
+        // own.
+        files.sort_by_key(|(file, _)| file.to_lowercase());
+        let mut done: HashSet<&str> = HashSet::new();
+        let mut edits = vec![];
+        for (file, new) in files {
+            let mut found = keys_of(&keys, file);
+            found.retain(|(k, _)| !done.contains(k.as_str()));
+            let others = |k: &str| {
+                let named = named.get(&k.to_lowercase()).into_iter().flatten();
+                named.filter(|f| *f != file).collect::<Vec<_>>()
+            };
+            let used = key_in_use(&found, read.get(file), file);
+            found.retain(|(k, _)| Some(k) == used || others(k).is_empty());
+            let write = (new != file).then(|| {
+                let own = used.or(found.first().map(|(k, _)| k));
+                own.map_or(file, String::as_str)
+            });
+            let holder = |k: &str| {
+                others(k).into_iter().find(|f| {
+                    let theirs = key_in_use(&keys_of(&keys, f), read.get(*f), f);
+                    !names.contains_key(f.as_str()) && theirs.is_some_and(|t| t == k)
+                })
+            };
+            let mut key = write.or(used.map(String::as_str));
+            if let Some((k, other)) = key.and_then(|k| Some((k, holder(k)?))) {
+                let stem = without_ext(file).filter(|s| used.is_none() && others(s).is_empty());
+                if stem.is_none() {
+                    return Err(format!(
+                        "[inputs.\"{k}\"] in sdc.toml also renames {other}. Change both together, or give each file an \
+                         entry of its own there."
+                    ));
+                }
+                key = stem;
+            }
+            let mut edit = AliasEdit::default();
+            if write.is_some() {
+                edit.write = key.map(|k| (k.to_string(), new.to_string()));
+                done.extend(key);
+            } else {
+                edit.drop = found.iter().map(|(k, _)| k.clone()).collect();
+                done.extend(found.iter().map(|(k, _)| k.as_str()));
+            }
+            edits.push(edit);
+        }
+        Ok(edits)
     }
 
     /// The selected textures that have an `[inputs]` alias.
@@ -964,7 +1063,16 @@ impl AppModel {
     /// The name texture `key` is read as, when an `[inputs]` alias renames it: with its extension, which the alias may
     /// leave out. An alias the engine refuses is as written.
     pub fn read_as_of(&self, key: &str) -> Option<String> {
-        let alias = self.project.as_ref()?.read_as(key)?;
-        Some(engine::discover::read_as_name(&alias, key).unwrap_or(alias))
+        let p = self.project.as_ref()?;
+        let (alias, several) = p.read_as_first(key)?;
+        if several {
+            let mut cache = self.own_cache.borrow_mut();
+            cache.sync(self.items_rev(), p.rev());
+            let read = cache.read_names.get_or_init(|| self.read_names());
+            if let Some(name) = read.get(key) {
+                return Some(name.clone());
+            }
+        }
+        Some(read_as_name(&alias, key).unwrap_or(alias))
     }
 }

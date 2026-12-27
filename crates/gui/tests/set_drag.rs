@@ -3269,3 +3269,238 @@ fn a_choice_for_a_file_an_undo_took_back_is_refused() {
     assert_eq!(documents(&m), before);
     assert_eq!(m.history.redo.len(), redo);
 }
+
+/// Note RU2: `normal` fills the set's normal slot, and the plan writes no output twice. Two files of one output are both
+/// skipped, so every file in a set has to have a job.
+#[track_caller]
+fn no_output_twice(m: &AppModel, set: &str, normal: &str) {
+    let v = view(m, set);
+    assert_eq!(
+        v.slots.get(&SlotKind::Normal),
+        Some(&SlotFill::Own {
+            item: normal.into()
+        }),
+        "{set}"
+    );
+    let mut outputs = std::collections::HashSet::new();
+    for i in m.items.iter().filter(|i| !m.is_no_set(&i.key)) {
+        let job = i.job.as_ref();
+        let job = job.unwrap_or_else(|| panic!("{} is not converted: {:?}", i.key, i.status));
+        assert!(outputs.insert(&job.output), "{:?}", job.output);
+    }
+}
+
+/// Note RU2: `bar_n.tga` and `bar_n.png` both write `bar_n.dds`, and so does `bar_normal.tga`, whatever set each is in.
+#[test]
+fn a_duplicate_takes_no_name_whose_output_another_file_writes() {
+    for (src, copy) in [
+        ("a/iron_n.tga", "a/bar-2_n.tga"),
+        ("a/iron_normal.tga", "a/bar-2_normal.tga"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["a/iron.png", src, "a/bar.png", "a/bar_n.png", "a/foo.png"];
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        support::accept_drop(&mut m, "a/bar_n.png", "a/foo", DropChoice::Move).unwrap();
+        idle(&mut m);
+        support::accept_drop(&mut m, src, "a/bar", DropChoice::Duplicate).unwrap();
+        idle(&mut m);
+        no_output_twice(&m, "a/bar", copy);
+        no_output_twice(&m, "a/foo", "a/bar_n.png");
+    }
+}
+
+/// Note RU2: the file a Replace puts in no set writes nothing, so its name is free for the copy.
+#[test]
+fn a_duplicate_that_replaces_a_file_may_write_its_output() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/iron.png", "a/iron_n.tga", "a/bar.png", "a/bar_n.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    support::accept_drop(&mut m, "a/iron_n.tga", "a/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    assert!(m.is_no_set("a/bar_n.png"));
+    no_output_twice(&m, "a/bar", "a/bar_n.tga");
+}
+
+/// Note RU2: a copy made before the plan has seen the last one.
+#[test]
+fn two_duplicates_in_a_row_write_two_outputs() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/iron.png",
+        "a/iron_n.tga",
+        "a/zinc.png",
+        "a/zinc_n.png",
+        "b/bar.png",
+        "c/bar.png",
+    ];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    support::accept_drop(&mut m, "a/iron_n.tga", "b/bar", DropChoice::Duplicate).unwrap();
+    support::accept_drop(&mut m, "a/zinc_n.png", "c/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    no_output_twice(&m, "b/bar", "a/bar_n.tga");
+    no_output_twice(&m, "c/bar", "a/bar-2_n.png");
+}
+
+/// Note RU2: a copy whose name alone puts it in a set `a/zinc` would undo the user's rename of `a/wall` to that name.
+#[test]
+fn a_duplicate_into_a_renamed_set_keeps_the_rename() {
+    for (tail, slot) in [
+        ("_n", SlotKind::Normal),
+        ("_detail", SlotKind::DetailNormal),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let src = format!("landscape/iron{tail}.png");
+        let files = [
+            "landscape/iron.png",
+            src.as_str(),
+            "landscape/wall.png",
+            "landscape/tin.png",
+        ];
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        m.edit_docs("rename", None, true, |_, s| {
+            s.rename_set("landscape/wall", "landscape/zinc");
+            s.rename_set("landscape/tin", "landscape/zinc-2");
+        });
+        idle(&mut m);
+        support::accept_drop(&mut m, &src, "landscape/zinc", DropChoice::Duplicate).unwrap();
+        idle(&mut m);
+        let copy = format!("landscape/zinc-3{tail}.png");
+        let zinc = view(&m, "landscape/zinc");
+        let own = |item: &str| Some(SlotFill::Own { item: item.into() });
+        assert_eq!(
+            zinc.slots.get(&SlotKind::Diffuse).cloned(),
+            own("landscape/wall.png")
+        );
+        assert_eq!(zinc.slots.get(&slot).cloned(), own(&copy));
+        assert_eq!(view(&m, "landscape/zinc-2").members, ["landscape/tin.png"]);
+        let ids: Vec<String> = set_views(&m).into_iter().map(|v| v.id).collect();
+        assert_eq!(ids.len(), 3, "{ids:?}");
+    }
+}
+
+/// Note RU2: a `no_set` line without an extension keeps every file of that name out of the sets.
+#[test]
+fn a_duplicate_brings_no_file_back_from_no_set() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/iron.png", "a/iron_n.tga", "a/bar.png", "a/bar_n.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    let doc = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let own = "[project]\nno_set = [\"a/bar_n\"]";
+    std::fs::write(&doc, format!("{own}\n")).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    support::accept_drop(&mut m, "a/iron_n.tga", "a/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    for reopened in [false, true] {
+        if reopened {
+            m.save().unwrap();
+            let saved = std::fs::read_to_string(&doc).unwrap();
+            assert!(saved.contains(own), "{saved}");
+            m.reload_documents();
+            idle(&mut m);
+        }
+        assert!(m.is_no_set("a/bar_n.png"));
+        let normal = SlotFill::Own {
+            item: "a/bar-2_n.tga".into(),
+        };
+        assert_eq!(
+            view(&m, "a/bar").slots.get(&SlotKind::Normal),
+            Some(&normal)
+        );
+    }
+}
+
+/// Note RU2: a file that can't be read still has its output, and the plan counts it.
+#[test]
+fn a_duplicate_takes_no_output_of_a_damaged_file() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/iron.png", "a/iron_n.tga", "a/bar.png", "a/bar_n.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    std::fs::write(m.root.as_ref().unwrap().join("a/bar_n.png"), b"no image").unwrap();
+    m.reload_changed();
+    idle(&mut m);
+    assert!(m.item("a/bar_n.png").unwrap().job.is_none(), "premise");
+    support::accept_drop(&mut m, "a/iron_n.tga", "a/bar", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    let normal = SlotFill::Own {
+        item: "a/bar-2_n.tga".into(),
+    };
+    assert_eq!(
+        view(&m, "a/bar").slots.get(&SlotKind::Normal),
+        Some(&normal)
+    );
+}
+
+/// The Messages lines that say another file still fills a slot.
+fn still_fills(m: &AppModel) -> Vec<&str> {
+    let texts = m.messages.entries().map(|e| e.text.as_str());
+    texts.filter(|t| t.contains(" still fills ")).collect()
+}
+
+/// Note RU3: Replace takes out the one file its question names. Where another file of the set then fills the slot instead
+/// of the dropped one, a message names both; where the dropped file has the slot, there is none.
+#[test]
+fn a_replace_says_which_file_keeps_the_slot() {
+    const WALL: &str = "a/wall_n.png still fills the Normal slot of a/wall";
+    let files = [
+        "a/wall.png",
+        "a/wall_msn.png",
+        "a/wall_n.png",
+        "a/aged.png",
+        "a/aged_n.png",
+        "x/zinc.png",
+        "x/zinc_n.png",
+    ];
+    let own = |k: &str| Some(SlotFill::Own { item: k.into() });
+    for (src, choice, slot, said) in [
+        ("x/zinc_n.png", DropChoice::Move, "a/wall_n.png", true),
+        ("x/zinc_n.png", DropChoice::Duplicate, "a/wall_n.png", true),
+        ("a/aged_n.png", DropChoice::Move, "a/aged_n.png", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        m.decide(
+            "a/wall_msn.png",
+            sdc_gui::model::Answer::Subtype(engine::config::Subtype::Msn),
+        );
+        idle(&mut m);
+        let normal = |m: &AppModel| view(m, "a/wall").slots.get(&SlotKind::Normal).cloned();
+        assert_eq!(normal(&m), own("a/wall_msn.png"), "premise");
+        support::accept_drop(&mut m, src, "a/wall", choice).unwrap();
+        idle(&mut m);
+        assert!(m.is_no_set("a/wall_msn.png"));
+        assert!(!m.is_no_set("a/wall_n.png"), "nobody asked about it");
+        assert_eq!(normal(&m), own(slot), "{src}");
+        let said_now = still_fills(&m);
+        assert_eq!(said_now.len(), usize::from(said), "{src}: {said_now:?}");
+        assert!(said_now.iter().all(|t| t.starts_with(WALL)), "{said_now:?}");
+    }
+}
+
+/// Note RU3: the same where Replace drops a share and the set's own file, which it covered, comes back.
+#[test]
+fn a_replaced_share_says_which_own_file_comes_back() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/wall.png",
+        "a/wall_n.png",
+        "b/iron.png",
+        "b/iron_n.png",
+        "x/zinc.png",
+        "x/zinc_n.png",
+    ];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("a/wall", 2, Some("b/iron"))
+    });
+    idle(&mut m);
+    support::accept_drop(&mut m, "x/zinc_n.png", "a/wall", DropChoice::Move).unwrap();
+    idle(&mut m);
+    assert_eq!(still_fills(&m).len(), 1);
+    assert_eq!(
+        view(&m, "a/wall").slots.get(&SlotKind::Normal),
+        Some(&SlotFill::Own {
+            item: "a/wall_n.png".into()
+        })
+    );
+}

@@ -9,17 +9,19 @@ pub mod bulk;
 pub mod checks;
 pub mod cm_json;
 pub mod code_text;
+pub mod command;
 pub mod cs_pbr;
 pub mod cs_pbr_export;
 pub mod cs_skin_json;
 pub mod cube_cross;
 pub mod encoding_follow;
 pub mod export;
+pub mod export_mode;
 pub mod export_scope;
 pub mod fields;
 mod file_tables;
 use file_tables::RowTables;
-pub(crate) use file_tables::{clear_own, deciding, uses_applied};
+pub(crate) use file_tables::{clear_own, deciding, resets_by_table, uses_applied};
 pub mod format_rule;
 pub mod hair_json;
 pub mod heatmap;
@@ -425,6 +427,8 @@ pub enum Hot {
     PresetScans,
     /// The records of shader picks looked through for the one behind a record that goes.
     RecordVisits,
+    /// The values `project_clean` looks at.
+    CleanedValues,
     /// `AppModel::look_at_old_names`, which goes through every old file.
     OldNameChecks,
     /// `AppModel::slot_command_off`, for which the caller has to find the set's view.
@@ -435,7 +439,7 @@ pub enum Hot {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 23] = const { [const { std::cell::Cell::new(0) }; 23] };
+    static HOT: [std::cell::Cell<u64>; 24] = const { [const { std::cell::Cell::new(0) }; 24] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -447,6 +451,23 @@ pub(crate) fn hot(h: Hot) {
 #[cfg(feature = "test-hooks")]
 pub fn hot_calls(h: Hot) -> u64 {
     HOT.with(|c| c[h as usize].get())
+}
+
+/// What the recovery `rec` of the document `path` holds that `text`, the document as it was read, lacks, and the retired
+/// keys it held (Note IO1). `sets`: it is the sets document's, which compares by value, without those keys and the
+/// sidecar's hash records (Note PX).
+pub(crate) fn recovery_kind(
+    sets: Option<&crate::sets_doc::SetsDoc>,
+    rec: &crate::crash_log::RecoveryFound,
+    path: &Path,
+    text: &str,
+) -> (crate::crash_log::Recovery, Vec<&'static str>) {
+    use crate::crash_log::Recovery;
+    match sets.and_then(|s| s.recovered_text(text, &rec.text)) {
+        Some((Some(clean), keys)) => (Recovery::Pending(clean), keys),
+        Some((None, keys)) => (Recovery::Empty, keys),
+        None => (rec.kind(path, Some(text)), vec![]),
+    }
 }
 
 pub struct ResolvedSelection {
@@ -837,6 +858,8 @@ pub(crate) struct ViewCache {
     slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
     /// Note RG6: `slot_paths::path_hints` and what they look for, under the same key.
     path_hints: Option<(ProblemsKey, slot_paths::Built)>,
+    /// `txst_map::record_fill_blocked` of one set (by id): the slots.
+    fill_blocked: Option<(String, Arc<[u8]>)>,
     /// Review E2: `bottom::cached_tab_counts`, keyed on the `problems` build it counted (held, so its address is never
     /// reused) and the hidden kinds.
     pub tab_counts: Option<(
@@ -1171,6 +1194,8 @@ pub(crate) struct InheritedRdo {
 
 pub struct AppModel {
     pub recent: recent::RecentFolders,
+    /// The looks at the Archives page's recent archives.
+    pub recent_archives: recent::RecentFolders,
     /// The file pickers (Task 6); one dialog at a time, shared with the sub-models.
     pub picker: picker::Picker,
     pub settings: GuiSettings,
@@ -1198,6 +1223,9 @@ pub struct AppModel {
     /// restores nothing. Save and Overwrite leave those documents' recoveries alone, and Review lists no
     /// removal for them, until the next `apply_recovery` (an open or `reload_documents`) looks again.
     recovery_unread: std::collections::BTreeSet<PathBuf>,
+    /// Note RS3: a document → the hashes of its recoveries that can't be restored and are still in the index, which could
+    /// not be written. Each load tries them again, and the document stays in `recovery_unread` while one is left.
+    unreleased: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
     /// Bumped by `open_folder`: the UI then drops its Sets column modal and Slot commands (trace-debug #52).
@@ -1750,6 +1778,8 @@ pub struct AppModel {
     votes_read: Option<VoteInputs>,
     generation: u64,
     planning: Option<CancelToken>,
+    /// See `drop_edits_to_close`.
+    plan_if_kept: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
     /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
@@ -1779,6 +1809,18 @@ pub struct AppModel {
     pub hold_plan_results: bool,
     #[cfg(feature = "test-hooks")]
     pub before_export_worker: Option<fn(&AppModel)>,
+    /// Tests: runs before each file `command::inventory::inspect` reads itself.
+    #[cfg(feature = "test-hooks")]
+    pub before_look: Option<fn(&AppModel)>,
+    /// Tests: runs once, when the engine is done and before the first JSON or copy.
+    #[cfg(feature = "test-hooks")]
+    pub before_finishers: Option<export_mode::TestHook>,
+    /// Tests: how often `dds_sources` went through the items.
+    #[cfg(feature = "test-hooks")]
+    pub dds_indexes: std::cell::Cell<u32>,
+    /// Tests: runs once, when an Also export's JSON is written and before its folders are walked.
+    #[cfg(feature = "test-hooks")]
+    pub before_walk: Option<export_mode::TestHook>,
     /// Tests: runs once, right after the write gate's source walk and before its eligibility read (`set_after_walk`).
     #[cfg(feature = "test-hooks")]
     after_walk: Option<Box<dyn FnOnce()>>,
@@ -1797,6 +1839,10 @@ pub struct AppModel {
     opening: Option<Opening>,
     /// The last open was cancelled with no folder to go back to (the empty state says so).
     open_cancelled: bool,
+    /// Note PX: `sdc export` runs this model; `None` in the window.
+    pub export_mode: Option<export_mode::ExportMode>,
+    /// Note PX27: what the last open in export mode found in `sdc-project.toml` that can't be used. Empty in the window.
+    pub project_cleaned: crate::project_clean::Cleaned,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
 }
@@ -1836,6 +1882,7 @@ impl AppModel {
         let preview = preview::PreviewModel::new(settings.live_encode);
         AppModel {
             recent: Default::default(),
+            recent_archives: recent::RecentFolders::archives(),
             picker: picker::Picker::default(),
             settings,
             settings_path: None,
@@ -1845,6 +1892,7 @@ impl AppModel {
             crash_restore: None,
             held_recovery: Default::default(),
             recovery_unread: Default::default(),
+            unreleased: Default::default(),
             drawer_epoch: 0,
             folder_epoch: 0,
             user_config: None,
@@ -2130,6 +2178,7 @@ impl AppModel {
             votes_read: None,
             generation: 0,
             planning: None,
+            plan_if_kept: false,
             plan_failed: false,
             plan_exit_code: None,
             edit_seq: 0,
@@ -2145,6 +2194,14 @@ impl AppModel {
             #[cfg(feature = "test-hooks")]
             before_export_worker: None,
             #[cfg(feature = "test-hooks")]
+            before_look: None,
+            #[cfg(feature = "test-hooks")]
+            before_finishers: None,
+            #[cfg(feature = "test-hooks")]
+            dds_indexes: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            before_walk: None,
+            #[cfg(feature = "test-hooks")]
             after_walk: None,
             #[cfg(feature = "test-hooks")]
             fail_shared_alpha_write: false,
@@ -2154,6 +2211,8 @@ impl AppModel {
             plan_cause: PlanCause::Open,
             opening: None,
             open_cancelled: false,
+            export_mode: None,
+            project_cleaned: Default::default(),
             tx,
             rx,
         }
@@ -2247,7 +2306,13 @@ impl AppModel {
         let on_disk = self.disk_hashes();
         let project = ProjectDoc::open(&root);
         self.project = Some(project);
-        self.sets_doc = Some(crate::sets_doc::SetsDoc::open(&root));
+        let mut sets = crate::sets_doc::SetsDoc::open(&root);
+        // Before anything reads the sets: a plan can rename one (Note PZ).
+        self.project_cleaned = match self.export_mode {
+            Some(_) => sets.clean(),
+            None => Default::default(),
+        };
+        self.sets_doc = Some(sets);
         self.drop_undo_note();
         // Note FC12: the previous folder's history and selection are kept until this open completes (Cancel).
         let kept = (std::mem::take(&mut self.history), self.selection.clone());
@@ -2257,7 +2322,7 @@ impl AppModel {
         self.reset_fuzz_switch();
         self.refresh_banner();
         let recent = self.settings.recent.clone();
-        if list {
+        if list && !self.saves_nothing() {
             self.settings.push_recent(root.clone());
             self.save_settings();
         }
@@ -2318,8 +2383,10 @@ impl AppModel {
     }
 
     /// [`Self::save_settings`] for the save an archive open triggers: `promote` is the archive just opened (Note IN14).
+    /// Export mode saves none (Note PX).
     pub fn save_settings_promoting(&mut self, promote: Option<&Path>) {
-        let Some(p) = self.settings_path.clone() else {
+        let path = self.settings_path.clone();
+        let Some(p) = path.filter(|_| !self.saves_nothing()) else {
             return;
         };
         match self
@@ -2352,9 +2419,9 @@ impl AppModel {
     /// The output root the current sets were planned with (their keys are under it), else `export_root`'s (Note HQ1:
     /// inside the export folder, below the root's own `textures` folders).
     pub fn sets_root(&self) -> PathBuf {
-        self.sets_root.clone().unwrap_or_else(|| match &self.root {
-            Some(r) => engine::discover::effective_output_root(r, &self.export_root()),
-            None => self.export_root(),
+        self.sets_root.clone().unwrap_or_else(|| {
+            let export = self.export_root();
+            self.planned_root(&export).unwrap_or(export)
         })
     }
 
@@ -2395,7 +2462,12 @@ impl AppModel {
             .and_then(|d| d.export_folder_ref())
     }
 
+    /// The folder this project exports to. Export mode reads `-o`, else the project's own folder, and never the app-wide
+    /// default (Note PX20).
     pub(crate) fn export_folder_ref(&self) -> Option<&Path> {
+        if let Some(mode) = &self.export_mode {
+            return mode.out.as_deref().or_else(|| self.project_export_ref());
+        }
         match self.sets_doc.as_ref().filter(|d| !d.read_only()) {
             Some(d) => d.export_folder_ref(),
             None => self.settings.export_folder.as_deref(),
@@ -2415,6 +2487,9 @@ impl AppModel {
     /// While the folder's open can still be cancelled it changes nothing: Cancel goes back to the previous folder
     /// without a question (AG92, FC12), so a tick taken now could vanish unasked (ruling 3c-13).
     pub fn set_export_without_review(&mut self, on: bool) {
+        if self.saves_nothing() {
+            return;
+        }
         if self.can_cancel_open() {
             self.status_line = EXPORT_WITHOUT_REVIEW_WAIT.into();
             return;
@@ -2466,6 +2541,11 @@ impl AppModel {
         let root = self.root.clone()?;
         let project = self.project.as_ref()?;
         let mut req = BatchRequest::new(vec![root], self.output_root(), Target::Cs);
+        let own = self.own_exports();
+        if !own.is_empty() {
+            req.own_exports = own;
+            req.set_export(self.output_root());
+        }
         // TA10, P15: while a tick is on the plan is the PBR phase's (its folder, the whole location skipped).
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
@@ -2642,14 +2722,10 @@ impl AppModel {
             return Default::default();
         }
         let mut sent = self.mesh_alpha.clone();
-        // Note PV: nor a verdict on a file whose entry the recorder leaves alone.
-        if self
-            .project
-            .as_ref()
-            .is_some_and(|p| p.has_skipped(&["files"]))
-        {
-            let spared = file_tables::spared(self);
-            for i in self.items.iter().filter(|i| spared(&i.key)) {
+        // Notes PV, RO: nor a verdict on a file whose entry the recorder leaves alone, or one it shares with another file.
+        if let Some(p) = self.project.as_ref().filter(|_| !sent.is_empty()) {
+            let safe = shared_alpha::subtype_write_guard(self, shared_alpha::Tables::of(p));
+            for i in self.items.iter().filter(|i| !safe(&i.key)) {
                 // As a diffuse, whatever its type is now: the key must not come and go with what it decides.
                 let key = i.job.as_ref().and_then(|j| {
                     engine::shader::colour_mesh_key(&j.game_path, &j.output, Some(Subtype::Diffuse))
@@ -3147,12 +3223,16 @@ impl AppModel {
     }
 
     pub fn busy(&self) -> bool {
+        self.working() || self.slot_look.out()
+    }
+
+    /// `busy`, apart from a look at the slot paths: a disk that hangs may never let that one end.
+    fn working(&self) -> bool {
         self.full_plan_pending()
             || self.non_plan_busy()
             || !self.currency.workers.is_empty()
             || self.currency.pending.is_some()
             || self.old_names_looking()
-            || self.slot_look.out()
     }
 
     /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note
@@ -3410,6 +3490,7 @@ impl AppModel {
                             exit_code: 3,
                             message: error.clone(),
                             unmade: vec![],
+                            lines: vec![],
                         });
                         self.export_ended(Err(error));
                         if self.dialog.is_some() {
@@ -3447,7 +3528,12 @@ impl AppModel {
     fn handle_more(&mut self, msg: WorkerMsg) {
         match msg {
             WorkerMsg::ReportSaved { path, result } => self.report_saved(&path, result),
-            WorkerMsg::Event(e) => self.export.on_event(e),
+            WorkerMsg::Event(e) => {
+                if let Some(tx) = self.export_mode.as_ref().and_then(|m| m.events.as_ref()) {
+                    let _ = tx.send(e.clone());
+                }
+                self.export.on_event(e)
+            }
             WorkerMsg::AlsoFinished(s, reply) => {
                 self.also_reply = Some(reply);
                 self.also_finished(*s)
@@ -3550,6 +3636,10 @@ impl AppModel {
         }
         // Note RD: the records made below are the export's own; an edit made before them still counts.
         let unchanged = !self.project_changed_in_run();
+        #[cfg(feature = "test-hooks")]
+        if let Some(before) = self.before_finishers.take() {
+            before(self);
+        }
         self.finish_json();
         let cs = self.pending_cs.take();
         self.finish_cs_pbr(cs);
@@ -3568,6 +3658,10 @@ impl AppModel {
         // this export's. The export stays running (Cancel reaches the walk); `also_walked` does the rest.
         let json = std::mem::take(&mut self.also_json);
         if let Some(tx) = self.also_reply.take() {
+            #[cfg(feature = "test-hooks")]
+            if let Some(before) = self.before_walk.take() {
+                before(self);
+            }
             if tx.send(json).is_ok() {
                 self.export.running = Some(self.also_cancel.take().unwrap_or_default());
                 self.also_tail = Some(failure);
@@ -3937,8 +4031,11 @@ impl AppModel {
     }
 
     /// Note LY: an intent's approvals as the run's overwrite scope, while the project is still the one the list was
-    /// made for (a project edit since makes them void).
+    /// made for (a project edit since makes them void). In export mode the command says it (Note PX).
     fn approved_scope(&self, intent: Option<&ExportIntent>) -> engine::api::OverwriteScope {
+        if self.export_mode.as_ref().is_some_and(|mode| mode.foreign) {
+            return engine::api::OverwriteScope::Foreign;
+        }
         match intent.filter(|i| i.revision == self.project_revision()) {
             Some(i) => engine::api::OverwriteScope::Approved(i.approvals.clone()),
             None => engine::api::OverwriteScope::None,
@@ -5002,6 +5099,9 @@ impl AppModel {
         } else {
             engine::api::OnExisting::IfChanged
         };
+        if self.export_mode.as_ref().is_some_and(|mode| mode.ev) {
+            req.ev = engine::api::EvScope::All;
+        }
         req.low_detail = if self.settings.checks.low_detail {
             engine::api::LowDetailMode::Warn
         } else {
@@ -5025,11 +5125,13 @@ impl AppModel {
             return;
         };
         // Note LY: the JSON finishers publish under the same approvals, after the engine.
-        let approvals = match &overwrite {
-            engine::api::OverwriteScope::Approved(map) => map.clone(),
-            _ => BTreeMap::new(),
+        let approvals = match (&self.export_mode, &overwrite) {
+            (Some(mode), _) => mode.approvals.clone(),
+            (None, engine::api::OverwriteScope::Approved(map)) => map.clone(),
+            (None, _) => BTreeMap::new(),
         };
         req.overwrite = overwrite;
+        req.folder_guard = command::check::folder_guard(self);
         self.reencode_all = false;
         self.nif_export_queued = None;
         let also = self.also_runs();
@@ -5111,7 +5213,12 @@ impl AppModel {
         });
         self.show_tab(bottom::BottomTab::Files);
         self.drawer_epoch += 1;
-        let cancel = CancelToken::default();
+        // The last moment before the run: from here on a cancel ends a run, and the hair JSON is written after any end.
+        if self.command_cancelled() {
+            return;
+        }
+        let command = self.export_mode.as_ref().map(|mode| mode.cancel.clone());
+        let cancel = command.unwrap_or_default();
         self.export.running = Some(cancel.clone());
         #[cfg(feature = "test-hooks")]
         if let Some(before) = self.before_export_worker.take() {
@@ -5212,8 +5319,26 @@ impl AppModel {
         }
     }
 
+    /// Note PX53: the project's DDS files, which no writer of the export may replace.
+    pub(super) fn dds_sources(&self) -> engine::sources::Sources {
+        #[cfg(feature = "test-hooks")]
+        self.dds_indexes.set(self.dds_indexes.get() + 1);
+        let dds = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"));
+        let dds = self.items.iter().filter(|i| dds(&i.input));
+        engine::sources::Sources::new(dds.map(|i| (i.input.as_path(), i.job.is_some())))
+    }
+
     /// The vanilla borrowed-slot copies, and their hash records (Note BV3).
     fn copy_files(&mut self, p: &pbr_export::PendingJson) {
+        if p.copies.is_empty() {
+            return;
+        }
+        // The export planned for itself, so it knows files that the plan on screen doesn't.
+        let sources = match self.export.detail.as_ref().and_then(|d| d.run.as_ref()) {
+            Some(export::RunDetail::Plain { sources, .. }) => sources.clone(),
+            _ => Arc::new(self.dds_sources()),
+        };
+        sources.look_again();
         let mut fin = export::Finishing::default();
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
@@ -5221,6 +5346,7 @@ impl AppModel {
                 &self.export.rows,
                 &mut Default::default(),
                 &self.export.approvals,
+                &sources,
                 &mut fin,
             );
             self.export.take_in(fin);
@@ -5235,9 +5361,11 @@ impl AppModel {
             &self.export.rows,
             &mut shas,
             &self.export.approvals,
+            &sources,
             &mut fin,
         );
         self.export.take_in(fin);
+        self.report_unrecordable(&shas, done.iter().map(PathBuf::as_path));
         // FS-C54: as `finish_guarded`, the copies written or adopted are asked of the sidecar.
         let touched = history::recorded_keys(&shas, &done);
         let changed = shas != old;
@@ -5266,8 +5394,9 @@ impl AppModel {
         let changes = d.table_changes(table, shas, touched);
         let side = d.record_changes(&changes);
         let changed = changed || before.is_some_and(|t| t != d.text());
+        self.report_unrecorded(&side, touched);
         self.settle_carried(&side, &changes);
-        self.after_record(side, changed, was_dirty);
+        self.after_record(side, &changes, changed, was_dirty);
     }
 
     /// FS-C59: a record written to the sidecar resolves the carried `Sidecar` rows of this export path by path: each
@@ -5301,31 +5430,47 @@ impl AppModel {
     fn after_record(
         &mut self,
         side: std::io::Result<crate::sets_doc::SideWrite>,
+        changes: &crate::sets_doc::SideChanges,
         changed: bool,
         was_dirty: bool,
     ) {
         if !changed {
             if !matches!(side, Ok(crate::sets_doc::SideWrite::Unchanged)) {
-                self.note_side(side);
+                self.note_side(side, changes);
             }
             return;
         }
-        if self.note_side(side) {
+        if self.note_side(side, changes) {
             return;
         }
-        self.save_hash_record(was_dirty);
+        self.save_hash_record(changes, was_dirty);
     }
 
     /// What a write of `_sdc/generated.json` says to the user (Task 13): a note, and for a refusal one `Sidecar` row of
     /// the export's list, which carries what is still to be recorded (a second refusal of the same export adds its
-    /// changes to that row). Returns whether there is no saved copy to make: `sdc-project.toml` is read-only, or the lock
-    /// timed out, which recorded nothing in it (FS-C55).
-    fn note_side(&mut self, side: std::io::Result<crate::sets_doc::SideWrite>) -> bool {
+    /// changes to that row). `changes` is what was to be recorded: with no file that took it, an error gets a row too (Note
+    /// RS1). Returns whether there is no saved copy to make: `sdc-project.toml` is read-only, or the lock timed out, which
+    /// recorded nothing in it (FS-C55).
+    fn note_side(
+        &mut self,
+        side: std::io::Result<crate::sets_doc::SideWrite>,
+        changes: &crate::sets_doc::SideChanges,
+    ) -> bool {
         use crate::sets_doc::SideWrite;
         let Some(d) = self.sets_doc.as_ref() else {
             return false;
         };
         let read_only = d.read_only();
+        let blocked = d.unrecorded(changes).filter(|_| !read_only);
+        let side = match side {
+            Err(e) if blocked.is_some() => Ok(SideWrite::Refused {
+                reason: engine::publish::NotWrittenReason::Unreadable(e.to_string()),
+                observation: engine::publish::Observation::Unreadable(e.to_string()),
+                pending: changes.clone(),
+                staged_left: None,
+            }),
+            side => side,
+        };
         let locked = matches!(side, Ok(SideWrite::Locked));
         let path = d.sidecar_path();
         let note = |notes: &mut Vec<String>, text: String| {
@@ -5345,12 +5490,18 @@ impl AppModel {
                 pending,
                 staged_left,
             }) => {
-                let text = if read_only {
-                    SIDECAR_KEPT_READ_ONLY
-                } else {
-                    SIDECAR_KEPT
-                };
-                note(&mut self.export.notes, text.into());
+                // Export mode records nothing in `sdc-project.toml`, as these texts would say; `record_failures` says it.
+                if self.export_mode.is_none() {
+                    let text = match blocked {
+                        Some(place) => {
+                            let why = file_tables::unusable_in(&place, DocKind::Project.file());
+                            format!("hash not recorded: _sdc/generated.json was not written. {why}")
+                        }
+                        None if read_only => SIDECAR_KEPT_READ_ONLY.into(),
+                        None => SIDECAR_KEPT.into(),
+                    };
+                    note(&mut self.export.notes, text);
+                }
                 let entry = engine::publish::NotWritten {
                     path,
                     reason,
@@ -5408,19 +5559,23 @@ impl AppModel {
         let touched = history::recorded_keys(&shas, [path]);
         let changes = d.pgp_changes(&shas, &touched, sha);
         let side = d.record_changes(&changes);
+        self.report_unrecordable(&shas, [path]);
+        self.report_unrecorded(&side, &touched);
         self.settle_carried(&side, &changes);
         // Note FC11 (supersedes P21's next-export ask): a read-only document still gets the sidecar's record.
-        if self.note_side(side) {
+        if self.note_side(side, &changes) {
             return;
         }
-        self.save_hash_record(was_dirty);
+        self.save_hash_record(&changes, was_dirty);
     }
 
     /// Saves `sdc-project.toml` after a hash was recorded, unless it already held unsaved edits (set edits and
     /// Undo stay live while an export runs; Note BD2): those are the user's to save or discard, so the record waits
     /// for the next Save. The hash is also recorded at write time, so the next export does not ask (Note FC11).
-    fn save_hash_record(&mut self, was_dirty: bool) {
-        if self.save_record(was_dirty) {
+    fn save_hash_record(&mut self, changes: &crate::sets_doc::SideChanges, was_dirty: bool) {
+        let doc = self.sets_doc.as_ref();
+        let held = doc.is_some_and(|d| d.unrecorded(changes).is_none());
+        if self.save_record(was_dirty) && held {
             const NOTE: &str = "hash recorded; written with the next Save";
             // One hash record per JSON kind and export: one note.
             if !self.export.notes.iter().any(|n| n == NOTE) {
@@ -5431,8 +5586,11 @@ impl AppModel {
 
     /// The one save-if-clean rule for records kept outside the undo history (JSON hashes; P14): saves
     /// `sdc-project.toml` when it had no unsaved edits and `sdc.toml` can be used (Note PV), else leaves the record for
-    /// the next Save. True when it deferred.
+    /// the next Save. True when it deferred. Export mode has no next Save: it leaves the document alone (Note PX).
     pub(crate) fn save_record(&mut self, was_dirty: bool) -> bool {
+        if self.saves_nothing() {
+            return false;
+        }
         if was_dirty || self.toml_unusable() {
             return true;
         }
@@ -5779,8 +5937,11 @@ impl AppModel {
     }
 
     /// Note FI1: a DDS tile with no image takes the cached one when its stamp matches; the rest are decoded on one
-    /// worker (none asked twice while out).
+    /// worker (none asked twice while out). In export mode nobody sees them.
     fn request_dds_thumbs(&mut self) {
+        if self.export_mode.is_some() {
+            return;
+        }
         let mut ask = vec![];
         for item in self.items.iter_mut() {
             let Some(stamp) = item
@@ -7165,15 +7326,16 @@ impl AppModel {
     }
 
     /// Undo one step. A step that created a file (Duplicate source) deletes it first, and only if it is unchanged
-    /// (spec §3.4); otherwise the undo is refused with the reason.
+    /// (spec §3.4). Where it changed, or can't be checked or deleted, the undo is refused with the reason and the step
+    /// stays.
     pub fn undo(&mut self) {
         let Some(c) = self.history.undo_step() else {
             return;
         };
         if let Some(cf) = &c.created_file {
-            if let Err(why) = remove_created(cf) {
+            if let Some(why) = sets::discard_copy(&cf.path, &cf.sha256) {
                 self.history.refuse_undo();
-                self.dialog = Some(Dialog::Error(why));
+                self.dialog = Some(Dialog::Error(format!("Not undone: {why}")));
                 return;
             }
             // Note RH3: before the snapshot, which is compared with the baseline.
@@ -7211,8 +7373,12 @@ impl AppModel {
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
     /// themselves go only when the user saves or takes the restore back, and not on a Save of a document that was
     /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note NP1).
+    /// Export mode neither loads nor deletes one: the window still offers it (Note PX).
     pub fn apply_recovery(&mut self) {
-        use crate::crash_log::{discard_chosen, discover, Recovery};
+        if self.saves_nothing() {
+            return;
+        }
+        use crate::crash_log::{self, discard_chosen, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
@@ -7229,6 +7395,7 @@ impl AppModel {
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
         let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
+        let mut unrestored: Vec<String> = vec![];
         // Note IO1: the retired keys taken out of the recovered sets text, for the load's one Messages line.
         let mut recovered_keys: Vec<&'static str> = vec![];
         for (i, (slot, doc)) in found.iter_mut().zip(docs).enumerate() {
@@ -7246,57 +7413,72 @@ impl AppModel {
             let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
+            let mut unreleased = self.unreleased.remove(&path).unwrap_or_default();
+            let mut notes = vec![];
+            unreleased.retain(|sha256| !crash_log::release(&path, sha256, &mut notes));
             let mut missed = first.unread;
             let mut next = first.found;
-            // An empty recovery goes alone (FS-C105), and discovery runs again so the next older one is offered in this
-            // load: a Save before the next open removes every indexed recovery, unseen ones included.
-            while let Some(rec) = next.take() {
-                // The sets document (index 1) compares by value, without the retired keys and the sidecar's hash records:
-                // a recovery that differs by them alone is empty like an equal one (Notes IO1, PX).
-                let recovered = self
-                    .sets_doc
-                    .as_ref()
-                    .filter(|_| i == 1)
-                    .and_then(|s| s.recovered_text(&rec.text));
-                let kind = match &recovered {
-                    Some((Some(clean), _)) => Recovery::Pending(clean.clone()),
-                    Some((None, _)) => Recovery::Empty,
-                    None => rec.kind(&path, Some(&doc_text)),
-                };
-                if let Some((_, keys)) = &recovered {
-                    if kind == Recovery::Empty {
-                        if let Some(s) = self.sets_doc.as_mut() {
-                            s.add_dropped_keys(keys);
-                        }
-                    } else {
-                        recovered_keys.clone_from(keys);
-                    }
+            // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
+            // runs again so the next older one is offered in this load: a Save before the next open removes every indexed
+            // recovery, unseen ones included.
+            while let Some(mut rec) = next.take() {
+                let sets = self.sets_doc.as_ref().filter(|_| i == 1);
+                let (kind, keys) = recovery_kind(sets, &rec, &path, &doc_text);
+                if kind != Recovery::Empty {
+                    // Not added to those of a newer one that was refused.
+                    recovered_keys = keys;
+                } else if let Some(s) = self.sets_doc.as_mut() {
+                    s.add_dropped_keys(&keys);
                 }
                 match kind {
-                    Recovery::Pending(t) => *slot = Some((t, rec)),
+                    Recovery::Pending(t) => {
+                        let refused = match i {
+                            0 => crate::project::not_toml(&t),
+                            _ => crate::sets_doc::unrestorable(&t),
+                        };
+                        let Some(why) = refused else {
+                            // The toast's Undo discards all of these.
+                            rec.candidates.retain(|(_, s)| !unreleased.contains(s));
+                            *slot = Some((t, rec));
+                            break;
+                        };
+                        unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
+                        let sha256 = rec.chosen_sha256();
+                        if !crash_log::release(&path, sha256, &mut notes) {
+                            unreleased.insert(sha256.to_string());
+                        }
+                    }
                     Recovery::Empty => {
                         // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
                         for note in discard_chosen(&rec) {
                             self.messages.log(messages::Severity::Warning, note);
                         }
-                        // A file that could not be removed stays recorded: it is skipped, not found again. The held
-                        // exemption names one file, so passing it again exempts nothing more (Note NP2).
-                        examined.push(rec.chosen);
-                        let again = discover(&path, held.as_deref(), &examined);
-                        missed.extend(again.unread);
-                        next = again.found;
                     }
-                    Recovery::None => {}
+                    Recovery::None => break,
                 }
+                // A file that is still recorded is skipped, not found again. The held exemption names one file, so passing
+                // it again exempts nothing more (Note NP2).
+                examined.push(rec.chosen);
+                let again = discover(&path, held.as_deref(), &examined);
+                missed.extend(again.unread);
+                next = again.found;
+            }
+            for note in notes {
+                self.messages.log(messages::Severity::Warning, note);
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // this session's Save keeps them all and Messages names it.
-            if !missed.is_empty() {
-                for p in missed {
-                    unread.entry(p).or_insert_with(|| path.clone());
-                }
-                self.recovery_unread.insert(path);
-            } else {
+            let read_all = missed.is_empty();
+            for p in missed {
+                unread.entry(p).or_insert_with(|| path.clone());
+            }
+            if !read_all || !unreleased.is_empty() {
+                self.recovery_unread.insert(path.clone());
+            }
+            if !unreleased.is_empty() {
+                self.unreleased.insert(path.clone(), unreleased);
+            }
+            if read_all {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
                 // not offer it, and the next Save would delete it unseen.
@@ -7309,12 +7491,15 @@ impl AppModel {
                 crate::crash_log::unread_note(&doc, &p),
             );
         }
+        for note in unrestored {
+            self.messages.notify(messages::Severity::Warning, note);
+        }
         if found.iter().all(Option::is_none) {
             return;
         }
         let [project, sets] = found;
         let before = self.history.undo.len();
-        // Only a document whose text really changed counts as restored: `restore` ignores text that does not parse.
+        // Only a document whose text really changed counts as restored: the toast's Undo deletes the file of each.
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
@@ -7336,9 +7521,6 @@ impl AppModel {
             }
         });
         self.automatic_step = None;
-        // shortcut: a file that does not parse as TOML restores nothing, shows no notice and stays on disk (the
-        // other document's file, if it restored, is the only one the toast's Undo deletes); give it a notice if one
-        // is ever seen.
         if self.history.undo.len() > before {
             self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
             self.messages.notify_with(
@@ -8024,6 +8206,27 @@ impl AppModel {
         self.edit("Mode", move |p| p.set_target(t));
     }
 
+    /// The Mode the documents give now (`engine::api::resolve_batch`): `target` is the landed plan's. Behind a plan that is
+    /// out it reads the user config and the presets, so ask on a click.
+    pub(crate) fn mode_now(&self) -> Target {
+        let named = self.project.as_ref().and_then(ProjectDoc::target);
+        let landed = !self.full_plan_pending() && !self.plan_failed;
+        if let Some(t) = named.or(landed.then_some(self.target)) {
+            return t;
+        }
+        let Some((registry, project, user)) =
+            (self.project.as_ref()).and_then(|p| self.rdo_layers(p))
+        else {
+            return self.target;
+        };
+        let preset = engine::api::usable_preset(&registry, None, Some(&project), user.as_ref());
+        let chain = preset.and_then(|id| registry.chain(&id).ok());
+        let of_preset = || chain?.iter().rev().find_map(|p| p.target);
+        (user.and_then(|u| u.target))
+            .or_else(of_preset)
+            .unwrap_or(Target::Cs)
+    }
+
     /// Pick the project's Archive size in one undo step.
     pub fn set_rdo(&mut self, level: RdoLevel) {
         let Some(project) = self.project.as_ref().filter(|p| !p.read_only()) else {
@@ -8280,6 +8483,9 @@ impl AppModel {
     /// Note FC10 (item 27): `Clear read-only flag`. Only this project's `sdc.toml` or `sdc-project.toml`; then the
     /// documents are reloaded when nothing is unsaved (unsaved edits are kept for the Save the flag refused).
     pub fn clear_read_only_flag(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if self.saves_nothing() {
+            return Err(export_mode::SAVES_NOTHING.into());
+        }
         let ours = [
             self.project.as_ref().map(|p| p.path()),
             self.sets_doc.as_ref().map(|s| s.path()),
@@ -8382,7 +8588,7 @@ impl AppModel {
         });
         if let Some((error, path, text)) = project {
             lines.extend(error);
-            lines.extend(self.held_recovery_note(path, &text));
+            lines.extend(self.held_recovery_note(path, &text, crate::project::not_toml));
         }
         let sets = self.sets_doc.as_ref().filter(|s| s.read_only()).map(|s| {
             (
@@ -8395,7 +8601,7 @@ impl AppModel {
         });
         if let Some((error, path, text)) = sets {
             lines.extend(error);
-            lines.extend(self.held_recovery_note(path, &text));
+            lines.extend(self.held_recovery_note(path, &text, crate::sets_doc::unrestorable));
         }
         // Note FB8: a line that names a code goes to the log as the engine wrote it, once per appearance; the banner
         // itself carries the words only.
@@ -8423,9 +8629,14 @@ impl AppModel {
     /// it names as the document's hold (Note NP2). With no line the hold stays: a refresh that could not see the named
     /// file (another program holds it) must not drop it, or the reload after the fix skips it and the next Save deletes
     /// it.
-    fn held_recovery_note(&mut self, path: PathBuf, text: &str) -> Option<String> {
+    fn held_recovery_note(
+        &mut self,
+        path: PathBuf,
+        text: &str,
+        refused: fn(&str) -> Option<String>,
+    ) -> Option<String> {
         let held = self.held_recovery.get(&path).map(String::as_str);
-        let (line, sha256) = crate::crash_log::recovery_note(&path, text, held)?;
+        let (line, sha256) = crate::crash_log::recovery_note(&path, text, held, refused)?;
         self.held_recovery.insert(path, sha256);
         Some(line)
     }
@@ -8444,8 +8655,32 @@ impl AppModel {
         self.reload_both(true);
     }
 
-    /// `restore`: bring back crash edits, as an open does. Each file has its own, and one older than its file stays out.
+    /// **Don't save** on a close: the edits go, restored crash edits too, and nothing is planned while the window may
+    /// still close. A plan can correct the project by itself (`settle_types`), and the close would ask about that.
+    pub(crate) fn drop_edits_to_close(&mut self) {
+        self.read_both_again(false);
+        self.stop_planning();
+        // Not its line about an `sdc.toml` that can't be used.
+        self.status_line.clear();
+        self.plan_if_kept = true;
+    }
+
+    /// Plans what `drop_edits_to_close` read once the window stays open after all (the NIF question, Note KO2). Called
+    /// in each frame with no close under way.
+    pub(crate) fn window_kept(&mut self) {
+        if self.dialog.is_none() && std::mem::take(&mut self.plan_if_kept) {
+            self.replan();
+        }
+    }
+
     fn reload_both(&mut self, restore: bool) {
+        self.read_both_again(restore);
+        self.replan();
+    }
+
+    /// Reads both project files again, without a plan of them. `restore`: bring back crash edits, as an open does. Each
+    /// file has its own, and one older than its file stays out.
+    fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
@@ -8476,7 +8711,6 @@ impl AppModel {
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
-        self.replan();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
@@ -8630,8 +8864,12 @@ impl AppModel {
         }
     }
 
-    /// [`Self::save`]. `overwrite`: also over what another program wrote to the files.
+    /// [`Self::save`]. `overwrite`: also over what another program wrote to the files. Export mode has nothing to save
+    /// (Note PX).
     fn save_over(&mut self, overwrite: bool) -> Result<(), SaveError> {
+        if self.saves_nothing() {
+            return Ok(());
+        }
         let pending = self.project.as_ref().is_some_and(ProjectDoc::needs_save)
             || self
                 .sets_doc
@@ -8707,7 +8945,7 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
-        if overwrite && self.refuse_unusable_save().is_err() {
+        if overwrite && (self.saves_nothing() || self.refuse_unusable_save().is_err()) {
             return;
         }
         match which {
@@ -8882,19 +9120,6 @@ fn copy_again(cf: &history::CreatedFile) -> Result<String, String> {
         })
 }
 
-/// Delete a file a command created, if it still has the SHA-256 it was created with.
-fn remove_created(cf: &history::CreatedFile) -> Result<(), String> {
-    match history::sha256_of(&cf.path) {
-        None => Ok(()), // already gone
-        Some(h) if h == cf.sha256 => std::fs::remove_file(&cf.path)
-            .map_err(|e| format!("could not delete {}: {e}", cf.path.display())),
-        Some(_) => Err(format!(
-            "{} has changed since it was duplicated, so undo keeps it. Delete it yourself if you no longer need it.",
-            cf.path.display()
-        )),
-    }
-}
-
 pub fn export_finished_text(result: &export::ExportResult) -> String {
     format!("Export finished: {}", export::result_line(result))
 }
@@ -8939,14 +9164,8 @@ mod tests {
             Some(&sha256),
             history::sha256_of(&path.with_extension("moved")).as_ref()
         );
-        let copy = history::CreatedFile {
-            source: dir.path().join("source.png"),
-            path: path.clone(),
-            sha256,
-            key: "copy.png".into(),
-            auto: Default::default(),
-        };
-        assert!(remove_created(&copy).unwrap_err().contains("undo keeps it"));
+        let note = sets::discard_copy(&path, &sha256).unwrap();
+        assert!(note.contains("kept"), "{note}");
         assert_eq!(std::fs::read(path).unwrap(), b"foreign");
     }
 
@@ -9057,6 +9276,7 @@ mod tests {
     fn unreadable_normal_snapshots_protect_the_key() {
         let write = crate::project::AutoWrite {
             key: "a_n.png".into(),
+            table: "a_n.png".into(),
             field: "subtype",
             value: serde_json::json!("normal"),
             only_if: None,
@@ -9695,7 +9915,7 @@ mod tests {
     /// writable-document note on a read-only one, and an overwrite that waits for a document it cannot save.
     #[test]
     fn the_read_only_note_says_hash_not_recorded() {
-        use crate::sets_doc::SetsDoc;
+        use crate::sets_doc::{SetsDoc, SideChanges};
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[[sets]\nbroken").unwrap();
         let mut m = bare_model();
@@ -9710,7 +9930,10 @@ mod tests {
             &[("a.json".to_string(), "1".to_string())].into(),
             &BTreeSet::new(),
         );
-        assert!(m.note_side(written), "the document is read-only");
+        assert!(
+            m.note_side(written, &SideChanges::default()),
+            "the document is read-only"
+        );
         assert_eq!(
             m.export.notes,
             [SIDECAR_KEPT_READ_ONLY],
@@ -9925,12 +10148,13 @@ mod tests {
         let mut m = bare_model();
         m.sets_doc = Some(SetsDoc::open(d.path()));
         let left = d.path().join("_sdc").join(".sdc-staged.tmp");
-        m.note_side(Ok(SideWrite::Refused {
+        let refused = SideWrite::Refused {
             reason: engine::publish::NotWrittenReason::ChangedDuringExport,
             observation: engine::publish::Observation::Present { sha256: "h".into() },
             pending: SideChanges::default(),
             staged_left: Some(left.clone()),
-        }));
+        };
+        m.note_side(Ok(refused), &SideChanges::default());
         m.finish_export_result();
         let [row] = &m.export.not_written[..] else {
             panic!("one row: {:?}", m.export.not_written);
@@ -9948,13 +10172,14 @@ mod tests {
     /// that stops the save only for a read-only document.
     #[test]
     fn a_lock_timeout_makes_no_saved_copy() {
-        use crate::sets_doc::{SetsDoc, SideWrite};
+        use crate::sets_doc::{SetsDoc, SideChanges, SideWrite};
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join(crate::sets_doc::FILE_NAME), "[project]\n").unwrap();
         let mut m = bare_model();
         m.sets_doc = Some(SetsDoc::open(d.path()));
         assert!(!m.sets_doc.as_ref().unwrap().read_only(), "guard");
-        assert!(m.note_side(Ok(SideWrite::Locked)), "no saved copy");
+        let locked = m.note_side(Ok(SideWrite::Locked), &SideChanges::default());
+        assert!(locked, "no saved copy");
         assert_eq!(m.export.notes, [SIDECAR_LOCKED]);
     }
 

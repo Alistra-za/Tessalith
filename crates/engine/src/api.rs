@@ -34,6 +34,7 @@ use crate::publish::{observe, NotWritten, NotWrittenReason, Observation, Removed
 use crate::reuse::Donors;
 use crate::session::{fill_cache_key, pack_cache_key, AnalysisCache, PackEntry};
 use crate::shader::{MeshAlpha, Shader, ShaderPick};
+use crate::sources::Sources;
 use crate::suggest::{is_pbr_set, SuggestContext};
 use crate::unmade::{outcome, FailedRecipe, Unmade, CANCELLED};
 use serde::{Deserialize, Serialize};
@@ -232,6 +233,9 @@ pub struct BatchRequest {
     /// Track A (Note CN): the folder discovery skips in place of `output_root` (the Also export location, which
     /// holds the PBR, Vanilla and CM folders). `None` skips `output_root` as before.
     pub skip_root: Option<PathBuf>,
+    /// Folders that hold exports of this project, wherever this run writes to: neither the files nor the layout below one
+    /// is source (Note PX25). One that is or holds an input folder counts for nothing. Set it before `set_export`.
+    pub own_exports: Vec<PathBuf>,
     /// Note HQ1: the export folder when `output_root` lies below it (`set_export`); `output_paths` are relative to it,
     /// so an explicit path such as a PGPatcher `textures\pbr\...` prefix can leave the output root. `None`: relative
     /// to `output_root`.
@@ -243,6 +247,32 @@ pub struct BatchRequest {
     /// Note LY: the outputs that are not Tessalith's this run writes anyway (`--overwrite-foreign`, the GUI's
     /// Overwrite). Not a planning input: left out of `sig_without_files`.
     pub overwrite: OverwriteScope,
+    /// Note PX: the plan also keeps which files lost one path or one slot together (`Plan::lost_cubes`, `lost_details`).
+    /// Only `inventory::inventory` reads that and turns this on, so its dry run of the plan is known by it: a cancelled one
+    /// ends before it looks up the skipped DDS files in the records. Left out of `sig_without_files`.
+    pub keep_lost: bool,
+    /// Note PX29: asked about each folder the run is about to write outputs to. The run plans the project again (Note
+    /// NW8), so it can have one that no check before it saw. `None` (`convert`, the window) asks nothing. Left out of
+    /// `sig_without_files`.
+    pub folder_guard: Option<FolderGuard>,
+}
+
+/// See [`BatchRequest::folder_guard`]. `Err`: why nothing may be written to the folder; the run stops with exit 2.
+#[derive(Clone)]
+pub struct FolderGuard(Arc<AskFolder>);
+
+type AskFolder = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
+
+impl FolderGuard {
+    pub fn new(may_write: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(may_write))
+    }
+}
+
+impl std::fmt::Debug for FolderGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FolderGuard")
+    }
 }
 
 /// What a run does with a texture whose mip 0 adds little detail over mip 1 (`CHK-LOW-DETAIL`).
@@ -310,9 +340,12 @@ impl BatchRequest {
             low_detail: LowDetailMode::Off,
             derive: None,
             skip_root: None,
+            own_exports: vec![],
             export_root: None,
             write_only: None,
             overwrite: OverwriteScope::None,
+            keep_lost: false,
+            folder_guard: None,
         };
         r.set_export(export);
         r
@@ -327,13 +360,26 @@ impl BatchRequest {
     pub fn set_export(&mut self, export: PathBuf) {
         let root = self.inputs.first().filter(|p| p.is_dir());
         self.output_root = match root {
-            Some(root) => crate::discover::effective_output_root(root, &export),
+            Some(root) => crate::discover::effective_output_root(root, &export, &self.own_exports),
             None => export.clone(),
         };
         let moved = self.output_root != export;
         let holds_root = root.is_some_and(|r| crate::discover::holds(&export, r));
         self.skip_root = (moved && !holds_root).then(|| export.clone());
         self.export_root = moved.then_some(export);
+    }
+
+    /// Asks `folder_guard` about the folder of each of `outputs`, once each.
+    pub(crate) fn guard_folders<'a>(
+        &self,
+        outputs: impl Iterator<Item = &'a Path>,
+    ) -> Result<(), EngineError> {
+        let Some(FolderGuard(may_write)) = &self.folder_guard else {
+            return Ok(());
+        };
+        let folders: BTreeSet<&Path> = outputs.filter_map(Path::parent).collect();
+        let mut asked = folders.into_iter().map(|folder| may_write(folder));
+        asked.try_for_each(|a| a).map_err(EngineError::Usage)
     }
 
     /// A hash of every field except the `[files]` table of `project_config_inline` and `plan_progress` (live
@@ -398,13 +444,16 @@ impl BatchRequest {
             low_detail,
             derive,
             skip_root,
+            own_exports,
             export_root,
             // Note HF9: the run's filter, not a planning input (the export plan does not use the skeleton).
             write_only: _,
             // Note LY: left out as `write_only` is: it changes what the run writes, not the plan.
             overwrite: _,
+            keep_lost: _,
+            folder_guard: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 38] = [
+        let fields: [&dyn std::fmt::Debug; 39] = [
             inputs,
             output_root,
             target,
@@ -442,6 +491,7 @@ impl BatchRequest {
             low_detail,
             derive,
             skip_root,
+            own_exports,
             export_root,
         ];
         for f in fields {
@@ -642,6 +692,9 @@ pub struct Plan {
     /// Files reported before Resolve: `IN-DUPLICATE` and `IN-DDS-SKIPPED`, and `PACK-CONFLICT` (a pre-packed file
     /// replaced under `packing.prefer = raw`).
     pub skipped: Vec<SkippedFile>,
+    /// The game path of every DDS input that is not re-encoded (`IN-DDS-SKIPPED`), by its file: under the `[inputs]` alias
+    /// where the plan took it.
+    pub kept_dds: BTreeMap<PathBuf, String>,
     /// Files that could not be loaded (`DIM-TOO-LARGE`, `IN-DECODE`), or that panicked while planning (at the
     /// stage they had entered: Load, Analyse or Resolve).
     pub failed: Vec<FailedFile>,
@@ -690,6 +743,14 @@ pub struct Plan {
     /// Note PT: the sets of the run this plan does not derive because a file they read failed, or derives without the
     /// colour map their albedo would give. The Also export takes them.
     pub lost_sets: Vec<crate::also::SetNote>,
+    /// Note PX: each face skipped with a cube that lost its path -> that path (`plan_cubes`). Empty without
+    /// `BatchRequest::keep_lost`, as `lost_details` is.
+    pub(crate) lost_cubes: BTreeMap<PathBuf, PathBuf>,
+    /// Note PX: the detail maps that lost the one slot of their set, a list per set ([`crate::group::duplicate_details`]).
+    /// Their skips name different outputs.
+    pub(crate) lost_details: Vec<Vec<PathBuf>>,
+    /// Note PX53: the DDS sources, which no output may replace. Empty for a `plan_only` request.
+    pub(crate) sources: Arc<Sources>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -709,7 +770,8 @@ impl Checked {
         &self.req
     }
 
-    /// The same request writing into `folder`, a part of the export at `location`: no check reads where the files go.
+    /// The same request writing into `folder`, a part of the export at `location`. The caller has
+    /// checked `folder` (`also::check_location`, `refuse_project_files`): no other check reads where the files go.
     pub(crate) fn into_folder(mut self, folder: PathBuf, location: PathBuf) -> Checked {
         let from = self.req.output_root.clone();
         self.req.set_export(folder);
@@ -744,6 +806,7 @@ impl Plan {
             target,
             jobs,
             skipped: vec![],
+            kept_dds: BTreeMap::new(),
             failed: vec![],
             peak_admitted_bytes: 0,
             cancelled: vec![],
@@ -760,6 +823,9 @@ impl Plan {
             unmatched_keys: vec![],
             unmade: vec![],
             lost_sets: vec![],
+            lost_cubes: BTreeMap::new(),
+            lost_details: vec![],
+            sources: Arc::default(),
         }
     }
 
@@ -802,6 +868,8 @@ impl Plan {
     }
 }
 
+/// Why `OnExisting::Skip` keeps an output.
+pub(crate) const SKIPPED_EXISTING: &str = "output exists (--on-existing skip)";
 /// The suffix after `up to date; ` in the `file_skipped` reason of a current output checked in place that passed.
 pub const CHECKED_IN_PLACE: &str = "checked in place";
 /// The same suffix when the check's validation reported an error.
@@ -864,6 +932,8 @@ pub struct Stopped {
     pub error: EngineError,
     /// What the run did not make: its ready outputs and the inputs cancelled while planning (`Why::NotRun`) too.
     pub unmade: Vec<Unmade>,
+    /// The lines `convert` prints for the plan. Only `Session::export_listed` fills it.
+    pub lines: Vec<String>,
 }
 
 /// An error before anything was planned.
@@ -872,6 +942,7 @@ impl From<EngineError> for Stopped {
         Stopped {
             error,
             unmade: vec![],
+            lines: vec![],
         }
     }
 }
@@ -1669,7 +1740,11 @@ pub(crate) enum Ownership {
 /// without the hash (P1: written before it) is not ours once its stamp has moved or when it has none, and neither is
 /// an unreadable file. `appeared`: classification found the path absent, so a file there now appeared meanwhile.
 fn owned(e: &ManifestEntry, output: &Path, appeared: bool) -> Ownership {
-    let observed = observe(output);
+    owned_as(e, observe(output), appeared)
+}
+
+/// [`owned`] of a file that was read already.
+fn owned_as(e: &ManifestEntry, observed: Observation, appeared: bool) -> Ownership {
     let reason = match (&observed, e.output_sha256.as_deref()) {
         (Observation::Present { sha256 }, Some(recorded)) if sha256 == recorded => {
             return Ownership::Ours { observed };
@@ -2102,6 +2177,66 @@ fn preview_approval(
     }
 }
 
+/// The verdict on what is at `output`, the request's overwrite scope included, as a preview tells it.
+fn preview_verdict(
+    req: &BatchRequest,
+    output: &Path,
+    presence: Presence,
+    recorded: Option<Currency>,
+    ownership: Option<&Ownership>,
+) -> PreviewVerdict {
+    let exists = presence != Presence::Absent;
+    let verdict = ready_verdict(req.on_existing, exists, recorded, ownership);
+    let scope = scoped(req, output);
+    let verdict = scope_verdict(verdict, scope, presence, ownership);
+    preview_approval(verdict, scope, presence, ownership)
+}
+
+/// The record of a current output that the run reads and checks in place: it says the file was never validated, and it is
+/// no Also copy's.
+pub(crate) fn due_check<'a>(
+    req: &BatchRequest,
+    record: Option<&'a ManifestEntry>,
+) -> Option<&'a ManifestEntry> {
+    let asked = req.validate && req.on_existing == OnExisting::IfChanged;
+    record.filter(|e| {
+        asked && e.raw["validation"]["skipped"] == true && e.raw["copied_from"].is_null()
+    })
+}
+
+/// A ready job as the run would judge it now. `ownership` says why a recorded output is not Tessalith's.
+pub(crate) struct Judged<'a> {
+    pub(crate) job: &'a ResolvedJob,
+    key: String,
+    pub(crate) record: Option<&'a ManifestEntry>,
+    pub(crate) verdict: PreviewVerdict,
+    pub(crate) ownership: Option<Ownership>,
+}
+
+/// Note PX: the verdict on a destination that was read and is due a write: the rules of a ready job whose record is stale.
+/// `entry` is its record; `stamp` and `observed` are what was seen at `output`.
+pub(crate) fn read_verdict(
+    req: &BatchRequest,
+    output: &Path,
+    entry: Option<&ManifestEntry>,
+    stamp: Option<SourceStamp>,
+    observed: Observation,
+) -> (PreviewVerdict, Option<Ownership>) {
+    let presence = match observed {
+        Observation::Absent => Presence::Absent,
+        _ => Presence::Present,
+    };
+    // P1: a record without a hash vouches by its stamp.
+    let vouched =
+        |e: &ManifestEntry| e.output_sha256.is_none() && stamp.is_some() && e.output_stamp == stamp;
+    let ownership = entry
+        .filter(|e| !vouched(e))
+        .map(|e| owned_as(e, observed, false));
+    let recorded = entry.map(|_| Currency::Stale);
+    let verdict = preview_verdict(req, output, presence, recorded, ownership.as_ref());
+    (verdict, ownership)
+}
+
 /// The if-changed rule (spec §8, carry 13; Note JA, the owner: re-encode when the image changed, not when only our
 /// encoder did; a different encoder type, weighting or a higher quality target re-encodes, a lower one does not).
 ///
@@ -2418,6 +2553,17 @@ pub struct Engine {
     registry: PresetRegistry,
 }
 
+/// Note PX26: an export into `folder` would take the place of a project file, of an input folder's project or of the one
+/// `req`'s config belongs to.
+pub(crate) fn refuse_project_files(req: &BatchRequest, folder: &Path) -> Result<(), EngineError> {
+    let inputs = req.inputs.iter().filter(|p| p.is_dir()).cloned();
+    let mut roots = inputs.chain(project_root(req));
+    match roots.find_map(|r| crate::also::project_file_problem(&r, folder)) {
+        Some(why) => Err(EngineError::Usage(why)),
+        None => Ok(()),
+    }
+}
+
 /// The folder `[files]` keys are relative to (DECISIONS N2, N4).
 pub fn project_root(req: &BatchRequest) -> Option<PathBuf> {
     let first_dir = || req.inputs.first().filter(|p| p.is_dir()).cloned();
@@ -2614,6 +2760,8 @@ pub(crate) struct Prepared {
     pub(crate) hand: Arc<Vec<Option<crate::helper::HelperRole>>>,
     pub(crate) typed: Arc<BTreeSet<usize>>,
     pub(crate) dup_idx: Arc<BTreeSet<usize>>,
+    /// The detail maps in `dup_idx`, a list per set.
+    details: Arc<Vec<Vec<usize>>>,
     pub(crate) gen_replaced: Arc<Vec<SkippedFile>>,
     pub(crate) packed_outputs: Arc<BTreeMap<(String, String), PathBuf>>,
     /// Note RL9: the output each file of `BatchRequest::prefixed_outputs` has without its explicit path, by input path.
@@ -3158,6 +3306,7 @@ impl Engine {
     }
 
     fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
+        refuse_project_files(req, req.export_root.as_ref().unwrap_or(&req.output_root))?;
         let mut registry = self.registry.clone();
         // What the presets need the user to choose. The checks go on, to ask for everything at once.
         let mut asked = vec![];
@@ -3281,7 +3430,8 @@ impl Engine {
     pub fn find_inputs(&self, req: &BatchRequest) -> Result<Found, EngineError> {
         let _span = profile::span(Timing::PlanDiscover);
         let skip = req.skip_root.as_deref();
-        find(&req.inputs, &req.output_root, req.recursive, skip)
+        let own = &req.own_exports;
+        find(&req.inputs, &req.output_root, req.recursive, skip, own)
             .map_err(|e| EngineError::Usage(format!("discover: {e}")))
     }
 
@@ -3563,16 +3713,16 @@ impl Engine {
                 && !no_set.contains(&f.path)
                 && (f.kind != InputKind::Dds || reencodes(&ctx, f))
         };
-        let mut dups = crate::group::duplicate_outputs_with(&files, counts);
+        let dups = crate::group::duplicate_outputs_with(&files, counts);
         // Note GW1: two detail maps of one host write different files for one slot.
-        dups.extend(crate::group::duplicate_details(
+        let details = crate::group::duplicate_details(
             &sets,
             &files,
             registry.alias_table(),
             detail_host(&ctx, &files, &explicit),
             counts,
-        ));
-        let dup_idx: BTreeSet<usize> = dups.iter().flatten().copied().collect();
+        );
+        let dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
         Ok(Prepared {
             req: req.clone(),
             registry: Arc::new(registry),
@@ -3590,6 +3740,7 @@ impl Engine {
             hand: Arc::new(hand),
             typed: Arc::new(typed),
             dup_idx: Arc::new(dup_idx),
+            details: Arc::new(details),
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
             own_names: Arc::new(own_names),
@@ -3668,6 +3819,7 @@ impl Engine {
                 .filter(|s| in_scope(s.set.as_ref()))
                 .cloned(),
         );
+        let mut kept_paths: BTreeMap<PathBuf, String> = BTreeMap::new();
         let mut self_overwrite: Vec<FailedFile> = vec![];
         let mut work: Vec<(&TextureSet, &InputFile)> = vec![];
         // Shared by pass 1, the 6c re-resolve and the skip below (which reads only the suffix).
@@ -3710,6 +3862,7 @@ impl Engine {
                         if slot1 == Some(1) {
                             kept_colour.push((set.key.clone(), files[i].path.clone()));
                         }
+                        kept_paths.insert(files[i].path.clone(), files[i].game_path.clone());
                         skipped.push(SkippedFile {
                             path: files[i].path.clone(),
                             output: files[i].output.clone(),
@@ -3901,6 +4054,10 @@ impl Engine {
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
         let mut pass1_jobs: Vec<ResolvedJob> = vec![];
         let mut pass1 = vec![];
+        // Note PX53. A plan that is only looked at asks the disk nothing for it.
+        let dds = files.iter().filter(|f| f.kind == InputKind::Dds);
+        let dds = dds.filter(|_| !req.plan_only);
+        let sources = Sources::new(dds.map(|f| (f.path.as_path(), reencodes(&ctx, f))));
         let mut failed = vec![];
         failed.extend(self_overwrite);
         let mut cancelled = vec![];
@@ -4016,7 +4173,7 @@ impl Engine {
         let ended: BTreeSet<&Path> = (failed.iter().map(|f| f.path.as_path()))
             .chain(cancelled.iter().map(PathBuf::as_path))
             .collect();
-        let late: Vec<usize> = crate::group::duplicate_details(
+        let late_details = crate::group::duplicate_details(
             &sets,
             files,
             registry.alias_table(),
@@ -4026,11 +4183,14 @@ impl Engine {
                     .is_some_and(|p| matches!(p.shader, Shader::Landscape | Shader::PbrLandscape))
             },
             |f| f.kind != InputKind::Dds || reencodes(&ctx, f),
-        )
-        .into_iter()
-        .flatten()
-        .filter(|&i| !dup_idx.contains(&i) && !ended.contains(files[i].path.as_path()))
-        .collect();
+        );
+        let late: Vec<usize> = (late_details.iter().flatten().copied())
+            .filter(|&i| !dup_idx.contains(&i) && !ended.contains(files[i].path.as_path()))
+            .collect();
+        let lost_details = (p.details.iter().chain(&late_details))
+            .filter(|_| req.keep_lost)
+            .map(|maps| maps.iter().map(|&i| files[i].path.clone()).collect())
+            .collect();
         skipped.extend(late.iter().map(|&i| SkippedFile {
             path: files[i].path.clone(),
             output: files[i].output.clone(),
@@ -4238,7 +4398,9 @@ impl Engine {
             })
             .collect();
         // DECISIONS DS8: six face files become one cube job, and one-file cubes get their layout.
-        crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped);
+        let mut lost_cubes = BTreeMap::new();
+        let lost = req.keep_lost.then_some(&mut lost_cubes);
+        crate::cube::plan::plan_cubes(&cube_facts, &mut jobs, &mut skipped, lost);
         // Note DY: helper alpha fills, decided before packing so a helper an alpha fill uses is not reported unused.
         let mut fills =
             crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
@@ -4826,6 +4988,36 @@ impl Engine {
             });
             false
         });
+        // Note PX53.
+        let cm = (req.derive.as_ref()).is_some_and(|d| d.mode == crate::derive::DeriveMode::Cm);
+        let records = std::cell::LazyCell::new(|| {
+            // An unreadable manifest ends the run, which reads it again.
+            Manifest::at(&req.output_root).read().unwrap_or_default()
+        });
+        jobs.retain(|j: &ResolvedJob| {
+            // The CM folder gets the derived files alone.
+            if !matches!(j.status, JobStatus::Ready)
+                || no_set_sets.contains(&j.set_key)
+                || cm && j.derive.is_none()
+            {
+                return true;
+            }
+            let ours = |sha: &str| {
+                let own = planned_record(&records, req, &j.output);
+                own.is_some_and(|e| e.wrote(&j.output, sha))
+            };
+            let Some(error) = sources.refuses(&j.output, ours) else {
+                return true;
+            };
+            failed.push(FailedFile {
+                path: j.input.clone(),
+                output: j.output.clone(),
+                stage: Stage::Write,
+                error,
+                set: Some(j.set_key.clone()),
+            });
+            false
+        });
         // Not run on a partial, as above.
         if scope.is_none() {
             let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
@@ -5333,6 +5525,7 @@ impl Engine {
             target,
             jobs,
             skipped,
+            kept_dds: kept_paths,
             failed,
             peak_admitted_bytes,
             cancelled,
@@ -5348,6 +5541,9 @@ impl Engine {
             unmatched_keys,
             unmade,
             lost_sets,
+            lost_cubes,
+            lost_details,
+            sources: Arc::new(sources),
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))
@@ -5360,41 +5556,50 @@ impl Engine {
         plan: &Plan,
         cancel: &CancelToken,
     ) -> Result<BTreeMap<String, PreviewVerdict>, EngineError> {
-        let cancelled = || EngineError::Fatal("currency preview cancelled".into());
         if cancel.is_cancelled() {
-            return Err(cancelled());
+            return Err(EngineError::Fatal("currency preview cancelled".into()));
         }
         let manifest = Manifest::at(&plan.request.output_root);
         let existing = manifest.read().map_err(|e| {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;
-        let pool = thread_pool(plan.request.jobs)?;
+        self.judge_ready(plan, &existing, cancel, |j| (j.key, j.verdict))
+    }
+
+    /// [`Engine::currency_preview`] by the records in `existing`: `each` of the ready jobs in plan order, with what its
+    /// verdict comes from.
+    pub(crate) fn judge_ready<'a, T, C: FromIterator<T>>(
+        &self,
+        plan: &'a Plan,
+        existing: &'a BTreeMap<String, ManifestEntry>,
+        cancel: &CancelToken,
+        each: impl Fn(Judged<'a>) -> T,
+    ) -> Result<C, EngineError> {
+        let req = &plan.request;
+        let pool = thread_pool(req.jobs)?;
         let encoders = EncoderVersions::current(Bc7Route::Std);
         let bc6h = Bc6hMaxNames::current();
-        let verdicts = classify_ready_jobs(None, plan, &existing, &encoders, &bc6h, &pool, cancel)
+        let judged = classify_ready_jobs(None, plan, existing, &encoders, &bc6h, &pool, cancel)
             .into_iter()
             .take_while(|_| !cancel.is_cancelled())
             .map(|(job, key, record, recorded, look)| {
                 let (presence, recorded, ownership) =
-                    at_verdict(job, &plan.request, &encoders, &bc6h, record, recorded, look);
-                let verdict = ready_verdict(
-                    plan.request.on_existing,
-                    presence != Presence::Absent,
-                    recorded,
-                    ownership.as_ref(),
-                );
-                let scope = scoped(&plan.request, &job.output);
-                let verdict = scope_verdict(verdict, scope, presence, ownership.as_ref());
-                (
+                    at_verdict(job, req, &encoders, &bc6h, record, recorded, look);
+                let verdict =
+                    preview_verdict(req, &job.output, presence, recorded, ownership.as_ref());
+                each(Judged {
+                    job,
                     key,
-                    preview_approval(verdict, scope, presence, ownership.as_ref()),
-                )
+                    record,
+                    verdict,
+                    ownership,
+                })
             })
             .collect();
         if cancel.is_cancelled() {
-            return Err(cancelled());
+            return Err(EngineError::Fatal("currency preview cancelled".into()));
         }
-        Ok(verdicts)
+        Ok(judged)
     }
 
     /// Report the plan's skipped and failed files, then (unless `dry_run`) convert every ready file and emit
@@ -5461,6 +5666,9 @@ impl Engine {
             );
             s.skipped += 1;
         };
+        if req.keep_lost && cancel.is_cancelled() {
+            return Err(crate::inventory::cancelled().into());
+        }
         let skips = plan.reported_skips();
         let earlier = plan.skipped.len() - skips.len();
         for s in &skips {
@@ -5627,8 +5835,10 @@ impl Engine {
 
         // Carry 8: the encoders' tables (bc7e, the BC6H profiles) are global state; set them once before any encode.
         encoders_sys::init();
+        plan.sources.look_again();
         let manifest = Manifest::at(&req.output_root);
         let start = || {
+            req.guard_folders(plan.ready_jobs().map(|j| j.output.as_path()))?;
             std::fs::create_dir_all(&req.output_root).map_err(|e| {
                 EngineError::Fatal(format!("output root {}: {e}", req.output_root.display()))
             })?;
@@ -5642,7 +5852,11 @@ impl Engine {
             Err(error) => {
                 let mut unmade = std::mem::take(&mut summary.unmade);
                 plan.add_not_run(&mut unmade);
-                return Err(Stopped { error, unmade });
+                return Err(Stopped {
+                    error,
+                    unmade,
+                    lines: vec![],
+                });
             }
         };
         // Note JA: the outputs kept for an older encode version, per format and per sub-type, for the run's one line.
@@ -5675,7 +5889,7 @@ impl Engine {
             );
             let reason = match verdict {
                 PreviewVerdict::OnExistingSkip => {
-                    let reason = "output exists (--on-existing skip)";
+                    let reason = SKIPPED_EXISTING;
                     summary.unmade.push(Unmade::kept(job, reason));
                     skip(
                         &job.output,
@@ -5727,14 +5941,9 @@ impl Engine {
                     unreachable!("a preview-only verdict reached the run")
                 }
                 PreviewVerdict::Current => {
-                    if req.validate && req.on_existing == OnExisting::IfChanged {
-                        if let Some(entry) = record.filter(|entry| {
-                            entry.raw["validation"]["skipped"] == true
-                                && entry.raw["copied_from"].is_null()
-                        }) {
-                            todo.push(Work::Check(job, job_key.clone(), entry));
-                            continue;
-                        }
+                    if let Some(entry) = due_check(req, record) {
+                        todo.push(Work::Check(job, job_key.clone(), entry));
+                        continue;
                     }
                     Some("up to date".into())
                 }
@@ -5871,7 +6080,7 @@ impl Engine {
                     continue;
                 }
                 let (state, manifest, bc6h) = (&state, &manifest, &bc6h);
-                let donors = donors.as_ref();
+                let (donors, sources) = (donors.as_ref(), &plan.sources);
                 scope.spawn(move |_| {
                     let _admitted = admitted;
                     if cancel.is_cancelled() {
@@ -5884,7 +6093,7 @@ impl Engine {
                         }
                         Work::Encode(_, ref preset, ref input) => run_one(
                             run_call, job, req, preset, cancel, rep, manifest, state, input, bc6h,
-                            donors,
+                            donors, sources,
                         ),
                     }
                 });
@@ -6132,7 +6341,7 @@ fn fail(state: &Mutex<BatchSummary>, job: &ResolvedJob, stage: Stage, error: &st
 /// at the last stage the file entered (review M10).
 #[allow(
     clippy::too_many_arguments,
-    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state, claim inputs and donors each have a different owner; most go on unchanged to process_file"
+    reason = "one file's call from the batch worker, whose job, request, preset, cancel token, reporter, manifest, summary state, claim inputs, donors and sources each have a different owner; most go on unchanged to process_file"
 )]
 fn run_one(
     run_call: Option<u32>,
@@ -6146,6 +6355,7 @@ fn run_one(
     input: &ClaimInput,
     bc6h: &Bc6hMaxNames,
     donors: Option<&Donors>,
+    sources: &Sources,
 ) {
     let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
     let key = output_key(&req.output_root, &job.output);
@@ -6180,6 +6390,7 @@ fn run_one(
             spec.first.clone(),
             bc6h,
             donors.filter(|_| input.creates(req)),
+            sources,
         )
     }));
     let (stage, error) = match r {

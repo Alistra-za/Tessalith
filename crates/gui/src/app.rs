@@ -66,8 +66,6 @@ pub struct SdcApp {
     /// A close that `logic` held because its poll ended a job: the next `ui` does that job's follow-up work, then
     /// closes if nothing holds the close (Note IQ4, ruling C11).
     close_wanted: bool,
-    /// A text field had the keyboard at the start of the last frame.
-    was_typing: bool,
     /// Per 3D panel (meshes, set), the missing texture paths and `items_rev` its `missing_items` were built for.
     missing_for: [(Vec<String>, u64); 2],
     /// Test seam (the UI driver, Note HM3): `Some` records Explorer requests instead of spawning explorer.exe.
@@ -110,7 +108,6 @@ impl SdcApp {
         SdcApp {
             seen_folder_epoch: model.folder_epoch,
             close_wanted: false,
-            was_typing: false,
             missing_for: [(vec![], u64::MAX), (vec![], u64::MAX)],
             model,
             meshes,
@@ -583,16 +580,14 @@ impl eframe::App for SdcApp {
             });
         }
         let ctx = ui.ctx().clone();
-        // A selected label would copy after the focused field and replace its text on the system clipboard (Note NX2).
-        let typing = ctx.text_edit_focused();
-        if typing && !self.was_typing {
-            ctx.plugin::<egui::text_selection::LabelSelectionState>()
-                .lock()
-                .clear_selection();
-        }
-        self.was_typing = typing;
         self.update_surface_cap(&ctx);
         self.poll_model();
+        let closing = self.close_wanted
+            || self.archives.close_question
+            || ctx.input(|i| i.viewport().close_requested());
+        if !closing {
+            self.model.window_kept();
+        }
         let now = std::time::Instant::now();
         self.model.tick(now);
         if let Some(left) = self.model.undo_note_left(now) {
@@ -616,14 +611,14 @@ impl eframe::App for SdcApp {
         // Note IL4: while Archives shows, the first dropped `.bsa` file opens there and nothing else opens, whichever
         // view is under it.
         if !dropped.is_empty() {
+            // Review B-04: a modal that owns the window keeps the Create draft; the shell's guard decides.
+            let blocked = crate::ui::drop_blocked(
+                &ctx,
+                &self.model,
+                &self.state.drops,
+                &self.state.slot_cmds,
+            );
             if crate::ui::header::archives_view_active(&ctx) {
-                // Review B-04: a modal that owns the window keeps the Create draft; the shell's guard decides.
-                let blocked = crate::ui::drop_blocked(
-                    &ctx,
-                    &self.model,
-                    &self.state.drops,
-                    &self.state.slot_cmds,
-                );
                 match crate::model::archives::dropped_archive(&dropped) {
                     _ if blocked => {}
                     Some(p) => {
@@ -633,7 +628,7 @@ impl eframe::App for SdcApp {
                     }
                     None => self.archives.drop_folders(&dropped),
                 }
-            } else if crate::ui::header::meshes_view_active(&ctx) {
+            } else if crate::ui::header::meshes_view_active(&ctx) && !blocked {
                 self.model.dropped(&dropped);
             }
         }
@@ -794,9 +789,17 @@ impl eframe::App for SdcApp {
         {
             self.model.settings.archives.push_recent(opened.clone());
             self.model.save_settings_promoting(Some(&opened));
+            // An older look's answer no longer counts.
+            self.model.recent_archives.opened(&opened);
+        }
+        if crate::ui::header::archives_view_active(&ctx) {
+            self.model.drop_gone_archives(&ctx);
         }
         self.archives
             .set_recent(&self.model.settings.archives.recent);
+        for row in &mut self.archives.recent {
+            row.answered = self.model.recent_archives.answered(&row.path);
+        }
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
         if self.archives.take_close_ready() {
@@ -971,6 +974,8 @@ impl eframe::App for SdcApp {
             self.model.settings.meshes = s;
             self.model.save_settings();
         }
+
+        crate::ui::actions::copy_from_the_field_alone(&ctx);
 
         // Worker results arrive on a channel, not as input events: keep frames coming while one is pending.
         let visible = self.model.busy()

@@ -149,6 +149,74 @@ fn overwrite_selected_writes_the_file_with_the_bytes_seen() {
     assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
 }
 
+/// Note PX53: the folder of the ticked file is a link to a folder of the project by now, where a texture of the same name
+/// has the very bytes the approval is for. Catches an answer that reaches a source.
+#[test]
+fn an_approval_never_reaches_a_source_behind_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = changed_after_export(d.path(), &["a"], &["a"]);
+    let source: PathBuf = d.path().join("textures/h/a.dds").components().collect();
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, FOREIGN).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    assert_eq!(m.export.not_written.len(), 1, "guard: {:?}", listed(&m));
+    let g = output(&m, "a").parent().unwrap().to_path_buf();
+    std::fs::rename(&g, d.path().join("moved")).unwrap();
+    crate::command_check::dir_link(&g, source.parent().unwrap());
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    assert!(m.export.running.is_some());
+    idle_long(&mut m);
+    assert!(read(&source) == FOREIGN, "the source is as it was");
+    assert_eq!(m.export.summary.as_ref().unwrap().failed, 1);
+    let named = source.display().to_string();
+    let said = |r: &&sdc_gui::model::export::Row| r.state.label().contains(&named);
+    assert_eq!(
+        m.export.rows.iter().filter(said).count(),
+        1,
+        "{:?}",
+        m.export.rows
+    );
+}
+
+/// Note PX53: the same for a borrowed copy, with a texture the plan on screen doesn't know: only the export finds it. Catches
+/// a guard that goes by the window's list.
+#[test]
+fn a_copy_never_replaces_a_source_added_since_the_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    let other = m.root.as_ref().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let folder = copy.parent().unwrap();
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    crate::command_check::dir_link(folder, &other);
+    let source = other.join(copy.file_name().unwrap());
+    std::fs::write(&source, FOREIGN).unwrap();
+    export_through(&mut m);
+    idle_long(&mut m);
+    tick_all(&mut m);
+    if m.overwrite_not_written().is_ok() {
+        if m.review.is_some() {
+            m.export_from_review();
+        }
+        idle_long(&mut m);
+    }
+    assert!(read(&source) == FOREIGN, "the source is as it was");
+    assert!(m.items.iter().all(|i| i.input != source), "guard");
+    assert!(m.export.not_written.is_empty(), "{:?}", listed(&m));
+    let failed = |f: &&engine::outcome::FileOutcome| {
+        f.kind == engine::outcome::FileKind::Copy && f.state.is_failure()
+    };
+    let why = m
+        .export
+        .files
+        .iter()
+        .find(failed)
+        .and_then(|f| f.why.clone());
+    assert!(why.unwrap().contains("would overwrite the source"));
+}
+
 #[test]
 fn a_file_changed_after_ticking_is_kept() {
     let d = tempfile::tempdir().unwrap();

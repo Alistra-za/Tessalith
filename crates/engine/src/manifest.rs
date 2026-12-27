@@ -6,7 +6,7 @@ use crate::overrides::absolute_or_same;
 use crate::policy::SourceStamp;
 use crate::presets::{PresetFile, PresetRegistry, Provenance};
 use crate::profile::{self, Stage as Timing};
-use crate::publish::{is_reparse_point, FileLock};
+use crate::publish::{is_reparse_point, judge, Claim, FileLock};
 use crate::validate::ValidationSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -551,6 +551,16 @@ impl ManifestEntry {
         record_age(&self.engine_version, [3, 6, u32::MAX]) != RecordAge::New
     }
 
+    /// Whether the record vouches for the file at `output`, whose bytes hash to `sha256` (Note P1's rule).
+    pub(crate) fn wrote(&self, output: &Path, sha256: &str) -> bool {
+        let claim = Claim {
+            recorded_sha256: self.output_sha256.as_deref(),
+            legacy_stamp: self.output_stamp.filter(|_| self.output_sha256.is_none()),
+            ..Claim::default()
+        };
+        judge(output, sha256, &claim).is_ok()
+    }
+
     fn uses_legacy_spelling(&self) -> bool {
         // A spelling mode this reader does not understand must never grant a folded match.
         self.raw.get("spelling").is_none()
@@ -844,6 +854,7 @@ impl Manifest {
     }
 
     fn scan(&self, compact_above: Option<u64>) -> io::Result<BTreeMap<String, ManifestEntry>> {
+        crate::publish::reading(&self.path);
         let Some(metadata) = self.checked_metadata()? else {
             return Ok(BTreeMap::new());
         };

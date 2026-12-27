@@ -21,6 +21,7 @@ use crate::pipeline::{dds_desc, encode_levels, prepare, FileError, FileTracker, 
 use crate::policy::{content_from_layer, ResolvedJob, SourceStamp};
 use crate::quantize::stored_rgb;
 use crate::skeleton::Skeleton;
+use crate::sources::Sources;
 use crate::validate::{validate, ValidationInput, ValidationSummary};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -169,6 +170,13 @@ pub(crate) fn fill_shape(
 }
 
 impl AnalysisCache {
+    /// Note PX: an empty cache that makes the same analyses and never touches the disk. No thumbnail: nobody sees it.
+    pub(crate) fn in_memory(&self) -> AnalysisCache {
+        AnalysisCache {
+            checks: self.checks,
+            ..Default::default()
+        }
+    }
     /// Images decoded so far (a packed image counts each of its sources).
     pub fn loads(&self) -> u64 {
         self.loads.load(Ordering::Relaxed)
@@ -599,18 +607,19 @@ impl Session {
         cancel: &CancelToken,
     ) -> Result<BatchSummary, EngineError> {
         self.export_listed(req, rep, cancel)
-            .map(|(summary, _)| summary)
+            .map(|(summary, ..)| summary)
             .map_err(|s| s.error)
     }
 
     /// [`Self::export`] that also gives the lines `convert` prints for the plan (the helpers' skipped fills, the keys
-    /// that match nothing, the notices) and, for a run that stopped, what it did not make (Note PX).
+    /// that match nothing, the notices), also for a run that stopped after its plan, with what it did not make (Note PX),
+    /// and the DDS sources it found, for the files the caller writes after it (Note PX53).
     pub fn export_listed(
         &self,
         mut req: BatchRequest,
         rep: &Reporter,
         cancel: &CancelToken,
-    ) -> Result<(BatchSummary, Vec<String>), Stopped> {
+    ) -> Result<(BatchSummary, Vec<String>, Arc<Sources>), Stopped> {
         crate::api::refuse_plan_only(&req)?;
         let profiled = self.profile_out.as_deref().map(|dir| {
             let rec = crate::profile::Recorder::new();
@@ -621,11 +630,15 @@ impl Session {
         let mut lines = crate::helper::report::skipped_lines(&plan.helpers);
         lines.extend(plan.unmatched_keys.iter().map(|k| unmatched_key_line(k)));
         lines.extend(plan.notices.iter().cloned());
+        let sources = plan.sources.clone();
         let result = self.engine.run_listed(plan, rep, cancel);
         if let Some((dir, rec)) = profiled {
             rec.write_and_note(dir, &rep.batch, false);
         }
-        Ok((result?, lines))
+        match result {
+            Ok(summary) => Ok((summary, lines, sources)),
+            Err(stopped) => Err(Stopped { lines, ..stopped }),
+        }
     }
     pub fn thumbnail(&self, job: &ResolvedJob) -> Option<Arc<Thumbnail>> {
         self.cache.thumbnail(job)

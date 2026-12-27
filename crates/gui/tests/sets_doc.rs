@@ -860,3 +860,593 @@ fn a_removal_from_a_set_without_an_entry_writes_nothing() {
     }
     assert!(wrote.is_empty(), "{wrote:?}");
 }
+
+/// Note RS3: a value that only `[[…]]` tables or a list can stand for makes the file unusable, as broken TOML does: no edit
+/// is taken, the message says how to write it, and a reload after the repair reads it. An empty list has nothing to lose.
+#[test]
+fn a_list_in_another_form_makes_the_document_read_only() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let sets = "write each entry as a [[sets]] table";
+    let groups = "write each entry as a [[groups]] table";
+    let sections = "write each entry as a [[pgp_sections]] table";
+    for (theirs, why) in [
+        ("sets = [{ id = \"a/x\" }, 5]\n", sets),
+        ("sets = \"later\"\n", sets),
+        ("[sets]\nid = \"a/x\" # mine\n", sets),
+        ("groups = \"A\" # mine\n", groups),
+        ("[groups]\nname = \"A\"\n", groups),
+        ("pgp_sections = 5 # mine\n", sections),
+        (
+            "[project]\nno_set = \"a/b.png\"\n",
+            "no_set = [\"a/b.png\"]",
+        ),
+        ("project = { order = 3 }\n", "order = [\"a/b\"]"),
+    ] {
+        let theirs = format!("# above\n{theirs}\n[[later]]\nid = 1\n");
+        let (d, mut s) = doc(Some(&theirs));
+        assert!(s.read_only(), "{theirs}");
+        let error = s.error().unwrap().to_string();
+        assert!(
+            error.contains("sdc-project.toml") && error.contains(why),
+            "{error}"
+        );
+        s.create_set("a/x");
+        s.add_member("a/x", "a/in_none.png");
+        s.add_section(&[("delete".to_string(), json!(true))].into());
+        s.move_to_group(&["a/x".into()], &GroupTarget::New("N".into()));
+        s.set_order(&["a/x".into()]);
+        s.restore("[[sets]]\nid = \"a/y\"\n");
+        assert!(!s.is_dirty(), "{theirs}");
+        assert!(s.save(true).is_err(), "{theirs}");
+        let file = d.path().join("sdc-project.toml");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
+
+        std::fs::write(&file, "[[sets]]\nid = \"a/x\"\n").unwrap();
+        s.reload();
+        assert!(!s.read_only(), "{:?}", s.error());
+        assert_eq!(s.entries().len(), 1);
+    }
+
+    let empty = "sets = [] # no set\ngroups = [] # no group\npgp_sections = [] # no section\n[project]\norder = [7]\nno_set = []\n";
+    let (_d, mut s) = doc(Some(empty));
+    assert_eq!((s.error(), s.text().as_str()), (None, empty));
+    s.create_set("a/x");
+    s.move_to_group(&["a/x".into()], &GroupTarget::New("N".into()));
+    s.add_section(&[("delete".to_string(), json!(true))].into());
+    let counts = (s.entries().len(), s.groups().len(), s.sections().len());
+    assert_eq!(counts, (1, 1, 1));
+    for kept in ["# no set\n", "# no group\n", "# no section\n"] {
+        assert_eq!(s.text().matches(kept).count(), 1, "{kept}{}", s.text());
+    }
+}
+
+/// Undo or a crash's text never puts such a form into a document that is in use.
+#[test]
+fn a_restored_text_in_another_form_is_not_taken() {
+    let (_d, mut s) = doc(Some("[[sets]]\nid = \"a/x\"\n"));
+    let before = s.text();
+    s.restore("sets = \"later\"\n");
+    assert_eq!((s.text(), s.is_dirty()), (before, false));
+}
+
+/// Note RS3 in the window: with `sets` in another form neither a tick of a set nor a shader pick changes one of the two
+/// files, the reason is on screen, and both work again after the repair.
+#[test]
+fn a_click_on_a_set_of_an_unusable_file_changes_neither_file() {
+    use eframe::egui;
+    use egui_kittest::{kittest::Queryable, Harness};
+    use engine::shader::Shader;
+    const ROCK: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened_plain(d.path());
+    m.save().unwrap();
+    let root = m.root.clone().unwrap();
+    let read = |root: &std::path::Path| {
+        ["sdc.toml", "sdc-project.toml"].map(|f| std::fs::read_to_string(root.join(f)).unwrap())
+    };
+    std::fs::write(root.join("sdc-project.toml"), "sets = \"later\" # mine\n").unwrap();
+    let before = read(&root);
+    m.reload_documents();
+    support::idle(&mut m);
+    let views = sdc_gui::model::sets::set_views(&m);
+    let key = views.iter().find(|v| v.id == ROCK).unwrap().key.clone();
+    m.select_set(&key);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1600.0, 1400.0))
+        .build_ui_state(sdc_gui::ui::draw, m);
+    h.ctx.global_style_mut(|s| {
+        s.interaction.tooltip_delay = 0.0;
+        s.interaction.show_tooltips_only_when_still = false;
+    });
+    // A tick, a pick, then Save.
+    let click = |h: &mut Harness<'_, sdc_gui::model::AppModel>| {
+        h.run();
+        h.get_by_label("Multilayer (coat)").click();
+        h.run();
+        let combo = format!("Shader for {ROCK}");
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &combo)
+            .click();
+        h.run();
+        if let Some(glow) = h.query_by_label(Shader::Glow.label()) {
+            glow.click();
+        }
+        h.run();
+        support::idle(h.state_mut());
+        h.state_mut().save().unwrap();
+        h.run();
+    };
+    click(&mut h);
+    assert_eq!(read(&root), before);
+    let why = "write each entry as a [[sets]] table";
+    assert!(h.query_all_by_label_contains(why).next().is_some());
+    let reason = h.state().sets_read_only_reason().unwrap_or_default();
+    assert!(reason.contains(why), "{reason}");
+    let shown = h.query_all_by_label(&reason).count();
+    h.get_by_role_and_label(
+        egui::accesskit::Role::ComboBox,
+        &format!("Shader for {ROCK}"),
+    )
+    .hover();
+    h.run_steps(8);
+    assert!(
+        h.query_all_by_label(&reason).count() > shown,
+        "the greyed shader list says why"
+    );
+    let repaired = format!("[[sets]]\nid = \"{ROCK}\"\nshader = \"pbr\" # mine\n");
+    std::fs::write(root.join("sdc-project.toml"), &repaired).unwrap();
+    h.state_mut().reload_documents();
+    support::idle(h.state_mut());
+    click(&mut h);
+    let after = read(&root);
+    assert!(
+        after[1].contains("multilayer = true") && after[1].contains("shader = \"glow\""),
+        "{}",
+        after[1]
+    );
+}
+
+/// A filled list of inline tables is one of the unusable forms (Note RS3).
+#[test]
+fn a_filled_inline_list_makes_the_document_read_only() {
+    for name in ["sets", "groups", "pgp_sections"] {
+        let (_d, s) = doc(Some(&format!("{name} = [{{ id = \"a/x\" }}]\n")));
+        assert!(s.read_only(), "{name}");
+    }
+}
+
+/// Note RS5: nothing is exported while `sdc-project.toml` can't be used, with an app-wide export folder that would take the
+/// place of the project's own neither. The same click exports after the repair.
+#[test]
+fn an_export_waits_until_the_project_file_can_be_used() {
+    use eframe::egui::{self, accesskit::Role};
+    use egui_kittest::{kittest::Queryable, Harness};
+    use engine::presets::AlsoTarget;
+    use sdc_gui::model::AppModel;
+    fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            match e.path().is_dir() {
+                true => out.extend(files(&e.path())),
+                false => out.push(e.path()),
+            }
+        }
+        out.sort();
+        out
+    }
+    let excluded = "[[groups]]\nname = \"A\"\nsets = [\"landscape/rock01\"]\nexcluded = true\n";
+    let order = format!("{excluded}[project]\norder = 3\n");
+    for (theirs, why) in [
+        (order.as_str(), "write it as a list, like order ="),
+        ("[[sets]\nbroken", "TOML parse error at line 1"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_opened_plain(d.path());
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        drop(m);
+        std::fs::write(root.join("sdc-project.toml"), theirs).unwrap();
+        let settings = sdc_gui::settings::GuiSettings {
+            export_folder: Some(d.path().join("app-wide")),
+            ..Default::default()
+        };
+        let mut m = AppModel::new(settings, None, support::session());
+        m.open_folder(root.clone());
+        support::idle(&mut m);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .build_ui_state(sdc_gui::ui::draw, m);
+        // The header's button, then Review's when that opens.
+        let export = |h: &mut Harness<'_, AppModel>| {
+            h.run();
+            let label = support::header_export_label(h);
+            h.get_by_role_and_label(Role::Button, &label).click();
+            h.run();
+            if h.state().review.is_some() {
+                h.state_mut().export_from_review();
+            }
+            support::idle_long(h.state_mut());
+            h.run();
+        };
+        let before = files(d.path());
+        export(&mut h);
+        assert_eq!(files(d.path()), before, "{theirs}");
+        let blocks = sdc_gui::model::pbr_export::export_blocks(h.state());
+        assert_eq!(blocks.len(), 1, "{blocks:?}");
+        assert!(blocks[0].text.contains(why), "{blocks:?}");
+        let review = h.query_all_by_label(&blocks[0].text).count();
+        assert_eq!(review, 1, "Review shows the reason");
+
+        // One set alone (its menu, or Export selected), then the Also folders.
+        let m = h.state_mut();
+        m.close_review();
+        let sets = sdc_gui::model::sets::set_views(m);
+        let keys = sets.iter().map(|v| v.key.clone()).collect();
+        m.export_sets(keys, "Export set".into());
+        m.export_from_review();
+        support::idle_long(m);
+        assert_eq!(files(d.path()), before, "a set: {theirs}");
+        m.close_review();
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        support::idle_long(m);
+        assert!(m.also_runs(), "premise: {}", m.status_line);
+        support::export_through(m);
+        support::idle_long(m);
+        assert_eq!(files(d.path()), before, "Also: {theirs}");
+        m.close_review();
+        m.set_also_tick(AlsoTarget::Vanilla, false);
+        support::idle_long(m);
+
+        let own = d.path().join("own");
+        let good = format!(
+            "{excluded}[project]\nexport_folder = '{}'\norder = []\n",
+            own.display()
+        );
+        std::fs::write(root.join("sdc-project.toml"), good).unwrap();
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Reload").click();
+        h.run();
+        support::idle_long(h.state_mut());
+        export(&mut h);
+        let written: Vec<String> = files(&own)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert!(written.iter().any(|f| f == "leaf.dds"), "{written:?}");
+        assert!(
+            !written.iter().any(|f| f.starts_with("rock01")),
+            "{written:?}"
+        );
+        assert!(!d.path().join("app-wide").exists());
+    }
+}
+
+/// A list of what Tessalith wrote, and a table of its file hashes, whose value isn't one: no automatic write replaces it.
+#[test]
+fn a_record_in_another_form_is_never_replaced() {
+    let one = [("a.png".to_string(), "normal".to_string())].into();
+    let theirs = "[project]\nauto_pbr = 3 # mine\nauto_normal = \"later\"\nauto_data = { a = 1 }\ncs_pbr_sha256 = 7 # mine\n";
+    let (d, mut s) = doc(Some(theirs));
+    s.set_auto_pbr(&["a.png".into()]);
+    s.set_auto_pbr(&[]);
+    s.set_auto_normal(&one);
+    s.set_auto_normal(&Default::default());
+    s.set_auto_data(&["a.png".into()]);
+    s.set_auto_data(&[]);
+    s.record_table(HashTable::CsPbr, &one, &Default::default())
+        .unwrap();
+    assert_eq!((s.text().as_str(), s.is_dirty()), (theirs, false));
+    // The hash itself is in `_sdc/generated.json`, and an open doesn't bring it into the text either.
+    let s = SetsDoc::open(d.path());
+    assert_eq!(s.cs_pbr_shas(), one);
+    assert_eq!(s.text(), theirs);
+}
+
+/// One entry of such a list or table that can't be read stays beside the ones Tessalith writes.
+#[test]
+fn an_entry_of_a_record_that_cannot_be_read_stays() {
+    let (_d, mut s) = doc(Some(
+        "[project]\nauto_pbr = [\"a.png\", 7]\nauto_normal = { \"a.png\" = \"normal\", \"b.png\" = 3 }\nauto_data = [\n  7, # odd\n  \"a.png\", # a\n]\ncs_pbr_sha256 = { \"a.json\" = \"1\", \"b.json\" = 3 }\n",
+    ));
+    assert_eq!(s.auto_normal().len(), 1, "an entry without a word is none");
+    s.set_auto_pbr(&["a.png".into(), "c.png".into()]);
+    s.set_auto_normal(&[("c.png".to_string(), "normal".to_string())].into());
+    s.set_auto_data(&[]);
+    s.record_table(HashTable::CsPbr, &Default::default(), &Default::default())
+        .unwrap();
+    assert_eq!(
+        s.text(),
+        "[project]\nauto_pbr = [\"a.png\", 7, \"c.png\"]\nauto_normal = { \"c.png\" = \"normal\", \"b.png\" = 3 }\nauto_data = [\n  7, # odd\n   # a\n]\ncs_pbr_sha256 = { \"b.json\" = 3 }\n"
+    );
+}
+
+/// A value of `[project]` that goes leaves the comments above, beside and in it where it stood.
+#[test]
+fn a_value_that_goes_from_the_project_table_leaves_its_comments() {
+    let value = "# above\nauto_pbr = [ # in\n  \"a.png\", # a\n] # beside\n";
+    let kept = "# above\n# in\n# a\n# beside\n";
+    for (before, after) in [
+        ("[project]\n", "json_name = \"x\" # name\n"),
+        ("[project]\n", "\n# next table\n[[groups]]\nname = \"A\"\n"),
+        ("[project] # head\njson_name = \"x\" # name\n", ""),
+        ("[project]\n", ""),
+        ("[[groups]]\nname = \"A\"\n[project]\n", "# the end"),
+        (
+            "[project]\n",
+            "\n[project.auto_skin]\n\"b.png\" = \"\" # b\n",
+        ),
+    ] {
+        let (d, mut s) = doc(Some(&format!("{before}{value}{after}")));
+        s.set_auto_pbr(&[]);
+        assert_eq!(s.text(), format!("{before}{kept}{after}"));
+        s.save(false).unwrap();
+        assert_eq!(SetsDoc::open(d.path()).text(), s.text());
+    }
+    // Without a header of its own, as a table of its own, and between braces.
+    for (text, want) in [
+        (
+            "# above\nproject.auto_pbr = [\"a.png\"] # beside\n[[groups]]\nname = \"A\"\n",
+            "# above\n# beside\n[[groups]]\nname = \"A\"\n",
+        ),
+        (
+            "project = { json_name = \"x\", auto_pbr = [\"a.png\"] } # mine\n",
+            "project = { json_name = \"x\"} # mine\n",
+        ),
+    ] {
+        let (_d, mut s) = doc(Some(text));
+        s.set_auto_pbr(&[]);
+        assert_eq!(s.text(), want);
+    }
+    let (_d, mut s) = doc(Some(
+        "[project]\njson_name = \"x\"\n\n# above\n[project.auto_normal] # head\n\"a.png\" = \"normal\" # a\n",
+    ));
+    s.set_auto_normal(&Default::default());
+    let text = s.text();
+    for note in ["# above\n", "# head\n", "# a\n"] {
+        assert_eq!(text.matches(note).count(), 1, "{text}");
+    }
+    assert!(!text.contains("auto_normal"), "{text}");
+    // The other edits that take a value out.
+    type Edit = (&'static str, fn(&mut SetsDoc));
+    let edits: [Edit; 4] = [
+        ("json_name = \"x\"", |s| s.set_json_name(None)),
+        ("target_mod = \"x\"", |s| s.set_target_mod(None)),
+        ("export_without_review = true", |s| {
+            s.set_export_without_review(false)
+        }),
+        ("no_set = [\"a.png\"]", |s| s.set_no_set("a.png", false)),
+    ];
+    for (line, edit) in edits {
+        let (_d, mut s) = doc(Some(&format!("[project]\n# above\n{line} # beside\n")));
+        edit(&mut s);
+        assert_eq!(s.text(), "[project]\n# above\n# beside\n", "{line}");
+    }
+}
+
+/// Auto takes the last entry out of the table of what shader picks wrote.
+#[test]
+fn auto_leaves_the_comments_of_the_last_record() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    support::flat_png(&root.join("m"), "rock.png", [120, 90, 90]);
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"m/rock.png\"]\nsubtype = \"pbr_albedo\"\n",
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
+    m.set_shader("m/rock", Some(Shader::Glow));
+    support::idle(&mut m);
+    m.save().unwrap();
+    let file = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("auto_type = { "), "premise: {text}");
+    let noted = text.replace("auto_type = { ", "# why\nauto_type = { # in\n  ");
+    std::fs::write(&file, &noted).unwrap();
+    m.reload_documents();
+    support::idle(&mut m);
+    m.set_shader("m/rock", None);
+    support::idle(&mut m);
+    m.save().unwrap();
+    let now = std::fs::read_to_string(&file).unwrap();
+    assert!(!now.contains("auto_type"), "{now}");
+    assert!(now.contains("# why\n# in\n"), "{now}");
+    m.undo();
+    support::idle(&mut m);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), noted, "one Undo");
+}
+
+/// Note BM16: a glint edit of the PGPatcher settings reaches a material object that follows the texture set, and no other.
+#[test]
+fn a_glint_edit_reaches_the_material_object_that_follows() {
+    use sdc_gui::model::cs_pbr::{Kind, Template};
+    const ID: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let file = d.path().join("sdc-project.toml");
+    let blocks = |glint: &str, more: &str| {
+        format!(
+            "[[sets]]\nid = \"{ID}\"\n[sets.cs_txst]\nedids = []\nglintParameters = {{ enabled = true }}\n\
+             [sets.cs_mato]\nedids = []\n{glint}{more}"
+        )
+    };
+    let open = |m: &mut sdc_gui::model::AppModel, text: &str| {
+        std::fs::write(&file, text).unwrap();
+        m.sets_doc = Some(SetsDoc::open(d.path()));
+    };
+    let glint = |m: &sdc_gui::model::AppModel, kind| {
+        let b = m.cs_block(ID, kind).unwrap();
+        b.values.get("glintParameters").cloned()
+    };
+    let same = "glintParameters = { enabled = true } # mine\n";
+    open(&mut m, &blocks(same, ""));
+    let steps = m.history.undo.len();
+    m.set_json_from_control(
+        ID,
+        vec![("glint.screen_space_scale".into(), Some(json!(2.5)))],
+    );
+    let want = Some(json!({"enabled": true, "screenSpaceScale": 2.5}));
+    assert_eq!(glint(&m, Kind::Txst), want);
+    assert_eq!(glint(&m, Kind::Mato), want);
+    assert!(m.sets_doc.as_ref().unwrap().text().contains("# mine"));
+    assert_eq!(m.history.undo.len(), steps + 1);
+    m.set_json_value(ID, "glint.screen_space_scale", None);
+    m.set_json_value(ID, "glint_on", None);
+    assert_eq!((glint(&m, Kind::Txst), glint(&m, Kind::Mato)), (None, None));
+    while m.history.undo.len() > steps {
+        m.undo();
+    }
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), blocks(same, ""));
+
+    // A template of the texture set writes the same value.
+    let t = Template {
+        name: "t".into(),
+        kind: Kind::Txst,
+        edids: vec![],
+        values: map(json!({"glintParameters": {"enabled": true, "screenSpaceScale": 4.0}})),
+    };
+    let s = m.sets_doc.as_mut().unwrap();
+    s.apply_cs_template(ID, &t);
+    assert_eq!(
+        glint(&m, Kind::Mato),
+        Some(t.values["glintParameters"].clone())
+    );
+
+    // One with a value of its own, one the user took out of the sync, and one whose value can't be used.
+    for (own, more) in [
+        ("glintParameters = { enabled = false }\n", ""),
+        (same, "unsynced = [\"glintParameters\"]\n"),
+        ("glintParameters = { enabled = \"yes\" }\n", ""),
+    ] {
+        let text = blocks(own, more);
+        open(&mut m, &text);
+        m.set_json_value(ID, "glint.screen_space_scale", Some(json!(2.5)));
+        m.sets_doc.as_mut().unwrap().apply_cs_template(ID, &t);
+        let now = m.sets_doc.as_ref().unwrap().text();
+        let mato = &text[text.find("[sets.cs_mato]").unwrap()..];
+        assert!(now.ends_with(mato), "{now}");
+    }
+
+    // Neither block has a value that counts, but one of them holds text.
+    let odd = "glintParameters = { enabled = \"yes\" }\n";
+    let head = format!("[[sets]]\nid = \"{ID}\"\n[sets.cs_txst]\nedids = []\n");
+    for (txst, mato) in [("", odd), (odd, "")] {
+        let mato = format!("[sets.cs_mato]\nedids = []\n{mato}");
+        open(&mut m, &format!("{head}{txst}{mato}"));
+        m.set_json_value(ID, "glint.screen_space_scale", Some(json!(2.5)));
+        let now = m.sets_doc.as_ref().unwrap().text();
+        assert!(now.contains("2.5") && now.ends_with(&mato), "{now}");
+    }
+}
+
+const ODD_GLINT: &str =
+    "[sets.cs_txst]\nedids = []\nglintParameters = 7 # odd\n# scale\nroughnessScale = 0.5 # half\n";
+
+/// Catches a template that drops what Tessalith doesn't know of `glintParameters`, or the comments there, in the block it
+/// is applied to and in the material object that follows it.
+#[test]
+fn a_template_keeps_the_unknown_glint_members_and_comments() {
+    use sdc_gui::model::cs_pbr::{Kind, Template};
+    let template = |values| Template {
+        name: "t".into(),
+        kind: Kind::Txst,
+        edids: vec![],
+        values: map(values),
+    };
+    let glint = json!({"glintParameters": {"enabled": true, "screenSpaceScale": 4.0}});
+    let inline = |g: &str| {
+        let txst = format!("[sets.cs_txst]\nedids = []\n# above\nglintParameters = {g} # mine\n");
+        let mato = txst.replace("cs_txst", "cs_mato").replace("mine", "theirs");
+        format!("[[sets]]\nid = \"a/x\"\n{txst}{mato}")
+    };
+    let tables = |g: &str| {
+        let t = |k: &str| format!("[sets.{k}]\nedids = []\n[sets.{k}.glintParameters]\n{g}");
+        format!("[[sets]]\nid = \"a/x\"\n{}{}", t("cs_txst"), t("cs_mato"))
+    };
+    let named = |s: String| {
+        let at = s.find("[sets.cs_mato]").unwrap();
+        s.replace("template = \"t\"\n", "").len() < s.len() && s.find("template").unwrap() < at
+    };
+    for (before, after, values) in [
+        (
+            inline("{ enabled = true, logMicrofacetDensity = 9.0, future = 7 }"),
+            inline("{ enabled = true, future = 7 , screenSpaceScale = 4.0 }"),
+            glint.clone(),
+        ),
+        (
+            inline("{ enabled = true, future = 7 }"),
+            inline("{ future = 7 }"),
+            json!({"specularLevel": 0.5}),
+        ),
+        (
+            tables("# on\nenabled = false # why\n# later\nfuture = 7 # x\n"),
+            tables("# on\nenabled = true # why\n# later\nfuture = 7 # x\nscreenSpaceScale = 4.0\n"),
+            glint.clone(),
+        ),
+        (
+            tables("# snow\nlogMicrofacetDensity = 9.0 # note\nfuture = 7\n"),
+            tables("# snow\n# note\nfuture = 7\nenabled = true\nscreenSpaceScale = 4.0\n"),
+            glint.clone(),
+        ),
+        (
+            inline("{ enabled = true }"),
+            inline("X").replace("glintParameters = X ", ""),
+            json!({"specularLevel": 0.5}),
+        ),
+        (
+            inline("{ enabled = true }")
+                .replace("glintParameters = ", "glintParameters.enabled = ")
+                .replace("{ enabled = true }", "true"),
+            inline("X").replace("glintParameters = X ", ""),
+            json!({"specularLevel": 0.5}),
+        ),
+        (
+            format!("[[sets]]\nid = \"a/x\"\n{ODD_GLINT}[sets.cs_mato]\nedids = []\n"),
+            format!("[[sets]]\nid = \"a/x\"\n{ODD_GLINT}[sets.cs_mato]\nedids = []\n")
+                .replace("= 7", "= { enabled = true, screenSpaceScale = 4.0 }")
+                .replace("# scale\nroughnessScale = 0.5 #", "# scale\n#"),
+            glint.clone(),
+        ),
+    ] {
+        let (_d, mut s) = doc(Some(&before));
+        s.apply_cs_template("a/x", &template(values));
+        let now = s.text();
+        assert!(named(now.clone()), "{now}");
+        let rest = |t: &str| {
+            t.lines()
+                .filter(|l| !l.starts_with("template") && !l.starts_with("specularLevel"))
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        };
+        assert_eq!(rest(&now), after);
+    }
+}
+
+/// Catches a top-level list that is taken out of a table named `""` instead.
+#[test]
+fn a_table_without_a_name_keeps_what_it_holds() {
+    let theirs = "\"\" = { sets = [\"keep\"], groups = [\"keep\"], pgp_sections = [\"keep\"] }\n";
+    let (_d, mut s) = doc(Some(&format!(
+        "{theirs}sets = []\ngroups = []\npgp_sections = []\n"
+    )));
+    s.create_set("a/x");
+    s.move_to_group(
+        &["a/x".into()],
+        &sdc_gui::model::set_groups::GroupTarget::New("G".into()),
+    );
+    s.add_section(&[("smooth_angle".to_string(), json!(60.0))].into());
+    let now = s.text();
+    assert!(now.contains(theirs.trim_end()), "{now}");
+    assert_eq!(s.entries().len(), 1, "{now}");
+    assert_eq!((s.groups().len(), s.sections().len()), (1, 1), "{now}");
+    let file = s.path().parent().unwrap().to_path_buf();
+    s.save(false).unwrap();
+    assert!(!SetsDoc::open(&file).read_only());
+}

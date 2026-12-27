@@ -1,5 +1,5 @@
 use crate::support;
-use engine::config::{GreenConvention, Subtype};
+use engine::config::{GreenConvention, Subtype, Target};
 use image::{ImageBuffer, Rgb};
 use sdc_gui::model::cs_skin_json::fnv1a64;
 use sdc_gui::model::{Answer, AppModel};
@@ -252,7 +252,8 @@ fn a_target_mod_lists_its_plugins_meshes_and_files() {
                 (2, format!("{b}_n.dds")),
                 (6, format!("{b}_m.dds")),
             ]
-            .into()
+            .into(),
+            more: vec![],
         }]
     );
     let scan = nif::scan::scan(&nif_fixture()).unwrap();
@@ -328,6 +329,27 @@ fn used_by_counts_meshes_and_records() {
     assert_eq!(m.used_by(&slot1), 2);
     assert_eq!(m.used_by(&slot1.to_uppercase()), 2, "ASCII case ignored");
     assert_eq!(m.used_by("textures/none.dds"), 0);
+}
+
+/// A record and the target's file are one path when only the case of a letter outside ASCII differs: Windows finds the file,
+/// so it is counted as used and listed as replaced.
+#[test]
+fn a_letter_outside_ascii_is_compared_in_any_case() {
+    const FILE: &str = "textures/\u{c4}rmor/iron.dds";
+    for named in [FILE, "textures/\u{e4}rmor/iron.dds"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, id) = rock_at(d.path(), "", &[("", Subtype::Diffuse)]);
+        scan(&mut m, vec![trec("A", "Plug.esp", "0x1", &[(1, named)])]);
+        choose_target(&mut m, d.path(), &["Plug.esp", FILE]);
+        let file = m.target().unwrap().files[0].slots[&1].clone();
+        for path in [&file, named, FILE] {
+            assert_eq!(m.used_by(path), 1, "{named} by {path}");
+        }
+        let record = m.target_records()[0].clone();
+        m.map_target(&id, TargetPick::Record(record)).unwrap();
+        idle(&mut m);
+        assert_eq!(replaced(&m, &id), [file], "{named}");
+    }
 }
 
 /// Note NW10: a slot-1 path that five nifs share is used by five, not by the one `MeshPath` that stands for them.
@@ -528,6 +550,7 @@ fn files(base: &str, slots: &[u8]) -> FileBase {
             .iter()
             .map(|&n| (n, format!("{base}{}.dds", suffix(n))))
             .collect(),
+        more: vec![],
     }
 }
 
@@ -716,6 +739,159 @@ fn target_replaces_lists_the_files_the_target_already_ships() {
     );
 }
 
+/// A vanilla set `rock` of `tails` in `textures/arch`, opened at `textures/<below>`: its id.
+fn rock_at(dir: &Path, below: &str, tails: &[(&str, Subtype)]) -> (AppModel, String) {
+    rock_for(Target::Vanilla, dir, below, tails)
+}
+
+fn rock_for(
+    target: Target,
+    dir: &Path,
+    below: &str,
+    tails: &[(&str, Subtype)],
+) -> (AppModel, String) {
+    let r = dir.join("textures/arch");
+    std::fs::create_dir_all(&r).unwrap();
+    for (tail, _) in tails {
+        png(&r, &format!("rock{tail}.png"), [128, 128, 255]);
+    }
+    let mut m = opened_as_the_app(dir.join("textures").join(below), dir.join("export"));
+    m.set_target(target);
+    let at = if below.is_empty() { "arch/" } else { "" };
+    for (tail, st) in tails {
+        let key = format!("{at}rock{tail}.png");
+        m.decide(&key, Answer::Subtype(*st));
+        if matches!(st, Subtype::Normal | Subtype::CoatNormal) {
+            m.decide(&key, Answer::Green(GreenConvention::Directx));
+        }
+    }
+    idle(&mut m);
+    (m, format!("{at}rock"))
+}
+
+/// A target mod in `dir` with the texture files `names`, chosen for `m` and read.
+fn choose_target(m: &mut AppModel, dir: &Path, names: &[&str]) {
+    let t = dir.join("target");
+    for n in names {
+        let p = t.join(n);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"theirs").unwrap();
+    }
+    m.set_target_mod(Some(t)).unwrap();
+    landed(m);
+}
+
+fn replaced(m: &AppModel, id: &str) -> Vec<String> {
+    let all = sdc_gui::model::sets::views(m);
+    m.target_replaces(all.iter().find(|v| v.id == id).expect("the set"))
+}
+
+/// The files go below `textures` however deep the project is opened, and there the target mod has its own.
+#[test]
+fn a_project_inside_textures_says_what_it_replaces() {
+    const TAILS: &[(&str, Subtype)] = &[("", Subtype::Diffuse), ("_n", Subtype::Normal)];
+    for below in ["", "arch"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, id) = rock_at(d.path(), below, TAILS);
+        let theirs = ["textures/arch/rock_n.dds", "textures/arch/stone.dds"];
+        choose_target(&mut m, d.path(), &theirs);
+        assert_eq!(replaced(&m, &id), [theirs[0]], "{below:?}: own names");
+        let mut files = m.target().unwrap().files.iter();
+        let stone = files.find(|f| f.base.ends_with("stone")).cloned();
+        m.map_target(&id, TargetPick::Files(stone.unwrap()))
+            .unwrap();
+        idle(&mut m);
+        assert_eq!(replaced(&m, &id), [theirs[1]], "{below:?}: mapped");
+        assert!(exported(&mut m).contains(&theirs[1].to_string()));
+    }
+}
+
+/// Two files of the target for one slot: each map of the set goes to the file with its own ending. One whose ending the
+/// target doesn't have goes to the plain one.
+#[test]
+fn a_map_goes_to_the_targets_file_with_its_own_ending() {
+    const SHIPPED: &[&str] = &[
+        "textures/x/body.dds",
+        "textures/x/body_d.dds",
+        "textures/x/body_n.dds",
+        "textures/x/body_msn.dds",
+        "textures/x/body_em.dds",
+        "textures/x/body_m.dds",
+    ];
+    for (tail, st, mask, to) in [
+        ("_msn", Subtype::Msn, "_em", ["_msn", "_em"]),
+        ("_n", Subtype::Normal, "_m", ["_n", "_m"]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let tails = [("", Subtype::Diffuse), (tail, st), (mask, Subtype::Envmask)];
+        let (mut m, id) = rock_at(d.path(), "", &tails);
+        choose_target(&mut m, d.path(), SHIPPED);
+        let files = &m.target().unwrap().files;
+        assert_eq!(files.len(), 1, "{files:?}");
+        let pick = TargetPick::Files(files[0].clone());
+        m.map_target(&id, pick).unwrap();
+        idle(&mut m);
+        let mut want = ["", to[0], to[1]].map(|t| format!("textures/x/body{t}.dds"));
+        want.sort();
+        let dds = |all: Vec<String>| -> Vec<String> {
+            all.into_iter().filter(|f| f.ends_with(".dds")).collect()
+        };
+        assert_eq!(dds(exported(&mut m)), want, "{tail}");
+        assert_eq!(replaced(&m, &id), want, "{tail}: what the target ships");
+    }
+}
+
+/// `_cnr` and `_crn` name one kind of map, the coat normal. A set's own goes to the target's file with that very ending,
+/// else to the one with the other.
+#[test]
+fn a_coat_normal_goes_to_the_targets_coat_normal() {
+    const CNR: &str = "textures/x/body_cnr.dds";
+    const CRN: &str = "textures/x/body_crn.dds";
+    for (tail, coats, to) in [
+        ("_cnr", &[CNR, CRN][..], CNR),
+        ("_crn", &[CNR, CRN], CRN),
+        ("_cnr", &[CRN], CRN),
+        ("_crn", &[CNR], CNR),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let tails = [("", Subtype::Diffuse), (tail, Subtype::CoatNormal)];
+        let (mut m, id) = rock_for(Target::Cs, d.path(), "", &tails);
+        // Of slot 7 too, and with a shorter name.
+        let others = ["textures/x/body.dds", "textures/x/body_f.dds"];
+        choose_target(&mut m, d.path(), &[&others, coats].concat());
+        let files = m.target().unwrap().files.clone();
+        assert_eq!(files.len(), 1, "{files:?}");
+        m.map_target(&id, TargetPick::Files(files[0].clone()))
+            .unwrap();
+        idle(&mut m);
+        let want = [others[0], to];
+        assert_eq!(replaced(&m, &id), want, "{tail} on {coats:?}");
+        let mut dds = exported(&mut m);
+        dds.retain(|f| f.ends_with(".dds"));
+        assert_eq!(dds, want, "{tail} on {coats:?}");
+    }
+}
+
+/// A flow map and a projected noise have no texture slot, and the target's files of their names are replaced all the same.
+#[test]
+fn a_replaced_file_without_a_slot_is_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let tails = [
+        ("", Subtype::Diffuse),
+        ("_flow", Subtype::Flow),
+        ("_noise", Subtype::ProjectedNoise),
+    ];
+    let (mut m, id) = rock_for(Target::Cs, d.path(), "", &tails);
+    let theirs = [
+        "textures/arch/rock_flow.dds",
+        "textures/arch/rock_noise.dds",
+    ];
+    choose_target(&mut m, d.path(), &theirs);
+    assert_eq!(replaced(&m, &id), theirs);
+    let written = exported(&mut m);
+    assert!(theirs.iter().all(|f| written.iter().any(|w| w == f)));
+}
+
 /// The views follow the document revision, not TxstMap fields: two bases with equal slots are two mappings.
 #[test]
 fn two_bases_with_equal_slots_are_not_one_cached_mapping() {
@@ -729,6 +905,7 @@ fn two_bases_with_equal_slots_are_not_one_cached_mapping() {
     let slots = |b: &str| FileBase {
         base: b.into(),
         slots: [(1, format!("{b}.dds"))].into(),
+        more: vec![],
     };
     m.map_target(&id, TargetPick::Files(slots("textures/a/one")))
         .unwrap();

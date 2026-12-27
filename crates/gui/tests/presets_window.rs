@@ -1548,3 +1548,84 @@ fn the_category_rows_fit_the_centre() {
         assert!(off.abs() < 4.0, "{width}: Target stands by its label");
     }
 }
+
+/// A fill that isn't set says so, a typed 0 sets it, and a visit without a number sets nothing. Catches a box that shows 0
+/// for it, where a 0 is no change, and one that commits what it shows.
+#[test]
+fn a_fill_of_zero_can_be_typed() {
+    use eframe::egui::{accesskit::Role, Key};
+    use engine::config::Subtype;
+    use serde_json::json;
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-quality");
+    m.presets_model().duplicate();
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label_contains("PBR RMAOS —").click();
+    h.run();
+    let shown = |h: &Harness<'_, AppModel>, name: &str| {
+        let node = h.get_by_role_and_label(Role::SpinButton, name);
+        node.accesskit_node().value().map(|v| v.to_string())
+    };
+    let fill = |h: &mut Harness<'_, AppModel>, role: &str| {
+        let field = format!("packing.fill.{role}");
+        h.state_mut().presets_model().field(Subtype::Rmaos, &field)
+    };
+    let edit = |h: &mut Harness<'_, AppModel>, name: &str, text: &str| {
+        let node = h.get_by_role_and_label(Role::SpinButton, name);
+        node.scroll_to_me();
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, name).click();
+        h.run();
+        if !text.is_empty() {
+            h.event(eframe::egui::Event::Text(text.into()));
+            h.run();
+        }
+        h.key_press(Key::Enter);
+        h.run();
+    };
+    edit(&mut h, "Specular fill value", "");
+    assert_eq!(fill(&mut h, "specular"), None, "only looked at");
+    assert!(!h.state_mut().presets_model().toml_text().contains("fill"));
+    edit(&mut h, "AO fill value", "0");
+    assert_eq!(fill(&mut h, "ao"), Some(json!(0)));
+    assert_eq!(shown(&h, "AO fill value").as_deref(), Some("0"));
+    edit(&mut h, "AO fill value", "-1");
+    assert_eq!(fill(&mut h, "ao"), Some(json!(0)), "no fill is below 0");
+    let unset = shown(&h, "Roughness fill value");
+    assert_eq!(unset.as_deref(), Some("— not set"));
+    edit(&mut h, "AO fill value", "300");
+    assert_eq!(fill(&mut h, "ao"), Some(json!(255)));
+}
+
+/// A preset without a Target shows the project's Mode, also after a change with the tab open, in the centre and popped out,
+/// and what the editor says stays. Catches rows built once for the Mode at the start.
+#[test]
+fn a_mode_change_reaches_the_open_preset() {
+    use engine::config::Target;
+    for popped in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        m.user_presets = Some(d.path().join("presets"));
+        m.presets_popped = popped;
+        m.open_presets();
+        m.presets_model().select("fast-preview");
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label("Loads as a cs preset");
+        h.state_mut().presets_model().error = Some("still here".into());
+        let mut land = |edit: fn(&mut AppModel), says: &str| {
+            edit(h.state_mut());
+            assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+            h.run();
+            h.get_by_label(says);
+            h.get_by_label("still here");
+        };
+        land(
+            |m| m.set_target(Target::Vanilla),
+            "Loads as a vanilla preset",
+        );
+        land(|m| m.undo(), "Loads as a cs preset");
+    }
+}

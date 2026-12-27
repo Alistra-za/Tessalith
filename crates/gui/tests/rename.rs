@@ -1984,8 +1984,12 @@ const WALL_TGA: &str = "landscape/wall.tga";
 
 /// `wall.png` and `wall.tga` in the project, with the `[inputs]` table `inputs`.
 fn two_walls(dir: &Path, inputs: &str) -> AppModel {
+    walls(dir, &[WALL_PNG, WALL_TGA], inputs)
+}
+
+fn walls(dir: &Path, files: &[&str], inputs: &str) -> AppModel {
     let mut m = pbr_opened(dir);
-    for f in [WALL_PNG, WALL_TGA] {
+    for f in files {
         let p = m.root.clone().unwrap().join(f);
         ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 40u8]))
             .save(p)
@@ -2072,6 +2076,212 @@ fn the_shared_key_in_use_is_written_and_cleared() {
         "{}",
         project_text(&m)
     );
+}
+
+/// Types the names `names` into the Rename dialog for these files and applies it.
+fn rename_as(m: &mut AppModel, names: &[(&str, &str)]) -> bool {
+    m.click_item(names[0].0, false, false);
+    for (key, _) in &names[1..] {
+        m.click_item(key, true, false);
+    }
+    m.open_rename(RenameMode::Inputs);
+    let typed = names.iter().map(|(k, n)| (k.to_string(), n.to_string()));
+    dialog(m).typed.extend(typed);
+    m.apply_rename()
+}
+
+/// Its name without the extension is `wall.png`.
+const COMPOUND: &str = "landscape/wall.png.tga";
+
+/// Note RO4: the PNG's full name is the key that names the compound TGA, and only that one can take the alias. Catches a new
+/// name of the PNG that is written over it, alone or with the TGA's own.
+#[test]
+fn a_new_name_is_not_written_over_the_alias_of_another_file() {
+    let line = "[inputs.\"landscape/wall.png\"]\nas = \"landscape/stone.tga\"\n";
+    let open = |dir: &Path, files: &[&str]| {
+        let m = walls(dir, files, &format!("\n{line}"));
+        assert!(
+            planned_name(&m, COMPOUND).ends_with("landscape/stone.tga"),
+            "premise"
+        );
+        m
+    };
+    let brick = (WALL_PNG, "landscape/brick.png");
+    let tile = (COMPOUND, "landscape/tile.tga");
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), &[WALL_PNG, COMPOUND]);
+    let before = project_text(&m);
+    assert!(rename_as(&mut m, &[brick]), "{}", m.status_line);
+    idle_long(&mut m);
+    assert!(project_text(&m).contains(line), "{}", project_text(&m));
+    assert!(planned_name(&m, WALL_PNG).ends_with(brick.1));
+    assert!(planned_name(&m, COMPOUND).ends_with("landscape/stone.tga"));
+    assert!(m.clear_input_alias(&[WALL_PNG.into()]));
+    idle_long(&mut m);
+    assert_eq!(project_text(&m), before);
+    assert!(rename_as(&mut m, &[brick, tile]), "{}", m.status_line);
+    idle_long(&mut m);
+    for (key, name) in [brick, tile] {
+        assert!(
+            planned_name(&m, key).ends_with(name),
+            "{}",
+            project_text(&m)
+        );
+    }
+
+    // `wall` names a third file, so the PNG has no name of its own.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), &[WALL_PNG, COMPOUND, WALL_TGA]);
+    let before = (project_text(&m), sets_text(&m));
+    assert!(!rename_as(&mut m, &[brick]), "{}", project_text(&m));
+    assert_eq!((project_text(&m), sets_text(&m)), before);
+    let why = format!("[inputs.\"{WALL_PNG}\"] in sdc.toml also renames {COMPOUND}");
+    assert!(m.status_line.contains(&why), "{}", m.status_line);
+    m.dialog = None;
+    assert!(rename_as(&mut m, &[brick, tile]), "{}", m.status_line);
+    idle_long(&mut m);
+    for (key, name) in [brick, tile] {
+        assert!(
+            planned_name(&m, key).ends_with(name),
+            "{}",
+            project_text(&m)
+        );
+    }
+}
+
+/// Note RO4: a key that gives another file its name too is neither rewritten nor removed for one of them. Catches a line of
+/// the other file that is written over, one that goes with the key, and a refusal once the set records have moved.
+#[test]
+fn an_alias_key_that_names_another_file_is_refused_unless_both_change() {
+    let own = "\n[inputs.\"landscape/wall\"]\nas = \"landscape/stone\"\n\n[inputs.\"landscape/wall.tga\"]\nas = \"landscape/slate.tga\"\n";
+    let compound = "\n[inputs.\"landscape/wall.png\"]\nas = \"landscape/stone\"\n";
+    for (inputs, file, other, key) in [
+        (own, WALL_PNG, WALL_TGA, "landscape/wall"),
+        (own, WALL_TGA, WALL_PNG, "landscape/wall"),
+        (compound, COMPOUND, WALL_PNG, "landscape/wall.png"),
+        (compound, WALL_PNG, COMPOUND, "landscape/wall.png"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = walls(d.path(), &[file, other], inputs);
+        let before = (project_text(&m), sets_text(&m), m.history.undo.len());
+        let ext = &file[file.len() - 3..];
+        for clear in [true, false] {
+            m.status_line.clear();
+            let done = if clear {
+                m.clear_input_alias(&[file.into()])
+            } else {
+                rename_as(&mut m, &[(file, &format!("landscape/slab.{ext}"))])
+            };
+            let what = format!("{file}, clear {clear}: {}", m.status_line);
+            assert!(!done, "{what}");
+            let named = format!("[inputs.\"{key}\"] in sdc.toml also renames {other}");
+            assert!(m.status_line.contains(&named), "{what}");
+            let now = (project_text(&m), sets_text(&m), m.history.undo.len());
+            assert_eq!(now, before, "{what}");
+            m.dialog = None;
+        }
+        assert!(m.clear_input_alias(&[file.into(), other.into()]));
+        assert!(!project_text(&m).contains("[inputs"), "{file}");
+        idle_long(&mut m);
+        m.undo();
+        idle_long(&mut m);
+        assert_eq!(project_text(&m), before.0);
+        let names = [
+            (WALL_PNG, "landscape/slab.png"),
+            (COMPOUND, "landscape/tile.tga"),
+            (WALL_TGA, "landscape/tile.tga"),
+        ];
+        let names: Vec<_> = (names.into_iter())
+            .filter(|n| [file, other].contains(&n.0))
+            .collect();
+        assert!(rename_as(&mut m, &names), "{file}: {}", m.status_line);
+        idle_long(&mut m);
+        for (key, name) in names {
+            assert!(
+                planned_name(&m, key).ends_with(name),
+                "{}",
+                project_text(&m)
+            );
+        }
+    }
+}
+
+/// Note RO4: the shown name is the engine's where the first of two aliases is another file's name, a name another file's
+/// alias has first, or a file in a folder that is not read. Catches a new name on the key that is not in use.
+#[test]
+fn the_name_shown_is_the_one_the_engine_took() {
+    let leaf = "\n[inputs.\"landscape/leaf.png\"]\nas = \"landscape/c.png\"\n";
+    for (first, more, takes_first) in [
+        (LEAF, "", false),
+        ("landscape/c.png", leaf, false),
+        ("_sdc/stone.png", "", true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = two_keys_on_rock(d.path(), first);
+        let hidden = m.root.clone().unwrap().join("_sdc");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::copy(m.root.clone().unwrap().join(LEAF), hidden.join("stone.png")).unwrap();
+        m.edit_docs("more", None, true, |p, _| {
+            let text = p.text() + more;
+            p.restore(&text);
+        });
+        idle_long(&mut m);
+        let used = if takes_first {
+            first
+        } else {
+            "landscape/b.png"
+        };
+        assert!(
+            engine_reads(&m).ends_with(used),
+            "premise: {}",
+            engine_reads(&m)
+        );
+        assert_eq!(m.read_as_of(ROCK).as_deref(), Some(used));
+        let before = project_text(&m);
+        assert!(
+            rename_as(&mut m, &[(ROCK, "landscape/slab.png")]),
+            "{}",
+            m.status_line
+        );
+        let line = |name: &str| format!("as = \"{name}\"\n");
+        let at = if takes_first {
+            "rock01\"]\n"
+        } else {
+            "rock01.png\"]\n"
+        };
+        let (old, new) = (
+            format!("{at}{}", line(used)),
+            format!("{at}{}", line("landscape/slab.png")),
+        );
+        assert!(before.contains(&old), "{before}");
+        assert_eq!(project_text(&m), before.replace(&old, &new));
+        idle_long(&mut m);
+        assert!(engine_reads(&m).ends_with("landscape/slab.png"));
+        assert!(m.clear_input_alias(&[ROCK.into()]));
+        idle_long(&mut m);
+        assert!(!project_text(&m).contains("rock01.png\"]\nas"));
+        assert!(engine_reads(&m).ends_with(ROCK));
+        assert_eq!(project_text(&m).contains("[inputs"), !more.is_empty());
+    }
+}
+
+/// Note PB5: which files a key names is looked up once for a Clear of many. Catches a read of `[inputs]` for each file.
+#[test]
+fn a_clear_of_many_aliases_reads_the_keys_no_more_often() {
+    let walks = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let files: Vec<String> = (0..n).map(|i| format!("t{i}.png")).collect();
+        let alias = |i: usize| format!("[inputs.t{i}]\nas = \"u{i}\"\n");
+        let toml: String = (0..n).map(alias).collect();
+        let names: Vec<&str> = files.iter().map(String::as_str).collect();
+        let mut m = flat_fixture(d.path(), &names, &toml);
+        let before = sdc_gui::project::alias_walks();
+        assert!(m.clear_input_alias(&files), "{}", m.status_line);
+        let walks = sdc_gui::project::alias_walks() - before;
+        assert!(!project_text(&m).contains("[inputs"));
+        walks
+    };
+    assert_eq!(walks(4), walks(40));
 }
 
 /// Note NW3: every tile asks for its file's alias on each frame, so the keys are read once per document revision.
