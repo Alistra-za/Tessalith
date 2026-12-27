@@ -363,7 +363,8 @@ fn a_read_only_rule_survives_every_button() {
         "match = { glob = \"*_foo.*\" }\noverrides = { resize = \"half\" }",
         "match = { glob = \"*_foo.*\" }\nsubtype = \"envmask\"\noverrides = { channels = { swizzle = \"bgr1\" } }",
     ];
-    let buttons: [(&str, fn(&mut PresetsModel)); 4] = [
+    type Button = fn(&mut PresetsModel);
+    let buttons: [(&str, Button); 4] = [
         ("remove", |pm| pm.remove_alias("foo")),
         ("duplicate", PresetsModel::duplicate),
         ("reset", PresetsModel::reset_all),
