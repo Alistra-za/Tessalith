@@ -277,6 +277,7 @@
 - Fixed: without a scan, the PBR Landscape card said the PGPatcher entry would be dropped once a scan found no mesh. It is kept, and the card now says so.
 - Fixed: with a mode other than cs, **+ Add a delete section** in the JSON editor did nothing. The button is now not shown there.
 - Fixed: **Copy JSON settings** and **Paste** could skip a feature because of another that the same copy turns off, which left the set with neither.
+- Fixed: unticking a TruePBR feature that the set stored as on, while its texture also turns it on, left it on.
 
 ## 3.6.0
 

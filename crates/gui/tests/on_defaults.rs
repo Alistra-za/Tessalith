@@ -1486,3 +1486,17 @@ fn switching_a_feature_off_and_on_gives_two_undo_steps() {
     assert_eq!(h.state().history.undo.len(), steps + 2);
     undo_and_redo(h.state_mut(), "off and on", &[on.clone(), off, on]);
 }
+
+/// AJ8: an untick stores `false` also when the set holds an explicit `true` for a feature its texture turns on.
+#[test]
+fn unticking_an_explicit_true_on_an_automatic_feature_stores_false() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(with_a_g_member(d.path()), |ui, m| {
+        pgp_fields::panel(ui, m, G_SET)
+    });
+    for want in ["emissive = false", "emissive = true", "emissive = false"] {
+        tick(&mut h, "Emissive");
+        let text = sets_text(h.state());
+        assert!(text.contains(want), "{want}: {text}");
+    }
+}
