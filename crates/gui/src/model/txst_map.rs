@@ -619,6 +619,24 @@ pub fn blue_read_normals(m: &AppModel) -> BTreeSet<PathBuf> {
             (job.profile.subtype == Subtype::PbrNormal).then(|| job.input.clone())
         }));
     }
+    // A recorded profile whose block is gone stays on disk and is still read.
+    if !m.left_profiles.is_empty() {
+        let root = m.output_root();
+        let key = |p: &Path| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let owned: std::collections::HashSet<String> = blocks
+            .keys()
+            .filter_map(|id| super::xpmf_json::file_name(id).ok())
+            .map(|name| key(&root.join(super::xpmf_json::FOLDER).join(name)))
+            .collect();
+        let written = written.get_or_init(|| written_outputs(m, &views));
+        let left = (m.left_profiles.iter()).filter(|(path, _)| !owned.contains(&key(path)));
+        let named = left.flat_map(|(_, (_, normals))| normals);
+        let items = named.filter_map(|n| written.get(&slot_path_key(&n.replace('/', "\\"))));
+        out.extend(items.filter_map(|w| {
+            let job = m.item(w.item)?.job.as_ref()?;
+            (job.profile.subtype == Subtype::PbrNormal).then(|| job.input.clone())
+        }));
+    }
     out
 }
 

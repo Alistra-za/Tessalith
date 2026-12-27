@@ -5685,3 +5685,67 @@ fn a_normal_a_coat_slot_takes_keeps_bc7() {
     settle(&mut m);
     assert_eq!(format(&m, B), Format::Bc5, "undone");
 }
+
+/// Note SG (review C2): a lender outside the run keeps the DDS an earlier export wrote. While that is still BC5 and a
+/// coat slot would read it, the entry waits and names the set to export; a BC5 the user chose does not wait.
+#[test]
+fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
+    use engine::config::{ColorTag, Format};
+    use engine::dds::DdsPixelFormat;
+    let link = r"textures\pbr\b\cape_n.dds";
+    let format = |m: &AppModel| {
+        let lender = m.export_root().join(link.replace('\\', "/"));
+        let bytes = std::fs::read(lender).unwrap();
+        engine::dds::read_dds(&bytes).unwrap().format
+    };
+    let coat = |doc: &Value| {
+        let entries = doc["entries"].as_array().unwrap();
+        let cape = entries.iter().find(|e| e["match1"] == r"e\cape.dds");
+        cape.map(|e| e["slot7"].clone())
+    };
+    let held = |m: &AppModel| {
+        let notes = m.export.notes.join("\n");
+        assert!(notes.contains("export textures/b/cape too"), "{notes}");
+    };
+    for chosen in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+        m.move_to_group(
+            &[B.to_string()],
+            sdc_gui::model::set_groups::GroupTarget::New("Lender".into()),
+        )
+        .unwrap();
+        if chosen {
+            m.set_format(&format!("{B}_n.png"), Format::Bc5, ColorTag::Unorm);
+            settle(&mut m);
+        }
+        fresh_document(&mut m, "first");
+        assert_eq!(format(&m), DdsPixelFormat::Bc5, "premise");
+        m.set_group_excluded("Lender", true).unwrap();
+        m.set_slot_command(E, 7, SlotCommand::Path(link.into()))
+            .unwrap();
+        settle(&mut m);
+        let doc = fresh_document(&mut m, "excluded");
+        assert_eq!(format(&m), DdsPixelFormat::Bc5, "not in the run");
+        if chosen {
+            assert_eq!(coat(&doc), Some(json!(link)), "a chosen BC5");
+            continue;
+        }
+        assert_eq!(coat(&doc), None, "{doc}");
+        held(&m);
+        // The one set, by name: the excluded lender is not brought in.
+        m.set_json_name("one");
+        settle(&mut m);
+        let key = cape_view(&m, E).key;
+        m.export_sets([key].into(), "Export cape".into());
+        if m.review.is_some() {
+            m.export_from_review();
+        }
+        settle(&mut m);
+        held(&m);
+        m.set_group_excluded("Lender", false).unwrap();
+        let doc = fresh_document(&mut m, "lender");
+        assert_eq!(coat(&doc), Some(json!(link)));
+        assert_eq!(format(&m), DdsPixelFormat::Bc7 { srgb: false });
+    }
+}

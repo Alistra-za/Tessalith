@@ -18,7 +18,7 @@ use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, to_text, EntryInput};
 use crate::project::toml_text;
 use crate::sets_doc::{intended_line, SetEntry};
-use engine::config::Target;
+use engine::config::{Subtype, Target};
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::pack::plan::refused_name;
 use engine::sets::{fold_id, same_id, OutputKey};
@@ -918,6 +918,29 @@ pub struct JsonDependency {
     pub refused: bool,
     /// The set names it with this `slotN` of its own, not by a borrow.
     pub command: Option<u8>,
+    /// Note SG: the set of a normal a coat slot reads here, when the plan stores all three of its channels.
+    pub needs_blue: Option<String>,
+}
+
+/// Whether the DDS at `path` stores two channels, by its header; false when it can't be read.
+pub(super) fn holds_two_channels(path: &Path) -> bool {
+    use engine::dds::DdsPixelFormat as F;
+    use std::io::Read as _;
+    let read = || {
+        let mut file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        let mut head = Vec::new();
+        (&mut file).take(148).read_to_end(&mut head).ok()?;
+        engine::dds::read_dds_header(&head, len).ok()
+    };
+    read().is_some_and(|d| matches!(d.format, F::Bc5 | F::Rg8))
+}
+
+/// The id of the set of `job` when it is a `pbr_normal` the plan stores with its blue (Note SG).
+pub(super) fn stores_blue(m: &AppModel, job: &engine::policy::ResolvedJob) -> Option<String> {
+    let normal = job.profile.subtype == Subtype::PbrNormal
+        && !engine::config::stores_two_channels(job.profile.format);
+    normal.then(|| engine::sets::set_id(&m.sets_root(), &job.set_key))
 }
 
 fn dependency(
@@ -944,6 +967,7 @@ fn dependency(
                 broken: link.broken.as_ref().map(|why| format!("slot {n}: {why}")),
                 refused: false,
                 command: Some(n),
+                needs_blue: None,
             })
         }
     };
@@ -970,6 +994,12 @@ fn dependency(
         broken: None,
         refused: engine::pack::plan::refused_name(job).is_some(),
         command: number.filter(|_| matches!(f, JsonFile::Linked(..))),
+        needs_blue: matches!(
+            f,
+            JsonFile::Fill(SlotKind::Coat, _) | JsonFile::Linked(7, _)
+        )
+        .then(|| stores_blue(m, job))
+        .flatten(),
     })
 }
 
@@ -1020,6 +1050,7 @@ fn refused_dependencies<'a>(
             broken: None,
             refused: true,
             command: None,
+            needs_blue: None,
         })
     })
 }
@@ -1317,8 +1348,24 @@ fn entry_ok(
             }
         }
         let slot_file = d.slot_file.as_deref();
-        dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)
+        dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)?;
+        // A file outside the run stays as an earlier export wrote it.
+        let outside = !ran.0.contains_key(&folded_key(&d.job_key));
+        match &d.needs_blue {
+            Some(set) if outside && holds_two_channels(&d.output) => Err(format!(
+                "{} is still BC5: export {set} too",
+                file_label(&d.output)
+            )),
+            _ => Ok(()),
+        }
     })
+}
+
+fn file_label(p: &Path) -> String {
+    p.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The files `deps` ask for.

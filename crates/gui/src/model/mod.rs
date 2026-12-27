@@ -1709,6 +1709,8 @@ pub struct AppModel {
     pending_cm: Option<cm_json::PendingCm>,
     /// Note GI: the XPMF profiles the running export writes afterwards.
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
+    /// Note SG: the recorded XPMF profiles on disk (`refresh_left_profiles`).
+    left_profiles: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
     /// Note PP: the hair JSON files the running export writes or corrects afterwards.
@@ -2119,6 +2121,7 @@ impl AppModel {
             pending_cs: None,
             pending_cm: None,
             pending_xpmf: None,
+            left_profiles: Default::default(),
             pending_cs_skin: None,
             pending_hair: None,
             nif_rows: vec![],
@@ -2379,6 +2382,7 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
+        self.refresh_left_profiles();
         self.replan();
         // E3: a new folder has no settled answer; the label reads Review until its plan settles.
         (self.settled_writes_now, self.settled_export_files) = (false, 0);
@@ -3661,6 +3665,7 @@ impl AppModel {
         self.finish_cm_json(cm);
         let xpmf = self.pending_xpmf.take();
         self.finish_xpmf(xpmf);
+        self.refresh_left_profiles();
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
         let hair = self.pending_hair.take();
@@ -4504,6 +4509,9 @@ impl AppModel {
         if self.refuse_failed_export_plan() {
             return;
         }
+        // Note SG: a profile deleted since the last look plans again, and this export waits for that plan.
+        self.refresh_left_profiles();
+        self.replan_if_unsettled();
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
         if self.full_plan_pending() {
@@ -8741,6 +8749,8 @@ impl AppModel {
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
+        self.refresh_left_profiles();
+        self.replan_if_unsettled();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
