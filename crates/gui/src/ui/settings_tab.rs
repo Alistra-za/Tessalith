@@ -513,6 +513,7 @@ fn cache(ui: &mut egui::Ui, model: &AppModel) -> Option<u32> {
                     .range(CACHE_MB.0.min(now)..=CACHE_MB.1.max(now))
                     .max_decimals(0)
                     .suffix(" MB")
+                    .custom_parser(super::number_input::parse_number)
                     .update_while_editing(false),
             );
             shown = *x;

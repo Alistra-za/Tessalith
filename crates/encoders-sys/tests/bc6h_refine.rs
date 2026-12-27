@@ -1470,13 +1470,32 @@ fn value_refine_matches_rust_on_kernel_bases() {
     assert!(failures.is_empty(), "kernel-bases: {failures:#?}");
 }
 
+/// Whether `rrefine`'s joint search moves `b`.
+fn moves(b: &ValueBlock) -> bool {
+    rust_value(b).0 != b.base
+}
+
+/// The first `n` generated blocks that `moves` takes. The seeds are bounded, so an oracle that moves nothing fails a
+/// test instead of hanging it.
+fn value_movers(n: usize, moves: impl Fn(&ValueBlock) -> bool) -> Vec<ValueBlock> {
+    let movers: Vec<_> = (0..256)
+        .map(generated_value)
+        .filter(moves)
+        .take(n)
+        .collect();
+    assert_eq!(movers.len(), n, "blocks that move among 256 generated ones");
+    movers
+}
+
+#[test]
+#[should_panic(expected = "blocks that move among 256 generated ones")]
+fn a_search_that_moves_nothing_fails() {
+    value_movers(1, |_| false);
+}
+
 #[test]
 fn a_narrow_band_and_diverging_lanes_match() {
-    let movers: Vec<_> = (0..)
-        .map(generated_value)
-        .filter(|b| rust_value(b).0 != b.base)
-        .take(3)
-        .collect();
+    let movers = value_movers(3, moves);
     // Widths 4, 8 and 12: fewer blocks than any path's lanes.
     for n in 1..=3 {
         check_value(&format!("narrow-{}", 4 * n), &movers[..n], &[n]);
@@ -1555,9 +1574,7 @@ fn a_move_past_the_code_range_is_refused() {
         })
         .collect();
     // Each edge block beside a block whose search moves, so a refused lane cannot stop or corrupt its neighbour.
-    let movers = (0..)
-        .map(generated_value)
-        .filter(|b| rust_value(b).0 != b.base);
+    let movers = value_movers(blocks.len(), moves);
     let mixed: Vec<_> = blocks
         .iter()
         .zip(movers)
@@ -1570,10 +1587,7 @@ fn a_move_past_the_code_range_is_refused() {
 /// scores what it writes.
 #[test]
 fn a_value_mover_moves_only_with_the_joint_bit() {
-    let mover = (0..)
-        .map(generated_value)
-        .find(|b| rust_value(b).0 != b.base)
-        .expect("a generated block that moves");
+    let mover = value_movers(1, moves)[0];
     let (rgba, width) = band_of(&[mover.halves()]);
     for target in paths() {
         for items in [0, ITEM_JOINT] {

@@ -1159,6 +1159,52 @@ fn scanned(d: &Path, req: &ExportRequest) -> ExportResult {
     export(&mut m, req, CancelToken::default(), &mut |_| {})
 }
 
+/// Notes RL11, PX48: a mod has the file, and the disk of another mod hangs. The command has the answer it needs, for the
+/// question a scan of a whole game asks as for the note without one, so it exports.
+#[test]
+fn a_disk_that_hangs_stops_no_export_that_has_its_answers() {
+    use crate::slot_follow::{eye, store_scan, type_path, STEEL, WRONG};
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+    for game in [true, false] {
+        let (d, mods) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let [hangs, has] = ["hangs", "other"].map(|f| mods.path().join(f));
+        let file = has.join("Two").join(WRONG.replace('\\', "/"));
+        std::fs::create_dir_all(hangs.join("One")).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"theirs").unwrap();
+        let mut m = eye(d.path());
+        type_path(&mut m, STEEL, 8, WRONG);
+        let (one, two) = (hangs.join("One"), has.join("Two"));
+        let listed = [
+            ("textures/x.dds", &*one, false),
+            ("textures/y.dds", &*two, false),
+        ];
+        store_scan(&mut m, d.path(), game, &listed);
+        let req = ExportRequest {
+            out: Some(d.path().join("export")),
+            ..request(&saved(m))
+        };
+        let hung = sdc_gui::model::slot_paths::HungDisk::at(&hangs);
+        let cancel = CancelToken::default();
+        // Ends a command that waits for that disk.
+        let (done, ended) = channel::<()>();
+        let late = cancel.clone();
+        std::thread::spawn(move || {
+            if ended.recv_timeout(Duration::from_secs(120)) == Err(RecvTimeoutError::Timeout) {
+                late.cancel();
+            }
+        });
+        let mut m = model();
+        m.scan_db = Some(d.path().join("scan.db"));
+        let r = export(&mut m, &req, cancel, &mut |_| {});
+        drop(done);
+        hung.reached();
+        assert_eq!((r.exit_code, &r.questions), (0, &vec![]), "{game}: {r:#?}");
+        let said = r.notes.iter().any(|n| n.contains("Slot 8"));
+        assert!(!said && d.path().join("export").exists(), "{game}: {r:#?}");
+    }
+}
+
 /// Note GW1, where only a mesh makes the set a landscape and one of its two detail maps can't be read. Catches a map that
 /// is left out for the slot and named by nothing.
 #[test]

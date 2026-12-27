@@ -23,6 +23,38 @@ fn dir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+/// A folder that can't be listed until dropped, also when a test fails.
+struct Closed(PathBuf);
+
+impl Closed {
+    /// `None` where the ACL can't be set or doesn't stop this process.
+    fn new(dir: &Path) -> Option<Self> {
+        Self::with(dir, "RD")
+    }
+
+    /// `new` that denies `right` of `icacls`.
+    fn with(dir: &Path, right: &str) -> Option<Self> {
+        std::fs::create_dir_all(dir).unwrap();
+        let closed = Closed(dir.to_path_buf());
+        // *S-1-1-0 is Everyone, whatever the system language.
+        closed.icacls(&["/deny", &format!("*S-1-1-0:({right})")]);
+        dir.read_dir().is_err().then_some(closed)
+    }
+
+    fn icacls(&self, args: &[&str]) {
+        let _ = std::process::Command::new("icacls")
+            .arg(&self.0)
+            .args(args)
+            .output();
+    }
+}
+
+impl Drop for Closed {
+    fn drop(&mut self) {
+        self.icacls(&["/remove:d", "*S-1-1-0"]);
+    }
+}
+
 /// The names in a folder, sorted; none when it is not there.
 fn names(p: &Path) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(p)
@@ -659,6 +691,98 @@ fn patterns_find_dds_files_and_out_mirrors_below_their_root() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(names(&tex.join("png")), ["rock.png"]);
     assert_eq!(names(&tex.join("armor").join("png")), ["iron.png"]);
+}
+
+/// Catches a walk that reports `notes.txt`, which the `*` matches, as a folder it can't list.
+#[test]
+fn a_glob_passes_over_a_file_where_it_needs_a_folder() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    small(&tex.join("armor").join("iron.dds"), 1);
+    std::fs::write(tex.join("notes.txt"), b"x").unwrap();
+    let out = d.path().join("out");
+    let (code, _, err) = run(&[&s(&tex.join("*").join("*.dds")), "--out", &s(&out)]);
+    assert_eq!((code, err.as_str()), (0, ""));
+    assert_eq!(names(&out.join("armor")), ["iron.png"]);
+}
+
+/// A folder that can't be listed is named and is exit 1, below a named folder and where a glob has to look into it; the
+/// files beside it are written. Without `--recursive` nothing below is read.
+#[test]
+fn a_folder_that_cannot_be_listed_is_named() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    small(&tex.join("rock.dds"), 1);
+    small(&tex.join("armor").join("iron.dds"), 1);
+    let Some(closed) = Closed::new(&tex.join("closed")) else {
+        eprintln!("skipped: the folder cannot be denied here");
+        return;
+    };
+    let line = format!("{}: ", closed.0.display());
+    let glob = s(&tex.join("*").join("*.dds"));
+    let tex = s(&tex);
+    let cases: [(&[&str], &str, bool); 3] = [
+        (&[&tex, "--recursive"], "rock.png", true),
+        (&[&tex], "rock.png", false),
+        (&[&glob], "armor/iron.png", true),
+    ];
+    for (i, (args, written, named)) in cases.into_iter().enumerate() {
+        let out = d.path().join(format!("out{i}"));
+        let out_arg = s(&out);
+        let (code, _, err) = run(&[args, &["--out", &out_arg]].concat());
+        let lines: Vec<_> = err.lines().map(|l| l.starts_with(&line)).collect();
+        assert_eq!(lines, vec![true; usize::from(named)], "{args:?}: {err}");
+        assert_eq!(code, i32::from(named), "{args:?}: {err}");
+        let written = out.join(written);
+        assert!(written.is_file(), "{args:?}");
+        // RX3: once a folder counts as unread, nothing that is there is replaced.
+        std::fs::write(&written, b"old").unwrap();
+        let (code, _, err) = run(&[args, &["--out", &out_arg, "--overwrite"]].concat());
+        assert_eq!(code, i32::from(named), "{args:?}: {err}");
+        let advice = format!("fix the access to {} and run again", closed.0.display());
+        assert_eq!(err.contains(&advice), named, "{args:?}: {err}");
+        assert_eq!(
+            std::fs::read(&written).unwrap() == b"old",
+            named,
+            "{args:?}"
+        );
+    }
+    // Nothing found is a usage error, said after the folder.
+    let (code, _, err) = run(&[&s(&closed.0)]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.starts_with(&line), "{err}");
+}
+
+/// `closed\sub` can't even be looked at, so it can't be told from a file. A folder without a `sub`, a plain file and a
+/// dangling link are passed over.
+#[test]
+fn an_entry_that_cannot_be_looked_at_is_named() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    small(&tex.join("armor").join("sub").join("iron.dds"), 1);
+    std::fs::create_dir_all(tex.join("bare")).unwrap();
+    std::fs::write(tex.join("notes.txt"), b"x").unwrap();
+    let (gone, sub) = (d.path().join("gone"), tex.join("closed").join("sub"));
+    std::fs::create_dir_all(&gone).unwrap();
+    std::fs::create_dir_all(&sub).unwrap();
+    if junction(&tex.join("dangling"), &gone) {
+        std::fs::remove_dir(&gone).unwrap();
+    }
+    let pattern = s(&tex.join("*").join("sub").join("*.dds"));
+    let run_to = |out: &str| run(&[&pattern, "--out", &s(&d.path().join(out))]);
+    let (code, _, err) = run_to("quiet");
+    assert_eq!((code, err.as_str()), (0, ""));
+    // Dropped in reverse: icacls can't change `sub` while the folder above it denies listing.
+    let inner = Closed::with(&sub, "R");
+    let outer = Closed::new(&tex.join("closed"));
+    if inner.is_none() || outer.is_none() || std::fs::metadata(&sub).is_ok() {
+        eprintln!("skipped: the folder cannot be denied here");
+        return;
+    }
+    let (code, text, err) = run_to("named");
+    assert_eq!((code, text.lines().count()), (1, 1), "{err}");
+    let line = format!("{}: ", sub.display());
+    assert!(err.starts_with(&line) && err.lines().count() == 1, "{err}");
 }
 
 #[test]

@@ -9,6 +9,7 @@ use crate::write::NifDoc;
 use crate::NifError;
 
 pub mod assign;
+pub mod clips;
 mod compact;
 mod euler;
 mod structural;

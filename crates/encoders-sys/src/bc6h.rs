@@ -253,9 +253,26 @@ pub fn bc6h_metric_probe_on(
     out
 }
 
-/// `u64` words of scratch per block for the kernel's polish pool (Note PC1): 640 bytes, the layout at `BC6R_REC` in
-/// `kernel.ispc`.
-const BC6H_SCRATCH_WORDS: usize = 80;
+/// The scratch of the kernel's polish pool (Note PC1), the layout at `BC6R_REC` in `kernel.ispc`. A band holds every
+/// block's records (`SCRATCH_RECORDS` a block, `SCRATCH_RECORD_WORDS` u64 each), then two job lists (`SCRATCH_LIST_WORDS`
+/// u64 a block each), then the guard floors (`SCRATCH_FLOORS` u32 a block), then the final pool's first list (one u32 a
+/// block).
+const SCRATCH_RECORDS: usize = 9;
+const SCRATCH_RECORD_WORDS: usize = 7;
+const SCRATCH_LIST_WORDS: usize = 4;
+const SCRATCH_FLOORS: usize = 17;
+/// `u64` words a block before the first job list, and before the floors.
+const SCRATCH_LISTS_AT: usize = SCRATCH_RECORDS * SCRATCH_RECORD_WORDS;
+const SCRATCH_FLOORS_AT: usize = SCRATCH_LISTS_AT + 2 * SCRATCH_LIST_WORDS;
+/// `u64` words of scratch per block: 640 bytes.
+const BC6H_SCRATCH_WORDS: usize = SCRATCH_FLOORS_AT + SCRATCH_FLOORS.div_ceil(2);
+
+/// Test only. The first scratch word of record `record` of the band's block `block` (both in kernel order). Records 0 to 7
+/// are the chosen seeds, least error first; the last one is the block's state after the pick.
+#[cfg(feature = "test-hooks")]
+fn scratch_record(block: usize, record: usize) -> usize {
+    SCRATCH_RECORD_WORDS * (SCRATCH_RECORDS * block + record)
+}
 
 /// The item bits the kernel reads on a route: the sweeps and the re-pick (0x18 on the value route, 0x1A on the peak route).
 /// A call whose items hold none of them gets no scratch and only probes its blocks.
@@ -457,8 +474,7 @@ pub fn bc6h_refine_band_final_jobs_on(
 ) -> Vec<Bc6hFinalJob> {
     let (order, scratch) = recorded_scratch(rgba_f16, width, out, refine, items, target);
     let n = order.len();
-    // kernel.ispc: 63 + 4 + 4 words a block of records and lists, 17 f32 a block of floors, then one u32 a block.
-    let at = (63 + 4 + 4) * 2 * n + 17 * n;
+    let at = (2 * SCRATCH_FLOORS_AT + SCRATCH_FLOORS) * n;
     let list = scratch
         .iter()
         .flat_map(|&w| [w as u32, (w >> 32) as u32])
@@ -466,7 +482,7 @@ pub fn bc6h_refine_band_final_jobs_on(
         .take(n);
     list.take_while(|&job| job != u32::MAX)
         .map(|block| {
-            let head = scratch[7 * (9 * block as usize + 8)];
+            let head = scratch[scratch_record(block as usize, SCRATCH_RECORDS - 1)];
             Bc6hFinalJob {
                 block: order[block as usize],
                 regions: if head as u8 >= 10 { 1 } else { 2 },
@@ -485,7 +501,7 @@ pub fn bc6h_refine_band_final_jobs_on(
 pub struct Bc6hStateError {
     pub base: u64,
     pub state: u64,
-    pub floors: [u32; 17],
+    pub floors: [u32; SCRATCH_FLOORS],
 }
 
 /// Test only. `bc6h_refine_band_probe_on`, returning each block's `Bc6hStateError` in raster order (record 0's error
@@ -503,13 +519,15 @@ pub fn bc6h_refine_band_state_errors_on(
     let n = order.len();
     let mut errors = vec![Bc6hStateError::default(); n];
     if !scratch.is_empty() {
-        // kernel.ispc: the floors follow the records and the two lists, 71 words a block.
+        // A record's sixth word is its error.
         let words = |w: usize| (scratch[w / 2] >> (32 * (w % 2))) as u32;
         for (kb, &raster) in order.iter().enumerate() {
             errors[raster as usize] = Bc6hStateError {
-                base: scratch[7 * (9 * kb) + 5],
-                state: scratch[7 * (9 * kb + 8) + 5],
-                floors: std::array::from_fn(|i| words(2 * 71 * n + 17 * kb + i)),
+                base: scratch[scratch_record(kb, 0) + 5],
+                state: scratch[scratch_record(kb, SCRATCH_RECORDS - 1) + 5],
+                floors: std::array::from_fn(|i| {
+                    words(2 * SCRATCH_FLOORS_AT * n + SCRATCH_FLOORS * kb + i)
+                }),
             };
         }
     }
@@ -542,13 +560,13 @@ pub fn bc6h_refine_band_jobs_on(
     target: IspcTarget,
 ) -> Vec<Bc6hPolishJob> {
     let (order, scratch) = recorded_scratch(rgba_f16, width, out, refine, items, target);
-    // kernel.ispc BC6R_REC: 9 records of 7 words per block, then the first list, 8 u32 per block.
-    let list = scratch.iter().skip(63 * order.len()).take(4 * order.len());
+    let list = (scratch.iter().skip(SCRATCH_LISTS_AT * order.len()))
+        .take(SCRATCH_LIST_WORDS * order.len());
     list.flat_map(|&w| [w as u32, (w >> 32) as u32])
         .take_while(|&job| job != u32::MAX)
         .map(|job| {
             let (block, rank) = (job as usize / 8, job as usize % 8);
-            let head = scratch[7 * (9 * block + rank)];
+            let head = scratch[scratch_record(block, rank)];
             Bc6hPolishJob {
                 block: order[block],
                 rank: rank as u8,

@@ -13,6 +13,7 @@ use sdc_gui::model::cs_pbr::Statics;
 use sdc_gui::model::pbr_export::{export_asks, json_entries};
 use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::*;
+use sdc_gui::model::slot_paths::HungDisk;
 use sdc_gui::model::{hot_calls, AppModel, Hot};
 use sdc_gui::pgp::writer::document;
 use sdc_gui::sets_doc::TxstMap;
@@ -276,19 +277,23 @@ fn a_linked_slot_follows_an_input_alias_and_a_set_rename() {
     let pack = pack_of(&m, PLATE);
     pick(&mut m, HELM, 6, &pack);
     pick(&mut m, HELM, 7, FUZZ);
-    let check = |m: &AppModel, when: &str| {
+    let mut runs = 0;
+    let mut check = |m: &mut AppModel, when: &str| {
         let id = holder(m);
         follows(m, HELM, 6, &pack_of(m, &id), &format!("{when} ({id})"));
         follows(m, HELM, 7, FUZZ, when);
+        runs += 1;
+        let out = d.path().join(format!("out/{runs}"));
+        exported_to(m, out, &[(6, "plate_ao"), (7, "plate_f")], when);
     };
-    check(&m, "picked");
+    check(&mut m, "picked");
     m.rename_set(PLATE, "textures/armor/shield").unwrap();
     settle(&mut m);
     assert_eq!(holder(&m), "textures/armor/shield");
-    check(&m, "the set renamed");
+    check(&mut m, "the set renamed");
     m.undo();
     settle(&mut m);
-    check(&m, "undone");
+    check(&mut m, "undone");
     let read_as = |m: &mut AppModel, set: &str, name: &str, tails: &[&str]| {
         let to = |t: &&str| (format!("{set}{t}.png"), format!("{name}{t}.png"));
         let names: Vec<(String, String)> = tails.iter().map(to).collect();
@@ -300,17 +305,17 @@ fn a_linked_slot_follows_an_input_alias_and_a_set_rename() {
     const SHIELD: &str = "textures/armor/shield";
     let keys = read_as(&mut m, PLATE, SHIELD, &["", "_roughness", "_ao", "_f"]);
     assert_eq!(holder(&m), SHIELD);
-    check(&m, "read under another name");
+    check(&mut m, "read under another name");
     m.undo();
     settle(&mut m);
-    check(&m, "undone");
+    check(&mut m, "undone");
     m.redo();
     settle(&mut m);
-    check(&m, "redone");
+    check(&mut m, "redone");
     assert!(m.clear_input_alias(&keys), "{}", m.status_line);
     settle(&mut m);
     assert_eq!(holder(&m), PLATE);
-    check(&m, "the aliases removed");
+    check(&mut m, "the aliases removed");
 }
 
 /// A file moved into another set, then shared with a third, is written where its set and its first PBR user say.
@@ -359,8 +364,16 @@ fn a_linked_slot_follows_an_output_name_a_mapping_and_a_recipe() {
     let pack = pack_of(&m, STEEL);
     pick(&mut m, HELM, 8, &pack);
     let named = game(&m, &pack_of(&m, STEEL));
+    let from = [(8, "steel_ao")];
+    exported_to(&mut m, d.path().join("out/named"), &from, "named");
     m.clear_output_name(STEEL);
     settle(&mut m);
+    exported_to(
+        &mut m,
+        d.path().join("out/plain"),
+        &from,
+        "the name cleared",
+    );
     let plain = game(&m, &pack_of(&m, STEEL));
     assert_ne!(named, plain, "premise");
     follows(&m, HELM, 8, &pack_of(&m, STEEL), "the name cleared");
@@ -404,6 +417,11 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
         ],
     );
     pick(&mut m, HELM, 8, pack);
+    let from = [(8, "lender_ao")];
+    let written = |m: &mut AppModel, when: &str| {
+        let out = d.path().join(format!("out/{when}"));
+        assert_eq!(exported_to(m, out, &from, when)[0], game(m, pack), "{when}");
+    };
     let before = game(&m, pack);
     assert_eq!(before, r"textures\pbr\b\one_rmaos.dds", "premise");
     m.move_to_group(&[first.into(), two.into()], GroupTarget::New("Kit".into()))
@@ -412,14 +430,17 @@ fn grouping_that_changes_the_first_user_moves_the_file_and_the_slot() {
     assert_eq!(m.pick_waits(), None, "no output waits for a plan");
     assert_eq!(game(&m, pack), r"textures\pbr\c\two_rmaos.dds");
     follows(&m, HELM, 8, pack, "grouped");
+    written(&mut m, "grouped");
     m.ungroup("Kit").unwrap();
     settle(&mut m);
     assert_eq!(game(&m, pack), before);
     follows(&m, HELM, 8, pack, "ungrouped");
+    written(&mut m, "ungrouped");
     assert!(m.reorder_set(two, 0));
     settle(&mut m);
     assert_eq!(game(&m, pack), r"textures\pbr\c\two_rmaos.dds");
     follows(&m, HELM, 8, pack, "the second user moved up");
+    written(&mut m, "a new order");
 }
 
 /// An edit that asked for no plan can leave the plan out of date with none running. A slot write is refused then, and
@@ -487,7 +508,12 @@ fn a_path_typed_while_a_plan_runs_is_written_once_it_has_landed() {
     let mut st = SlotCmdState::default();
     for n in [7, 8] {
         let set = STEEL.to_string();
-        slot_commands::run(&mut m, &mut st, MenuAction::SlotPath { set, n });
+        slot_commands::run(
+            &mut m,
+            &mut st,
+            &mut Default::default(),
+            MenuAction::SlotPath { set, n },
+        );
     }
     m.hold_plan_results = true;
     m.set_json_value(PLATE, "rename", Some(json!("stone")));
@@ -554,7 +580,12 @@ fn waiting(dir: &Path) -> SlotWindow {
     let mut m = eye(dir);
     let mut st = SlotCmdState::default();
     let set = STEEL.to_string();
-    slot_commands::run(&mut m, &mut st, MenuAction::SlotPath { set, n: 8 });
+    slot_commands::run(
+        &mut m,
+        &mut st,
+        &mut Default::default(),
+        MenuAction::SlotPath { set, n: 8 },
+    );
     m.hold_plan_results = true;
     m.set_json_value(PLATE, "rename", Some(json!("stone")));
     let mut h = slot_window(m, st);
@@ -606,7 +637,12 @@ fn two_waiting_paths_are_both_written() {
     let mut h = waiting(d.path());
     let (m, st) = h.state_mut();
     let set = STEEL.to_string();
-    slot_commands::run(m, st, MenuAction::SlotPath { set, n: 7 });
+    slot_commands::run(
+        m,
+        st,
+        &mut Default::default(),
+        MenuAction::SlotPath { set, n: 7 },
+    );
     h.run();
     apply_path(&mut h, 7, RIGHT);
     land(&mut h.state_mut().0);
@@ -1978,6 +2014,182 @@ fn one_look_runs_at_a_time_and_an_old_answer_is_dropped() {
     assert_eq!(waiting, gates(&m, ASKS), "a frame that waits costs no more");
 }
 
+/// Where `PLATE`'s normal is not. By name it comes before `WRONG`.
+const PLATE_WRONG: &str = r"textures\armor\plate_n.dds";
+
+/// `eye` with a wrong path in a slot of PLATE and of STEEL, and a scan with two mods in a folder each, `hangs` and
+/// `other`, that got those files since. Returns the folder with the two.
+fn on_two_disks(dir: &Path) -> (AppModel, tempfile::TempDir) {
+    let mut m = eye(dir);
+    let mods = tempfile::tempdir().unwrap();
+    let [one, two] = ["hangs/One", "other/Two"].map(|f| mods.path().join(f));
+    for (folder, path) in [(&one, PLATE_WRONG), (&two, WRONG)] {
+        let file = folder.join(path.replace('\\', "/"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"theirs").unwrap();
+    }
+    type_path(&mut m, PLATE, 8, PLATE_WRONG);
+    type_path(&mut m, STEEL, 8, WRONG);
+    let scanned = [
+        ("textures/x.dds", &*one, false),
+        ("textures/y.dds", &*two, false),
+    ];
+    store_scan(&mut m, dir, true, &scanned);
+    assert_eq!(says(&m), [""; 0], "premise: two mods have the files");
+    (m, mods)
+}
+
+/// Note RL11: the disk with PLATE's file hangs, or the one with the MO2 instance too. STEEL's file is on another, so an
+/// export of STEEL goes on, and the next one as well, for which every path is looked up again. PLATE and the whole project
+/// wait until the disk answers.
+#[test]
+fn a_disk_that_hangs_holds_up_only_the_sets_that_need_it() {
+    for with_mo2 in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, mods) = on_two_disks(d.path());
+        let hangs = mods.path().join("hangs");
+        if with_mo2 {
+            m.settings.meshes = mo2(&hangs.join("mo2"), "");
+            settle(&mut m);
+        }
+        let key = |m: &AppModel, set: &str| view(m, set).key;
+        let looking = Err(LOOKING.to_string());
+        let hung = HungDisk::at(&hangs);
+        m.replan();
+        plan_lands(&mut m);
+        m.poll();
+        hung.reached();
+        for round in ["first", "after an export"] {
+            m.export_sets([key(&m, STEEL)].into(), "Export set".into());
+            until(&mut m, round, |m| m.review_gate().is_ok());
+            m.export_from_review();
+            assert!(m.export.running.is_some(), "{round}: {}", m.status_line);
+            until(&mut m, "the export's end", |m| m.export.running.is_none());
+            m.poll();
+            m.export_sets([key(&m, PLATE)].into(), "Export set".into());
+            assert_eq!(m.review_gate(), looking, "{round}: its own file");
+            m.close_review();
+            m.poll();
+            m.open_review();
+            assert_eq!(m.review_gate(), looking, "{round}: the whole project");
+            m.close_review();
+            m.poll();
+        }
+        drop(hung);
+        settle(&mut m);
+        assert_eq!(says(&m), [""; 0]);
+        m.open_review();
+        assert_ne!(m.review_gate(), looking);
+    }
+}
+
+/// Note RL11: the disk with MO2's mods hangs before it says which of them are there. The game's folder and `overwrite`,
+/// which no scan has seen, are on others and have the file.
+#[test]
+fn mods_that_hang_hold_up_no_other_folder_of_the_instance() {
+    for place in ["Game/Data", "overwrite"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = eye(d.path());
+        type_path(&mut m, STEEL, 8, WRONG);
+        store_scan(&mut m, d.path(), true, &[]);
+        assert_eq!(asked_rows(&m).len(), 1, "premise");
+        let inst = d.path().join("mo2");
+        let settings = mo2(&inst, "+Slow\n");
+        std::fs::create_dir(inst.join("mods/Slow")).unwrap();
+        let file = inst.join(place).join(WRONG.replace('\\', "/"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"theirs").unwrap();
+        let hung = HungDisk::at(&inst.join("mods"));
+        m.settings.meshes = settings;
+        m.poll();
+        hung.reached();
+        until(&mut m, place, |m| {
+            m.review_gate() != Err(LOOKING.to_string())
+        });
+        assert_eq!(asked_rows(&m), [""; 0], "{place}");
+        drop(hung);
+        settle(&mut m);
+        assert_eq!(asked_rows(&m), [""; 0], "{place}");
+    }
+}
+
+/// Note PX48: a path no scan speaks of is no question, and the command has a note about it. That one is waited for too.
+#[test]
+fn a_look_for_a_note_is_waited_for() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, mods) = (eye(d.path()), tempfile::tempdir().unwrap());
+    type_path(&mut m, STEEL, 8, WRONG);
+    let listed = mods.path().join("One");
+    std::fs::create_dir(&listed).unwrap();
+    store_scan(
+        &mut m,
+        d.path(),
+        false,
+        &[("textures/x.dds", &listed, false)],
+    );
+    assert_eq!(says(&m), [unchecked()], "premise");
+    let hung = HungDisk::at(mods.path());
+    m.replan();
+    plan_lands(&mut m);
+    m.poll();
+    hung.reached();
+    assert!(!m.settled());
+    drop(hung);
+    until(&mut m, "the note's answer", |m| m.settled());
+    assert_eq!(says(&m), [unchecked()]);
+}
+
+/// A frame that waits for an answer builds no request: that reads the project's folders, however many frames pass.
+#[test]
+fn a_frame_that_waits_for_a_look_builds_no_request() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _file, mods) = found_since(d.path());
+    let five_polls = |m: &mut AppModel| {
+        let read = root_reads();
+        for _ in 0..5 {
+            m.poll();
+        }
+        let now = root_reads();
+        (now.0 - read.0, now.1 - read.1)
+    };
+    let hung = HungDisk::at(mods.path());
+    m.replan();
+    plan_lands(&mut m);
+    m.poll();
+    hung.reached();
+    let waiting = five_polls(&mut m);
+    drop(hung);
+    settle(&mut m);
+    let settled = five_polls(&mut m);
+    assert_eq!((waiting, settled), ((0, 0), (0, 0)));
+}
+
+/// An answer about a path is void once another path took its place, also when the first one comes back: the file is gone
+/// by then. No plan runs in between.
+#[test]
+fn a_path_that_comes_back_is_looked_up_again() {
+    for undone in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, _mods) = found_since(d.path());
+        let (looks, plans) = (m.slot_looks(), m.generation());
+        m.hold_slot_look = true;
+        let kit = SlotCommand::Path(r"textures\kit\steel_rmaos.dds".into());
+        m.set_slot_command(STEEL, 8, kit).unwrap();
+        until(&mut m, "the look starts", |m| m.slot_looks() > looks);
+        std::fs::remove_file(&file).unwrap();
+        if undone {
+            m.undo();
+        } else {
+            m.set_slot_command(STEEL, 8, SlotCommand::Path(WRONG.into()))
+                .unwrap();
+        }
+        m.hold_slot_look = false;
+        settle(&mut m);
+        assert_eq!(m.generation() == plans, !undone, "premise: {undone}");
+        assert_eq!(asked_rows(&m).len(), 1, "undone: {undone}");
+    }
+}
+
 /// Note PX48: `sdc export` waits for a look that is due, also before a frame has started it. Catches a wait for the running
 /// one alone.
 #[test]
@@ -2107,6 +2319,38 @@ fn an_entry_that_is_held_already_asks_nothing() {
     assert_eq!(asked_rows(&m).len(), 1);
 }
 
+/// Note PY7: `B`'s own recipe is refused, so its entry is left out for sure and asks nothing. `E` borrows that file, and an
+/// export without `B` would take the file of an earlier one: `E` asks. Both keep their row.
+#[test]
+fn a_refused_recipe_takes_the_question_from_its_own_set_alone() {
+    use crate::slot_links::{B, E};
+    const PATH: &str = r"textures\kit\helm_f.dds";
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+    let sets = [
+        ("textures/s/cape", &["", "_n", "_roughness"][..], ""),
+        ("textures/s/other", &["", "_n"][..], ""),
+        ("textures/s/stone", &["_roughness"][..], ""),
+        (B, &[][..], "share = [\"textures/s/stone_roughness.png\"]"),
+        (
+            E,
+            &["", "_n"][..],
+            &format!("[sets.borrow]\nslot6 = \"{B}\""),
+        ),
+        (HELM, &["", "_f"][..], ""),
+    ];
+    let mut m = cape_project(d.path(), &sets);
+    for set in [B, E] {
+        type_path(&mut m, set, 8, PATH);
+    }
+    store_scan(&mut m, d.path(), true, &[]);
+    assert_eq!(no_file_rows(&m).len(), 2, "{:?}", says(&m));
+    let asks = export_asks(&m).into_iter();
+    let asks = asks.filter(|a| a.text.contains("PGPatcher skips"));
+    assert_eq!(asks.map(|a| a.set_id).collect::<Vec<_>>(), [E]);
+}
+
 /// The rows, the asks and the gate say the same at every step of an edit, its fast plan included.
 #[test]
 fn the_row_and_the_question_agree_while_an_edit_lands() {
@@ -2226,6 +2470,112 @@ fn an_unreadable_export_record_proves_nothing_missing() {
     std::fs::create_dir_all(m.export_root().join("_sdc/manifest.jsonl")).unwrap();
     scan(&mut m, d.path(), true, &[]);
     assert_eq!((asked_rows(&m).len(), says(&m)), (0, vec![unchecked()]));
+}
+
+/// A project opened inside `textures` records the files it writes beside its output root by their full path. With the
+/// export folder below another folder named `textures`, that path says nothing about the folders above the export: a file
+/// there is not in the game, in whatever spelling the export folder is chosen by now.
+#[test]
+fn a_file_above_the_export_folder_answers_no_slot_path() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mod/textures/armor");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut m = cape_project(&root, &[("steel", PARTS, "")]);
+    let out = d.path().join("textures/work/out");
+    m.set_export_folder(out.clone());
+    settle(&mut m);
+    let (_, notes) = export(&mut m);
+    assert!(
+        out.join("textures/pbr/steel_rmaos.dds").is_file(),
+        "{notes}"
+    );
+    let record = engine::manifest::Manifest::at(&out.join("textures/armor"));
+    let record = record.read().unwrap();
+    let whole = |e: &engine::manifest::ManifestEntry| Path::new(&e.output).is_absolute();
+    assert!(record.values().any(whole), "premise: {record:?}");
+
+    let above = d.path().join(WRONG.replace('\\', "/"));
+    std::fs::create_dir_all(above.parent().unwrap()).unwrap();
+    std::fs::write(above, b"no mod's").unwrap();
+    type_path(&mut m, "steel", 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    assert_eq!(no_file_rows(&m).len(), 1, "{:?}", says(&m));
+    m.set_export_folder(d.path().join("TEXTURES/Work/out"));
+    settle(&mut m);
+    assert_eq!(no_file_rows(&m).len(), 1, "spelled otherwise");
+}
+
+/// The files of `a_file_above_the_export_folder_answers_no_slot_path`, with a target mod that ships one of them.
+#[test]
+fn a_file_written_beside_the_output_root_is_listed_as_replaced() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mod/textures/armor");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut m = cape_project(&root, &[("steel", PARTS, "")]);
+    let theirs = "textures/pbr/steel_rmaos.dds";
+    let target = d.path().join("target");
+    std::fs::create_dir_all(target.join("textures/pbr")).unwrap();
+    std::fs::write(target.join(theirs), b"theirs").unwrap();
+    m.set_target_mod(Some(target)).unwrap();
+    until(&mut m, "the target mod", |m| m.target().is_some());
+    for out in ["out", "textures/work/out", "TEXTURES/Work/two"] {
+        let out = d.path().join(out);
+        m.set_export_folder(out.clone());
+        settle(&mut m);
+        let (_, notes) = export(&mut m);
+        assert!(out.join(theirs).is_file(), "{notes}");
+        assert_eq!(m.target_replaces(&view(&m, "steel")), [theirs], "{out:?}");
+    }
+}
+
+/// The export folder is a mod of the MO2 instance too, under another spelling: with the other case, through a junction, or as
+/// the mod's own `textures` folder. The project's file there is not another mod's, so the path is offered the file it means.
+/// A file in another mod, and one in a mod that differs from the export folder in `\u{3c3}` alone, still is.
+#[test]
+fn the_export_folder_as_a_mod_under_another_name_is_no_other_mod() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = eye(d.path());
+    type_path(&mut m, STEEL, 8, WRONG);
+    store_scan(&mut m, d.path(), true, &[]);
+    let inst = d.path().join("mo2");
+    m.settings.meshes = mo2(&inst, "+Mine\u{3c3}\n+Mine\u{3c2}\n+Mine\n+Other\n");
+    let mods = inst.join("mods");
+    let at = |mod_name: &str| mods.join(mod_name).join(WRONG.replace('\\', "/"));
+    for name in ["Mine", "Other", "Mine\u{3c3}", "Mine\u{3c2}"] {
+        std::fs::create_dir_all(at(name).parent().unwrap()).unwrap();
+    }
+    let link = d.path().join("link");
+    crate::command_check::dir_link(&link, &mods);
+    let shown = |m: &AppModel| {
+        let hints = sdc_gui::model::slot_paths::path_hints(m);
+        hints
+            .get(STEEL)
+            .and_then(|s| s.get(&8))
+            .map(|h| h.state.clone())
+    };
+    let ours = Some(sdc_gui::model::slot_paths::PathState::Ours);
+    for export in [
+        mods.join("Mine"),
+        mods.join("MINE"),
+        inst.join("Mods/mine/Textures"),
+        link.join("Mine"),
+    ] {
+        let why = export.display().to_string();
+        std::fs::write(at("Mine"), b"written before").unwrap();
+        m.set_export_folder(export);
+        settle(&mut m);
+        assert_eq!(shown(&m), ours, "{why}");
+        std::fs::write(at("Other"), b"theirs").unwrap();
+        m.replan();
+        settle(&mut m);
+        assert_eq!(shown(&m), None, "{why}: another mod has it too");
+        std::fs::remove_file(at("Other")).unwrap();
+    }
+    std::fs::remove_file(at("Mine")).unwrap();
+    std::fs::write(at("Mine\u{3c2}"), b"theirs").unwrap();
+    m.set_export_folder(mods.join("Mine\u{3c3}"));
+    settle(&mut m);
+    assert_eq!(shown(&m), None, "two folders on this disk");
 }
 
 /// **Use {path}** goes by the slot and the project alone, so the click waits for no drive: a file put back at the path
@@ -2361,6 +2711,34 @@ fn a_warm_problems_frame_looks_no_set_up_for_its_slot_buttons() {
     assert_eq!(asks() - before, 0);
 }
 
+/// Exports to the empty folder `out`: the paths the entry of `HELM` has in `slots`, each with a part of the name of the
+/// texture it follows. The file is there, and the exports' record says it was made from that texture.
+#[track_caller]
+fn exported_to(
+    m: &mut AppModel,
+    out: std::path::PathBuf,
+    slots: &[(u8, &str)],
+    when: &str,
+) -> Vec<String> {
+    m.set_export_folder(out);
+    settle(m);
+    let (doc, notes) = export(m);
+    let doc = doc.unwrap_or_else(|| panic!("{when}: no JSON: {notes}"));
+    let record = engine::manifest::Manifest::at(&m.export_root());
+    let record = record.read().unwrap();
+    let path = |(n, from): &(u8, &str)| {
+        let slot = on_disk(m, &doc, r"armor\helm.dds", *n);
+        let made = record.values().find(|e| {
+            let at = e.output.replace('/', "\\");
+            at.eq_ignore_ascii_case(&slot)
+        });
+        let made = made.unwrap_or_else(|| panic!("{when}: no record of {slot}"));
+        assert!(made.raw.to_string().contains(from), "{when}: {}", made.raw);
+        slot
+    };
+    slots.iter().map(path).collect()
+}
+
 /// What an export really writes, after each way a followed file moves and each of its undos and redos: in an empty
 /// folder every time, the JSON's slot names a file that is there, and the exports' record says it was made from the
 /// followed texture.
@@ -2383,22 +2761,8 @@ fn every_move_exports_the_slot_and_the_file_to_one_place() {
     let mut runs = 0;
     let mut exported = |m: &mut AppModel, when: &str| {
         runs += 1;
-        m.set_export_folder(d.path().join(format!("out/{runs}")));
-        settle(m);
-        let (doc, notes) = export(m);
-        let doc = doc.unwrap_or_else(|| panic!("{when}: no JSON: {notes}"));
-        let record = engine::manifest::Manifest::at(&m.export_root());
-        let record = record.read().unwrap();
-        [(6, "plate_ao"), (7, "plate_f")].map(|(n, from)| {
-            let slot = on_disk(m, &doc, r"armor\helm.dds", n);
-            let made = record.values().find(|e| {
-                let at = e.output.replace('/', "\\");
-                at.eq_ignore_ascii_case(&slot)
-            });
-            let made = made.unwrap_or_else(|| panic!("{when}: no record of {slot}"));
-            assert!(made.raw.to_string().contains(from), "{when}: {}", made.raw);
-            slot
-        })
+        let out = d.path().join(format!("out/{runs}"));
+        exported_to(m, out, &[(6, "plate_ao"), (7, "plate_f")], when)
     };
     let moves: [Move; 7] = [
         ("Rename outputs", |m| {

@@ -1507,3 +1507,73 @@ pub fn turned(b: &[u8], block: usize, m: [f32; 9]) -> Vec<u8> {
     }
     b
 }
+
+/// A node, its interpolator and its keys.
+pub type Moved<'a> = (
+    &'a str,
+    nif::keys::TransformInterp,
+    Option<nif::keys::TransformKeys>,
+);
+
+/// An interpolator that leaves everything alone.
+pub const ALONE: nif::keys::TransformInterp = nif::keys::TransformInterp {
+    translation: [f32::MIN; 3],
+    rotation: [f32::MIN; 4],
+    scale: f32::MIN,
+    data: -1,
+};
+
+/// Root (0) with "Door" (1), which has the shape "Leaf" (2), and with "Post" (3). Each clip goes from 0 to 2 s and has
+/// an interpolator for each track and a block for its keys; all are listed by a manager on the root.
+pub fn moving(clips: &[(&str, Vec<Moved>)]) -> Vec<u8> {
+    use nif::keys::{encode_transform, encode_transform_interp, TransformInterp};
+    let mut n = Nif::new(100);
+    let names = ["Root", "Door", "Leaf", "Post"].map(|s| n.string(s));
+    let kind = n.string("NiTransformController");
+    // The manager comes last.
+    let blocks = |c: &(&str, Vec<Moved>)| {
+        let of = |t: &Moved| 1 + usize::from(t.2.is_some());
+        1 + c.1.iter().map(of).sum::<usize>()
+    };
+    let manager = match clips.len() {
+        0 => -1,
+        _ => 4 + clips.iter().map(blocks).sum::<usize>() as i32,
+    };
+    let av = |w: W| {
+        let w = w.u32(14).fs(&[0.0; 3]);
+        w.fs(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).f(1.0)
+    };
+    let kids = |w: W, kids: &[i32]| {
+        let w = w.i32(-1).u32(kids.len() as u32);
+        kids.iter().fold(w, |w, k| w.i32(*k)).u32(0).0
+    };
+    let root = W::default().i32(names[0]).u32(0).i32(manager);
+    n.block("NiNode", kids(av(root), &[1, 3]));
+    n.block("NiNode", kids(av(net(names[1])), &[2]));
+    n.block("BSTriShape", bstri_named(names[2], -1, -1));
+    n.block("NiNode", kids(av(net(names[3])), &[]));
+    let mut list = vec![];
+    for (name, tracks) in clips {
+        let name = n.string(name);
+        let mut w = W::default().i32(name).u32(tracks.len() as u32).u32(1);
+        for (node, own, keys) in tracks {
+            let keys = keys.as_ref().map(encode_transform);
+            let data = keys.map_or(own.data, |k| n.block("NiTransformData", k));
+            let own = encode_transform_interp(&TransformInterp { data, ..*own });
+            let interp = n.block("NiTransformInterpolator", own);
+            w = w.i32(interp).i32(-1).u8(0).i32(n.string(node)).i32(-1);
+            w = w.i32(kind).i32(-1).i32(-1);
+        }
+        let w = w.f(1.0).i32(-1).u32(2).f(1.0).f(0.0).f(2.0);
+        let w = w.i32(manager).i32(names[0]).u16(0);
+        list.push(n.block("NiControllerSequence", w.0));
+    }
+    if manager != -1 {
+        let w = W::default().u8(0).u32(list.len() as u32);
+        let w = list.iter().fold(w, |w, s| w.i32(*s)).i32(-1);
+        let at = n.block("NiControllerManager", ctrl_body(-1, 0x4C, 0, w));
+        assert_eq!(at, manager);
+    }
+    n.roots = vec![0];
+    n.bytes()
+}

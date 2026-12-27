@@ -1203,13 +1203,20 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
     support::write_undecided_pngs(tmp.path(), REVIEW_ROWS);
     let mut m =
         support::opened_as_the_app(support::mod_folder(tmp.path()), tmp.path().join("export"));
+    let undecided = m.undecided();
+    assert!(undecided >= REVIEW_ROWS);
     m.open_review();
     let mut h = app_harness::harness(m);
     app_harness::quiet(&mut h);
+    // Only the rows near the view are laid out (Note RZ2), so the heading tells that the list is whole.
     assert!(
-        h.query_all_by_label_contains("mystery_999.png").count() > 0,
-        "the last undecided row is not on screen, so the frame would not measure the rows"
+        h.query_all_by_role(Role::Link).any(|n| n
+            .accesskit_node()
+            .label()
+            .is_some_and(|l| l.starts_with("mystery_"))),
+        "no undecided row is on screen, so the frame would not measure the rows"
     );
+    h.get_by_label(&format!("Undecided ({undecided})"));
     let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups);
     let calls = five_frames(&mut h);
     let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups) - lookups;
@@ -1224,11 +1231,12 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
         "5 settled Review frames made {lookups} item lookups, budget {REVIEW_LOOKUPS}"
     );
 }
-// Measured 2026-12-20, 5 frames: 24389 calls in each; 25390 before the rows stopped collecting their decisions. The
-// ceiling sits 1.7 percent over the measurement so that the old count fails it, with the lookup count beside it.
-const REVIEW_FRAME_CALLS: u64 = 24_800;
-// Measured 2026-12-20: 15,190 lookups in 5 frames (about 3 per row, one of them the row's own); the three-lookup row made 10,000 more.
-const REVIEW_LOOKUPS: u64 = 15_300;
+// Measured 2026-12-26, 5 frames: 3661 calls in each; 24389 while every row was laid out. 3661 * 1.10 = 4028, rounded up
+// to two significant figures.
+const REVIEW_FRAME_CALLS: u64 = 4_100;
+// Measured 2026-12-26: 10,250 lookups in 5 frames, two per undecided texture and one per row laid out; 15,190 while every
+// row was. 10250 * 1.10 = 11275, rounded up to two significant figures.
+const REVIEW_LOOKUPS: u64 = 12_000;
 
 /// Items one settled Textures frame may visit in whole-list counts: the undecided link and the changed-on-disk row read
 /// the filter counts and a stored count, so they scan nothing.

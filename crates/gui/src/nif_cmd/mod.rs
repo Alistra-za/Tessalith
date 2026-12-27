@@ -1,7 +1,9 @@
 //! The NIF commands (`sdc nif`, Note KB): each walks its inputs, hands out one row per file and ends with a [`Done`].
 //! No egui and no `AppModel`: the hidden program runs them without a project.
 mod blocks;
+mod clips;
 mod collision;
+mod convert;
 mod dump;
 mod export;
 mod files;
@@ -15,12 +17,15 @@ mod set;
 mod sources;
 
 pub use blocks::{copy, new, node, order, remove, NodeRequest};
+pub use clips::{clips, set_clips};
 pub use collision::{collision, CollisionRequest};
+pub use convert::convert;
 pub use dump::dump;
 use engine::api::CancelToken;
 pub use export::export;
 use files::{collect, one, Input};
 use nif::edit::validate::validate;
+use nif::header::Header;
 use nif::model::read_model;
 pub use out::WriteTo;
 pub use render::{render, RenderRequest};
@@ -55,7 +60,10 @@ pub fn check(
     let mut errors = false;
     let mut done = each(inputs, recursive, lookup, cancel, row, |path, b| {
         let m = read_model(b).map_err(|e| e.to_string())?;
-        let findings = read::findings(b, &m, &validate(&m, None));
+        let mut said = validate(&m, None);
+        let h = Header::parse(b).map_err(|e| e.to_string())?;
+        said.extend(nif::edit::clips::check(&h, b, &m));
+        let findings = read::findings(b, &m, &said);
         errors |= findings.iter().any(|f| f.error);
         Ok(Row::Check { path, findings })
     })?;
@@ -131,6 +139,10 @@ impl Tally {
                 state: SetState::Refused(_),
                 ..
             }
+            | Row::Convert {
+                state: SetState::Refused(_),
+                ..
+            }
             | Row::Failed { .. } => self.0.failed += 1,
             Row::Set {
                 state: SetState::Kept(_),
@@ -141,6 +153,14 @@ impl Tally {
                 ..
             }
             | Row::Export {
+                state: SetState::Kept(_),
+                ..
+            }
+            | Row::Clips {
+                state: SetState::Kept(_),
+                ..
+            }
+            | Row::Convert {
                 state: SetState::Kept(_),
                 ..
             } => self.0.kept += 1,
