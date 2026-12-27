@@ -386,7 +386,26 @@ fn a_borrower_that_reads_z_directly_turns_the_default_back_to_bc7() {
     assert!(n.read_by_non_pbr);
 }
 
-/// A 3.6 project's record is the default BC7 `_n`: written anew once, then up to date. A chosen BC7 is not.
+/// The `_n` record as 3.6 wrote it: its `pbr_normal` arm and engine version.
+fn as_3_6_wrote(out: &Path) {
+    let m = out.join("_sdc/manifest.jsonl");
+    let text = std::fs::read_to_string(&m).unwrap();
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+            if v["profile"]["subtype"] == "pbr_normal" {
+                v["encode_version"] = "3.5.0".into();
+                v["engine_version"] = "3.6.0".into();
+            }
+            v.to_string()
+        })
+        .collect();
+    std::fs::write(&m, lines.join("\n") + "\n").unwrap();
+}
+
+/// A 3.6 project's default `_n` record is BC7: written anew once, then up to date. A chosen BC7 is up to date as it
+/// stands and is no older encode (Note SG3).
 #[test]
 fn a_default_bc7_normal_is_written_anew_once() {
     let d = tempfile::tempdir().unwrap();
@@ -402,12 +421,13 @@ fn a_default_bc7_normal_is_written_anew_once() {
         let plan = engine.plan(req, &sink(), &CancelToken::default()).unwrap();
         let s = engine.run(plan, &sink(), &CancelToken::default()).unwrap();
         assert_eq!(s.failed, 0, "{s:?}");
-        s.converted
+        (s.converted, s.kept_older_encode)
     };
     // The 3.6 default profile is today's chosen BC7.
     let old = ["file:**/iron_n.png.format=bc7"];
-    assert_eq!(run(&old), 2);
-    assert_eq!(run(&old), 0, "a chosen BC7 stays");
-    assert_eq!(run(&[]), 1, "the default is written anew");
-    assert_eq!(run(&[]), 0, "and is then up to date");
+    assert_eq!(run(&old), (2, 0));
+    as_3_6_wrote(&d.path().join("out"));
+    assert_eq!(run(&old), (0, 0), "a chosen BC7 from 3.6");
+    assert_eq!(run(&[]), (1, 0), "the default is written anew");
+    assert_eq!(run(&[]), (0, 0), "and is then up to date");
 }
