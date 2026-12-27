@@ -3773,6 +3773,44 @@ fn a_failed_save_at_close_gives_the_covered_form_back() {
     }
 }
 
+/// Note RN3: another folder opened after a **Save** at close that failed gets no form of the folder before.
+#[test]
+fn a_covered_form_does_not_follow_into_another_folder() {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(&d.path().join("one"));
+    support::decide_all(&mut m);
+    m.save().unwrap();
+    m.set_field("landscape/leaf.png", "format", serde_json::json!("rgba8"));
+    support::idle(&mut m);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let other = support::mod_folder(&d.path().join("two"));
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    h.state_mut().model.dialog = Some(Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: vec!["landscape/leaf.png".into()],
+        ..RenameDialog::default()
+    }));
+    h.run_steps(3);
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("# by hand\n{text}")).unwrap();
+    assert_eq!(cancels(&close_pass(&mut h, false)), 1, "held");
+    h.run_steps(2);
+    // The header has a Save too.
+    h.get_all_by_label("Save")
+        .find(|n| n.rect().center().y > 200.0)
+        .expect("the question's Save")
+        .click();
+    h.run_steps(3);
+    // A folder dropped on the window, then **Don't save**.
+    h.state_mut().model.resolve_open_unsaved(other, false);
+    h.run_steps(4);
+    assert_eq!(h.state().model.dialog, None);
+}
+
 /// Note RN3: a Rename or Pack form that a close question covers comes back, filled in, when the window is kept.
 #[test]
 fn keeping_the_window_brings_back_the_form_the_question_covered() {
@@ -3914,10 +3952,12 @@ fn a_scan_that_ends_under_the_nif_question_plans_nothing() {
         edit: 1,
     });
     h.run_steps(3);
+    let status = h.state().model.status_line.clone();
     // What a finished scan with new evidence does.
     h.state_mut().model.replan();
     support::idle(&mut h.state_mut().model);
     assert!(!h.state().model.unsaved(), "the edits stay dropped");
+    assert_eq!(h.state().model.status_line, status, "nothing is said of it");
     h.get_by_label("Keep open").click();
     h.run_steps(4);
     support::idle(&mut h.state_mut().model);

@@ -2254,6 +2254,7 @@ impl AppModel {
         self.next_step_pending = true;
         self.open_cancelled = false;
         // Whatever was pending for the previous folder no longer applies (spec §8).
+        self.displaced = None;
         self.after_export = None;
         self.pending_json = None;
         self.pending_cs = None;
@@ -2926,9 +2927,12 @@ impl AppModel {
             p.check();
         }
         self.refresh_banner();
-        // `plan_if_kept`: after Don't save nothing is planned until the window stays, which `window_kept` then does.
-        if self.toml_unusable() || self.plan_if_kept {
+        if self.toml_unusable() {
             return self.stop_planning();
+        }
+        // After Don't save nothing is planned until the window stays, which `window_kept` then does.
+        if self.plan_if_kept {
+            return;
         }
         let mut slot_paths = BTreeMap::new();
         let (Some(session), Some(mut req), Some(root)) = (
