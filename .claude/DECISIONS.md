@@ -26,7 +26,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RH, RG, KK, KL, KM, KN, KP, RA, KU, KW, RV
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RH, RF, RG, KI, RL, RP, RT, RQ, RY, KW, RS, RN, RZ, SK
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI
-- modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA, OF
+- modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA, OF, OI
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO, OF
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG, OF
@@ -574,13 +574,12 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - Failed origins keep their cache; the ASCII filter and `winners` as BE rules. [BE3, BE4, BE5]
 - `Store::winners()` and `Store::losers()` are two full reads, run on a worker thread from a read-only store; they replaced `winning_nifs`. [GC2]
 - Lock hover and the path pickers read lighting shapes only (`shader_kind = 1`) in a non-derived copy of an enabled origin; TruePBR shapes count. [BT7]
-- MO2 text files are read per line: a UTF-8 BOM is dropped, a valid UTF-8 line stays, any other line decodes as Latin-1. [DA1, CV25]
+- MO2 text files are read per line: a UTF-8 BOM is dropped, a valid UTF-8 line stays, any other line decodes as Windows-1252. [DA1, CV25, OI1]
 - One shared copy per string-table entry; shader properties decoded once; block type names shared per type; `Lighting.name`, `Effect.name` and `ExtraValue::Str` are `Arc<str>` and serialise as plain strings; `AvHead` decodes no name. [GA1, GB1, GB2, GB3, GB4, GB5]
 - One shape-row builder; one scan read for mesh votes, alpha and Tree_Anim. [GP7, GP11]
 - MATO lookup cuts the EDID the way the scan does. [GP2]
 - `sdc.exe` gets no modscan dependency; the GUI reads scan.db only through typed `modscan::store` queries. [GD3, CN59, IU1]
 - OPEN (NIF team): write-only modscan columns; scan store writes names once per row; PGPatcher `modrules.json` priority and JSON in BSAs are not read. [BE6, BQ14, BU, GA, CM]
-- OPEN (NIF team): non-UTF-8 lines decode as Latin-1, so an ANSI en dash or curly quote (0x80-0x9F) in a mod or plugin name becomes a control character; the `shortcut:` in `modscan/src/lib.rs` and `qtini.rs` asks for a Windows-1252 table. [GJ9]
 
 ### NIF crates: vfs
 
@@ -4835,3 +4834,7 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 - **SK4 A folder that is only on the way to the project's own exports is not source layout** (PX25). Anything else in it, a file included, makes it layout again. Open limit: the manifest lies under the output root, so a project whose paths this or PX25 changes starts a new one there; its old files are not listed under Old names (RF1), and only an Also export names them. `sdc convert` with Also ticks still reads the layout anew for each folder, so there the paths can still differ between phases and runs (not fixed: `convert` goes in 4.0, and the window and `sdc export` carry the PBR folder's layout).
 - **SK5 Which paths change.** Only for a project opened at or below a `textures` folder: (a) an export folder or Also location inside another `textures` folder below the opened one, which holds nothing else: a later export wrote `build\x.dds`, and now writes `build\textures\armor\x.dds` as the first did; (b) in the window, an Also folder named `textures` inside the project: the paths are those of `sdc export`, `...\textures\armor\x.dds` for `...\x.dds`. (c) in the window, a `textures` folder that lay in the project before and is now its saved export or Also folder is no longer read as layout: with `armor\textures` the saved export folder and Also on elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The window's sources are what they were (PX25). Old names is to list the old files (D12).
 - Tests: `engine` tests `inventory`, `export_layout` and `manifest::`; `it export_mode::`.
+
+## Note OI - Game text files are Windows-1252 (builder, 2026-12-27)
+
+- **OI1** A line of an MO2 or game text file, or a `@ByteArray` value of `ModOrganizer.ini`, that is not UTF-8 decodes as Windows-1252 (`nif::text::lossy`), not Latin-1 as DA1 and CV25 say.

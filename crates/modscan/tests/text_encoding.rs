@@ -31,6 +31,19 @@ fn modlist_decodes_each_line_on_its_own() {
 }
 
 #[test]
+fn an_ansi_line_is_read_as_windows_1252() {
+    let d = instance_fixture("");
+    std::fs::create_dir_all(d.path().join("mods/it\u{2019}s 5\u{20ac}")).unwrap();
+    std::fs::create_dir_all(d.path().join("mods/na\u{ef}ve")).unwrap();
+    put_modlist(d.path(), b"+it\x92s 5\x80\n+na\xC3\xAFve\n");
+    let inst = Instance::load(d.path(), None).unwrap();
+    let (o, missing) = loose_origins(&inst).unwrap();
+    assert!(missing.is_empty(), "{missing:?}");
+    assert!(o.iter().any(|x| x.name == "it\u{2019}s 5\u{20ac}"));
+    assert!(o.iter().any(|x| x.name == "na\u{ef}ve"));
+}
+
+#[test]
 fn modorganizer_ini_with_a_bom_loads() {
     let d = instance_fixture("+A\n");
     let p = d.path().join("ModOrganizer.ini");

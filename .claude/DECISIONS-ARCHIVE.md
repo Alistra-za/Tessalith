@@ -1359,6 +1359,12 @@ ARCHIVED (wording before the edit; superseded in part by Note RT1, 2026-12-26)
 ARCHIVED (wording before the removal; the method had no caller and was taken out, 2026-12-27)
 - `Store::nifs_using_canonical_texture(slot, path, limit)` returns the same `MatchRow`s as `nifs_using_texture` for every raw spelling of one canonical texture path, through the `path.p = ?` index (a test pins the plan). It is a method, not a new `TexKey` variant, because the GUI matches `TexKey` exhaustively. [CK, CK1, CK2]
 
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- MO2 text files are read per line: a UTF-8 BOM is dropped, a valid UTF-8 line stays, any other line decodes as Latin-1. [DA1, CV25]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- OPEN (NIF team): non-UTF-8 lines decode as Latin-1, so an ANSI en dash or curly quote (0x80-0x9F) in a mod or plugin name becomes a control character; the `shortcut:` in `modscan/src/lib.rs` and `qtini.rs` asks for a Windows-1252 table. [GJ9]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
