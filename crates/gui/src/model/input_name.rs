@@ -495,6 +495,12 @@ impl AppModel {
             }
         }
         self.map_scope(move_key);
+        // FC13: a set made by a drop under a filter stays shown under its new id.
+        for id in self.new_sets.iter_mut().flat_map(|(_, ids)| ids) {
+            if let Some(to) = to_of(id) {
+                *id = to.to_string();
+            }
+        }
         self.pending_diffuse = std::mem::take(&mut self.pending_diffuse)
             .into_iter()
             .map(|id| to_of(&id).map_or(id, str::to_string))
