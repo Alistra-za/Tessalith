@@ -358,15 +358,26 @@ fn strip_root(s: &str, root: &str) -> Option<String> {
     Some(rest.trim_start_matches('/').to_string())
 }
 
-fn relativise(v: &mut Value, root: &str) {
+/// The two ways `root` begins a path inside an engine message, which holds it as spelled.
+fn inside(root: &Path) -> [String; 2] {
+    let root = root.to_string_lossy();
+    [root.replace('\\', "/") + "/", format!("{root}\\")]
+}
+
+fn relativise(v: &mut Value, root: &str, inside: &[String; 2]) {
     match v {
         Value::String(s) => {
             if let Some(r) = strip_root(s, root) {
                 *s = r;
             }
+            for prefix in inside {
+                if s.contains(prefix.as_str()) {
+                    *s = s.replace(prefix.as_str(), "");
+                }
+            }
         }
-        Value::Array(a) => a.iter_mut().for_each(|x| relativise(x, root)),
-        Value::Object(m) => m.values_mut().for_each(|x| relativise(x, root)),
+        Value::Array(a) => a.iter_mut().for_each(|x| relativise(x, root, inside)),
+        Value::Object(m) => m.values_mut().for_each(|x| relativise(x, root, inside)),
         _ => {}
     }
 }
@@ -375,6 +386,7 @@ fn relativise(v: &mut Value, root: &str) {
 /// output of `inspect` does not depend on the temp folder it happened to use.
 struct RelativeRoot {
     root: String,
+    inside: [String; 2],
     inner: Arc<dyn EventSink>,
 }
 
@@ -383,7 +395,7 @@ impl EventSink for RelativeRoot {
         let rewritten = serde_json::to_value(ev)
             .ok()
             .map(|mut v| {
-                relativise(&mut v, &self.root);
+                relativise(&mut v, &self.root, &self.inside);
                 v
             })
             .and_then(|v| serde_json::from_value::<EngineEvent>(v).ok());
@@ -621,6 +633,7 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
     let events = Arc::new(VecSink::default());
     let sink = RelativeRoot {
         root: root.to_string_lossy().replace('\\', "/").to_lowercase(),
+        inside: inside(root),
         inner: inspect_inner(json, &events, std::io::stdout()),
     };
     let mut sinks: Vec<Arc<dyn EventSink>> = vec![Arc::new(sink)];
@@ -1505,6 +1518,7 @@ mod tests {
         let feed = |inner: Arc<dyn EventSink>| {
             let sink = RelativeRoot {
                 root: root.clone(),
+                inside: inside(&dir.path().join("out")),
                 inner,
             };
             events.iter().for_each(|e| sink.emit(e));

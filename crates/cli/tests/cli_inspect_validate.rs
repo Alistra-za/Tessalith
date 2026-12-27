@@ -527,6 +527,50 @@ fn inspect_json_is_deterministic_and_relative_to_the_mapped_root() {
     );
 }
 
+/// The engine names a whole output path in the middle of its reason for a double output.
+#[test]
+fn inspect_json_and_verbose_never_show_the_temp_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["x.png", "x_rough.png", "x_ao.png", "x_ao.tga"] {
+        ImageBuffer::from_fn(8, 8, |_, _| Rgb([90u8; 3]))
+            .save(dir.join(f))
+            .unwrap();
+    }
+    let rule = "[[rules]]\nmatch = { glob = \"**/x_ao.*\" }\nsubtype = \"diffuse\"\n";
+    std::fs::write(dir.join("sdc.toml"), rule).unwrap();
+    for flag in ["--json", "--verbose"] {
+        let run = || {
+            let tmp = tempfile::tempdir().unwrap();
+            let o = sdc()
+                .env("TMP", tmp.path())
+                .env("TEMP", tmp.path())
+                .args(["inspect", flag])
+                .arg(&dir)
+                .output()
+                .unwrap();
+            let out = text(&o.stdout)
+                .lines()
+                .map(|l| match serde_json::from_str::<serde_json::Value>(l) {
+                    Ok(mut v) => {
+                        v["ts"].take();
+                        v["batch"].take();
+                        v.to_string()
+                    }
+                    Err(_) => l.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("{out}\n{}", text(&o.stderr))
+        };
+        let (a, b) = (run(), run());
+        assert!(a.contains("two outputs map to one path (x_ao.dds "), "{a}");
+        assert!(!a.contains("sdc-inspect-"), "{a}");
+        assert_eq!(a, b, "{flag}");
+    }
+}
+
 #[test]
 fn inspect_exits_1_when_an_input_cannot_be_read() {
     let d = tempfile::tempdir().unwrap();

@@ -249,6 +249,7 @@
 - Fixed: a long output path without spaces made the set editor wider than its column. It is now cut, with the whole path on hover.
 - Fixed: the window was slow with hundreds of textures in one set, and Review with many undecided textures.
 - Fixed: a screen reader called the reset buttons of **Format** and **Texture type** only "↺". They now have names.
+- Fixed: `sdc inspect --json` and `--verbose` showed a temporary folder, and with it your user name, in the reason for two files writing one output.
 
 ## 3.6.0
 
