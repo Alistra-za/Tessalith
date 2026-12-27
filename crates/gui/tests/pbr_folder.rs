@@ -1768,14 +1768,14 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
             "textures/a/n2",
         ];
         let mut files = vec![];
-        for i in 0..4 {
+        for (i, id) in ids.iter().enumerate() {
             if roll(4) == 0 {
                 continue;
             }
             let base = bases[roll(bases.len() as u64) as usize];
             let one = roll(4) == 0;
             for t in tails(i).iter().skip(usize::from(one)) {
-                files.push((format!("{}{t}.png", ids[i]), format!("{base}{t}.png")));
+                files.push((format!("{id}{t}.png"), format!("{base}{t}.png")));
             }
         }
         files.retain(|(a, b)| a != b);

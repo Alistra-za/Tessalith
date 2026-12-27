@@ -10,6 +10,7 @@ use super::txst_map::record_entries;
 use super::{AppModel, Dialog};
 use crate::pgp::prefix::{check_file_name, prefix_of, strip_lead};
 use crate::project::{keys_of, without_ext, AliasEdit};
+use crate::sets_doc::SetMoves;
 use engine::discover::{canonicalise_outputs, read_as_name, InputFile, InputKind};
 use engine::sets::{fold_id, OutputKey};
 use regex::Regex;
@@ -929,7 +930,7 @@ impl AppModel {
         &mut self,
         retargets: Vec<(String, String)>,
         left: &mut Vec<(String, String)>,
-    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+    ) -> (SetMoves, SetMoves) {
         let moving = self.split_kept_entries(retargets.clone());
         left.extend(retargets.into_iter().filter(|p| !moving.contains(p)));
         let moves = self.id_moves(&moving);
