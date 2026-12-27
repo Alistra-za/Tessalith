@@ -654,7 +654,9 @@ fn head(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, view: View) {
             } else {
                 ui.weak(format!("Outputs named {n}"));
             }
-            clear_name = ui.small_button("Clear").clicked();
+            let off = model.sets_read_only_reason();
+            let b = ui.add_enabled(off.is_none(), egui::Button::new("Clear").small());
+            clear_name = super::off_hover(b, off.as_deref()).clicked();
         });
     }
     if clear_name {

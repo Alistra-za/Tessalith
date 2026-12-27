@@ -198,3 +198,64 @@ fn the_set_selection_survives_a_plan_and_drops_sets_that_are_gone() {
     assert_eq!(m.selected_sets(), keys[0..=1].to_vec());
     assert_eq!(m.selection, Selection::Set(keys[1].clone()));
 }
+
+/// One bulk view builds the set lookup once, the kind that left after a plan included (backlog L104).
+#[test]
+fn a_bulk_view_over_sets_builds_the_set_lookup_once() {
+    use sdc_gui::model::sets::SlotKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let keys: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .filter(|v| !v.key.is_empty())
+        .map(|v| v.key.clone())
+        .take(2)
+        .collect();
+    assert_eq!(keys.len(), 2, "premise");
+    for (n, key) in keys.iter().enumerate() {
+        m.click_set(key.as_str(), n > 0, false);
+    }
+    for kind in [None, Some(SlotKind::SkinWet)] {
+        m.bulk.kind = kind;
+        let before = m.bulk_counts().0;
+        let view = m.bulk_view();
+        assert_eq!(view.chips[0].sets_with, 2, "premise: two sets");
+        assert_eq!(m.bulk.kind, None, "premise: no member is a skin wet map");
+        assert_eq!(m.bulk_counts().0 - before, 1, "{kind:?}");
+    }
+}
+
+/// The types every waiting texture is offered ask each texture once, not once per type (backlog L78).
+#[test]
+fn the_types_offered_to_all_ask_each_texture_once() {
+    let d = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..12)
+        .map(|i| format!("thing{i:02}_unknown.png"))
+        .collect();
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let mut m = flat_fixture(d.path(), &names, "");
+    for (n, f) in files.iter().enumerate() {
+        m.click_item(f, n > 0, false);
+    }
+    let before = m.bulk_counts().1;
+    let groups = sdc_gui::ui::settings_panel::group_builds();
+    let view = m.bulk_view();
+    assert_eq!(
+        sdc_gui::ui::settings_panel::group_builds(),
+        groups,
+        "a closed view built the picker groups"
+    );
+    assert_eq!(view.undecided.0.len(), 12, "premise: every one waits");
+    // One pass for the offered list, and one for each likely type.
+    let asks = m.bulk_counts().1 - before;
+    assert!(asks <= 36, "{asks} asks for 12 textures");
+    // The same list as asking every texture for every type.
+    let want: Vec<_> = sdc_gui::ui::settings_panel::offered_groups(m.target, true)
+        .into_iter()
+        .flat_map(|(_, types)| types)
+        .filter(|st| files.iter().all(|f| m.type_offered_to(f, *st)))
+        .collect();
+    assert!(!want.is_empty());
+    assert_eq!(view.offered_to_all.len(), want.len());
+    assert!(want.iter().all(|st| view.offered_to_all.contains(st)));
+}

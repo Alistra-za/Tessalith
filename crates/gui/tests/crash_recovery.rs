@@ -55,6 +55,12 @@ fn a_main_thread_panic_keeps_unsaved_edits_beside_the_untouched_original() {
 
     m.save().unwrap();
     assert!(!rec.exists(), "a save removes the recovery file");
+
+    // Note SH3: another window's recovery with the same text is not this process's.
+    crash_log::write_recovery_one(&path, &text).unwrap();
+    m.set_target(engine::config::Target::Vanilla);
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&rec).unwrap(), text);
 }
 
 /// Trace-debug wave 2 #3: an automatic save (the export folder, a JSON hash record) of a document the user never

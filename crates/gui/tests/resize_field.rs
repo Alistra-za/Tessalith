@@ -319,7 +319,7 @@ fn the_bulk_resize_row_says_when_the_floor_stops_every_texture() {
     assert!(
         count(
             &h,
-            "no effect: the size floor stops it on every selected texture"
+            "no effect: the size floor stops it on every applicable texture"
         ) > 0
     );
     h.state_mut().click_item("d.png", true, false);
@@ -380,7 +380,7 @@ fn the_floor_note_follows_the_fast_plan_and_the_full_plan_each_alone() {
         assert_eq!(count(&h, "no effect: "), 0, "fast {fast}: the old plan's");
         support::land_alone(h.state_mut(), fast);
         h.run();
-        let both = "no effect: the size floor stops it on every selected texture";
+        let both = "no effect: the size floor stops it on every applicable texture";
         assert!(count(&h, both) > 0, "fast {fast}");
         h.state_mut().select_item("a.png");
         h.run();

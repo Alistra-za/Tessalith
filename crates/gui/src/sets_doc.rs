@@ -1853,6 +1853,15 @@ impl SetsDoc {
     pub(crate) fn write_off(&self) -> Option<crate::project::SaveError> {
         self.f.write_off()
     }
+    /// Counts what differs from the file as the user's own change, which a close asks about. A hash record is written to
+    /// the baseline as well, so it alone would not count.
+    pub(crate) fn keep_as_edit(&mut self) {
+        let text = self.text();
+        self.f.baseline_text.clone_from(&self.f.saved_text);
+        self.f.before_switch = None;
+        self.f.update_user_dirty(&text);
+    }
+
     /// A save-if-clean site may persist a pending automatic normal listing. Other pending writes still wait for Save.
     pub fn defer_record_save(&self) -> bool {
         if !self.is_dirty() {
@@ -2302,6 +2311,8 @@ impl SetsDoc {
     /// case) keeps its first table.
     pub fn groups(&self) -> Vec<SetGroup> {
         let mut out: Vec<SetGroup> = vec![];
+        // By `fold_id`, as `same_id` compares: a menu asks for the groups every frame.
+        let (mut names, mut seen) = (HashSet::new(), HashSet::new());
         let tables = self
             .f
             .doc
@@ -2313,17 +2324,12 @@ impl SetsDoc {
             let Some(name) = t.get("name").and_then(Item::as_str) else {
                 continue;
             };
-            if out.iter().any(|g| same_id(&g.name, name)) {
+            if !names.insert(fold_id(name)) {
                 continue;
             }
             // Note HF4: a set is in one group: a hand edit listing it again (here or in a later group) is not read.
-            let mut sets: Vec<String> = vec![];
-            for s in strings(t.get("sets")) {
-                let seen = |l: &[String]| l.iter().any(|x| same_id(x, &s));
-                if !seen(&sets) && !out.iter().any(|g| seen(&g.sets)) {
-                    sets.push(s);
-                }
-            }
+            let mut sets = strings(t.get("sets"));
+            sets.retain(|s| seen.insert(fold_id(s)));
             out.push(SetGroup {
                 name: name.to_string(),
                 sets,

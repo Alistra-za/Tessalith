@@ -264,11 +264,12 @@ enum Act {
     AcceptAll,
     Nif(String, bool, [u8; 32]),
     NifDiff(String),
-    /// Note NW8: the rows the press was made over (`ExportPress::rows`).
-    Export(Option<crate::model::RowsRev>),
     Close,
     OptOut(bool),
 }
+
+/// Beside Export after a press that wrote nothing (`AppModel::plan_changed_noted`).
+const PRESS_AGAIN: &str = "The plan has changed. Check it, then press Export again.";
 
 /// Review's footer tick; the Settings tab's box is "Export without review" (two inputs never share a name).
 const OPT_OUT_TEXT: &str = "Export without review next time";
@@ -358,6 +359,18 @@ fn nif_row_text(
         let _ = write!(t, " · written to {}", f.display());
     }
     t
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static FOOTER_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The lines the Review footer stored in its own list, at its last draw on this thread (tests: the JSON lines are read
+/// where they are, never listed again).
+#[cfg(feature = "test-hooks")]
+pub fn footer_lines() -> usize {
+    FOOTER_LINES.get()
 }
 
 /// Note FC14: one row of the footer's shared list (NIF edits, skipped NIF edits, what will be written).
@@ -739,7 +752,10 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
                     // One edit (one undo step) per drag, not per frame.
                     let (r, done) =
                         super::number_input::held_value(ui, "also-keep-strength", now, |ui, s| {
+                            // As the number boxes: the drag and a typed value are clamped, a stored one is left.
                             let slider = egui::Slider::new(s, 0.0..=1.0)
+                                .clamping(egui::SliderClamping::Edits)
+                                .custom_formatter(super::number_input::exact_text::<f64>)
                                 .custom_parser(super::number_input::parse_number);
                             let r = ui.add(slider.update_while_editing(false));
                             let v = *s;
@@ -883,7 +899,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let choices = choice_rows(m);
     let hold = m.export_hold();
     let toml_row = m.toml_read_only_reason();
-    let nif_folder = m.export_folder_chosen();
+    // Note CI29: under an Also tick the NIF edits go to the PBR folder.
+    let nif_folder = m.nif_export_root();
     let folder_chosen = nif_folder.is_some();
     let json = m.review_json_shared();
     let writes = m.review_writes();
@@ -901,6 +918,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         .filter(|r| !nif_row_due(r) && r.blocked.as_deref() != Some(NO_EXPORT_FOLDER))
         .collect();
     let mut act = None;
+    // Apart from `act`: a press can fall in the frame in which a field under Options hands over its edit.
+    let mut export = None;
+    let mut press_lost = false;
     let also_blocked = also_err.is_some();
     let mut options_open = review.options_open || (also_blocked && !review.also_blocked);
     let before = review.presented;
@@ -946,6 +966,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             list.extend(nif_skipped.iter().map(|r| Footer::NifSkipped(r)));
         }
         list.push(Footer::Written(m.written_text()));
+        #[cfg(feature = "test-hooks")]
+        FOOTER_LINES.set(list.len());
         // The JSON rows follow `list` and come before E7's Also line; they are indexed in place, not copied into it
         // (a project can write hundreds).
         let also = !writes.also_updated.is_empty();
@@ -1110,13 +1132,18 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 ui.ctx().request_repaint();
                             } else if r.clicked() {
                                 // A key or an AccessKit action has no press to latch.
-                                act = Some(Act::Export(if clicked { pressed } else { before }));
+                                export = Some(if clicked { pressed } else { before });
                             }
                             if !held {
                                 pressed = None;
                             }
                         }
                         Err(why) => {
+                            // A focused field's commit starts the plan under the press it was blurred by.
+                            if review.pressed.is_some() && why == crate::model::review::REVIEW_PLANNING
+                            {
+                                press_lost = true;
+                            }
                             if !archives {
                                 ui.add_enabled(false, button).on_disabled_hover_text(why);
                             }
@@ -1129,6 +1156,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 ui.colored_label(ui.visuals().error_fg_color, why);
                             }
                         }
+                    }
+                    // Beside the button, so that neither it nor a column moves.
+                    if !archives && m.plan_changed_noted() {
+                        let text = egui::RichText::new(PRESS_AGAIN).color(ui.visuals().warn_fg_color);
+                        ui.add(egui::Label::new(text).truncate());
                     }
                     // Note NW8: Export writes only rows Review showed, so it is off while a plan runs; a scan-finished
                     // read (AF4) is waited for.
@@ -1393,6 +1425,13 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         review.presented = presented;
         review.pressed = pressed;
     }
+    // Taken before this frame's edit is applied: it carries what the button showed, and is checked against what
+    // the edit leaves (Note NW8).
+    let export = export.map(|rows| {
+        let mut press = model.export_press();
+        press.rows = rows;
+        (press, writes.nif_paths())
+    });
     match act {
         Some(Act::AlsoTick(t, on)) => model.set_also_tick(t, on),
         Some(Act::AlsoSet(f)) => model.set_also_settings(f),
@@ -1430,18 +1469,18 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             m.nif_diff_request = Some(path);
             super::header::set_meshes_view(ctx, true);
         }),
-        // Export saves first: a focused field commits before it runs (Note FC8, supersedes CA14's refusal). Ruling
-        // 3c-38: the click carries what the button saw when it fired, in case it waits a frame.
-        Some(Act::Export(rows)) => {
-            let mut press = model.export_press();
-            press.rows = rows;
-            let nif_paths = writes.nif_paths();
-            super::after_commit(ui.ctx(), model, move |m| {
-                m.review_export_pressed(press, nif_paths)
-            });
-        }
         Some(Act::Close) => model.close_review(),
         Some(Act::OptOut(on)) => model.set_export_without_review(on),
         None => {}
+    }
+    if press_lost {
+        model.review_press_lost();
+    }
+    // Export saves first: a focused field commits before it runs (Note FC8, supersedes CA14's refusal). Ruling
+    // 3c-38: the click carries what the button saw when it fired, in case it waits a frame.
+    if let Some((press, nif_paths)) = export {
+        super::after_commit(ui.ctx(), model, move |m| {
+            m.review_export_pressed(press, nif_paths)
+        });
     }
 }
