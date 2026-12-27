@@ -1273,7 +1273,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             })
     };
     out.extend(nif_rows(NifLevel::Blocks, Level::Blocks));
-    for i in &m.items {
+    for i in m.items.iter().filter(|i| m.item_in_run(i)) {
         let (text, also) = match &i.status {
             ItemStatus::Failed(r) => (format!("Failed: {r}"), vec![]),
             ItemStatus::Error(cs0) => {
@@ -1415,7 +1415,9 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     let unused = sets::borrowed_unused(m);
     let index = std::cell::OnceCell::new();
     let index = || index.get_or_init(|| m.view_index()).clone();
-    for v in views.iter() {
+    // Note HF10: rows of the sets the export writes, and of no other.
+    let in_run: Vec<&sets::SetView> = views.iter().filter(|v| m.view_in_run(v)).collect();
+    for &v in &in_run {
         for w in sets::all_set_warnings(v, &unused).filter(|w| makes_a_row(w)) {
             let at = set_at(&v.key, &v.id);
             if w.code == Code::SetSlotBorrowedUnused {
@@ -1503,7 +1505,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     // Note DU3: a set entry that matches no file, with its removal as the fix.
-    for v in views.iter() {
+    for v in &in_run {
         for miss in &v.missing {
             let text = match miss {
                 sets::Missing::NoFilesLeft => "No texture of this set is left in the folder".into(),
@@ -1516,7 +1518,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             out.push(kinded(p, kind::SET_MISSING_ENTRY));
         }
     }
-    for v in views.iter() {
+    for v in &in_run {
         for (n, l) in &v.linked {
             let Some(why) = &l.broken else { continue };
             let p = Problem {
@@ -1535,7 +1537,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     let hints = super::slot_paths::path_hints(m);
-    for v in views.iter() {
+    for v in &in_run {
         let of_set = hints.get(&v.id).into_iter().flatten();
         for (n, h) in of_set {
             let (Some(l), Some(text)) = (v.linked.get(n), h.problem(*n)) else {
@@ -1547,7 +1549,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             let missing = matches!(h.state, super::slot_paths::PathState::Missing(_));
             out.push(Problem {
                 mark: Some(mark),
-                question: missing && m.view_in_run(v) && super::slot_paths::asks(m, &v.id, *n),
+                question: missing && super::slot_paths::asks(m, &v.id, *n),
                 fix: Some(Fix::UsePath(
                     v.id.clone(),
                     *n,
@@ -1560,7 +1562,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     // Note HG: a mapped set whose record's winning copy now names other paths than the stored ones.
-    for v in views.iter().filter(|v| !m.record_ignored(v)) {
+    for v in in_run.iter().filter(|v| !m.record_ignored(v)) {
         let Some(map) = v.txst.as_ref().filter(|t| !t.is_base()) else {
             continue;
         };
@@ -1727,7 +1729,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             });
         }
     }
-    for v in views.iter() {
+    for v in &in_run {
         for w in m
             .set_check_warnings(&v.key)
             .iter()
@@ -1951,7 +1953,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     // Note HG: a mapped set whose record is in no winning copy of a non-empty scan; the mapping and paths stay. An
     // empty scan says nothing (a scan that has not run is not a record that went away).
     if !m.known.records.is_empty() {
-        for v in views.iter().filter(|v| !m.record_ignored(v)) {
+        for v in in_run.iter().filter(|v| !m.record_ignored(v)) {
             let Some(map) = v
                 .txst
                 .as_ref()

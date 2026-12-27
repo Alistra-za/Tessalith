@@ -1385,3 +1385,33 @@ fn an_extra_map_beside_a_kept_dds_of_its_name_names_the_other_file() {
         "{row:?}"
     );
 }
+
+/// Note HF10: a set the export leaves out stops nothing. Its broken file, its missing map and its check rows count
+/// nowhere.
+#[test]
+fn a_set_outside_the_export_gives_no_row_that_counts() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project_with(d.path(), &["a", "b"], &[]);
+    std::fs::write(d.path().join("textures/g/b_n.png"), b"not a png").unwrap();
+    m.replan();
+    m.set_shader("g/b", Some(engine::shader::Shader::Glow));
+    idle_long(&mut m);
+    let counted = |m: &AppModel| -> Vec<String> {
+        problems(m)
+            .iter()
+            .filter(|p| bottom::counts_as_ready_problem(p))
+            .map(|p| format!("{:?} {}", p.at, p.text))
+            .collect()
+    };
+    let before = counted(&m);
+    assert!(
+        before.iter().any(|r| r.contains("Failed")) && before.iter().any(|r| r.contains("g/b")),
+        "premise: {before:?}"
+    );
+    m.move_to_group(&["g/b".into()], GroupTarget::New("Out".into()))
+        .expect("grouped");
+    m.set_group_excluded("Out", true).unwrap();
+    idle_long(&mut m);
+    assert_eq!(counted(&m), Vec::<String>::new());
+}
