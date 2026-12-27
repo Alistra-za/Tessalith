@@ -21,6 +21,8 @@ pub enum HkxError {
     Nothing(&'static str),
     #[error("an additive clip, which only means something on top of another")]
     Additive,
+    #[error("a clip of two actors, on a skeleton that holds both and that no file has")]
+    Paired,
     #[error("{tracks} tracks, and a table for {bones} bones")]
     Tracks { tracks: usize, bones: usize },
     #[error("damaged: {why} (at {at:#x} of its data)")]
@@ -182,7 +184,9 @@ impl<'a> Pack<'a> {
             let at = at as usize;
             let head = names.get(at.checked_sub(5)?..at)?;
             let sign = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
-            Some((until_zero(names.get(at..)?), sign))
+            // Many objects can have one name, which need not end.
+            let long = names.get(at..)?;
+            Some((until_zero(&long[..long.len().min(64)]), sign))
         };
         let objects = table::<3>(virt).filter_map(|[at, _, name]| {
             let (name, sign) = class(name)?;
@@ -391,6 +395,12 @@ pub struct Clip {
     pub duration: f32,
     pub frames: usize,
     pub tracks: usize,
+    /// The name of the skeleton it was made for; empty when it has none.
+    pub skeleton: String,
+    /// How many seconds its frames last by the time that the file gives for one. [`Clip::locals`] goes by `duration`.
+    pub held: Option<f32>,
+    /// The way over the ground is held apart from the bones; it isn't read.
+    pub ground: bool,
     /// The bone of each track; empty when they are the skeleton's in order.
     bones: Vec<usize>,
     of: Frames,
@@ -401,7 +411,10 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
     let p = Pack::open(b)?;
     let (splines, plain) = (p.all(SPLINE)?, p.all(INTERLEAVED)?);
     let bindings = p.all(BINDING)?;
-    let to = |at: &usize| p.global.get(&(*at as u32 + 24)).map(|to| *to as usize);
+    let to = |at: &usize| {
+        let to = (*at as u32).checked_add(24);
+        to.and_then(|at| p.global.get(&at)).map(|to| *to as usize)
+    };
     let known = |at: &usize| splines.contains(at) || plain.contains(at);
     let binding = bindings.iter().find(|b| to(b).is_some_and(|at| known(&at)));
     let at = binding.and_then(to);
@@ -415,10 +428,14 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
             why: "a length that is none",
         });
     }
-    let mut bones = vec![];
+    let (mut bones, mut skeleton) = (vec![], String::new());
     if let Some(b) = binding {
         if p.bytes(b + 64, 1)?[0] != 0 {
             return Err(HkxError::Additive);
+        }
+        skeleton = p.string(b + 16);
+        if skeleton == "PairedRoot" {
+            return Err(HkxError::Paired);
         }
         let table = p.i16s(b + 32)?;
         let known = table.iter().filter_map(|i| usize::try_from(*i).ok());
@@ -430,6 +447,9 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
             });
         }
     }
+    let ground =
+        p.local.contains_key(&(at as u32 + 32)) || p.global.contains_key(&(at as u32 + 32));
+    let mut held = None;
     let (frames, of) = match plain.contains(&at) {
         true => {
             let all = p.locals(at + 56)?;
@@ -442,12 +462,20 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
             }
             (frames, Frames::Plain(all))
         }
-        false => spline_frames(&p, at, tracks)?,
+        false => {
+            let all = spline_frames(&p, at, tracks)?;
+            let long = p.f32(at + 80)? * (all.0 - 1) as f32;
+            held = Some(long).filter(|s| s.is_finite() && *s > 0.0);
+            all
+        }
     };
     Ok(Clip {
         duration,
         frames,
         tracks,
+        skeleton,
+        held,
+        ground,
         bones,
         of,
     })
@@ -704,6 +732,10 @@ impl Clip {
 }
 
 fn mix(a: &Local, b: &Local, x: f32) -> Local {
+    // The next frame may hold numbers that are none.
+    if x == 0.0 {
+        return *a;
+    }
     let part = |a: f32, b: f32| a + (b - a) * x;
     let dot: f32 = a.rotation.iter().zip(b.rotation).map(|(a, b)| a * b).sum();
     // The short way.

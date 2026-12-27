@@ -1227,6 +1227,188 @@ fn a_pose_in_an_archive() {
     ran(&req);
 }
 
+/// A chain whose last node has the first one as its child, longer than any that is followed.
+const RING: usize = 300;
+
+fn ends<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    let (say, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || say.send(f()));
+    let long = std::time::Duration::from_secs(100);
+    heard.recv_timeout(long).expect("it has no end")
+}
+
+#[test]
+fn nodes_in_a_ring_have_an_end() {
+    let (d, file, mut req) = posed();
+    req.at = vec![0.0, 2.0];
+    let mut n = builder::Nif::new(100);
+    let name = n.string("Loop");
+    let node = |child: Option<usize>| {
+        let children: Vec<i32> = child.iter().map(|c| *c as i32).collect();
+        scenes::node(name, &[], &children)
+    };
+    n.block("NiNode", node(None));
+    for i in 1..=RING {
+        n.block("NiNode", node(Some(i % RING + 1)));
+    }
+    put(d.path(), "skeleton.nif", &n.bytes());
+    let (path, asked) = (file.clone(), req.clone());
+    let red = ends(move || reds(&pictures(&path, &asked).1));
+    assert!(red[0] > 100, "{red:?}");
+    std::fs::remove_file(d.path().join("skeleton.nif")).unwrap();
+
+    // Now the mesh: its bone hangs in the ring, and the skeleton has none of its nodes but one.
+    let mut b = scenes::door(&[], true);
+    let mut add = |name: &str, under: &[u8], holds: &[&[u8]]| {
+        let node = nif::nodes::NewNode {
+            kind: "NiNode",
+            name: name.as_bytes(),
+            under,
+            at: [0.0; 3],
+            holds,
+        };
+        b = nif::nodes::add_node(&b, &node).unwrap().bytes;
+        nif::header::Header::parse(&b).unwrap().sizes.len() as i32 - 1
+    };
+    add("Other", b"", &[]);
+    let inner = add("Inner", b"Door", &[]);
+    let mut last = "Door".to_string();
+    let mut top = 0;
+    for i in 0..RING {
+        let name = format!("N{i}");
+        top = add(&name, b"", &[last.as_bytes()]);
+        last = name;
+    }
+    let h = nif::header::Header::parse(&b).unwrap();
+    for (block, was, now) in [(0, top, -1), (1, inner, top)] {
+        let own = h.offsets()[block]..h.offsets()[block] + h.sizes[block] as usize;
+        let at = own
+            .clone()
+            .rfind(|i| b[*i..].starts_with(&was.to_le_bytes()));
+        let at = at.unwrap();
+        b[at..at + 4].copy_from_slice(&now.to_le_bytes());
+    }
+    std::fs::write(&file, b).unwrap();
+    put(d.path(), "skeleton.hkx", &skeleton(&[("Other", -1, 0.0)]));
+    put(d.path(), "open.hkx", &quarter(&[0.0]));
+    let notes = ends(move || pictures(&file, &req).1.remove(0).notes);
+    assert!(notes.iter().any(|n| n.contains("at rest")), "{notes:?}");
+}
+
+/// One track for the root of [`posed`]'s skeleton, by `make`.
+fn one_track(make: impl FnOnce(&mut hkx::Pack) -> usize) -> Vec<u8> {
+    let mut p = hkx::Pack::default();
+    let clip = make(&mut p);
+    let b = p.binding(clip, &[], 0);
+    p.string(b + 16, "TailExport01");
+    p.bytes()
+}
+
+/// What the picture may not show as the game does is told: a clip of another skeleton, a length that doesn't fit the
+/// frames, the way over the ground, a bone of the skeleton without a place.
+#[test]
+fn a_pose_tells_what_may_be_wrong() {
+    let (d, file, req) = posed();
+    let notes = || pictures(&file, &req).1.remove(0).notes;
+    let has = |all: &[String], words: &[&str]| {
+        let has = |n: &&String| words.iter().all(|w| n.contains(w));
+        all.iter().filter(has).count()
+    };
+    let other = ["TailExport01", "NPC Root [Root]"];
+    let long = ["8.333 s", "4.000 s"];
+    let ground = ["over the ground"];
+    let quiet = notes();
+    for words in [&other[..], &long, &ground, &["no place"]] {
+        assert_eq!(has(&quiet, words), 0, "{quiet:?}");
+    }
+    let spline = |held: f32, moves: bool| {
+        one_track(move |p| {
+            let mut b = hkx::Block::default();
+            b.track([0, 0, 0, 0], &[]);
+            let at = p.spline(4.0, 1, 251, 256, &[b.bytes()]);
+            p.put(at + 80, &(held / 250.0).to_le_bytes());
+            if moves {
+                p.string(at + 32, "motion");
+            }
+            at
+        })
+    };
+    put(d.path(), "open.hkx", &spline(250.0 / 30.0, true));
+    let all = notes();
+    for words in [&other[..], &long, &ground] {
+        assert_eq!(has(&all, words), 1, "{all:?}");
+    }
+    // Less than a frame is rounding.
+    put(d.path(), "open.hkx", &spline(4.01, false));
+    let all = notes();
+    assert_eq!((has(&all, &["4.0"]), has(&all, &ground)), (1, 0), "{all:?}");
+
+    let mut nowhere = at_x(10.0);
+    nowhere[0] = f32::NAN;
+    let mut p = hkx::Pack::default();
+    let bones = [("NPC Root [Root]", -1, at_x(0.0)), ("door", 0, nowhere)];
+    p.skeleton("NPC Root [Root]", &bones);
+    put(d.path(), "skeleton.hkx", &p.bytes());
+    let all = notes();
+    assert_eq!(has(&all, &["no place", ": door"]), 1, "{all:?}");
+}
+
+/// Each time of `--at` is looked at.
+#[test]
+fn a_place_that_is_none_later_is_told_too() {
+    let (d, file, mut req) = posed();
+    let mut nowhere = at_x(10.0);
+    nowhere[4] = f32::NAN;
+    let mut p = hkx::Pack::default();
+    let places = [at_x(0.0), at_x(10.0), at_x(0.0), nowhere];
+    let clip = p.plain(1.0, 2, &places);
+    p.binding(clip, &[], 0);
+    put(d.path(), "open.hkx", &p.bytes());
+    let told = |req: &RenderRequest| noted(&pictures(&file, req).1[0], &["no number", ": door"]);
+    req.at = vec![0.0, 1.0];
+    assert!(told(&req));
+    req.at = vec![0.0];
+    assert!(!told(&req));
+}
+
+/// What stays at rest beside a body that moves is named: another part without its bones, and a skin of too many bones.
+#[test]
+fn what_a_pose_leaves_at_rest_is_told() {
+    let (d, file, mut req) = posed();
+    put(d.path(), "meshes/a/cup.nif", &mesh());
+    req.together = true;
+    let out = tempfile::tempdir().unwrap();
+    let cup = d.path().join("meshes/a/cup.nif");
+    let r = run(&[file.clone(), cup], &req, out.path());
+    let p = picture(&r.rows[0]);
+    assert!(noted(p, &["cup.nif", "none of the bones"]), "{p:?}");
+    let mine = |n: &&String| n.contains("none of the bones");
+    assert_eq!(p.notes.iter().filter(mine).count(), 1, "{p:?}");
+
+    req.together = false;
+    std::fs::write(&file, scenes::door_on(&[], 81)).unwrap();
+    let (_out, rows) = pictures(&file, &req);
+    assert!(noted(&rows[0], &["more than 80 bones"]), "{rows:?}");
+}
+
+/// An archive of the load order that can't be read may hold the .nif of a skeleton below `meshes`, and of no other.
+#[test]
+fn a_loose_skeleton_needs_no_archive() {
+    let (d, file, mut req) = posed();
+    let m = instance_fixture("+A\n");
+    put(m.path(), "Game/Data/Skyrim - Textures1.bsa", b"BSA\0 cut");
+    req.lookup = mo2(m.path());
+    let to = tempfile::tempdir().unwrap();
+    let r = run(std::slice::from_ref(&file), &req, to.path());
+    let p = picture(&r.rows[0]);
+    assert!(noted(p, &["2 tracks for the 2 bones"]), "{p:?}");
+    let bones = [("NPC Root [Root]", -1, 0.0), ("door", 0, 10.0)];
+    put(d.path(), "Meshes/x/skeleton.hkx", &skeleton(&bones));
+    req.skeleton = Some(d.path().join("Meshes/x/skeleton.hkx"));
+    let e = run_to(&[file], &req, &WriteTo::default()).err().unwrap();
+    assert!(e.text.contains("Textures1.bsa"), "{}", e.text);
+}
+
 #[test]
 fn one_camera_for_a_whole_pose() {
     let (_d, file, mut req) = posed();
@@ -1283,6 +1465,15 @@ fn a_pose_that_cannot_work_is_refused() {
     has(
         why(&|r| r.pose = Some(d.path().join("x.hkx"))),
         &["x.hkx", "hkxc"],
+    );
+    let mut p = hkx::Pack::default();
+    let two = p.plain(1.0, 1, &[at_x(0.0)]);
+    let b = p.binding(two, &[], 0);
+    p.string(b + 16, "PairedRoot");
+    put(d.path(), "x.hkx", &p.bytes());
+    has(
+        why(&|r| r.pose = Some(d.path().join("x.hkx"))),
+        &["x.hkx", "two actors"],
     );
     // A clip of a creature with more bones.
     put(d.path(), "x.hkx", &quarter(&[0.0, 1.0, 2.0]));

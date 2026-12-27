@@ -5,7 +5,7 @@ use super::sources::Sources;
 use crate::model::meshes::edit_doc::doc_path;
 use engine::publish::{is_reparse_point, link_at};
 use nif::path::{canon_mesh, canon_model};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use vfs::archive::{check_exclude, excluded, rule_key, safe_rel, Archive};
 
@@ -83,7 +83,10 @@ impl Input {
                 }
             }
         }
-        match sources.any() && game.starts_with("meshes/") {
+        let meshes = |p: Component| p.as_os_str().eq_ignore_ascii_case("meshes");
+        let full = std::path::absolute(&self.path);
+        let inside = full.is_ok_and(|p| p.components().any(meshes));
+        match sources.any() && inside {
             true => sources.find(&game),
             false => Ok(None),
         }
