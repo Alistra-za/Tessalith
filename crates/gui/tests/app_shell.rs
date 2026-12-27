@@ -3554,15 +3554,29 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
-/// Note RN3: a preset draft that a close would drop is asked about; Enter, Esc and **Keep open** keep it.
+/// Note RN3: an edited user preset and an untouched duplicate are asked about; Enter, Esc and **Keep open** keep the
+/// edit.
 #[test]
 fn a_close_with_an_unsaved_preset_asks_first() {
     app_data();
-    let m = AppModel::new(Default::default(), None, support::session());
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("mine.toml"),
+        "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.user_presets = Some(d.path().to_path_buf());
     let mut h = app_harness::plain_harness(m);
     let pm = h.state_mut().model.presets_model();
-    pm.new_preset(engine::config::Target::Vanilla);
-    assert!(pm.dirty(), "premise: a new preset is unsaved");
+    pm.select("mine");
+    let draft = pm.draft.as_mut().expect("loaded");
+    draft.table.insert("version".into(), "2.0.0".into());
+    let version = |h: &mut app_harness::H| {
+        let pm = h.state_mut().model.presets_model();
+        let v = pm.draft.as_ref().and_then(|d| d.table.get("version"));
+        v.and_then(|v| v.as_str()).map(str::to_string)
+    };
     for keep in [Some(Key::Enter), Some(Key::Escape), None] {
         assert_eq!(cancels(&close_pass(&mut h, false)), 1, "{keep:?}: held");
         h.run_steps(2);
@@ -3573,10 +3587,7 @@ fn a_close_with_an_unsaved_preset_asks_first() {
         }
         h.run_steps(3);
         assert_eq!(h.state().model.dialog, None, "{keep:?}");
-        assert!(
-            h.state_mut().model.presets_model().dirty(),
-            "{keep:?}: kept"
-        );
+        assert_eq!(version(&mut h).as_deref(), Some("2.0.0"), "{keep:?}");
     }
     close_pass(&mut h, false);
     h.run_steps(2);
@@ -3587,8 +3598,15 @@ fn a_close_with_an_unsaved_preset_asks_first() {
     });
     assert!(asked_again, "it asks for the close again");
     assert_eq!(cancels(&close_pass(&mut h, false)), 0, "and closes");
+    let pm = h.state_mut().model.presets_model();
+    pm.select("cs-quality");
+    pm.duplicate();
+    assert_eq!(
+        cancels(&close_pass(&mut h, false)),
+        1,
+        "a duplicate is unsaved"
+    );
 }
-
 /// Note RN3: **Close without saving** holds for the draft it was said for and for the next close check only. The draft
 /// is kept while another question holds the window, and a changed draft is asked about again.
 #[test]
