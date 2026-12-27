@@ -578,21 +578,56 @@ fn a_losing_first_claim_does_not_block_a_later_entry_that_fits() {
     assert_eq!(r.written, 1, "{r:?}");
 }
 
+/// The short name Windows gave the last part of `path`; `None` where the volume makes none.
+#[cfg(windows)]
+fn short_name(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+    let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut buf = vec![0u16; 1024];
+    // SAFETY: `long` is NUL-terminated and `buf` is writable for the length passed.
+    let n = unsafe { GetShortPathNameW(long.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
+    assert!(
+        n > 0 && (n as usize) < buf.len(),
+        "{}: {}",
+        path.display(),
+        std::io::Error::last_os_error()
+    );
+    let short = PathBuf::from(String::from_utf16(&buf[..n as usize]).unwrap());
+    let short = short.file_name().unwrap().to_str().unwrap().to_owned();
+    (path.file_name().unwrap().to_str() != Some(short.as_str())).then_some(short)
+}
+
+/// The short name a new folder's `longfoldername`, or a new file `file` in it, gets. It depends on the name and on
+/// what else is in the folder, so another new folder gives the same one.
+#[cfg(windows)]
+fn alias_of(file: Option<&str>) -> Option<String> {
+    let probe = tempfile::tempdir().unwrap();
+    let mut at = probe.path().join("longfoldername");
+    std::fs::create_dir(&at).unwrap();
+    if let Some(file) = file {
+        at.push(file);
+        std::fs::write(&at, b"").unwrap();
+    }
+    short_name(&at)
+}
+
 /// The same through a short name: `LONGFO~1\b` loses to `longfoldername\b\one.nif` on disk, so it does not stop
 /// `LONGFO~1\b\two.nif`, which lands in the same folder as `one.nif`.
 #[test]
 #[cfg(windows)]
 fn a_short_name_that_loses_on_disk_does_not_block_a_later_entry() {
-    let f = Fx::new(vec![
-        e("longfoldername\\b", "one.nif", noise(64, 1), false),
-        e("LONGFO~1", "b", noise(64, 2), false),
-        e("LONGFO~1\\b", "two.nif", noise(64, 3), false),
-    ]);
-    std::fs::create_dir_all(f.dest.join("longfoldername")).unwrap();
-    if !f.dest.join("LONGFO~1").is_dir() {
+    let Some(alias) = alias_of(None) else {
         eprintln!("skipped: no short names on this volume");
         return;
-    }
+    };
+    let f = Fx::new(vec![
+        e("longfoldername\\b", "one.nif", noise(64, 1), false),
+        e(&alias, "b", noise(64, 2), false),
+        e(&format!("{alias}\\b"), "two.nif", noise(64, 3), false),
+    ]);
+    std::fs::create_dir_all(f.dest.join("longfoldername")).unwrap();
+    assert!(f.dest.join(&alias).is_dir(), "{alias}");
     let r = f.run(Scope::All, Overwrite::No).unwrap();
     assert_eq!(r.not_written.len(), 1, "{r:?}");
     assert_eq!(
@@ -608,22 +643,21 @@ fn a_short_name_that_loses_on_disk_does_not_block_a_later_entry() {
 #[test]
 #[cfg(windows)]
 fn two_names_for_one_file_write_the_first() {
-    let probe = Fx::new(vec![e("x", "y", vec![1], false)]);
-    std::fs::create_dir_all(probe.dest.join("longfoldername")).unwrap();
-    if !probe.dest.join("LONGFO~1").is_dir() {
+    let Some(alias) = alias_of(None) else {
         eprintln!("skipped: no short names on this volume");
         return;
-    }
+    };
+    let alias_b = format!("{alias}\\b");
     let with_folder = |es: Vec<E>| {
         let f = Fx::new(es);
         std::fs::create_dir_all(f.dest.join("longfoldername")).unwrap();
-        assert!(f.dest.join("LONGFO~1").is_dir());
+        assert!(f.dest.join(&alias).is_dir(), "{alias}");
         f
     };
     let pair = || {
         vec![
             e("longfoldername", "x.nif", noise(64, 1), false),
-            e("LONGFO~1", "x.nif", noise(64, 2), false),
+            e(&alias, "x.nif", noise(64, 2), false),
         ]
     };
     // The leaf absent, then the leaf there and `Any`.
@@ -663,7 +697,7 @@ fn two_names_for_one_file_write_the_first() {
     };
     let f = with_folder(vec![
         e("longfoldername", "b", noise(64, 4), false),
-        e("LONGFO~1\\b", "c.nif", noise(64, 5), false),
+        e(&alias_b, "c.nif", noise(64, 5), false),
     ]);
     let (r, staged) = logged(&f);
     assert_eq!(r.written, 1);
@@ -677,7 +711,7 @@ fn two_names_for_one_file_write_the_first() {
         Why::Blocked("longfoldername\\b is a file where this entry needs a folder".into())
     );
     let f = with_folder(vec![
-        e("LONGFO~1\\b", "c.nif", noise(64, 5), false),
+        e(&alias_b, "c.nif", noise(64, 5), false),
         e("longfoldername", "b", noise(64, 4), false),
     ]);
     let (r, staged) = logged(&f);
@@ -689,20 +723,23 @@ fn two_names_for_one_file_write_the_first() {
     );
     assert_eq!(
         row(&r, 1).why,
-        Why::Blocked("LONGFO~1\\b\\c.nif needs a folder where this entry is a file".into())
+        Why::Blocked(format!(
+            "{alias_b}\\c.nif needs a folder where this entry is a file"
+        ))
     );
 
     // An existing file addressed through its own short name: the leaf's alias, not a folder's.
+    let Some(file_alias) = alias_of(Some("longfilename.nif")) else {
+        eprintln!("skipped: no short name for the file");
+        return;
+    };
     let f = Fx::new(vec![
         e("d", "longfilename.nif", noise(64, 6), false),
-        e("d", "LONGFI~1.NIF", noise(64, 7), false),
+        e("d", &file_alias, noise(64, 7), false),
     ]);
     std::fs::create_dir_all(f.dest.join("d")).unwrap();
     std::fs::write(f.target(0), noise(64, 8)).unwrap();
-    if !f.dest.join("d").join("LONGFI~1.NIF").is_file() {
-        eprintln!("skipped: no short name for the file");
-        return;
-    }
+    assert!(f.dest.join("d").join(&file_alias).is_file(), "{file_alias}");
     let (r, staged) = logged(&f);
     assert_eq!((r.written, r.replaced), (0, 1), "{r:?}");
     assert_eq!(staged, [0]);
@@ -815,13 +852,20 @@ fn a_link_below_the_destination_is_not_followed() {
     assert_eq!(r.written, 1);
     assert_eq!(std::fs::read(f.target(2)).unwrap(), f.es[2].data);
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
 
-    // A junction at a target (no privilege needed) is kept as it is.
+/// A junction at a target (no privilege needed) is kept as it is.
+#[test]
+#[cfg(windows)]
+fn a_junction_at_a_target_is_kept() {
     let f = Fx::new(vec![e("textures", "c.dds", noise(10, 3), false)]);
     let outside = f.root.join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::fs::create_dir_all(f.target(0).parent().unwrap()).unwrap();
-    assert!(junction(&f.target(0), &outside));
+    if !junction(&f.target(0), &outside) {
+        eprintln!("skipped: this system refused to make a junction");
+        return;
+    }
     let (log, cb) = staged_log();
     let hooks = ExtractHooks {
         after_staging: Some(cb),
@@ -837,8 +881,12 @@ fn a_link_below_the_destination_is_not_followed() {
     assert_eq!(*log.lock().unwrap(), Vec::<usize>::new());
     assert!(f.target(0).is_dir());
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
 
-    // A file symlink at a target, where this system lets the test make one.
+/// A file symlink at a target, where this system lets the test make one.
+#[test]
+#[cfg(windows)]
+fn a_file_symlink_at_a_target_is_kept() {
     let f = Fx::new(vec![
         e("textures", "c.dds", noise(10, 3), false),
         e("textures", "d.dds", noise(10, 4), false),
@@ -1127,6 +1175,21 @@ fn progress_counts_each_file_once() {
         [(1, 3, 300, 2600), (2, 3, 2300, 2600), (3, 3, 2600, 2600)]
     );
     assert_eq!((r.written, r.bytes), (2, 600));
+
+    // An unsafe name and a blocked target are refused before anything is read: no call, and in neither total.
+    let f = Fx::new(vec![
+        e("..\\evil", "a.nif", noise(100, 1), false),
+        e("m", "b.nif", noise(200, 2), false),
+        e("m", "c.nif", noise(300, 3), false),
+    ]);
+    std::fs::create_dir_all(f.target(1)).unwrap();
+    let (r, seen) = progress_log(&f, 64);
+    assert_eq!(r.not_written.len(), 2, "{r:?}");
+    let got: Vec<(usize, usize, u64, u64)> = seen
+        .iter()
+        .map(|p| (p.files_done, p.files_total, p.bytes_done, p.bytes_total))
+        .collect();
+    assert_eq!(got, [(1, 1, 300, 300)]);
 }
 
 #[test]
