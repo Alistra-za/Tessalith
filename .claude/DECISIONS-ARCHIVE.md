@@ -3561,6 +3561,9 @@ ARCHIVED (wording before the edit; superseded in part by Note NU, 2026-12-13)
 ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 - **NR5 Direct BC1 on `landscape_diffuse` when its alpha is removed (Q5, owner: "inferred").** Any resolved `remove` counts, explicit or inferred, and so does a `data` policy over a source with no alpha or alpha exactly 255 everywhere (FM39's `empty_data_alpha`). `FMT-LANDSCAPE-BC1` stays for a request that keeps alpha. The encode writes four-colour blocks only (`Profile::bc1_four_colour_only`: there is no alpha left to store, so the transparent entry of a three-colour block is never used). An Also-derived landscape diffuse still drops an inherited BC1 request (IP2, NR8). The GUI lock (`landscape_bc1_alpha_ok`) is stricter than validation for a `data` policy with exact-255 alpha (backlog); the engine side is exact.
 
+ARCHIVED (wording before the edit; superseded in part by Note SD, 2026-12-26)
+  - Evidence (IT1 N1, N2): lighting shapes count at every slot and effect shapes at slot 0 (IT1), a cubemap output never gets a hint (an env cubemap is sampled by direction), and the key is the full `textures/` game path of the final output (`edge_key`: from the last `textures` folder in the output path, so a GUI output path or Fuzz-10's `_f.dds` counts, NR12), folded per BF1.
+
 ## Note NS — 3.5 resize and RDO fixes, UX and contradiction fixes (main team, 2026-12-13 and 2026-12-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note RM, 2026-12-26)
