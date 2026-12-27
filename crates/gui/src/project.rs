@@ -814,7 +814,7 @@ fn set_value_or(t: &mut dyn TableLike, key: &str, mut v: Value, homeless: &mut S
     }
 }
 
-fn add_above(t: &mut dyn TableLike, key: &str, comments: &str) {
+pub(crate) fn add_above(t: &mut dyn TableLike, key: &str, comments: &str) {
     if let Some(mut k) = t.key_mut(key) {
         let above = k.leaf_decor().prefix().and_then(RawString::as_str);
         let above = format!("{}{comments}", above.unwrap_or_default());
@@ -3152,7 +3152,7 @@ const MARK: &str = "\0";
 
 /// The comments above and beside `key` of `t` and all it holds, each on its own line; [`MARK`] takes the place of what
 /// stood above.
-fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
+pub(crate) fn take_comments(t: &mut dyn TableLike, key: &str, out: &mut String) {
     if let Some(mut k) = t.key_mut(key) {
         take_decor(k.leaf_decor_mut(), out);
     }

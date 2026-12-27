@@ -6819,6 +6819,7 @@ impl AppModel {
             follow,
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
+            set_left: Vec::new(),
             id: 0,
         });
         self.auto_replans = 0;
@@ -8816,26 +8817,42 @@ impl AppModel {
             return vec![];
         };
         // Newest first: each step's state on the far side, and its moves towards the present.
-        let since =
-            |steps: &mut dyn Iterator<Item = (&history::Snapshot, crate::sets_doc::SetMoves)>| {
-                let mut moves = vec![];
-                for (state, m) in steps {
-                    moves.push(m);
-                    if names(&state.sdc_toml) == saved {
-                        return Some(moves);
-                    }
+        type Moves = crate::sets_doc::SetMoves;
+        let since = |steps: &mut dyn Iterator<Item = (&history::Snapshot, (Moves, Moves))>| {
+            let mut moves = vec![];
+            for (state, m) in steps {
+                moves.push(m);
+                if names(&state.sdc_toml) == saved {
+                    return Some(moves);
                 }
-                None
-            };
+            }
+            None
+        };
         let (undo, redo) = (
             self.history.undo.iter().rev(),
             self.history.redo.iter().rev(),
         );
-        let steps = since(&mut undo.map(|c| (&c.before, c.set_moves.clone())))
-            .or_else(|| since(&mut redo.map(|c| (&c.after, input_name::reversed(&c.set_moves)))));
+        let steps =
+            since(&mut undo.map(|c| (&c.before, (c.set_moves.clone(), c.set_left.clone()))))
+                .or_else(|| {
+                    let back = |c: &history::Command| {
+                        (
+                            input_name::reversed(&c.set_moves),
+                            input_name::reversed(&c.set_left),
+                        )
+                    };
+                    since(&mut redo.map(|c| (&c.after, back(c))))
+                });
         // By the folded id a set has after each step, the one it was saved under.
         let mut saved_as: HashMap<String, String> = HashMap::new();
-        for moves in steps.unwrap_or_default().into_iter().rev() {
+        // Those whose settings stayed: what another window adds under them is not to be left alone either.
+        let mut left = vec![];
+        for (moves, stayed) in steps.unwrap_or_default().into_iter().rev() {
+            left.extend(
+                stayed
+                    .into_iter()
+                    .map(|(from, _)| saved_as.get(&fold_id(&from)).cloned().unwrap_or(from)),
+            );
             let step: Vec<_> = moves
                 .into_iter()
                 .map(|(from, to)| {
@@ -8848,7 +8865,7 @@ impl AppModel {
             saved_as.extend(step);
         }
         saved_as.retain(|now, was| *now != fold_id(was));
-        saved_as.into_values().collect()
+        saved_as.into_values().chain(left).collect()
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).

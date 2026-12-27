@@ -50,6 +50,8 @@ pub struct Command {
     /// Each set this step gave another visible id, with the id before and after: the selection and the Match menu go
     /// along, on Undo and Redo too.
     pub set_moves: Vec<(String, String)>,
+    /// The automatic ids this step changed besides, whose settings stayed (before, after).
+    pub set_left: Vec<(String, String)>,
     /// `History::pushes` as this step's first push left it, which `History::push` writes: no other step has it, whatever
     /// place on the stack each has (Note RJ10).
     pub id: u64,
@@ -659,6 +661,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                set_left: Vec::new(),
                 id: 0,
             });
         }
@@ -713,6 +716,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                set_left: Vec::new(),
                 id: 0,
             });
         }
@@ -770,7 +774,7 @@ mod tests {
             let expected = crate::project::apply_auto(text, &writes);
             let snapshot = Snapshot { sdc_toml: text.to_owned(), project: "same".into(), ..Default::default() };
             let mut history = History::default();
-            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new(), set_moves: Vec::new(), id: 0 });
+            history.push(Command { label: "edit".into(), before: snapshot.clone(), after: snapshot, merge: None, created_file: None, type_alpha: false, normal_prunes: Default::default(), follow: Vec::new(), auto_fixed: Vec::new(), set_moves: Vec::new(), set_left: Vec::new(), id: 0 });
             history.apply_auto(&writes, &[]);
             assert_eq!(history.undo[0].before.sdc_toml, expected, "before {text:?}");
             assert_eq!(history.undo[0].after.sdc_toml, expected, "after {text:?}");
@@ -822,6 +826,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                set_left: Vec::new(),
                 id: 0,
             });
             history.apply_auto(std::slice::from_ref(&write), &[]);
@@ -978,6 +983,7 @@ mod tests {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                set_left: Vec::new(),
                 id: 0,
             });
         }

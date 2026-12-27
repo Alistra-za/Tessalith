@@ -1541,8 +1541,7 @@ fn is_fuzz_member(key: &str) -> bool {
 /// Note JH1: the path texture `item` is read as: its `[inputs]` alias when the plan applied it (the job's game path
 /// ends with it, or it ends with the game path below a mod's folder, as `input_name_plan` checks), else its key. A refused alias (IN-ALIAS-INVALID) leaves the key.
 fn read_name(m: &AppModel, item: &TextureItem) -> String {
-    let alias = m.read_as_of(&item.key).map(|a| a.replace('\\', "/"));
-    alias
+    m.applied_name(&item.key)
         .filter(|a| planned_as(item, a))
         .unwrap_or_else(|| item.key.clone())
 }
@@ -5452,7 +5451,7 @@ impl AppModel {
         }
         let (a, b) = (v.id, new_id);
         let label = format!("Rename {a}");
-        self.rename_edit(&label, vec![(a.clone(), b.clone())], |m| {
+        self.rename_edit(&label, vec![(a.clone(), b.clone())], vec![], |m| {
             // TA31: the Also export opt-out (`[export] skip`, set ids) follows, in the same step.
             m.edit_docs(&label, None, true, |p, s| {
                 s.rename_set(&a, &b);

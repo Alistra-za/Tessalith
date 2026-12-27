@@ -783,6 +783,7 @@ impl AppModel {
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
+                set_left: Vec::new(),
                 id: 0,
             });
         }

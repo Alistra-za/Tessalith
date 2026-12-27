@@ -9,8 +9,8 @@ use crate::model::sets::{slot_kind, SlotKind};
 use crate::model::txst_map::slot_path_key;
 use crate::pgp::settings::Settings;
 use crate::project::{
-    dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element, remove_key,
-    set_key, set_value, sub_table, toml_to_json, SaveError, TomlFile,
+    add_above, dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element,
+    remove_key, set_key, set_value, sub_table, take_comments, toml_to_json, SaveError, TomlFile,
 };
 use crate::project_clean::{self, Cleaned};
 use engine::config::Subtype;
@@ -2578,6 +2578,47 @@ impl SetsDoc {
         });
     }
 
+    /// Each mark `moved` gives a new key for takes it in its own line, so what else the line holds stays; with `true`
+    /// the old line stays too (a copy). One array edit.
+    pub(crate) fn move_intended(
+        &mut self,
+        moved: impl Fn(&IntendedKey) -> Option<(IntendedKey, bool)>,
+    ) {
+        let of = |v: &Value| intended_of(v).and_then(|k| moved(&k));
+        if !(self.intended_array()).is_some_and(|a| a.iter().any(|v| of(v).is_some())) {
+            return;
+        }
+        let write = |line: &mut Value, new: &IntendedKey| {
+            let Some(t) = line.as_inline_table_mut() else {
+                return;
+            };
+            for (field, text) in [("subject", &new.subject), ("sentence", &new.sentence)] {
+                let Some(v) = t.get_mut(field).filter(|v| v.as_str() != Some(text)) else {
+                    continue;
+                };
+                let decor = v.decor().clone();
+                *v = Value::from(text.as_str());
+                *v.decor_mut() = decor;
+            }
+        };
+        self.edit_intended(|arr| {
+            let mut i = 0;
+            while i < arr.len() {
+                match arr.get(i).and_then(of) {
+                    Some((new, true)) => {
+                        let mut line = arr.get(i).expect("index in range").clone();
+                        write(&mut line, &new);
+                        i += 1;
+                        insert_element(arr, i, line);
+                    }
+                    Some((new, false)) => write(arr.get_mut(i).expect("index in range"), &new),
+                    None => {}
+                }
+                i += 1;
+            }
+        });
+    }
+
     /// Whether `[project]` is absent or a table. A scalar `project = "x"` parses, but nothing can be written under it.
     pub fn project_is_table(&self) -> bool {
         self.f.doc.get("project").is_none_or(|p| p.is_table_like())
@@ -3230,15 +3271,15 @@ impl SetsDoc {
         for (i, m, to) in writes {
             let t = self.tables_mut(SETS).get_mut(i).expect("index in range");
             match m {
-                Retarget::Named(id) if !same_id(id, to) => {
-                    t.insert("renamed_from", toml_edit::value(to));
-                }
+                Retarget::Named(id) if !same_id(id, to) => set_value(t, "renamed_from", to.into()),
                 Retarget::Named(_) => {
+                    // The line goes; its comments go above `id`.
+                    let mut comments = String::new();
+                    take_comments(t, "renamed_from", &mut comments);
                     t.remove("renamed_from");
+                    add_above(t, "id", &comments);
                 }
-                _ => {
-                    t.insert("id", toml_edit::value(to));
-                }
+                _ => set_value(t, "id", to.into()),
             }
         }
         self.f.touch();
@@ -3301,7 +3342,15 @@ impl SetsDoc {
                         held || (by_id.contains_key(to) && holder != Some(&Retarget::Entry))
                             || claimed.contains(to.as_str())
                     }
-                    Retarget::Named(_) | Retarget::Nothing => false,
+                    // Note SL1: a named set takes a claimed or held name only when it is its own.
+                    Retarget::Named(id) => {
+                        !same_id(id, to)
+                            && (held
+                                || (by_id.contains_key(to) && holder != Some(&Retarget::Entry))
+                                || (named.contains_key(to) && holder.is_none())
+                                || claimed.contains(to.as_str()))
+                    }
+                    Retarget::Nothing => false,
                 };
                 if keep {
                     moves[i] = Retarget::Stays;

@@ -3452,3 +3452,74 @@ fn a_mark_on_a_packed_files_row_follows_a_pick() {
     idle(&mut m);
     assert!(row(&m, "landscape/rock01_rfaos").1, "undone");
 }
+
+/// What a hand wrote into a mark's line stays where the mark goes.
+#[test]
+fn a_moved_mark_keeps_its_own_fields_and_comments() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.edit_docs("t", None, true, |p, _| {
+        for (file, recipe) in [("rmaos", "rmaos"), ("rfaos", "rfaos")] {
+            let key = format!("landscape/rock01_{file}");
+            p.set_exact_file_value(&key, "packing.recipe", &json!(recipe));
+        }
+    });
+    idle(&mut m);
+    let mark = problems(&m)
+        .iter()
+        .find(|p| {
+            matches!(&p.at, sdc_gui::model::bottom::At::Texture(k) if k == "landscape/rock01_rfaos")
+                && p.mark.is_some()
+        })
+        .and_then(|p| p.mark.clone())
+        .expect("a row");
+    m.mark_intended(mark, true, "the recipes");
+    idle(&mut m);
+    m.save().unwrap();
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let hand = text.replace("{ code = ", "# ours\n{ note = \"artist approved\", code = ");
+    assert_ne!(hand, text, "premise: {text}");
+    std::fs::write(&file, hand).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    m.pick_match(ROCK, 2, "textures/landscape/rock02_n")
+        .unwrap();
+    idle(&mut m);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    assert!(text.contains("rock02_rfaos"), "premise: moved: {text}");
+    assert!(text.contains("note = \"artist approved\""), "{text}");
+    assert!(text.contains("# ours"), "{text}");
+}
+
+/// SL2: each file keeps its own mod's folder, also one that came from another mod.
+#[test]
+fn each_member_keeps_its_own_mod_folder() {
+    const OWN: &str = "mod_a/textures/x/cape";
+    const THEIRS: &str = "mod_b/textures/x/cape";
+    let d = tempfile::tempdir().unwrap();
+    let mut m =
+        crate::slot_links::cape_project(d.path(), &[(OWN, &[""], ""), (THEIRS, &["_n"], "")]);
+    let normal = format!("{THEIRS}_n.png");
+    let moved = m.drop_choice(&normal, OWN, DropChoice::Move);
+    assert_eq!(moved, DropOutcome::Joined, "premise");
+    idle(&mut m);
+    let want = ["mod_a/textures/x/hood.png", "mod_b/textures/x/hood_n.png"];
+    let new = |m: &AppModel| {
+        let p = m
+            .input_name_plan(OWN, "textures/x/hood")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut new: Vec<String> = p.rows.into_iter().map(|r| r.new).collect();
+        new.sort();
+        new
+    };
+    assert_eq!(new(&m), want, "the box");
+    m.pick_match(OWN, 2, "textures/x/hood_n").unwrap();
+    idle(&mut m);
+    assert_eq!(
+        m.read_as_of(&format!("{OWN}.png")).as_deref(),
+        Some(want[0]),
+        "the pick"
+    );
+    assert_eq!(m.read_as_of(&normal).as_deref(), Some(want[1]), "the pick");
+}

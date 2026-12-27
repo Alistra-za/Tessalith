@@ -2374,3 +2374,20 @@ fn two_duplicate_inputs_still_cannot_be_renamed_onto_one_output() {
         p.rows
     );
 }
+
+/// Note HE8(a), the other way round: the kept DDS is the file renamed, and it takes the name a source writes.
+#[test]
+fn a_kept_dds_may_be_renamed_beside_the_source_that_writes_that_name() {
+    let d = tempfile::tempdir().unwrap();
+    bc1_dds(&d.path().join("textures/landscape/spare.dds"));
+    let mut m = opened(d.path());
+    let spare = "landscape/spare.dds";
+    m.click_item(spare, false, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m)
+        .typed
+        .insert(spare.into(), "landscape/rock01.dds".into());
+    let p = plan(&m);
+    assert_eq!(row(&p, spare).problem, None);
+    assert!(p.can_apply());
+}

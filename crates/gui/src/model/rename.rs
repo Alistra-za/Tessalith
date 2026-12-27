@@ -470,13 +470,15 @@ fn input_collisions(m: &AppModel, rows: &mut [RenameRow]) {
     let mut seen_out: BTreeMap<String, String> = BTreeMap::new();
     for r in rows.iter_mut().filter(|r| r.writes()) {
         let l = lower(&r.new);
+        // A file that writes nothing can have any free name, whoever writes that output.
+        let writer = m.item(&r.key).is_some_and(writes_output);
         if let Some(other) = taken.get(&l).filter(|o| **o != r.key) {
             r.problem = Some(format!("{other} already has this name"));
-        } else if let Some(other) = writes.get(&lower(&r.output)) {
+        } else if let Some(other) = writes.get(&lower(&r.output)).filter(|_| writer) {
             r.problem = Some(format!("{other} already writes {}", r.output));
         } else if let Some(other) = seen.get(&l) {
             r.problem = Some(format!("{other} is renamed to this name too"));
-        } else if !m.item(&r.key).is_some_and(writes_output) {
+        } else if !writer {
             // Its name is still taken; it shares no output.
             seen.insert(l, r.key.clone());
         } else if let Some(other) = seen_out.get(&lower(&r.output)) {
@@ -867,24 +869,23 @@ impl AppModel {
             }
         };
         // AB1, SL1: each set whose files take new names takes its sdc-project.toml entry to its new automatic id.
-        let (retargets, packed) = match d.mode {
+        let (retargets, packed, mut left) = match d.mode {
             RenameMode::Inputs => {
                 let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
                 match self.auto_retargets(&names.collect()) {
-                    Ok(follow) => follow,
+                    Ok(f) => (f.moves, f.packed, f.left),
                     Err(why) => {
                         self.status_line = format!("Nothing was renamed: {why}");
                         return false;
                     }
                 }
             }
-            RenameMode::Outputs => (vec![], vec![]),
+            RenameMode::Outputs => (vec![], vec![], vec![]),
         };
         self.dialog = None;
         self.clear_rename_cache();
-        let moves = self.id_moves(&retargets);
-        let retargets = self.split_kept_entries(retargets);
-        self.rename_edit(&label, moves, |m| {
+        let (retargets, moves) = self.settle_retargets(retargets, &mut left);
+        self.rename_edit(&label, moves, left, |m| {
             // In one pass over the whole mapping, so a chain moves each set and Also opt-out once (Notes FT1, NW2).
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
@@ -920,6 +921,29 @@ impl AppModel {
                 d.set_output_name(&id, None);
             }
         });
+    }
+
+    /// The pairs of `retargets` that move (`split_kept_entries`, which puts the others in `left`), and the visible ids
+    /// those change.
+    fn settle_retargets(
+        &mut self,
+        retargets: Vec<(String, String)>,
+        left: &mut Vec<(String, String)>,
+    ) -> (Vec<(String, String)>, Vec<(String, String)>) {
+        let moving = self.split_kept_entries(retargets.clone());
+        left.extend(retargets.into_iter().filter(|p| !moving.contains(p)));
+        let moves = self.id_moves(&moving);
+        (moving, moves)
+    }
+
+    /// The name the engine reads file `key` under, as `sdc.toml` is now; `None` without an alias it applies.
+    pub(super) fn applied_name(&self, key: &str) -> Option<String> {
+        let p = self.project.as_ref()?;
+        p.read_as_first(key)?;
+        let mut cache = self.own_cache.borrow_mut();
+        cache.sync(self.items_rev(), p.rev());
+        let read = cache.read_names.get_or_init(|| self.read_names());
+        read.get(key).cloned()
     }
 
     /// The files the landed plan read, by the lower-cased `[files]` and `[inputs]` keys that name them.
@@ -1066,16 +1090,15 @@ impl AppModel {
         let n = keys.len();
         let label = format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" });
         let names = keys.iter().map(|k| (k.as_str(), k.as_str())).collect();
-        let (retargets, packed) = match self.auto_retargets(&names) {
-            Ok(follow) => follow,
+        let (retargets, packed, mut left) = match self.auto_retargets(&names) {
+            Ok(f) => (f.moves, f.packed, f.left),
             Err(why) => {
                 self.status_line = format!("The alias was not cleared: {why}");
                 return false;
             }
         };
-        let moves = self.id_moves(&retargets);
-        let retargets = self.split_kept_entries(retargets);
-        self.rename_edit(&label, moves, |m| {
+        let (retargets, moves) = self.settle_retargets(retargets, &mut left);
+        self.rename_edit(&label, moves, left, |m| {
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });
