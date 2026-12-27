@@ -1376,6 +1376,19 @@ fn keys_an_unshown_controller_shares_are_copied() {
         );
         same_blocks(&b, &r.bytes, [8, 9]);
     }
+    // A ref out of range elsewhere in the block (Next at 0, Target at 22) does not hide the interpolator.
+    for class in [glow, "NiFloatExtraDataController"] {
+        for (field, to) in [(0, -2), (0, 999), (22, 999)] {
+            let good = scenes::keyed_with_glow(class, false);
+            let mut doc = nif::write::NifDoc::open(&good).unwrap();
+            doc.patch(9, field, &i32::to_le_bytes(to)).unwrap();
+            let b = doc.bytes();
+            let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");
+            let r = apply(&b, &[set_keys(&at, keys.clone(), data_of(&b, 6))]).unwrap();
+            assert_eq!(r.outcomes, vec![Outcome::Applied]);
+            assert_eq!(data_of(&r.bytes, 6), data_of(&b, 6), "{class} {field} {to}");
+        }
+    }
     let b = scenes::keyed_with_glow(glow, true);
     let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");
     let r = apply(&b, &[interp_op(&at, 0.75, 0.5)]).unwrap();

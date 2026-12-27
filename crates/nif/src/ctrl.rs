@@ -113,10 +113,17 @@ pub fn read_ctrl(h: &Header, b: &[u8], block: usize) -> Result<TimeCtrl, NifErro
 }
 
 /// Every interpolator a controller names (one, or a list), also of the classes [`read_ctrl`] doesn't know.
-pub(crate) fn interp_refs(h: &Header, b: &[u8], block: usize) -> impl Iterator<Item = i32> {
-    let links = crate::schema::links(h, b, block).map(|l| l.refs);
-    let links = links.unwrap_or_default().into_iter();
-    links.filter(|r| r.wants == "NiInterpolator").map(|r| r.to)
+pub(crate) fn interp_refs(h: &Header, b: &[u8], block: usize) -> Vec<i32> {
+    if let Ok(l) = crate::schema::links(h, b, block) {
+        let refs = l.refs.into_iter().filter(|r| r.wants == "NiInterpolator");
+        return refs.map(|r| r.to).collect();
+    }
+    // One bad ref or a wrong size fails the whole walk: a single interpolator still counts as used.
+    let single = crate::schema::is_a(h.kind(block), "NiSingleInterpController");
+    let d = body(h, b, block)
+        .ok()
+        .filter(|d| single && d.len() >= BASE_LEN + 4);
+    d.map(|d| u32_at(d, BASE_LEN) as i32).into_iter().collect()
 }
 
 /// Block ids of the controller chain starting at `first`, following `next`. The ids end at a particle controller
