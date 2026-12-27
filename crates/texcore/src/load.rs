@@ -280,14 +280,17 @@ fn associated_alpha(path: &Path) -> Result<bool, LoadError> {
 /// ends at 1, as the straight sample it stands for does; float colour is not clamped. True when a texel has an alpha
 /// between 0 and 1, the only ones a division changes.
 fn unassociate(px: &mut [[f32; 4]], float: bool) -> bool {
-    let top = if float { f32::INFINITY } else { 1.0 };
     let mut soft = false;
     for p in px {
         let a = p[3];
         if a > 0.0 && a != 1.0 {
             soft = true;
             for c in &mut p[..3] {
-                *c = (*c / a).min(top);
+                *c /= a;
+                // Not for float: `min` returns its other side for a NaN, which would turn a broken sample bright.
+                if !float {
+                    *c = c.min(1.0);
+                }
             }
         }
     }

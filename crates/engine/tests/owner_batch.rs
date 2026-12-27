@@ -72,7 +72,7 @@ fn builtin_ui_and_sky_rules_ignore_folders_above_textures() {
     );
 }
 
-/// A little-endian strip TIFF, 8 bits a sample: `spp` 1 is gray, 3 RGB, 4 RGB with one extra sample of kind `extra`.
+/// [`tiff_bits`] at 8 bits a sample.
 fn tiff(
     w: u32,
     h: u32,
@@ -81,10 +81,24 @@ fn tiff(
     orientation: Option<u16>,
     px: &[u8],
 ) -> Vec<u8> {
+    tiff_bits(w, h, spp, 8, extra, orientation, px)
+}
+
+/// A little-endian strip TIFF: `spp` 1 is gray, 3 RGB, 4 RGB with one extra sample of kind `extra`. 32 bits a sample
+/// are floats.
+fn tiff_bits(
+    w: u32,
+    h: u32,
+    spp: u16,
+    bits: u16,
+    extra: Option<u16>,
+    orientation: Option<u16>,
+    px: &[u8],
+) -> Vec<u8> {
     let mut tags: Vec<(u16, u16, u32, u32)> = vec![
         (256, 3, 1, w),
         (257, 3, 1, h),
-        (258, 3, u32::from(spp), 8),
+        (258, 3, u32::from(spp), bits.into()),
         (259, 3, 1, 1),
         (262, 3, 1, if spp == 1 { 1 } else { 2 }),
         (273, 4, 1, 8),
@@ -104,8 +118,14 @@ fn tiff(
     let bits_at = 8 + data.len() as u32;
     // More than two SHORTs do not fit the value field.
     if spp > 2 {
-        data.extend((0..spp).flat_map(|_| 8u16.to_le_bytes()));
+        data.extend((0..spp).flat_map(|_| bits.to_le_bytes()));
         tags.iter_mut().find(|t| t.0 == 258).unwrap().3 = bits_at;
+    }
+    if bits == 32 {
+        let at = 8 + data.len() as u32;
+        data.extend((0..spp).flat_map(|_| 3u16.to_le_bytes()));
+        tags.push((339, 3, spp.into(), at));
+        tags.sort();
     }
     let mut out = b"II*\0".to_vec();
     out.extend((8 + data.len() as u32).to_le_bytes());
@@ -265,7 +285,7 @@ fn an_associated_alpha_tiff_loads_as_straight_alpha() {
         100, 90, 80, 128, 7, 8, 9, 0, 200, 100, 50, 255, 90, 90, 90, 51,
     ];
     let load = |extra: u16, px: &[u8]| {
-        std::fs::write(&p, tiff(4, 1, 4, Some(extra), None, px)).unwrap();
+        std::fs::write(&p, tiff(px.len() as u32 / 4, 1, 4, Some(extra), None, px)).unwrap();
         engine::load::load_image(&p).unwrap()
     };
     let near = |got: [f32; 4], want: [f32; 4]| {
@@ -368,4 +388,35 @@ fn a_packed_output_of_a_rotated_source_is_marked() {
     };
     assert!(marked("rock_rmaos.dds"));
     assert!(!marked("rock.dds"));
+}
+
+/// A damaged ExtraSamples tag fails the load, as other damage does. A pin: the decoder reads the tag itself first.
+#[test]
+fn a_damaged_extra_samples_tag_fails_the_load() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("a.tif");
+    let mut bytes = tiff(1, 1, 4, Some(1), None, &[1, 2, 3, 4]);
+    // Tag 338 (0x0152) as ASCII (type 2) instead of SHORT.
+    let at = bytes
+        .windows(4)
+        .position(|w| w == [0x52, 0x01, 3, 0])
+        .unwrap();
+    bytes[at + 2] = 2;
+    std::fs::write(&p, bytes).unwrap();
+    assert!(engine::load::load_image(&p).is_err());
+}
+
+/// C4: float colour is divided and nothing else: a NaN stays one, and a value above 1 stays above 1.
+#[test]
+fn a_float_associated_tiff_keeps_nan_and_values_above_one() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("a.tif");
+    let px: Vec<u8> = [f32::NAN, 0.25, 1.5, 0.5]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    std::fs::write(&p, tiff_bits(1, 1, 4, 32, Some(1), None, &px)).unwrap();
+    let (img, _) = engine::load::load_image(&p).unwrap();
+    assert!(img.px[0][0].is_nan(), "{:?}", img.px[0]);
+    assert_eq!(img.px[0][1..], [0.5, 3.0, 0.5]);
 }
