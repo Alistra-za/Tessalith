@@ -92,23 +92,43 @@ pub struct AlsoSummary {
 
 /// `b`'s counts added to `a`, its lists concatenated.
 fn add(a: &mut BatchSummary, b: &BatchSummary) {
-    a.converted += b.converted;
-    a.copied += b.copied;
-    a.up_to_date += b.up_to_date;
-    a.checked += b.checked;
-    a.checked_failed += b.checked_failed;
-    a.kept_older_encode += b.kept_older_encode;
-    a.kept_lower_target += b.kept_lower_target;
-    a.skipped += b.skipped;
-    a.skipped_intentional += b.skipped_intentional;
-    a.failed += b.failed;
-    a.validation_failed += b.validation_failed;
-    a.cancelled.extend(b.cancelled.iter().cloned());
-    a.cancelled_to.extend(b.cancelled_to.iter().cloned());
-    a.not_written.extend(b.not_written.iter().cloned());
-    a.unmade.extend(b.unmade.iter().cloned());
-    a.invalid.extend(b.invalid.iter().cloned());
-    a.ready += b.ready;
+    // No `..`: a field added to `BatchSummary` must fail to compile here until it is summed.
+    let BatchSummary {
+        converted,
+        copied,
+        up_to_date,
+        checked,
+        checked_failed,
+        kept_older_encode,
+        kept_lower_target,
+        skipped,
+        skipped_intentional,
+        failed,
+        validation_failed,
+        cancelled,
+        cancelled_to,
+        not_written,
+        unmade,
+        invalid,
+        ready,
+    } = b;
+    a.converted += converted;
+    a.copied += copied;
+    a.up_to_date += up_to_date;
+    a.checked += checked;
+    a.checked_failed += checked_failed;
+    a.kept_older_encode += kept_older_encode;
+    a.kept_lower_target += kept_lower_target;
+    a.skipped += skipped;
+    a.skipped_intentional += skipped_intentional;
+    a.failed += failed;
+    a.validation_failed += validation_failed;
+    a.cancelled.extend(cancelled.iter().cloned());
+    a.cancelled_to.extend(cancelled_to.iter().cloned());
+    a.not_written.extend(not_written.iter().cloned());
+    a.unmade.extend(unmade.iter().cloned());
+    a.invalid.extend(invalid.iter().cloned());
+    a.ready += ready;
 }
 
 impl AlsoSummary {
