@@ -677,6 +677,29 @@ fn an_existing_output_is_kept_without_overwrite() {
 }
 
 /// Catches a folder at the output listed as a file to overwrite (exit 1, `--overwrite` advice).
+/// The output is looked at before the image and the mask are read: a kept output is said, whatever else is wrong with
+/// the input. One that is also an input is still named as that.
+#[test]
+fn an_output_that_is_there_is_said_before_the_input_is_read() {
+    let d = dir();
+    let (src, out) = (d.path().join("in"), d.path().join("out"));
+    write_png(&src.join("bare.png"), 4, 4, 3, 8, &[90; 48]);
+    std::fs::write(src.join("broken.png"), b"not a png").unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    for name in ["bare.png", "broken.png"] {
+        std::fs::write(out.join(name), b"theirs").unwrap();
+    }
+    let (code, _, err) = run(&[&s(&src), "--out", &s(&out)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("bare.png: exists"), "{err}");
+    assert!(err.contains("broken.png: exists"), "{err}");
+    assert!(!err.contains("no mask"), "{err}");
+
+    let (code, _, err) = run(&[&s(&src.join("bare.png")), "--out", &s(&src)]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("would replace an input of this run"), "{err}");
+}
+
 #[test]
 fn a_folder_at_the_output_is_exit_3_without_advice() {
     let d = dir();

@@ -252,6 +252,7 @@
 - Fixed: `sdc inspect --json` and `--verbose` showed a temporary folder, and with it your user name, in the reason for two files writing one output.
 - Fixed: `sdc inspect --verbose` on a folder without images did not name the entries it could not read.
 - Fixed: `sdc dilate` ended with exit 1 when one image was named or found by two paths, although everything was written. It now takes each image once.
+- Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
 
 ## 3.6.0
 

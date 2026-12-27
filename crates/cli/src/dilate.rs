@@ -317,6 +317,13 @@ fn process(
     unread: Option<&Path>,
 ) -> Result<Done, (i32, String)> {
     let skip = |m: String| (1, format!("{}: {m}", src.display()));
+    // Before the image and the mask are read: a kept output needs neither (Note SF2).
+    let dest = dest_of(src, stem, a);
+    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs, unread)? {
+        return Ok(Done::Kept(nw));
+    }
+    // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
+    let first = publish::observe(&dest);
     let (img, info) = engine::load::load_image(src).map_err(|e| (1, e.to_string()))?;
     if info.is_float || !matches!(info.bit_depth, 8 | 16) {
         // shortcut: float images (a 32-bit TIFF) are refused, add them when a float push-pull is wanted.
@@ -354,12 +361,6 @@ fn process(
             .ends_with("_uvmask")
     });
     let valid = valid_of(&mask, uv);
-    let dest = dest_of(src, stem, a);
-    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs, unread)? {
-        return Ok(Done::Kept(nw));
-    }
-    // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
-    let first = publish::observe(&dest);
     encode_start();
     let (kind, what) = kind_of(stem, reg, a.kind);
 
