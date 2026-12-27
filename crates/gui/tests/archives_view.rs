@@ -4749,8 +4749,8 @@ fn a_create_worker_that_ends_without_its_result() {
     h.state_mut().drop_result = true;
     run_create(&mut h);
     match create_err(h.state()) {
-        CreateFailure::Other { message, loose } => {
-            assert_eq!((message.as_str(), loose.len()), (CREATE_STOPPED, 0))
+        CreateFailure::Other { message } => {
+            assert_eq!(message.as_str(), CREATE_STOPPED)
         }
         e => panic!("want the stopped worker's failure, got {e:?}"),
     }
@@ -7353,7 +7353,6 @@ fn a_failure_that_is_not_nothing_to_pack_shows_no_old_warnings() {
         options,
         result: Err(CreateFailure::Other {
             message: "the create stopped".into(),
-            loose: Vec::new(),
         }),
     };
     h.run();

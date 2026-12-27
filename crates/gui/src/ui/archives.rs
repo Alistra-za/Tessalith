@@ -2037,11 +2037,10 @@ fn created(
             }
             loose = l;
         }
-        Err(CreateFailure::Other { message, loose: l }) => {
+        Err(CreateFailure::Other { message }) => {
             if message.lines().nth(1).is_some() {
                 ui.colored_label(error, message.as_str());
             }
-            loose = l;
         }
     }
     let failed_empty = result.is_err() && loose.is_empty();
