@@ -1599,6 +1599,142 @@ fn a_destination_that_is_a_source_is_not_asked_about() {
     assert_eq!(std::fs::read(&source).unwrap(), b"a source");
 }
 
+fn mips_of(dds: &std::path::Path) -> u32 {
+    let bytes = std::fs::read(dds).unwrap();
+    engine::dds::read_dds(&bytes).unwrap().mip_count
+}
+
+/// A colour, flat normal, roughness and metallic map: a PBR set.
+fn pbr_set(folder: &std::path::Path, set: &str) {
+    colour(&folder.join(format!("{set}.png")), 90);
+    flat(&folder.join(format!("{set}_n.png")));
+    for map in ["roughness", "metallic"] {
+        image::GrayImage::from_pixel(64, 64, image::Luma([90]))
+            .save(folder.join(format!("{set}_{map}.png")))
+            .unwrap();
+    }
+}
+
+/// Note SQ: a refused source is no difference, and hides none: the other files of its set are still compared.
+#[test]
+fn a_preset_edit_beside_a_refused_source_is_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let textures = d.path().join("textures");
+    colour(&textures.join("g/a.png"), 90);
+    flat(&textures.join("g/a_n.png"));
+    std::fs::create_dir_all(textures.join("other")).unwrap();
+    std::fs::write(textures.join("other/a_n.dds"), b"a source").unwrap();
+    let link = d.path().join("export").join("textures").join("g");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    link_folder(&link, &textures.join("other"));
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let write = |levels: u32| {
+        let text = format!(
+            "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+             [categories.color.mips]\nlevels = {levels}\n"
+        );
+        std::fs::write(presets.join("mine.toml"), text).unwrap();
+    };
+    write(3);
+    let mut m = opened_as_the_app(textures, d.path().join("export"));
+    m.user_presets = Some(presets.clone());
+    m.replan();
+    idle_long(&mut m);
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    let keys = crate::partial_export::keys(&m, &["g/a"]);
+    m.open_review();
+    m.export_sets(keys, "Export set g/a".into());
+    idle_long(&mut m);
+    write(2);
+    press_review(&mut m);
+    let dds = d.path().join("export/textures/g/a.dds");
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert!(!dds.exists());
+    press_review(&mut m);
+    let summary = m.export.summary.as_ref().expect("the second press exports");
+    assert_eq!(summary.failed, 1);
+    assert_eq!(mips_of(&dds), 2);
+}
+
+/// Note SQ: nor does a refused lender's normal, which the run then can't bake from: one press writes the rest.
+#[test]
+fn a_borrower_of_a_refused_normal_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let textures = d.path().join("textures");
+    let g = textures.join("g");
+    for set in ["a", "u"] {
+        pbr_set(&g, set);
+    }
+    std::fs::remove_file(g.join("u_n.png")).unwrap();
+    std::fs::create_dir_all(textures.join("other")).unwrap();
+    std::fs::write(textures.join("other/a_n.dds"), b"a source").unwrap();
+    let mut m = opened_as_the_app(textures.clone(), d.path().join("export"));
+    crate::partial_export::share(&mut m, "g/a_n.png", "g/u");
+    let jobs: Vec<_> = m.items.iter().filter_map(|i| i.job.clone()).collect();
+    let rmaos = jobs
+        .iter()
+        .find(|j| j.output.ends_with("u_rmaos.dds"))
+        .expect("premise: the borrower's packed file");
+    let bake = rmaos.bake.as_ref().expect("premise: it bakes");
+    assert!(bake.normal.ends_with("g/a_n.png"), "{:?}", bake.normal);
+    let normal = jobs
+        .iter()
+        .find(|j| j.input.ends_with("g/a_n.png"))
+        .expect("premise: the lender's normal");
+    // Rebuilt from its components: `mklink` reads a forward slash as a switch.
+    let folder: PathBuf = normal.output.parent().unwrap().components().collect();
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    link_folder(&folder, &textures.join("other"));
+    m.open_review();
+    idle_long(&mut m);
+    press_review(&mut m);
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    let summary = m.export.summary.as_ref().expect("one press exports");
+    assert_eq!(summary.failed, 1, "{said:#?}");
+    assert!(m.export.rows.iter().any(|r| r.state.is_failed()));
+    assert!(rmaos.output.is_file(), "{said:#?}");
+}
+
+/// Note SQ: a layout change is asked about also when no output path moves with it: the export folder's records do.
+#[test]
+fn a_layout_change_that_moves_no_output_path_is_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    // PBR sets alone: every output has an explicit path under `textures\pbr`.
+    let textures = d.path().join("textures");
+    for set in ["a", "u"] {
+        pbr_set(&textures.join("g"), set);
+    }
+    let mut m = opened_as_the_app(textures, d.path().join("export"));
+    export_through(&mut m);
+    idle_long(&mut m);
+    let outputs = |m: &AppModel| {
+        let jobs = m.items.iter().filter_map(|i| i.job.as_ref());
+        jobs.map(|j| j.output.clone()).collect::<Vec<_>>()
+    };
+    let planned = outputs(&m);
+    let before = bytes_under(&d.path().join("export"));
+    let keys = crate::partial_export::keys(&m, &["g/a"]);
+    m.open_review();
+    m.export_sets(keys, "Export set g/a".into());
+    idle_long(&mut m);
+    std::fs::create_dir_all(m.root.clone().unwrap().join("other/textures")).unwrap();
+    press_review(&mut m);
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(bytes_under(&d.path().join("export")), before);
+    assert_eq!(outputs(&m), planned, "premise: no path moved");
+    assert_eq!(
+        m.export_scope().map(|s| s.label.as_str()),
+        Some("Export set g/a")
+    );
+    press_review(&mut m);
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    assert!(m.export.summary.is_some(), "{said:#?}");
+}
+
 fn link_folder(link: &std::path::Path, target: &std::path::Path) {
     #[cfg(windows)]
     {

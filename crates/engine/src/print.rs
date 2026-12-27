@@ -16,9 +16,6 @@ pub struct PlanPrint {
     paths: BTreeMap<PathBuf, Vec<Entry>>,
     /// The output root below the chosen export folder.
     layout: PathBuf,
-    /// Sets with an output the run refused because it is a source file (Note PX53), which the window's plan does not
-    /// look for.
-    refused: BTreeSet<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -86,15 +83,22 @@ impl PlanPrint {
             let key = output.strip_prefix(chosen).unwrap_or(output).to_path_buf();
             paths.entry(key).or_default().push(Entry { set, what });
         };
-        for job in &plan.jobs {
+        // The window's plan refuses no source (Note PX53), so a refusal is no difference from it.
+        let (jobs, refusals) = match &plan.unrefused {
+            Some((jobs, refusals)) => (jobs, refusals.clone()),
+            None => (&plan.jobs, 0..0),
+        };
+        for job in jobs {
             // The set decides what the run writes, not the input: a shared no-set map can stand for it (Note HH4).
             if matches!(job.status, JobStatus::PackingInput { .. }) {
                 continue;
             }
             put(&job.output, Some(&job.set_key), job_hash(job));
         }
-        for f in &plan.failed {
-            put(&f.output, f.set.as_deref(), hash_of(&(&f.path, "failed")));
+        for (i, f) in plan.failed.iter().enumerate() {
+            if !refusals.contains(&i) {
+                put(&f.output, f.set.as_deref(), hash_of(&(&f.path, "failed")));
+            }
         }
         for s in plan
             .skipped
@@ -110,32 +114,24 @@ impl PlanPrint {
         for list in paths.values_mut() {
             list.sort_unstable();
         }
-        let refused = plan.refused_for_sources.iter();
-        let refused = refused.map(|s| id_hash(&crate::sets::set_id(root, s)));
         PlanPrint {
             paths,
             layout: root
                 .strip_prefix(chosen)
                 .unwrap_or(Path::new(""))
                 .to_path_buf(),
-            refused: refused.collect(),
         }
     }
 
     /// The output paths that differ, among the sets `only` (by id hash) keeps.
     fn changed(&self, now: &PlanPrint, only: Option<&BTreeSet<u64>>) -> Vec<String> {
-        // Judged before the sets: their keys name the output root, so after a layout change `only` matches none.
-        let only = only.filter(|_| self.layout == now.layout);
+        // A layout change is a difference of its own: every output's record lies under the output root, whatever its
+        // path says. `only` can't narrow it, as the set keys name that root too.
+        let moved = self.layout != now.layout;
         let kept = |e: &&Entry| only.is_none_or(|o| e.set.is_none_or(|s| o.contains(&s)));
-        // shortcut: in a set with a refused source only which outputs there are is compared, since the refusal can change
-        // what its other files are made from (a bake, a relative size), which no plan of the window shows.
-        let seen = |e: &Entry| {
-            let loose = e.set.is_some_and(|s| now.refused.contains(&s));
-            (e.set, if loose { 0 } else { e.what })
-        };
         let same = |a: &[Entry], b: &[Entry]| {
-            let a = a.iter().filter(kept).map(seen);
-            a.eq(b.iter().filter(kept).map(seen))
+            let a = a.iter().filter(kept);
+            !moved && a.eq(b.iter().filter(kept))
         };
         let gone_or_other = self
             .paths
