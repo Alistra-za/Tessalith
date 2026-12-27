@@ -1560,7 +1560,8 @@ const HEAD: &str =
     "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
 
 /// Two rules match the same files and one goes: the other keeps its own text, whichever of them the editor removes. Catches
-/// the rule that is left written into the text of the one that went.
+/// the rule that is left written into the text of the one that went. ↺ takes a setting out of each rule that holds it
+/// (Note SE1), and a pick goes into the last that does.
 #[test]
 fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
     let matcher = "match = { suffix = \"d\", subtypes = [\"diffuse\"] }";
@@ -1571,6 +1572,11 @@ fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
     let unusable = format!("# Unknown\n[[rules]]\n{matcher}\noverrides = {{ bogus = 1 }} # b\n");
     let second =
         format!("# Another\n[[rules]]\n{matcher}\noverrides = {{ mips = {{ levels = 4 }} }} # 4\n");
+    // A second rule of the branch without the setting that ↺ takes out, and what it is once it has `n` of it.
+    let other = format!(
+        "# Another\n[[rules]]\n{matcher}\noverrides = {{ mips = {{ edge = \"wrap\" }} }} # 4\n"
+    );
+    let with = |n: u8| other.replace("\"wrap\" }", &format!("\"wrap\" , levels = {n}}}"));
     let clear: fn(&mut PresetsModel) =
         |pm| pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels");
     let edit: fn(&mut PresetsModel) =
@@ -1585,42 +1591,49 @@ fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
         ),
         (vec![&branch, &theirs], clear, vec![&theirs]),
         (vec![&unusable, &branch], clear, vec![&unusable]),
-        (vec![&branch, &second], clear, vec![&second]),
-        (
-            vec![&theirs, &branch, &second],
-            clear,
-            vec![&theirs, &second],
-        ),
+        (vec![&branch, &other], clear, vec![&other]),
+        (vec![&theirs, &branch, &other], clear, vec![&theirs, &other]),
+        (vec![&branch, &second], clear, vec![]),
+        (vec![&theirs, &branch, &second], clear, vec![&theirs]),
     ] {
         let rules: Vec<&str> = rules.iter().map(|r| r.as_str()).collect();
         let want: Vec<&str> = want.iter().map(|r| r.as_str()).collect();
-        assert_eq!(saved_after(&text(&rules), act), text(&want));
+        // With the last rule goes the blank line that stood above the first.
+        let want = match want.is_empty() {
+            true => HEAD.to_string(),
+            false => text(&want),
+        };
+        assert_eq!(saved_after(&text(&rules), act), want);
     }
     // The first branch goes and the second is edited, in one Save.
-    let both = saved_after(&text(&[&theirs, &branch, &second]), |pm| {
+    let both = saved_after(&text(&[&theirs, &branch, &other]), |pm| {
         clear(pm);
         edit(pm);
     });
-    let edited = second.replace("= 4 }", "= 5 }");
-    assert_eq!(both, text(&[&theirs, &edited]));
+    assert_eq!(both, text(&[&theirs, &with(5)]));
     // The one left is then given what the one that went had, in a list too.
     let listed = |rule: &str, note: &str| format!("  # over {note}\n  {rule}, # {note}\n");
     let of =
         |levels: u8| format!("{{ {matcher}, overrides = {{ mips = {{ levels = {levels} }} }} }}");
     let list = |rules: &[String]| format!("{HEAD}rules = [\n{}]\n", rules.concat());
-    let (one, two) = (listed(&of(3), "one"), listed(&of(4), "two"));
+    let edge = |rest: &str| {
+        format!("{{ {matcher}, overrides = {{ mips = {{ edge = \"wrap\"{rest} }} }} }}")
+    };
+    let (one, two) = (listed(&of(3), "one"), listed(&edge(""), "two"));
     let back: fn(&mut PresetsModel) = |pm| {
         pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels");
         pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(3));
     };
-    let edited = second.replace("= 4 }", "= 3 }");
     assert_eq!(
-        saved_after(&text(&[&branch, &second]), back),
-        text(&[&edited])
+        saved_after(&text(&[&branch, &other]), back),
+        text(&[&with(3)])
     );
     assert_eq!(
         saved_after(&list(&[one, two]), back),
-        list(&["  # over one\n  # one\n".into(), listed(&of(3), "two")])
+        list(&[
+            "  # over one\n  # one\n".into(),
+            listed(&edge(" , levels = 3").replace("3 } }", "3} }"), "two")
+        ])
     );
     // A branch is taken out and made anew: rules that are those of the file again leave it alone, else the new one has none
     // of the old one's comments. Revert brings the old one back.
@@ -1643,21 +1656,21 @@ fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
     // An alias takes its rules along, those behind them stay.
     let head = format!("{HEAD}\n[suffix_aliases]\nfoo = \"d\"\n\n");
     let alias = "[[rules]]\nmatch = { glob = \"*_foo.*\", subtypes = [\"diffuse\"] }\noverrides = { mips = { levels = 4 } } # foo\n\n";
-    let left = saved_after(&format!("{head}{alias}{branch}\n{second}"), |pm| {
+    let left = saved_after(&format!("{head}{alias}{branch}\n{other}"), |pm| {
         pm.remove_alias("foo");
         back(pm);
         pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(4));
     });
     assert!(
-        left.ends_with(&second) && left.matches("[[rules]]").count() == 1,
+        left.ends_with(&with(4)) && left.matches("[[rules]]").count() == 1,
         "{left}"
     );
     // None goes: each stays in its own place, also when the edit makes them alike.
     let alike = saved_after(&text(&[&branch, &second]), |pm| {
-        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(4))
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(3))
     });
-    let edited = branch.replace("= 3 }", "= 4 }");
-    assert_eq!(alike, text(&[&edited, &second]));
+    let edited = second.replace("= 4 }", "= 3 }");
+    assert_eq!(alike, text(&[&branch, &edited]));
 }
 
 /// A rule goes from a list written `rules = [...]`: every comment stays with the rule it is about, and those of the rule that

@@ -487,3 +487,114 @@ fn a_tag_in_a_branch_is_judged_by_the_branchs_format() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
     }
 }
+
+/// Notes AP10, SE1: two entries of one branch layer in file order, so a setting lives in the last one that holds it. Picks,
+/// reads and ↺ go there, and the plan agrees. Catches a pick or ↺ that stops at the first entry.
+#[test]
+fn two_entries_of_one_branch_are_picked_read_and_reset_as_the_plan_reads_them() {
+    let own = "match = { suffix = \"d\", subtypes = [\"pbr_albedo\"] }";
+    let head = "schema_version = 1\nid = \"two\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    let entry = |n: &str, o: &str| {
+        format!("\n# {n}\n[[rules]]\n{own}\noverrides = {{ {o} }} # beside {n}\n")
+    };
+    let hdr = "format = \"bc6h_uf16\", color = { tag = \"n/a\" }";
+    // B24: both entries set the format. B27: the second sets the tag alone.
+    let cases = [
+        (
+            "format = \"bc7\", resize = \"half\"".to_string(),
+            format!("{hdr}, mips = {{ levels = 3 }}"),
+        ),
+        (
+            format!("{hdr}, resize = \"half\""),
+            "color = { tag = \"n/a\" }, mips = { levels = 3 }".to_string(),
+        ),
+    ];
+    let pick = json!(["bc7", "srgb"]);
+    for (first, second) in cases {
+        let text = format!(
+            "{head}{}{}",
+            entry("first", &first),
+            entry("second", &second)
+        );
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("presets")).unwrap();
+        let file = d.path().join("presets/two.toml");
+        std::fs::write(&file, &text).unwrap();
+        let mut m = model_on(d.path(), &["x_d.png", "x_rmaos.png"]);
+        // 16 bits, or BC6H is refused (Note NC2) and the preset switch writes another format for the file.
+        let root = d.path().join("textures");
+        image::ImageBuffer::from_fn(64, 64, |x, _| image::Rgb([x as u16 * 1000, 10, 200]))
+            .save(root.join("a/x_d.png"))
+            .unwrap();
+        m.open_folder(root);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        m.set_preset(Some("two".into()));
+        m.save().unwrap();
+        let branch = |m: &mut sdc_gui::model::AppModel| {
+            let pm = m.presets_model();
+            let row = pm.row(Subtype::PbrAlbedo).unwrap();
+            let b = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+            let [p, i] = [&b.profile, &b.inherited].map(|p| p.clone().unwrap());
+            (p, i, b.overrides)
+        };
+        let planned = |m: &mut sdc_gui::model::AppModel| {
+            m.reload_documents();
+            assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+            let p = profile(m, "a/x_d.png");
+            (p.format, p.color.tag, p.resize, p.mips.levels)
+        };
+        let shown = |p: &engine::config::Profile| (p.format, p.color.tag, p.resize, p.mips.levels);
+        m.presets_model().select("two");
+        let read = |m: &mut sdc_gui::model::AppModel, f: &str| {
+            m.presets_model().branch_field(Subtype::PbrAlbedo, "d", f)
+        };
+        assert_eq!(read(&mut m, "color.tag"), Some(json!("n/a")), "{text}");
+        assert_eq!(read(&mut m, "format"), Some(json!("bc6h_uf16")), "{text}");
+        assert_eq!(read(&mut m, "resize"), Some(json!("half")));
+        assert_eq!(read(&mut m, "mips.levels"), Some(json!(3)));
+        let (p, inherited, n) = branch(&mut m);
+        assert_eq!(
+            (p.format, n),
+            (Format::Bc6hUf16, 3),
+            "format with its tag, resize, levels"
+        );
+        assert_eq!(inherited.resize, ResizeMode::None, "without both entries");
+        assert_eq!(planned(&mut m), shown(&p));
+
+        m.presets_model()
+            .set_branch_field(Subtype::PbrAlbedo, "d", "format", pick.clone());
+        m.presets_model().save().unwrap();
+        let p = branch(&mut m).0;
+        assert_eq!(
+            json!([p.format, p.color.tag]),
+            pick,
+            "the pick is in force: {text}"
+        );
+        assert_eq!(read(&mut m, "format"), Some(json!("bc7")));
+        assert_eq!(planned(&mut m), shown(&p));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        for kept in ["# first", "# second", "# beside first", "# beside second"] {
+            assert!(saved.contains(kept), "{kept}: {saved}");
+        }
+
+        m.presets_model()
+            .clear_branch_field(Subtype::PbrAlbedo, "d", "format");
+        m.presets_model().save().unwrap();
+        let (p, inherited, n) = branch(&mut m);
+        assert_eq!(read(&mut m, "format"), None);
+        assert_eq!(read(&mut m, "color.tag"), None);
+        assert_eq!(n, 2, "resize and levels stay");
+        assert_eq!(
+            (p.format, p.color.tag),
+            (inherited.format, inherited.color.tag)
+        );
+        assert_eq!(p.resize, ResizeMode::Half);
+        assert_eq!(read(&mut m, "mips.levels"), Some(json!(3)));
+        assert_eq!(planned(&mut m), shown(&p));
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            !saved.contains("format") && !saved.contains("color"),
+            "{saved}"
+        );
+    }
+}

@@ -850,11 +850,19 @@ impl PresetsModel {
 
     fn scoped_field(&self, st: Subtype, branch: Option<&str>, field: &str) -> Option<Value> {
         let path: Vec<&str> = field.split('.').collect();
-        let own = get_at(self.scope(st, branch)?, &path)?;
+        let t = &self.draft.as_ref()?.table;
+        let rule = match branch {
+            Some(s) => Some(self.rule_of(st, s, field)?),
+            None => None,
+        };
+        let scope = match rule {
+            None => t.get("subtypes")?.get(st.id())?,
+            Some(i) => t.get("rules")?.get(i)?.get("overrides")?,
+        };
+        let own = get_at(scope.as_table()?, &path)?;
         if self.unusable.is_empty() {
             return Some(json_of(own));
         }
-        let rule = branch.and_then(|s| self.branch_index(st, s));
         let rule = rule.map(|i| i.to_string());
         let mut at = match &rule {
             None => vec!["subtypes", st.id()],
@@ -899,25 +907,13 @@ impl PresetsModel {
         clean(table, Origin::Preset, "")
     }
 
-    /// The table edits of `st` land in: `[subtypes.<id>]`, or the branch rule's `overrides`.
-    fn scope(&self, st: Subtype, branch: Option<&str>) -> Option<&toml::Table> {
-        let t = &self.draft.as_ref()?.table;
-        match branch {
-            None => t.get("subtypes")?.get(st.id())?.as_table(),
-            Some(s) => {
-                let i = self.branch_index(st, s)?;
-                t.get("rules")?.get(i)?.get("overrides")?.as_table()
-            }
-        }
-    }
-
     /// Set `field` for `st`. A format pick takes its tag (`value` is `[format, tag]`).
     pub fn set_field(&mut self, st: Subtype, field: &str, value: Value) {
         // Note JG2: a pair the sub-type does not allow is never written.
         if !super::format_rule::preset_write_ok(self, st, None, field, &value) {
             return;
         }
-        self.edit_scope(st, None, |sub| put_field(sub, field, &value));
+        self.edit_table(["subtypes", st.id()], |sub| put_field(sub, field, &value));
     }
 
     /// The rule of the draft behind the branch's rule `at` that gives it another DDS tag.
@@ -935,29 +931,49 @@ impl PresetsModel {
         if !super::format_rule::preset_write_ok(self, st, Some(suffix), field, &value) {
             return;
         }
-        let mut at = self.branch_index(st, suffix);
+        let writes: Vec<_> = writes_of(field, &value)
+            .into_iter()
+            .map(|(key, v)| (self.rule_of(st, suffix, key), key, v))
+            .collect();
+        let tag = writes.iter().find(|w| w.1 == "color.tag");
         if let Some(i) = (field == "color.tag")
-            .then(|| self.tag_behind(st, suffix, at))
+            .then(|| self.tag_behind(st, suffix, tag.and_then(|w| w.0)))
             .flatten()
         {
+            // A later entry of this branch can't be the one: `rule_of` would have named it.
             let key = self.branch_key(&self.rules()[i]);
             if key.is_none_or(|(s, x, _)| s != st || x != suffix) {
                 self.error = Some(format!("DDS tag not changed: a later rule of the preset sets it for _{suffix} files. Change it there, in the preset's file."));
                 return;
             }
-            at = Some(i);
         }
-        self.edit_branch(st, suffix, at, |sub| put_field(sub, field, &value));
+        let at = writes.iter().map(|w| w.0).collect();
+        self.edit_branch(st, suffix, at, |rule, sub| {
+            for (_, key, v) in writes.iter().filter(|w| w.0 == rule) {
+                put_at(sub, key, v);
+            }
+        });
     }
-
     /// ↺: drop the draft's own `field` for `st` (a format drops its tag too), so the base shows through.
     pub fn clear_field(&mut self, st: Subtype, field: &str) {
-        self.edit_scope(st, None, |sub| drop_field(sub, field));
+        self.edit_table(["subtypes", st.id()], |sub| drop_field(sub, field));
     }
 
-    /// ↺ in a branch: an emptied branch's rule goes (Note AP).
+    /// ↺ in a branch: `field` goes from every entry of the branch that holds it, so none stays in force (Note SE1); an
+    /// emptied entry goes (Note AP).
     pub fn clear_branch_field(&mut self, st: Subtype, suffix: &str, field: &str) {
-        self.edit_scope(st, Some(suffix), |sub| drop_field(sub, field));
+        let rules = self.rules();
+        let holds = |i: &usize| {
+            let o = rules[*i].get("overrides").and_then(toml::Value::as_table);
+            o.is_some_and(|o| {
+                keys_of(field)
+                    .iter()
+                    .any(|k| get_at(o, &k.split('.').collect::<Vec<_>>()).is_some())
+            })
+        };
+        let at = self.branch_rules(&rules, st, suffix).into_iter();
+        let at = at.filter(holds).map(Some).collect();
+        self.edit_branch(st, suffix, at, |_, sub| drop_field(sub, field));
     }
 
     /// Run `f` on the draft's table at `path` (created as needed), then drop what it left empty.
@@ -972,24 +988,19 @@ impl PresetsModel {
         });
     }
 
-    /// Run `f` on `st`'s scope table (created as needed), then drop what it left empty.
-    fn edit_scope(&mut self, st: Subtype, branch: Option<&str>, f: impl FnOnce(&mut toml::Table)) {
-        match branch {
-            None => self.edit_table(["subtypes", st.id()], f),
-            Some(sfx) => self.edit_branch(st, sfx, self.branch_index(st, sfx), f),
-        }
-    }
-
-    /// [`Self::edit_scope`] on the rule `at` of the branch `sfx`, or a new one. A preset's matching rules layer in file
-    /// order (AP10), so a new built-in suffix branch goes after the other rules and before the alias branches, and a new
-    /// alias branch goes last: it adds to its canonical suffix's branch (AP2).
+    /// Run `f` on the entries `at` of the branch `sfx`, `None` a new one; an entry that `f` leaves empty goes. A preset's
+    /// matching rules layer in file order (AP10), so a new built-in suffix branch goes after the other rules and before
+    /// the alias branches, and a new alias branch goes last: it adds to its canonical suffix's branch (AP2).
     fn edit_branch(
         &mut self,
         st: Subtype,
         sfx: &str,
-        at: Option<usize>,
-        f: impl FnOnce(&mut toml::Table),
+        mut at: Vec<Option<usize>>,
+        mut f: impl FnMut(Option<usize>, &mut toml::Table),
     ) {
+        // From the last, so a removal leaves the places before it.
+        at.sort_unstable_by(|a, b| b.cmp(a));
+        at.dedup();
         let alias = self.aliases().iter().any(|(a, _)| a == sfx);
         let rules = self.rules();
         let insert = if alias {
@@ -1014,24 +1025,26 @@ impl PresetsModel {
                 *rules = toml::Value::Array(vec![]);
             }
             let a = rules.as_array_mut().expect("an array");
-            let i = at.unwrap_or_else(|| {
-                a.insert(insert, rule);
-                places.insert(insert, None);
-                insert
-            });
-            if let Some(o) = a[i]
-                .get_mut("overrides")
-                .and_then(toml::Value::as_table_mut)
-            {
-                f(o);
-            }
-            if a[i]
-                .get("overrides")
-                .and_then(toml::Value::as_table)
-                .is_none_or(toml::Table::is_empty)
-            {
-                a.remove(i);
-                places.remove(i);
+            for target in at {
+                let i = target.unwrap_or_else(|| {
+                    a.insert(insert, rule.clone());
+                    places.insert(insert, None);
+                    insert
+                });
+                if let Some(o) = a[i]
+                    .get_mut("overrides")
+                    .and_then(toml::Value::as_table_mut)
+                {
+                    f(target, o);
+                }
+                if a[i]
+                    .get("overrides")
+                    .and_then(toml::Value::as_table)
+                    .is_none_or(toml::Table::is_empty)
+                {
+                    a.remove(i);
+                    places.remove(i);
+                }
             }
             if a.is_empty() {
                 t.remove("rules");
@@ -1082,21 +1095,41 @@ impl PresetsModel {
             .map(|(a, _)| (st, a, true))
     }
 
-    fn branch_index(&self, st: Subtype, suffix: &str) -> Option<usize> {
-        let rules = self.rules();
-        let mut own = rules.iter().enumerate().filter(|(_, r)| {
+    /// The entries of the branch `suffix` of `st` among the draft's `rules`, in file order, in which they layer (AP10).
+    /// Those left out as a whole (Note PV) don't count, unless no other is there.
+    fn branch_rules(&self, rules: &[toml::Value], st: Subtype, suffix: &str) -> Vec<usize> {
+        let own = rules.iter().enumerate().filter(|(_, r)| {
             self.branch_key(r)
                 .is_some_and(|(s, x, _)| s == st && x == suffix)
         });
-        if self.unusable.is_empty() {
-            return own.next().map(|(i, _)| i);
+        let all: Vec<usize> = own.map(|(i, _)| i).collect();
+        let used: Vec<usize> = all
+            .iter()
+            .copied()
+            .filter(|i| !self.is_left_out(*i))
+            .collect();
+        if used.is_empty() {
+            all
+        } else {
+            used
         }
-        // An edit of one that is left out as a whole would not show under another that is not.
-        let first = own.clone().next();
-        let used = own.find(|(i, _)| !self.is_left_out(*i));
-        used.or(first).map(|(i, _)| i)
     }
 
+    /// The entry that the setting `key` of a branch lives in, for a pick and a read (Note SE1): the last that holds it
+    /// and can be used, else the first. `None` where the branch has no entry.
+    fn rule_of(&self, st: Subtype, suffix: &str, key: &str) -> Option<usize> {
+        let rules = self.rules();
+        let own = self.branch_rules(&rules, st, suffix);
+        let path: Vec<&str> = key.split('.').collect();
+        let holds = |i: &&usize| {
+            let o = rules[**i].get("overrides").and_then(toml::Value::as_table);
+            let n = i.to_string();
+            let mut at = vec!["rules", n.as_str(), "overrides"];
+            at.extend(&path);
+            o.and_then(|o| get_at(o, &path)).is_some() && !self.is_unusable(&at)
+        };
+        own.iter().rev().find(holds).or(own.first()).copied()
+    }
     /// Whether the whole rule `i` of the draft can't be used.
     fn is_left_out(&self, i: usize) -> bool {
         let i = i.to_string();
@@ -1425,27 +1458,33 @@ impl PresetsModel {
                             .map(|(a, c)| (a.clone(), c.clone(), true)),
                     )
                     .map(|(suffix, canon, alias)| {
-                        let own = branch_overrides
-                            .iter()
-                            .find(|(s, x, _, _)| *s == st && *x == suffix);
+                        // All entries of the branch, and what they give together (Note SE1).
+                        let mut own_rules = vec![];
+                        let mut own = toml::Table::new();
+                        for (s, x, i, t) in &branch_overrides {
+                            if *s == st && *x == suffix {
+                                own_rules.push(*i);
+                                layer(&mut own, t);
+                            }
+                        }
                         let facts = BranchFacts {
                             st,
                             canon: &canon,
                             alias: alias.then_some(suffix.as_str()),
                         };
-                        // `without`: the rule at that index in `rules` doesn't apply; `strip`: the one there applies without
-                        // its two weighting keys (Note NF4).
-                        let layered = |without: Option<usize>, strip: Option<usize>| {
+                        // `without`: the rules at those indexes in `rules` don't apply; `strip`: those there apply without
+                        // their two weighting keys (Note NF4).
+                        let layered = |without: &[usize], strip: &[usize]| {
                             doc.clone().map(|mut d| {
                                 let mut by_alpha = false;
                                 for (i, r) in rules.iter().enumerate() {
                                     match facts.applies(r) {
-                                        Some(true) if Some(i) == strip => {
+                                        Some(true) if strip.contains(&i) => {
                                             let mut o = r.overrides.clone();
                                             strip_weighting(&mut o);
                                             merge_json(&mut d, &o)
                                         }
-                                        Some(true) if Some(i) != without => {
+                                        Some(true) if !without.contains(&i) => {
                                             merge_json(&mut d, &r.overrides)
                                         }
                                         None => by_alpha = true,
@@ -1455,17 +1494,15 @@ impl PresetsModel {
                                 (d, by_alpha)
                             })
                         };
-                        let with_own = layered(None, None);
+                        let with_own = layered(&[], &[]);
                         let by_alpha = with_own.as_ref().is_ok_and(|(_, a)| *a);
                         // Only a branch rule that sets one of the two keys needs its own profile without them.
                         let weighting_inherited = own
-                            .filter(|(_, _, _, t)| {
-                                t.get("encoder")
-                                    .and_then(toml::Value::as_table)
-                                    .is_some_and(|e| sets_weighting(|k| e.contains_key(k)))
-                            })
-                            .and_then(|(_, _, i, _)| {
-                                layered(None, Some(*i)).and_then(|(d, _)| finish(d)).ok()
+                            .get("encoder")
+                            .and_then(toml::Value::as_table)
+                            .filter(|e| sets_weighting(|k| e.contains_key(k)))
+                            .and_then(|_| {
+                                layered(&[], &own_rules).and_then(|(d, _)| finish(d)).ok()
                             });
                         // A rule this profile does not already hold may change the outcome for some files.
                         let unless_rule = rules.iter().any(|r| {
@@ -1477,17 +1514,16 @@ impl PresetsModel {
                             (tables.iter().map(|t| t.patch)).chain(applied.map(|r| &r.overrides));
                         let filter_fallback = (profile.as_ref().ok())
                             .and_then(|p| FilterFallback::of(p, patches, unless_rule));
-                        let own_rule = own.map(|(_, _, i, _)| *i);
-                        let inherited = layered(own_rule, None).and_then(|(d, _)| finish(d));
+                        let inherited = layered(&own_rules, &[]).and_then(|(d, _)| finish(d));
                         let tag_rule = rules.iter().rposition(|r| {
                             r.overrides.pointer("/color/tag").is_some()
                                 && facts.applies(r) == Some(true)
                         });
                         Branch {
                             tag_rule: tag_rule.and_then(|i| i.checked_sub(draft_start)),
-                            overrides: own.map_or(0, |(_, _, _, t)| count_fields(t)),
+                            overrides: count_fields(&own),
                             own_effort: OwnEffort::resolve(
-                                own.map(|(_, _, _, t)| *t),
+                                Some(&own),
                                 profile.as_ref().ok(),
                                 inherited.as_ref().ok(),
                                 |_| "inherits",
@@ -1831,50 +1867,70 @@ fn json_target(t: Target) -> String {
         .unwrap_or_default()
 }
 
-/// Write `field` into a scope table. A format pick (`[format, tag]`) writes both.
-fn put_field(sub: &mut toml::Table, field: &str, value: &Value) {
-    if field == BC3_SEARCH {
-        let Some(&(_, bc1, radius)) = BC3_CHOICES
-            .iter()
-            .find(|(id, _, _)| value.as_str() == Some(id))
-        else {
-            return;
-        };
-        if let Some(encoder) = table_at(sub, &["encoder"], true) {
-            encoder.insert("bc1_search".into(), bc1.into());
-            encoder.insert("bc45_search_radius".into(), radius.into());
-        }
-        return;
+/// The settings that the editor's `field` stands for: a format takes its tag along, and BC3's row is two keys.
+fn keys_of(field: &str) -> Vec<&str> {
+    match field {
+        BC3_SEARCH => vec!["encoder.bc1_search", "encoder.bc45_search_radius"],
+        "format" => vec!["format", "color.tag"],
+        field => vec![field],
     }
-    let put = |sub: &mut toml::Table, path: &str, v: &Value| {
-        let parts: Vec<&str> = path.split('.').collect();
-        let (last, parents) = parts.split_last().expect("a field path");
-        if let (Some(tv), Some(parent)) =
-            (toml::Value::try_from(v).ok(), table_at(sub, parents, true))
-        {
-            parent.insert((*last).into(), tv);
-        }
-    };
-    let (Value::Array(pair), "format") = (value, field) else {
-        return put(sub, field, value);
-    };
-    put(sub, "format", &pair[0]);
-    put(sub, "color.tag", &pair[1]);
+}
+
+/// What a pick of `value` for `field` writes. A format pick (`[format, tag]`) writes both.
+fn writes_of<'a>(field: &'a str, value: &Value) -> Vec<(&'a str, Value)> {
+    if field == BC3_SEARCH {
+        let choice = BC3_CHOICES
+            .iter()
+            .find(|(id, _, _)| value.as_str() == Some(id));
+        return choice.map_or_else(Vec::new, |&(_, bc1, radius)| {
+            let values = [bc1.into(), radius.into()];
+            keys_of(field).into_iter().zip(values).collect()
+        });
+    }
+    match (value, field) {
+        (Value::Array(pair), "format") => keys_of(field)
+            .into_iter()
+            .zip(pair.iter().cloned())
+            .collect(),
+        _ => vec![(field, value.clone())],
+    }
+}
+
+/// Write the setting `path` into a scope table.
+fn put_at(sub: &mut toml::Table, path: &str, v: &Value) {
+    let parts: Vec<&str> = path.split('.').collect();
+    let (last, parents) = parts.split_last().expect("a field path");
+    if let (Some(tv), Some(parent)) = (toml::Value::try_from(v).ok(), table_at(sub, parents, true))
+    {
+        parent.insert((*last).into(), tv);
+    }
+}
+
+/// [`writes_of`] into one scope table.
+fn put_field(sub: &mut toml::Table, field: &str, value: &Value) {
+    for (key, v) in writes_of(field, value) {
+        put_at(sub, key, &v);
+    }
 }
 
 /// Remove `field` from a scope table (a format takes its tag with it) and the tables it leaves empty.
 fn drop_field(sub: &mut toml::Table, field: &str) {
-    if field == BC3_SEARCH {
-        remove_at(sub, &["encoder", "bc1_search"]);
-        remove_at(sub, &["encoder", "bc45_search_radius"]);
-        return;
+    for key in keys_of(field) {
+        remove_at(sub, &key.split('.').collect::<Vec<_>>());
     }
-    if field == "format" {
-        remove_at(sub, &["color", "tag"]);
-    }
-    remove_at(sub, &field.split('.').collect::<Vec<_>>());
 }
 
+/// `over` on `base`, as a later rule's overrides layer on an earlier one's.
+fn layer(base: &mut toml::Table, over: &toml::Table) {
+    for (k, v) in over {
+        match (base.get_mut(k), v) {
+            (Some(toml::Value::Table(b)), toml::Value::Table(o)) => layer(b, o),
+            _ => {
+                base.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
 pub(crate) struct OwnEffort {
     pub field: &'static str,
     pub edited: bool,

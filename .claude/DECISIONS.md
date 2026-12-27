@@ -4697,6 +4697,7 @@ The owner asked for collision making and approved the plans. The details are age
 - Left out: strips (they save a fifth of the size), triggers and water, automatic convex parts.
 - Tests: in the modules `collision::chunks`, `mopp`, `proof`; `collision_build::a_floor_and_a_wall` and the tests around it; `nif_collision::a_mesh_is_made_of_the_triangles_themselves`. Ignored, with `SDC_MESHES`: `the_games_own_trees_are_proven`, `the_games_meshes_can_be_made_again` (all 2,712,790 triangles, none lost), `real_meshes_get_a_mesh` (14,746 meshes and 1465 lists of hulls, all proven, the slowest in 0.6 s); with `SDC_NIF` and `SDC_OUT`: `only_the_tree` writes one file with nothing but its trees made new, for a test in the game. Not tried in the game yet.
 
-## Note SE — a preset file's line ends (main team, 2026-12-26)
+## Note SE — preset entries of one branch, and a preset file's line ends (main team, 2026-12-26)
 
+- **SE1 A branch may have several `[[rules]]` entries, written by hand, and they layer in file order (AP10).** So a setting of the branch lives in the last entry that holds it and can be used: the preset editor reads it there and writes a pick there (to the first entry when none holds it), ↺ takes it out of every entry that holds it (an emptied entry goes, AP), and the row shows what the entries give together. A Format and its DDS tag are two settings.
 - **SE2 Save keeps a preset file's line ends and byte order mark.** `toml_edit` writes every line end as LF, so the ends are put back by line: a line the file has keeps its own, a new or changed one takes that of the line above it.
