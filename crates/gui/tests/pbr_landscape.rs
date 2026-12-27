@@ -450,3 +450,40 @@ fn render_the_card() {
     .to_image();
     crop.save(&out).expect("save png");
 }
+
+/// Note BM16: Sync replaces the material object's value: a glint number only it holds goes too, from the file CS reads.
+#[test]
+fn sync_drops_a_glint_number_the_texture_set_lacks() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    m.add_mato_synced(ID);
+    m.set_shared_value(ID, "glintParameters", Some(json!({"enabled": true})));
+    m.set_cs_edids(ID, Kind::Mato, &["MyMato".into()]);
+    settle(&mut m);
+    let mut h = tall(m);
+    h.run();
+    h.get_by_label("Unsync").click();
+    h.run();
+    h.state_mut().set_cs_value(
+        ID,
+        Kind::Mato,
+        "glintParameters.screenSpaceScale",
+        Some(json!(2.5)),
+    );
+    h.run();
+    let own = Some(json!({"enabled": true, "screenSpaceScale": 2.5}));
+    assert_eq!(glint(h.state(), Kind::Mato), own, "premise");
+    h.get_by_label("Sync Glint parameters").click();
+    h.run();
+    assert_eq!(glint(h.state(), Kind::Mato), Some(json!({"enabled": true})));
+    assert!(has(&h, "Glint parameters: shared (above)"));
+    let files = sdc_gui::model::cs_pbr_export::prepare(h.state())
+        .unwrap()
+        .files;
+    let (_, mato) = files.iter().find(|(p, _)| p.contains("MyMato")).unwrap();
+    assert!(!mato.contains("screenSpaceScale"), "{mato}");
+    h.state_mut().undo();
+    settle(h.state_mut());
+    assert_eq!(glint(h.state(), Kind::Mato), own, "one undo step");
+}

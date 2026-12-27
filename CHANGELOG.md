@@ -273,6 +273,7 @@
 - Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
 - Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
 - Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
+- Fixed: **Sync Glint parameters** left a glint number that only the material object had, so nothing seemed to happen and the old value kept being exported.
 
 ## 3.6.0
 

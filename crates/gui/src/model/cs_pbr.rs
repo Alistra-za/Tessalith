@@ -541,8 +541,19 @@ impl AppModel {
         let list = (!list.is_empty()).then(|| json!(list));
         let f = field.to_string();
         let label = if synced { "Sync" } else { "Unsync" };
+        // An object is written key by key, so a sub-key only the material object holds has to be removed by name.
+        let gone: Vec<String> = match (mato.values.get(field), &shared) {
+            (Some(Json::Object(own)), Some(Json::Object(new))) => (own.keys())
+                .filter(|k| !new.contains_key(*k))
+                .map(|k| format!("{field}.{k}"))
+                .collect(),
+            _ => vec![],
+        };
         self.cs_edit(set, &format!("{label} {field}"), None, move |d, s| {
             if synced {
+                for k in &gone {
+                    d.set_cs_value(s, Kind::Mato, k, None);
+                }
                 d.set_cs_value(s, Kind::Mato, &f, shared);
             }
             d.set_cs_value(s, Kind::Mato, UNSYNCED, list);
