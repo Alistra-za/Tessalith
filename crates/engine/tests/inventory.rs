@@ -1641,6 +1641,57 @@ fn an_overwrite_scope_still_finds_a_file_that_cannot_be_read() {
     }
 }
 
+/// A read-only lock file keeps every record from being written too, in a Vanilla folder before its first copy.
+#[cfg(windows)]
+#[test]
+fn a_read_only_lock_file_stops_the_export_before_it_writes() {
+    let read_only = |p: &Path, on: bool| {
+        let mut to = std::fs::metadata(p).unwrap().permissions();
+        to.set_readonly(on);
+        std::fs::set_permissions(p, to).unwrap();
+    };
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let req = request(&m, &out);
+    export(&req, None);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let also_req = request(&m, &loc);
+    export(&also_req, Some(&sp));
+
+    let van = loc.join("Mod Vanilla");
+    std::fs::remove_file(van.join(CUP)).unwrap();
+    let lock = van.join("_sdc/manifest.lock");
+    read_only(&lock, true);
+    let got = state(
+        &look(&also_req, Some(&sp)).unwrap(),
+        &format!("Vanilla {CUP}"),
+    );
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let (sum, _) = self::also(also_req, &sp);
+    assert!(!van.join(CUP).exists(), "{sum:?}");
+    read_only(&lock, false);
+
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let lock = out.join("_sdc/manifest.lock");
+    read_only(&lock, true);
+    let before = tree(&out);
+    let got = state(&look(&req, None).unwrap(), &format!("Pbr {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let stopped = engine.run(plan, &rep, &cancel);
+    assert!(tree(&out) == before, "written: {stopped:?}");
+    assert!(stopped.is_err(), "{stopped:?}");
+    read_only(&lock, false);
+}
+
 /// An approval of a file no verdict reads (it has no record) is asked of the file itself.
 #[test]
 fn an_approval_of_an_unread_file_is_checked() {

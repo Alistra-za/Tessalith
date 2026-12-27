@@ -439,13 +439,13 @@ fn prove(path: &Path) -> (Observation, Option<File>) {
 
 /// Whether an open failed because another handle's share mode denies the access asked for.
 #[cfg(windows)]
-fn sharing_violation(e: &io::Error) -> bool {
+pub(crate) fn sharing_violation(e: &io::Error) -> bool {
     use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
     e.raw_os_error().and_then(|c| u32::try_from(c).ok()) == Some(ERROR_SHARING_VIOLATION)
 }
 
 #[cfg(not(windows))]
-fn sharing_violation(_: &io::Error) -> bool {
+pub(crate) fn sharing_violation(_: &io::Error) -> bool {
     // Non-Windows has no share modes.
     false
 }

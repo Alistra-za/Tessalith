@@ -869,16 +869,22 @@ impl Manifest {
         self.load_above(COMPACT_MIN_BYTES)
     }
 
-    /// `Err`: no record could be appended here, a folder standing where the lock file goes, so nothing must be
-    /// published into this folder (Note SK2). Asked by what is about to publish and by the list of it, never by a
-    /// reader. It creates nothing.
+    /// `Err`: no record could be appended here (the lock file's place holds a folder, or a file that can't be opened
+    /// for writing), so nothing must be published into this folder (Note SK2). Asked by what is about to publish and
+    /// by the list of it, never by a reader. It creates nothing, and a lock another process holds passes.
     pub(crate) fn check_appendable(&self) -> io::Result<()> {
         let lock = self.dir().join("manifest.lock");
-        if std::fs::metadata(&lock).is_ok_and(|m| m.is_dir()) {
-            let why = format!("{} is a folder; no record can be written", lock.display());
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
-        }
-        Ok(())
+        let why = match std::fs::metadata(&lock) {
+            Ok(m) if m.is_dir() => "is a folder".to_string(),
+            // Without `create`: a look, which changes neither the file nor its date.
+            Ok(_) => match std::fs::OpenOptions::new().write(true).open(&lock) {
+                Err(e) if !crate::publish::sharing_violation(&e) => e.to_string(),
+                _ => return Ok(()),
+            },
+            Err(_) => return Ok(()),
+        };
+        let why = format!("{}: {why}; no record can be written", lock.display());
+        Err(io::Error::new(io::ErrorKind::InvalidInput, why))
     }
 
     /// [`Manifest::load`] with the compaction threshold as an argument, so a test needs no 32 MiB file.
