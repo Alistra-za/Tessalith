@@ -1361,9 +1361,11 @@ fn a_set_that_borrows_its_diffuse_takes_the_borrow_along() {
         d.path(),
         &[(LENDER, &["", "_n"], ""), (GATE, PARTS, &borrow)],
     );
-    let lent = |m: &AppModel, id: &str| match &view(m, id).slots[&SlotKind::Diffuse] {
-        SlotFill::Borrowed { .. } => true,
-        _ => false,
+    let lent = |m: &AppModel, id: &str| {
+        matches!(
+            view(m, id).slots[&SlotKind::Diffuse],
+            SlotFill::Borrowed { .. }
+        )
     };
     assert!(lent(&m, GATE), "premise");
     read_gate_as(&mut m, PORTAL, PARTS);
