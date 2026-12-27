@@ -1942,3 +1942,28 @@ fn a_tick_without_an_export_folder_refuses_no_target() {
     assert_eq!(m.set_target_mod(Some(root)), Ok(()));
     assert!(!blocked_row(&m));
 }
+
+/// Note SG (review C3): a PBR set mapped to a shared vanilla path writes its `_n` outside `textures\pbr\`, where any
+/// mesh may read it, so it keeps BC7, scan finished or not.
+#[test]
+fn a_pbr_normal_mapped_outside_textures_pbr_keeps_bc7() {
+    use engine::config::Format;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, id) = lonely(d.path(), true);
+    let format = |m: &AppModel| {
+        let item = m.item("armor/lonely_n.png").unwrap();
+        item.job.as_ref().unwrap().profile.format
+    };
+    assert_eq!(format(&m), Format::Bc5);
+    m.map_target(
+        &id,
+        TargetPick::Files(files("textures/armor/common", &[2, 6])),
+    )
+    .unwrap();
+    idle(&mut m);
+    assert_eq!(format(&m), Format::Bc7);
+    m.scan_started();
+    m.replan();
+    idle(&mut m);
+    assert_eq!(format(&m), Format::Bc7, "a scan is running");
+}
