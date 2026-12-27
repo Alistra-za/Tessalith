@@ -14,6 +14,11 @@ pub const WORKERS: usize = 2;
 /// Starts the error text of a job whose compiler panicked (not memoised by the renderer).
 pub const PANIC_PREFIX: &str = "internal error:";
 
+fn is_current(live: &Option<(Arc<AtomicU64>, u64)>) -> bool {
+    live.as_ref()
+        .is_none_or(|(a, e)| a.load(Ordering::Relaxed) == *e)
+}
+
 pub struct CompileJob {
     /// `ProgramKey::pair` of the two stage keys.
     pub key: ProgramKey,
@@ -29,9 +34,7 @@ pub struct CompileJob {
 impl CompileJob {
     /// False once a newer load replaced the one that queued this job.
     pub fn is_current(&self) -> bool {
-        self.live
-            .as_ref()
-            .is_none_or(|(a, e)| a.load(Ordering::Relaxed) == *e)
+        is_current(&self.live)
     }
 }
 
@@ -39,8 +42,15 @@ impl CompileJob {
 pub struct CompileDone {
     pub key: ProgramKey,
     pub result: Result<Arc<CompiledPair>, String>,
-    /// A newer load replaced the one that queued the job while it ran.
-    pub stale: bool,
+    /// The job's [`CompileJob::live`]: a newer load may come between the job's end and this result being applied.
+    pub live: Option<(Arc<AtomicU64>, u64)>,
+}
+
+impl CompileDone {
+    /// False once a newer load replaced the one that queued the job.
+    pub fn is_current(&self) -> bool {
+        is_current(&self.live)
+    }
 }
 
 /// One stage: a disk-cache hit, or a compile.
@@ -64,7 +74,7 @@ pub fn run_job(job: CompileJob) -> CompileDone {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pair(&job)))
         .unwrap_or_else(|_| Err(format!("{PANIC_PREFIX} the shader compiler panicked")));
     CompileDone {
-        stale: !job.is_current(),
+        live: job.live,
         key: job.key,
         result: result.map(Arc::new),
     }

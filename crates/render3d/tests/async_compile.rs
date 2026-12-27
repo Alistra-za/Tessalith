@@ -522,7 +522,7 @@ fn a_panicked_job_is_not_memoised() {
     let done = render3d::CompileDone {
         key: job.key,
         result: Err("internal error: the shader compiler panicked".into()),
-        stale: false,
+        live: None,
     };
     assert!(r.apply_compiled(done));
     assert!(matches!(status(&r, CYL1), ShapeStatus::Failed { .. }));
@@ -556,7 +556,7 @@ fn a_compile_with_no_compiler_message_is_not_memoised() {
         let done = render3d::CompileDone {
             key: job.key,
             result: Err(text.clone()),
-            stale: false,
+            live: None,
         };
         assert!(r.apply_compiled(done));
         // The waiting shape reads the compiler's text, not "the program is missing" (eviction comes after lookup).
@@ -633,11 +633,16 @@ fn a_replaced_loads_transient_failure_does_not_fail_the_new_load() {
     r.set_async_compile(true);
     let nif = parse(&fixture("TestNifFile_Furniture_Col_SE.nif"));
     r.load_parsed(&nif, &none);
-    let old = r.take_jobs().into_iter().next().unwrap();
+    let mut old = r.take_jobs().into_iter().next().unwrap();
+    // Its own cache, so the second load finds nothing on disk and queues the program again.
+    let other = tempfile::tempdir().unwrap();
+    old.cache_dir = other.path().into();
+    let key = old.key.clone();
+    // It ends before the next load starts, and its result is applied after.
+    let mut late = run_job(old);
     r.load_parsed(&nif, &none);
     let new = r.take_jobs().into_iter().next().unwrap();
-    assert_eq!(old.key, new.key);
-    let mut late = run_job(old);
+    assert_eq!(key, new.key);
     late.result = Err(format!(
         "vs: {}: out of memory",
         render3d::compile::TRANSIENT

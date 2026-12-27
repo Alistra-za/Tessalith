@@ -2270,7 +2270,8 @@ impl Renderer {
     /// result for a shape that moved on only warms the memo). True when a shape's draw or status changed (the
     /// host re-renders and refreshes its shape list).
     pub fn apply_compiled(&mut self, done: CompileDone) -> bool {
-        let CompileDone { key, result, stale } = done;
+        let stale = !done.is_current();
+        let CompileDone { key, result, .. } = done;
         // A replaced load's passing failure says nothing about the job this load queued for itself.
         if stale && matches!(&result, Err(e) if passing(e)) {
             return false;
