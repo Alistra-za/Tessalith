@@ -460,3 +460,41 @@ fn a_float_associated_tiff_keeps_nan_and_values_above_one() {
     assert!(img.px[0][0].is_nan(), "{:?}", img.px[0]);
     assert_eq!(img.px[0][1..], [0.5, 3.0, 0.5]);
 }
+
+const FACE_TAGS: [&str; 6] = ["posx", "negx", "posy", "negy", "posz", "negz"];
+
+fn cube_request(root: &Path, out: &Path, sets: &[&str]) -> BatchRequest {
+    let mut req = BatchRequest::new(vec![root.to_path_buf()], out.to_path_buf(), Target::Cs);
+    req.recursive = true;
+    req.accept = engine::policy::AcceptSuggestions::High;
+    req.overrides = sets
+        .iter()
+        .map(|s| engine::overrides::parse_set(s).unwrap())
+        .collect();
+    req
+}
+
+/// I1: the mark is no setting, so faces that differ in it still make one cube, and the merged cube carries none
+/// (Note SD2).
+#[test]
+fn turned_cube_faces_still_merge_and_mark_nothing() {
+    for turned in [&["negx"][..], &FACE_TAGS[..]] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("in");
+        std::fs::create_dir_all(root.join("textures/a")).unwrap();
+        for tag in FACE_TAGS {
+            let o = turned.contains(&tag).then_some(3);
+            std::fs::write(root.join(format!("textures/a/sky_{tag}.tif")), ramp_tiff(o)).unwrap();
+        }
+        let req = cube_request(
+            &root,
+            &d.path().join("out"),
+            &["file:**/sky_*.tif.subtype=cubemap"],
+        );
+        let plan = plan_req(req);
+        let cube = plan.jobs.iter().find(|j| j.cube.is_some()).unwrap();
+        assert_eq!(cube.status, engine::policy::JobStatus::Ready, "{turned:?}");
+        assert!(!cube.profile.source_reread, "{turned:?}");
+        assert_eq!(export(plan).converted, 1, "{turned:?}");
+    }
+}

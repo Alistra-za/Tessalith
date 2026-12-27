@@ -174,7 +174,12 @@ pub fn plan_cubes(
         } else {
             let one: [usize; 6] = std::array::from_fn(|f| by_face[f][0]);
             let dims = one.map(|i| size(&jobs[i]));
-            let sha = |i: usize| crate::manifest::profile_sha256(&jobs[i].profile).ok();
+            // Note SD2: which faces a tag turned is no setting.
+            let sha = |i: usize| {
+                let mut p = jobs[i].profile.clone();
+                p.source_reread = false;
+                crate::manifest::profile_sha256(&p).ok()
+            };
             if let Some(f) = (0..6).find(|&f| dims[f].0 != dims[f].1) {
                 let (w, h, _) = dims[f];
                 Some(format!("{} is not square ({w}x{h})", FACES[f]))
@@ -191,6 +196,7 @@ pub fn plan_cubes(
             Some(_) => first,
         };
         let mut job = jobs[base].clone();
+        job.profile.source_reread = false;
         if let Some((stem, _)) = job
             .output
             .file_stem()
