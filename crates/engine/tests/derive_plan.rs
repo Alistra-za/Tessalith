@@ -2442,3 +2442,43 @@ fn a_derived_landscape_diffuse_reports_its_dropped_bc1() {
     assert_eq!(notes.len(), 1, "{:?}", j.warnings);
     assert_eq!(notes[0].data["value"], "bc1");
 }
+
+/// Backlog B42: a height many landscape sets share is looked up once for each packed job, not by walking its owners,
+/// and a plan that derives no landscape looks no height up.
+#[test]
+fn a_shared_landscape_height_is_looked_up_not_walked() {
+    use engine::visits::{self, Row};
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    for n in 0..4 {
+        landscape(&inputs, &format!("dirt{n}"), false);
+    }
+    let height = "textures/landscape/dirt0_height.png";
+    png(&inputs.join(height), 16, 16, [100, 100, 100, 255]);
+    let lend = |r: &mut BatchRequest, _: Option<&mut DeriveRequest>| {
+        r.set_edits = (1..4)
+            .map(|n| engine::sets::SetEdit::Share {
+                file: height.into(),
+                to: format!("textures/landscape/dirt{n}"),
+            })
+            .collect();
+    };
+    visits::reset();
+    let mut cs = request(&inputs, &d.path().join("plain"), Target::Vanilla);
+    lend(&mut cs, None);
+    plan(cs);
+    assert_eq!(visits::get(Row::HeightLookups), 0, "no derive");
+    visits::reset();
+    let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), lend);
+    let packed = (p.jobs.iter())
+        .filter(|j| {
+            j.pack
+                .as_ref()
+                .is_some_and(|k| k.kind == RecipeKind::Parallax)
+        })
+        .count() as u64;
+    assert_eq!(packed, 4, "guard: each set packs the height");
+    // One entry each time, for the few times a job is asked about: walking the four owners examines far more.
+    let seen = visits::get(Row::HeightOwners);
+    assert!(seen <= 4 * packed, "{seen}");
+}

@@ -4382,21 +4382,21 @@ impl Engine {
         let failed_paths: Vec<PathBuf> = failed.iter().map(|f| f.path.clone()).collect();
         // Note CN26 (O6): the raw heights whose landscape `_p` a Vanilla derive keeps, each with its set's key (a height can
         // be lent to a set that is left out).
-        let derive_heights: BTreeSet<(String, PathBuf)> = req
-            .derive
-            .iter()
-            .filter(|d| d.mode == crate::derive::DeriveMode::Vanilla)
-            .flat_map(|d| &d.sets)
+        let mut derive_heights: BTreeMap<String, BTreeSet<PathBuf>> = BTreeMap::new();
+        let vanilla = (req.derive.iter()).filter(|d| d.mode == crate::derive::DeriveMode::Vanilla);
+        for s in (vanilla.flat_map(|d| &d.sets))
             .filter(|s| s.shader == crate::shader::Shader::PbrLandscape)
-            .filter_map(|s| match &s.height {
-                Some(pack::ChannelSource::Source {
-                    path,
-                    role: crate::config::RawMap::Height,
-                    ..
-                }) => Some((crate::sets::set_key(&req.output_root, &s.id), path.clone())),
-                _ => None,
-            })
-            .collect();
+        {
+            if let Some(pack::ChannelSource::Source {
+                path,
+                role: crate::config::RawMap::Height,
+                ..
+            }) = &s.height
+            {
+                let key = crate::sets::set_key(&req.output_root, &s.id);
+                derive_heights.entry(key).or_default().insert(path.clone());
+            }
+        }
         // DECISIONS DS8: six face files become one cube job, and one-file cubes get their layout.
         let mut lost_cubes = BTreeMap::new();
         let lost = req.keep_lost.then_some(&mut lost_cubes);

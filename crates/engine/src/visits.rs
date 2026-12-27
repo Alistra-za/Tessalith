@@ -56,9 +56,13 @@ pub enum Row {
     DonorVisits,
     /// `discover::find`: walks of the inputs.
     Discoveries,
+    /// `pack::plan::plan_packing`: unused raw heights looked up among the ones a Vanilla derive keeps.
+    HeightLookups,
+    /// `derive::plan::plan_derived`: owners of a kept height examined for a packed job.
+    HeightOwners,
 }
 
-const ROWS: usize = Row::Discoveries as usize + 1;
+const ROWS: usize = Row::HeightOwners as usize + 1;
 
 thread_local! {
     static HERE: [Cell<u64>; ROWS] = const { [const { Cell::new(0) }; ROWS] };

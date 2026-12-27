@@ -1253,7 +1253,7 @@ pub fn plan_packing(
     cancelled: &[PathBuf],
     skipped: &mut Vec<SkippedFile>,
     packed_outputs: &BTreeMap<(String, String), PathBuf>,
-    derive_heights: &BTreeSet<(String, PathBuf)>,
+    derive_heights: &BTreeMap<String, BTreeSet<PathBuf>>,
     flat_b: &BTreeSet<PathBuf>,
     flat_a: &BTreeSet<PathBuf>,
     fills: &crate::helper::plan::FillPlan,
@@ -1479,7 +1479,11 @@ pub fn plan_packing(
         out.skipped_targets
             .extend((refused.into_iter()).map(|(p, why)| ((set.key.clone(), p), why)));
         if let Some(i) = unused.iter().position(|u| {
-            u.role == RawMap::Height && derive_heights.contains(&(set.key.clone(), u.path.clone()))
+            u.role == RawMap::Height
+                && derive_heights.get(&set.key).is_some_and(|heights| {
+                    visit!(HeightLookups, 1);
+                    heights.contains(&u.path)
+                })
         }) {
             let h = unused.remove(i);
             recipes.push(super::Recipe {
