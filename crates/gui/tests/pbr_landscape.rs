@@ -547,3 +547,40 @@ fn neither_no_scan_line_asks_for_a_mesh_to_be_found() {
         "{text}"
     );
 }
+
+/// Saved `sdc-project.toml` after `text` is put there and opened.
+fn project_with(m: &mut AppModel, d: &std::path::Path, text: &str) {
+    std::fs::write(d.join("sdc-project.toml"), text).unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d));
+}
+
+fn saved_text(m: &mut AppModel, d: &std::path::Path) -> String {
+    m.save().unwrap();
+    std::fs::read_to_string(d.join("sdc-project.toml")).unwrap()
+}
+
+/// Note RS6: the last `unsynced` entry goes, and the comments at it stay.
+#[test]
+fn sync_keeps_the_comments_of_the_unsynced_list() {
+    for list in [
+        "unsynced = [\"glintParameters\"] # until winter",
+        "\"unsynced\" = [\n    # until winter\n    \"glintParameters\",\n]",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_opened(d.path());
+        let toml = format!(
+            "[[sets]]\nid = \"{ID}\"\n\n[sets.cs_txst.glintParameters]\nenabled = true\n\n\
+             [sets.cs_mato]\nedids = [\"MyMato\"]\n{list}\n\n[sets.cs_mato.glintParameters]\nenabled = false\n"
+        );
+        project_with(&mut m, d.path(), &toml);
+        let before = saved_text(&mut m, d.path());
+        m.set_mato_synced(ID, "glintParameters", true);
+        let after = saved_text(&mut m, d.path());
+        assert!(after.contains("# until winter"), "{after}");
+        assert!(!after.contains("unsynced"), "{after}");
+        m.undo();
+        assert_eq!(saved_text(&mut m, d.path()), before);
+        m.redo();
+        assert_eq!(saved_text(&mut m, d.path()), after);
+    }
+}

@@ -3784,6 +3784,9 @@ impl SetsDoc {
         }
         // A new block takes over the set's mapped flat keys (and marks the document dirty), as `add_cs_block` does.
         self.add_cs_block(id, kind);
+        if v.is_none() && key == cs_pbr::UNSYNCED {
+            return self.drop_cs_value(id, kind, key);
+        }
         let t = self.table_mut(id);
         let Some(b) = sub_table(t, kind.key(), || Item::Table(Table::new())) else {
             return;
@@ -3795,6 +3798,45 @@ impl SetsDoc {
         if hit {
             self.f.touch();
         }
+    }
+
+    /// Note RS6: a field or glint member goes from block `kind`; the user's comments and foreign members stay.
+    fn drop_cs_value(&mut self, id: &str, kind: Kind, key: &str) {
+        let before = self.f.doc.clone();
+        let mark = free_mark(&before);
+        let (name, member) = key
+            .split_once('.')
+            .map_or((key, None), |(n, m)| (n, Some(m)));
+        let Some(block) = self.table_mut(id).get_mut(kind.key()) else {
+            return;
+        };
+        let at = block.as_table_like().and_then(|t| t.get(name));
+        let there = match member {
+            None => at.is_some(),
+            Some(m) => at
+                .and_then(Item::as_table_like)
+                .is_some_and(|t| t.contains_key(m)),
+        };
+        if !there {
+            return;
+        }
+        match member {
+            None => put_field(block, name, None, &mark),
+            Some(m) => drop_key(&mut block[name], m, &mark),
+        }
+        self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or_else(|| before.clone());
+        // A glint table left empty goes, as `write_path` prunes it.
+        if let Some(block) = self.table_mut(id).get_mut(kind.key()) {
+            let left = block.as_table_like().and_then(|t| t.get(name));
+            let empty = left
+                .and_then(Item::as_table_like)
+                .is_some_and(|t| t.is_empty());
+            if member.is_some() && empty {
+                drop_key(block, name, &mark);
+                self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or(before);
+            }
+        }
+        self.f.touch();
     }
 
     /// Complex material design §3: set (or with `None` remove) key `key` of set `id`'s `[sets.cm]`, creating the block
