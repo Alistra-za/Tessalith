@@ -431,7 +431,7 @@ impl BranchFacts<'_> {
                 .is_none_or(|s| s.eq_ignore_ascii_case(self.canon))
             && m.glob.as_deref().is_none_or(|g| {
                 self.alias
-                    .is_some_and(|a| g.eq_ignore_ascii_case(&remap_glob(a)))
+                    .is_some_and(|a| g.to_lowercase() == remap_glob(a))
             })
             && m.set_has.is_none();
         let on_source = m.alpha.is_some() || m.source_alpha.is_some() || m.min_bit_depth.is_some();
@@ -1120,10 +1120,11 @@ impl PresetsModel {
                 .find(|x| x.eq_ignore_ascii_case(s))
                 .map(|x| (st, x.to_string(), false));
         }
-        let g = m.get("glob")?.as_str()?;
+        // Lower-cased as `policy::compile_glob` does; an alias is lower case.
+        let g = m.get("glob")?.as_str()?.to_lowercase();
         self.aliases_for(st)
             .into_iter()
-            .find(|(a, _)| remap_glob(a).eq_ignore_ascii_case(g))
+            .find(|(a, _)| remap_glob(a) == g)
             .map(|(a, _)| (st, a, true))
     }
 

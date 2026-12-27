@@ -756,3 +756,18 @@ fn a_matcher_in_another_case_is_the_same_branch() {
     pm.remove_alias("foo");
     assert!(!pm.toml_text().contains("*_FOO.*"), "{}", pm.toml_text());
 }
+
+/// A glob is lower-cased as the engine lower-cases it, so one written with a Kelvin sign is its alias's branch. Catches
+/// ASCII folding, which leaves it out of ↺.
+#[test]
+fn a_glob_is_lower_cased_as_the_engine_does() {
+    let text = "schema_version = 1\nid = \"two\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n[suffix_aliases]\nmark = \"d\"\n\n[[rules]]\nmatch = { glob = \"*_MAR\u{212A}.*\", subtypes = [\"pbr_albedo\"] }\noverrides = { mips = { levels = 3 } }\n";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("two.toml"), text).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("two");
+    assert_eq!(
+        pm.branch_field(Subtype::PbrAlbedo, "mark", "mips.levels"),
+        Some(json!(3))
+    );
+}
