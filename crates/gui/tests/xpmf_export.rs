@@ -19,11 +19,6 @@ fn export(m: &mut AppModel) {
     idle_long(m);
     support::export_through(m);
     idle_long(m);
-    // A click that waited for a plan (a profile changed on disk, Note SG) opens Review afterwards.
-    if m.review.is_some() {
-        m.export_from_review();
-        idle_long(m);
-    }
 }
 
 fn profile_path(m: &AppModel) -> PathBuf {
@@ -148,8 +143,11 @@ fn an_orphaned_profile_is_left_in_place_with_a_note() {
     std::fs::write(&f, "{}\n").unwrap();
     m.replan();
     idle_long(&mut m);
-    // The export leaves it in place and says so.
+    // The export leaves it in place and says so. The changed profile plans again, so this click ends in Review.
     export(&mut m);
+    assert!(m.review.is_some(), "{}", notes(&m));
+    m.export_from_review();
+    idle_long(&mut m);
     assert_eq!(std::fs::read_to_string(&f).unwrap(), "{}\n");
     assert!(
         notes(&m).contains("no set writes this XPMF profile any more"),

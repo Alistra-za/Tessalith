@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 use vfs::archive::{
-    archive_flags_text, create, extract, file_flags_text, Archive, CreateError, CreateOptions,
-    ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
+    archive_flags_text, create, extract, file_flags_text, game_path, Archive, CreateError,
+    CreateOptions, ExtractError, ExtractOptions, ExtractReport, Mode, Overwrite, Scope, Why,
 };
 use vfs::pack::{default_name, too_big_needs, Fate, ForeignFile, PackError, DEFAULT_MAX_SIZE};
 use vfs::{human, local_date_time, VfsError};
@@ -26,11 +26,6 @@ fn shown(name: &str) -> String {
         }
     }
     s
-}
-
-/// Two archive names are the same game path when they are equal after ASCII lower casing, `/` read as `\`.
-fn game_path(s: &str) -> String {
-    s.to_ascii_lowercase().replace('/', "\\")
 }
 
 /// Exit codes: 0 everything written or unchanged; 1 cancelled, or anything not written, or a `list` read failure; 2 a

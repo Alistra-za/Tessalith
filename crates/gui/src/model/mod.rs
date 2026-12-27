@@ -3861,7 +3861,9 @@ impl AppModel {
             self.export.queued = Some(intent);
             return Ok(());
         }
-        self.overwrite_sidecar_rows();
+        if sidecar_rows > 0 {
+            self.overwrite_sidecar_rows()?;
+        }
         if intent.approvals.is_empty() {
             return Ok(());
         }
@@ -3977,8 +3979,14 @@ impl AppModel {
     /// is written leaves the list; one that is refused again keeps its place with the new reason, hash and staged file;
     /// one that met the lock or an error keeps its place as it was (FS-C57). The project's own revision moves with the
     /// write, so the list's is brought along: nothing the user edited changed.
-    fn overwrite_sidecar_rows(&mut self) {
+    fn overwrite_sidecar_rows(&mut self) -> Result<(), String> {
         use crate::sets_doc::SideWrite;
+        // Note SJ: its own guard: the last export's holds that export's folders and its first answer.
+        let guard = command::check::folder_guard(self, Vec::new).zip(self.sets_doc.as_ref());
+        let why = guard.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
+        if let Some(why) = why {
+            return Err(why);
+        }
         let rows = std::mem::take(&mut self.export.not_written);
         let mut list = Vec::with_capacity(rows.len());
         for mut row in rows {
@@ -4032,6 +4040,7 @@ impl AppModel {
         }
         self.export.replace_not_written(list);
         self.export.revision_at_end = Some(self.project_revision());
+        Ok(())
     }
 
     /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note. Note RD:
@@ -5154,7 +5163,6 @@ impl AppModel {
             (None, _) => BTreeMap::new(),
         };
         req.overwrite = overwrite;
-        req.folder_guard = command::check::folder_guard(self);
         self.reencode_all = false;
         self.nif_export_queued = None;
         let also = self.also_runs();
@@ -5172,6 +5180,7 @@ impl AppModel {
         self.pending_xpmf = xpmf_json::prepare_for(self, true);
         self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
         self.pending_hair = hair_json::prepare(self, true);
+        req.folder_guard = command::check::folder_guard(self, || self.files_after_run());
         let mut omissions = json_finish::left_out(self);
         let refused = [
             self.pending_cs.as_ref().map(|p| &p.omissions),
@@ -5225,6 +5234,7 @@ impl AppModel {
             validated: req.validate,
             outside_run,
             scope: self.export_scope.clone(),
+            guard: req.folder_guard.clone(),
             approvals,
             not_written: sidecar_rows,
             run_revision: Some(self.project_revision()),
@@ -5254,6 +5264,54 @@ impl AppModel {
         } else {
             spawn_export(self.tx.clone(), session, req, cancel);
         }
+    }
+
+    /// Note SJ: what the finishers of this export may write.
+    fn files_after_run(&self) -> Vec<PathBuf> {
+        use json_finish::files;
+        let mut out = vec![];
+        if let Some(p) = &self.pending_json {
+            out.extend((!p.entries.is_empty()).then(|| p.path.clone()));
+            out.extend(p.copies.iter().map(|c| c.1.clone()));
+        }
+        out.extend(files(&self.pending_cs));
+        out.extend(files(&self.pending_cm));
+        out.extend(files(&self.pending_xpmf));
+        out.extend(files(&self.pending_cs_skin));
+        // Hair has no targets before the run.
+        if let Some(p) = &self.pending_hair {
+            out.extend(p.rows_due().map(Path::to_path_buf));
+        }
+        out
+    }
+
+    /// `record_changes` of the sets document. Note SJ: a records folder the guard bars is not opened, and the refusal
+    /// goes the way of a sidecar that could not be written.
+    fn record_guarded(
+        &mut self,
+        changes: &crate::sets_doc::SideChanges,
+    ) -> std::io::Result<crate::sets_doc::SideWrite> {
+        use crate::sets_doc::SideWrite;
+        let why = self.export.guard.as_ref().zip(self.sets_doc.as_ref());
+        let why = why.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
+        let Some(d) = self.sets_doc.as_mut() else {
+            return Ok(SideWrite::Unchanged);
+        };
+        let Some(why) = why else {
+            return d.record_changes(changes);
+        };
+        let note = format!("_sdc/generated.json not written: {why}");
+        if !self.export.notes.contains(&note) {
+            self.export.notes.push(note);
+        }
+        // Refused, not an error: it waits in a row whether or not `sdc-project.toml` can take the hash.
+        let refused = SideWrite::Refused {
+            reason: engine::publish::NotWrittenReason::Unreadable(why.clone()),
+            observation: engine::publish::Observation::Unreadable(why),
+            pending: changes.clone(),
+            staged_left: None,
+        };
+        d.record_beside(changes, Ok(refused))
     }
 
     /// The export ended: write the copies and the JSON of the sets that exported (spec §6.1). Nothing is written
@@ -5304,7 +5362,10 @@ impl AppModel {
                 )
             })
             .collect();
-        let mut fin = export::Finishing::default();
+        let mut fin = export::Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
         let finish = pbr_export::finish(
             &p,
             &self.export.rows,
@@ -5362,7 +5423,10 @@ impl AppModel {
             _ => Arc::new(self.dds_sources()),
         };
         sources.look_again();
-        let mut fin = export::Finishing::default();
+        let mut fin = export::Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
                 p,
@@ -5415,8 +5479,9 @@ impl AppModel {
         let was_dirty = d.defer_record_save();
         let before = (!changed).then(|| d.text());
         let changes = d.table_changes(table, shas, touched);
-        let side = d.record_changes(&changes);
-        let changed = changed || before.is_some_and(|t| t != d.text());
+        let side = self.record_guarded(&changes);
+        let text = self.sets_doc.as_ref().map(|d| d.text());
+        let changed = changed || before.is_some_and(|t| Some(t) != text);
         self.report_unrecorded(&side, touched);
         self.settle_carried(&side, &changes);
         self.after_record(side, &changes, changed, was_dirty);
@@ -5581,7 +5646,7 @@ impl AppModel {
         // FS-C54: the file written (or adopted) names its record even when the hash is the same.
         let touched = history::recorded_keys(&shas, [path]);
         let changes = d.pgp_changes(&shas, &touched, sha);
-        let side = d.record_changes(&changes);
+        let side = self.record_guarded(&changes);
         self.report_unrecordable(&shas, [path]);
         self.report_unrecorded(&side, &touched);
         self.settle_carried(&side, &changes);
@@ -8709,6 +8774,10 @@ impl AppModel {
     }
 
     fn reload_both(&mut self, restore: bool) {
+        if self.reload_moves_target() {
+            self.dialog = None;
+            return;
+        }
         self.read_both_again(restore);
         self.replan();
     }
@@ -9024,6 +9093,9 @@ impl AppModel {
                 }
             }
             DocKind::Project => {
+                if !overwrite && self.reload_moves_target() {
+                    return;
+                }
                 let Some(s) = self.sets_doc.as_mut() else {
                     return;
                 };

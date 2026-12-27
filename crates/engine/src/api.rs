@@ -257,7 +257,7 @@ pub struct BatchRequest {
     /// ends before it looks up the skipped DDS files in the records. Left out of `sig_without_files`.
     pub keep_lost: bool,
     /// Note PX29: asked about each folder the run is about to write outputs to. The run plans the project again (Note
-    /// NW8), so it can have one that no check before it saw. `None` (`convert`, the window) asks nothing. Left out of
+    /// NW8), so it can have one that no check before it saw. `None` (`convert`, or no target mod) asks nothing. Left out of
     /// `sig_without_files`.
     pub folder_guard: Option<FolderGuard>,
 }
@@ -271,6 +271,11 @@ type AskFolder = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
 impl FolderGuard {
     pub fn new(may_write: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) -> Self {
         Self(Arc::new(may_write))
+    }
+
+    /// `Err`: why nothing may be written to `folder`.
+    pub fn ask(&self, folder: &Path) -> Result<(), String> {
+        (self.0)(folder)
     }
 }
 
@@ -376,16 +381,18 @@ impl BatchRequest {
         self.export_root = moved.then_some(export);
     }
 
-    /// Asks `folder_guard` about the folder of each of `outputs`, once each.
+    /// Asks `folder_guard` about the output root and the folder of each of `outputs`.
     pub(crate) fn guard_folders<'a>(
         &self,
         outputs: impl Iterator<Item = &'a Path>,
     ) -> Result<(), EngineError> {
-        let Some(FolderGuard(may_write)) = &self.folder_guard else {
+        let Some(guard) = &self.folder_guard else {
             return Ok(());
         };
         let folders: BTreeSet<&Path> = outputs.filter_map(Path::parent).collect();
-        let mut asked = folders.into_iter().map(|folder| may_write(folder));
+        // The manifest and its folder are made in the output root, also by a run with no job.
+        let folders = [self.output_root.as_path()].into_iter().chain(folders);
+        let mut asked = folders.map(|folder| guard.ask(folder));
         asked.try_for_each(|a| a).map_err(EngineError::Usage)
     }
 
@@ -7566,6 +7573,15 @@ mod tests {
             "profiling an empty candidate must leave it to the planner"
         );
         assert!(recorder.report("empty", vec![]).inputs.is_empty());
+    }
+
+    /// Note SJ: the manifest and its folder are made in the output root, also by a run with no job.
+    #[test]
+    fn the_output_root_is_asked_without_any_output() {
+        let mut req = BatchRequest::new(vec![], PathBuf::from("out"), Target::Vanilla);
+        req.folder_guard = Some(FolderGuard::new(|f| Err(f.display().to_string())));
+        let e = req.guard_folders(std::iter::empty()).unwrap_err();
+        assert!(e.to_string().contains("out"), "{e}");
     }
 
     /// DECISIONS DS7: admission counts a cube DDS as the 6w x h strip it loads as, in both header forms.

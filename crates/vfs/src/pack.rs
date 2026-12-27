@@ -15,8 +15,8 @@ use crate::bsa_write::{
 pub(crate) use publish::{file_form, new_temp};
 use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
-pub(crate) use record::open_no_follow;
-use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Opened, Record, Tuple};
+use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Record, Tuple};
+pub(crate) use record::{open_entry, Opened};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -155,15 +155,16 @@ pub enum PackError {
     Busy(PathBuf),
     /// Publishing had started: `written` lists what was already done, per file. Pack did not replace `path`. When Pack
     /// had moved the file at `path` aside, `kept_at` names that copy (inside `_sdc\displaced\`), which Pack keeps
-    /// either way, and `restored` says whether a hard link also put it back at `path`.
+    /// either way, `restored` says whether a hard link also put it back at `path`, and `not_back` why it did not.
     #[error("{} changed while Pack was publishing, so Pack did not replace it.{} {} Pack again to finish",
             path.display(),
-            kept_text(kept_at.as_deref(), *restored, path, "Pack"),
+            kept_text(kept_at.as_deref(), *restored, not_back.as_deref(), path, "Pack"),
             done_text(written))]
     PublishStopped {
         path: PathBuf,
         kept_at: Option<PathBuf>,
         restored: bool,
+        not_back: Option<String>,
         written: Vec<(String, Op)>,
     },
     /// An I/O error after publishing had started at `path`. `written` lists what was already done, per file (`path`
@@ -227,15 +228,22 @@ fn done_text(done: &[(String, Op)]) -> String {
 }
 
 /// `PublishStopped`'s sentences on the moved-aside copy: where it is kept, and whether it is back at `path` (only
-/// when the hard link succeeded). `who` is "Pack" or "Create".
-fn kept_text(kept_at: Option<&Path>, restored: bool, path: &Path, who: &str) -> String {
+/// when the hard link succeeded, else why it did not). `who` is "Pack" or "Create".
+fn kept_text(
+    kept_at: Option<&Path>,
+    restored: bool,
+    not_back: Option<&str>,
+    path: &Path,
+    who: &str,
+) -> String {
     let Some(k) = kept_at else {
         return String::new();
     };
     let back = if restored {
         format!("{who} also put it back at {}.", path.display())
     } else {
-        format!("It was not put back at {}.", path.display())
+        let why = not_back.map(|w| format!(" ({w})")).unwrap_or_default();
+        format!("It was not put back at {}{why}.", path.display())
     };
     format!(
         " The file {who} had moved from there is kept at {}. {back}",
@@ -320,9 +328,18 @@ pub struct CreateReport {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OldState {
-    Replaced { kept_at: PathBuf },
-    PutBack { kept_at: PathBuf },
-    KeptAside { kept_at: PathBuf, name_taken: bool },
+    Replaced {
+        kept_at: PathBuf,
+    },
+    PutBack {
+        kept_at: PathBuf,
+    },
+    /// `why` it could not go back, when the name is not simply taken.
+    KeptAside {
+        kept_at: PathBuf,
+        name_taken: bool,
+        why: Option<String>,
+    },
     InPlace,
 }
 
@@ -457,11 +474,18 @@ fn create_pack_text(e: &PackError, show_empty: bool) -> String {
             path,
             kept_at,
             restored,
+            not_back,
             written,
         } => format!(
             "{} changed while Create was publishing, so Create did not replace it.{}{}",
             path.display(),
-            kept_text(kept_at.as_deref(), *restored, path, "Create"),
+            kept_text(
+                kept_at.as_deref(),
+                *restored,
+                not_back.as_deref(),
+                path,
+                "Create"
+            ),
             done(written),
         ),
         PackError::PublishFailed {
@@ -523,11 +547,12 @@ fn moved_text(
             OldState::KeptAside {
                 kept_at,
                 name_taken,
+                why,
             } => {
-                let reason = if *name_taken {
-                    " because the name is already taken"
-                } else {
-                    ""
+                let reason = match why {
+                    _ if *name_taken => " because the name is already taken".to_owned(),
+                    Some(why) => format!(" ({why})"),
+                    None => String::new(),
                 };
                 let _ = write!(
                     text,
@@ -799,12 +824,6 @@ pub(crate) fn slot_names(base: &str, slot: SlotId) -> (String, Option<String>) {
         format!("{stem}.bsa")
     };
     (archive, (slot.k > 0).then(|| format!("{stem}.esp")))
-}
-
-/// Archive `i`'s file name and the plugin that loads it (`None` for the two that load beside `<name>.esp`).
-pub fn slot(name: &str, i: usize, keep_main_free: bool) -> (String, Option<String>) {
-    let s = (0..i).fold(PACK_FIRST_SLOT, |s, _| pack_next_slot(s, keep_main_free));
-    slot_names(name, s)
 }
 
 /// Pack's first slot, `<name> - Textures.bsa`.
@@ -1607,7 +1626,7 @@ fn pack_impl(
             let path = dirs.dest.join(&p);
             match look_and_hash(&path).map_err(io_at(&path))? {
                 Look::Nothing => looked.push(None),
-                Look::File(_, t) if accepts(&p, &t) => looked.push(Some(t)),
+                Look::File(t) if accepts(&p, &t) => looked.push(Some(t)),
                 Look::File(..) | Look::LinkOrFolder => {
                     let loads: Vec<&str> = archives
                         .iter()
@@ -1719,7 +1738,7 @@ fn pack_impl(
             // A changed one is kept, and the next record no longer lists it.
             Recipe::Create(_) => match look_and_hash(&path).map_err(io_at(&path))? {
                 Look::Nothing => (f.accepted.clone(), false),
-                Look::File(_, t) if f.accepted.contains(&t) => (vec![t], true),
+                Look::File(t) if f.accepted.contains(&t) => (vec![t], true),
                 Look::File(..) | Look::LinkOrFolder => {
                     notes.push(format!(
                         "{} is no longer written and was changed by something else; it was kept",
@@ -1994,12 +2013,15 @@ impl<'a> ArchiveCheck<'a> {
         Err(CreateError::Foreign(refusals))
     }
 
-    fn reason(&self, name: &str, tuple: &Tuple) -> ForeignWhy {
-        match self.record.and_then(|r| r.get(name)) {
+    /// Why `name`, open as `file` and `len` bytes long, is asked about. The file is read only when the record has that
+    /// name with that size: nothing else can be Tessalith's, and an archive can hold 2 GiB.
+    fn reason(&self, name: &str, file: &File, len: u64) -> io::Result<ForeignWhy> {
+        Ok(match self.record.and_then(|r| r.get(name)) {
             None => ForeignWhy::NotOurs,
-            Some(f) if f.accepted.contains(tuple) => ForeignWhy::Recorded,
+            Some(f) if f.accepted.iter().all(|t| t.size != len) => ForeignWhy::Changed,
+            Some(f) if f.accepted.contains(&record::hash_read(file)?) => ForeignWhy::Recorded,
             Some(_) => ForeignWhy::Changed,
-        }
+        })
     }
 
     fn ask_first(
@@ -2059,6 +2081,9 @@ impl<'a> ArchiveCheck<'a> {
         }
         let mut rows = Vec::new();
         for (name, kept) in names {
+            if cancelled() {
+                return Err(PackError::Cancelled.into());
+            }
             let key = name.to_ascii_lowercase();
             let Some([(path, true)]) = self.inventory.get(&key).map(Vec::as_slice) else {
                 continue;
@@ -2066,10 +2091,15 @@ impl<'a> ArchiveCheck<'a> {
             if kept {
                 continue;
             }
-            if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
+            if let Opened::File(file, meta) = record::open_entry(path).map_err(io_at(path))? {
+                let mut seen = Seen {
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                };
+                let why = self.reason(name, &file, seen.len).map_err(io_at(path))?;
                 hooks.adjust_seen(&mut seen);
                 let comparable = seen.modified.is_some();
-                let mut row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
+                let mut row = self.row(path.clone(), Some(seen), why);
                 row.fate = Some(if name.eq_ignore_ascii_case(&main) {
                     Fate::Replaced
                 } else {
@@ -2124,6 +2154,9 @@ impl<'a> ArchiveCheck<'a> {
                 .iter()
                 .map(|(name, kept)| (*name, false, kept.as_ref())),
         ) {
+            if cancelled() {
+                return Err(PackError::Cancelled.into());
+            }
             if let Some(kept) = kept {
                 warnings.push(kept_live(name, kept));
                 continue;
@@ -2170,8 +2203,8 @@ impl<'a> ArchiveCheck<'a> {
             } else if let Some(row) = first {
                 approved.push((row.clone(), written));
             } else if written {
-                let tuple = record::hash_read(&file).map_err(io_at(&path))?;
-                let mut row = self.row(path, Some(seen), self.reason(name, &tuple));
+                let why = self.reason(name, &file, seen.len).map_err(io_at(&path))?;
+                let mut row = self.row(path, Some(seen), why);
                 row.fate = Some(Fate::Replaced);
                 late.push(row.clone());
                 approved.push((row, true));
@@ -2206,6 +2239,9 @@ impl<'a> ArchiveCheck<'a> {
         }
         let mut held = Vec::new();
         for (row, written) in approved {
+            if cancelled() {
+                return Err(PackError::Cancelled.into());
+            }
             match publish::hold(&row.path).map_err(io_at(&row.path))? {
                 publish::Hold::Missing => {}
                 publish::Hold::NotAFile => {
@@ -2225,15 +2261,11 @@ impl<'a> ArchiveCheck<'a> {
                 publish::Hold::File {
                     held: handle,
                     mut seen,
-                    tuple,
                 } => {
                     hooks.adjust_seen(&mut seen);
                     // shortcut: consent tracks size and time, so an edit that preserves both is covered.
                     // Upgrade the question to a content identity if users need to distinguish those edits.
-                    if seen.modified.is_none()
-                        || row.seen.as_ref() != Some(&seen)
-                        || seen.len != tuple.size
-                    {
+                    if seen.modified.is_none() || row.seen.as_ref() != Some(&seen) {
                         return Err(CreateError::Foreign(vec![self.row(
                             row.path,
                             Some(seen),
@@ -2500,10 +2532,14 @@ impl CreatePublish<'_> {
             } else {
                 match publish::restore(&kept_at, &row.path) {
                     Ok(()) => OldState::PutBack { kept_at },
-                    Err(e) => OldState::KeptAside {
-                        kept_at,
-                        name_taken: e.kind() == io::ErrorKind::AlreadyExists,
-                    },
+                    Err(e) => {
+                        let name_taken = e.kind() == io::ErrorKind::AlreadyExists;
+                        OldState::KeptAside {
+                            kept_at,
+                            name_taken,
+                            why: (!name_taken).then(|| e.to_string()),
+                        }
+                    }
                 }
             };
             old.push(OldFile {
@@ -2617,7 +2653,8 @@ fn publish_written(error: &PackError) -> &[(String, Op)] {
     }
 }
 
-// Rule 10 permits repair only from bytes that this run could have written through publish.
+// The provisional record publish writes. Rule 10 permits repair only from bytes this run could have written, so
+// recovery builds it here too.
 fn create_provisional(base: &str, targets: &[Target], stale: &[Stale]) -> Record {
     let entries = targets
         .iter()
@@ -3601,7 +3638,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("in");
         std::fs::create_dir_all(input.join("textures")).unwrap();
-        std::fs::write(input.join(r"textures\a.dds"), [1u8; 10]).unwrap();
+        // Two parts, not one name with a `\` in it, which is what Unix would make of `textures\a.dds`.
+        std::fs::write(input.join("textures").join("a.dds"), [1u8; 10]).unwrap();
         let opts = PackOptions {
             input: input.clone(),
             name: "X".into(),
@@ -3616,6 +3654,7 @@ mod tests {
         assert!(w.hits.is_none());
         job.recipe = Recipe::Create(Mode::Lz4);
         let w = walk(&job, &input, false, &opts.dest, None, MAX_ENTRY).unwrap();
+        assert_eq!(w.files.len(), 1);
         assert!(w.hits.is_some());
     }
 
@@ -3769,6 +3808,7 @@ mod tests {
             path: path.clone(),
             kept_at: Some(kept.clone()),
             restored: true,
+            not_back: None,
             written,
         };
         for e in [failed, stopped] {
@@ -3847,6 +3887,60 @@ mod tests {
                 rel: PathBuf::from(r"textures\a.dds"),
                 reason: LooseReason::Name(NameError::Duplicate(r"Textures\A.dds".into()))
             }]
+        );
+    }
+
+    /// Q184: the network-share forms, which no run on a local disk reaches.
+    #[test]
+    #[cfg(windows)]
+    fn network_share_paths_are_shown_and_compared_in_one_form() {
+        for (from, shown) in [
+            (r"\\?\UNC\server\share\x", r"\\server\share\x"),
+            (r"\\?\C:\x", r"C:\x"),
+            (r"\\server\share\x", r"\\server\share\x"),
+            // A part the plain form would change keeps the verbatim one.
+            (r"\\?\UNC\server\share\x.", r"\\?\UNC\server\share\x."),
+        ] {
+            assert_eq!(plain(from.into()).as_os_str(), shown, "{from}");
+        }
+        let key = |p| path_key(Path::new(p));
+        assert_eq!(key(r"\\?\UNC\Server\Share\X"), key(r"\\server\share\x"));
+        assert_eq!(key(r"\\server\share\x")[0], r"\\server\share");
+        assert_ne!(key(r"\\server\share\x"), key(r"\\server\other\x"));
+    }
+
+    #[test]
+    fn slots_default_and_keep_main_free() {
+        let first = |keep_main_free| {
+            std::iter::successors(Some(PACK_FIRST_SLOT), move |&s| {
+                Some(pack_next_slot(s, keep_main_free))
+            })
+            .take(6)
+            .map(|s| slot_names("Mod", s))
+            .collect::<Vec<_>>()
+        };
+        let o = |a: &str, p: Option<&str>| (a.to_string(), p.map(str::to_string));
+        assert_eq!(
+            first(false),
+            [
+                o("Mod - Textures.bsa", None),
+                o("Mod.bsa", None),
+                o("Mod1 - Textures.bsa", Some("Mod1.esp")),
+                o("Mod1.bsa", Some("Mod1.esp")),
+                o("Mod2 - Textures.bsa", Some("Mod2.esp")),
+                o("Mod2.bsa", Some("Mod2.esp")),
+            ]
+        );
+        assert_eq!(
+            first(true),
+            [
+                o("Mod - Textures.bsa", None),
+                o("Mod1 - Textures.bsa", Some("Mod1.esp")),
+                o("Mod1.bsa", Some("Mod1.esp")),
+                o("Mod2 - Textures.bsa", Some("Mod2.esp")),
+                o("Mod2.bsa", Some("Mod2.esp")),
+                o("Mod3 - Textures.bsa", Some("Mod3.esp")),
+            ]
         );
     }
 }

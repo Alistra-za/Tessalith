@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Instant;
 use vfs::archive::{
-    check_exclude, create, exclude_key, excluded, extract, rule_hint, rule_key, Archive,
+    check_exclude, create, exclude_key, excluded, extract, game_path, rule_hint, rule_key, Archive,
     CreateError, CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, Fate,
     ForeignFile, LeftOut, Mode, NotWritten, Overwrite, Progress, RuleHit, RuleKind, Scope, Sizes,
     Survey, Why,
@@ -1317,11 +1317,6 @@ struct ExtractPlan {
 
 /// The button's name while no archive is open.
 const EXTRACT_IDLE_LABEL: &str = "Extract";
-
-/// ASCII lower case with `/` read as `\` (Note BF), the form two archive names are compared in.
-fn game_path(s: &str) -> String {
-    s.to_ascii_lowercase().replace('/', "\\")
-}
 
 /// `label (n)`, `n` with thousands separators.
 pub fn counted(label: &str, n: usize) -> String {
