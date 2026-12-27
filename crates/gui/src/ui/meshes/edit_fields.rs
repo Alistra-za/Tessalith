@@ -836,7 +836,12 @@ fn texture_slots(
                     let name = format!("Fix slot {n}: {}", w.text);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                     if r.clicked() {
-                        act.push(vec![fix.clone()], None);
+                        // The warning is anchored on the set's first shape: the fix is for the one being edited.
+                        let mut fix = fix.clone();
+                        if let Op::SetTexturePath { at, .. } = &mut fix {
+                            at.clone_from(&anchor);
+                        }
+                        act.push(vec![fix], None);
                     }
                 }
             }

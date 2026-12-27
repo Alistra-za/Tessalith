@@ -5124,6 +5124,32 @@ fn a_path_typed_without_enter_survives_a_tab_click() {
     );
 }
 
+/// Fix on a slot of a shared texture set changes the shape being edited, not the set's first owner.
+#[test]
+fn a_slot_fix_on_a_shared_set_is_for_the_selected_shape() {
+    let mut m = direct(scenes::reversed_owners("Data\\textures\\a.dds"));
+    select(&mut m, "A");
+    let mut h = view(m);
+    h.run_steps(3);
+    h.query_all_by_role(AkRole::Button)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("Fix slot 1: "))
+        })
+        .expect("the Fix button")
+        .click();
+    h.run_steps(3);
+    let got = ops(h.state());
+    let [Op::SetTexturePath { at, path, .. }] = &got[..] else {
+        panic!("{got:?}")
+    };
+    assert_eq!(
+        (at.shape.as_deref(), path.as_str()),
+        (Some("A"), "textures\\a.dds")
+    );
+}
+
 /// Note HS15: a click on another shape's card, or on Root, ends the typing too; the path goes to the shape it was
 /// typed for.
 #[test]
