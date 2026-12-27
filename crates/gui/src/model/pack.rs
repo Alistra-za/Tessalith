@@ -6,6 +6,7 @@ use super::picker::{PickerPurpose, PickerSpec};
 use super::shell::{ExportFolderState, ShellRequest};
 use super::{AppModel, Dialog};
 use eframe::egui;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +74,7 @@ impl From<PackError> for PackFailure {
 
 /// An archive an earlier Pack wrote at the destination, as the worker found it: what the question shows and what
 /// Replace approves.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Packed {
     /// The question's line, made once: the name, the size and the date.
     pub row: String,
@@ -371,9 +372,9 @@ impl AppModel {
         };
         // Note RQ2: at both defaults, the archives there are of this folder.
         let own = d.name == default_name(&d.input) && d.dest == packed_beside(&d.input);
-        let approved = match std::mem::take(&mut self.pack.state) {
-            PackState::Asking(rows) => rows,
-            _ => Vec::new(),
+        let approved: HashSet<Packed> = match std::mem::take(&mut self.pack.state) {
+            PackState::Asking(rows) => rows.into_iter().collect(),
+            _ => HashSet::new(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.pack.cancel = cancel.clone();

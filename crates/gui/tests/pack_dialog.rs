@@ -687,6 +687,37 @@ fn a_pack_record_that_names_a_path_is_refused_without_a_question() {
     assert!(why.contains("is not a name Pack writes"), "{why}");
 }
 
+/// The question about 200 archives draws only the rows in view.
+#[test]
+fn the_question_builds_only_the_rows_in_view() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let files: Vec<String> = (1..=200).map(|i| format!("X{i}.bsa")).collect();
+    for f in &files {
+        add(&dest, f, b"old");
+    }
+    let listed: Vec<String> = files
+        .iter()
+        .map(|f| format!(r#"{{"file":"{f}"}}"#))
+        .collect();
+    let record = format!(r#"{{"files":[{}]}}"#, listed.join(","));
+    add(&dest, r"_sdc\pack-x.json", record.as_bytes());
+    let mut m = ready(&input, &dest);
+    m.start_pack();
+    poll_until(&mut m, "the question", |m| !m.pack.running());
+    let PackState::Asking(found) = m.pack_state() else {
+        panic!("{:?}", m.pack_state())
+    };
+    assert_eq!(found.len(), 200);
+    let h = harness(m);
+    let rows = h.query_all_by_label_contains(".bsa").count();
+    assert!(
+        (1..40).contains(&rows),
+        "{rows} rows built for 200 archives"
+    );
+}
+
 /// A cancel that comes before the question lands ends the job; no question comes up after it.
 #[test]
 fn a_cancel_before_the_question_ends_the_pack() {
