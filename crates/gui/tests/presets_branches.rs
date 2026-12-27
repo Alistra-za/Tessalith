@@ -583,6 +583,70 @@ fn two_entries_of_one_branch_are_read_as_the_plan_reads_them() {
     plan_agrees(&mut m);
 }
 
+/// Note SE1: a Format pick writes the format and its tag into the last entry that holds either, and leaves the entries
+/// before it. Catches a pick in the first entry, which the second overrides, and one written into every entry.
+#[test]
+fn a_format_pick_goes_into_the_last_entry_that_holds_the_format_or_its_tag() {
+    for (first, second, saved) in [
+        (
+            "format = \"bc7\", resize = \"half\"".to_string(),
+            format!("{HDR}, mips = {{ levels = 3 }}"),
+            "format = \"bc7\", color = { tag = \"srgb\" }, mips = { levels = 3 }",
+        ),
+        (
+            format!("{HDR}, resize = \"half\""),
+            "color = { tag = \"n/a\" }, mips = { levels = 3 }".to_string(),
+            "color = { tag = \"srgb\" }, mips = { levels = 3 } , format = \"bc7\"",
+        ),
+    ] {
+        let text = two_entries(&first, &second, "");
+        let (d, mut m) = open_two(&text);
+        m.presets_model().set_branch_field(
+            Subtype::PbrAlbedo,
+            "d",
+            "format",
+            json!(["bc7", "srgb"]),
+        );
+        m.presets_model().save().unwrap();
+        assert_eq!(saved_two(&d), text.replace(&second, saved));
+        let p = d_branch(&mut m).0;
+        assert_eq!(json!([p.format, p.color.tag]), json!(["bc7", "srgb"]));
+        plan_agrees(&mut m);
+    }
+}
+
+/// Note NC9: a rule's `n/a` goes with its HDR format only where one rule holds both, so a pick keeps the pair together.
+/// Catches the two written into two entries, which a project rule that sets a format alone then leaves invalid.
+#[test]
+fn an_hdr_pick_keeps_the_tag_with_its_format() {
+    let first = "format = \"bc7\", color = { tag = \"srgb\" }";
+    let text = two_entries(first, "format = \"bc7\", resize = \"half\"", "");
+    let (d, mut m) = open_two(&text);
+    m.presets_model().set_branch_field(
+        Subtype::PbrAlbedo,
+        "d",
+        "format",
+        json!(["bc6h_uf16", "n/a"]),
+    );
+    m.presets_model().save().unwrap();
+    let pair = "format = \"bc6h_uf16\", resize = \"half\" , color = { tag = \"n/a\" }";
+    let want = text.replace("format = \"bc7\", resize = \"half\"", pair);
+    assert_eq!(saved_two(&d), want);
+    let project = d.path().join("textures/sdc.toml");
+    let was = std::fs::read_to_string(&project).unwrap();
+    let rule = "\n[[rules]]\nmatch = { glob = \"**/*_d.*\" }\noverrides = { format = \"bc7\" }\n";
+    std::fs::write(&project, was + rule).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let p = profile(&m, "a/x_d.png");
+    let project = std::fs::read_to_string(&project).unwrap();
+    assert_eq!(
+        json!([p.format, p.color.tag]),
+        json!(["bc7", "srgb"]),
+        "{project}"
+    );
+}
+
 /// Note SE1: ↺ takes a setting out of every entry that holds it. Catches ↺ that stops at one entry.
 #[test]
 fn reset_takes_a_setting_out_of_every_entry_of_the_branch() {

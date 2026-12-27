@@ -852,7 +852,7 @@ impl PresetsModel {
         let path: Vec<&str> = field.split('.').collect();
         let t = &self.draft.as_ref()?.table;
         let rule = match branch {
-            Some(s) => Some(self.rule_of(st, s, field)?),
+            Some(s) => Some(self.rule_of(st, s, &[field])?),
             None => None,
         };
         let scope = match rule {
@@ -931,9 +931,14 @@ impl PresetsModel {
         if !super::format_rule::preset_write_ok(self, st, Some(suffix), field, &value) {
             return;
         }
+        // A format and its tag go into one entry (Note SE1): NC9 takes them for a pair only in one rule.
+        let pair = (field == "format").then(|| keys_of(field));
         let writes: Vec<_> = writes_of(field, &value)
             .into_iter()
-            .map(|(key, v)| (self.rule_of(st, suffix, key), key, v))
+            .map(|(key, v)| {
+                let keys = pair.as_deref().unwrap_or(std::slice::from_ref(&key));
+                (self.rule_of(st, suffix, keys), key, v)
+            })
             .collect();
         let tag = writes.iter().find(|w| w.1 == "color.tag");
         if let Some(i) = (field == "color.tag")
@@ -1115,18 +1120,20 @@ impl PresetsModel {
         }
     }
 
-    /// The entry that the setting `key` of a branch lives in, for a pick and a read (Note SE1): the last that holds it
-    /// and can be used, else the first. `None` where the branch has no entry.
-    fn rule_of(&self, st: Subtype, suffix: &str, key: &str) -> Option<usize> {
+    /// The entry that the settings `keys` of a branch live in, for a pick and a read (Note SE1): the last that holds
+    /// one of them and can be used, else the first. `None` where the branch has no entry.
+    fn rule_of(&self, st: Subtype, suffix: &str, keys: &[&str]) -> Option<usize> {
         let rules = self.rules();
         let own = self.branch_rules(&rules, st, suffix);
-        let path: Vec<&str> = key.split('.').collect();
         let holds = |i: &&usize| {
             let o = rules[**i].get("overrides").and_then(toml::Value::as_table);
             let n = i.to_string();
-            let mut at = vec!["rules", n.as_str(), "overrides"];
-            at.extend(&path);
-            o.and_then(|o| get_at(o, &path)).is_some() && !self.is_unusable(&at)
+            keys.iter().any(|key| {
+                let path: Vec<&str> = key.split('.').collect();
+                let mut at = vec!["rules", n.as_str(), "overrides"];
+                at.extend(&path);
+                o.and_then(|o| get_at(o, &path)).is_some() && !self.is_unusable(&at)
+            })
         };
         own.iter().rev().find(holds).or(own.first()).copied()
     }
