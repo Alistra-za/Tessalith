@@ -5206,7 +5206,17 @@ impl MeshesModel {
                         self.messages.push(p.text(&r.mod_name));
                     }
                 }
-                ExportOutcome::Blocked(why) => skipped.push(format!("{}: {why}", r.path)),
+                ExportOutcome::Blocked(why) => {
+                    // The NIF was published and only its record failed: it is written, so its not-written row goes.
+                    let published = self.session(&r.path).is_some_and(|e| {
+                        let now = edit_doc::fingerprint(&export_path).ok().flatten();
+                        e.partial.is_some() && e.partial == now
+                    });
+                    if published {
+                        self.nif_written.push(export_path);
+                    }
+                    skipped.push(format!("{}: {why}", r.path));
+                }
                 // Note LY: the file is listed as not written too, and the list's Overwrite approves its hash
                 refused @ ExportOutcome::Foreign { .. } => {
                     let seen = matches!(

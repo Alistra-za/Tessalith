@@ -10518,6 +10518,17 @@ fn a_draft_replaces_its_own_record_at_every_export() {
     assert_eq!(doc_values(&nif_doc(&export_root(&d))), [7.5, 12.5, 13.5]);
 }
 
+/// L141: a NIF published whose record save failed counts as written, so its row leaves the not-written list.
+#[test]
+fn a_nif_published_without_its_record_counts_as_written() {
+    let (d, mut m) = export_session();
+    m.open_edit();
+    gloss(&mut m, 7.5);
+    m.fail_record_write_after_nif_for_test();
+    export_fails(&mut m, "its record could not be saved");
+    assert_eq!(m.take_nif_written(), [exported(&d)]);
+}
+
 /// A reopened draft still knows its own last export after a revert, and after a revert with another value.
 #[test]
 fn a_reopened_draft_replaces_its_own_record_after_a_revert() {
