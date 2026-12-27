@@ -1188,3 +1188,19 @@ fn a_stored_name_that_meets_another_output_blocks() {
         "named against a file with no path of its own"
     );
 }
+
+/// A project outside `textures`, its files in `pbr\`: the stored name's files and the entry are under `textures\pbr\`.
+#[test]
+fn a_stored_name_in_a_bare_pbr_folder_writes_under_textures_pbr() {
+    const SET: &str = "pbr/a/gate";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(SET, &["_n", "_rmaos"], "")]);
+    seed_output_name(&mut m, SET, "rip");
+    let want = ["n", "rmaos"].map(|t| format!("textures/pbr/a/rip_{t}.dds"));
+    assert_eq!(planned(&m, SET), want);
+    export(&mut m);
+    let doc = json_doc(&m);
+    let e = &doc["entries"][0];
+    assert_eq!([slot(e, 2), slot(e, 6)], want, "{doc}");
+    assert!(want.iter().all(|p| m.export_root().join(p).is_file()));
+}

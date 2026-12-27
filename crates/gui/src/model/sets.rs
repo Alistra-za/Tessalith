@@ -2417,16 +2417,8 @@ fn takes_prefix(v: &SetView) -> bool {
 
 /// `path`, under the export folder, in `textures\pbr\`.
 fn under_pbr(path: PathBuf) -> PathBuf {
-    let all = path.to_string_lossy();
-    let rest = match all.split_once('/') {
-        Some((top, rest)) if top.eq_ignore_ascii_case("textures") => rest,
-        _ => &all,
-    };
-    let there = rest.split_once('/');
-    if there.is_some_and(|(top, _)| top.eq_ignore_ascii_case("pbr")) {
-        return path;
-    }
-    PathBuf::from(format!("textures/pbr/{rest}"))
+    let rest = path.to_string_lossy().replace('/', "\\");
+    PathBuf::from(crate::pgp::prefix::under_pbr(&rest).replace('\\', "/"))
 }
 
 /// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked

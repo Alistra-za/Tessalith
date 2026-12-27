@@ -148,7 +148,7 @@ pub fn derive_match_diffuse(rel_dir: &str, stem: &str) -> String {
 }
 
 /// `textures\pbr\` + `rest` (a relative path that may already start with `textures\` and/or `pbr\`).
-fn under_pbr(rest: &str) -> String {
+pub(crate) fn under_pbr(rest: &str) -> String {
     let r = strip_ci(rest, "textures\\");
     let r = strip_ci(r, "pbr\\");
     format!("textures\\pbr\\{r}")
