@@ -517,3 +517,20 @@ fn the_wet_amount_is_kept_per_shape_and_another_mesh_resets_every_pick() {
     }));
     assert!(m.skin_entry(5).is_none(), "picks reset with another mesh");
 }
+
+/// The scan holds the path as text, so a pick under a folder with a letter outside ASCII is found.
+#[test]
+fn a_mod_pick_outside_ascii_is_found_in_the_scan() {
+    let (d, mut m) = scanned_model();
+    let dir = d.path().join("mods/A/textures/häuser");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wall.dds"), b"dds").unwrap();
+    rescan(&mut m);
+    m.shapes = vec![shape(5, "Body", 5)];
+    let pick = SkinPick::Mod("textures/häuser/wall.dds".into());
+    m.set_skin_map(5, SkinMap::Rfaos, Some(pick)).unwrap();
+    assert_eq!(
+        m.skin_entry(5).unwrap().preview.rfaos.as_deref(),
+        Some("textures/häuser/wall.dds")
+    );
+}

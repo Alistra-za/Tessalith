@@ -271,27 +271,6 @@ fn a_clip_names_its_skeleton() {
     assert_eq!(with(Some("PairedRoot")).unwrap_err(), HkxError::Paired);
 }
 
-/// What the file says beside its frames: how long one is.
-#[test]
-fn what_a_clip_says_beside_its_frames() {
-    let with = |frame: f32| {
-        let mut b = Block::default();
-        b.track([0, 0, 0, 0], &[]);
-        let mut p = Pack::default();
-        let at = p.spline(1.0, 1, 5, 256, &[b.bytes()]);
-        p.put(at + 80, &frame.to_le_bytes());
-        clip(&p.bytes()).unwrap().held
-    };
-    assert_eq!(with(0.25), Some(1.0));
-    assert_eq!(with(0.5), Some(2.0));
-    for none in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-        assert_eq!(with(none), None, "{none}");
-    }
-    let mut p = Pack::default();
-    p.plain(1.0, 1, &[REST]);
-    assert_eq!(clip(&p.bytes()).unwrap().held, None);
-}
-
 /// Most clips of mods have a way over the ground that goes nowhere.
 #[test]
 fn a_way_over_the_ground_counts_when_it_moves() {
@@ -523,11 +502,6 @@ fn real_files_are_read() {
                 };
                 say("clip".into());
                 let last = c.frames - 1;
-                if c.held
-                    .is_some_and(|h| (h - c.duration).abs() * last as f32 > h)
-                {
-                    say("a length that doesn't fit the frames".into());
-                }
                 if c.ground {
                     say("the way over the ground apart".into());
                 }

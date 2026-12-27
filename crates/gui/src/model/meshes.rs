@@ -1722,7 +1722,7 @@ impl MeshesModel {
         }
         let mut set = HashSet::new();
         for p in paths {
-            let n = nif::path::canon_texture(p.as_bytes()).norm;
+            let n = nif::path::canon_texture_str(p).norm;
             if n.is_empty() {
                 continue;
             }

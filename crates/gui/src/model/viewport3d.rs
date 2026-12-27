@@ -1990,10 +1990,8 @@ fn load(r: &mut Renderer, c: &Content, edits: &BTreeMap<ShapeId, MaterialState>)
                     if let Some(t) = spec.txst.get(&s.id) {
                         // shortcut: only the slots change, not the TXST's DNAM flags or decal data; apply those if a
                         // preview mismatch is traced to them.
-                        s.material.slots = t
-                            .iter()
-                            .map(|t| nif::path::canon_texture(t.as_bytes()))
-                            .collect();
+                        s.material.slots =
+                            t.iter().map(|t| nif::path::canon_texture_str(t)).collect();
                     }
                 }
                 r.load_parsed_sync(&p, &textures)

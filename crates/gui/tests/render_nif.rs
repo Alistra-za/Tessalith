@@ -1349,10 +1349,11 @@ fn a_pose_tells_what_may_be_wrong() {
         &spline("TailExport01", 250.0 / 30.0, true),
     );
     let all = notes();
-    for words in [&other[..], &long, &ground] {
+    for words in [&other[..], &ground] {
         assert_eq!(has(&all, words), 1, "{all:?}");
     }
-    // Less than a frame is rounding.
+    // The frames' own time, 8.333 s here, is not the clip's: Havok spreads them over the length too (Note KZ4).
+    assert_eq!(has(&all, &long), 0, "{all:?}");
     put(
         d.path(),
         "open.hkx",

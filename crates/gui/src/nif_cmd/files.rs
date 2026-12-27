@@ -4,7 +4,7 @@ use super::rows::{Row, Usage};
 use super::sources::Sources;
 use crate::model::meshes::edit_doc::doc_path;
 use engine::publish::{is_reparse_point, link_at};
-use nif::path::{canon_mesh, canon_model};
+use nif::path::{canon_mesh, canon_model_str};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use vfs::archive::{check_exclude, excluded, rule_key, safe_rel, Archive};
@@ -96,7 +96,7 @@ impl Input {
     pub fn game_path(&self) -> String {
         // Named from inside its folder, a file doesn't say where it is.
         let full = std::path::absolute(&self.path).unwrap_or_else(|_| self.path.clone());
-        canon_model(full.to_string_lossy().as_bytes())
+        canon_model_str(&full.to_string_lossy())
     }
 }
 

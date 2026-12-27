@@ -371,12 +371,7 @@ fn row(
             ["X", "Y", "Z"]
         };
         // P9: a value several controllers share is not edited through one of them.
-        let users = e
-            .model
-            .ctrls
-            .values()
-            .filter(|p| p.interp == c.interp)
-            .count();
+        let users = c.interp.map_or(0, |i| e.model.interp_ctrls(i));
         let r = ui.add_enabled_ui(users <= 1, |ui| {
             for (k, &v) in i.value.iter().enumerate() {
                 let (label, name) = match i.value.len() {
