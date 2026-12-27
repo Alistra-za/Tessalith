@@ -820,3 +820,30 @@ fn plugin_path_lookup() {
     assert_eq!(s.plugin_path("sNOW.ESP").unwrap(), want);
     assert_eq!(s.plugin_path("Other.esp").unwrap(), None);
 }
+
+/// F31: a database error in the plugin pass comes after the NIF winners were replaced, so the old record winners go
+/// too, as for a cancel.
+#[test]
+fn a_failed_plugin_pass_leaves_no_old_record_winners() {
+    let d = load_order(ORDER);
+    let mut store = Store::open(&d.path().join("scan.db")).unwrap();
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    let go = |s: &mut Store| run(&src, s, &AtomicBool::new(false), &|_| {}, &|| vec![]);
+    go(&mut store).unwrap();
+    let winners = |s: &Store| -> i64 {
+        s.conn()
+            .query_row("SELECT count(*) FROM rec_winner", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert!(winners(&store) > 0);
+    // Every plugin is read again and its first record row fails.
+    store
+        .conn()
+        .execute_batch(
+            "UPDATE plugin SET mtime = 0;
+             CREATE TRIGGER boom BEFORE INSERT ON rec BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+    assert!(matches!(go(&mut store), Err(ScanError::Db(_))));
+    assert_eq!(winners(&store), 0);
+}

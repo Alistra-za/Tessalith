@@ -521,7 +521,11 @@ fn scan_body(
                     store.unload_plugins()?;
                     report.notes.push(PLUGINS_CANCELLED.into());
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    // As for a cancel; the first error wins.
+                    let _ = store.unload_plugins();
+                    return Err(e);
+                }
             }
         }
         Source::Folder(_) => store.unload_plugins()?,
