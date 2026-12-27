@@ -146,19 +146,13 @@ pub fn signature(item: &TextureItem) -> String {
             let p = sha256_json(&job.profile).unwrap_or_default();
             let head = match &job.pack {
                 Some(pk) => {
-                    let dates = (pk.sources.iter()).map(|s| undated(s.stamp, &s.path));
-                    format!(
-                        "{p}:{}{}",
-                        pack_key(pk).unwrap_or_default(),
-                        dates.collect::<String>()
-                    )
+                    format!("{p}:{}", pack_key(pk).unwrap_or_default())
                 }
-                None => {
-                    let date = undated(job.source, &job.input);
-                    format!("{p}:{:?}:{:?}{date}", job.input, job.source)
-                }
+                None => format!("{p}:{:?}:{:?}", job.input, job.source),
             };
-            format!("{head}:{}", extra_inputs_key(job))
+            let dates = super::job_sources(item).map(|(path, stamp)| undated(stamp, path));
+            let dates: String = dates.collect();
+            format!("{head}:{}{dates}", extra_inputs_key(job))
         }
         _ => {
             let date = undated(item.stamp, &item.input);

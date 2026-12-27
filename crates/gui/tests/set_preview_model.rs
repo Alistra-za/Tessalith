@@ -3445,3 +3445,31 @@ fn replacing_a_file_dated_before_1970_changes_the_signature() {
     );
     assert_ne!(dated(&mut m, 8), first);
 }
+
+/// I5: a hair flow is a source of the normal it is packed into; one dated before 1970 has no `SourceStamp` either.
+#[test]
+fn replacing_a_flow_map_dated_before_1970_changes_the_signature() {
+    use std::time::UNIX_EPOCH;
+    let d = tempfile::tempdir().unwrap();
+    let flow = d.path().join("x_flow.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([20, 200, 0]))
+        .save(&flow)
+        .unwrap();
+    let toml = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+    let mut m = flat_fixture(d.path(), &["x.png", "x_n.png"], toml);
+    let dated = |m: &mut AppModel, years: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(&flow)
+            .unwrap()
+            .set_modified(UNIX_EPOCH - Duration::from_secs(years * 31_536_000))
+            .unwrap();
+        m.replan();
+        idle(m);
+        signature(m.item("x_n.png").unwrap())
+    };
+    let first = dated(&mut m, 9);
+    let job = m.item("x_n.png").unwrap().job.as_ref().unwrap();
+    assert!(job.fill.is_some(), "premise: the flow is packed in");
+    assert_ne!(dated(&mut m, 8), first);
+}
