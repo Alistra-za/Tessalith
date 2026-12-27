@@ -453,3 +453,28 @@ fn diag_arch_scalp_on_bundled_cs() {
         println!("saved {}", png.display());
     }
 }
+
+/// A map a slot also names is still sampled linear as the RFAOS map, and the slot keeps its sRGB view, whichever
+/// of the two asked first.
+#[test]
+fn an_srgb_tagged_rfaos_that_a_slot_names_too_is_sampled_linear() {
+    let dds = dds_rgba8_dx10(1, 1, &[[128, 128, 128, 255]], true);
+    for data_first in [true, false] {
+        let cache = tempfile::tempdir().unwrap();
+        let files: &[(&str, Vec<u8>)] = &[(FROM_S, dds.clone())];
+        let mut r = skin_dds(cache.path(), if data_first { files } else { &[] }, 4);
+        let shapes = r.shapes();
+        let mut m = shapes.into_iter().find(|s| s.id == CYL1).unwrap().material;
+        m.set_slot_raw(0, r"textures\standin\light\head_rfaos.dds");
+        let resolve = |p: &str| (p == FROM_S).then(|| dds.clone());
+        assert!(r.set_material(CYL1, m, &resolve).is_ok());
+        let srvs = r.draw_diag(CYL1).unwrap().2;
+        let format = |reg| srvs.iter().find(|s| s.0 == reg).map(|s| s.1);
+        // DXGI: R8G8B8A8_UNORM_SRGB, R8G8B8A8_UNORM.
+        assert_eq!(
+            (format(0), format(71)),
+            (Some(29), Some(28)),
+            "data first {data_first}: {srvs:?}"
+        );
+    }
+}

@@ -475,6 +475,12 @@ fn reuse(e: &TexEntry, report_missing: bool) -> bool {
     !(report_missing && e.absent && !e.missing && !e.any())
 }
 
+/// The `tex_cache` key of `norm` read as data: a file a slot reads as colour too needs a second view. No swap
+/// reaches it, as no swap rebinds the registers that read it.
+fn data_key(norm: &str) -> String {
+    format!("{norm}\0data")
+}
+
 /// [`Renderer::draw_diag`]: PS defines, PS reflection, (register, DXGI format) of every bound SRV.
 pub type DrawDiag = (
     Vec<(String, String)>,
@@ -1655,15 +1661,20 @@ impl Renderer {
         textures: &dyn Fn(&str) -> Option<Vec<u8>>,
         rep: &mut LoadReport,
     ) -> TexSlot {
+        let key = if linear {
+            data_key(norm)
+        } else {
+            norm.to_string()
+        };
         if let Some(e) = self
             .tex_cache
-            .get(norm)
+            .get(&key)
             .filter(|e| reuse(e, report_missing))
         {
             return e.current().map(|t| (t.srv.clone(), t.kind));
         }
         let v = self.load_variant;
-        self.evicted_missing.remove(norm);
+        self.evicted_missing.remove(&key);
         let mut entry = TexEntry {
             active: v,
             ..TexEntry::default()
@@ -1682,7 +1693,7 @@ impl Renderer {
             },
         }
         let slot = entry.current().map(|t| (t.srv.clone(), t.kind));
-        self.tex_cache.insert(norm.to_string(), entry);
+        self.tex_cache.insert(key, entry);
         slot
     }
 
@@ -1742,7 +1753,7 @@ impl Renderer {
             };
             let found = candidates
                 .iter()
-                .find_map(|c| self.tex_cache.get(c).and_then(TexEntry::current))
+                .find_map(|c| self.tex_cache.get(&data_key(c)).and_then(TexEntry::current))
                 .filter(|t| t.kind == kind)
                 .map(|t| t.srv.clone());
             if let Some(srv) = found {
