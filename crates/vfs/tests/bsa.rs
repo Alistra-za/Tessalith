@@ -1,3 +1,5 @@
+mod common;
+
 use vfs::bsa::Bsa;
 
 /// Builds a v105 BSA with the given (folder, file, bytes, compress) entries; flags 0x1|0x2 (+0x4 if all compressed).
@@ -367,4 +369,53 @@ fn a_name_table_longer_than_its_files_need_is_refused() {
     std::fs::write(&p, b).unwrap();
     let e = vfs::bsa::Bsa::open(&p).err().expect("refused");
     assert!(e.to_string().contains("name table"), "{e}");
+}
+
+/// Q99: an archive cut at any byte, or with any byte turned, is read or refused, never a panic; a cut is always
+/// refused somewhere.
+#[test]
+fn a_cut_or_damaged_archive_never_panics() {
+    let recs = [
+        common::Rec {
+            folder: b"meshes\\a",
+            file: b"one.nif",
+            data: b"stored bytes",
+            lz4: false,
+        },
+        common::Rec {
+            folder: b"textures",
+            file: b"two.dds",
+            data: &common::compressible(200, 1),
+            lz4: true,
+        },
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("d.bsa");
+    // Whether anything about the archive at `p` was refused.
+    let refused = || {
+        let Ok(a) = vfs::archive::Archive::open(&p) else {
+            return true;
+        };
+        let mut bad = false;
+        for i in 0..a.items().len() {
+            bad |= a.sizes(i).is_err();
+            bad |= a.read(i).is_err();
+        }
+        bad
+    };
+    for embed in [false, true] {
+        let whole = common::build(&recs, false, embed, 0x3);
+        std::fs::write(&p, &whole).unwrap();
+        assert!(!refused(), "embed {embed}");
+        for cut in 0..whole.len() {
+            std::fs::write(&p, &whole[..cut]).unwrap();
+            assert!(refused(), "embed {embed}, cut at {cut}");
+        }
+        for at in 0..whole.len() {
+            let mut damaged = whole.clone();
+            damaged[at] ^= 0xFF;
+            std::fs::write(&p, &damaged).unwrap();
+            refused();
+        }
+    }
 }

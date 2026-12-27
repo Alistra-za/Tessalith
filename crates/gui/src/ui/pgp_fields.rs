@@ -710,9 +710,8 @@ pub(crate) fn control(
         KeyKind::OnlyTrue | KeyKind::Object => {
             let mut on = value.and_then(|v| v.as_bool()).unwrap_or(false);
             if ui.checkbox(&mut on, k.label).changed() {
-                // Unticking an auto-on key stores an explicit off, which beats the auto value (AJ8).
-                let auto = c.auto.iter().any(|(a, _)| *a == key);
-                edits.push((key, (on || auto).then_some(json!(on))));
+                // `Null` is an untick: the model decides between removing the key and storing an off.
+                edits.push((key, Some(if on { json!(true) } else { Value::Null })));
             }
         }
         KeyKind::Tri => {

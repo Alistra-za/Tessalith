@@ -158,6 +158,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
                 flip_green_forced: false,
                 bc1_alpha_before_storage: None,
                 read_by_non_pbr: false,
+                keeps_blue: false,
                 hdr_source: false,
                 opaque_alpha: false,
                 data_alpha: false,
@@ -424,7 +425,12 @@ fn the_written_bc7e_fixes_name_follows_the_route() {
         written["bc7e_fixes"].as_str().unwrap().to_owned()
     };
     assert_eq!(
-        fixes("rock_n.png", rgb64(), &["subtype=pbr_normal"], Format::Bc7),
+        fixes(
+            "rock_n.png",
+            rgb64(),
+            &["subtype=pbr_normal", "format=bc7"],
+            Format::Bc7
+        ),
         "bc7e-r1-nm"
     );
     assert_eq!(

@@ -872,7 +872,11 @@ fn alpha_policy_explicit(ctx: &ResolveCtx, prov: &BTreeMap<String, Provenance>) 
 }
 
 /// Whether `field` was chosen by an explicit layer (see [`alpha_policy_explicit`]).
-fn field_explicit(ctx: &ResolveCtx, prov: &BTreeMap<String, Provenance>, field: &str) -> bool {
+pub(crate) fn field_explicit(
+    ctx: &ResolveCtx,
+    prov: &BTreeMap<String, Provenance>,
+    field: &str,
+) -> bool {
     match prov.get(field) {
         None | Some(Provenance::Builtin) => false,
         Some(from) => from
@@ -2135,6 +2139,10 @@ pub struct ResolvedJob {
     /// (`Shader::rebuilds_bc5_normal_z`) reads this file through a shared Normal slot.
     #[serde(skip)]
     pub read_by_non_pbr: bool,
+    /// Note SG: a reader may take this file's blue as stored, so the default stays BC7. Unlike `read_by_non_pbr` it
+    /// refuses no chosen format.
+    #[serde(skip)]
+    pub keeps_blue: bool,
     /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read
     /// straight by its stored values), so the preview needs no cache to tell real HDR. Not serialised: the JSON stays
     /// as it was.
@@ -2241,6 +2249,7 @@ impl ResolvedJob {
             flip_green_forced: false,
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
+            keeps_blue: false,
             hdr_source: false,
             opaque_alpha: false,
             data_alpha: false,
@@ -3583,6 +3592,17 @@ pub fn resolve_file(ctx: &ResolveCtx, f: &FileFacts) -> ResolvedJob {
 /// design §5, ruling R11): when nothing explicit chose its sub-type and its analysis passes the detection tests, its
 /// top suggestion becomes a high-confidence `complex_grass`, on either target (Note AZ reverses ruling R1).
 pub fn resolve_file_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> ResolvedJob {
+    resolve_file_read_by(ctx, f, gras_diffuse, false)
+}
+
+/// [`resolve_file_with`] for a file that, where `read_by_non_pbr`, a borrowing set whose shader does not rebuild Z also
+/// reads: the resolve must know before it picks a default format (Note SG).
+pub(crate) fn resolve_file_read_by(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    gras_diffuse: bool,
+    read_by_non_pbr: bool,
+) -> ResolvedJob {
     let mut d = decide_subtype_with(ctx, f, gras_diffuse);
     // Note DY (rulings 12, 13): a hand-set helper role on an image wins over its name and a requested sub-type;
     // `none` makes it an ordinary file.
@@ -3597,7 +3617,9 @@ pub fn resolve_file_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) ->
             if gras_diffuse {
                 suggest_grass(ctx, f, &mut d);
             }
-            return resolve_decided(ctx, f, d);
+            let mut job = resolve_unhinted(ctx, f, d, Inherit::Own, read_by_non_pbr);
+            attach_edge_evidence(ctx, &mut job);
+            return job;
         }
         None => {}
     }
@@ -3652,7 +3674,7 @@ pub fn resolve_file_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) ->
     if gras_diffuse {
         suggest_grass(ctx, f, &mut d);
     }
-    let mut job = resolve_unhinted(ctx, f, d, Inherit::Own);
+    let mut job = resolve_unhinted(ctx, f, d, Inherit::Own, read_by_non_pbr);
     if let Some(out) = fuzz_f_output(ctx, f, &job) {
         job.output = out;
     }
@@ -3726,7 +3748,8 @@ pub(crate) fn resolve_filled(
     unfilled: &ResolvedJob,
 ) -> ResolvedJob {
     if role != RawMap::HairFlow {
-        return resolve_file_with(ctx, f, gras_diffuse);
+        let keeps_blue = unfilled.read_by_non_pbr || unfilled.keeps_blue;
+        return resolve_file_read_by(ctx, f, gras_diffuse, keeps_blue);
     }
     let d = SubtypeDecision {
         subtype: Subtype::HairNormalFlow,
@@ -3735,7 +3758,13 @@ pub(crate) fn resolve_filled(
         waits: false,
         ..decide_subtype_with(ctx, f, gras_diffuse)
     };
-    let mut job = resolve_unhinted(ctx, f, d, Inherit::Filled(unfilled));
+    let mut job = resolve_unhinted(
+        ctx,
+        f,
+        d,
+        Inherit::Filled(unfilled),
+        unfilled.read_by_non_pbr,
+    );
     attach_edge_evidence(ctx, &mut job);
     job
 }
@@ -3779,7 +3808,7 @@ pub fn resolve_decided_inheriting(
     inherited: Option<&InputFile>,
 ) -> ResolvedJob {
     let inherit = inherited.map_or(Inherit::Own, Inherit::Source);
-    let mut job = resolve_unhinted(ctx, f, d, inherit);
+    let mut job = resolve_unhinted(ctx, f, d, inherit, false);
     attach_edge_evidence(ctx, &mut job);
     job
 }
@@ -3795,12 +3824,52 @@ fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     }
 }
 
+/// Whether `output` lies under `textures\pbr\`, by its last `textures` folder, folded.
+fn under_textures_pbr(output: &std::path::Path) -> bool {
+    output.file_name().is_some_and(|n| {
+        crate::discover::game_path(output, std::path::Path::new(n)).starts_with("textures/pbr/")
+    })
+}
+
+/// Note SG: a `pbr_normal` whose format nobody chose is BC5 under cs (Community Shaders 2.1.0 rebuilds its blue) in an
+/// Advanced Skin set, and in a PBR-family set whose output lies under `textures\pbr\` (an ordinary mesh may read a file
+/// elsewhere). Never where BC5 would lose something or stop an export that BC7 lets run: a known reader takes blue as
+/// stored (the caller's to say), the base keeps the stored length, a kept alpha (any policy but `remove`) varies, or the
+/// tag has no BC5 form. True when it set the format.
+fn default_bc5_normal(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    p: &mut Profile,
+    prov: &mut BTreeMap<String, Provenance>,
+) -> bool {
+    if p.subtype != Subtype::PbrNormal
+        || p.target != Target::Cs
+        || p.format != Format::Bc7
+        || field_explicit(ctx, prov, "format")
+        || p.mips.normal_base == NormalBase::Keep
+        || (p.alpha.policy != AlphaPolicy::Remove && written_alpha(p, f.analysis).varying)
+        || !pair_allowed(p.subtype, p.target, Format::Bc5, p.color.tag, false)
+    {
+        return false;
+    }
+    let Some(pick) = ctx.shaders.get(&f.set.key).filter(|s| {
+        s.shader == crate::shader::Shader::AdvancedSkin
+            || s.shader.is_pbr_family() && under_textures_pbr(&f.input.output)
+    }) else {
+        return false;
+    };
+    p.format = Format::Bc5;
+    prov.insert("format".into(), Provenance::Shader(pick.shader.id().into()));
+    true
+}
+
 /// [`resolve_decided_inheriting`] before the clamp evidence is attached.
 fn resolve_unhinted(
     ctx: &ResolveCtx,
     f: &FileFacts,
     d: SubtypeDecision,
     inherit: Inherit,
+    read_by_non_pbr: bool,
 ) -> ResolvedJob {
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
@@ -3852,7 +3921,7 @@ fn resolve_unhinted(
         mut provenance,
         dropped_filter,
         range_peak,
-        format_from_preset,
+        mut format_from_preset,
         mut flip_green_forced,
         bc1_alpha_before_storage,
         filter_key,
@@ -3883,6 +3952,9 @@ fn resolve_unhinted(
     if let Inherit::Filled(normal) = inherit {
         take_source_normal(&mut profile, &mut provenance, normal);
         flip_green_forced = normal.flip_green_forced;
+    }
+    if !read_by_non_pbr && default_bc5_normal(ctx, f, &mut profile, &mut provenance) {
+        format_from_preset = false;
     }
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
@@ -4278,6 +4350,71 @@ mod tests {
         };
         assert!(stored(true), "an EXR read straight");
         assert!(!stored(false));
+    }
+
+    /// Note SG: the BC5 default needs a shader pick; pass 1 has none. `textures\pbr` is the last `textures` folder of
+    /// the output path, wherever that lies.
+    #[test]
+    fn the_bc5_default_needs_a_pick_and_reads_the_output_path() {
+        let under = |p: &str| under_textures_pbr(std::path::Path::new(p));
+        assert!(under("out/textures/PBR/a_n.dds"));
+        assert!(under("x/textures/pbr/out/armor/a_n.dds"));
+        assert!(!under("out/pbr/a_n.dds"));
+        assert!(!under("textures/pbr/out/textures/armor/a_n.dds"));
+
+        let registry = PresetRegistry::builtin().unwrap();
+        let allow = BTreeSet::new();
+        let typed = [crate::overrides::parse_set("file:**/a_n.png.subtype=pbr_normal").unwrap()];
+        let ctx = ResolveCtx {
+            target: Target::Cs,
+            registry: &registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: None,
+            overrides: &typed,
+            accept: AcceptSuggestions::High,
+            allow: &allow,
+            files: &crate::overrides::NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
+        };
+        let input = InputFile {
+            path: "src/textures/pbr/a_n.png".into(),
+            rel: "textures/pbr/a_n.png".into(),
+            game_path: "textures/pbr/a_n.png".into(),
+            output: "out/textures/pbr/a_n.dds".into(),
+            kind: crate::discover::InputKind::Image,
+            real_rel: None,
+        };
+        let set = TextureSet {
+            key: "k".into(),
+            members: vec![0],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        };
+        let info = SourceInfo {
+            bit_depth: 8,
+            channels: 3,
+            has_alpha: false,
+            is_float: false,
+            stored_half: false,
+            reread: false,
+        };
+        let a = crate::analyse::analyse(&crate::image::Rgba32F::new(4, 4, [0.5; 4]), &info);
+        let facts = FileFacts {
+            input: &input,
+            suffix: Some("n"),
+            alias: None,
+            set: &set,
+            analysis: &a,
+            info: &info,
+        };
+        let j = resolve_file(&ctx, &facts);
+        assert_eq!(j.profile.subtype, Subtype::PbrNormal);
+        assert_eq!(j.profile.format, Format::Bc7);
     }
 
     /// Pin: every construction path starts from `ResolvedJob::from_input`, so each leaves the same fields neutral,

@@ -6331,7 +6331,16 @@ impl AppModel {
     /// them, plus the companion values a switch turned on brings (`pgp::settings::enable_fills`): the same undo step.
     /// Only a companion that is unset or zero in the set is filled. Paste, undo and Problems fixes call
     /// `set_json_value(s)` and write only what they hold.
-    pub fn set_json_from_control(&mut self, set: &str, edits: Vec<(String, Option<Value>)>) {
+    pub fn set_json_from_control(&mut self, set: &str, mut edits: Vec<(String, Option<Value>)>) {
+        // A switch unticked (`Null`) stores an explicit off, which beats the auto value, where removing its key would
+        // let the members switch it on again (AJ8).
+        if edits.iter().any(|(_, v)| *v == Some(Value::Null)) {
+            let view = self.view_of(set);
+            for (key, v) in edits.iter_mut().filter(|(_, v)| *v == Some(Value::Null)) {
+                let back = view.as_ref().is_some_and(|x| self.comes_back(x, key));
+                *v = back.then_some(Value::Bool(false));
+            }
+        }
         let mut fills = vec![];
         // The card calls this every frame, mostly with no edit: look the set up only for a switch turned on.
         let switched_on = edits.iter().any(|(_, v)| *v == Some(Value::Bool(true)));
@@ -6357,6 +6366,18 @@ impl AppModel {
             fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
         }
         self.set_and_fill(set, edits, fills);
+    }
+
+    /// Whether the members of `v` would switch `key` on with it removed; for a subsurface mode, either mode.
+    fn comes_back(&self, v: &SetView, key: &str) -> bool {
+        use crate::pgp::settings::FOLIAGE_KEY;
+        let mode = |k: &str| k == "subsurface" || k == FOLIAGE_KEY;
+        let mut without = v.settings.clone();
+        without.remove(key);
+        let hint = super::auto_flags::hint(self, v);
+        let auto = super::auto_flags::auto_flags_for(v.json, feature_slots(v), &without, &hint);
+        auto.iter()
+            .any(|(a, _)| *a == key || (mode(a) && mode(key)))
     }
 
     /// Note FN5: turn feature `f` of set `set` off as a step of its own, named for what it does, so one undo brings the

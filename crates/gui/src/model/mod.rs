@@ -763,6 +763,7 @@ struct EngineInputs {
     // Note NP3: a plan that changes a type can move the borrow to another file, and the settled plan must block that
     // file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not rely on that.
     borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
+    blue_read_normals: std::collections::BTreeSet<PathBuf>,
     set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
@@ -786,6 +787,7 @@ impl EngineInputs {
             shared_roughness: sets::shared_roughness(m),
             borrowed_normal,
             borrowed_normal_input,
+            blue_read_normals: txst_map::blue_read_normals(m),
             set_shaders: sets::set_shaders(m),
             pinned_files: sets::pinned_files(m),
             mesh_votes: m.mesh_votes.clone(),
@@ -1709,6 +1711,8 @@ pub struct AppModel {
     pending_cm: Option<cm_json::PendingCm>,
     /// Note GI: the XPMF profiles the running export writes afterwards.
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
+    /// Note SG: the recorded XPMF profiles on disk (`refresh_left_profiles`).
+    left_profiles: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
     /// Note PP: the hair JSON files the running export writes or corrects afterwards.
@@ -2120,6 +2124,7 @@ impl AppModel {
             pending_cs: None,
             pending_cm: None,
             pending_xpmf: None,
+            left_profiles: Default::default(),
             pending_cs_skin: None,
             pending_hair: None,
             nif_rows: vec![],
@@ -2380,6 +2385,7 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
+        self.refresh_left_profiles();
         self.replan();
         // E3: a new folder has no settled answer; the label reads Review until its plan settles.
         (self.settled_writes_now, self.settled_export_files) = (false, 0);
@@ -2576,6 +2582,7 @@ impl AppModel {
         req.output_paths = paths;
         req.shared_roughness_groups = sets::shared_roughness(self);
         (req.borrowed_normal, req.borrowed_normal_input) = sets::borrowed_normals(self);
+        req.blue_read_normals = txst_map::blue_read_normals(self);
         req.set_shaders = sets::set_shaders(self);
         req.pinned_files = sets::pinned_files(self);
         req.mesh_shaders = self.mesh_votes.clone();
@@ -2951,6 +2958,7 @@ impl AppModel {
             shared_roughness: req.shared_roughness_groups.clone(),
             borrowed_normal: req.borrowed_normal.clone(),
             borrowed_normal_input: req.borrowed_normal_input.clone(),
+            blue_read_normals: req.blue_read_normals.clone(),
             set_shaders: req.set_shaders.clone(),
             pinned_files: req.pinned_files.clone(),
             mesh_votes: req.mesh_shaders.clone(),
@@ -3665,6 +3673,7 @@ impl AppModel {
         self.finish_cm_json(cm);
         let xpmf = self.pending_xpmf.take();
         self.finish_xpmf(xpmf);
+        self.refresh_left_profiles();
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
         let hair = self.pending_hair.take();
@@ -3860,7 +3869,9 @@ impl AppModel {
             self.export.queued = Some(intent);
             return Ok(());
         }
-        self.overwrite_sidecar_rows();
+        if sidecar_rows > 0 {
+            self.overwrite_sidecar_rows()?;
+        }
         if intent.approvals.is_empty() {
             return Ok(());
         }
@@ -3976,8 +3987,14 @@ impl AppModel {
     /// is written leaves the list; one that is refused again keeps its place with the new reason, hash and staged file;
     /// one that met the lock or an error keeps its place as it was (FS-C57). The project's own revision moves with the
     /// write, so the list's is brought along: nothing the user edited changed.
-    fn overwrite_sidecar_rows(&mut self) {
+    fn overwrite_sidecar_rows(&mut self) -> Result<(), String> {
         use crate::sets_doc::SideWrite;
+        // Note SJ: its own guard: the last export's holds that export's folders and its first answer.
+        let guard = command::check::folder_guard(self, Vec::new).zip(self.sets_doc.as_ref());
+        let why = guard.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
+        if let Some(why) = why {
+            return Err(why);
+        }
         let rows = std::mem::take(&mut self.export.not_written);
         let mut list = Vec::with_capacity(rows.len());
         for mut row in rows {
@@ -4031,6 +4048,7 @@ impl AppModel {
         }
         self.export.replace_not_written(list);
         self.export.revision_at_end = Some(self.project_revision());
+        Ok(())
     }
 
     /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note. Note RD:
@@ -4507,6 +4525,10 @@ impl AppModel {
         }
         if self.refuse_failed_export_plan() {
             return;
+        }
+        // Note SG: a profile deleted since the last look plans again, and this export waits for that plan.
+        if self.refresh_left_profiles() {
+            self.replan_if_unsettled();
         }
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
@@ -5149,7 +5171,6 @@ impl AppModel {
             (None, _) => BTreeMap::new(),
         };
         req.overwrite = overwrite;
-        req.folder_guard = command::check::folder_guard(self);
         self.reencode_all = false;
         self.nif_export_queued = None;
         let also = self.also_runs();
@@ -5167,6 +5188,7 @@ impl AppModel {
         self.pending_xpmf = xpmf_json::prepare_for(self, true);
         self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
         self.pending_hair = hair_json::prepare(self, true);
+        req.folder_guard = command::check::folder_guard(self, || self.files_after_run());
         let mut omissions = json_finish::left_out(self);
         let refused = [
             self.pending_cs.as_ref().map(|p| &p.omissions),
@@ -5220,6 +5242,7 @@ impl AppModel {
             validated: req.validate,
             outside_run,
             scope: self.export_scope.clone(),
+            guard: req.folder_guard.clone(),
             approvals,
             not_written: sidecar_rows,
             run_revision: Some(self.project_revision()),
@@ -5249,6 +5272,54 @@ impl AppModel {
         } else {
             spawn_export(self.tx.clone(), session, req, cancel);
         }
+    }
+
+    /// Note SJ: what the finishers of this export may write.
+    fn files_after_run(&self) -> Vec<PathBuf> {
+        use json_finish::files;
+        let mut out = vec![];
+        if let Some(p) = &self.pending_json {
+            out.extend((!p.entries.is_empty()).then(|| p.path.clone()));
+            out.extend(p.copies.iter().map(|c| c.1.clone()));
+        }
+        out.extend(files(&self.pending_cs));
+        out.extend(files(&self.pending_cm));
+        out.extend(files(&self.pending_xpmf));
+        out.extend(files(&self.pending_cs_skin));
+        // Hair has no targets before the run.
+        if let Some(p) = &self.pending_hair {
+            out.extend(p.rows_due().map(Path::to_path_buf));
+        }
+        out
+    }
+
+    /// `record_changes` of the sets document. Note SJ: a records folder the guard bars is not opened, and the refusal
+    /// goes the way of a sidecar that could not be written.
+    fn record_guarded(
+        &mut self,
+        changes: &crate::sets_doc::SideChanges,
+    ) -> std::io::Result<crate::sets_doc::SideWrite> {
+        use crate::sets_doc::SideWrite;
+        let why = self.export.guard.as_ref().zip(self.sets_doc.as_ref());
+        let why = why.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
+        let Some(d) = self.sets_doc.as_mut() else {
+            return Ok(SideWrite::Unchanged);
+        };
+        let Some(why) = why else {
+            return d.record_changes(changes);
+        };
+        let note = format!("_sdc/generated.json not written: {why}");
+        if !self.export.notes.contains(&note) {
+            self.export.notes.push(note);
+        }
+        // Refused, not an error: it waits in a row whether or not `sdc-project.toml` can take the hash.
+        let refused = SideWrite::Refused {
+            reason: engine::publish::NotWrittenReason::Unreadable(why.clone()),
+            observation: engine::publish::Observation::Unreadable(why),
+            pending: changes.clone(),
+            staged_left: None,
+        };
+        d.record_beside(changes, Ok(refused))
     }
 
     /// The export ended: write the copies and the JSON of the sets that exported (spec §6.1). Nothing is written
@@ -5299,7 +5370,10 @@ impl AppModel {
                 )
             })
             .collect();
-        let mut fin = export::Finishing::default();
+        let mut fin = export::Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
         let finish = pbr_export::finish(
             &p,
             &self.export.rows,
@@ -5357,7 +5431,10 @@ impl AppModel {
             _ => Arc::new(self.dds_sources()),
         };
         sources.look_again();
-        let mut fin = export::Finishing::default();
+        let mut fin = export::Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
                 p,
@@ -5410,8 +5487,9 @@ impl AppModel {
         let was_dirty = d.defer_record_save();
         let before = (!changed).then(|| d.text());
         let changes = d.table_changes(table, shas, touched);
-        let side = d.record_changes(&changes);
-        let changed = changed || before.is_some_and(|t| t != d.text());
+        let side = self.record_guarded(&changes);
+        let text = self.sets_doc.as_ref().map(|d| d.text());
+        let changed = changed || before.is_some_and(|t| Some(t) != text);
         self.report_unrecorded(&side, touched);
         self.settle_carried(&side, &changes);
         self.after_record(side, &changes, changed, was_dirty);
@@ -5576,7 +5654,7 @@ impl AppModel {
         // FS-C54: the file written (or adopted) names its record even when the hash is the same.
         let touched = history::recorded_keys(&shas, [path]);
         let changes = d.pgp_changes(&shas, &touched, sha);
-        let side = d.record_changes(&changes);
+        let side = self.record_guarded(&changes);
         self.report_unrecordable(&shas, [path]);
         self.report_unrecorded(&side, &touched);
         self.settle_carried(&side, &changes);
@@ -6775,6 +6853,12 @@ impl AppModel {
         }
         if let Some(files_edit) = self.record_step(label, merge, before, dirty, previous_type_alpha)
         {
+            // Note SG: an XPMF profile or a slot path asks for no plan, but can change who reads a normal.
+            let replan = replan
+                || self
+                    .last_inputs
+                    .as_ref()
+                    .is_some_and(|l| l.blue_read_normals != txst_map::blue_read_normals(self));
             if replan {
                 self.replan_after_edit(files_edit);
             } else if let Some(before) = write_only {
@@ -7872,6 +7956,26 @@ impl AppModel {
         });
     }
 
+    /// A pick in the cubemap section, written at the click (Note SI2). Nothing is written only where there is no own
+    /// value and `value` is what applies now, which no pending plan may still change.
+    pub fn set_cube_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
+        let tables = self.row_tables(item_key, field);
+        let own = (self.project.as_ref()).is_some_and(|p| tables.own_value(p, field).is_some());
+        let job = self.item(item_key).and_then(|i| i.job.as_ref());
+        let applies = job
+            .map(|j| &j.profile.cubemap)
+            .is_some_and(|c| match field {
+                "cubemap.mirror" => value == json!(c.mirror),
+                "cubemap.vcross_negz_rotate" => value == json!(c.vcross_negz_rotate),
+                "cubemap.face_rotate" => value == json!(c.face_rotate),
+                "cubemap.face_flip" => value == json!(c.face_flip),
+                _ => false,
+            });
+        if own || !applies || self.full_plan_pending() {
+            self.set_field(item_key, field, value);
+        }
+    }
+
     pub fn clear_field(&mut self, item_key: &str, field: &str) {
         if self.packed_field(item_key, field) {
             return self.note_refused(item_key, field);
@@ -8699,6 +8803,10 @@ impl AppModel {
     }
 
     fn reload_both(&mut self, restore: bool) {
+        if self.reload_moves_target() {
+            self.dialog = None;
+            return;
+        }
         self.read_both_again(restore);
         self.replan();
     }
@@ -8740,6 +8848,7 @@ impl AppModel {
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
+        self.refresh_left_profiles();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
@@ -9013,6 +9122,9 @@ impl AppModel {
                 }
             }
             DocKind::Project => {
+                if !overwrite && self.reload_moves_target() {
+                    return;
+                }
                 let Some(s) = self.sets_doc.as_mut() else {
                     return;
                 };

@@ -180,6 +180,9 @@ pub struct BatchRequest {
     /// with no entry is checked against every member of the lender set. Empty for the CLI, which sends no borrowers
     /// (`borrowed_normal` is empty too).
     pub borrowed_normal_input: BTreeMap<String, PathBuf>,
+    /// GUI (Note SG): the inputs of the files an export entry reads as a normal with their stored blue (XPMF
+    /// profiles, coat slots). A `pbr_normal` among them keeps BC7 by default. Empty for the CLI.
+    pub blue_read_normals: BTreeSet<PathBuf>,
     /// GUI (M6, DECISIONS Note S-shader-2): set id → explicit shader. Empty for the CLI; `--set set:<id>.shader`
     /// beats it.
     pub set_shaders: BTreeMap<String, Shader>,
@@ -254,7 +257,7 @@ pub struct BatchRequest {
     /// ends before it looks up the skipped DDS files in the records. Left out of `sig_without_files`.
     pub keep_lost: bool,
     /// Note PX29: asked about each folder the run is about to write outputs to. The run plans the project again (Note
-    /// NW8), so it can have one that no check before it saw. `None` (`convert`, the window) asks nothing. Left out of
+    /// NW8), so it can have one that no check before it saw. `None` (`convert`, or no target mod) asks nothing. Left out of
     /// `sig_without_files`.
     pub folder_guard: Option<FolderGuard>,
 }
@@ -268,6 +271,11 @@ type AskFolder = dyn Fn(&Path) -> Result<(), String> + Send + Sync;
 impl FolderGuard {
     pub fn new(may_write: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) -> Self {
         Self(Arc::new(may_write))
+    }
+
+    /// `Err`: why nothing may be written to `folder`.
+    pub fn ask(&self, folder: &Path) -> Result<(), String> {
+        (self.0)(folder)
     }
 }
 
@@ -322,6 +330,7 @@ impl BatchRequest {
             shared_roughness_groups: Vec::new(),
             borrowed_normal: BTreeMap::new(),
             borrowed_normal_input: BTreeMap::new(),
+            blue_read_normals: BTreeSet::new(),
             set_shaders: BTreeMap::new(),
             pinned_files: BTreeSet::new(),
             mesh_shaders: BTreeMap::new(),
@@ -372,16 +381,18 @@ impl BatchRequest {
         self.export_root = moved.then_some(export);
     }
 
-    /// Asks `folder_guard` about the folder of each of `outputs`, once each.
+    /// Asks `folder_guard` about the output root and the folder of each of `outputs`.
     pub(crate) fn guard_folders<'a>(
         &self,
         outputs: impl Iterator<Item = &'a Path>,
     ) -> Result<(), EngineError> {
-        let Some(FolderGuard(may_write)) = &self.folder_guard else {
+        let Some(guard) = &self.folder_guard else {
             return Ok(());
         };
         let folders: BTreeSet<&Path> = outputs.filter_map(Path::parent).collect();
-        let mut asked = folders.into_iter().map(|folder| may_write(folder));
+        // The manifest and its folder are made in the output root, also by a run with no job.
+        let folders = [self.output_root.as_path()].into_iter().chain(folders);
+        let mut asked = folders.map(|folder| guard.ask(folder));
         asked.try_for_each(|a| a).map_err(EngineError::Usage)
     }
 
@@ -426,6 +437,7 @@ impl BatchRequest {
             shared_roughness_groups,
             borrowed_normal,
             borrowed_normal_input,
+            blue_read_normals,
             set_shaders,
             pinned_files,
             mesh_shaders,
@@ -457,7 +469,7 @@ impl BatchRequest {
             keep_lost: _,
             folder_guard: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 40] = [
+        let fields: [&dyn std::fmt::Debug; 41] = [
             inputs,
             output_root,
             target,
@@ -478,6 +490,7 @@ impl BatchRequest {
             shared_roughness_groups,
             borrowed_normal,
             borrowed_normal_input,
+            blue_read_normals,
             set_shaders,
             pinned_files,
             mesh_shaders,
@@ -4263,19 +4276,24 @@ impl Engine {
         // set; the lender itself resolves under its own pick.
         let mut lent_inputs: BTreeSet<&Path> = BTreeSet::new();
         let mut lent_sets: BTreeSet<String> = BTreeSet::new();
+        // Note SG: a borrower with no pick turns the default back to BC7 and blocks nothing.
+        let mut unpicked_inputs: BTreeSet<&Path> = BTreeSet::new();
+        let mut unpicked_sets: BTreeSet<String> = BTreeSet::new();
         for (b, o) in &req.borrowed_normal {
-            let non_pbr = picks
-                .get(&crate::sets::set_key(&req.output_root, b))
-                .is_some_and(|p| !p.shader.rebuilds_bc5_normal_z());
-            if !non_pbr {
+            let pick = picks.get(&crate::sets::set_key(&req.output_root, b));
+            if pick.is_some_and(|p| p.shader.rebuilds_bc5_normal_z()) {
                 continue;
             }
+            let (inputs, owners) = match pick {
+                Some(_) => (&mut lent_inputs, &mut lent_sets),
+                None => (&mut unpicked_inputs, &mut unpicked_sets),
+            };
             match req.borrowed_normal_input.get(b) {
                 Some(input) => {
-                    lent_inputs.insert(input.as_path());
+                    inputs.insert(input.as_path());
                 }
                 None => {
-                    lent_sets.insert(crate::sets::set_key(&req.output_root, o));
+                    owners.insert(crate::sets::set_key(&req.output_root, o));
                 }
             }
         }
@@ -4312,16 +4330,28 @@ impl Engine {
             // Fuzz-1a: the other members of a set read with `f` are resolved against the copy.
             let read = member_set(set, f, &f_sets);
             let with_f = matches!(read, std::borrow::Cow::Owned(_));
-            // Notes IP1, IP2, IR, NZ: pass 1 had no pick, and BC5 or RG8 on a `pbr_normal` passes only where every set that reads
-            // the finished `_n` rebuilds Z. The owner's own pick that does not changes the resolve; a borrower's only
-            // adds the block afterwards (`block_bc5_read_beyond_owner`).
+            // Notes IP1, IP2, IR, NZ, SG: pass 1 had no pick, and a `pbr_normal`'s format depends on who reads it: BC5 is
+            // the default where the set's shader rebuilds Z, and a chosen BC5 or RG8 blocks where it does not. A borrower
+            // that does not keeps the default BC7 and only adds the block (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
+            let read_as_stored = read_elsewhere
+                || unpicked_sets.contains(&old.set_key)
+                || unpicked_inputs.contains(old.input.as_path())
+                || req.blue_read_normals.contains(&old.input);
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
-                && stores_two_channels(old.profile.format)
-                && picks
-                    .get(&old.set_key)
-                    .is_some_and(|p| !p.shader.rebuilds_bc5_normal_z());
+                && picks.get(&old.set_key).is_some_and(|p| {
+                    let rebuilds = p.shader.rebuilds_bc5_normal_z();
+                    if stores_two_channels(old.profile.format) {
+                        !rebuilds
+                    } else {
+                        rebuilds
+                            && !read_as_stored
+                            && old.profile.format == Format::Bc7
+                            && old.profile.mips.normal_base != crate::config::NormalBase::Keep
+                            && !crate::policy::field_explicit(&ctx, &old.provenance, "format")
+                    }
+                });
             // Note DV1: a chosen Advanced Skin makes the set skin (`chosen_recipe`), so its members are typed again
             // (not while its diffuse is pinned, Note DW1).
             if !picks.get(&old.set_key).is_some_and(|p| {
@@ -4347,6 +4377,7 @@ impl Engine {
                     }
                     crate::policy::judge_retype(&ctx, &facts, &mut old);
                 }
+                old.keeps_blue = read_as_stored;
                 old.warnings.extend(grass_note(&old));
                 jobs.push(old);
                 continue;
@@ -4364,11 +4395,13 @@ impl Engine {
                     analysis: &a,
                     info: &info,
                 };
-                let mut job = resolve_file_with(
+                let mut job = crate::policy::resolve_file_read_by(
                     &ctx,
                     &facts,
                     gras.contains(&crate::shader::gras_key(&f.game_path, &f.output)),
+                    read_as_stored,
                 );
+                job.keeps_blue = read_as_stored;
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
                 }
@@ -4752,6 +4785,7 @@ impl Engine {
                 job.source = old.source;
                 // Judged above, on the file and its readers; the fill changes neither.
                 job.read_by_non_pbr = old.read_by_non_pbr;
+                job.keeps_blue = old.keeps_blue;
                 job.offer = old.offer;
                 job.warnings
                     .extend(c.size_warning(job.profile.subtype).cloned());
@@ -7544,6 +7578,15 @@ mod tests {
             "profiling an empty candidate must leave it to the planner"
         );
         assert!(recorder.report("empty", vec![]).inputs.is_empty());
+    }
+
+    /// Note SJ: the manifest and its folder are made in the output root, also by a run with no job.
+    #[test]
+    fn the_output_root_is_asked_without_any_output() {
+        let mut req = BatchRequest::new(vec![], PathBuf::from("out"), Target::Vanilla);
+        req.folder_guard = Some(FolderGuard::new(|f| Err(f.display().to_string())));
+        let e = req.guard_folders(std::iter::empty()).unwrap_err();
+        assert!(e.to_string().contains("out"), "{e}");
     }
 
     /// DECISIONS DS7: admission counts a cube DDS as the 6w x h strip it loads as, in both header forms.
@@ -11744,8 +11787,13 @@ mod tests {
         j
     }
 
-    const A1_DEFAULT: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=default"];
-    const A1_ULTRAFAST: [&str; 2] = ["subtype=pbr_normal", "encoder.effort=ultrafast"];
+    // BC7 is chosen: only a BC7 cell takes the direction weights (Note NL1), and BC5 is the default (Note SG).
+    const A1_DEFAULT: [&str; 3] = ["subtype=pbr_normal", "format=bc7", "encoder.effort=default"];
+    const A1_ULTRAFAST: [&str; 3] = [
+        "subtype=pbr_normal",
+        "format=bc7",
+        "encoder.effort=ultrafast",
+    ];
     /// R2-3 reaches only a `normal` with its alpha removed (Note NR12).
     const NORMAL_DEFAULT: [&str; 3] = [
         "subtype=normal",

@@ -2602,7 +2602,6 @@ name = "pgpsim"
 version = "3.7.0"
 dependencies = [
  "nif",
- "pgpsim",
  "serde_json",
 ]
 
