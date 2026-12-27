@@ -152,7 +152,7 @@
     "subtype": "pbr_albedo"
   },
   "textures/pbr/rock_n.dds": {
-    "sha256": "f16e7b3da069ed90da241713799ba4ca15c6920b747d0f9e4f76d9b6c8372d62",
+    "sha256": "226ea1c7982083acb30a5442e0bb54eaee8a65aa8d8cae33ca3a73823779a6ca",
     "subtype": "pbr_normal"
   },
   "textures/pbr/rock_rmaos.dds": {

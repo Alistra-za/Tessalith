@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.
+- A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
+- Fixed: when **Pack** or **Create** could not put your old file back, it did not say why.
+- Fixed: **Create** read every archive already there in full, its own twice, and could not be cancelled until it was done. It now reads only those that have the size of one it wrote, once, and **Cancel** takes effect between two of them. Another archive that cannot be read no longer stops the run.
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
 - Fixed: the window could hang while the menu of many selected sets that are in no group was open.
 - Fixed: right after a **Texture type** change, bulk editing, **Green** and Copy settings could write other settings judged by the old type. They now wait for the plan.
@@ -9,12 +13,16 @@
 - Fixed: the bulk **Resize** row's "no effect" note counted textures that Resize does not write.
 - Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
 - Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: the mod scan missed a mod or plugin whose name has a curly quote, a dash or the euro sign when Mod Organizer's text file is not UTF-8.
 - Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
+- Fixed: after a mod scan in one Tessalith window, the PBR cards of a second one, and its notes about files at a linked path, could keep the answers from before.
+- Fixed: the **Browse** filter of a texture slot and of the skin card found no scanned texture for two words such as `body rfaos`. It now matches each word, in any order.
 - Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
 - Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
 - Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
 - Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
 - Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the window could freeze for a second or more for each PBR set while it looked up which meshes use its textures.
 - Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
 - Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
@@ -30,6 +38,16 @@
 - The 3D view no longer shows shapes that the mesh file hides (the *Hidden* flag), as in game. A note names them.
 - Fixed: the 3D view showed nothing of a few skinned meshes from mods, which keep an empty copy of their vertices beside the real ones.
 - Fixed: the 3D view left out heads and eyes with the TruePBR flag, and skinned meshes with the *Projected UV* flag.
+- Fixed: the 3D view ignored a mesh's vertex colours and vertex alpha when the *Vertex Colors* flag was off. The game sets that flag itself.
+- Fixed: the 3D view left out eye shapes without a skeleton, and env map, multilayer and hair shapes without a skeleton that have model-space normals.
+- Fixed: in the skin card, a picked map that the mesh also uses as a texture could be drawn with the wrong colour space, in either place.
+- Fixed: one shape with an enormous position or scale left the whole 3D view empty. It is now left out, with a note.
+- Fixed: the 3D view repeated every texture past its edge, whatever the shape's *Texture wrap* said.
+- Fixed: in the 3D view a decal, such as dirt or moss, could flicker or vanish against the surface under it.
+- Fixed: a small broken mesh file could keep a scan or the opening of a mesh busy for many minutes.
+- Fixed: a texture path with letters outside ASCII, such as `ä`, could be taken for another, so the file was not found: in the preview of a set, on the skin card and for PBR patching.
+- Fixed: editing the keys or the value of a controller in the mesh editor also changed the animation of an effect shader or a child node that shared them (particle controllers are not looked at yet).
+- Fixed: after a passing failure to build a shader, the 3D view could leave shapes out until the next edit or, in one case, until Tessalith was closed.
 - Fixed: the 3D view left out most leaves of trees and bushes that sway in the wind (the *Tree Anim* flag).
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
@@ -297,9 +315,32 @@
 - Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
 - Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
 - Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
+- Fixed: **Sync Glint parameters** left a glint number that only the material object had, so nothing seemed to happen and the old value kept being exported.
+- Fixed: without a scan, the PBR Landscape card said the PGPatcher entry would be dropped once a scan found no mesh. It is kept, and the card now says so.
+- Fixed: with a mode other than cs, **+ Add a delete section** in the JSON editor did nothing. The button is now not shown there.
+- Fixed: **Copy JSON settings** and **Paste** could skip a feature because of another that the same copy turns off, which left the set with neither.
+- Fixed: unticking a TruePBR feature that the set stored as on, while its texture also turns it on, left it on.
+- Fixed: with a project file that cannot be edited, the CS PBR cards looked enabled, and **Add EDID** threw the typed text away.
+- Fixed: unticking a cubemap box whose value the preset or a rule sets did nothing.
+- Fixed: the "Deletes shapes" warning of a delete section looked at a set's own textures, not at a typed Match path, and missed or misplaced names with a dot.
+- Fixed: a leading separator typed into a delete section’s match path was exported, so the section matched nothing. It is now dropped, a newly typed drive path is not stored, and a stored path that looks wrong is named in the JSON editor.
 - Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
 - Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
 - Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The same holds for a `textures` folder you had in the project that is its saved export or Also folder: with `armor\textures` as the export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The old files stay where they are.
+- Fixed: in the NIF editor a texture path typed without Enter was lost when you clicked another shape or **Root**, or closed the window.
+- Fixed: clicking into a number box of the NIF editor and leaving it rewrote the value with its rounded text. The boxes now show the exact number, apply what you type once, when you leave them (**Esc** keeps the old value), and refuse `inf` and `nan`. A NaN in the file is no longer turned into infinity by a look.
+- Fixed: on the **Extra data** tab of the NIF editor, **Animated** showed as ticked and locked on an animated NIF whose BSXFlags lacked it. It now shows what the file has, and you can tick it.
+- Fixed: a character a NIF string can't hold, typed in an extra data box, wiped what you had typed.
+- Fixed: **Fix** on a texture slot of a shared texture set changed another shape than the one you were editing.
+- Fixed: a click on a curve could move the preview to the wrong time, for a controller that starts late, has a phase or plays backwards.
+- Fixed: a warning's button opened the Shader tab without selecting the shape, and the shader type note stayed under another shape.
+- Fixed: the Meshes list stayed empty until a restart after the scan database could not be opened at start.
+- Fixed: **Show in Meshes** could hide meshes of other mods behind the **This project** filter.
+- Fixed: the paused-scan banner stayed during a retried scan, **Source** / **In game** clicked during a scan showed every texture missing, and a paused scan could select a mesh from old rows.
+- Fixed: the Advanced Skin preview showed the old picture after a file was exported again or the export folder changed.
+- Fixed: the NIF editor's load order line now says which mod the edit loses to, and no longer asks you to drag a mod below **Overwrite**.
+- Fixed: after reopening an exported NIF edit, a revert could block the next export with "holds other edits".
+- Fixed: a NIF that was exported but whose edit record could not be saved stayed in the not-written list.
 
 ## 3.6.0
 

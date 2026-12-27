@@ -81,6 +81,11 @@ fn watch_passes(ctx: &egui::Context, m: &mut MeshesModel) {
     m.set_review_pass(marker);
 }
 
+/// How many frames a worklist fix's focus request has waited.
+fn focus_age_id() -> egui::Id {
+    egui::Id::unique("meshes-edit-focus-age")
+}
+
 pub fn panel(ui: &mut egui::Ui, m: &mut MeshesModel) {
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     let mut act = Act::default();
@@ -93,6 +98,7 @@ pub fn panel(ui: &mut egui::Ui, m: &mut MeshesModel) {
             if let Some(f) = field {
                 d.insert_temp(edit_fields::focus_id(), f);
             }
+            d.remove::<u8>(focus_age_id());
         });
     }
     if m.edit.is_some() && !m.has_review_pass() {
@@ -232,6 +238,17 @@ pub fn panel(ui: &mut egui::Ui, m: &mut MeshesModel) {
                 2 => edit_ctrl::controllers_tab(ui, m, e, &mut act),
                 _ => edit_extra::extra_tab(ui, e, &mut act),
             });
+        // A request no widget takes within a few frames is dropped: it would fire at a later, unrelated selection.
+        ui.data_mut(|d| {
+            if d.get_temp::<Field>(edit_fields::focus_id()).is_some() {
+                let age = d.get_temp_mut_or(focus_age_id(), 0u8);
+                *age += 1;
+                if *age > 3 {
+                    d.remove::<Field>(edit_fields::focus_id());
+                    d.remove::<u8>(focus_age_id());
+                }
+            }
+        });
         #[cfg(feature = "test-hooks")]
         store_rects(
             ui.ctx(),

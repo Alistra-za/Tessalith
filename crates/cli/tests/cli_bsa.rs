@@ -1176,15 +1176,17 @@ fn nothing_to_pack_prints_one_line_per_reason() {
     let input = fx.dir.path().join("MyMod");
     std::fs::create_dir(&input).unwrap();
     std::fs::write(input.join("readme.txt"), b"hi").unwrap();
-    std::fs::write(input.join("notes.txt"), b"hi").unwrap();
+    // Another reason than the root file's, so a printer that repeats the first one fails.
+    std::fs::create_dir(input.join("meshes")).unwrap();
+    std::fs::write(input.join("meshes").join("caf\u{e9}.nif"), b"hi").unwrap();
     let (code, so, err) = run(&["create", &s(&input), "--out", &s(&fx.out())]);
     assert_eq!(code, 2, "{so}\n{err}");
     let want = vec![
         format!(
-            "sdc: nothing to pack: no file in a sub-folder of {}",
+            "sdc: nothing to pack: no file in a sub-folder of {} can be packed",
             input.display()
         ),
-        "  notes.txt (not in a folder)".to_string(),
+        "  meshes\\caf\u{e9}.nif (not ASCII)".to_string(),
         "  readme.txt (not in a folder)".to_string(),
     ];
     assert_eq!(err.lines().map(str::to_string).collect::<Vec<_>>(), want);

@@ -1,7 +1,7 @@
-//! Extract (Note IL2): which stored names it may write and which entries it would write (`safe_rel`, `plan_extract`,
-//! which touch nothing on disk), then the run that looks at the destination and writes them (`extract`).
+//! Extract (Note IL2): which stored names it may write (`safe_rel`, which touches nothing on disk), then the run that
+//! looks at the destination and writes the entries (`extract`).
 use super::{Archive, Progress};
-use crate::pack::{file_form, is_link, new_temp, open_no_follow};
+use crate::pack::{file_form, is_link, new_temp, open_entry, Opened};
 use crate::VfsError;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -157,33 +157,9 @@ pub struct Claim {
     pub rel: PathBuf,
 }
 
-/// Stored folder or scope text as a game path: ASCII lower case, `/` read as `\`.
-fn game_path(s: &str) -> String {
+/// The form two archive names are compared in (Note BF): ASCII lower case, `/` read as `\`.
+pub fn game_path(s: &str) -> String {
     s.to_ascii_lowercase().replace('/', "\\")
-}
-
-/// The entries in scope, settled by name without touching the destination: what to write, in record order, and what
-/// not to. A preview: `extract` settles every safe entry again on its place on disk, so an entry refused here for a
-/// clash with an earlier one can be written when that earlier one loses its place at the first look.
-pub fn plan_extract(
-    archive: &Archive,
-    scope: &Scope,
-) -> Result<(Vec<Claim>, Vec<NotWritten>), String> {
-    let (safe, mut refused) = safe_in_scope(archive, scope)?;
-    let mut tree = Tree::default();
-    let mut claims = vec![];
-    for c in safe {
-        match tree.claim(&c.rel, c.item) {
-            Ok(()) => claims.push(c),
-            Err(block) => refused.push(NotWritten {
-                item: c.item,
-                stored: archive.stored_name(c.item),
-                rel: Some(c.rel),
-                why: block.why(archive, c.item),
-            }),
-        }
-    }
-    Ok((claims, in_record_order(refused)))
 }
 
 /// The entries in scope with a safe stored name, in record order, and the unsafe ones as rows.
@@ -478,7 +454,7 @@ fn run(
     hooks: &Hooks,
 ) -> Result<ExtractReport, ExtractError> {
     // Every safe entry goes to the first look: record order is settled there, against the entries that actually won
-    // their place on disk, not by `plan_extract`'s name-only preview.
+    // their place on disk, not by name order.
     let (claims, mut rows) = safe_in_scope(archive, &opts.scope).map_err(ExtractError::Usage)?;
     // One absolute root for every look, staging, publish and replace below, taken before the first filesystem call,
     // so a change of the working directory during the run cannot move them. `absolute` resolves no link, so a
@@ -975,22 +951,11 @@ enum Compared {
 /// Opens the entry at `target` itself and compares it with `bytes`; the kind and `Seen` come from that handle, so the
 /// file compared is the file looked at.
 fn compare(target: &Path, bytes: &[u8]) -> io::Result<Compared> {
-    #[cfg(not(windows))]
-    match std::fs::symlink_metadata(target) {
-        Ok(m) if is_link(&m) || !m.is_file() => return Ok(Compared::LinkOrFolder),
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Compared::Gone),
-        Err(e) => return Err(e),
-    }
-    let f = match open_no_follow(target) {
-        Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Compared::Gone),
-        Err(e) => return Err(e),
+    let (f, m) = match open_entry(target)? {
+        Opened::Nothing => return Ok(Compared::Gone),
+        Opened::LinkOrFolder => return Ok(Compared::LinkOrFolder),
+        Opened::File(f, m) => (f, m),
     };
-    let m = f.metadata()?;
-    if is_link(&m) || !m.is_file() {
-        return Ok(Compared::LinkOrFolder);
-    }
     if m.len() == bytes.len() as u64 && holds(&f, bytes)? {
         Ok(Compared::Same)
     } else {
@@ -1123,5 +1088,164 @@ mod limit_tests {
     fn the_part_limit_is_said_in_the_units_it_is_counted_in() {
         let e = safe_rel("textures", &"\u{1f600}".repeat(128)).unwrap_err();
         assert!(e.to_string().contains("255 UTF-16 units"), "{e}");
+    }
+}
+
+/// The name-only order of `safe_in_scope` and `Tree`, which `extract` settles again on the disk's own names.
+#[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod fixtures;
+
+#[cfg(test)]
+mod plan_tests {
+    use super::fixtures::{build, compressible, noise, Rec};
+    use super::*;
+
+    fn plan_extract(
+        archive: &Archive,
+        scope: &Scope,
+    ) -> Result<(Vec<Claim>, Vec<NotWritten>), String> {
+        let (safe, mut refused) = safe_in_scope(archive, scope)?;
+        let mut tree = Tree::default();
+        let mut claims = vec![];
+        for c in safe {
+            match tree.claim(&c.rel, c.item) {
+                Ok(()) => claims.push(c),
+                Err(block) => refused.push(NotWritten {
+                    item: c.item,
+                    stored: archive.stored_name(c.item),
+                    rel: Some(c.rel),
+                    why: block.why(archive, c.item),
+                }),
+            }
+        }
+        Ok((claims, in_record_order(refused)))
+    }
+
+    fn rel(parts: &[&str]) -> PathBuf {
+        parts.iter().collect()
+    }
+
+    fn open(recs: &[(&str, &str)]) -> (tempfile::TempDir, Archive) {
+        // Payloads vary so that no two entries share bytes; the plan never reads them.
+        let data: Vec<Vec<u8>> = (0..recs.len() as u64)
+            .map(|i| {
+                if i % 2 == 0 {
+                    noise(24, i)
+                } else {
+                    compressible(24, i)
+                }
+            })
+            .collect();
+        let recs: Vec<Rec> = recs
+            .iter()
+            .zip(&data)
+            .map(|((folder, file), data)| Rec {
+                folder: folder.as_bytes(),
+                file: file.as_bytes(),
+                data,
+                lz4: false,
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.bsa");
+        std::fs::write(&p, build(&recs, false, false, 0)).unwrap();
+        (dir, Archive::open(&p).unwrap())
+    }
+
+    fn claimed(c: &[Claim]) -> Vec<usize> {
+        c.iter().map(|c| c.item).collect()
+    }
+
+    fn why(n: &[NotWritten], item: usize) -> &Why {
+        &n.iter().find(|n| n.item == item).unwrap().why
+    }
+
+    #[test]
+    fn claims_settle_in_record_order() {
+        let (_d, a) = open(&[("Textures", "A.dds"), ("textures", "a.dds")]);
+        let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+        assert_eq!(claimed(&c), [0]);
+        assert_eq!(c[0].rel, rel(&["Textures", "A.dds"]));
+        assert_eq!(why(&n, 1), &Why::SamePath("Textures\\A.dds".into()));
+        assert_eq!(n[0].rel, Some(rel(&["textures", "a.dds"])));
+
+        let (_d, a) = open(&[("textures", "a.dds"), ("Textures", "A.dds")]);
+        let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+        assert_eq!(claimed(&c), [0]);
+        assert_eq!(why(&n, 1), &Why::SamePath("textures\\a.dds".into()));
+
+        let (_d, a) = open(&[("a", "b"), ("a\\b", "c.nif")]);
+        let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+        assert_eq!(claimed(&c), [0]);
+        match why(&n, 1) {
+            Why::Blocked(t) => assert!(t.contains("a\\b is a file"), "{t}"),
+            w => panic!("{w:?}"),
+        }
+
+        let (_d, a) = open(&[("a\\b", "c.nif"), ("a", "b")]);
+        let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+        assert_eq!(claimed(&c), [0]);
+        match why(&n, 1) {
+            Why::Blocked(t) => {
+                assert_eq!(t, "a\\b\\c.nif needs a folder where this entry is a file")
+            }
+            w => panic!("{w:?}"),
+        }
+    }
+
+    #[test]
+    fn scope_takes_only_what_it_names() {
+        let (_d, a) = open(&[
+            ("meshes\\armor", "a.nif"),
+            ("meshes\\armory", "b.nif"),
+            ("Meshes\\Armor\\iron", "c.nif"),
+            ("meshes", "d.nif"),
+        ]);
+        let (c, n) = plan_extract(&a, &Scope::Folder("MESHES/armor".into())).unwrap();
+        assert_eq!(claimed(&c), [0, 2]);
+        assert!(n.is_empty());
+
+        let (c, n) = plan_extract(&a, &Scope::Items(vec![3, 1, 1])).unwrap();
+        assert_eq!(
+            c,
+            [
+                Claim {
+                    item: 1,
+                    rel: rel(&["meshes", "armory", "b.nif"])
+                },
+                Claim {
+                    item: 3,
+                    rel: rel(&["meshes", "d.nif"])
+                }
+            ]
+        );
+        assert_eq!(n, []);
+
+        // The scope matches its text exactly (the CLI trims a trailing separator, Note IW1); `""` is the GUI's
+        // "(no folder)" row and keeps the root-level entries, and a lone separator names nothing.
+        let (_d2, root) = open(&[("", "r.nif"), ("meshes", "d.nif")]);
+        for f in ["/", "\\"] {
+            let e = plan_extract(&root, &Scope::Folder(f.into())).unwrap_err();
+            assert!(e.contains("no files under"), "{f}: {e}");
+        }
+        // A root entry has no safe place on disk, so it comes back as a refusal: item 0 only, never `meshes`.
+        let (c, n) = plan_extract(&root, &Scope::Folder(String::new())).unwrap();
+        assert!(c.is_empty());
+        assert_eq!(n.iter().map(|n| n.item).collect::<Vec<_>>(), [0]);
+
+        assert!(plan_extract(&a, &Scope::Folder("nope".into())).is_err());
+        assert!(plan_extract(&a, &Scope::Items(vec![99])).is_err());
+        assert!(plan_extract(&a, &Scope::Items(vec![])).is_err());
+    }
+
+    #[test]
+    fn an_unsafe_entry_does_not_claim_its_path() {
+        let (_d, a) = open(&[("meshes\\..\\x", "a.nif"), ("x", "a.nif")]);
+        let (c, n) = plan_extract(&a, &Scope::All).unwrap();
+        assert_eq!(claimed(&c), [1]);
+        assert_eq!(why(&n, 0), &Why::Unsafe(UnsafeName::Dots));
+        assert_eq!(n[0].rel, None);
+        assert_eq!(n[0].stored, "meshes\\..\\x\\a.nif");
     }
 }

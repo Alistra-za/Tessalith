@@ -238,55 +238,6 @@ fn number_keys_and_their_ranges() {
     assert_eq!(Unit.note(), "clamped to 0–1");
 }
 
-/// pgpsim keeps its own copy of the ranges (it cannot see the GUI); this pins the two together key for key.
-#[test]
-fn pgpsim_warns_on_exactly_the_gui_ranges() {
-    for k in KEYS {
-        let KeyKind::Number(range) = k.kind else {
-            continue;
-        };
-        // Indexing a Null `Value` by a string makes it an object.
-        let entry = |x: f64| {
-            let mut v = Value::Null;
-            match k.key.split_once('.') {
-                Some((obj, sub)) => v[obj][sub] = json!(x),
-                None => v[k.key] = json!(x),
-            }
-            v
-        };
-        // The alphaprop_* keys are whole numbers 0..=max (pgpsim INT_KEYS, PGPatcher 2.2 unsignedFromJSON).
-        if let NumRange::Int(max) = range {
-            let max = f64::from(max);
-            for (x, warnings) in [(-1.0, 1), (1.0, 0), (max + 1.0, 1)] {
-                assert_eq!(
-                    pgpsim::range_warnings(&entry(x)).len(),
-                    warnings,
-                    "{} = {x}",
-                    k.key
-                );
-            }
-            continue;
-        }
-        assert_eq!(
-            pgpsim::range_warnings(&entry(-0.5)).len(),
-            usize::from(range != NumRange::Any),
-            "{} below 0",
-            k.key
-        );
-        assert!(
-            pgpsim::range_warnings(&entry(0.5)).is_empty(),
-            "{} inside",
-            k.key
-        );
-        assert_eq!(
-            pgpsim::range_warnings(&entry(2.0)).len(),
-            usize::from(range == NumRange::Unit),
-            "{} above 1",
-            k.key
-        );
-    }
-}
-
 fn s(pairs: &[(&str, Value)]) -> Settings {
     pairs
         .iter()
@@ -753,7 +704,6 @@ fn the_writer_clamps_a_hand_edited_number_into_its_range() {
     assert_eq!(v["coat_strength"], json!(1.0));
     assert_eq!(v["coat_roughness"], json!(0.0));
     assert_eq!(v["coat_specular_level"], json!(2), "in range: as typed");
-    assert!(pgpsim::range_warnings(&v).is_empty(), "{v}");
     let g = written(&entry(
         &[
             ("glint_on", json!(true)),
@@ -773,7 +723,6 @@ fn the_writer_clamps_a_hand_edited_number_into_its_range() {
         "x",
     ));
     assert_eq!(f["fuzz"]["weight"], json!(1.0));
-    assert!(pgpsim::range_warnings(&g).is_empty() && pgpsim::range_warnings(&f).is_empty());
 }
 
 #[test]

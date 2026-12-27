@@ -2417,3 +2417,45 @@ fn a_record_failure_alone_exits_1() {
     assert!(lost.path.ends_with("Mod.json"), "{lost:?}");
     assert_eq!(r.exit_code, 1);
 }
+
+/// Note SJ: a records folder that turns into a link into the target mod during the run takes no hash, and the command
+/// says which files lost theirs.
+#[test]
+fn a_records_folder_barred_during_the_run_fails_the_export_and_names_the_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::hair_json::project(d.path(), true);
+    let target = d.path().join("mods/target");
+    std::fs::create_dir_all(target.join("records")).unwrap();
+    m.set_target_mod(Some(target.clone())).unwrap();
+    m.save().unwrap();
+    let (root, out) = (m.root.clone().unwrap(), m.export_root());
+    drop(m);
+    let records = root.join("_sdc");
+    let behind = target.join("records");
+    let before = disk(&target);
+    let mut m = model();
+    m.before_finishers = Some(Box::new(move |_| {
+        if records.exists() {
+            std::fs::remove_dir_all(&records).unwrap();
+        }
+        dir_link(&records, &behind);
+    }));
+    let req = ExportRequest {
+        out: Some(out),
+        ..request(&root)
+    };
+    let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+    assert_eq!(disk(&target), before, "{r:#?}");
+    assert_eq!(r.exit_code, 1, "{r:#?}");
+    let named = r.record_failures.iter();
+    assert!(
+        named
+            .clone()
+            .any(|f| f.path.extension().is_some_and(|e| e == "json")),
+        "{r:#?}"
+    );
+    assert!(
+        named.clone().all(|f| f.why.contains("target mod")),
+        "{r:#?}"
+    );
+}

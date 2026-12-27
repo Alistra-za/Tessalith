@@ -102,25 +102,53 @@ pub fn clock_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
         ui.checkbox(&mut c.looping, "Loop")
             .on_hover_text("Start again at the end");
         let speed = ui.label("Speed");
-        ui.add(
-            egui::DragValue::new(&mut c.rate)
+        let mut rate = c.rate;
+        let (r, typed) = super::number_input::add_box(
+            ui,
+            egui::DragValue::new(&mut rate)
                 .range(Clock::RATE_RANGE.0..=Clock::RATE_RANGE.1)
                 .speed(0.01)
-                .suffix("×"),
-        )
-        .labelled_by(speed.id)
-        .on_hover_text("Playback speed; 1× is game speed");
+                .suffix("×")
+                .custom_parser(super::number_input::parse_number)
+                .update_while_editing(false),
+        );
+        r.labelled_by(speed.id)
+            .on_hover_text("Playback speed; 1× is game speed");
+        if typed {
+            c.rate = rate;
+        }
     });
     ui.horizontal(|ui| {
-        let mut t = c.t;
+        // egui drops typed text when the value moves, and a playing clock moves it: the box holds its value while it
+        // is typed in. In hundredths, as shown, so that leaving it untyped is no scrub.
+        let held = ui.scope_id().with("time-held");
+        let now = ((c.t * 100.0).round() / 100.0).clamp(c.range.0, c.range.1);
+        let shown = ui.data(|d| d.get_temp::<f32>(held)).unwrap_or(now);
+        let mut t = shown;
         // 110: room for the value box and the "Time" text.
         ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(24.0);
-        let r = ui.add(
+        let (r, typed) = super::number_input::add_box(
+            ui,
             egui::Slider::new(&mut t, c.range.0..=c.range.1)
+                .fixed_decimals(2)
                 .suffix(" s")
-                .text("Time"),
+                .text("Time")
+                .custom_parser(super::number_input::parse_number)
+                .update_while_editing(false),
         );
-        if r.changed() {
+        // `lost_focus` holds for the two passes in which egui reads the text.
+        let typing = r.has_focus() && ui.ctx().text_edit_focused();
+        // Read outside data_mut: both take the context's lock.
+        let keep = typing || r.lost_focus();
+        ui.data_mut(|d| {
+            if keep {
+                d.insert_temp(held, if typed { t } else { shown });
+            } else {
+                d.remove::<f32>(held);
+            }
+        });
+        // egui calls reading the box's own text back a change.
+        if typed && t != shown {
             c.scrub(t);
         }
     });

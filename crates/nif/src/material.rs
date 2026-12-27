@@ -2,7 +2,7 @@
 //! 03 §1.2). Owned plain data over `props`, so the set editor, the PGPatcher simulator (`pgpsim`) and the
 //! renderer share one value without a GPU dependency.
 use crate::geom::{Attr, VertexDesc};
-use crate::path::{canon_texture, TexPath};
+use crate::path::{canon_texture, canon_texture_str, TexPath};
 use crate::props::{Alpha, Lighting, LightingParams, LightingTrailer};
 use crate::shape_head::ShapeHead;
 
@@ -271,7 +271,7 @@ impl MaterialState {
         if self.slots.len() < SLOT_COUNT {
             self.slots.resize(SLOT_COUNT, empty_slot());
         }
-        self.slots[i] = canon_texture(raw.as_bytes());
+        self.slots[i] = canon_texture_str(raw);
     }
 }
 

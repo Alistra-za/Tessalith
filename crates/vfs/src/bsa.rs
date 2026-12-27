@@ -1,15 +1,16 @@
 //! Skyrim SE BSA (version 105, LZ4 frame). Reads the folder/file records and the name table on open;
 //! entry bytes on demand. Layout: header 36 B, folder records 24 B (v105), per-folder bzstring name + 16 B file
 //! records, NUL-separated file names, data (optional embedded bstring full path; compressed = u32 size + LZ4 frame).
+use crate::bsa_write::{MAX_FILES, TOGGLE};
 use crate::VfsError;
 use nif::path::canon_mesh;
 use nif::text::lossy;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 
-const INCLUDE_DIR_NAMES: u32 = 0x1;
-const INCLUDE_FILE_NAMES: u32 = 0x2;
-const COMPRESSED_DEFAULT: u32 = 0x4;
+pub(crate) const INCLUDE_DIR_NAMES: u32 = 0x1;
+pub(crate) const INCLUDE_FILE_NAMES: u32 = 0x2;
+pub(crate) const COMPRESSED_DEFAULT: u32 = 0x4;
 pub(crate) const EMBED_NAMES: u32 = 0x100;
 pub(crate) const MAX_ENTRY: usize = 512 * 1024 * 1024;
 
@@ -134,7 +135,7 @@ impl Bsa {
                 "archive without directory or file names".into(),
             ));
         }
-        if nfiles > 4_000_000 || nfolders > nfiles.max(1) * 2 {
+        if nfiles > MAX_FILES || nfolders > nfiles.max(1) * 2 {
             return Err(VfsError::Corrupt("implausible counts".into()));
         }
         let mut counts = Vec::with_capacity(nfolders.min(65536));
@@ -164,8 +165,8 @@ impl Bsa {
                 let r = rd::<16>(&mut f)?;
                 let size = u32::from_le_bytes(r[8..12].try_into().unwrap());
                 let offset = u32::from_le_bytes(r[12..16].try_into().unwrap());
-                let compressed = (flags & COMPRESSED_DEFAULT != 0) ^ (size & 0x4000_0000 != 0);
-                recs.push((folder, size & 0x3FFF_FFFF, offset, compressed));
+                let compressed = (flags & COMPRESSED_DEFAULT != 0) ^ (size & TOGGLE as u32 != 0);
+                recs.push((folder, size & (TOGGLE as u32 - 1), offset, compressed));
             }
         }
         let pos = f.stream_position()?;
