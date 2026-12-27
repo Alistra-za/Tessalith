@@ -504,3 +504,52 @@ fn turned_cube_faces_still_merge_and_mark_nothing() {
         assert_eq!(export(plan).converted, 1, "{turned:?}");
     }
 }
+
+/// M2: a swizzled cube alpha is judged on the texels a face uses, and any face's warning reaches the cube.
+#[test]
+fn a_cube_warns_for_the_face_pixels_it_uses() {
+    let warned = |files: &[(&str, image::RgbImage)], swizzle: &str| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("in");
+        std::fs::create_dir_all(root.join("textures/a")).unwrap();
+        for (name, img) in files {
+            img.save(root.join("textures/a").join(name)).unwrap();
+        }
+        let set = format!("channels.swizzle={swizzle}");
+        let plan = plan_req(cube_request(
+            &root,
+            &d.path().join("out"),
+            &["file:**/*.png.subtype=cubemap", &set],
+        ));
+        let cube = plan.jobs.iter().find(|j| j.cube.is_some()).unwrap();
+        cube.warnings
+            .iter()
+            .filter(|w| serde_json::to_value(w.code).unwrap() == "LOSS-ALPHA-SWIZZLE")
+            .count()
+    };
+    // A horizontal cross of 16 px cells: red is 255 on the six faces and 0 in the unused cells.
+    let cross = |red: u8| {
+        image::RgbImage::from_fn(64, 48, |x, y| {
+            let used = y / 16 == 1 || x / 16 == 1;
+            image::Rgb([if used { red } else { 0 }, 0, 0])
+        })
+    };
+    assert_eq!(warned(&[("sky.png", cross(255))], "rgbr"), 0);
+    assert_eq!(warned(&[("sky.png", cross(200))], "rgbr"), 1);
+    // Six files: green is white on every face but negative X, and then but negative X and Y.
+    let faces = |varying: &[&str]| -> Vec<(String, image::RgbImage)> {
+        FACE_TAGS
+            .iter()
+            .map(|&tag| {
+                let g = if varying.contains(&tag) { 90 } else { 255 };
+                let img = image::RgbImage::from_pixel(16, 16, image::Rgb([40, g, 40]));
+                (format!("sky_{tag}.png"), img)
+            })
+            .collect()
+    };
+    for (varying, want) in [(&[][..], 0), (&["negx"], 1), (&["negx", "negy"], 1)] {
+        let owned = faces(varying);
+        let files: Vec<_> = owned.iter().map(|(n, i)| (n.as_str(), i.clone())).collect();
+        assert_eq!(warned(&files, "rgbg"), want, "{varying:?}");
+    }
+}

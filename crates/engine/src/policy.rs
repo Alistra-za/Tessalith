@@ -2469,7 +2469,14 @@ fn drops_swizzled_alpha(p: &Profile, a: &Analysis) -> bool {
         'b' => 2,
         letter => return p.alpha.policy == AlphaPolicy::Remove && letter == '0',
     };
-    let (min, _, nonfinite) = colour_lane(p, a, lane);
+    // A cross's unused cells are never written.
+    let (min, nonfinite) = match a.cross_min {
+        Some(min) if p.subtype == Subtype::Cubemap => (min[lane], 0),
+        _ => {
+            let (min, _, nonfinite) = colour_lane(p, a, lane);
+            (min, nonfinite)
+        }
+    };
     p.alpha.policy == AlphaPolicy::Remove && (nonfinite > 0 || crate::analyse::code8(min) != 255)
 }
 

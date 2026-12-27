@@ -252,6 +252,14 @@ pub fn plan_cubes(
                         }
                     }
                 }
+                // Note SD4: a swizzled alpha that any face loses is lost in the cube.
+                let lost = |w: &&Warning| w.code == Code::LossAlphaSwizzle;
+                if !job.warnings.iter().any(|w| lost(&w)) {
+                    let any = by_face
+                        .iter()
+                        .find_map(|v| jobs[v[0]].warnings.iter().find(lost));
+                    job.warnings.extend(any.cloned());
+                }
                 job.cube = Some(CubeJob {
                     layout: CubeLayout::Faces,
                     sources: (0..6)
