@@ -572,7 +572,6 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - A tainted scan unloads plugin rows and empties the winner tables; only a completed scan refreshes the Textures view's mesh evidence. [BW, BT3, BT6]
 - A plan while the scan store is unsettled keeps the mesh evidence; a scan start re-issues the mesh-evidence read in flight. [BY6, CW1, CW2]
 - Failed origins keep their cache; the ASCII filter and `winners` as BE rules. [BE3, BE4, BE5]
-- `Store::nifs_using_canonical_texture(slot, path, limit)` returns the same `MatchRow`s as `nifs_using_texture` for every raw spelling of one canonical texture path, through the `path.p = ?` index (a test pins the plan). It is a method, not a new `TexKey` variant, because the GUI matches `TexKey` exhaustively. [CK, CK1, CK2]
 - `Store::winners()` and `Store::losers()` are two full reads, run on a worker thread from a read-only store; they replaced `winning_nifs`. [GC2]
 - Lock hover and the path pickers read lighting shapes only (`shader_kind = 1`) in a non-derived copy of an enabled origin; TruePBR shapes count. [BT7]
 - MO2 text files are read per line: a UTF-8 BOM is dropped, a valid UTF-8 line stays, any other line decodes as Latin-1. [DA1, CV25]

@@ -1356,6 +1356,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RT1, 2026-12-26)
 - Save, header Export, Review's Export and the centre tab strip (Note HS9) blur a focused text field on press so it commits and the release clicks; when that commit starts a plan or changes the NIF edit, Review's Export writes nothing and needs a second press (NW8, IV1). A NIF edit changed after the press, while the textures export, is skipped with a message (IV2). Ctrl+S in a text field ends the edit and saves next frame. [FC8, FC14]
 
+ARCHIVED (wording before the removal; the method had no caller and was taken out, 2026-12-27)
+- `Store::nifs_using_canonical_texture(slot, path, limit)` returns the same `MatchRow`s as `nifs_using_texture` for every raw spelling of one canonical texture path, through the `path.p = ?` index (a test pins the plan). It is a method, not a new `TexKey` variant, because the GUI matches `TexKey` exhaustively. [CK, CK1, CK2]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)

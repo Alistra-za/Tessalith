@@ -1942,7 +1942,7 @@ impl Store {
 
     /// The shapes of game-winning NIFs that use texture `norm` (canonical) in any lighting slot, or as an effect
     /// shape's source (slot 0): (copy to read, canonical NIF path, block). A derived winner is read on its source
-    /// copy, as [`Self::nifs_using_canonical_texture`] does. Read the copy's bytes with [`Self::copy_location`].
+    /// copy, as [`Self::nifs_using_texture`] does. Read the copy's bytes with [`Self::copy_location`].
     pub fn winning_shapes_of_texture(
         &self,
         norm: &str,
@@ -1976,39 +1976,6 @@ impl Store {
         self.match_rows(q, limit)
     }
 
-    /// [`Self::nifs_using_texture`] for the shapes whose slot resolves to the file `path` (any spelling; canonical
-    /// form as [`nif::path::canon_texture`] gives it), whatever raw string the NIF stores: `Data\Textures\a.dds`,
-    /// `a.dds` and `textures\a.dds` all match `textures/a.dds`. Looked up through the `path.p` index, so it is
-    /// cheap on any scan size.
-    pub fn nifs_using_canonical_texture(
-        &self,
-        slot: u32,
-        path: &str,
-        limit: usize,
-    ) -> Result<Vec<MatchRow>, ScanError> {
-        let norm = nif::path::canon_texture_str(path).norm;
-        if limit == 0 || norm.is_empty() {
-            return Ok(vec![]);
-        }
-        self.match_rows(
-            (slot, CANONICAL.into(), norm, Box::new(|_: &str| true)),
-            limit,
-        )
-    }
-
-    /// `EXPLAIN QUERY PLAN` detail lines of [`Self::nifs_using_canonical_texture`]'s query (tests check the index).
-    #[cfg(feature = "test-hooks")]
-    #[doc(hidden)]
-    pub fn canonical_query_plan(&self) -> Result<Vec<String>, ScanError> {
-        let mut st = self
-            .conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", match_sql(CANONICAL)))?;
-        let v = st
-            .query_map(params![0i64, "textures/a.dds"], |r| r.get(3))?
-            .collect::<Result<_, _>>()?;
-        Ok(v)
-    }
-
     /// `EXPLAIN QUERY PLAN` detail lines of [`Self::nifs_using_texture`]'s query for `key` (tests check the plan).
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
@@ -2024,7 +1991,7 @@ impl Store {
         Ok(v)
     }
 
-    /// The shared body of the texture-user queries: rows for `slot` where `cond` holds on `?2`, post-filtered.
+    /// Rows for `slot` where `cond` holds on `?2`, post-filtered.
     fn match_rows(
         &self,
         (slot, cond, arg, check): TexQuery,
@@ -2310,8 +2277,6 @@ fn interned(
 
 /// The slot string PGPatcher sees: the raw one when `tex_raw` keeps it, else the canonical path; lower case, `/`.
 const EFF: &str = "lower(replace(coalesce(tr.raw, tp.p), char(92), '/'))";
-/// [`Store::nifs_using_canonical_texture`]'s condition: the canonical slot path itself (indexed).
-const CANONICAL: &str = "tp.p = ?2";
 
 /// The condition of [`Store::nifs_using_texture`]: the one on [`EFF`], behind the textures that can meet it, so the
 /// query starts from those instead of from every shape. They are the paths that meet it themselves (`path.p` is stored
