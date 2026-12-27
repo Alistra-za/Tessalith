@@ -15,6 +15,24 @@ pub(super) fn parse_number(s: &str) -> Option<f64> {
         .filter(|v: &f64| v.is_finite())
 }
 
+/// A number box's text that reads back as the same `T`. egui reads the text again when the box loses focus, so a
+/// shortened one rewrites a value nobody typed. A box that uses it has no egui range either, which would clamp such a
+/// value: it clamps what was edited (`changed()`), with `update_while_editing(false)`.
+pub(super) fn exact_text<T: egui::emath::Numeric>(
+    x: f64,
+    decimals: std::ops::RangeInclusive<usize>,
+) -> String {
+    let short = egui::emath::format_with_decimals_in_range(x, decimals);
+    if short
+        .parse()
+        .is_ok_and(|v: f64| T::from_f64(v) == T::from_f64(x))
+    {
+        short
+    } else {
+        x.to_string()
+    }
+}
+
 /// A number box named `name`; true once its value is settled and differs from what came in: a drag ended, or typed
 /// text was accepted by leaving the box (Enter, Tab or a click away; Esc keeps the old value). Typing "200" is one
 /// edit, not three (Note FN2): the text is applied only when the box loses focus (`update_while_editing(false)`).

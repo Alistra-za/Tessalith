@@ -1262,3 +1262,33 @@ fn the_cube_rows_have_help() {
         h.get_by_label(&format!("Help: {label}"));
     }
 }
+
+/// F26: leaving the yaw box nobody typed in changes nothing, out of the engine's range or with many decimals.
+#[test]
+fn leaving_an_untouched_cube_number_writes_nothing() {
+    for stored in [400.0, 12.3456789] {
+        for secondary in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut h = section(d.path(), CUBE);
+            h.state_mut()
+                .set_field(CUBE, "cubemap.yaw", serde_json::json!(stored));
+            settle(&mut h);
+            settle(&mut h);
+            h.get_by_label("Cubemap yaw").click();
+            h.run();
+            let flat = h.get_by_label("flat.png");
+            if secondary {
+                flat.click_secondary();
+            } else {
+                flat.click();
+            }
+            h.run();
+            settle(&mut h);
+            assert_eq!(
+                file_value(&h, "cubemap.yaw"),
+                Some(serde_json::json!(stored)),
+                "secondary {secondary}"
+            );
+        }
+    }
+}

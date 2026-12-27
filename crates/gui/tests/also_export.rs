@@ -2377,3 +2377,84 @@ fn an_excluded_keyless_set_is_no_failure() {
     assert!(m.review.is_some(), "guard");
     assert_eq!(blocks(&m), 1);
 }
+
+/// F26: leaving a recipe box nobody typed in changes nothing, whether its value is above the box's range or has more
+/// decimals than the box would show; a click or a right-click on a tile leaves it.
+#[test]
+fn leaving_an_untouched_recipe_number_writes_nothing() {
+    for label in ["Landscape spec factor", "Diffuse brightness"] {
+        for secondary in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().join("mods/Mod");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(
+                root.join("sdc.toml"),
+                "[export]\nalso = [\"vanilla\"]\n\n[export.legacy]\nlandscape_spec = 6.0\nbrightness = 0.87654321\n",
+            )
+            .unwrap();
+            let mut m = project(d.path());
+            let k = steel_key(&m);
+            m.select_set(&k);
+            let before = m.project.as_ref().unwrap().text();
+            let other = m
+                .items
+                .iter()
+                .find(|i| i.job.is_some() && !i.key.contains("steel"))
+                .expect("a texture of another set")
+                .name
+                .clone();
+            let mut h = ui_harness(m, 1600.0);
+            settle(&mut h);
+            press(&mut h, |h| {
+                h.get_by_role_and_label(Role::Button, "Also export")
+            });
+            h.get_by_role_and_label(Role::SpinButton, label)
+                .scroll_to_me();
+            h.run();
+            press(&mut h, |h| h.get_by_role_and_label(Role::SpinButton, label));
+            assert!(
+                h.get_by_role_and_label(Role::SpinButton, label)
+                    .is_focused(),
+                "premise: {label} is open"
+            );
+            if secondary {
+                h.get_by_label(&other).click_secondary();
+            } else {
+                h.get_by_label(&other).click();
+            }
+            h.run();
+            settle(&mut h);
+            let case = format!("{label}, secondary {secondary}");
+            assert_eq!(h.state().project.as_ref().unwrap().text(), before, "{case}");
+            assert_ne!(
+                h.state().undo_label(),
+                Some("Also export settings"),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// F26: Review's strength box, the other recipe number.
+#[test]
+fn leaving_the_untouched_strength_box_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = reviewing(d.path(), 1600.0);
+    h.state_mut().set_also_settings(|c| {
+        c.legacy.keep_metal_brightness = true;
+        c.legacy.keep_metal_strength = 0.87654321;
+    });
+    tick(h.state_mut(), AlsoTarget::Cm);
+    settle(&mut h);
+    let before = h.state().project.as_ref().unwrap().text();
+    fn boxed(h: &H) -> egui_kittest::Node<'_> {
+        h.get_by_role_and_label(Role::SpinButton, "Keep metal brightness strength")
+    }
+    boxed(&h).scroll_to_me();
+    h.run();
+    press(&mut h, boxed);
+    h.key_press(eframe::egui::Key::Tab);
+    h.run();
+    settle(&mut h);
+    assert_eq!(h.state().project.as_ref().unwrap().text(), before);
+}
