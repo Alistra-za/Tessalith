@@ -2,6 +2,7 @@
 //! size, and so is every nested group inside a wanted one.
 use crate::{records, PluginFacts, Rec, FLAG_COMPRESSED};
 use std::borrow::Cow;
+use std::cmp::Ordering::{Equal, Greater, Less};
 use std::io::Read;
 
 /// Record and group headers are both 24 bytes.
@@ -197,8 +198,60 @@ pub(crate) fn record_data(b: &[u8], p: usize, rend: usize) -> Result<Cow<'_, [u8
     })
 }
 
+/// What one plugin may keep, so a damaged or hostile file cannot take all memory (an allocation failure ends the
+/// process). No real plugin comes near: the types read here are tens of thousands of records in `Skyrim.esm`.
+#[derive(Clone, Copy)]
+struct Caps {
+    records: usize,
+    /// Model paths and alternate textures together: a compressed record can hold millions.
+    entries: usize,
+    errors: usize,
+}
+
+const CAPS: Caps = Caps {
+    records: 1_000_000,
+    entries: 1_000_000,
+    errors: 100,
+};
+
+/// What is left of the model and alternate-texture cap, and whether anything was turned away.
+pub(crate) struct Room {
+    left: usize,
+    refused: bool,
+}
+
+impl Room {
+    pub(crate) fn take(&mut self) -> bool {
+        let ok = self.left > 0;
+        self.left -= usize::from(ok);
+        self.refused |= !ok;
+        ok
+    }
+}
+
+struct Out {
+    facts: PluginFacts,
+    caps: Caps,
+    room: Room,
+    records_full: bool,
+}
+
+impl Out {
+    fn fault(&mut self, e: String) {
+        match self.facts.errors.len().cmp(&self.caps.errors) {
+            Less => self.facts.errors.push(e),
+            Equal => self.facts.errors.push("more errors are left out".into()),
+            Greater => {}
+        }
+    }
+}
+
 /// One plugin's facts. Never panics on bad input; faults go to `errors` with their file offset.
 pub fn parse(name: &str, b: &[u8]) -> PluginFacts {
+    parse_capped(name, b, CAPS)
+}
+
+fn parse_capped(name: &str, b: &[u8], caps: Caps) -> PluginFacts {
     let mut f = PluginFacts {
         name: name.to_string(),
         ..Default::default()
@@ -231,34 +284,52 @@ pub fn parse(name: &str, b: &[u8]) -> PluginFacts {
         ));
     }
     f.masters = masters;
+    let mut out = Out {
+        facts: f,
+        caps,
+        room: Room {
+            left: caps.entries,
+            refused: false,
+        },
+        records_full: false,
+    };
     top_groups(b, end, |g| match g {
-        Err(e) => f.errors.push(e),
+        Err(e) => out.fault(e),
         Ok(g) => {
             if g.top && records::wanted(&g.label) {
-                walk_group(b, g.start, g.end, &mut f);
+                walk_group(b, g.start, g.end, &mut out);
             }
         }
     });
-    f
+    out.facts
 }
 
 /// The records of one wanted top-level group, `start..end`. A fault ends this group, never the plugin.
-fn walk_group(b: &[u8], start: usize, end: usize, f: &mut PluginFacts) {
+fn walk_group(b: &[u8], start: usize, end: usize, f: &mut Out) {
     // WRLD children and any other nested group are not wanted (spec §2.1): skipped by size.
     group_records(b, start, end, 0, false, &mut |r| match r {
         Ok((p, rend)) => read_record(b, p, rend, f),
-        Err(e) => f.errors.push(e),
+        Err(e) => f.fault(e),
     });
 }
 
 /// One record at `p..rend` of a group: inflated if needed, read into `f.records`; a fault is an error, never a panic.
-fn read_record(b: &[u8], p: usize, rend: usize, f: &mut PluginFacts) {
+fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
+    if f.facts.records.len() >= f.caps.records {
+        if !std::mem::replace(&mut f.records_full, true) {
+            let max = f.caps.records;
+            f.fault(format!(
+                "offset {p:#x}: more than {max} records; the rest are left out"
+            ));
+        }
+        return;
+    }
     let sig = sig_at(b, p);
     let formid = u32_at(b, p + 12);
     let data = match record_data(b, p, rend) {
         Ok(d) => d,
         Err(e) => {
-            f.errors.push(e);
+            f.fault(e);
             return;
         }
     };
@@ -268,13 +339,20 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut PluginFacts) {
         edid: None,
         payload: Default::default(),
     };
-    if let Err(at) = records::read(&mut rec, &data) {
-        f.errors.push(format!(
+    let was_cut = f.room.refused;
+    if let Err(at) = records::read(&mut rec, &data, &mut f.room) {
+        f.fault(format!(
             "offset {p:#x}: {} {formid:08X}: subrecord at +{at:#x} runs past the record",
             sig_str(&sig)
         ));
     }
-    f.records.push(rec);
+    if f.room.refused && !was_cut {
+        let max = f.caps.entries;
+        f.fault(format!(
+            "offset {p:#x}: more than {max} model paths and alternate textures; the rest are left out"
+        ));
+    }
+    f.facts.records.push(rec);
 }
 
 /// u32 decompressed size + zlib stream → the record data.
@@ -304,4 +382,71 @@ fn inflate(raw: &[u8]) -> Result<Vec<u8>, String> {
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod cap_tests {
+    use super::*;
+    #[path = "../../../tests/common/mod.rs"]
+    mod b;
+
+    const SMALL: Caps = Caps {
+        records: 3,
+        entries: 4,
+        errors: 2,
+    };
+
+    fn stat(subs: &[Vec<u8>]) -> Vec<u8> {
+        b::rec(b"STAT", 1, subs)
+    }
+
+    fn read_stats(records: &[Vec<u8>]) -> PluginFacts {
+        let p = b::plugin(0, &[], &[b::top(b"STAT", records)]);
+        parse_capped("a.esp", &p, SMALL)
+    }
+
+    fn entries(f: &PluginFacts) -> usize {
+        let models = f.records.iter().flat_map(|r| &r.payload.models);
+        models.map(|m| 1 + m.alt.len()).sum()
+    }
+
+    #[test]
+    fn records_past_the_cap_are_left_out_and_said_once() {
+        let f = read_stats(&vec![stat(&[]); 3]);
+        assert_eq!((f.records.len(), f.errors.len()), (3, 0), "{:?}", f.errors);
+        let f = read_stats(&vec![stat(&[]); 9]);
+        assert_eq!(f.records.len(), 3);
+        assert_eq!(f.errors.len(), 1, "{:?}", f.errors);
+        assert!(
+            f.errors[0].contains("more than 3 records"),
+            "{:?}",
+            f.errors
+        );
+    }
+
+    #[test]
+    fn model_paths_and_alternate_textures_share_one_cap() {
+        let modl = b::sub(b"MODL", &b::zstr("a.nif"));
+        let one = b::sub(b"MODS", &b::alt(&[("s", 7, 0)]));
+        let two = b::sub(b"MODS", &b::alt(&[("s", 7, 0), ("t", 7, 1)]));
+        let two_models = stat(&[modl.clone(), modl.clone()]);
+        // Exactly full is not cut.
+        let f = read_stats(&[two_models.clone(), stat(&[modl.clone(), one])]);
+        assert_eq!((entries(&f), f.errors.len()), (4, 0), "{:?}", f.errors);
+        let f = read_stats(&[two_models.clone(), stat(&[modl.clone(), two])]);
+        assert_eq!((entries(&f), f.errors.len()), (4, 1), "{:?}", f.errors);
+        let f = read_stats(&[two_models.clone(), two_models.clone(), two_models]);
+        assert_eq!((entries(&f), f.records.len()), (4, 3));
+        assert_eq!(f.errors.len(), 1, "{:?}", f.errors);
+        assert!(f.errors[0].contains("more than 4 model"), "{:?}", f.errors);
+    }
+
+    #[test]
+    fn errors_past_the_cap_are_one_line() {
+        // A subrecord header that claims more than the record holds.
+        let bad = b::rec_raw(b"STAT", 1, 0, b"EDID\xff\x00");
+        let f = read_stats(&vec![bad; 9]);
+        assert_eq!(f.errors.len(), 3, "{:?}", f.errors);
+        assert!(f.errors[2].contains("left out"), "{:?}", f.errors);
+    }
 }
