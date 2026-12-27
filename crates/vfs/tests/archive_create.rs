@@ -350,7 +350,7 @@ fn stored_mode_stores_everything() {
 fn textures_overflow_into_the_textures_archive() {
     let fx = Fx::new();
     let nt: Vec<(&str, Vec<u8>)> = vec![
-        (r"meshes\a\m0.nif", noise(2000, 1)),
+        (r"zoo\m0.nif", noise(2000, 1)),
         (r"meshes\a\m1.nif", noise(2100, 2)),
         (r"scripts\s.pex", noise(1900, 3)),
         (r"sound\x.wav", noise(2200, 4)),
@@ -394,12 +394,12 @@ fn textures_overflow_into_the_textures_archive() {
         (
             "X.bsa",
             strs(&[
-                r"meshes\a\m0.nif",
                 r"meshes\a\m1.nif",
                 r"scripts\s.pex",
                 r"sound\x.wav",
                 r"textures\a\t0.dds",
                 r"textures\a\t1.dds",
+                r"zoo\m0.nif",
             ]),
             (0x7, 0x1B),
         ),
@@ -1425,13 +1425,17 @@ fn a_link_at_an_archive_name_is_refused_unread() {
     assert!(!fx.record_path().exists());
 }
 
-const STEPS: [Step; 10] = [
+const STEPS: [Step; 14] = [
     Step::AfterWalk,
     Step::A,
     Step::BeforeTarget(0),
     Step::AfterDisplaceTarget(0),
     Step::AfterInstallTarget(0),
     Step::AfterTarget(0),
+    Step::BeforeTarget(1),
+    Step::AfterDisplaceTarget(1),
+    Step::AfterInstallTarget(1),
+    Step::AfterTarget(2),
     Step::BeforeStale(0),
     Step::AfterDisplaceStale(0),
     Step::AfterStale(0),
@@ -1921,6 +1925,21 @@ fn create_killed_at_each_step_then_rerun() {
                 let bytes = std::fs::read(e.path()).unwrap();
                 assert_eq!(old.get(&name), Some(&bytes), "{ctx}: {name} moved aside");
             }
+        }
+        // And none has gone: an old archive is deleted only after the whole run, so until then its bytes are at its
+        // name or aside.
+        let aside: Vec<Vec<u8>> = walkdir::WalkDir::new(fx.dest.join(r"_sdc\displaced"))
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|e| e.file_type().is_file())
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect();
+        for name in ["X - Textures.bsa", "X.bsa"] {
+            assert!(
+                std::fs::read(fx.dest.join(name)).is_ok_and(|now| now == old[name])
+                    || aside.contains(&old[name]),
+                "{ctx}: the old {name} is gone"
+            );
         }
         let r = run(&o).unwrap_or_else(|e| panic!("{ctx}: rerun: {e}"));
         let mut got = listing(&fx.dest);
@@ -2882,7 +2901,15 @@ fn a_survey_refuses_a_file_over_the_reader_limit() {
     let fx = Fx::new();
     fx.add(r"meshes\a.nif", b"small");
     // Sized, not written: the survey reads the length only.
-    let big = std::fs::File::create(fx.input.join(r"meshes\big.bin")).unwrap();
+    let path = fx.input.join(r"meshes\big.bin");
+    let big = std::fs::File::create(&path).unwrap();
+    // NTFS gives a file its whole length on `set_len` unless it is marked sparse first. Best effort: a volume
+    // without sparse files still runs the test.
+    #[cfg(windows)]
+    let _ = std::process::Command::new("fsutil")
+        .args(["sparse", "setflag"])
+        .arg(&path)
+        .output();
     big.set_len((512 << 20) + 1).unwrap();
     drop(big);
     let s = survey_of(&fx.opts());
@@ -2906,12 +2933,15 @@ fn a_survey_refuses_a_duplicate_stored_name() {
             .write(true)
             .create_new(true)
             .open(meshes.join(name))
-            .is_ok()
     };
-    assert!(twin("A.nif"));
-    if !twin("a.nif") {
-        eprintln!("skipped: this system refused a case-sensitive folder");
-        return;
+    twin("A.nif").unwrap();
+    match twin("a.nif") {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            eprintln!("skipped: this system refused a case-sensitive folder");
+            return;
+        }
+        Err(e) => panic!("a.nif: {e}"),
     }
     let s = survey_of(&fx.opts());
     assert_eq!((s.eligible, s.refused), (1, 1), "{s:?}");
@@ -4047,6 +4077,7 @@ fn old_recorded_bytes_at_an_emptied_name_are_not_ours() {
     let OldState::KeptAside {
         kept_at,
         name_taken: true,
+        why: None,
     } = &rows[0].state
     else {
         panic!("{rows:?}");
@@ -4085,6 +4116,7 @@ fn a_copy_of_the_new_archive_at_an_unreached_name_is_not_ours() {
         f.state,
         OldState::KeptAside {
             name_taken: true,
+            why: None,
             ..
         }
     )));
@@ -4136,6 +4168,7 @@ fn a_publish_that_stops_reports_every_old_file() {
                 OldState::KeptAside {
                     kept_at,
                     name_taken: true,
+                    why: None,
                 },
                 "X - Textures.bsa",
             ) => {
@@ -4775,4 +4808,177 @@ fn a_record_that_appears_before_provisional_write_is_kept() {
     );
     assert_eq!(unrepaired, ["X.bsa", "X1.bsa"]);
     assert!(listing(&fx.dest).is_empty());
+}
+
+/// Q147: an old archive whose size settles the reason is never read: a foreign one, or a recorded one of another
+/// size, is asked about even when its bytes cannot be read.
+#[test]
+#[cfg(windows)]
+fn an_old_archive_is_read_only_when_its_size_is_the_recorded_one() {
+    let locked = |fx: &Fx, name: &str, bytes: &[u8]| {
+        put(fx, name, bytes);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fx.dest.join(name))
+            .unwrap();
+        // A byte-range lock: the file opens, and reading it fails.
+        file.lock().unwrap();
+        file
+    };
+    for recorded in [false, true] {
+        let fx = Fx::new();
+        let opts = two_mains(&fx);
+        if recorded {
+            run(&opts).unwrap();
+        } else {
+            std::fs::create_dir_all(&fx.dest).unwrap();
+        }
+        // The first batch asks about the main archive, the second about the one only the fill reaches.
+        let held = [
+            locked(&fx, "X.bsa", b"short"),
+            locked(&fx, "X1.bsa", b"short too"),
+        ];
+        let why = if recorded {
+            ForeignWhy::Changed
+        } else {
+            ForeignWhy::NotOurs
+        };
+        let mut asked = Vec::new();
+        let result = create(&opts, &|| false, &mut |_| {}, &mut |rows| {
+            asked.extend(rows.iter().map(|r| (r.name.clone(), r.why)));
+            // A recorded X1.bsa is in the first batch; otherwise it comes alone in the second.
+            !recorded && asked.len() == 1
+        });
+        assert!(
+            matches!(result, Err(CreateError::Declined(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            asked,
+            [("X.bsa".to_owned(), why), ("X1.bsa".to_owned(), why)]
+        );
+        drop(held);
+        assert_eq!(fx.read("X.bsa"), b"short");
+    }
+}
+
+/// Q147: Cancel is asked for between the holds on the old archives, so it need not wait for the last one.
+#[test]
+#[cfg(windows)]
+fn a_cancel_while_holding_old_archives_stops_before_the_next_one() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let before = listing(&fx.dest);
+    let (first, second) = (fx.dest.join("X.bsa"), fx.dest.join("X1.bsa"));
+    let held = |p: &Path| std::fs::File::open(p).is_err();
+    let result = create(
+        &opts,
+        &|| held(&first) && !held(&second),
+        &mut |_| {},
+        &mut |_| true,
+    );
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::Cancelled))),
+        "{result:?}"
+    );
+    assert_eq!(listing(&fx.dest), before);
+}
+
+/// Gives `file` as many names as NTFS allows (1024), so no further link can be made to it.
+#[cfg(windows)]
+fn fill_links(file: &Path) {
+    for i in 0..1023 {
+        std::fs::hard_link(file, file.with_extension(i.to_string())).unwrap();
+    }
+}
+
+/// Q185: an old archive that cannot go back says why, and where it is.
+#[test]
+#[cfg(windows)]
+fn an_old_archive_that_cannot_be_put_back_says_why() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let old = fx.read("X.bsa");
+    let displaced = fx.dest.join("_sdc/displaced");
+    let hooks = TestHooks {
+        after_move: Some(Box::new(move |name| {
+            let run = std::fs::read_dir(&displaced).unwrap().next().unwrap();
+            fill_links(&run.unwrap().path().join(name));
+        })),
+        before_move: Some(Box::new(|n| n == "X.bsa")),
+        ..TestHooks::default()
+    };
+    let error = hooked(&opts, hooks).unwrap_err();
+    let text = error.to_string();
+    let (_, rows, _) = moved(error);
+    let OldState::KeptAside {
+        kept_at,
+        name_taken: false,
+        ..
+    } = &rows[0].state
+    else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(std::fs::read(kept_at).unwrap(), old);
+    let want = format!(
+        "The old archive is kept at {} and could not be put back at {} (",
+        kept_at.display(),
+        fx.dest.join("X.bsa").display()
+    );
+    assert!(text.contains(&want), "{text}");
+    assert!(text.contains("os error 1142"), "{text}");
+}
+
+/// Q147: Cancel is asked for before each old archive is read, so the question is not put after it.
+#[test]
+fn a_cancel_while_reading_own_archives_stops_before_the_question() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let before = listing(&fx.dest);
+    let record = std::fs::read(fx.record_path()).unwrap();
+    let mut asked = false;
+    let result = create(&opts, &|| true, &mut |_| {}, &mut |_| {
+        asked = true;
+        true
+    });
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::Cancelled))),
+        "{result:?}"
+    );
+    assert!(!asked, "asked after a Cancel");
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+}
+
+/// Q147: the same after the fill, before an archive only the fill reached is looked at.
+#[test]
+fn a_cancel_after_the_fill_stops_before_the_second_question() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    put(&fx, "X.bsa", b"first");
+    put(&fx, "X1.bsa", b"second");
+    let before = listing(&fx.dest);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut questions = 0;
+    let result = create(
+        &opts,
+        &|| cancel.load(Ordering::SeqCst),
+        &mut |p| cancel.store(p.files_done == p.files_total, Ordering::SeqCst),
+        &mut |_| {
+            questions += 1;
+            true
+        },
+    );
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::Cancelled))),
+        "{result:?}"
+    );
+    assert_eq!(questions, 1, "asked after a Cancel");
+    assert_eq!(listing(&fx.dest), before);
+    assert!(!fx.record_path().exists());
 }

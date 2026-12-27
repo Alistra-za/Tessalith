@@ -32,7 +32,7 @@ TBC, XYZ and CONST keys are drawn but cannot be edited: "These keys are previewe
 
 ## Add controller
 
-On a shader property, pick **Float** or **Colour** and the **Variable**. An alpha property adds an alpha-test controller. The new controller has two Linear keys, at 0 and 1 s, that hold the property's current value, so nothing changes until you move a key; it loops at frequency 1. Adding sets the BSX Animated bit (a root without BSXFlags gets one). On the Extra data tab that box stays ticked and locked while a controller outside any clip animates the model. The button is off, with the reason on hover, when the root is not a node or the property cannot be found again in the file. On a shared alpha, Add controller splits it first (one undo step).
+On a shader property, pick **Float** or **Colour** and the **Variable**. An alpha property adds an alpha-test controller. The new controller has two Linear keys, at 0 and 1 s, that hold the property's current value, so nothing changes until you move a key; it loops at frequency 1. Adding sets the BSX Animated bit (a root without BSXFlags gets one). On the Extra data tab a ticked **Animated** box is locked while a controller outside any clip animates the model. If the file lacks the bit, tick the box there. The button is off, with the reason on hover, when the root is not a node or the property cannot be found again in the file. On a shared alpha, Add controller splits it first (one undo step).
 
 **PBR names.** On a PBR shape, as on the Shader tab, glossiness reads **Specular level**, specular strength **Roughness scale**, and specular colour **Coat colour**, **Subsurface colour** or "Specular colour (no effect on PBR)".
 

@@ -64,6 +64,9 @@ pub struct EditDoc {
     /// The draft's stable id: see `new_id`. A document without one gets one in memory when a session opens it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Draft only: the export record this draft last wrote or adopted (its path, the fingerprint of its bytes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_record: Option<(PathBuf, String)>,
     pub source: SourceId,
     #[serde(default)]
     pub export: ExportRec,
@@ -78,6 +81,7 @@ impl EditDoc {
         EditDoc {
             version: 1,
             id: None,
+            known_record: None,
             source,
             export: ExportRec::default(),
             ops: Vec::new(),

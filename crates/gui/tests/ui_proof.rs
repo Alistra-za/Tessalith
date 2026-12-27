@@ -158,17 +158,54 @@ fn close_event(h: &mut app_harness::H) {
         .push(egui::ViewportEvent::Close);
 }
 
+/// L29 replaced the older rule of 3c-94 (a close leaves the path being typed uncommitted): the close now commits it
+/// first. What 3c-94 protected still holds: nothing is written at a draft that can't be saved or over the blocker,
+/// no write starts while a question stands, and the window never goes with the edit unasked.
 #[test]
-fn closing_with_a_focused_mesh_slot_starts_no_write() {
-    for project_dirty in [false, true] {
-        close_with_mesh_slot_draft(project_dirty);
-    }
+fn a_close_commits_a_focused_mesh_slot_once_and_asks_before_losing_it() {
+    close_with_mesh_slot_draft(false, "Keep open");
+    close_with_mesh_slot_draft(false, "Close without saving");
+    close_with_mesh_slot_draft(true, "Cancel");
+    close_with_mesh_slot_draft(true, "Save");
+    close_with_mesh_slot_draft(true, "Don't save");
 }
 
-fn close_with_mesh_slot_draft(project_dirty: bool) {
+/// Whether the window may close: the harness draws only, so eframe's own pass is run here.
+fn closes(h: &mut app_harness::H) -> bool {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
+    let info = ViewportInfo {
+        events: vec![ViewportEvent::Close],
+        ..Default::default()
+    };
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(ViewportId::ROOT, info);
+    let (ctx, mut frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
+    let out = ctx.run_logic(&raw, |ctx| {
+        eframe::App::logic(h.state_mut(), ctx, &mut frame)
+    });
+    let sent = out.viewport_commands.get(&ViewportId::ROOT);
+    !sent.is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
+}
+
+/// Every file below `dir` that holds the typed path.
+fn holding_typed(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            out.extend(holding_typed(&p));
+        } else if std::fs::read(&p).is_ok_and(|b| b.windows(9).any(|w| w == b"typed.dds")) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn close_with_mesh_slot_draft(project_dirty: bool, answer: &str) {
     use egui_kittest::kittest::{NodeT, Queryable};
     use sdc_gui::model::meshes::nif_edit::{NifEdit, Selection};
-    app_data();
+    use sdc_gui::model::Dialog;
+    let app = app_data();
     let d = tempfile::tempdir().unwrap();
     let mut m = support::pbr_opened(d.path());
     m.save().unwrap();
@@ -188,15 +225,18 @@ fn close_with_mesh_slot_draft(project_dirty: bool) {
         priority: 1,
         derived: false,
     };
-    let mut edit = NifEdit::open(
-        include_bytes!("../../nif/tests/fixtures/TestNifFile_Skinned_SE.nif").to_vec(),
-        copy,
-        "meshes/x.nif",
-        None,
-        None,
-        Some(&path),
-    )
-    .unwrap();
+    let open = || {
+        NifEdit::open(
+            include_bytes!("../../nif/tests/fixtures/TestNifFile_Skinned_SE.nif").to_vec(),
+            copy.clone(),
+            "meshes/x.nif",
+            None,
+            None,
+            Some(&path),
+        )
+        .unwrap()
+    };
+    let mut edit = open();
     let shape = edit
         .model
         .shapes
@@ -211,41 +251,95 @@ fn close_with_mesh_slot_draft(project_dirty: bool) {
     h.state_mut().meshes.edit = Some(edit);
     sdc_gui::ui::header::set_meshes_view(&h.ctx, true);
     h.run_steps(3);
-    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Diffuse path (slot 1)");
+    let slot = "Diffuse path (slot 1)";
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, slot);
     field.focus();
     h.run_steps(1);
     h.event(egui::Event::Text("typed.dds".into()));
     h.run_steps(2);
     assert!(!path.exists());
-    close_event(&mut h);
+
+    let case = format!("{project_dirty} {answer}");
+    let ops = |h: &app_harness::H| h.state().meshes.edit.as_ref().unwrap().doc.ops.len();
+    let typed_is_the_one_op = |h: &app_harness::H| {
+        let ops = h.state().meshes.edit.as_ref().unwrap().doc.ops();
+        assert!(
+            matches!(&ops[..], [nif::edit::Op::SetTexturePath { path, .. }] if path.contains("typed.dds")),
+            "{case}: {ops:?}"
+        );
+    };
+    let untouched = || {
+        assert!(!path.exists(), "{case}: written at the draft's path");
+        assert_eq!(std::fs::read(&blocker).unwrap(), b"keep", "{case}");
+    };
+    // The first close takes the text, before anything is asked; the one it sends again asks.
+    assert!(!closes(&mut h), "{case}");
+    assert_eq!(h.state().model.dialog, None, "{case}");
     h.run_steps(4);
-    assert_eq!(
-        h.state().model.dialog,
-        project_dirty.then_some(sdc_gui::model::Dialog::CloseUnsaved)
-    );
-    assert!(
-        h.state().meshes.edit.as_ref().unwrap().doc.ops.is_empty(),
-        "close must not push the slot edit"
-    );
-    assert!(!path.exists(), "close must not autosave the pending slot");
-    assert!(h.state().meshes.error.is_none());
-    assert_eq!(std::fs::read(blocker).unwrap(), b"keep");
-    if project_dirty {
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
+    typed_is_the_one_op(&h);
+    assert!(!closes(&mut h), "{case}: never closed unasked");
+    h.run_steps(4);
+    typed_is_the_one_op(&h);
+    untouched();
+    let nif_question =
+        |h: &app_harness::H| matches!(h.state().model.dialog, Some(Dialog::NifUnsaved { .. }));
+    let click = |h: &mut app_harness::H, label: &str| {
+        // The header has a Save too: the question's is the lower one.
+        h.query_all_by_label(label)
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .unwrap_or_else(|| panic!("no button {label}"))
             .click();
         h.run_steps(5);
-        let field =
-            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Diffuse path (slot 1)");
-        assert!(field
-            .accesskit_node()
-            .value()
-            .unwrap()
-            .contains("typed.dds"));
-        assert!(h.state().meshes.edit.as_ref().unwrap().doc.ops.is_empty());
-        assert!(h.state().meshes.error.is_none());
+    };
+    if project_dirty {
+        // The project's question comes first, the NIF's after its answer.
+        assert_eq!(h.state().model.dialog, Some(Dialog::CloseUnsaved), "{case}");
+        click(&mut h, answer);
+        if answer != "Cancel" {
+            assert!(!closes(&mut h), "{case}: the NIF edit is still asked about");
+            h.run_steps(4);
+            assert!(nif_question(&h), "{case}: {:?}", h.state().model.dialog);
+        }
+    } else {
+        assert!(nif_question(&h), "{case}: {:?}", h.state().model.dialog);
+    }
+    typed_is_the_one_op(&h);
+    untouched();
+    if answer == "Close without saving" || answer == "Don't save" {
+        // "Don't save" is about the project: the NIF edit goes only on its own question's button.
+        if project_dirty {
+            click(&mut h, "Close without saving");
+        } else {
+            click(&mut h, answer);
+        }
+        assert!(closes(&mut h), "{case}");
+        eframe::App::on_exit(&mut *h.state_mut());
+        untouched();
+        assert_eq!(
+            holding_typed(app),
+            Vec::<std::path::PathBuf>::new(),
+            "{case}"
+        );
+        assert!(open().doc.ops.is_empty(), "{case}: back after a reopen");
+    } else {
+        if answer != "Cancel" {
+            click(&mut h, "Keep open");
+        }
+        assert_eq!(h.state().model.dialog, None, "{case}");
+        let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, slot);
+        assert!(
+            field
+                .accesskit_node()
+                .value()
+                .unwrap()
+                .contains("typed.dds"),
+            "{case}"
+        );
+        assert_eq!(ops(&h), 1, "{case}");
+        typed_is_the_one_op(&h);
+        untouched();
     }
 }
-
 #[test]
 fn popped_json_show_opens_the_second_borrower_from_meshes() {
     use egui_kittest::kittest::Queryable;

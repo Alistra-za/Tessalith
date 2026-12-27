@@ -44,7 +44,13 @@ pub fn body(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<SkinAct
         }
     }
     let mut wet = p.map_or(0.0, |p| p.wet);
-    let r = ui.add(egui::Slider::new(&mut wet, 0.0..=1.0).text("Wet amount"));
+    let (r, typed) = crate::ui::number_input::add_box(
+        ui,
+        egui::Slider::new(&mut wet, 0.0..=1.0)
+            .text("Wet amount")
+            .custom_parser(crate::ui::number_input::parse_number)
+            .update_while_editing(false),
+    );
     r.widget_info(|| {
         egui::WidgetInfo::slider(
             true,
@@ -52,10 +58,10 @@ pub fn body(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<SkinAct
             format!("Wet amount of block {}", s.block),
         )
     });
-    let r = r.on_hover_text(
+    r.on_hover_text(
         "Community Shaders' skin wetness: 0 dry, 1 soaked. It stands in for rain or sweat in game.",
     );
-    if r.changed() {
+    if typed {
         act = Some(SkinAct::Wet(wet));
     }
     act
@@ -72,7 +78,7 @@ fn row(
 ) -> Option<SkinAct> {
     let mut act = None;
     let shown = match picked {
-        Some(k) => k.strip_prefix(PROJECT_KEY).unwrap_or(k).to_string(),
+        Some(k) => project_rel(k).unwrap_or(k).to_string(),
         None => "Auto".to_string(),
     };
     let block = s.block;
@@ -108,10 +114,15 @@ fn row(
     act
 }
 
+/// A project pick's path under the export folder, from its renderer key.
+fn project_rel(key: &str) -> Option<&str> {
+    key.strip_prefix(PROJECT_KEY)?.split('|').next()
+}
+
 /// The full path in use and where it came from (built only while hovered).
 fn hover(m: &MeshesModel, s: &ShapeView, map: SkinMap, picked: Option<&str>) -> String {
     if let Some(k) = picked {
-        return match k.strip_prefix(PROJECT_KEY) {
+        return match project_rel(k) {
             Some(rel) => format!("Picked from the project: {rel}"),
             None => format!("Picked from the mod list: {k}"),
         };

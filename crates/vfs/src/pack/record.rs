@@ -1,5 +1,4 @@
 //! The pack record `<dest>\_sdc\pack-<name>.json`: which files Pack or Create wrote, by hash (Note IK5, IL6).
-use crate::archive::Seen;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -426,26 +425,20 @@ pub(super) fn identity(path: &Path) -> Identity {
     }
 }
 
-/// What is at one of Create's output names (Note IL6), from one handle: its kind, and for a regular file what it is
-/// and its hash, read through that same handle.
+/// What is at one of Create's output names (Note IL6), from one handle: its kind, and for a regular file its hash,
+/// read through that same handle.
 pub(crate) enum Look {
     Nothing,
-    File(Seen, Tuple),
+    File(Tuple),
     LinkOrFolder,
 }
 
-/// `hash_file` without following a link: the kind, `Seen` and hash all come from one handle opened on the entry.
+/// `hash_file` without following a link: the kind and hash come from one handle opened on the entry.
 pub(crate) fn look_and_hash(path: &Path) -> io::Result<Look> {
     Ok(match open_entry(path)? {
         Opened::Nothing => Look::Nothing,
         Opened::LinkOrFolder => Look::LinkOrFolder,
-        Opened::File(f, m) => {
-            let seen = Seen {
-                len: m.len(),
-                modified: m.modified().ok(),
-            };
-            Look::File(seen, hash_read(&f)?)
-        }
+        Opened::File(f, _) => Look::File(hash_read(&f)?),
     })
 }
 
