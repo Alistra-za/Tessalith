@@ -2324,6 +2324,88 @@ fn a_refusal_goes_when_the_act_goes_through() {
     assert_eq!(h.query_all_by_label_contains(LOCKED).count(), 0);
 }
 
+/// T76: a slot command that changed the set takes the red line away, picked in the editor or on the card; one that
+/// changed nothing, or was refused, leaves it. Catches a line cleared by **Show in Explorer**, and a card that clears none.
+#[test]
+fn a_slot_command_clears_the_refusal_only_when_it_changed_the_slot() {
+    use eframe::egui::accesskit::Role;
+    use sdc_gui::model::bulk::MenuAction;
+    use sdc_gui::model::sets::SlotCommand;
+    use sdc_gui::ui::sets_column::{DropState, SlotNote};
+    use sdc_gui::ui::slot_commands;
+    const SET: &str = "landscape/zed";
+    const LOCKED: &str = "is locked; unlock it first";
+    let locked = |d: &std::path::Path| {
+        for map in ["", "_cnr", "_f"] {
+            support::colour(&d.join(format!("textures/landscape/zed{map}.png")), 9);
+        }
+        let mut m = pbr_ready(d);
+        m.set_slot_lock(SET, 7, true).unwrap();
+        idle(&mut m);
+        m
+    };
+    let says = |h: &Harness<'static, AppModel>| h.query_all_by_label_contains(LOCKED).count();
+    for slot in ["Coat normal / Fuzz thumbnail", "CNR"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = locked(d.path());
+        let v = sdc_gui::model::sets::views(&m);
+        let key = v.iter().find(|v| v.id == SET).unwrap().key.clone();
+        m.select_set(&key);
+        let mut h = harness(m);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Remove zed_f.png")
+            .click();
+        settle_editor(&mut h);
+        assert_eq!(says(&h), 1, "premise");
+        for (entry, left) in [("Show in Explorer", 1), ("Unpin this slot", 0)] {
+            h.get_by_label(slot).click_secondary();
+            h.run();
+            h.get_by_label(entry).click();
+            settle_editor(&mut h);
+            assert_eq!(says(&h), left, "{slot}: {entry}");
+        }
+        assert_eq!(h.state_mut().take_shell().len(), 1, "premise: it showed");
+    }
+
+    // The entries a menu can still hold when they no longer apply, and those of another set.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = locked(d.path());
+    let set = |s: &str| s.to_string();
+    let clear = |s: &str, n| MenuAction::Slot {
+        set: set(s),
+        n,
+        cmd: SlotCommand::Clear,
+    };
+    let pgp = MenuAction::PgpLock {
+        set: set(SET),
+        n: 7,
+        on: true,
+    };
+    for (a, stays) in [
+        (clear(SET, 7), true),
+        (clear("landscape/rock01", 2), true),
+        (
+            MenuAction::SlotPath {
+                set: set(SET),
+                n: 2,
+            },
+            true,
+        ),
+        (clear(SET, 2), false),
+        (pgp, false),
+    ] {
+        let mut drops = DropState::default();
+        drops.slot_note = Some(SlotNote {
+            set: set(SET),
+            text: set(LOCKED),
+            error: true,
+        });
+        slot_commands::run(&mut m, &mut Default::default(), &mut drops, a.clone());
+        assert_eq!(drops.slot_note.is_some(), stays, "{a:?}");
+        idle(&mut m);
+    }
+}
+
 fn settle_editor(h: &mut Harness<'static, AppModel>) {
     h.run_steps(3);
     idle(h.state_mut());

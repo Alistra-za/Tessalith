@@ -2727,7 +2727,7 @@ pub fn draw(
             Act::Problems(k) => {
                 model.open_problems(Some(crate::model::bottom::ProblemsFilter::Set(k)))
             }
-            Act::Slot(a) => super::slot_commands::run(model, cmds, a),
+            Act::Slot(a) => super::slot_commands::run(model, cmds, st, a),
             Act::Expand(k) => super::after_commit(&ctx, model, move |m| m.expand(&k)),
             Act::Drop(item, set, shift) => match model.drop_on_set(&item, &set) {
                 DropOutcome::Joined => {}

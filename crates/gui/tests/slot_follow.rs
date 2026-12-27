@@ -487,7 +487,12 @@ fn a_path_typed_while_a_plan_runs_is_written_once_it_has_landed() {
     let mut st = SlotCmdState::default();
     for n in [7, 8] {
         let set = STEEL.to_string();
-        slot_commands::run(&mut m, &mut st, MenuAction::SlotPath { set, n });
+        slot_commands::run(
+            &mut m,
+            &mut st,
+            &mut Default::default(),
+            MenuAction::SlotPath { set, n },
+        );
     }
     m.hold_plan_results = true;
     m.set_json_value(PLATE, "rename", Some(json!("stone")));
@@ -554,7 +559,12 @@ fn waiting(dir: &Path) -> SlotWindow {
     let mut m = eye(dir);
     let mut st = SlotCmdState::default();
     let set = STEEL.to_string();
-    slot_commands::run(&mut m, &mut st, MenuAction::SlotPath { set, n: 8 });
+    slot_commands::run(
+        &mut m,
+        &mut st,
+        &mut Default::default(),
+        MenuAction::SlotPath { set, n: 8 },
+    );
     m.hold_plan_results = true;
     m.set_json_value(PLATE, "rename", Some(json!("stone")));
     let mut h = slot_window(m, st);
@@ -606,7 +616,12 @@ fn two_waiting_paths_are_both_written() {
     let mut h = waiting(d.path());
     let (m, st) = h.state_mut();
     let set = STEEL.to_string();
-    slot_commands::run(m, st, MenuAction::SlotPath { set, n: 7 });
+    slot_commands::run(
+        m,
+        st,
+        &mut Default::default(),
+        MenuAction::SlotPath { set, n: 7 },
+    );
     h.run();
     apply_path(&mut h, 7, RIGHT);
     land(&mut h.state_mut().0);

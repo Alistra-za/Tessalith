@@ -561,10 +561,7 @@ pub fn draw(
             Act::Fill(k, role, v) => model.set_pack_fill(&k, role, v),
             Act::ChannelHelper(k, c, h) => model.set_channel_helper(&k, c, h.as_deref()),
             Act::AskOriginal(set, n) => model.ask_original_textures(&set, n),
-            Act::Slot(a) => {
-                drops.end_note(&v.id);
-                super::slot_commands::run(model, cmds, a);
-            }
+            Act::Slot(a) => super::slot_commands::run(model, cmds, drops, a),
             Act::OpenSet(id) => {
                 // The link source owns a planned member output; a key-less view has no members.
                 if let Some(key) = views(model)
