@@ -24091,7 +24091,8 @@ fn type_over(h: &mut Harness<'static, MeshesModel>, label: &str, text: &str, end
     h.run_steps(2);
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
     h.run_steps(1);
-    number(h, label).type_text(text);
+    // Not through the box: while focused, the slider's number box is named as the slider.
+    h.event(egui::Event::Text(text.into()));
     h.run_steps(1);
     h.key_press(end);
     h.run_steps(4);
