@@ -3907,11 +3907,26 @@ fn placement_rules() {
     );
     assert_eq!(
         Placement::Below("B".into()).text(EDIT_MOD),
-        "The edit mod is below B: your edit loses. Drag 'sdc NIF Edits' below B in MO2."
+        "The edit mod loses to B. Drag 'sdc NIF Edits' below B in MO2."
     );
     assert_eq!(
         Placement::AbovePg("PGP".into()).text(EDIT_MOD),
-        "The edit mod is above PGP: PGPatcher output will not include your edit until you drag 'sdc NIF Edits' above PGP in MO2."
+        "The edit mod wins over PGP: PGPatcher output will not include your edit until you drag 'sdc NIF Edits' above PGP in MO2."
+    );
+}
+
+/// A top copy in Overwrite cannot be beaten by any mod, so the line never asks for a drag below it.
+#[test]
+fn a_copy_in_overwrite_is_told_to_move_out() {
+    let mods = [mod_row(EDIT_MOD, 5, false)];
+    let top = PathCopy {
+        kind: modscan::store::KIND_OVERWRITE,
+        ..copy("overwrite", i32::MAX, false)
+    };
+    let text = placement(&[top, copy("A", 3, false)], &mods, EDIT_MOD).text(EDIT_MOD);
+    assert_eq!(
+        text,
+        "The edit mod loses to Overwrite: in MO2, move this NIF out of Overwrite or delete it there."
     );
 }
 
@@ -5987,7 +6002,7 @@ fn placement_names_the_export_folder_mod() {
     assert_eq!(p, Placement::Below("A".into()));
     assert_eq!(
         p.text("MyOut"),
-        "The edit mod is below A: your edit loses. Drag 'MyOut' below A in MO2."
+        "The edit mod loses to A. Drag 'MyOut' below A in MO2."
     );
 }
 
