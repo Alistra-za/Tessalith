@@ -712,8 +712,18 @@ impl EventSink for Recorder {
                 }
         );
         if let (true, Some(k)) = (done, &ev.job) {
-            let whole = k.strip_prefix(&self.folder);
-            let k = match (whole.and_then(|k| k.strip_prefix('/')), &*self.prefix) {
+            // With a relative folder, a key relative to the output root can start with the folder's spelling. A whole
+            // path is of an output outside the output root: none when that is the folder, and never below its prefix.
+            // shortcut: a `<folder>` folder inside an output root below the folder still reads as a whole path; take
+            // the key from the event's output if that shows up.
+            let whole = (!self.prefix.is_empty())
+                .then(|| k.strip_prefix(&self.folder)?.strip_prefix('/'))
+                .flatten()
+                .filter(|rest| {
+                    let below = rest.strip_prefix(&*self.prefix);
+                    !below.is_some_and(|b| b.starts_with('/'))
+                });
+            let k = match (whole, &*self.prefix) {
                 (Some(k), _) => k.to_owned(),
                 (None, "") => k.clone(),
                 (None, p) => format!("{p}/{k}"),
@@ -1932,6 +1942,42 @@ mod tests {
             Ok(o) if o.status.success() => Ok(()),
             other => Err(format!("{other:?}")),
         }
+    }
+
+    /// A relative Also location: a key relative to the output root can start with the folder's own spelling. Only a
+    /// whole path, of an output outside the output root, is cut.
+    #[test]
+    fn a_relative_folder_is_cut_from_whole_paths_only() {
+        use super::*;
+        let keys = Arc::new(Mutex::new(BTreeSet::new()));
+        for (prefix, job) in [
+            ("", "textures/armor/a.dds"),
+            ("arch", "textures/armor/pbr/b.dds"),
+            ("arch", "textures/armor/arch/c.dds"),
+        ] {
+            let rec = Recorder {
+                inner: Arc::new(NullSink),
+                keys: keys.clone(),
+                prefix: prefix.into(),
+                folder: "textures/armor".into(),
+            };
+            let up_to_date = EventKind::FileSkipped {
+                kind: SkipKind::UpToDate,
+                code: None,
+                reason: String::new(),
+                not_written: None,
+            };
+            Reporter::new(Arc::new(rec), "b").emit_job(Some(job), None, None, up_to_date);
+        }
+        let got: Vec<_> = crate::api::lock(&keys).iter().cloned().collect();
+        assert_eq!(
+            got,
+            [
+                "arch/textures/armor/arch/c.dds",
+                "pbr/b.dds",
+                "textures/armor/a.dds"
+            ]
+        );
     }
 
     fn walked(folder: &Path) -> Vec<String> {
