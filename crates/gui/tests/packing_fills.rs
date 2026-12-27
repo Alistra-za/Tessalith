@@ -2111,3 +2111,35 @@ fn a_format_value_has_its_full_text_on_hover() {
         h.get_by_role_and_label(Role::Label, &expected);
     }
 }
+
+/// With `rfaos` from the project's own values the engine reads it before any choice on `_rmaos`, so the pick of RMAOS is
+/// refused with the reason, and a type taken off Skin albedo writes no recipe that would not apply.
+#[test]
+fn a_pick_of_rmaos_under_a_project_wide_rfaos_is_refused_with_the_reason() {
+    use sdc_gui::model::pack_fills::RFAOS_INHERITED;
+    for own in [
+        "",
+        "[files.\"m/rock01_rfaos\"]\npacking.recipe = \"rfaos\"\n",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let toml = format!("[defaults]\npacking.recipe = \"rfaos\"\n{own}");
+        let mut m = fixture_with(d.path(), &toml, false);
+        assert!(m.item(RFAOS).is_some(), "premise");
+        let before = texts(&m);
+        assert_eq!(
+            m.set_packing_recipe(RFAOS, PackRecipe::Rmaos),
+            Some(RFAOS_INHERITED.to_string()),
+            "{own}"
+        );
+        assert_eq!(texts(&m), before, "nothing written: {own}");
+        m.set_field(DIFFUSE, "subtype", json!(Subtype::PbrAlbedo));
+        idle(&mut m);
+        assert_eq!(
+            subtype(&m, DIFFUSE),
+            Some(json!(Subtype::PbrAlbedo)),
+            "{own}"
+        );
+        let p = m.project.as_ref().unwrap();
+        assert_eq!(p.file_value(RMAOS, "packing.recipe"), None, "{own}");
+    }
+}

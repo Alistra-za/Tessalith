@@ -17,6 +17,7 @@ use engine::discover::is_input_ext;
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
 use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
 use engine::policy::ResolvedJob;
+use engine::presets::Provenance;
 use engine::skeleton::{Regrouped, PACKED_SUFFIXES};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -39,6 +40,9 @@ pub const RFAOS_UNBUILDABLE: &str = "RFAOS needs a roughness, glossiness or AO s
 
 /// The same for RMAOS, which the engine leaves unbuilt without a word.
 const RMAOS_UNBUILDABLE: &str = "RMAOS needs a roughness, glossiness, AO or metallic source";
+
+/// Why RMAOS is off where the set inherits `rfaos`.
+pub const RFAOS_INHERITED: &str = "A preset or the project's own settings give this set packing.recipe = rfaos, which is read before a choice of RMAOS. Change it there.";
 
 /// Why a recipe change is off where the one name every first source gives the output is another texture's too (Note PU11).
 const NAME_TAKEN: &str = "A packing recipe change is written under the texture's name without a file extension, and that name also belongs to another texture.";
@@ -615,6 +619,27 @@ impl AppModel {
         self.dropped_fills.clear();
     }
 
+    /// Whether a preset, the user config or the project's own values give the set of `packed_key` the recipe `rfaos`,
+    /// which no edit of its `[files]` entries takes away.
+    pub(super) fn inherits_rfaos(&self, packed_key: &str) -> bool {
+        let Some(set) = self.item(packed_key).and_then(|i| i.set_key.as_deref()) else {
+            return false;
+        };
+        let of_set = (self.items.iter()).filter(|i| i.set_key.as_deref() == Some(set));
+        of_set.filter_map(|i| i.job.as_ref()).any(|j| {
+            let inherited = matches!(
+                j.provenance.get("packing.recipe"),
+                Some(
+                    Provenance::Preset(_)
+                        | Provenance::PresetCategory(..)
+                        | Provenance::UserConfig
+                        | Provenance::ProjectConfig
+                )
+            );
+            inherited && j.profile.packing.recipe == PackRecipe::Rfaos
+        })
+    }
+
     /// Choose `_rmaos` or `_rfaos` for the set that owns the packed output `packed_key`, as one undo step.
     /// `Auto` is not a choice the card offers. A recipe the set cannot build changes nothing and returns the reason: the
     /// fills never move to a key whose output is not planned (final review I2), so the key a note goes on (`to`) is
@@ -629,6 +654,9 @@ impl AppModel {
         }
         if let Some(why) = self.recipe_unbuildable(packed_key, new) {
             return Some(why.to_string());
+        }
+        if new == RecipeKind::Rmaos && self.inherits_rfaos(packed_key) {
+            return Some(RFAOS_INHERITED.to_string());
         }
         let p = self.project.as_ref()?;
         let Switch {

@@ -151,7 +151,9 @@ impl AppModel {
             .into_iter()
             .flatten()
             .any(|s| s.role == RawMap::Rmaos);
-        (item.ends_with(from) && !pre_packed).then(|| (item.clone(), recipe))
+        // An inherited `rfaos` is read before anything written on `_rmaos`: there is nothing to switch.
+        let inherited = || from == "_rfaos" && self.inherits_rfaos(item);
+        (item.ends_with(from) && !pre_packed && !inherited()).then(|| (item.clone(), recipe))
     }
 
     fn edit_subtype_alone(&mut self, label: &str, key: &str, new: Option<Subtype>) {
