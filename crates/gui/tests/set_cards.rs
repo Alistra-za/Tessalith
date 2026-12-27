@@ -3093,3 +3093,30 @@ fn edit_match_waits_for_a_focused_field_and_uses_the_view_after_it() {
         Some("landscape/rock01_alt")
     );
 }
+
+/// A pinned slot that was cleared paints its padlock, as the other boxes of a slot do, and describes it.
+#[test]
+fn a_pinned_cleared_slot_shows_its_padlock() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = no_albedo_pair(d.path());
+    m.set_slot_command("arch/wall", 2, SlotCommand::Clear)
+        .unwrap();
+    let chip = |m: AppModel| {
+        let mut h = harness(m);
+        h.run();
+        let n = on_card_of(&h, "arch/wall", "N, cleared");
+        assert_eq!(n.len(), 1);
+        let (rect, desc) = (n[0].rect(), n[0].accesskit_node().description());
+        let painted = texts_in(&h, rect).iter().any(|(t, _)| t == "\u{1f512}");
+        (painted, desc.unwrap_or_default())
+    };
+    let (painted, desc) = chip(m);
+    assert!(!painted && !desc.contains("pinned"), "premise: {desc:?}");
+    let mut m = no_albedo_pair(&d.path().join("pinned"));
+    m.set_slot_command("arch/wall", 2, SlotCommand::Clear)
+        .unwrap();
+    m.set_slot_lock("arch/wall", 2, true).unwrap();
+    let (painted, desc) = chip(m);
+    assert!(painted, "no padlock");
+    assert!(desc.contains("(slot pinned)"), "{desc:?}");
+}

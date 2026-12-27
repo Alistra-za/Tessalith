@@ -3686,6 +3686,8 @@ fn chip_row<'a>(
                 let letter = letter();
                 // a click-sensed box with the slot menu, so the clear can be undone from the card
                 let r = letter_box_painted(ui, &letter, None, false).interact(egui::Sense::click());
+                let (locked, pgp) = chip_locks(v, Some(k));
+                super::columns::paint_locks(ui, r.rect, locked, pgp);
                 r.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -3695,8 +3697,9 @@ fn chip_row<'a>(
                 });
                 let hover = || {
                     let file = model.item(item).map_or(item, |i| i.name.as_str());
+                    let pinned = if locked { " (slot pinned)" } else { "" };
                     format!(
-                        "{} (cleared): {file}\n{}: cleared, so the JSON leaves this slot empty",
+                        "{} (cleared): {file}\n{}: cleared, so the JSON leaves this slot empty{pinned}",
                         v.slot_text(k),
                         set_slot_label(v, k)
                     )

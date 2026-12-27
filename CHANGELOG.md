@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a pinned slot that was cleared showed no padlock on its set card.
 - Fixed: **Map to target…** said a target mod folder that cannot be read has no plugin. It now says that the folder cannot be read, and why.
 - Fixed: the **Failed** and **On its own** pills of the Textures view could count a packed file that their list does not show.
 - Fixed: on a cubemap the **Filter** row offered filters such as Kaiser that a cubemap never uses, without saying so.
