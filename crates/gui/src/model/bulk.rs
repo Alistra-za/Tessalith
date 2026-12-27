@@ -1666,7 +1666,7 @@ fn verdict_beside(
 /// Note HS8: `job` as the copy's `landed` writes leave it, for judging the field `judged`. Each value is set at its
 /// field's path in the serialised profile (a format pair sets `format` and `color.tag`); one the profile cannot hold is
 /// left out.
-// shortcut: rules are not matched again (a packed map keeps a rule's 1-bit alpha, its alpha policy copied or not). A copied sub-type projects only `subtype`, not the preset values it brings, so
+// shortcut: rules are not matched again. A copied sub-type projects only `subtype`, not the preset values it brings, so
 // Copy defers BC1/BC3 weighting and 1-bit alpha (`TYPE_COPIED`, Notes NF4, NH7). For the Channel verdict only, a rule's
 // 1-bit alpha is taken as off when the copied alpha policy crosses `remove` (Note NP5), so a Channel pick lands inert
 // with ENC-BC1-WEIGHTS-IGNORED (Note NF4) where the rule still matches (one not keyed on alpha, or a `remove` the
@@ -1686,7 +1686,6 @@ fn projected(
     // value, so the clear never skips a cutout field the settled plan allows (Note NP5).
     let removed = |p: AlphaPolicy| p == AlphaPolicy::Remove;
     let rule_may_drop = judged == BC1_WEIGHTING
-        && job.pack.is_none()
         && matches!(
             job.provenance.get("encoder.bc1_alpha"),
             Some(Provenance::Rule(_))

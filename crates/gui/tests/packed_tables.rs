@@ -2508,39 +2508,3 @@ fn a_shader_pick_keeps_a_fixed_roughness_at_each_step() {
     let list = (m.project.as_ref().unwrap()).file_value(&rough, "helper.fills");
     assert_eq!(list, Some(json!(["rmaos.r"])));
 }
-
-/// Copy settings skips a Channel weighted pick on a packed map whose rule keeps a 1-bit alpha, where it would have no
-/// effect (backlog L214).
-#[test]
-fn a_copied_weighting_is_skipped_on_a_packed_map_that_keeps_its_1_bit_alpha() {
-    let rule = "[[rules]]\nmatch = { subtypes = [\"rmaos\"] }\n\
-        overrides = { encoder = { bc1_alpha = true }, alpha = { policy = \"cutout\" } }\n";
-    let d = tempfile::tempdir().unwrap();
-    let mut m = project_as(d.path(), "bc1", rule);
-    for (f, v) in [
-        ("format", json!("bc1")),
-        ("alpha.policy", json!("remove")),
-        ("encoder.bc1_weights", json!("channel")),
-    ] {
-        m.set_field(WALL, f, v);
-        idle(&mut m);
-    }
-    m.apply_copy_settings(
-        WALL,
-        &[ROCK.to_string()],
-        &[
-            "alpha.policy".to_string(),
-            "encoder.bc1_weights".to_string(),
-        ],
-    );
-    let report = m.bulk.report.clone().unwrap();
-    idle(&mut m);
-    let job = m.item(ROCK).and_then(|i| i.job.as_ref()).unwrap();
-    assert!(
-        job.warnings
-            .iter()
-            .all(|w| w.code != Code::EncBc1WeightsIgnored),
-        "{report}"
-    );
-    assert!(!report.contains("Weighting: written to 1 of 1"), "{report}");
-}
