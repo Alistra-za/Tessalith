@@ -206,18 +206,24 @@ struct Caps {
     /// Model paths and alternate textures together: a compressed record can hold millions.
     entries: usize,
     errors: usize,
+    /// Bytes of every EDID, path and shape name kept: one compressed subrecord can be 64 MiB.
+    bytes: usize,
 }
 
 const CAPS: Caps = Caps {
     records: 1_000_000,
     entries: 1_000_000,
     errors: 100,
+    bytes: 128 << 20,
 };
 
-/// What is left of the model and alternate-texture cap, and whether anything was turned away.
+/// What is left of the model and alternate-texture cap and of the string bytes, and whether either turned
+/// anything away.
 pub(crate) struct Room {
     left: usize,
     refused: bool,
+    bytes: usize,
+    bytes_refused: bool,
 }
 
 impl Room {
@@ -226,6 +232,21 @@ impl Room {
         self.left -= usize::from(ok);
         self.refused |= !ok;
         ok
+    }
+
+    /// `s` if its bytes still fit.
+    pub(crate) fn keep(&mut self, s: Option<String>) -> Option<String> {
+        let s = s?;
+        match self.bytes.checked_sub(s.len()) {
+            Some(left) => {
+                self.bytes = left;
+                Some(s)
+            }
+            None => {
+                self.bytes_refused = true;
+                None
+            }
+        }
     }
 }
 
@@ -290,6 +311,8 @@ fn parse_capped(name: &str, b: &[u8], caps: Caps) -> PluginFacts {
         room: Room {
             left: caps.entries,
             refused: false,
+            bytes: caps.bytes,
+            bytes_refused: false,
         },
         records_full: false,
     };
@@ -339,7 +362,7 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
         edid: None,
         payload: Default::default(),
     };
-    let was_cut = f.room.refused;
+    let (was_cut, bytes_were_cut) = (f.room.refused, f.room.bytes_refused);
     if let Err(at) = records::read(&mut rec, &data, &mut f.room) {
         f.fault(format!(
             "offset {p:#x}: {} {formid:08X}: subrecord at +{at:#x} runs past the record",
@@ -350,6 +373,12 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
         let max = f.caps.entries;
         f.fault(format!(
             "offset {p:#x}: more than {max} model paths and alternate textures; the rest are left out"
+        ));
+    }
+    if f.room.bytes_refused && !bytes_were_cut {
+        let max = f.caps.bytes;
+        f.fault(format!(
+            "offset {p:#x}: more than {max} bytes of names and paths; some are left out"
         ));
     }
     f.facts.records.push(rec);
@@ -394,6 +423,7 @@ mod cap_tests {
         records: 3,
         entries: 4,
         errors: 2,
+        bytes: 1000,
     };
 
     fn stat(subs: &[Vec<u8>]) -> Vec<u8> {
@@ -439,6 +469,50 @@ mod cap_tests {
         assert_eq!((entries(&f), f.records.len()), (4, 3));
         assert_eq!(f.errors.len(), 1, "{:?}", f.errors);
         assert!(f.errors[0].contains("more than 4 model"), "{:?}", f.errors);
+    }
+
+    #[test]
+    fn every_kept_string_counts_against_one_byte_cap() {
+        let caps = Caps {
+            records: 100,
+            entries: 100,
+            errors: 10,
+            bytes: 40,
+        };
+        let path = b::zstr("abcdefgh.dds");
+        let kinds: [(&[u8; 4], Vec<Vec<u8>>); 5] = [
+            (b"STAT", vec![b::edid("abcdefghijkl")]),
+            (b"TXST", vec![b::sub(b"TX00", &path)]),
+            (b"STAT", vec![b::sub(b"MODL", &b::zstr("abcdefgh.nif"))]),
+            (b"RACE", vec![b::sub(b"ANAM", &b::zstr("abcdefgh.nif"))]),
+            (
+                b"STAT",
+                vec![
+                    b::sub(b"MODL", &b::zstr("a.nif")),
+                    b::sub(b"MODS", &b::alt(&[("abcdefghijklmnop", 7, 0)])),
+                ],
+            ),
+        ];
+        for (sig, subs) in kinds {
+            let records = vec![b::rec(sig, 1, &subs); 6];
+            let p = b::plugin(0, &[], &[b::top(sig, &records)]);
+            let f = parse_capped("a.esp", &p, caps);
+            let kept: usize = f.records.iter().map(strings).sum();
+            assert!(kept > 0 && kept <= 40, "{sig:?} {subs:?}: {kept}");
+            assert_eq!(f.errors.len(), 1, "{:?}", f.errors);
+            assert!(f.errors[0].contains("more than 40 bytes"), "{:?}", f.errors);
+        }
+    }
+
+    fn strings(r: &Rec) -> usize {
+        let len = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        let slots = r.payload.txst.iter().flat_map(|t| &t.slots);
+        let models = r
+            .payload
+            .models
+            .iter()
+            .map(|m| m.path.len() + m.alt.iter().map(|a| a.shape_name.len()).sum::<usize>());
+        len(&r.edid) + slots.map(len).sum::<usize>() + models.sum::<usize>()
     }
 
     #[test]

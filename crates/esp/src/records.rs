@@ -49,11 +49,11 @@ pub(crate) fn read(rec: &mut Rec, data: &[u8], room: &mut Room) -> Result<(), us
     let p = &mut rec.payload;
     each_sub(data, |sig, d| {
         if &sig == b"EDID" {
-            *edid = zstring(d);
+            *edid = room.keep(zstring(d));
             return;
         }
         match &kind {
-            b"TXST" => txst(p, &sig, d),
+            b"TXST" => txst(p, &sig, d, room),
             b"RACE" => race(p, &sig, d, room),
             b"MATO" if &sig == b"DATA" => {
                 p.mato_flags = (d.len() >= mato::DATA_LEN).then(|| u32_at(d, mato::FLAGS_AT))
@@ -84,10 +84,12 @@ fn model_path(d: &[u8]) -> Option<String> {
 }
 
 /// TXST (xEdit `wbRecord(TXST…)`): TX00..TX07, DODT presence, DNAM itU16 flags.
-fn txst(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
+fn txst(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
     let t = p.txst.get_or_insert_with(Txst::default);
     match sig {
-        [b'T', b'X', b'0', n @ b'0'..=b'7'] => t.slots[usize::from(*n - b'0')] = tex_path(d),
+        [b'T', b'X', b'0', n @ b'0'..=b'7'] => {
+            t.slots[usize::from(*n - b'0')] = room.keep(tex_path(d))
+        }
         b"DODT" => t.decal = true,
         b"DNAM" if d.len() >= 2 => t.flags = u16::from_le_bytes([d[0], d[1]]),
         _ => {}
@@ -97,7 +99,7 @@ fn txst(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
 fn model(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
     for (m, s, slot) in MODELS {
         if sig == &m {
-            if let Some(path) = model_path(d).filter(|_| room.take()) {
+            if let Some(path) = room.keep(model_path(d)).filter(|_| room.take()) {
                 p.models.push(ModelRef {
                     slot,
                     path,
@@ -135,11 +137,16 @@ fn alt_textures(d: &[u8], room: &mut Room) -> Vec<AltTex> {
         }
         let txst = u32_at(d, name_end);
         if txst != 0 {
+            let Some(shape_name) =
+                room.keep(Some(nif::text::lossy(until_nul(&d[p + 4..name_end]))))
+            else {
+                break;
+            };
             if !room.take() {
                 break;
             }
             out.push(AltTex {
-                shape_name: nif::text::lossy(until_nul(&d[p + 4..name_end])),
+                shape_name,
                 txst_local_formid: txst,
                 index: u32_at(d, name_end + 4) as i32,
             });
@@ -160,7 +167,7 @@ fn race(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
     {
         return;
     }
-    if let Some(path) = model_path(d).filter(|_| room.take()) {
+    if let Some(path) = room.keep(model_path(d)).filter(|_| room.take()) {
         p.models.push(ModelRef {
             slot: 0,
             path,
