@@ -24536,3 +24536,177 @@ fn a_newer_edit_file_with_an_unknown_step_says_it_is_newer() {
     let why = EditDoc::from_text(text).unwrap_err();
     assert!(why.contains("newer sdc (version 2)"), "{why}");
 }
+
+/// Q180: a new controller starts flat at the value of the property it drives, for each float variable.
+#[test]
+fn a_new_controller_starts_at_the_value_of_its_variable() {
+    let set = [
+        (0, Some(Field::Refraction), 0.125),
+        // No env map trailer on this shader: the scale the game assumes.
+        (8, None, 1.0),
+        (9, Some(Field::Glossiness), 31.0),
+        (10, Some(Field::SpecularStrength), 2.5),
+        (11, Some(Field::EmissiveMultiple), 3.5),
+        (12, Some(Field::Alpha), 0.75),
+        (20, Some(Field::UvOffset(0)), 0.25),
+        (21, Some(Field::UvScale(0)), 4.0),
+        (22, Some(Field::UvOffset(1)), 0.5),
+        (23, Some(Field::UvScale(1)), 8.0),
+    ];
+    for (var, _, want) in set {
+        let mut m = direct(scenes::emit_scene("BSX", 0x82, true));
+        let s = select(&mut m, "S");
+        // Every variable's field has its own value, so that a swapped one shows.
+        let e = m.edit.as_ref().unwrap();
+        let at = nif::edit::anchor_role(&e.model, Some(s), Role::Shader).unwrap();
+        let p = &e.model.lighting[&e.model.shape(s).unwrap().shader.unwrap()]
+            .lighting
+            .params;
+        let now = |f: Field| match f {
+            Field::Refraction => p.refraction_strength,
+            Field::Glossiness => p.glossiness,
+            Field::SpecularStrength => p.specular_strength,
+            Field::EmissiveMultiple => p.emissive_multiple,
+            Field::Alpha => p.alpha,
+            Field::UvOffset(i) => p.uv_offset[i as usize],
+            Field::UvScale(i) => p.uv_scale[i as usize],
+            f => panic!("{f:?}"),
+        };
+        let edits: Vec<Op> = set
+            .iter()
+            .filter_map(|&(_, f, v)| Some((f?, v)))
+            .map(|(field, v): (Field, f32)| Op::SetField {
+                at: at.clone(),
+                field,
+                value: Value::F32(v.to_bits()),
+                base: Value::F32(now(field).to_bits()),
+            })
+            .collect();
+        m.edit_push(edits, None);
+        let mut h = view(m);
+        h.run_steps(2);
+        tab(&mut h, "Controllers");
+        h.get_by_role_and_label(AkRole::ComboBox, "Add controller variable")
+            .click();
+        h.run_steps(3);
+        let end = format!("({var})");
+        let item = h
+            .query_all_by_role(AkRole::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.ends_with(&end))
+            })
+            .unwrap_or_else(|| panic!("no variable {var}"));
+        item.scroll_to_me();
+        h.run_steps(3);
+        h.query_all_by_role(AkRole::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.ends_with(&end))
+            })
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        h.get_by_label("Add controller to shader property").click();
+        h.run_steps(4);
+        let got = ops(h.state());
+        let Some(Op::AddController {
+            var: added,
+            keys: KeyData::Float(g),
+            ..
+        }) = got.last()
+        else {
+            panic!("{var}: {got:?}")
+        };
+        assert_eq!(*added, Some(var));
+        assert_eq!(
+            g.keys.iter().map(|k| k.value).collect::<Vec<_>>(),
+            [want, want],
+            "variable {var}"
+        );
+    }
+}
+
+/// Q181: each switch of a controller and of the alpha settings flips its own bit of the flags in the file.
+#[test]
+fn every_controller_and_alpha_switch_flips_its_own_bit() {
+    let mut m = direct(ctrl_scene(0x82));
+    let s = select(&mut m, "S");
+    let mut h = view(m);
+    h.set_size(egui::vec2(1400.0, 1800.0));
+    h.run_steps(2);
+    tab(&mut h, "Controllers");
+    let ctrl = |m: &MeshesModel| u32::from(m.edit.as_ref().unwrap().model.ctrls[&2].flags);
+    for (label, bit) in [
+        ("Emissive multiple active", 3),
+        ("Emissive multiple play backwards", 4),
+    ] {
+        let before = ctrl(h.state());
+        h.get_by_role_and_label(AkRole::CheckBox, label).click();
+        h.run_steps(3);
+        assert_eq!(ctrl(h.state()), before ^ (1 << bit), "{label}");
+    }
+    tab(&mut h, "Alpha");
+    h.get_by_label("Add alpha").click();
+    h.run_steps(3);
+    let alpha = |m: &MeshesModel| {
+        let e = m.edit.as_ref().unwrap();
+        let block = e.model.shape(s).unwrap().alpha.unwrap();
+        u32::from(e.model.alphas[&block].alpha.flags)
+    };
+    for (label, bit) in [
+        ("Blend", 0),
+        ("Test", 9),
+        ("No sorter", 13),
+        ("Clone unique", 14),
+        ("Editor threshold", 15),
+    ] {
+        let before = alpha(h.state());
+        h.get_by_role_and_label(AkRole::CheckBox, label).click();
+        h.run_steps(3);
+        assert_eq!(alpha(h.state()), before ^ (1 << bit), "{label}");
+    }
+}
+
+/// Q152: a drag of a tangent handle upwards stores the slope with the sign of its side.
+#[test]
+fn dragging_a_tangent_handle_up_stores_its_slope() {
+    let mut m = direct(scenes::keyed_pair(scenes::Share::No, [1, 2]));
+    select(&mut m, "S");
+    let mut h = view(m);
+    // Tall enough that nothing scrolls under the drag.
+    h.set_size(egui::vec2(1400.0, 1400.0));
+    h.run_steps(2);
+    tab(&mut h, "Controllers");
+    h.run_steps(2);
+    let tangents = |k: &KeyGroup<f32>| {
+        k.keys
+            .iter()
+            .flat_map(|k| [k.backward.unwrap(), k.forward.unwrap()])
+            .collect::<Vec<_>>()
+    };
+    let start = float_keys(h.state(), 3);
+    assert_eq!(tangents(&start), [0.0; 4], "premise");
+    // (handle, its place in `tangents`, the sign an upward drag stores)
+    for (handle, at, sign) in [
+        ("U offset key 1 backward handle", 0, 1.0f32),
+        ("U offset key 2 forward handle", 3, -1.0),
+    ] {
+        let before = tangents(&float_keys(h.state(), 3));
+        let y = |label: &str| h.get_by_label(label).rect().center().y;
+        // The keys are one value unit apart; the axes rescale after a drag.
+        let px = y("U offset key 1") - y("U offset key 2");
+        let c = h.get_by_label(handle).rect().center();
+        drag_from(&mut h, c, 30.0);
+        let now = float_keys(h.state(), 3);
+        for (k, was) in now.keys.iter().zip(&start.keys) {
+            assert_eq!((k.time, k.value), (was.time, was.value), "{handle}");
+        }
+        for (i, (v, was)) in tangents(&now).into_iter().zip(before).enumerate() {
+            let want = if i == at { sign * 3.0 * 30.0 / px } else { was };
+            assert!((v - want).abs() < 0.01, "{handle}: {i} {v} != {want}");
+        }
+    }
+}
