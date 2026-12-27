@@ -3554,6 +3554,99 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
+/// Note RN3: a preset draft that a close would drop is asked about; Enter, Esc and **Keep open** keep it.
+#[test]
+fn a_close_with_an_unsaved_preset_asks_first() {
+    app_data();
+    let m = AppModel::new(Default::default(), None, support::session());
+    let mut h = app_harness::plain_harness(m);
+    let pm = h.state_mut().model.presets_model();
+    pm.new_preset(engine::config::Target::Vanilla);
+    assert!(pm.dirty(), "premise: a new preset is unsaved");
+    for keep in [Some(Key::Enter), Some(Key::Escape), None] {
+        assert_eq!(cancels(&close_pass(&mut h, false)), 1, "{keep:?}: held");
+        h.run_steps(2);
+        h.get_by_label("Preset not saved");
+        match keep {
+            Some(key) => h.key_press(key),
+            None => h.get_by_label("Keep open").click(),
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().model.dialog, None, "{keep:?}");
+        assert!(
+            h.state_mut().model.presets_model().dirty(),
+            "{keep:?}: kept"
+        );
+    }
+    close_pass(&mut h, false);
+    h.run_steps(2);
+    h.get_by_label("Close without saving").click();
+    let asked_again = (0..6).any(|_| {
+        h.run_steps(1);
+        sent(&h, is_close)
+    });
+    assert!(asked_again, "it asks for the close again");
+    assert_eq!(cancels(&close_pass(&mut h, false)), 0, "and closes");
+}
+
+/// Note RN3: a preset that is as it was loaded or saved is not asked about.
+#[test]
+fn a_close_with_an_untouched_preset_asks_nothing() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("mine.toml"),
+        "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.user_presets = Some(d.path().to_path_buf());
+    let mut h = app_harness::plain_harness(m);
+    for id in ["cs-quality", "mine"] {
+        let pm = h.state_mut().model.presets_model();
+        pm.select(id);
+        assert_eq!(pm.id(), id, "premise");
+        assert_eq!(cancels(&close_pass(&mut h, false)), 0, "{id}");
+    }
+}
+
+/// Note RN3: the preset question comes after the project's. **Don't save**, then **Keep open** on the preset: the edits
+/// stay dropped and the plan is the files'.
+#[test]
+fn the_preset_question_comes_after_the_projects() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    support::decide_all(&mut m);
+    m.save().unwrap();
+    m.set_field("landscape/leaf.png", "format", serde_json::json!("rgba8"));
+    support::idle(&mut m);
+    m.presets_model()
+        .new_preset(engine::config::Target::Vanilla);
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    close_without_saving(&mut h, false);
+    let generation = h.state().model.generation();
+    assert_eq!(
+        cancels(&close_pass(&mut h, false)),
+        1,
+        "the preset holds it"
+    );
+    h.run_steps(3);
+    assert_eq!(
+        h.state().model.generation(),
+        generation,
+        "no plan under the question"
+    );
+    h.get_by_label("Keep open").click();
+    h.run_steps(4);
+    support::idle(&mut h.state_mut().model);
+    let m = &h.state().model;
+    assert_eq!(m.dialog, None);
+    assert!(!m.unsaved(), "the edits are dropped");
+    assert_ne!(m.generation(), generation, "planned once the window stays");
+}
+
 /// Closes the window and answers **Don't save**; the frame that asks for the close again is the last one drawn.
 fn close_without_saving(h: &mut app_harness::H, minimized: bool) {
     let cmds = close_pass(h, minimized);

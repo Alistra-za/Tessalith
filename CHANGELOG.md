@@ -237,6 +237,7 @@
 - Fixed: **Duplicate the source for this set** could give the copy a name that `sdc.toml` or `sdc-project.toml` already says something about. The copy then took over settings meant for another file, brought a file back that you had put in no set, or undid the name of a renamed set. It now gets the next free number.
 - Fixed: moving a set that is in a group, but is not its first, to a place outside the group (by dragging or **Move to**) took the whole group there, or left the set at the group's end. Such a move now does nothing; **Move to group** takes a set out.
 - Fixed: in the input name box, a slow or slightly moved press on a suggestion did nothing you could see, but a later Enter, Esc or click elsewhere then renamed the set to that suggestion.
+- Fixed: closing the window dropped a preset you hadn't saved, without a word. Tessalith now asks.
 
 ## 3.6.0
 

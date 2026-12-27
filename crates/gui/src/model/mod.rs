@@ -602,6 +602,8 @@ pub enum Dialog {
     /// [`Self::ExternalChange`] of either project file while an unsaved rename is in both (Note PZ9).
     RenameConflict,
     CloseUnsaved,
+    /// Note RN3: a close would drop the preset draft.
+    PresetUnsaved,
     /// Closing would lose the open NIF edit, which could not be saved (Note KO). `edit` is its `rev`.
     NifUnsaved {
         why: String,
@@ -9095,6 +9097,19 @@ impl AppModel {
         } else {
             true
         }
+    }
+
+    /// Note RN3: the last close question, true when it holds the close. Not part of `request_close`: the app asks about
+    /// the NIF edit after that, and **Close without saving** here drops the draft, so nothing may hold the close later.
+    pub(crate) fn preset_holds_close(&mut self) -> bool {
+        let dirty = self
+            .presets
+            .as_ref()
+            .is_some_and(presets::PresetsModel::dirty);
+        if dirty {
+            self.dialog = Some(Dialog::PresetUnsaved);
+        }
+        dirty
     }
 }
 
