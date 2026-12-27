@@ -187,7 +187,7 @@ pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
 
 /// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
 /// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized;
-/// `unread` is the first folder the run could not read: any file that is there may then be an input it did not see
+/// `unread` is the first folder or file the run could not read: any file that is there may then be an input it did not see
 /// (Note RX3).
 pub fn kept_at(
     src: &Path,
@@ -199,7 +199,10 @@ pub fn kept_at(
     folder_at(dest)?;
     // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
     // exists check, so such an output is never offered `--overwrite` (Note NW6).
-    if std::fs::canonicalize(dest).is_ok_and(|d| inputs.contains(&d)) {
+    // One that can't be looked up counts as there.
+    let there = !matches!(dest.try_exists(), Ok(false));
+    let real = files::resolve(dest);
+    if real.as_ref().is_ok_and(|d| inputs.contains(d)) {
         return Err((
             1,
             format!(
@@ -209,8 +212,7 @@ pub fn kept_at(
             ),
         ));
     }
-    // One that can't be looked up counts as there.
-    if let Some(dir) = unread.filter(|_| !matches!(dest.try_exists(), Ok(false))) {
+    if let Some(dir) = unread.filter(|_| there) {
         return Err((
             1,
             format!(
@@ -222,16 +224,28 @@ pub fn kept_at(
             ),
         ));
     }
+    if let (true, Err(e)) = (there, real) {
+        return Err((
+            1,
+            format!(
+                "{}: the output {} is there already and may be an input of this run, since its real path can't be \
+                 found ({e})",
+                src.display(),
+                dest.display()
+            ),
+        ));
+    }
     Ok((dest.exists() && !overwrite).then(|| existing(dest)))
 }
 
 /// Publish an encoded image at `dest` (spec C4). `first` is what `dest` held before the encode. A file that appeared
 /// since is kept (`AppearedDuringExport`); under `--overwrite` any file seen in `first` is replaced, unless it changed
-/// since. `Ok(None)` means written.
+/// since. With `no_clobber` any file found there is kept, whatever `first` saw. `Ok(None)` means written.
 pub fn write_output(
     dest: &Path,
     bytes: &[u8],
     overwrite: bool,
+    no_clobber: bool,
     first: Observation,
 ) -> Result<Option<NotWritten>, String> {
     if let Some(dir) = dest.parent() {
@@ -239,6 +253,7 @@ pub fn write_output(
     }
     let claim = Claim {
         any: overwrite,
+        no_clobber,
         ..Claim::default()
     };
     match publish::publish(dest, bytes, &claim, Some(first)) {
@@ -420,7 +435,9 @@ fn process(
     let bytes = png_type(info.channels, info.bit_depth)
         .and_then(|ct| encode_png(&samples, work.width, work.height, ct))
         .map_err(|e| (3, format!("{}: {e}", dest.display())))?;
-    if let Some(nw) = write_output(&dest, &bytes, a.overwrite, first).map_err(|e| (3, e))? {
+    if let Some(nw) =
+        write_output(&dest, &bytes, a.overwrite, unread.is_some(), first).map_err(|e| (3, e))?
+    {
         return Ok(Done::Kept(nw));
     }
     let filled = valid.iter().filter(|v| !**v).count();
@@ -472,11 +489,19 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
         )));
     }
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
-    let inputs: HashSet<PathBuf> = found
-        .iter()
-        .chain(a.mask.as_ref())
-        .filter_map(|p| std::fs::canonicalize(p).ok())
-        .collect();
+    let mut inputs = HashSet::new();
+    for p in found.iter().chain(a.mask.as_ref()) {
+        match files::resolve(p) {
+            Ok(real) => {
+                inputs.insert(real);
+            }
+            Err(e) => {
+                err!("{}: {e}", p.display());
+                missed = true;
+                unread.get_or_insert(p.clone());
+            }
+        }
+    }
     let mut code = i32::from(missed);
     let mut kept = vec![];
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
@@ -566,7 +591,7 @@ mod tests {
         let dest = d.path().join("foo_p.png");
         let q = dest.clone();
         let _h = publish::on_before_swap(&dest, move || std::fs::write(&q, b"late").unwrap());
-        let r = write_output(&dest, b"png", false, Observation::Absent).unwrap();
+        let r = write_output(&dest, b"png", false, false, Observation::Absent).unwrap();
         assert_eq!(r.unwrap().reason, NotWrittenReason::AppearedDuringExport);
         assert_eq!(std::fs::read(&dest).unwrap(), b"late");
     }
@@ -1144,6 +1169,70 @@ mod tests {
         assert_eq!(code, 1);
         assert!(out.join("only.png").is_file());
         assert_eq!(std::fs::read(out.join("rock.png")).unwrap(), b"theirs");
+    }
+
+    /// `out\rock.png` is an input or the mask, and can't be resolved when the inputs are gathered, but can be when
+    /// `rock.tga` is written to it. Catches a run that forgets such an input.
+    #[test]
+    fn an_input_or_mask_that_cannot_be_resolved_stops_replacing() {
+        for as_mask in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            inputs(d.path(), &[("src", "rock", "tga"), ("out", "rock", "png")]);
+            let (src, out) = (d.path().join("src"), d.path().join("out"));
+            let theirs = out.join("rock.png");
+            image::GrayImage::from_fn(4, 4, |x, _| image::Luma([x as u8 * 60 + 1]))
+                .save(&theirs)
+                .unwrap();
+            let before = std::fs::read(&theirs).unwrap();
+            files::hook::gone(&theirs, 1);
+            let mut named = vec![src.join("rock.tga")];
+            let mut mask = src.join("rock_matid.png");
+            match as_mask {
+                true => mask = theirs.clone(),
+                false => named.push(theirs.clone()),
+            }
+            let (code, _) = collect(DilateArgs {
+                patterns: named.iter().map(|p| p.to_string_lossy().into()).collect(),
+                recursive: false,
+                mask: Some(mask),
+                out: Some(out),
+                overwrite: true,
+                kind: None,
+            })
+            .unwrap();
+            assert!(std::fs::read(&theirs).unwrap() == before, "mask {as_mask}");
+            assert_eq!(code, 1, "mask {as_mask}");
+        }
+    }
+
+    /// Catches a guard that takes an output it can't resolve for no input.
+    #[test]
+    fn an_output_that_cannot_be_resolved_is_not_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("out").join("foo_p.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"theirs").unwrap();
+        files::hook::gone(&dest, 1);
+        let (code, _) = collect(foo_run(d.path(), true)).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!(code, 1);
+    }
+
+    /// The file turns up after the look whether it is there. Catches `--overwrite` reaching the write of a run that could
+    /// not read a folder.
+    #[test]
+    fn a_file_that_turns_up_once_a_folder_cannot_be_read_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let mut a = foo_run(d.path(), true);
+        let (dest, tex) = (d.path().join("out").join("foo_p.png"), d.path().join("tex"));
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&tex).unwrap();
+        a.patterns.push(tex.to_string_lossy().into_owned());
+        files::hook::CUT.set(Some((tex, 0)));
+        files::hook::turns_up(&dest);
+        let (code, kept) = collect(a).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!((code, kept.len()), (1, 1));
     }
 
     /// Only a file that is surely not there is new. A name this long can't be looked up, which is an error of its own.

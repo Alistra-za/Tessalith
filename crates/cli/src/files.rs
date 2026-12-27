@@ -184,6 +184,13 @@ pub fn expand(
     (walk.root, walk.found, walk.unread)
 }
 
+/// `p` as the file it is, whatever its spelling: how an output is told to be an input.
+pub fn resolve(p: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    hook::resolving(p)?;
+    std::fs::canonicalize(p)
+}
+
 /// The stem that names the output of `src`. One that is not valid Unicode is refused: its lossy text could be another
 /// file's name.
 pub fn stem_of(src: &Path) -> Result<&str, String> {
@@ -228,7 +235,8 @@ pub fn encode_png(
     Ok(out)
 }
 
-/// Test seam: what the walks list on this thread, and a folder whose listing fails after some entries.
+/// Test seam: what the walks list on this thread, a folder whose listing fails after some entries, and what happens as a
+/// path is resolved.
 #[cfg(test)]
 pub mod hook {
     use std::cell::RefCell;
@@ -237,6 +245,34 @@ pub mod hook {
     thread_local! {
         pub static LISTED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
         pub static CUT: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
+        pub static RESOLVING: RefCell<Option<Box<Resolving>>> = const { RefCell::new(None) };
+    }
+
+    type Resolving = dyn FnMut(&Path) -> std::io::Result<()>;
+
+    pub fn resolving(p: &Path) -> std::io::Result<()> {
+        RESOLVING.with_borrow_mut(|r| r.as_mut().map_or(Ok(()), |f| f(p)))
+    }
+
+    /// `path` can't be resolved the first `times`: a share that is gone for a while.
+    pub fn gone(path: &Path, mut times: u32) {
+        let path = path.to_path_buf();
+        RESOLVING.set(Some(Box::new(move |p| {
+            if p != path || times == 0 {
+                return Ok(());
+            }
+            times -= 1;
+            Err(std::io::Error::other("gone"))
+        })));
+    }
+
+    /// Another program writes `path` as it is resolved, just after the look whether it is there.
+    pub fn turns_up(path: &Path) {
+        let path = path.to_path_buf();
+        RESOLVING.set(Some(Box::new(move |p| match p == path {
+            true => std::fs::write(p, b"theirs"),
+            false => Ok(()),
+        })));
     }
 
     pub fn cut(dir: &Path, got: usize) -> std::io::Result<()> {
