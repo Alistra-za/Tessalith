@@ -1106,3 +1106,30 @@ fn the_resets_of_format_and_type_name_their_row() {
         }
     }
 }
+
+/// P56: each Files row's reveal button says which file it shows.
+#[test]
+fn each_files_row_names_its_own_reveal_button() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    export_through(&mut m);
+    idle_long(&mut m);
+    let keys: Vec<String> = m.export.rows.iter().map(|r| r.job_key.clone()).collect();
+    assert!(keys.len() >= 2, "{keys:?}");
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| {
+                let mut st = sdc_gui::ui::drawer::DrawerState::default();
+                sdc_gui::ui::drawer::files_tab(ui, m, &mut st);
+            },
+            m,
+        );
+    h.run();
+    for k in &keys {
+        h.get_by_label(&format!("Show in Explorer: {k}"));
+    }
+}
