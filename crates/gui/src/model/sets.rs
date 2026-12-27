@@ -5130,8 +5130,14 @@ impl AppModel {
             let (sets, _) = engine::group::group_sets_with(&[f], &self.suffix_aliases);
             Some(set_id(self.sets_root.as_deref()?, &sets.first()?.key))
         });
+        // Also: a lone detail or wet map would join the set this file makes, and its saved rename would fail.
         let renamed_to = |e: &SetEntry| {
-            e.renamed_from.is_some() && id.as_ref().is_some_and(|id| same_id(id, &e.id))
+            let (Some(from), Some(id)) = (&e.renamed_from, &id) else {
+                return false;
+            };
+            let stem = from.rsplit('/').next().unwrap_or(from);
+            let tail = member_tail(stem, Tails::Skin, &self.suffix_aliases);
+            same_id(id, &e.id) || !tail.is_empty() && same_id(id, &from[..from.len() - tail.len()])
         };
         // `add_member` would rewrite the line instead of adding the file to the set.
         let removed = |e: &SetEntry| e.remove.iter().any(|f| names_file(f, key));

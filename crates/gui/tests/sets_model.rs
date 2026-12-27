@@ -6802,3 +6802,33 @@ fn a_duplicate_takes_no_output_two_left_out_files_share() {
     assert!(m.item("a/gold-2_n.png").is_some_and(|i| i.job.is_some()));
     assert!(m.item("a/gold_n.png").is_none());
 }
+
+/// Note RU2: `a/gold-2_n` would make a set `a/gold-2` that the lone detail map joins, and its saved rename would fail.
+#[test]
+fn a_duplicate_takes_no_name_that_empties_a_renamed_set() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/iron.png",
+        "a/iron_n.png",
+        "b/gold.png",
+        "a/gold-2_detail.png",
+    ];
+    let toml = "[files.\"a/gold_n.png\"]\nsubtype = \"normal\"\n\
+                [files.\"a/gold-2_detail.png\"]\nsubtype = \"normal\"\n";
+    let mut m = textures_fixture(d.path(), &files, toml);
+    m.edit_docs("rename", None, true, |_, s| {
+        s.rename_set("a/gold-2_detail", "a/tin")
+    });
+    idle(&mut m);
+    assert_eq!(
+        view(&set_views(&m), "a/tin").members,
+        ["a/gold-2_detail.png"],
+        "premise"
+    );
+    let got = duplicate_normal(&mut m, "a/iron_n.png", "b/gold");
+    assert_eq!(got, own_fill("a/gold-3_n.png"));
+    assert_eq!(
+        view(&set_views(&m), "a/tin").members,
+        ["a/gold-2_detail.png"]
+    );
+}
