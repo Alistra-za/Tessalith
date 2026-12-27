@@ -591,12 +591,12 @@ fn a_format_pick_goes_into_the_last_entry_that_holds_the_format_or_its_tag() {
         (
             "format = \"bc7\", resize = \"half\"".to_string(),
             format!("{HDR}, mips = {{ levels = 3 }}"),
-            "format = \"bc7\", color = { tag = \"srgb\" }, mips = { levels = 3 }",
+            "format = \"bc7\", color = { tag = \"srgb\" }, mips = { levels = 3 } }",
         ),
         (
             format!("{HDR}, resize = \"half\""),
             "color = { tag = \"n/a\" }, mips = { levels = 3 }".to_string(),
-            "color = { tag = \"srgb\" }, mips = { levels = 3 } , format = \"bc7\"",
+            "color = { tag = \"srgb\" }, mips = { levels = 3 } , format = \"bc7\"}",
         ),
     ] {
         let text = two_entries(&first, &second, "");
@@ -608,7 +608,7 @@ fn a_format_pick_goes_into_the_last_entry_that_holds_the_format_or_its_tag() {
             json!(["bc7", "srgb"]),
         );
         m.presets_model().save().unwrap();
-        assert_eq!(saved_two(&d), text.replace(&second, saved));
+        assert_eq!(saved_two(&d), text.replace(&format!("{second} }}"), saved));
         let p = d_branch(&mut m).0;
         assert_eq!(json!([p.format, p.color.tag]), json!(["bc7", "srgb"]));
         plan_agrees(&mut m);
