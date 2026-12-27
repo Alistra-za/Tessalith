@@ -58,7 +58,7 @@ pub(crate) struct TomlFile {
     /// The saved text with subsequent automatic decisions applied. Undo compares against it for the title and prompts.
     pub(crate) baseline_text: String,
     /// The other automatic baseline while the undoable fuzz switch is on the history stack.
-    before_switch: Option<String>,
+    pub(crate) before_switch: Option<String>,
     pub(crate) user_dirty: bool,
     pub(crate) error: Option<String>,
     /// Changes with every edit, restore and reload, from one counter for every document (DECISIONS Note Y7).

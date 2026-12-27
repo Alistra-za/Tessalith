@@ -965,6 +965,61 @@ fn a_sidecar_overwrite_asks_about_a_changed_project_file() {
     select_sidecar_rows(&mut m);
 }
 
+/// Note SH8: the row's retry, over a changed `sdc-project.toml` beside an unsaved rename, asks nothing and writes
+/// nothing; the row stays.
+#[test]
+fn a_sidecar_overwrite_waits_beside_an_unsaved_rename_and_a_changed_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.save().unwrap();
+    idle_long(&mut m);
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, b"{not json").unwrap();
+    // A setting the export writes, so that it has a new JSON hash to record.
+    m.edit_docs("level", None, false, |_, s| {
+        s.set_value(
+            "landscape/rock01",
+            "specular_level",
+            Some(serde_json::json!(0.7)),
+        );
+    });
+    idle_long(&mut m);
+    m.save().unwrap();
+    export_through(&mut m);
+    assert!(m.export.running.is_some(), "premise: the export runs");
+    // During the run, or the export saves the rename. The leaf's set holds no setting.
+    assert!(rename_inputs(
+        &mut m,
+        &[("landscape/leaf.png", "landscape/x.png")]
+    ));
+    idle_long(&mut m);
+    select_sidecar_rows(&mut m);
+    let rows = m.export.not_written.len();
+    let root = m.root.clone().unwrap();
+    let toml = root.join("sdc.toml");
+    let ours = std::fs::read(&toml).unwrap();
+    let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+    other.set_value(
+        "landscape/leaf",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    other.save(false).unwrap();
+    let project = root.join("sdc-project.toml");
+    let theirs = std::fs::read(&project).unwrap();
+    m.overwrite_not_written().unwrap();
+    assert_eq!(m.dialog, None);
+    assert!(m.status_line.contains("next Save"), "{}", m.status_line);
+    assert_eq!(m.export.not_written.len(), rows, "the row stays");
+    assert_eq!(
+        std::fs::read(&toml).unwrap(),
+        ours,
+        "sdc.toml is not written"
+    );
+    assert_eq!(std::fs::read(&project).unwrap(), theirs);
+}
+
 /// Note RS1: a record that neither file takes is said not to be recorded and waits on its row. Catches the note that says
 /// `sdc-project.toml` has it, or will have it with the next Save.
 #[test]

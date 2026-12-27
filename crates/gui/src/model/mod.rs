@@ -97,6 +97,10 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Note SH8.
+const SAVED_LATER: &str =
+    "sdc-project.toml changed on disk, so nothing was written; the change is saved with the next Save.";
+
 /// Ruling 3c-13: why "Export without review" changes nothing while a folder's open can be cancelled; the status note
 /// of `set_export_without_review` and the hover of the two controls that draw it.
 pub const EXPORT_WITHOUT_REVIEW_WAIT: &str =
@@ -2538,7 +2542,7 @@ impl AppModel {
             self.status_line = "Export without review is set; it is saved with your other changes at the next Save."
                 .into();
         } else if let Err(e) = d.save(false) {
-            self.save_failed(DocKind::Project, &e);
+            self.auto_save_failed(&e);
         }
         if self
             .take_shown_next_step()
@@ -4045,7 +4049,7 @@ impl AppModel {
                 }
                 // The answer to the dialog, Reload or Overwrite, moves the revision, so the row asks for a new export.
                 Err(_) if d.changed_on_disk() => {
-                    self.save_failed(DocKind::Project, &SaveError::ChangedOnDisk);
+                    self.auto_save_failed(&SaveError::ChangedOnDisk);
                     list.push(row);
                 }
                 Err(e) => {
@@ -5645,15 +5649,19 @@ impl AppModel {
         let Some(d) = self.sets_doc.as_mut() else {
             return false;
         };
-        if let Err(e) = d.save(false) {
-            self.hash_record_failed(&e);
+        match d.save(false) {
+            Ok(()) => false,
+            Err(e) => self.hash_record_failed(&e),
         }
-        false
     }
 
     /// A JSON hash record that did not save (audit item 16): the save question (Overwrite / Reload for a file
     /// changed on disk), unless a dialog is open; an open question must stay, so the error goes to the notes then.
-    fn hash_record_failed(&mut self, e: &SaveError) {
+    /// True when the record was left for the next Save (Note SH8).
+    fn hash_record_failed(&mut self, e: &SaveError) -> bool {
+        if self.waits_for_save(e) {
+            return self.auto_save_failed(e);
+        }
         if self.dialog.is_some() {
             self.export
                 .notes
@@ -5661,6 +5669,33 @@ impl AppModel {
         } else {
             self.save_failed(DocKind::Project, e);
         }
+        false
+    }
+
+    /// Note SH8: a save that comes by itself has no question for both files to ask, as nobody pressed Save.
+    fn waits_for_save(&self, e: &SaveError) -> bool {
+        matches!(e, SaveError::ChangedOnDisk) && !matches!(self.rename_unsaved(), Ok(false))
+    }
+
+    fn drop_saved_later_note(&mut self) {
+        if self.status_note.take_if(|n| *n == SAVED_LATER).is_some() {
+            self.counts_status();
+        }
+    }
+
+    /// A save that came by itself failed: the question for that one file, or, beside an unsaved rename, nothing: the
+    /// value stays an unsaved change for the next Save. True then.
+    pub(super) fn auto_save_failed(&mut self, e: &SaveError) -> bool {
+        if !self.waits_for_save(e) {
+            self.save_failed(DocKind::Project, e);
+            return false;
+        }
+        if let Some(d) = self.sets_doc.as_mut() {
+            d.keep_as_edit();
+        }
+        self.status_note = Some(SAVED_LATER.into());
+        self.status_line = SAVED_LATER.into();
+        true
     }
 
     /// The export ended: do what was asked while it ran (close, or open another folder). True when there was
@@ -8780,6 +8815,7 @@ impl AppModel {
         }
         self.drop_follow_ups();
         self.drop_undo_note();
+        self.drop_saved_later_note();
         self.forget_set_moves();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
@@ -8992,6 +9028,7 @@ impl AppModel {
             wrote = true;
         }
         if wrote {
+            self.drop_saved_later_note();
             self.saved_set_moves();
             self.refresh_banner();
             if user_save {
