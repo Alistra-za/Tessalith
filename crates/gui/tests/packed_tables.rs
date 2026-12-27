@@ -2535,7 +2535,6 @@ fn a_copied_weighting_is_skipped_on_a_packed_map_that_keeps_its_1_bit_alpha() {
     );
     let report = m.bulk.report.clone().unwrap();
     idle(&mut m);
-    assert!(!report.contains("Weighting: written to 1 of 1"), "{report}");
     let job = m.item(ROCK).and_then(|i| i.job.as_ref()).unwrap();
     assert!(
         job.warnings
@@ -2543,4 +2542,5 @@ fn a_copied_weighting_is_skipped_on_a_packed_map_that_keeps_its_1_bit_alpha() {
             .all(|w| w.code != Code::EncBc1WeightsIgnored),
         "{report}"
     );
+    assert!(!report.contains("Weighting: written to 1 of 1"), "{report}");
 }

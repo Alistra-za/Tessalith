@@ -2218,19 +2218,26 @@ fn the_resize_note_counts_only_what_resize_writes() {
     assert!(said.contains("no effect on a cubemap"), "{said}");
 }
 
-/// The bulk Texture type list says how many textures a type reaches where one refuses it, asked once per opening
-/// (backlog L48).
+/// The bulk Texture type list says how many textures a type reaches where a packing recipe can't follow it, on that
+/// type alone, asked once per opening (backlog L48).
 #[test]
 fn the_type_list_counts_the_textures_that_refuse_a_type() {
     use eframe::egui::accesskit::Role;
     let d = tempfile::tempdir().unwrap();
-    let mut h = harness(a_cube_and_a_file_with_no_table(d.path()));
+    // `iron`'s recipe has text that can't be used, so its `_rmaos` can't become the `_rfaos` a skin albedo asks for.
+    let recipe = "[files.\"pbr/iron_rmaos\"]\npacking.recipe = 5\n";
+    let mut m = crate::packed_tables::project(d.path(), recipe);
+    m.click_item("pbr/rock.png", false, false);
+    m.click_item("pbr/iron.png", true, false);
+    let mut h = harness(m);
     h.run();
     let before = h.state().bulk_counts().3;
     h.get_by_role_and_label(Role::ComboBox, "Texture type")
         .click();
     h.run_steps(4);
-    let name = sdc_gui::ui::settings_panel::subtype_label(Subtype::Diffuse);
-    h.get_by_label(&format!("{name} (1 of 2)"));
+    let name = sdc_gui::ui::settings_panel::subtype_label;
+    h.get_by_label(&format!("{} (1 of 2)", name(Subtype::SkinAlbedo)));
+    // Both take this one, so its entry has no count.
+    h.get_by_label(&name(Subtype::Glow));
     assert_eq!(h.state().bulk_counts().3 - before, 1);
 }

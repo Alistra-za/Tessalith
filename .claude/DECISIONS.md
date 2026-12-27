@@ -4827,4 +4827,4 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 
 ## Note SM — the bulk rows wait for a planned type change (backlog batch 9, 2026-12-27)
 
-1. While a selected texture's own Texture type change is planned (`type_wait`), no bulk row, ↺, Effort rung or Copy settings write judged by the landed type reaches it, not the bake rows alone (PU7). Texture type, Format and DDS tag don't wait: the write guard judges them by the type written (IP3). A copy that writes the type itself doesn't wait either.
+1. While a selected texture's own Texture type change is planned (`type_wait`), no bulk row, ↺, Effort rung or Copy settings write judged by the landed type reaches it, not the bake rows alone (PU8). Texture type, Format and DDS tag don't wait: the write guard judges them by the type written (IP3). A copy that writes the type itself doesn't wait either.
