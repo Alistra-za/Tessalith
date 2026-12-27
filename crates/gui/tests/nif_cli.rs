@@ -71,7 +71,7 @@ fn a_mesh_is_read_changed_and_compared() {
     assert!(out.ends_with(change), "{out}");
     let again = b.run(&["set", "in/dör 門.nif", "glossiness=5", "-o", "out"]);
     assert_eq!(again.0, 1, "{again:?}");
-    let kept = "1 file, 1 kept because a file is there (--overwrite replaces it)\n";
+    let kept = "1 file, 1 kept as it was\n";
     assert_eq!(again.2, kept);
 
     let (code, out, _) = b.run(&["info", "meshes/x/a.nif", "--data", "Data"]);

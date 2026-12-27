@@ -658,6 +658,7 @@ fn a_door_opens() {
 #[test]
 fn one_camera_for_all_moments() {
     let (_d, file) = doors(&["Open"], false);
+    let mut leaf = vec![];
     // The leaf is block 4 (`scenes::door`).
     for look_at in [None, Some("Leaf"), Some("#4")] {
         let mut req = clip("Open", &[0.0, 1.0]);
@@ -677,7 +678,9 @@ fn one_camera_for_all_moments() {
         let (_out, alone) = pictures(&file, &req);
         let same = std::fs::read(&alone[0].out).unwrap() == std::fs::read(&rows[0].out).unwrap();
         assert!(same, "{look_at:?}");
+        leaf.push(share(&rows[0].out, RED));
     }
+    assert!(leaf[1] > leaf[0] && leaf[1] == leaf[2], "{leaf:?}");
 }
 
 #[test]
