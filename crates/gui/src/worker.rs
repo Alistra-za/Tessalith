@@ -4,6 +4,7 @@ use crate::model::export::{ExportDetail, RunDetail, RunFailure};
 use crate::model::items::PlanView;
 use crate::model::preview::{dds_preview, dds_thumbnail, Decoded, PreviewOut, SourceOut};
 use engine::api::{BatchRequest, BatchSummary, CancelToken, EngineError, PlanProgress, Stopped};
+use engine::config::Subtype;
 use engine::events::{EngineEvent, EventSink, Reporter, VecSink};
 use engine::policy::{ResolvedJob, SourceStamp};
 use engine::session::{Session, Thumbnail};
@@ -341,10 +342,11 @@ pub fn spawn_export(
         let rep = Reporter::new(Arc::new(sink), engine::events::new_batch_id());
         // The export's token is its own: a re-plan never cancels it, so its skeleton must not replace the edit's.
         match session.export_listed(req, &rep, &cancel) {
-            Ok((summary, lines)) => {
+            Ok((summary, lines, sources)) => {
                 let run = RunDetail::Plain {
                     summary: summary.clone(),
                     lines,
+                    sources,
                 };
                 send_end(tx, run.into(), Ok(summary));
             }
@@ -597,6 +599,7 @@ pub fn spawn_encode(
                             PreviewOut {
                                 note: None,
                                 decoded: Decoded::of(&r),
+                                subtype: Some(job.profile.subtype),
                                 result: r,
                             }
                             .decode_if_cpu_path(),
@@ -613,12 +616,19 @@ pub fn spawn_encode(
     });
 }
 
-/// A DDS input shows only its own bytes: read the file, keep the mips within `max`, decode them.
-pub fn spawn_dds(tx: Sender<WorkerMsg>, path: PathBuf, max: u32, token: u64) {
+/// A DDS input shows only its own bytes: read the file, keep the mips within `max`, decode them. `subtype`: what its
+/// name says it is.
+pub fn spawn_dds(
+    tx: Sender<WorkerMsg>,
+    path: PathBuf,
+    subtype: Option<Subtype>,
+    max: u32,
+    token: u64,
+) {
     spawn_guarded(tx, "preview", move |tx| {
         let result = or_send(
             tx,
-            || dds_preview(&path, max).map(Arc::new),
+            || dds_preview(&path, max).map(|o| Arc::new(PreviewOut { subtype, ..o })),
             |e| WorkerMsg::Encoded {
                 token,
                 result: Err(e),
@@ -911,7 +921,7 @@ mod tests {
         std::fs::write(&blocked.output_root, b"no folder").unwrap();
         let (detail, done) = ended(req, None, false);
         assert_eq!(detail.exit_code(), 0);
-        let Some(RunDetail::Plain { summary, lines }) = detail.run else {
+        let Some(RunDetail::Plain { summary, lines, .. }) = detail.run else {
             panic!("a plain run");
         };
         assert_eq!(Ok(summary), done);

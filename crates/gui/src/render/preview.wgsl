@@ -20,6 +20,8 @@ struct Params {
     tile: u32,
     // 1: the magnifier lens: only the circle inscribed in the rect is drawn.
     lens: u32,
+    // The part of the rect the viewport holds: its offset and size in 0..1 of the rect (`Params::cut_to`).
+    part: vec4<f32>,
 };
 
 @group(0) @binding(0) var tex: texture_2d<f32>;
@@ -37,7 +39,8 @@ fn vs_main(@builtin(vertex_index) i: u32) -> VsOut {
     let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
     var o: VsOut;
     o.pos = vec4<f32>(xy * 2.0 - 1.0, 0.0, 1.0);
-    o.uv = vec2<f32>(xy.x, 1.0 - xy.y) * params.uv_scale + params.uv_offset;
+    let at = vec2<f32>(xy.x, 1.0 - xy.y) * params.part.zw + params.part.xy;
+    o.uv = at * params.uv_scale + params.uv_offset;
     return o;
 }
 
@@ -63,14 +66,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
     var uv = in.uv;
+    // The same rule as `model::view::tile_uv`.
     if (params.tile == 1u) {
-        // The same rule as `model::view::tile_uv`.
         if (any(uv < vec2<f32>(-1.0)) || any(uv >= vec2<f32>(2.0))) {
             return vec4<f32>(0.0, 0.0, 0.0, 0.0);
         }
         uv = fract(uv);
-    }
-    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
+    } else if (any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) {
         return vec4<f32>(0.0, 0.0, 0.0, 0.0);
     }
     var c = textureSampleLevel(tex, samp, uv, params.mip);
@@ -88,7 +90,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
         // A negative value (signed or float data) is 0: x / (1 + x) would turn -2 into +2.
         let e = max(v * params.exposure, vec3<f32>(0.0));
-        c = vec4<f32>(linear_to_srgb(e / (vec3<f32>(1.0) + e)), 1.0);
+        c = vec4<f32>(linear_to_srgb(e / (vec3<f32>(1.0) + e)), c.a);
     }
     var rgb = c.rgb;
     switch params.channel {

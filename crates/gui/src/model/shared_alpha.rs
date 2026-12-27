@@ -127,7 +127,7 @@ pub(super) fn shared_into_regular(
     touched: &BTreeSet<String>,
 ) -> Share {
     let mut chosen = BTreeMap::new();
-    for e in s.entries().iter() {
+    for e in super::sets::first_entries(&s.entries()) {
         if let Some(x) = e.shader {
             chosen.insert(fold_id(&e.id), x);
         }

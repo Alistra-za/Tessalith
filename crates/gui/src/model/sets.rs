@@ -1635,6 +1635,12 @@ thread_local! {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
+    /// Tests: the sets `lent_file` read on this thread to find what a borrow line leads to.
+    pub static LENT_HOPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
     /// Tests: game paths worked out from a job's output on this thread (`projected_slot`).
     pub static SLOT_PATHS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -1793,21 +1799,22 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
         .iter()
         .map(|v| (v.id.clone(), v.slots.clone()))
         .collect();
-    let own = |from: &str| {
-        own_slots
-            .iter()
-            .find(|(id, _)| same_id(m.doc_id(id), from))
-            .map(|(_, s)| s.clone())
-    };
+    let mut own_of: HashMap<String, usize> = HashMap::with_capacity(own_slots.len());
+    for (i, (id, _)) in own_slots.iter().enumerate() {
+        own_of.entry(fold_id(m.doc_id(id))).or_insert(i);
+    }
+    let own =
+        |from: &str, n: u8| (own_of.get(&fold_id(from))).map(|&i| own_in_slot(&own_slots[i].1, n));
     // A borrow names a set as the documents do.
     let lender_borrow = |id: &str, n: u8| {
         let e = &entries[*first_of.get(&fold_id(id))?];
         e.borrow.get(&n).cloned()
     };
     let by_key = ItemsByKey::new(&m.items);
+    let mut lent = Lent::new();
     for v in &mut views {
         if let Some(e) = first_entry(&v.id) {
-            entry_view(m, &by_key, v, e, own, lender_borrow);
+            entry_view(m, &by_key, v, e, &own, &lender_borrow, &mut lent);
         }
     }
     fill_from_records(m, &mut views, &entries, &own_slots);
@@ -2147,39 +2154,69 @@ fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
 }
 
 /// The own file a numbered borrow reads, including the first kind when two kinds share a number.
-fn own_in_slot(slots: BTreeMap<SlotKind, SlotFill>, n: u8) -> Option<(SlotKind, String)> {
-    slots.into_iter().find_map(|(k, f)| match f {
-        SlotFill::Own { item } if k.slot_number() == Some(n) => Some((k, item)),
+fn own_in_slot(slots: &BTreeMap<SlotKind, SlotFill>, n: u8) -> Option<(SlotKind, String)> {
+    slots.iter().find_map(|(k, f)| match f {
+        SlotFill::Own { item } if k.slot_number() == Some(n) => Some((*k, item.clone())),
         _ => None,
     })
 }
 
+/// What `lent_file` answers.
+type LentFile = Result<(SlotKind, String, String), bool>;
+
+/// The answers of `lent_file` during one rebuild of the views, by lender as the line spells it (the owner's id is spelled
+/// as a line does too) and slot.
+type Lent = HashMap<(String, u8), LentFile>;
+
 /// Note NS15: the file set `lender` exports for slot `n`, as (kind, item, the set that owns it): what its own entry
 /// has there. The set follows its own `borrow.slot<n>` line first, and keeps its own file when that line leads to
 /// none (a loop, a gone set, or sets with no file there). So a borrower gets the file its lender's PGPatcher entry
-/// names. `seen` holds the sets already on the walk, the borrower first. `Err(empty)`: `lender` is gone (`!empty`), or
+/// names. `own` gives a set's own file in a slot, `None` for no such set. `Err(empty)`: `lender` is gone (`!empty`), or
 /// exports no file. `shared_alpha::shared_into_regular` walks the same chain and must give the same answer.
 fn lent_file(
+    borrower: &str,
     lender: &str,
     n: u8,
-    own: &impl Fn(&str) -> Option<BTreeMap<SlotKind, SlotFill>>,
+    own: &impl Fn(&str, u8) -> Option<Option<(SlotKind, String)>>,
     lender_borrow: &impl Fn(&str, u8) -> Option<String>,
-    seen: &mut Vec<String>,
-) -> Result<(SlotKind, String, String), bool> {
-    let folded = fold_id(lender);
-    if seen.contains(&folded) {
-        return Err(true);
+    lent: &mut Lent,
+) -> LentFile {
+    let mut seen = HashSet::from([fold_id(borrower)]);
+    let mut walk = vec![];
+    let mut next = Some(lender.to_string());
+    let mut looped = false;
+    let mut hit = Err(true);
+    while let Some(id) = next {
+        if !seen.insert(fold_id(&id)) {
+            looped = true;
+            break;
+        }
+        let key = (id, n);
+        if let Some(known) = lent.get(&key) {
+            hit.clone_from(known);
+            break;
+        }
+        #[cfg(feature = "test-hooks")]
+        LENT_HOPS.with(|c| c.set(c.get() + 1));
+        let Some(file) = own(&key.0, n) else {
+            hit = Err(false);
+            break;
+        };
+        next = lender_borrow(&key.0, n);
+        walk.push((key, file));
     }
-    let src = own(lender).ok_or(false)?;
-    seen.push(folded);
-    if let Some(next) = lender_borrow(lender, n) {
-        if let Ok(hit) = lent_file(&next, n, own, lender_borrow, seen) {
-            return Ok(hit);
+    for (key, file) in walk.into_iter().rev() {
+        if hit.is_err() {
+            hit = file
+                .map(|(kind, item)| (kind, item, key.0.clone()))
+                .ok_or(true);
+        }
+        // A loop ends where its walk began, so another borrower gets another answer.
+        if !looped {
+            lent.insert(key, hit.clone());
         }
     }
-    own_in_slot(src, n)
-        .map(|(kind, item)| (kind, item, lender.to_string()))
-        .ok_or(true)
+    hit
 }
 
 /// The plan's items by the forms a `[files]`-style key matches (Note N2), built when the first line needs it: the first
@@ -2214,15 +2251,16 @@ impl<'a> ItemsByKey<'a> {
     }
 }
 
-/// Entry data: created flag, settings, missing members, borrowed slots. `own` gives a set's own slots by id (`None`
-/// for no such set); `lender_borrow` gives set `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
+/// Entry data: created flag, settings, missing members, borrowed slots. `own` is `lent_file`'s; `lender_borrow` gives set
+/// `id`'s own `borrow.slot<n>` line (Note NS15: a chain is followed).
 fn entry_view(
     m: &AppModel,
     items: &ItemsByKey,
     v: &mut SetView,
     e: &SetEntry,
-    own: impl Fn(&str) -> Option<BTreeMap<SlotKind, SlotFill>>,
-    lender_borrow: impl Fn(&str, u8) -> Option<String>,
+    own: &impl Fn(&str, u8) -> Option<Option<(SlotKind, String)>>,
+    lender_borrow: &impl Fn(&str, u8) -> Option<String>,
+    lent: &mut Lent,
 ) {
     v.created = e.created;
     v.settings = e.settings.clone();
@@ -2255,7 +2293,7 @@ fn entry_view(
         .collect();
     let id = m.doc_id(&v.id);
     for (slot, from) in &e.borrow {
-        let hit = lent_file(from, *slot, &own, &lender_borrow, &mut vec![fold_id(id)]);
+        let hit = lent_file(id, from, *slot, own, lender_borrow, lent);
         match hit {
             Ok((kind, item, owner)) => {
                 let lent = SlotFill::Borrowed { from: owner, item };
@@ -2527,40 +2565,37 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         .filter(|v| scope.contains(&v.key))
         .map(|v| v.id.clone())
         .collect();
-    // A set's own slots by id, from the plan (what `build_views` reads before any borrow).
-    let own = |from: &str| {
+    // From the plan, as `build_views` reads them before any borrow.
+    let own = |from: &str, n: u8| {
         let v = views.iter().find(|v| same_id(&v.id, from))?;
-        Some(set_of(&v.key).map_or_else(BTreeMap::new, |s| base_view(m, &root, s).slots))
+        Some(set_of(&v.key).and_then(|s| own_in_slot(&own_fills(m, &s.members), n)))
     };
     let lender_borrow =
         |id: &str, n: u8| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
     // Note JN1: a chain's far end reads the scope set's files too, so every hop is rebuilt (pinned by
     // fast_replan::views_after_a_partial_equal_a_fresh_build).
-    let mut borrowers: Vec<&str> = scope_ids.iter().map(String::as_str).collect();
-    loop {
-        let more: Vec<&str> = entries
-            .iter()
-            .filter(|e| !borrowers.iter().any(|b| same_id(b, &e.id)))
-            .filter(|e| {
-                e.borrow
-                    .values()
-                    .any(|f| borrowers.iter().any(|b| same_id(b, f)))
-            })
-            .map(|e| e.id.as_str())
-            .collect();
-        if more.is_empty() {
-            break;
+    let mut lends_to: HashMap<String, Vec<String>> = HashMap::new();
+    for e in entries.iter() {
+        for lender in e.borrow.values() {
+            let to = lends_to.entry(fold_id(lender)).or_default();
+            to.push(fold_id(&e.id));
         }
-        borrowers.extend(more);
+    }
+    let mut next: Vec<String> = scope_ids.iter().map(|id| fold_id(id)).collect();
+    let mut rebuild: HashSet<String> = HashSet::new();
+    while let Some(id) = next.pop() {
+        next.extend(lends_to.remove(&id).unwrap_or_default());
+        rebuild.insert(id);
     }
     let affected: Vec<usize> = (0..views.len())
         .filter(|&i| {
             let v = &views[i];
-            scope.contains(&v.key) || borrowers.iter().any(|b| same_id(b, &v.id))
+            scope.contains(&v.key) || rebuild.contains(&fold_id(&v.id))
         })
         .collect();
     let mut rebuilt = vec![];
     let by_key = ItemsByKey::new(&m.items);
+    let mut lent = Lent::new();
     for &i in &affected {
         let old = &views[i];
         let mut v = match set_of(&old.key) {
@@ -2568,7 +2603,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             None => SetView::new(old.key.clone(), old.id.clone(), vec![]),
         };
         if let Some(e) = entry_of(&entries, &v.id) {
-            entry_view(m, &by_key, &mut v, e, own, lender_borrow);
+            entry_view(m, &by_key, &mut v, e, &own, &lender_borrow, &mut lent);
         }
         finish_view(m, &mut v);
         v.short.clone_from(&old.short);
@@ -2850,7 +2885,7 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
         .flatten();
     // Ruling 3b-F21: the folders once per pass, not per member (`export_rel_in`).
     let mut prefix = None;
-    for e in entries.iter() {
+    for e in first_entries(&entries) {
         let Some(name) = e.output_name.as_deref() else {
             continue;
         };
@@ -2886,6 +2921,24 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
     out
 }
 
+/// The file `key` of the folder `root`, with the output that mirrors its name below `out_root`.
+fn mirrored(root: &Path, out_root: &Path, key: &str, dds: bool) -> engine::discover::InputFile {
+    use engine::discover::InputKind;
+    let rel = PathBuf::from(key);
+    engine::discover::InputFile {
+        path: root.join(&rel),
+        output: out_root.join(&rel).with_extension("dds"),
+        game_path: String::new(),
+        rel,
+        kind: if dds {
+            InputKind::Dds
+        } else {
+            InputKind::Image
+        },
+        real_rel: None,
+    }
+}
+
 /// Note HG: the default output key (`/`, lower case, relative to the export root) of every file when no output path
 /// is sent for it, from what is true now and as the engine accepts it: one `apply_read_as` over all the project's
 /// files with the project's `[inputs]` (so a refused alias leaves its file as it is, as in the plan), then
@@ -2901,26 +2954,14 @@ pub struct DefaultOutputs<'a> {
 impl<'a> DefaultOutputs<'a> {
     /// `None` without a root.
     pub fn new(m: &'a AppModel) -> Option<Self> {
-        use engine::discover::{apply_read_as, canonicalise_outputs, InputFile, InputKind};
+        use engine::discover::{apply_read_as, canonicalise_outputs, InputFile};
         let (root, out_root) = (m.root.as_deref()?, m.sets_root.as_deref()?);
         let (keys, mut list): (Vec<&str>, Vec<InputFile>) = m
             .items
             .iter()
             .filter(|i| i.kind != ItemKind::Packed)
             .map(|i| {
-                let rel = PathBuf::from(&i.key);
-                let f = InputFile {
-                    path: root.join(&rel),
-                    output: out_root.join(&rel).with_extension("dds"),
-                    game_path: String::new(),
-                    rel,
-                    kind: if i.kind == ItemKind::Dds {
-                        InputKind::Dds
-                    } else {
-                        InputKind::Image
-                    },
-                    real_rel: None,
-                };
+                let f = mirrored(root, out_root, &i.key, i.kind == ItemKind::Dds);
                 (i.key.as_str(), f)
             })
             .unzip();
@@ -2958,7 +2999,8 @@ impl<'a> DefaultOutputs<'a> {
             let first = self
                 .files
                 .get(first.to_string_lossy().replace('\\', "/").as_str())?;
-            // Note HS2: a joined helper's output is named after the set's member it stands in for.
+            // Note HS2: a joined helper's output is named after the set's member it stands in for, in the folder of the
+            // first source, where the engine writes it without a name (Note RU4).
             let stem = files_stem(job, pk.kind).to_lowercase();
             let named = |f: &&engine::discover::InputFile| {
                 virtual_stem(&f.rel, pk.kind).to_lowercase() == stem
@@ -2967,7 +3009,8 @@ impl<'a> DefaultOutputs<'a> {
                 .filter(named)
                 .or_else(|| members.iter().filter_map(|k| self.files.get(k)).find(named))
                 .unwrap_or(first);
-            virtual_input(anchor, pk.kind).output
+            let name = virtual_input(anchor, pk.kind).output;
+            (virtual_input(first, pk.kind).output).with_file_name(name.file_name()?)
         } else {
             self.files.get(&item.key)?.output.clone()
         })
@@ -3148,11 +3191,16 @@ pub fn borrowed_normals(m: &AppModel) -> (BTreeMap<String, String>, BTreeMap<Str
     (owners, inputs)
 }
 
+/// The entries whose settings count: the first of each id, which the cards show and the edits write (`entry_of`).
+pub(super) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
+    let mut seen = HashSet::new();
+    entries.iter().filter(move |e| seen.insert(fold_id(&e.id)))
+}
+
 /// Entry id → the saved shader choice (M6, `BatchRequest::set_shaders`).
 pub fn set_shaders(m: &AppModel) -> BTreeMap<String, Shader> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    let mut out: BTreeMap<String, Shader> = entries
-        .iter()
+    let mut out: BTreeMap<String, Shader> = first_entries(&entries)
         .filter_map(|e| Some((e.id.clone(), e.shader?)))
         .collect();
     // Note HG (R7): a set with no colour map, mapped to a record whose colour a skin set writes, is skin too. A
@@ -4072,7 +4120,7 @@ impl AppModel {
             .iter()
             .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
             .and_then(|(k, _)| k.slot_number())?;
-        let (_, first) = own_in_slot(own, n)?;
+        let (_, first) = own_in_slot(&own, n)?;
         (first == item).then_some((v, n))
     }
 
@@ -4286,10 +4334,57 @@ impl AppModel {
     /// slot number `n`: the sets sharing that slot from `v` read the file through that line, so dropping it passes
     /// them on there. `None` when `v` owns a file in that slot number or has no such line.
     fn passed_on(&self, v: &SetView, n: u8) -> Option<String> {
-        if self.own_slot_numbers(v).contains(&n) {
-            return None;
-        }
-        self.borrow_line(&v.id, n)
+        let owns = if self.plan_failed {
+            self.owns_by_documents(v, n)
+        } else {
+            self.own_slot_numbers(v).contains(&n)
+        };
+        (!owns).then(|| self.borrow_line(&v.id, n)).flatten()
+    }
+
+    /// `own_slot_numbers` after a failed plan: `line_wait` lets a Clear through then, and the sets of the last plan can be
+    /// older than the documents.
+    // shortcut: a file whose type changed since that plan counts with its old slot; upgrade if a plan that fails after a
+    // type change turns up.
+    fn owns_by_documents(&self, v: &SetView, n: u8) -> bool {
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return false;
+        };
+        let (now, entries) = (membership_edits(Some(doc)), doc.entries());
+        // The edit that decides a file's set is the last one that names it.
+        let said = |edits: &[SetEdit], k: &str| {
+            let names = |e: &&SetEdit| match e {
+                SetEdit::Move { file, .. } | SetEdit::Remove { file } | SetEdit::NoSet { file } => {
+                    path_key_matches(file, k)
+                }
+                _ => false,
+            };
+            edits.iter().rfind(names).cloned()
+        };
+        let entry = entry_of(&entries, &v.id);
+        let own_name = entry.and_then(|e| e.renamed_from.as_ref()).unwrap_or(&v.id);
+        let automatic = |i: &TextureItem| {
+            let read = read_name(self, i);
+            let bare = super::input_name::no_ext(&read);
+            let stem = bare.rsplit('/').next().unwrap_or(bare);
+            let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
+            same_id(&bare[..bare.len() - tail.len()], own_name)
+        };
+        let in_set = |i: &TextureItem| match said(&now, &i.key) {
+            e if e == said(&self.landed_membership, &i.key) => v.members.contains(&i.key),
+            Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
+            Some(_) => false,
+            None => automatic(i),
+        };
+        (self.items.iter())
+            .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
+            .any(|i| {
+                if i.kind == ItemKind::Packed {
+                    v.members.contains(&i.key)
+                } else {
+                    in_set(i)
+                }
+            })
     }
 
     /// The set that set `id`'s own share line for slot `n` names.
@@ -4851,6 +4946,7 @@ impl AppModel {
         match choice {
             DropChoice::Move => {
                 let it = item.to_string();
+                let kept = self.keeps_slot(target, slot, existing.as_ref(), item);
                 let label = if existing.is_some() {
                     "Replace in"
                 } else {
@@ -4866,6 +4962,7 @@ impl AppModel {
                         s.retarget_slot_borrows(l, *n, &id);
                     }
                 });
+                self.note_kept(kept);
                 Ok(())
             }
             DropChoice::Share => {
@@ -4881,7 +4978,41 @@ impl AppModel {
                 });
                 Ok(())
             }
-            DropChoice::Duplicate => self.duplicate_into(item, &id, slot, existing),
+            DropChoice::Duplicate => {
+                let copy = self.duplicate_into(item, &id, slot, existing.clone())?;
+                self.note_kept(self.keeps_slot(target, slot, existing.as_ref(), &copy));
+                Ok(())
+            }
+        }
+    }
+
+    /// Note RU3: after a Replace that empties `slot` of `existing` and brings `new` in, the message naming the other file
+    /// of `target` that fills the slot, as the first of its kind by key does (`own_fills`). `None` when that is `new`.
+    fn keeps_slot(
+        &self,
+        target: &SetView,
+        slot: Option<SlotKind>,
+        existing: Option<&SlotFill>,
+        new: &str,
+    ) -> Option<String> {
+        let (slot, existing) = (slot?, existing?);
+        let left = match existing {
+            SlotFill::Own { item } => Some(item),
+            _ => None,
+        };
+        let kept = (target.members.iter())
+            .filter(|k| Some(*k) != left && k.as_str() < new && !self.is_no_set(k))
+            .find(|k| self.item(k).and_then(slot_of) == Some(slot))?;
+        Some(format!(
+            "{kept} still fills the {} slot of {}, not {new}. Take it out of the set to use the new file.",
+            target.slot_label(slot),
+            target.id
+        ))
+    }
+
+    fn note_kept(&mut self, kept: Option<String>) {
+        if let Some(text) = kept {
+            self.messages.notify(super::messages::Severity::Info, text);
         }
     }
 
@@ -4920,93 +5051,215 @@ impl AppModel {
         Ok(id)
     }
 
+    /// Note RU1: the `[files]` type a copy of `item` gets in the same step, where its name alone doesn't give it: a type
+    /// from `[files]` that Tessalith didn't write itself; a rule's, which goes by the source's name; and that of a joined map
+    /// (`_wet`, `_detail_n`, `_noise`), which the engine doesn't read as one in every set. `None` for any other, which the recorder
+    /// types with the copy's own set (Note RH3), and for a texture that still asks for its type.
+    fn copied_type(&self, item: &str, joined: bool) -> Option<Value> {
+        use engine::policy::{JobStatus, Need};
+        use engine::presets::Provenance;
+        let job = self.item(item)?.job.as_ref()?;
+        if matches!(&job.status, JobStatus::Unresolved { needs, .. } if needs.contains(&Need::Subtype))
+        {
+            return None;
+        }
+        let resolved = || Some(serde_json::json!(job.profile.subtype));
+        match job.provenance.get("subtype") {
+            Some(Provenance::Rule(_)) => resolved(),
+            // The word as it is written: a chosen skin set reads a written `diffuse` as its own type.
+            Some(Provenance::ProjectFile) if joined || !self.wrote_type(item) => {
+                self.project.as_ref()?.effective_value(item, "subtype")
+            }
+            _ => joined.then(resolved).flatten(),
+        }
+    }
+
+    /// Whether Tessalith wrote the `[files]` type of `item`, and nobody changed it since: the recorder, a shader pick or a
+    /// step that follows one.
+    fn wrote_type(&self, item: &str) -> bool {
+        let Some(s) = self.sets_doc.as_ref() else {
+            return false;
+        };
+        let set = self.set_of_item(item);
+        let shader = set.as_ref().and_then(|v| Some(v.shader.as_ref()?.shader));
+        let (_, stale) = set.map(|v| self.stale_claims(&v.id)).unwrap_or_default();
+        let held = self.own_type(item);
+        self.untouched_subtype(item, shader)
+            || (s.auto_pbr_has(item) && !stale.iter().any(|k| k == item))
+            || s.auto_skin().get(item).is_some_and(|r| Some(r.now) == held)
+            || held.is_some_and(|st| {
+                let word = serde_json::json!(st);
+                s.auto_normal_word(item)
+                    .is_some_and(|w| word.as_str() == Some(w))
+            })
+    }
+
+    /// An image `key` as the engine reads it by its name alone.
+    fn by_name(&self, key: &str) -> Option<engine::discover::InputFile> {
+        let (root, out_root) = (self.root.as_deref()?, self.sets_root.as_deref()?);
+        let mut f = [mirrored(root, out_root, key, false)];
+        f[0].game_path = engine::discover::game_path(&f[0].path, &f[0].rel);
+        engine::discover::canonicalise_outputs(&mut f, &self.suffix_aliases);
+        f.into_iter().next()
+    }
+
+    /// The key of the output the file `key` writes by its name alone, as `job_key` spells it.
+    fn mirror_key(&self, key: &str) -> Option<String> {
+        let out_root = self.sets_root.as_deref()?;
+        Some(engine::manifest::output_key(
+            out_root,
+            &self.by_name(key)?.output,
+        ))
+    }
+
+    /// Note RU2: whether a new file may have the name `key`. Another file must not have it or write its output (`taken`),
+    /// and neither document may say anything about it: no `[files]` or `no_set` key names it, `[inputs]` has it on
+    /// neither side, and no saved rename gives its set's id to another set (the engine refuses that rename).
+    fn name_is_free(&self, root: &Path, key: &str, taken: &HashSet<String>) -> bool {
+        let bare = |p: &str| super::rename::lower(super::input_name::no_ext(p));
+        let aliased = |(k, a): (&String, &engine::presets::ReadAs)| {
+            path_key_matches(k, key) || bare(&a.path) == bare(key)
+        };
+        let spoken_for = self.project.as_ref().is_some_and(|p| {
+            !p.matching_file_keys(key).is_empty() || p.read_as_all().iter().any(aliased)
+        });
+        let id = self.by_name(key).and_then(|f| {
+            let (sets, _) = engine::group::group_sets_with(&[f], &self.suffix_aliases);
+            Some(set_id(self.sets_root.as_deref()?, &sets.first()?.key))
+        });
+        let renamed_to = |e: &SetEntry| {
+            e.renamed_from.is_some() && id.as_ref().is_some_and(|id| same_id(id, &e.id))
+        };
+        let doc = self.sets_doc.as_ref();
+        !root.join(key).exists()
+            && !self.mirror_key(key).is_some_and(|o| taken.contains(&o))
+            && !spoken_for
+            && !self.is_no_set(key)
+            && !doc.is_some_and(|d| d.entries().iter().any(renamed_to))
+    }
+
+    /// Note RU2: the outputs a new file must not write: each file's own, in the last plan and by its name, also when the
+    /// file failed (the engine counts it as a duplicate all the same). A file in no set, `leaving` (it goes to no set in
+    /// the same step) and a DDS that isn't converted write none.
+    fn outputs_taken(&self, leaving: Option<&str>) -> HashSet<String> {
+        let named = DefaultOutputs::new(self);
+        let writers = (self.items.iter())
+            .filter(|i| writes_own_output(i) || matches!(i.status, ItemStatus::Failed(_)))
+            .filter(|i| Some(i.key.as_str()) != leaving && !self.is_no_set(&i.key));
+        let mut taken: HashSet<String> = writers
+            .flat_map(|i| {
+                let mirror = (i.kind != ItemKind::Packed)
+                    .then(|| named.as_ref()?.key(i, &[]))
+                    .flatten();
+                [Some(i.job_key.clone()), mirror]
+            })
+            .flatten()
+            .collect();
+        // Copies made since the last plan.
+        let made = (self.history.undo.iter()).filter_map(|s| s.created_file.as_ref());
+        let new = made.filter(|c| self.item(&c.key).is_none());
+        taken.extend(new.filter_map(|c| self.mirror_key(&c.key)));
+        taken
+    }
     /// Copy `item`'s source next to it under set `set`'s base name and move the copy in (spec §3.4); `existing`
-    /// first leaves `slot` (a replace).
+    /// first leaves `slot` (a replace). The copy is the kind of map its source is (Note RU1). Returns its key.
     fn duplicate_into(
         &mut self,
         item: &str,
         set: &str,
         slot: Option<SlotKind>,
         existing: Option<SlotFill>,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
         if self.is_packed(item) {
             return Err(PACKED_DUPLICATE.into());
         }
-        let src = self
-            .item(item)
-            .map(|i| i.input.clone())
-            .ok_or("no such texture")?;
+        let source = self.item(item).ok_or("no such texture")?;
+        // The name it is read as says what it is, the one on disk may not.
+        let read = read_name(self, source);
+        let src = source.input.clone();
         let root = self.root.clone().ok_or("no folder open")?;
-        let stem = src
+        // The slots whose names count only in the sets of some shaders.
+        let joined = matches!(
+            slot,
+            Some(
+                SlotKind::SkinWet
+                    | SlotKind::SkinDetail
+                    | SlotKind::DetailNormal
+                    | SlotKind::ProjectedNoise
+            )
+        );
+        let typed = self.copied_type(item, joined);
+        // A DDS that isn't converted fills no slot.
+        let reencode = self.item(item).is_some_and(|i| i.job.is_some()) && self.reencode_on(item);
+        let stem = Path::new(&read)
             .file_stem()
             .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+            .to_string_lossy();
         let ext = src
             .extension()
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_default();
-        // `base_of` returns a prefix of `stem`, so the cut is on a char boundary.
-        let tail = stem[base_of(&stem).len()..].to_string(); // e.g. "_roughness"
+        let tails = if joined { Tails::Skin } else { Tails::Plain };
+        let tail = member_tail(&stem, tails, &self.suffix_aliases).to_string(); // e.g. "_roughness"
         let set_base = set.rsplit('/').next().unwrap_or(set).to_string();
         let dir = src
             .parent()
             .ok_or("the source has no folder")?
             .to_path_buf();
-        let name = |b: &str| dir.join(format!("{b}{tail}.{ext}"));
-        // #39: a name another file is read as (its alias) is taken too, as in the rename dialog.
-        let aliases: BTreeSet<String> = self
-            .project
-            .as_ref()
-            .map(|p| {
-                self.items
-                    .iter()
-                    .filter_map(|i| p.read_as(&i.key))
-                    .map(|a| a.replace('\\', "/").to_lowercase())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let aliased = |p: &Path| {
-            p.strip_prefix(&root).is_ok_and(|r| {
-                aliases.contains(&r.to_string_lossy().replace('\\', "/").to_lowercase())
-            })
+        let inside = dir
+            .strip_prefix(&root)
+            .map_err(|_| "the copy would be outside the folder".to_string())?;
+        let taken = self.outputs_taken(match &existing {
+            Some(SlotFill::Own { item }) => Some(item),
+            _ => None,
+        });
+        let name = |b: &str| {
+            let rel = inside.join(format!("{b}{tail}.{ext}"));
+            rel.to_string_lossy().replace('\\', "/")
         };
-        let mut dst = name(&set_base);
+        let mut key = name(&set_base);
         let mut n = 2;
-        while dst.exists() || aliased(&dst) {
-            dst = name(&format!("{set_base}-{n}"));
+        while !self.name_is_free(&root, &key, &taken) {
+            key = name(&format!("{set_base}-{n}"));
             n += 1;
         }
-        let key = dst
-            .strip_prefix(&root)
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .map_err(|_| "the copy would be outside the folder".to_string())?;
+        let dst = dir.join(Path::new(&key).file_name().unwrap_or_default());
         let sha256 = std::fs::File::open(&src)
             .and_then(|input| super::write_copy(input, &dst))
             .map_err(|e| format!("could not copy {}: {e}", src.display()))?;
         let id = set.to_string();
-        let before = self.sets_doc.as_ref().map(|d| d.text());
+        let pushes = self.history.pushes;
         let member = key.clone();
-        self.edit_docs(&format!("Duplicate into {id}"), None, true, move |_, s| {
+        self.edit_docs(&format!("Duplicate into {id}"), None, true, move |p, s| {
             clear_slot(s, &id, slot, &existing);
             s.add_member(&id, &member);
+            if let Some(v) = &typed {
+                p.set_file_value(&member, "subtype", v);
+            }
+            if reencode {
+                p.set_file_value(
+                    &member,
+                    engine::overrides::REENCODE_FIELD,
+                    &Value::Bool(true),
+                );
+            }
         });
-        // A changed document means `edit_docs` pushed a new step (no merge key): that step, and only it, carries
-        // the file.
-        let recorded = self.sets_doc.as_ref().map(|d| d.text()) != before;
+        // The step `edit_docs` pushed (it has no merge key), and only it, carries the file. It can change the project
+        // file alone: a set can list the copy's name already.
+        let recorded = self.history.pushes != pushes;
         match self.history.undo.last_mut().filter(|_| recorded) {
             Some(last) => {
                 last.created_file = Some(CreatedFile {
                     path: dst,
                     source: src,
                     sha256,
-                    key,
+                    key: key.clone(),
                     auto: Default::default(),
                 });
-                Ok(())
+                Ok(key)
             }
             None => {
                 let note = discard_copy(&dst, &sha256);
@@ -5834,8 +6087,7 @@ impl AppModel {
         });
         // Asked also where the type stays: the pick can still have an entry to write.
         let unstored = || {
-            let key = sets.record_blocked(record?)?;
-            let place = format!("project.{key}");
+            let place = sets.record_blocked(item, record?)?;
             Some(super::file_tables::unusable_in(&place, "sdc-project.toml"))
         };
         let fuzz = || v.members.iter().any(|k| self.fuzz_file(k));
@@ -5904,6 +6156,18 @@ impl AppModel {
     /// Several keys of one set as one undo step and one plan (the Subsurface selector writes two). One key keeps
     /// `set_json_value`'s merge with the edit before it.
     pub fn set_json_values(&mut self, set: &str, edits: Vec<(String, Option<Value>)>) {
+        self.set_and_fill(set, edits, vec![]);
+    }
+
+    /// `set_json_values`, with the companion values `fills` in the same step.
+    fn set_and_fill(
+        &mut self,
+        set: &str,
+        mut edits: Vec<(String, Option<Value>)>,
+        fills: Vec<(String, Option<Value>)>,
+    ) {
+        let own = edits.len();
+        edits.extend(fills);
         if let [(k, v)] = edits.as_slice() {
             return self.set_json_value(set, k, v.clone());
         }
@@ -5932,8 +6196,8 @@ impl AppModel {
             }
         }
         self.batch_edit(&label, |m| {
-            for (k, v) in edits {
-                m.set_json_value(set, &k, v);
+            for (i, (k, v)) in edits.into_iter().enumerate() {
+                m.write_json_value(set, &k, v, i >= own);
             }
         });
     }
@@ -5942,7 +6206,8 @@ impl AppModel {
     /// them, plus the companion values a switch turned on brings (`pgp::settings::enable_fills`): the same undo step.
     /// Only a companion that is unset or zero in the set is filled. Paste, undo and Problems fixes call
     /// `set_json_value(s)` and write only what they hold.
-    pub fn set_json_from_control(&mut self, set: &str, mut edits: Vec<(String, Option<Value>)>) {
+    pub fn set_json_from_control(&mut self, set: &str, edits: Vec<(String, Option<Value>)>) {
+        let mut fills = vec![];
         // The card calls this every frame, mostly with no edit: look the set up only for a switch turned on.
         let switched_on = edits.iter().any(|(_, v)| *v == Some(Value::Bool(true)));
         if let Some(v) = switched_on.then(|| self.view_of(set)).flatten() {
@@ -5964,10 +6229,9 @@ impl AppModel {
                         .filter(|k| !doc.fillable(&v.id, k)),
                 );
             }
-            let fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
-            edits.extend(fills);
+            fills = crate::pgp::settings::enable_fills(&edits, &v.settings, &unreadable);
         }
-        self.set_json_values(set, edits);
+        self.set_and_fill(set, edits, fills);
     }
 
     /// Note FN5: turn feature `f` of set `set` off as a step of its own, named for what it does, so one undo brings the
@@ -6069,6 +6333,11 @@ impl AppModel {
     /// A JSON value of set `set`. Material values do not plan; match fields do (P7). A game slot's command goes by the
     /// one rule for it (`write_slot`, Note RG4); what the rule refuses changes nothing, with the reason in Messages.
     pub fn set_json_value(&mut self, set: &str, key: &str, v: Option<Value>) {
+        self.write_json_value(set, key, v, false);
+    }
+
+    /// `set_json_value`; with `fill`, for a companion value a tick brings along (`SetsDoc::fill_value`).
+    fn write_json_value(&mut self, set: &str, key: &str, v: Option<Value>, fill: bool) {
         if !self.sets_editable() {
             return;
         }
@@ -6097,7 +6366,11 @@ impl AppModel {
         }
         let (set, k) = (set.to_string(), key.to_string());
         self.edit_docs(&format!("Change {key}"), merge, replan, move |_, d| {
-            d.set_value(&set, &k, v)
+            if fill {
+                d.fill_value(&set, &k, v)
+            } else {
+                d.set_value(&set, &k, v)
+            }
         });
     }
 
@@ -6277,6 +6550,9 @@ impl AppModel {
         if moves.is_empty() {
             return Err("nothing to fill".into());
         }
+        let kept: Vec<_> = (moves.iter())
+            .map(|(item, slot, old, _)| self.keeps_slot(&v, Some(*slot), old.as_ref(), item))
+            .collect();
         let (id, n) = (v.id, moves.len());
         self.edit_docs(&format!("Fill {id} from names"), None, true, move |_, s| {
             for (item, slot, existing, lent) in &moves {
@@ -6289,6 +6565,9 @@ impl AppModel {
                 }
             }
         });
+        for text in kept {
+            self.note_kept(text);
+        }
         Ok(n)
     }
 }
@@ -6453,10 +6732,9 @@ pub(crate) fn item_output_key_in(
     Some(OutputKey::Packed { set, suffix })
 }
 
-/// Remove the copy a Duplicate wrote when no undo step will own it, only while it still has the bytes written
-/// (`remove_if`). The text says where a file that stays is, or `None` when there is nothing to tell: it is gone, or
-/// was never there.
-fn discard_copy(dst: &Path, sha256: &str) -> Option<String> {
+/// Remove the copy a Duplicate wrote, only while it still has the bytes written (`remove_if`). The text says why a file
+/// stays and where it is, or `None` when there is nothing to tell: it is gone, or was never there.
+pub(super) fn discard_copy(dst: &Path, sha256: &str) -> Option<String> {
     use engine::publish::Removed;
     let shown = dst.display();
     match engine::publish::remove_if(dst, sha256) {

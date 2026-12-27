@@ -964,3 +964,91 @@ fn a_sidecar_overwrite_asks_about_a_changed_project_file() {
     assert_eq!(std::fs::read(&side).unwrap(), b"{not json");
     select_sidecar_rows(&mut m);
 }
+
+/// Note RS1: a record that neither file takes is said not to be recorded and waits on its row. Catches the note that says
+/// `sdc-project.toml` has it, or will have it with the next Save.
+#[test]
+fn a_hash_neither_file_took_is_not_said_to_be_recorded() {
+    use sdc_gui::model::export::RowKind;
+    for (whole, dirty) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("whole {whole}, dirty {dirty}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened_plain(d.path());
+        m.save().unwrap();
+        let key = sdc_gui::model::history::record_key(&pgp_json_path(&m));
+        let theirs = if whole {
+            "pgp_json_sha256 = 7 # mine".to_string()
+        } else {
+            format!("pgp_json_sha256 = {{ '{key}' = 7 }} # mine")
+        };
+        let file = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        let text = match saved.contains("[project]\n") {
+            true => saved.replacen("[project]\n", &format!("[project]\n{theirs}\n"), 1),
+            false => format!("[project]\n{theirs}\n\n{saved}"),
+        };
+        std::fs::write(&file, text).unwrap();
+        m.reload_documents();
+        idle_long(&mut m);
+        let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+        std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+        std::fs::write(&side, b"{not json").unwrap();
+        if dirty {
+            m.set_json_value(ROCK_SET, "smooth_angle", Some(serde_json::json!(60.0)));
+            idle_long(&mut m);
+        }
+        export_through(&mut m);
+        idle_long(&mut m);
+        assert!(m.export.summary.is_some(), "{case}: {:?}", m.review_gate());
+        assert!(pgp_json_path(&m).is_file(), "guard: {case}");
+        let notes = &m.export.notes;
+        assert!(
+            !notes
+                .iter()
+                .any(|n| n == sdc_gui::model::SIDECAR_KEPT || n.starts_with("hash recorded")),
+            "{case}: {notes:?}"
+        );
+        let says = |n: &&String| {
+            n.starts_with("hash not recorded") && n.contains("\"project.pgp_json_sha256")
+        };
+        assert_eq!(notes.iter().filter(says).count(), 1, "{case}: {notes:?}");
+        let doc = m.sets_doc.as_ref().unwrap();
+        assert!(doc.text().contains(&theirs), "{case}: {}", doc.text());
+
+        for r in &mut m.export.not_written {
+            r.selected = matches!(r.kind, RowKind::Sidecar { .. });
+        }
+        m.overwrite_not_written().unwrap();
+        idle_long(&mut m);
+        let json = pgp_json_path(&m);
+        assert!(
+            sidecar_record(&m, "pgp_json_sha256", &json).is_some(),
+            "{case}: the record waited"
+        );
+    }
+}
+
+/// The same where `_sdc/generated.json` can't be written at all.
+#[test]
+fn a_hash_no_file_could_take_waits_on_a_row() {
+    use sdc_gui::model::export::RowKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.edit_docs("an edit", None, false, |_, s| s.set_json_name(Some("n")));
+    m.save().unwrap();
+    let file = m.sets_doc.as_ref().unwrap().path().to_path_buf();
+    let saved = std::fs::read_to_string(&file).unwrap();
+    let text = saved.replacen("[project]\n", "[project]\npgp_json_sha256 = 7\n", 1);
+    assert_ne!(text, saved, "guard");
+    std::fs::write(&file, text).unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    block_sidecar(&m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    let notes = &m.export.notes;
+    let says = |n: &String| n.starts_with("hash not recorded") && n.contains("pgp_json_sha256");
+    assert!(notes.iter().any(says), "{notes:?}");
+    let waits = |r: &&sdc_gui::model::export::NotWrittenRow| matches!(&r.kind, RowKind::Sidecar { pending } if pending.tables.contains_key("pgp_json_sha256"));
+    assert_eq!(m.export.not_written.iter().filter(waits).count(), 1);
+}

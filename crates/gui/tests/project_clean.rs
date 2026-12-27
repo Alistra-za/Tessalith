@@ -176,7 +176,7 @@ const PARTS: &[Part] = &[
         r#"[[sets]] #0: skipped "xpmf.maxAngle = 200": 200, must be at most 180 (set a)"#,
     ),
     (
-        "sets = [{ id = \"a\", skin = { Roughness = 0.5@ } }]\n",
+        "[[sets]]\nid = \"a\"\nskin = { Roughness = 0.5@ }\n",
         ", Reflectance = 7",
         "sets|0|skin|Reflectance",
         r#"[[sets]] #0: skipped "skin.Reflectance = 7": 7, outside 0 to 0.1 (set a)"#,
@@ -277,14 +277,8 @@ fn an_emptied_block_is_still_there() {
     ] {
         let mut texts: Vec<_> = alone(block, name, "\"bad\"").to_vec();
         texts.push(format!("[sets.{block}.nothing]\nx = 1\n"));
-        let mut texts: Vec<_> = texts
-            .iter()
-            .map(|t| format!("[[sets]]\nid = \"a\"\n{t}"))
-            .collect();
-        texts.push(format!(
-            "sets = [{{ id = \"a\", {block}.{name} = \"bad\" }}]\n"
-        ));
         for text in texts {
+            let text = format!("[[sets]]\nid = \"a\"\n{text}");
             let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
             let what = clean(&mut doc);
             assert_eq!((what.skipped.len(), what.stops.len()), (1, 0), "{text}");
@@ -403,28 +397,6 @@ fn a_glint_without_a_key_goes() {
         );
         let notes = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap().notes;
         assert!(!notes.iter().any(|n| n.contains("wrong type")), "{notes:?}");
-    }
-}
-
-/// An inline list becomes tables where it stands, with every comment of its own; an empty one is left as it is.
-#[test]
-fn an_inline_list_keeps_its_comments_and_its_place() {
-    let same = "# Keep these sets together\nsets = [] # none\nproject = { json_name = \"rock\" }\n";
-    for (text, want) in [
-        (same, same),
-        (
-            "# Keep these sets together\nsets = [ # two\n  # the rock\n  { id = \"a\" }, # beside a\n  \
-             { id = \"b\", add = [\n    \"x.png\", # in a list\n  ] },\n  # the end\n] # after\n\
-             groups = [{ name = \"g\", sets = [\"a\"] }]\n\n[project]\njson_name = \"rock\"\n",
-            "# Keep these sets together\n# two\n# the rock\n[[sets]]\nid = \"a\"\n\n# beside a\n# the end\n# after\n\
-             [[sets]]\nid = \"b\"\nadd = [\n    \"x.png\", # in a list\n  ]\n\n\
-             [[groups]]\nname = \"g\"\nsets = [\"a\"]\n\n[project]\njson_name = \"rock\"\n",
-        ),
-    ] {
-        let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
-        assert_eq!(clean(&mut doc), Cleaned::default());
-        assert_eq!(doc.to_string(), want);
-        assert_eq!(read(&doc.to_string()), read(text));
     }
 }
 
@@ -891,34 +863,46 @@ fn the_order_of_the_sets_names_a_shared_file() {
     }
 }
 
-/// `sets`, `groups` and `pgp_sections` as inline lists count: an excluded group keeps its set out of the run. Catches a list
-/// that is only taken as usable: the readers want `[[groups]]`, and the files would be written.
+/// Note RS3: a list in another form than its readers take stops `sdc export` with exit 2, and the reason names the setting and
+/// the form to write. Nothing is written, the project file neither. Catches one that is only skipped.
 #[test]
-fn inline_groups_and_sets_are_read() {
+fn a_list_in_another_form_exits_2() {
+    use crate::command_run::{request, run};
     let d = tempfile::tempdir().unwrap();
-    let (root, text) = saved(support::pbr_ready(d.path()));
-    let lists = format!(
-        "# mine\nsets = [\n  # the rock\n  {{ id = \"{ROCK}\", glint = {{ screen_space_scale = 2 }} }},\n]\n\
-         groups = [{{ name = \"g\", excluded = EXCLUDED, sets = [\"{ROCK}\"] }}]\n\
-         pgp_sections = [{{ match1 = \"a\\\\b\", delete = true }}]\n"
-    );
-    let mut files = vec![];
-    for excluded in ["false", "true"] {
-        let lists = lists.replace("EXCLUDED", excluded);
-        std::fs::write(root.join("sdc-project.toml"), format!("{lists}\n{text}")).unwrap();
-        let mut m = headless(&root);
-        assert_eq!(m.project_cleaned, Cleaned::default());
-        let sets = m.sets_doc.as_ref().unwrap();
-        assert_eq!(
-            sets.entries()[0].settings["glint.screen_space_scale"],
-            json!(2)
-        );
-        assert_eq!(sets.sections().len(), 1);
-        assert_eq!(sets.groups()[0].sets, [ROCK]);
-        let rock = |p: &PathBuf| p.to_string_lossy().contains("rock01");
-        files.push(planned(&mut m).iter().filter(|p| rock(p)).count());
+    let root = crate::command_run::clean(d.path());
+    let project = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&project).unwrap();
+    for (theirs, name, form) in [
+        ("sets = [{ id = \"a\" }]\n", "\"sets\"", "[[sets]] table"),
+        (
+            "groups = [{ name = \"g\", excluded = true }]\n",
+            "\"groups\"",
+            "[[groups]] table",
+        ),
+        (
+            "pgp_sections = [{ delete = true }]\n",
+            "\"pgp_sections\"",
+            "[[pgp_sections]] table",
+        ),
+        (
+            "project.no_set = \"a/b.png\"\n",
+            "\"no_set\"",
+            "no_set = [\"a/b.png\"]",
+        ),
+        ("project.order = 3\n", "\"order\"", "order = [\"a/b\"]"),
+    ] {
+        std::fs::write(&project, theirs).unwrap();
+        let before = crate::command_check::disk(d.path());
+        let r = run(&request(&root));
+        assert_eq!(r.exit_code, 2, "{theirs}: {r:#?}");
+        let why = r.message.unwrap();
+        for part in ["sdc-project.toml can't be used", name, form] {
+            assert!(why.contains(part), "no {part:?} in {why}");
+        }
+        assert_eq!(crate::command_check::disk(d.path()), before, "{theirs}");
     }
-    assert!(files[0] > 0 && files[1] == 0, "{files:?}");
+    std::fs::write(&project, text).unwrap();
+    assert_eq!(run(&request(&root)).exit_code, 0, "guard");
 }
 
 /// Catches a cleaned text that is saved, a new date, and a cleaning in the window, where the value stays the user's to repair.

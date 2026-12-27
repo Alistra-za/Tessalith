@@ -74,6 +74,8 @@ pub struct TextureItem {
     pub key: String,
     /// The output key (`""` when the item has no output).
     pub job_key: String,
+    /// A kept DDS's game path (`Plan::kept_dds`), as it has no job to say it; `None` for every other item.
+    pub game_path: Option<String>,
     pub input: PathBuf,
     /// The file name shown under the thumbnail (packed: `<stem>.<recipe>`).
     pub name: String,
@@ -120,6 +122,7 @@ impl TextureItem {
         TextureItem {
             key,
             job_key: String::new(),
+            game_path: None,
             input,
             name,
             set_key: None,
@@ -531,6 +534,7 @@ impl PlanView {
             let kind = if dds { ItemKind::Dds } else { ItemKind::Image };
             items.push(TextureItem {
                 job_key: output_key(out_root, &s.output),
+                game_path: plan.kept_dds.get(&s.path).filter(|_| dds).cloned(),
                 set_key: s.set.clone(),
                 // Preflight P4: GEN-REPLACED stays on the item (Info: never a Problems row) for the rival's name.
                 // SKIN-WET-GREY is a Warning: the grey `_wet` gets no job, so its row is the only place it shows.

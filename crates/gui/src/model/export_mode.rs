@@ -52,12 +52,13 @@ impl AppModel {
     }
 
     /// Nothing is under way or due that could still change what an export writes or asks. The target mod's read and the
-    /// tile images are not waited for: they are only shown.
+    /// tile images are not waited for: they are only shown. Of a look at the slot paths only the answers count that a
+    /// question or a note needs.
     pub fn settled(&self) -> bool {
-        !self.busy()
+        !self.working()
             && !self.export_queued()
             && !self.known_pending
-            && !super::slot_paths::answers_due(self, None)
+            && !super::slot_paths::look_due(self)
     }
 
     /// The export reached its end: every file is written, and an Also export's folders are walked.

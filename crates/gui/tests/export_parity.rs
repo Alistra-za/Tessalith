@@ -137,8 +137,14 @@ pub(crate) struct Pair {
 impl Pair {
     /// The automatic choices are not saved, and the command's copy keeps the export folder of the project it was made from.
     pub(crate) fn new(open: impl FnOnce(&Path) -> AppModel) -> Pair {
+        Pair::new_in("", open)
+    }
+
+    /// `new` with its folder named `<temp>/<folder>`.
+    fn new_in(folder: &str, open: impl FnOnce(&Path) -> AppModel) -> Pair {
         let d = tempfile::tempdir().unwrap();
-        let at = long(d.path());
+        let at = long(d.path()).join(folder);
+        std::fs::create_dir_all(&at).unwrap();
         let first = at.join("made");
         std::fs::create_dir(&first).unwrap();
         let made = saved(open(&first));
@@ -504,6 +510,46 @@ fn the_saved_folder_counts_without_an_o() {
     assert_eq!(p.export(&[]).exit_code, 0);
     assert!(p.made("h").contains("also/Mod PBR/PBRNIFPatcher/Mod.json"));
     p.same();
+}
+
+/// A project inside `textures` that was exported once, below another folder named so, and then a slot path with no file in the
+/// game; the one there is lies above the export folder. Both ask about it in the same words. Catches a command that takes the
+/// folders above its `-o` for a place of the game.
+#[test]
+fn a_file_above_the_export_folder_answers_neither() {
+    use crate::slot_follow::{no_file_rows, store_scan, WRONG};
+    let p = Pair::new_in("textures", |d| {
+        let root = d.join("textures/armor");
+        std::fs::create_dir_all(&root).unwrap();
+        let parts = &["_n", "_roughness", "_ao"];
+        crate::slot_links::cape_project(&root, &[("steel", parts, "")])
+    });
+    press(&mut window(&p.root("w")));
+    assert_eq!(p.export(&["-o", "out"]).exit_code, 0);
+    assert!(p.made("h").contains("textures/pbr/steel_rmaos.dds"));
+    p.same();
+
+    let above = p.at.parent().unwrap().join(WRONG.replace('\\', "/"));
+    std::fs::create_dir_all(above.parent().unwrap()).unwrap();
+    std::fs::write(above, b"no mod's").unwrap();
+    for side in ["w", "h"] {
+        let toml = p.root(side).join("sdc-project.toml");
+        let text = std::fs::read_to_string(&toml).unwrap();
+        let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
+        let sets = doc["sets"].as_array_of_tables_mut().unwrap();
+        sets.get_mut(0).unwrap()["slot8"] = toml_edit::value(WRONG);
+        std::fs::write(toml, doc.to_string()).unwrap();
+    }
+    // Where the command looks for a scan.
+    let scans = p.at.join("app/local/sdc");
+    std::fs::create_dir_all(&scans).unwrap();
+    let mut m = window(&p.root("w"));
+    store_scan(&mut m, &scans, true, &[]);
+    let asked = no_file_rows(&m);
+    assert_eq!(asked.len(), 1);
+    let r = p.export(&["-o", "out"]);
+    let theirs: Vec<_> = r.questions.iter().map(|q| q.text.clone()).collect();
+    assert_eq!((r.exit_code, theirs), (1, asked));
 }
 
 /// Records of an older encode version, the same ones on both sides: both exports keep those files. Then **Re-encode every

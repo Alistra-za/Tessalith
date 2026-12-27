@@ -34,6 +34,8 @@ pub enum Note {
     Stays { node: String, block: u32 },
     /// A new node holds this shape, which a skin places.
     Skinned(String),
+    /// What was made or changed, in words.
+    Told(String),
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -77,7 +79,7 @@ pub enum Refused {
     NameInUse { name: String, by: u32 },
     #[error("{0} is none of the nodes that can be made")]
     NewKind(String),
-    #[error("a mesh for Skyrim LE; a node goes into one for SE")]
+    #[error("a mesh for Skyrim LE; only one for SE can be changed so")]
     Le,
     #[error("a {0} can't be copied by itself; copy the shape or node that uses it")]
     Kind(String),
@@ -93,6 +95,12 @@ pub enum Refused {
         kind: String,
         target: u32,
     },
+    /// Why the clips can't be changed so.
+    #[error("{0}")]
+    Clip(String),
+    /// Why this collision can't be made.
+    #[error("{0}")]
+    Collision(String),
     #[error("{0}")]
     Limit(String),
 }
