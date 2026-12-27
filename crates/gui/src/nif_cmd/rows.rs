@@ -92,6 +92,19 @@ pub enum Row {
         state: SetState,
         clips: Vec<ClipRow>,
     },
+    /// An LE mesh as one for SE.
+    Convert {
+        path: String,
+        out: String,
+        /// `Unchanged` for a file that is for SE already: nothing is written.
+        state: SetState,
+        /// Whether its skinned shapes became head parts; none for a file without any.
+        head_part: Option<bool>,
+        /// What the file loses, and what the author must look at.
+        notes: Vec<String>,
+        /// The errors the change adds.
+        findings: Vec<Finding>,
+    },
     /// One picture of `render`.
     Picture(Box<PictureRow>),
     /// A file or folder that couldn't be done; the others go on.
