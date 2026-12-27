@@ -1059,12 +1059,16 @@ impl PresetsModel {
     }
 
     fn rules(&self) -> Vec<toml::Value> {
+        self.draft_rules().to_vec()
+    }
+
+    /// [`Self::rules`] without the copy, for what a frame reads.
+    fn draft_rules(&self) -> &[toml::Value] {
         self.draft
             .as_ref()
             .and_then(|d| d.table.get("rules"))
             .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default()
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The suffixes that can name `st` under the draft's target (`suffixes_of`, cached).
@@ -1125,16 +1129,20 @@ impl PresetsModel {
     /// The entry that the settings `keys` of a branch live in, for a pick and a read (Note SE1): the last that holds
     /// one of them and can be used, else the first. `None` where the branch has no entry.
     fn rule_of(&self, st: Subtype, suffix: &str, keys: &[&str]) -> Option<usize> {
-        let rules = self.rules();
-        let own = self.branch_rules(&rules, st, suffix);
+        let rules = self.draft_rules();
+        let own = self.branch_rules(rules, st, suffix);
         let holds = |i: &&usize| {
             let o = rules[**i].get("overrides").and_then(toml::Value::as_table);
-            let n = i.to_string();
             keys.iter().any(|key| {
                 let path: Vec<&str> = key.split('.').collect();
-                let mut at = vec!["rules", n.as_str(), "overrides"];
-                at.extend(&path);
-                o.and_then(|o| get_at(o, &path)).is_some() && !self.is_unusable(&at)
+                let unusable = || {
+                    let n = i.to_string();
+                    let mut at = vec!["rules", n.as_str(), "overrides"];
+                    at.extend(&path);
+                    self.is_unusable(&at)
+                };
+                o.and_then(|o| get_at(o, &path)).is_some()
+                    && (self.unusable.is_empty() || !unusable())
             })
         };
         own.iter().rev().find(holds).or(own.first()).copied()
