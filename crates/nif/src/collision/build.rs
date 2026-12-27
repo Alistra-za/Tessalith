@@ -503,7 +503,7 @@ pub fn add(b: &[u8], p: &Plan) -> Result<Changed, Refused> {
     if let Some(old) = old.as_ref().filter(|_| !p.replace) {
         let name = lossy(&name_of(&h, b, p.node as usize));
         return no(format!(
-            "{name} has collision already, block {}; ask to replace it",
+            "{name} has collision already, block {}; --replace replaces it",
             old.object
         ));
     }

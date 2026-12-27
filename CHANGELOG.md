@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
 - The NIF editor plays moving parts: a door opens, a lever turns, a chest lid lifts. Pick a clip under **Clips** and press **Play**. A mesh still opens as it is stored.

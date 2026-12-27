@@ -152,6 +152,41 @@ fn request(protocol: u32, req: &ExportRequest) -> Vec<u8> {
     line
 }
 
+/// Note OA: paths count from the folder that the request names, wherever the program was started.
+#[test]
+fn a_mesh_command_runs_in_its_own_folder() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("a.nif"), b"no nif").unwrap();
+    let inputs = engine::nif_wire::Inputs {
+        paths: vec!["a.nif".into()],
+        recursive: false,
+    };
+    let ask = |cwd: PathBuf| {
+        let command = Command::Nif(Box::new(engine::nif_wire::NifRequest {
+            cwd,
+            command: engine::nif_wire::NifCommand::Info(inputs.clone()),
+            lookup: Default::default(),
+            to: Default::default(),
+        }));
+        let mut line = vec![];
+        let protocol = PROTOCOL;
+        write_frame(&mut line, &ToProgram::Request { protocol, command }).unwrap();
+        let mut p = Program::start(&d.path().join("app"), &[]);
+        p.write(&line);
+        p.answer().0
+    };
+    let CommandResult::Nif(r) = ask(d.path().into()) else {
+        panic!("another result");
+    };
+    assert_eq!(r.done.map(|d| (d.files, d.failed)), Some((1, 1)));
+    let CommandResult::Nif(r) = ask(d.path().join("none")) else {
+        panic!("another result");
+    };
+    let why = r.error.unwrap().text;
+    assert_eq!(r.exit_code, 2);
+    assert!(why.contains("can't be used"), "{why}");
+}
+
 fn export_of(folder: &Path) -> ExportRequest {
     ExportRequest {
         folder: folder.to_path_buf(),

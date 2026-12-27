@@ -1,8 +1,8 @@
 //! `clips`: the clips of each NIF as JSON, and the way back of `set --clips` (Note KV).
 use super::blocks::change;
 use super::export::beside;
-use super::out::{usage, WriteTo};
-use super::rows::{ClipRow, Done, Row, Usage};
+use super::out::usage;
+use super::rows::{ClipRow, Done, Row, Usage, WriteTo};
 use super::Lookup;
 use engine::api::CancelToken;
 use nif::clipfile::{self, ClipFile};

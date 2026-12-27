@@ -1,8 +1,8 @@
 //! `remove` and `copy`: whole blocks out of a NIF, or from one into another (Note KC). `new`, `node` and `order`: a
 //! new file, a new node, and the order of a node's children (Note KT).
 use super::files::{is_nif, one, Input};
-use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
-use super::rows::{Done, Finding, Row, SetState, Usage};
+use super::out::{kept, no_clash, real_output, usage, write};
+use super::rows::{Done, Finding, NodeRequest, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, read, Lookup, Tally};
 use nif::blocks::{Changed, Note, Refused};
@@ -85,20 +85,6 @@ pub fn new(
     tally.count(&r);
     row(r);
     Ok(tally.done())
-}
-
-/// Shapes and nodes by name, or `#` and a block number.
-#[derive(Debug, Clone, Default)]
-pub struct NodeRequest {
-    /// `NiNode`, `NiBillboardNode` or `NiSwitchNode`.
-    pub kind: String,
-    pub name: String,
-    /// The parent; empty for the root.
-    pub under: String,
-    /// The new node's place from its parent.
-    pub at: [f32; 3],
-    /// Children of the parent that go into the new node. Nothing in the world moves.
-    pub holds: Vec<String>,
 }
 
 /// `file` with a new node. One [`Row::Blocks`].

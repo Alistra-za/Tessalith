@@ -610,11 +610,51 @@ fn both_shapes_of_one_name_change_and_no_other() {
     let b = std::fs::read(out.join("a.nif")).unwrap();
     let gloss = [0, 1, 2].map(|s| value(&b, s, "glossiness").unwrap());
     assert_eq!(gloss, ["5", "80", "5"]);
+    // A number means one of them, and what has no name.
+    req.overwrite = true;
+    req.shapes = vec!["#2".into()];
+    assert_eq!(run_set(&req).0.exit_code, 0);
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    let gloss = [0, 1, 2].map(|s| value(&b, s, "glossiness").unwrap());
+    assert_eq!(gloss, ["80", "80", "5"]);
+    // Block 3 is a shader.
+    for none in ["#3", "#", "2", ""] {
+        req.shapes = vec![none.into()];
+        assert_eq!(run_set(&req).0.exit_code, 1, "{none}");
+    }
+    // The numbers of another file mean other shapes.
+    put(d.path(), "in\\b.nif", &n.bytes());
+    for (shapes, nodes) in [(vec!["#2".into()], vec![]), (vec![], vec!["#0".into()])] {
+        let two = SetRequest {
+            inputs: vec![d.path().join("in")],
+            shapes,
+            nodes,
+            ..req.clone()
+        };
+        let why = set(&two, &CancelToken::default(), &mut |r| panic!("{r:?}")).unwrap_err();
+        assert!(why.text.contains("is for one file"), "{}", why.text);
+    }
     // The name is exact.
     req.shapes = vec!["a".into()];
     let (done, rows) = run_set(&req);
     assert_eq!((done.exit_code, done.failed), (1, 1));
     assert!(matches!(&rows[0], Row::Failed { why, .. } if why.contains("a")));
+}
+
+#[test]
+fn a_node_without_a_name_has_a_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = builder::Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    let p = put(d.path(), "in\\a.nif", &n.bytes());
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["scale=2"]);
+    req.nodes = vec!["#1".into()];
+    assert_eq!(run_set(&req).0.exit_code, 0);
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    let scale = [0, 1].map(|s| value(&b, s, "scale").unwrap());
+    assert_eq!(scale, ["1", "2"]);
 }
 
 #[test]

@@ -443,9 +443,11 @@ fn the_place_is_a_node_by_name_or_number() {
         }]
     );
     assert_eq!(copied(&a, 1, &b, "#1").bytes, c.bytes);
+    // No name: the root.
+    assert_eq!(copied(&a, 1, &b, "").bytes, copied(&a, 1, &b, "#0").bytes);
     // The node of that name, not the shape.
     assert_eq!(to(&copied(&a, 1, &b, "S").bytes, 3, "Children[0]"), 4);
-    for bad in ["Nowhere", "#2", "#4", "#x", ""] {
+    for bad in ["Nowhere", "#2", "#4", "#x"] {
         let e = copy(&a, 1, &b, bad.as_bytes()).unwrap_err();
         assert_eq!(e, Refused::Under(bad.into()));
     }
