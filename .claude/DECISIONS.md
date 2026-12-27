@@ -31,7 +31,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB, OD
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4772,3 +4772,7 @@ The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD 
 - **OB1 A shape of the default type with `Tree_Anim` (SLSF2 bit 29) compiles `TREE_ANIM` on both stages,** as Community Shaders takes the technique TreeAnim for it, TruePBR or not. Its vertex alpha is the strength of the wind, not transparency: taken as transparency, the alpha test dropped nearly every leaf. All 290 shapes with the flag in the vanilla landscape and plant meshes and Mesh Improvement Compilation have the default type; another type keeps its own technique.
 - **OB2 Trees stand still.** `TreeParams` stays zero, so the wind shifts nothing.
 - Tests: `render3d` `compile::a_tree_takes_the_tree_variant`, `draw::render_a_leaf_that_the_wind_leaves_alone`. A converted `florajuniper01.nif` was looked at before and after.
+
+## Note OD - 3D view: shapes the CS shaders cannot build (agent, 2026-12-27)
+
+- **OD1 A static shape (no skeleton) is drawn without what Lighting.hlsl cannot compile for it** (`permutation::defines`), so that it shows at all: an eye loses its eye technique; with model-space normals an env map or multilayer shape loses Extended Materials, multilayer also its inner layer, and hair loses Community Shaders' hair shading for the game's own. No capture says what the game draws. Tests `compile::a_static_eye_compiles`, `compile::a_static_shape_with_model_space_normals_compiles`.

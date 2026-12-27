@@ -53,6 +53,8 @@ fn technique(shader_type: u32) -> &'static [&'static str] {
 pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) -> Defines {
     let ps = stage == Stage::Pixel;
     let pbr = ps && bit(m.slsf2, 23);
+    // Lighting.hlsl makes no tangent frame for a static shape with model-space normals (Note OD1).
+    let static_msn = bit(m.slsf1, 12) && !m.skinned;
     let mut out: Vec<&str> = vec![if ps { "PSHADER" } else { "VSHADER" }];
     let vs_cleared = matches!(m.shader_type, 2 | 3 | 4 | 5 | 6 | 13 | 14 | 15);
     if ps || !vs_cleared {
@@ -62,11 +64,14 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
         // shortcut: 5 and 6 keep theirs, which compile; drop them too if a capture shows it.
         let pbr_material = bit(m.slsf2, 23);
         out.extend(technique(m.shader_type).iter().filter(|t| {
+            // The eye's vertex shader reads the bone matrix.
             !(pbr_material
                 && matches!(
                     **t,
                     "ENVMAP" | "PARALLAX" | "MULTI_LAYER_PARALLAX" | "FACEGEN" | "EYE"
-                ))
+                )
+                || static_msn && **t == "MULTI_LAYER_PARALLAX"
+                || !m.skinned && **t == "EYE")
         }));
     }
     // Note OB: Tree_Anim makes a default shape a tree (technique TreeAnim). Its vertex alpha is the wind's strength.
@@ -140,7 +145,16 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
         out.push("DEFERRED");
     }
     let mut d: Vec<(String, String)> = vec![];
-    for n in out.into_iter().chain(features.iter().copied()) {
+    let needs_tbn = |f: &str| {
+        static_msn
+            && match f {
+                "EXTENDED_MATERIALS" => !bit(m.slsf2, 23) && matches!(m.shader_type, 1 | 11),
+                "CS_HAIR" => m.shader_type == 6,
+                _ => false,
+            }
+    };
+    let features = features.iter().copied().filter(|f| !needs_tbn(f));
+    for n in out.into_iter().chain(features) {
         let (name, value) = n.split_once('=').unwrap_or((n, "1"));
         if !d.iter().any(|(k, _)| k == name) {
             d.push((name.to_string(), value.to_string()));
