@@ -352,6 +352,7 @@ impl Listing {
             }
             let fits = planned_record(existing, req, &row.output).is_some_and(|e| {
                 e.copied_from.is_some()
+                    && e.output_stamp.is_some()
                     && e.copied_from == SourceStamp::of(twin)
                     && e.output_stamp == SourceStamp::of(&row.output)
             });
