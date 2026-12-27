@@ -1204,3 +1204,24 @@ fn a_stored_name_in_a_bare_pbr_folder_writes_under_textures_pbr() {
     assert_eq!([slot(e, 2), slot(e, 6)], want, "{doc}");
     assert!(want.iter().all(|p| m.export_root().join(p).is_file()));
 }
+
+/// A named lender names its own files, whichever side of its borrower it stands on.
+#[test]
+fn a_named_lender_keeps_its_name_beside_an_albedo_borrower() {
+    const DOOR: &str = "textures/z/door";
+    let lend = format!("[sets.borrow]\nslot2 = \"{GATE}\"\nslot6 = \"{GATE}\"");
+    let want = ["n", "rmaos"].map(|t| format!("textures/pbr/arch/gate/rip_{t}.dds"));
+    for door_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(d.path(), &[(GATE, PARTS, ""), (DOOR, &[""], &lend)]);
+        seed_output_name(&mut m, GATE, "rip");
+        if door_first {
+            assert!(m.reorder_set(DOOR, 0));
+            settle(&mut m);
+        }
+        assert_eq!(planned(&m, GATE), want, "Door first: {door_first}");
+        export(&mut m);
+        let e = entry(&json_doc(&m), r"z\door.dds");
+        assert_eq!([slot(&e, 2), slot(&e, 6)], want, "Door first: {door_first}");
+    }
+}

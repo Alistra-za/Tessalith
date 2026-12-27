@@ -2909,7 +2909,7 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
 }
 
 /// Add the `output_name` requests to the CS candidates, in display order, so that two outputs at one path are seen
-/// whoever asks for it. Returns their keys.
+/// whoever asks for it. A set with a stored name names its own files, whoever else uses them. Returns their keys.
 pub(super) fn add_stored_names(
     m: &AppModel,
     views: &[SetView],
@@ -2918,6 +2918,7 @@ pub(super) fn add_stored_names(
     let named = stored_names(m, views);
     let keys: BTreeSet<OutputKey> = named.iter().map(|(_, k, _)| k.clone()).collect();
     if !named.is_empty() {
+        candidates.retain(|(_, k, _)| !keys.contains(k));
         candidates.extend(named);
         let order: HashMap<&str, usize> = (views.iter().enumerate().rev())
             .map(|(n, v)| (v.id.as_str(), n))
