@@ -99,6 +99,7 @@ fn with_ctx<R>(f: impl FnOnce(&ResolveCtx) -> R) -> R {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     f(&ctx)
 }
@@ -355,6 +356,7 @@ fn a_recipe_source_takes_its_read_from_the_first_image_input() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let plan = pack(&ctx, &sets, &files, &mut jobs);
     assert_eq!(plan.candidates.len(), 1);
@@ -752,6 +754,7 @@ fn a_fill_with_a_size_mismatch_lands_on_the_first_of_two_jobs_of_one_input() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     plan_fills(&ctx, &sets, &files, &mut jobs, &facts);
     assert!(

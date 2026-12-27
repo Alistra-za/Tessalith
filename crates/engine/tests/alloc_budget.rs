@@ -677,6 +677,7 @@ fn policy_ctx<'a>(
         shaders: &engine::policy::NO_SHADERS,
         mesh_alpha: &engine::policy::NO_MESH_ALPHA,
         edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     }
 }
 

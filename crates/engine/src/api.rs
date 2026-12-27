@@ -2988,6 +2988,7 @@ fn base_ctx<'a>(
         shaders: &NO_SHADERS,
         mesh_alpha: &req.mesh_alpha,
         edge_evidence: &req.edge_evidence,
+        export: req.export_root.as_deref().unwrap_or(&req.output_root),
     }
 }
 
@@ -7349,6 +7350,7 @@ mod tests {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         let index = crate::shader::JobIndex::new(jobs);
         let kept = KeptDds::new(skipped);

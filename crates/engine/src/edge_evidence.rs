@@ -27,25 +27,13 @@ pub fn qualifies(job: &ResolvedJob) -> bool {
 }
 
 /// The scan key of an output (N2): the game path of its final output path, with the `.dds` extension, folded per Note
-/// BF. Read from the output's path and the job's game path, so an output path the GUI chose under the export folder, or
-/// one outside the plan's output root, keys the same in the engine and in the GUI's request filter. Of several
-/// `textures` folders it starts at the one the job's game path starts at (Note SD5), counted from the file up, so a
-/// `textures` folder above the export folder is never counted; a path with fewer of them keys from its last.
-pub fn edge_key(job: &ResolvedJob) -> Option<String> {
-    let textures = |c: &str| c.eq_ignore_ascii_case("textures");
-    let nested = job.game_path.split('/').filter(|c| textures(c)).count();
-    let start = (job.output.components().rev())
-        .enumerate()
-        .filter(|(_, c)| c.as_os_str().to_str().is_some_and(textures))
-        .nth(nested.saturating_sub(1));
-    let mut key = match start {
-        Some((from_end, _)) => {
-            let skip = job.output.components().count() - from_end - 1;
-            let tail: std::path::PathBuf = job.output.components().skip(skip).collect();
-            tail.to_str()?.replace('\\', "/").to_ascii_lowercase()
-        }
-        None => crate::discover::game_path(&job.output, Path::new(job.output.file_name()?)),
-    };
+/// BF. `discover::game_path` reads it with `export`, the export folder, as the root, so it picks the `textures` folder
+/// as discovery picks a source's: the first below the export folder, else the last one (Note SD5). The engine and the
+/// GUI's request filter both key with this.
+pub fn edge_key(job: &ResolvedJob, export: &Path) -> Option<String> {
+    let name = Path::new(job.output.file_name()?);
+    let below = job.output.strip_prefix(export).unwrap_or(name);
+    let mut key = crate::discover::game_path(&job.output, below);
     if !key.ends_with(".dds") {
         key = Path::new(&key).with_extension("dds").to_str()?.to_string();
     }
@@ -81,30 +69,34 @@ mod tests {
         }
     }
 
-    /// L222: with two `textures` folders, the key starts at the one the path in the game starts at.
+    /// L222: the key is the output's path below the export folder, its `textures` folder picked as discovery picks a
+    /// source's. A rename can add a `textures` folder or take one away; a folder above the export folder never counts.
     #[test]
-    fn a_nested_textures_folder_keys_as_the_path_in_the_game_does() {
+    fn the_key_reads_the_output_below_the_export_folder() {
         let key = |game: &str, out: &str| {
-            edge_key(&job(game, out, Subtype::Diffuse, MipEdge::Auto, false)).unwrap()
+            edge_key(
+                &job(game, out, Subtype::Diffuse, MipEdge::Auto, false),
+                Path::new("D:/textures/export"),
+            )
+            .unwrap()
         };
         assert_eq!(
             key(
-                "textures/mod/textures/a/wall.png",
-                "out/Textures/mod/Textures/a/wall.dds"
+                "textures/a/wall.png",
+                "D:/textures/export/Textures/mod/Textures/a/wall.dds"
             ),
             "textures/mod/textures/a/wall.dds"
         );
-        // A `textures` folder above the export folder is not counted.
-        assert_eq!(
-            key("textures/a/wall.png", "x/textures/out/textures/a/wall.dds"),
-            "textures/a/wall.dds"
-        );
-        // An output path the user chose with fewer of them keys from its last.
         assert_eq!(
             key(
-                "textures/mod/textures/a/wall.png",
-                "out/textures/b/wall.dds"
+                "textures/pbr/mod/textures/a/wall.png",
+                "D:/textures/export/textures/pbr/b/wall.dds"
             ),
+            "textures/pbr/b/wall.dds"
+        );
+        // Outside the export folder, as a path alone: from the last one.
+        assert_eq!(
+            key("textures/a/wall.png", "E:/textures/x/textures/b/wall.dds"),
             "textures/b/wall.dds"
         );
     }
@@ -142,7 +134,10 @@ mod tests {
         );
         assert!(qualifies(&auto));
         assert!(!qualifies(&wrap) && !qualifies(&cube) && !qualifies(&land));
-        assert_eq!(edge_key(&auto).as_deref(), Some("textures/b/wall_d.dds"));
+        assert_eq!(
+            edge_key(&auto, Path::new("out")).as_deref(),
+            Some("textures/b/wall_d.dds")
+        );
         let e = |u, v| EdgeEvidence {
             u_wrap: u,
             v_wrap: v,

@@ -56,6 +56,9 @@ pub struct ResolveCtx<'a> {
     /// Note NR9: `edge_evidence::edge_key` → the scanned meshes' clamp mode (`BatchRequest::edge_evidence`). Empty
     /// (`NO_EDGE_EVIDENCE`) = the seam ratio decides every `auto` edge.
     pub edge_evidence: &'a BTreeMap<String, crate::edge_evidence::EdgeEvidence>,
+    /// The export folder (`BatchRequest::export_root`, else the output root): where `edge_key` reads an output's path
+    /// from.
+    pub export: &'a std::path::Path,
 }
 
 /// For `ResolveCtx` literals made before the shaders are picked (pass 1, tests, `inspect`).
@@ -3762,7 +3765,7 @@ pub fn resolve_decided_inheriting(
 /// `resolve_edges` and the plan-time fill all read it.
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     if !ctx.edge_evidence.is_empty() && crate::edge_evidence::qualifies(job) {
-        job.profile.edge_evidence = crate::edge_evidence::edge_key(job)
+        job.profile.edge_evidence = crate::edge_evidence::edge_key(job, ctx.export)
             .and_then(|k| ctx.edge_evidence.get(&k))
             .copied();
     }
@@ -4286,6 +4289,7 @@ mod tests {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         let input = InputFile {
             path: "src/rock_n.png".into(),
