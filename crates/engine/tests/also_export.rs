@@ -4074,18 +4074,19 @@ fn a_bc5_pbr_n_leaves_the_vanilla_n_bc7_with_its_specular_alpha() {
         let van = std::fs::read(loc.join("Mod Vanilla/textures/arm/steel_n.dds")).unwrap();
         (pbr, van)
     };
-    let (own, base) = van_n(&[]);
-    assert_eq!(read_dds(&own).unwrap().format, DdsPixelFormat::Bc5);
-    let (own, van) = van_n(&["file:**/steel_n.png.format=bc5"]);
-    assert_eq!(read_dds(&own).unwrap().format, DdsPixelFormat::Bc5);
-    assert_eq!(
-        read_dds(&van).unwrap().format,
-        DdsPixelFormat::Bc7 { srgb: false }
-    );
-    assert_eq!(
-        van, base,
-        "the specular alpha and every byte are the preset's"
-    );
+    let bc7 = DdsPixelFormat::Bc7 { srgb: false };
+    let (own, base) = van_n(&["file:**/steel_n.png.format=bc7"]);
+    assert_eq!(read_dds(&own).unwrap().format, bc7);
+    // The default (Note SG) and a chosen BC5.
+    for overrides in [&[][..], &["file:**/steel_n.png.format=bc5"]] {
+        let (own, van) = van_n(overrides);
+        assert_eq!(read_dds(&own).unwrap().format, DdsPixelFormat::Bc5);
+        assert_eq!(read_dds(&van).unwrap().format, bc7);
+        assert_eq!(
+            van, base,
+            "the specular alpha and every byte are the preset's"
+        );
+    }
 }
 
 /// Note IP2 (T1-R2-02): a format aimed at the Vanilla output's own folded path (the PBR source does not match it) is
