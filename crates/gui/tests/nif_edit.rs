@@ -3228,7 +3228,13 @@ fn a_number_box_applies_typed_text_once_and_refuses_inf_and_nan() {
         }
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
-        assert_eq!(ops(h.state()).len(), 1, "{label}: {:?}", ops(h.state()));
+        // A colour writes its three channels together.
+        let want = if label.starts_with("Specular colour") {
+            3
+        } else {
+            1
+        };
+        assert_eq!(ops(h.state()).len(), want, "{label}: {:?}", ops(h.state()));
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
@@ -5258,7 +5264,14 @@ fn a_value_typed_without_enter_survives_the_windows_close() {
         .type_text("61");
     h.run_steps(1);
     held(&mut h);
-    assert_eq!(doc_values(&at).last(), Some(&61.0));
+    let saved = load(&at).unwrap().unwrap().ops();
+    assert!(
+        saved.iter().any(|o| matches!(
+            o,
+            Op::SetField { value: Value::F32(v), .. } if *v == 61.0f32.to_bits()
+        )),
+        "the number: {saved:?}"
+    );
 }
 
 /// Note HS15: a later control's click (here a flag's Fix) keeps the typed path as well as its own edit.

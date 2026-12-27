@@ -111,7 +111,7 @@ fn a_project_pick_of_a_changed_file_is_a_new_texture() {
     };
     let (a, b) = (folder("a"), folder("b"));
     let mut m = model();
-    let mut pick = |m: &mut MeshesModel, root: &std::path::Path| {
+    let pick = |m: &mut MeshesModel, root: &std::path::Path| {
         m.nif_export_root = Some(root.to_path_buf());
         m.set_skin_map(5, SkinMap::Wetness, Some(SkinPick::Project(rel.into())))
             .unwrap();
