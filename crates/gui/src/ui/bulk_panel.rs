@@ -148,29 +148,15 @@ fn undecided_card(
 
 /// Note FI3: re-encode the selection's skipped DDS files (the S6 `reencode` selector, a plan-time field, so not a
 /// `FIELDS` row). Files another input already writes, or whose entry takes no edit, are left out, named on hover.
-fn reencode_row(
-    ui: &mut egui::Ui,
-    model: &AppModel,
-    split: &(Vec<String>, Vec<String>, Vec<String>),
-    acts: &mut Vec<Act>,
-) {
-    let (ok, blocked, refused) = split;
+fn reencode_row(ui: &mut egui::Ui, model: &AppModel, view: &BulkView, acts: &mut Vec<Act>) {
+    let (ok, blocked, refused) = &view.reencode;
+    let (left_out, names) = &view.left_out;
     let (k, j) = (ok.len(), blocked.len() + refused.len());
     if k == 0 && j == 0 {
         return;
     }
     // As the texture panel's button: while the last edit is planned, the split does not know its files.
     let off = model.fix_off();
-    let (left_out, names) = if refused.is_empty() {
-        let text = format!("{j} left out: another file already writes them");
-        (text, blocked.join("\n"))
-    } else {
-        let twins = blocked
-            .iter()
-            .map(|b| format!("{b}: another file already writes it"));
-        let lines: Vec<_> = twins.chain(refused.iter().cloned()).collect();
-        (format!("{j} left out"), lines.join("\n"))
-    };
     ui.horizontal(|ui| {
         let (text, off) = if k == 0 {
             let why = if refused.is_empty() {
@@ -234,7 +220,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
     if let Some(r) = &model.bulk.report {
         ui.weak(r);
     }
-    reencode_row(ui, model, &view.reencode, &mut acts);
+    reencode_row(ui, model, &view, &mut acts);
     if let Some(a) = undecided_card(
         ui,
         model,

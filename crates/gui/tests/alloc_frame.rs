@@ -2507,3 +2507,39 @@ fn the_group_menu_entries_fold_each_set_a_few_times() {
         );
     }
 }
+
+/// The words of the DDS files Re-encode leaves out are made with the bulk view, not by each frame.
+#[test]
+fn a_still_frame_words_no_left_out_dds_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let textures = tmp.path().join("textures");
+    std::fs::create_dir_all(&textures).unwrap();
+    let mut toml = "[files]\n".to_string();
+    let mut bytes = b"DDS ".to_vec();
+    bytes.extend_from_slice(&[0; 124]);
+    for n in ["a", "b"] {
+        std::fs::write(textures.join(format!("{n}.dds")), &bytes).unwrap();
+        std::fmt::Write::write_fmt(&mut toml, format_args!("\"{n}.dds\" = \"bad\"\n")).unwrap();
+    }
+    std::fs::write(textures.join("sdc.toml"), toml).unwrap();
+    let mut m = support::opened_as_the_app(textures, tmp.path().join("export"));
+    m.click_item("a.dds", false, false);
+    m.click_item("b.dds", true, false);
+    assert_eq!(m.bulk_view().reencode.2.len(), 2, "premise: two refused");
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 800.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+            m,
+        );
+    h.run();
+    let before = h.state().bulk_counts().2;
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(h.state().bulk_counts().2, before);
+}

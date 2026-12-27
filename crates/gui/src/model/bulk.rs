@@ -122,6 +122,8 @@ pub struct BulkView {
     pub chips: Vec<KindChip>,
     /// `reencode_split(keys)`: the DDS files the Re-encode button can take, and the two kinds it leaves out.
     pub reencode: (Vec<String>, Vec<String>, Vec<String>),
+    /// The Re-encode row's line on the files it leaves out, and that line's hover, worded once per view.
+    pub left_out: (String, String),
     /// `type_card_split`: the selected textures the type card asks about, and the count of typed ones beside them.
     pub undecided: (Vec<String>, usize),
     /// The types every one of those textures is offered (`complex_grass` depends on the texture, so each is asked),
@@ -1551,6 +1553,26 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
     }
 }
 
+/// What the Re-encode row says of the files another one writes (`blocked`) and of those that take no edit (`refused`,
+/// each with its reason).
+fn left_out_words(blocked: &[String], refused: &[String]) -> (String, String) {
+    let n = blocked.len() + refused.len();
+    if n == 0 {
+        return Default::default();
+    }
+    #[cfg(feature = "test-hooks")]
+    WORDINGS.set(WORDINGS.get() + 1);
+    if refused.is_empty() {
+        let line = format!("{n} left out: another file already writes them");
+        return (line, blocked.join("\n"));
+    }
+    let twins = blocked
+        .iter()
+        .map(|b| format!("{b}: another file already writes it"));
+    let lines: Vec<_> = twins.chain(refused.iter().cloned()).collect();
+    (format!("{n} left out"), lines.join("\n"))
+}
+
 /// Backlog L48: how many of `keys` a pick of each of `types` writes. One plan per type, so the Texture type list asks
 /// only when it opens.
 pub fn type_reach(m: &AppModel, keys: &[String], types: &[Subtype]) -> Vec<usize> {
@@ -2659,6 +2681,7 @@ impl AppModel {
         let (rows, size_no_effect) = rows_and_resize_note(self, &keys);
         let chips = by_key.map_or_else(Vec::new, |k| chips_in(self, &k, &sets));
         let reencode = self.reencode_split(&keys);
+        let left_out = left_out_words(&reencode.1, &reencode.2);
         let undecided = self.type_card_split();
         let likely = super::likely::likely_types(self, &undecided.0);
         // A grass context only adds a type (`complex_grass`), so what all are offered is what the least of them is.
@@ -2714,6 +2737,7 @@ impl AppModel {
             rows,
             chips,
             reencode,
+            left_out,
             undecided,
             offered_to_all,
             likely,
