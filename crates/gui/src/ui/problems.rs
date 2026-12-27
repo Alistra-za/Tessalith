@@ -1385,7 +1385,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             }
         }),
         Some(Act::Set(target, slot)) => {
-            super::navigate(ui.ctx(), model, move |_, m| m.go_to_target(target, slot))
+            let views = crate::model::sets::views(model);
+            if let Some(set) = views.iter().find(|v| target.matches(v)) {
+                let set = super::set_editor::SetRef::of(set);
+                super::set_editor::go_to_set(ui.ctx(), model, set, slot);
+            }
         }
         // Re-check A5: a Vanilla or CM row of the last Also export names no texture; its file is shown in Explorer.
         Some(Act::File(k)) => match model.also_file(&k) {

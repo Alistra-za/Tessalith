@@ -7,14 +7,15 @@ use super::path_picker;
 use super::pgp_fields::{
     alpha_default, context_of, control, disabled_reason, edit_key, kept_line, kept_unused, Ctx,
 };
+use super::set_editor::SetRef;
 use crate::look::Combo036 as _;
 use crate::model::pbr_export::{json_issues, json_name, written_json_entries, JsonIssues};
 use crate::model::sections::{
     delete_hits, match_warnings, names_drive, not_written_reason, DeleteHit,
 };
 use crate::model::sets::{free_slots, SetView};
-use crate::model::{AppModel, SetTarget};
-use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match};
+use crate::model::AppModel;
+use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match, MATCH_KEYS};
 use crate::pgp::schema::{grass_ignores, spec, KeyKind, KeySpec, NumRange, KEYS};
 use crate::pgp::settings::{start_number, start_rgb, Settings};
 use crate::pgp::writer::{document, to_text, EntryInput, FIXED_NUMBERS};
@@ -93,7 +94,7 @@ enum Act {
     Edits(Owner, Vec<(String, Option<Value>)>),
     AddSection,
     RemoveSection(usize),
-    Select(SetTarget),
+    Select(SetRef),
     /// A key added from the + menu was removed before it had a value.
     Unpend(Owner, String),
     /// A key (or a match mode switched on a pill with no path) waits for its value.
@@ -159,8 +160,8 @@ fn name_field(ui: &mut egui::Ui, model: &mut AppModel) {
     });
 }
 
-fn show_set(ctx: &egui::Context, model: &mut AppModel, target: SetTarget) {
-    super::after_commit(ctx, model, move |m| m.go_to_target(target, None));
+fn show_set(ctx: &egui::Context, model: &mut AppModel, set: SetRef) {
+    super::set_editor::go_to_set(ctx, model, set, None);
 }
 
 /// The editor, in the centre column or in its popped-out window (Note FB7).
@@ -598,16 +599,13 @@ fn nif_pill(ui: &mut egui::Ui, model: &AppModel, owner: &Owner, value: &str, act
             ));
         }
         path_picker::menu(ui, "▾", |ui| {
-            let dirs: Vec<String> = model
-                .known_mesh_dirs()
-                .iter()
-                .map(|d| d.replace('/', "\\"))
-                .collect();
-            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), &dirs, false) {
+            // The list's search reads `\` as `/`, so the rows keep `/`; the pick is stored with `\`.
+            let dirs = model.known_mesh_dirs();
+            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), dirs, false) {
                 acts.push(Act::Edit(
                     owner.clone(),
                     "nif_filter".into(),
-                    Some(json!(p)),
+                    Some(json!(p.replace('/', "\\"))),
                 ));
                 ui.close();
             }
@@ -684,7 +682,12 @@ fn key_pill(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, set: &str, acts: &mut Vec<A
 
 /// The match and filter keys a pill of their own draws.
 fn is_match_key(key: &str) -> bool {
-    key == "path_contains" || key == "nif_filter" || key.starts_with("match")
+    key == "path_contains"
+        || key == "nif_filter"
+        || MATCH_KEYS.contains(&key)
+        // Never offered (Note V2), and the writer's own.
+        || key == "match_diffuse"
+        || key == "match_normal"
 }
 
 /// The keys a set has, other than the matches: in schema order.
@@ -757,7 +760,7 @@ fn set_entry(
                 .on_hover_text("Select this set in the main window")
                 .clicked()
             {
-                acts.push(Act::Select(SetTarget::view(v)));
+                acts.push(Act::Select(SetRef::of(v)));
             }
         });
         for h in &mine {
@@ -1131,7 +1134,7 @@ struct Nav {
     /// Scroll to this at the next draw.
     scroll: Option<Spot>,
     /// The clicked Show target, valid only on the editor's next consecutive pass.
-    show: Option<(u64, SetTarget)>,
+    show: Option<(u64, SetRef)>,
 }
 
 type Entries = [(SetView, EntryInput)];
@@ -1246,7 +1249,7 @@ fn matches(v: &SetView, e: &EntryInput, q: Option<&str>) -> bool {
         || e.slots.values().any(|p| holds_folded(p, q))
         || e.settings
             .iter()
-            .filter(|(k, _)| is_match_key(k) || k.starts_with("slot"))
+            .filter(|(k, _)| k.starts_with("match") || is_match_key(k) || k.starts_with("slot"))
             .filter_map(|(_, val)| val.as_str())
             .any(|p| holds_folded(p, q))
 }

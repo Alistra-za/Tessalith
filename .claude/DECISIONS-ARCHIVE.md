@@ -2041,6 +2041,10 @@ ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RJ, 2026-12-25)
   - **Reasons.** `bottom::cached_set_reasons` takes the resolved view and reads the set's and its members' rows that count against Ready (JO5), hidden kinds included, in list order; a ready set scans no row. A SHADER-MISSING-MAP whose slot row the editor draws for the set (`sets::editor_cells`) reads "no {slot label} (Assign…)" and goes to the slot (`ReasonGo::Slot`); any other row reads its code sentence up to " — ", or a codeless row's text cut at 60 characters with "…", and goes to its Problems row (ledger). Two shown reasons with one text each add their subject, "{text} ({subject})", in the text, the accessible name and the hover (ledger); the name is "{text} — go to the fix", the hover "Go to the control that fixes this." plus "This kind is hidden; this shows it again." on a hidden kind's row. A codeless text cut at 60 characters keeps its whole sentence in the accessible name ("{full} — go to the fix") and as the hover's first line (final fix wave R1). A slot label with its own brackets loses them in a reason: "no Emissive / Skin, slot 3 (Assign…)", not "no Emissive / Skin (slot 3) (Assign…)" (`unnested`, A11). The editor caches reasons in `ViewCache` by the problems Arc, the resolved view's canonical document id and the hidden kinds. A change of views clears the cache (JV1).
 
+ARCHIVED (wording before the edit; superseded in part by Note SS, 2026-12-27)
+
+  - **"+k more in Problems"** shows the hidden kinds of the rows counted in the editor's resolved view, including slot reasons. It then opens the ordinary set filter using JP5's scope key and JR11's lookup order (JV5).
+
 ## Note JE — Advanced Skin re-types untouched recorded members (owner, 2026-11-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note JQ, 2026-11-18)

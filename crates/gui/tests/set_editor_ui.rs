@@ -2399,6 +2399,7 @@ fn a_slot_command_clears_the_refusal_only_when_it_changed_the_slot() {
             set: set(SET),
             text: set(LOCKED),
             error: true,
+            rev: 0,
         });
         slot_commands::run(&mut m, &mut Default::default(), &mut drops, a.clone());
         assert_eq!(drops.slot_note.is_some(), stays, "{a:?}");
@@ -2452,4 +2453,44 @@ fn clearing_the_output_name_is_off_while_a_rename_is_pending() {
     let mut h = harness(m);
     h.run();
     assert!(h.get_by_label("Clear").accesskit_node().is_disabled());
+}
+
+/// Backlog D35: the refusal under the slots goes when the slot is unpinned elsewhere, or by an Undo.
+#[test]
+fn a_refusal_goes_when_the_pin_goes_elsewhere() {
+    use eframe::egui::accesskit::Role;
+    const SET: &str = "landscape/zed";
+    const LOCKED: &str = "is locked; unlock it first";
+    for undo in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        for map in ["", "_cnr", "_f"] {
+            support::colour(
+                &d.path().join(format!("textures/landscape/zed{map}.png")),
+                9,
+            );
+        }
+        let mut m = pbr_ready(d.path());
+        m.set_slot_lock(SET, 7, true).unwrap();
+        idle(&mut m);
+        let v = sdc_gui::model::sets::views(&m);
+        let key = v.iter().find(|v| v.id == SET).unwrap().key.clone();
+        m.select_set(&key);
+        let mut h = harness(m);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Remove zed_f.png")
+            .click();
+        settle_editor(&mut h);
+        assert_eq!(h.query_all_by_label_contains(LOCKED).count(), 1, "premise");
+        if undo {
+            h.state_mut().undo();
+        } else {
+            h.state_mut().set_slot_lock(SET, 7, false).unwrap();
+        }
+        settle_editor(&mut h);
+        assert_eq!(
+            h.query_all_by_label_contains(LOCKED).count(),
+            0,
+            "undo {undo}"
+        );
+    }
 }

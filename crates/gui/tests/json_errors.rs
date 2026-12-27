@@ -333,3 +333,90 @@ fn another_target_offers_no_delete_section_button() {
     h.get_by_label_contains("written in cs mode only");
     assert!(h.query_by_label("+ Add a delete section").is_none());
 }
+
+/// Backlog D29: **Show** waits a frame; a plan that changes the set's key, a rename or a removal meanwhile takes it to
+/// that set, or says that it is gone. It never opens another set.
+#[test]
+fn show_follows_its_set_or_says_it_is_gone() {
+    for change in ["key", "rename", "delete"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = two_sets(d.path(), Subtype::PbrAlbedo);
+        m.open_json_editor();
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(1400.0, 900.0))
+            .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+        h.run();
+        // Entries are listed by name: the leaf, then the rock.
+        h.query_all_by_label("Show").nth(1).unwrap().focus();
+        h.run();
+        press_in_one_frame(&mut h, Key::Enter);
+        let m = h.state_mut();
+        let id = match change {
+            "key" => {
+                choose_export(m, d.path().join("elsewhere"));
+                ROCK
+            }
+            "rename" => {
+                m.rename_set(ROCK, "landscape/granite").unwrap();
+                "landscape/granite"
+            }
+            _ => {
+                assert!(m.delete_set(ROCK));
+                ""
+            }
+        };
+        h.run_steps(8);
+        assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+        h.run_steps(4);
+        let now = h.state().resolved_selection();
+        let shown = now.view().map(|v| v.id.clone());
+        if id.is_empty() {
+            assert_eq!(shown, None, "{change}");
+            let said = |e: &sdc_gui::model::messages::Entry| e.text == "landscape/rock01 is gone";
+            assert!(h.state().messages.entries().any(said), "{change}");
+        } else {
+            assert_eq!(shown.as_deref(), Some(id), "{change}");
+        }
+    }
+}
+
+/// Q197: the mesh-folder picker finds a folder by a search with a slash, and stores the pick with `\`.
+#[test]
+fn the_mesh_folder_picker_searches_with_a_slash() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_sets(d.path(), Subtype::PbrAlbedo);
+    m.set_json_value(ROCK, "nif_filter", Some(json!("x")));
+    m.set_known(sdc_gui::model::known_paths::KnownPaths {
+        mesh_dirs: vec!["armor/iron".into(), "clutter".into()],
+        ..Default::default()
+    });
+    let mut h = harness(m);
+    let row = h.get_by_label("mesh path contains").rect().center().y;
+    let x = h.get_by_label("mesh path contains").rect().right();
+    h.query_all_by_label("▾")
+        .filter(|n| (n.rect().center().y - row).abs() < 8.0 && n.rect().left() > x)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("the folder picker")
+        .click();
+    h.run();
+    h.event(egui::Event::Text("armor/iron".into()));
+    h.run();
+    h.get_by_label("armor/iron").click();
+    h.run();
+    let stored = &h.state().sets_doc.as_ref().unwrap().entries();
+    let e = stored.iter().find(|e| e.id == ROCK).unwrap();
+    assert_eq!(e.settings["nif_filter"], json!("armor\\iron"));
+}
+
+/// Q116: a hand-written key that only starts with `match` is shown, as any unknown key is.
+#[test]
+fn a_key_that_only_starts_with_match_has_a_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_sets(d.path(), Subtype::PbrAlbedo);
+    m.set_json_value(ROCK, "matching_x", Some(json!(1)));
+    let h = harness(m);
+    h.get_by_label("matching_x: 1");
+}

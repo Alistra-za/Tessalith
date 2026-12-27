@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black.
+- Fixed: `12 8` typed over a mixed **Threshold** was read as 128 and written to every selected texture.
+- Fixed: the number boxes of the preset editor and of the complex material, CS PBR, skin and XPMF cards applied each digit as typed, took `inf` as the end of the range, and could change a stored value when you only clicked into one and left.
+- Fixed: **+1 more in Problems** could open an empty list, and **Go to set** and the JSON editor's **Show** could find nothing when the set changed at the same moment.
+- Fixed: the refusal under a set's slots stayed after you unpinned the slot elsewhere or undid the pin.
+- Fixed: the JSON editor's mesh folder picker found nothing when the search held a slash, and hid a hand-written key that only starts with `match`.
 - Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.
 - A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
 - Fixed: when **Pack** or **Create** could not put your old file back, it did not say why.
