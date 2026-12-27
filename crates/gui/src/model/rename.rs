@@ -3,16 +3,17 @@
 //! (their PGPatcher `rename`, Note HJ). One pure plan, `plan_rename`, feeds both the preview and Apply.
 use super::items::{ItemKind, TextureItem};
 use super::sets::{
-    item_output_key_in, member_tail, output_candidates, packed_owners, renamed_prefix, slot_of,
-    views, SetView, Tails,
+    item_output_key_in, member_tail, output_candidates, packed_owners, rename_value,
+    renamed_prefix, slot_of, views, SetView, Tails,
 };
 use super::txst_map::record_entries;
 use super::{AppModel, Dialog};
-use crate::pgp::prefix::{check_file_name, prefix_of};
+use crate::pgp::prefix::{check_file_name, prefix_of, strip_lead};
 use crate::project::{keys_of, without_ext, AliasEdit};
 use engine::discover::{canonicalise_outputs, read_as_name, InputFile, InputKind};
 use engine::sets::{fold_id, OutputKey};
 use regex::Regex;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -891,14 +892,34 @@ impl AppModel {
             let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
             match d.mode {
                 RenameMode::Inputs => m.read_files_as(&label, names, &packed),
-                RenameMode::Outputs => {
-                    for (key, new) in names {
-                        // Refused only on a read-only sdc-project.toml, which the batch then leaves as it is.
-                        let _ = m.set_output_name(key, Some(new));
-                    }
-                }
+                RenameMode::Outputs => m.set_output_names(names),
             }
         })
+    }
+
+    /// `set_output_name` for every set of the dialog, from one build of the views: an edit per set would build the
+    /// views of all of them again for each.
+    fn set_output_names<'a>(&mut self, names: impl Iterator<Item = (&'a str, &'a str)>) {
+        // As `set_output_name`: a read-only sdc-project.toml is left as it is.
+        if !self.sets_editable() {
+            return;
+        }
+        let views = views(self);
+        let index = first_by_id(&views);
+        let values: Vec<(String, Value)> = names
+            .filter_map(|(set, name)| {
+                let v = &views[*index.get(&fold_id(set))?];
+                let value = rename_value(v, strip_lead(name)).ok()?;
+                self.renames_outputs(v)
+                    .then(|| (v.id.clone(), Value::String(value)))
+            })
+            .collect();
+        self.edit_docs("Rename outputs", None, true, move |_, d| {
+            for (id, value) in values {
+                d.set_value(&id, "rename", Some(value));
+                d.set_output_name(&id, None);
+            }
+        });
     }
 
     /// The files the landed plan read, by the lower-cased `[files]` and `[inputs]` keys that name them.

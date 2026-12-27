@@ -15,13 +15,14 @@ use crate::pgp::prefix::{
     active_matches, match_toggle, name_without_suffix, slot_suffixes, stored_set_match,
 };
 use crate::project::{EntryMove, ProjectDoc};
-use crate::sets_doc::SetsDoc;
+use crate::sets_doc::{SetEntry, SetsDoc};
 use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
 use engine::skeleton::Regrouped;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Why nothing of a set is edited while its new id waits for the plan (`AppModel::renaming`).
 const RENAMING: &str = "Tessalith is still renaming this set. One moment.";
@@ -156,6 +157,28 @@ fn in_the_way<'a>(now: &Regrouped, then: &'a Regrouped, own: &str) -> Result<&'a
     }
 }
 
+/// The settings entries by folded id, and the user's own by the automatic id they were renamed from; the first of each
+/// wins. Built once for all the sets of a batch.
+#[derive(Default)]
+struct EntryIndex<'a> {
+    by_id: HashMap<String, &'a SetEntry>,
+    by_auto: HashMap<String, &'a SetEntry>,
+}
+
+impl<'a> EntryIndex<'a> {
+    fn of(entries: &'a [SetEntry]) -> Self {
+        let mut index = Self::default();
+        for e in entries {
+            entry_read();
+            index.by_id.entry(fold_id(&e.id)).or_insert(e);
+            if let Some(auto) = e.renamed_from.as_ref().filter(|_| !e.created) {
+                index.by_auto.entry(fold_id(auto)).or_insert(e);
+            }
+        }
+        index
+    }
+}
+
 /// What picking a texture for one of the matches 2 to 8 does (`AppModel::match_pick`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchPick {
@@ -174,6 +197,18 @@ pub enum MatchPick {
 thread_local! {
     static PICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static TRIALS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ENTRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The settings entries this thread looked at for the sets a batch rename moves (`auto_retarget`, `id_moves`).
+#[cfg(feature = "test-hooks")]
+pub fn entry_reads() -> usize {
+    ENTRY_READS.get()
+}
+
+fn entry_read() {
+    #[cfg(feature = "test-hooks")]
+    ENTRY_READS.set(ENTRY_READS.get() + 1);
 }
 
 /// The picks this thread tried on the engine's grouping (`AppModel::match_pick`).
@@ -514,30 +549,29 @@ impl AppModel {
         }
     }
 
+    fn entries(&self) -> Arc<Vec<SetEntry>> {
+        let doc = self.sets_doc.as_ref();
+        doc.map(SetsDoc::entries).unwrap_or_default()
+    }
+
     /// The sets whose visible id changes when the engine's automatic ids move by `retargets`, each with its id before and
     /// after. A created set and one the user named keep theirs.
     pub(super) fn id_moves(&self, retargets: &[(String, String)]) -> SetMoves {
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return vec![];
-        };
-        let entries = doc.entries();
-        let named = |auto: &str| {
-            entries.iter().find(|e| {
-                let from = e.renamed_from.as_deref().filter(|_| !e.created);
-                from.is_some_and(|f| same_id(f, auto))
-            })
-        };
+        let entries = self.entries();
+        let index = EntryIndex::of(&entries);
+        let leaving: HashSet<String> = retargets.iter().map(|(f, _)| fold_id(f)).collect();
         retargets
             .iter()
             .filter_map(|(from, to)| {
-                let own = entries.iter().find(|e| same_id(&e.id, from));
-                if named(from).is_some()
+                let own = index.by_id.get(&fold_id(from));
+                if index.by_auto.contains_key(&fold_id(from))
                     || own.is_some_and(|e| e.created || e.renamed_from.is_some())
                 {
                     return None;
                 }
                 // The user's name for the new automatic id, unless its set leaves that id in the same edit.
-                let taken = named(to).filter(|_| !retargets.iter().any(|(f, _)| same_id(f, to)));
+                let taken = index.by_auto.get(&fold_id(to));
+                let taken = taken.filter(|_| !leaving.contains(&fold_id(to)));
                 let to = taken.map_or(to, |e| &e.id);
                 Some((from.clone(), to.clone()))
             })
@@ -659,7 +693,9 @@ impl AppModel {
         let rows = self.name_rows(v, chosen)?;
         let names = names_of(&rows);
         let (now, then) = self.regrouped_under(&names)?;
-        let retarget = self.auto_retarget(v, &names, &AutoIds::of(&now, &then));
+        let entries = self.entries();
+        let index = EntryIndex::of(&entries);
+        let retarget = self.auto_retarget(v, &names, &AutoIds::of(&now, &then), &index);
         let follow = retarget
             .as_ref()
             .map(|(from, to)| move |d: &mut SetsDoc| d.retarget_auto(from, to));
@@ -875,9 +911,11 @@ impl AppModel {
         order.sort_by_key(|v| {
             !matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { .. }))
         });
+        let entries = self.entries();
+        let index = EntryIndex::of(&entries);
         let moves = order
             .into_iter()
-            .filter_map(|v| self.auto_retarget(v, names, &ids));
+            .filter_map(|v| self.auto_retarget(v, names, &ids, &index));
         let moves: SetMoves = moves.collect();
         let follow = (!moves.is_empty()).then(|| {
             let moves = moves.clone();
@@ -937,6 +975,7 @@ impl AppModel {
         v: &SetView,
         names: &HashMap<&str, &str>,
         ids: &AutoIds,
+        index: &EntryIndex,
     ) -> Option<(String, String)> {
         let diffuse = match v.slots.get(&SlotKind::Diffuse) {
             Some(SlotFill::Own { item }) => Some(item),
@@ -946,12 +985,9 @@ impl AppModel {
             return None;
         }
         // A renamed set's automatic id is its `renamed_from`, not the user's name (Note FO1).
-        let renamed = self.sets_doc.as_ref().and_then(|d| {
-            let entries = d.entries();
-            let own = entries.iter().find(|e| same_id(&e.id, &v.id))?;
-            own.renamed_from.clone()
-        });
-        let old = fold_id(renamed.as_deref().unwrap_or(&v.id));
+        let own = index.by_id.get(&fold_id(&v.id));
+        let renamed = own.and_then(|e| e.renamed_from.as_deref());
+        let old = fold_id(renamed.unwrap_or(&v.id));
         let mut to = None;
         for k in &v.members {
             let id = |ids: &HashMap<&str, &str>| ids.get(k.as_str()).map(|id| fold_id(id));
@@ -1090,7 +1126,8 @@ impl AppModel {
         let names = names_of(&rows);
         let (now, auto) = self.regrouped_under(&names)?;
         let ids = AutoIds::of(&now, &auto);
-        let retarget = self.auto_retarget(v, &names, &ids);
+        let entries = self.entries();
+        let retarget = self.auto_retarget(v, &names, &ids, &EntryIndex::of(&entries));
         let id = |ids: &HashMap<&str, &str>| ids.get(diffuse).map(|id| id.to_string());
         let made = id(&ids.then).filter(|to| id(&ids.now).as_ref() != Some(to));
 
