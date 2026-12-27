@@ -910,6 +910,33 @@ fn the_card_offers_only_types_every_waiting_texture_is_offered() {
     );
 }
 
+/// The offered types follow a grass context that changes under the same selection (backlog L77).
+#[test]
+fn the_offered_types_follow_a_shader_pick_under_the_same_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = mixed_grass(d.path());
+    let (a, b) = (key_of(&m, "a_bump.png"), key_of(&m, "b_bump.png"));
+    m.click_item(&a, false, false);
+    m.click_item(&b, true, false);
+    let offered = |m: &mut AppModel| {
+        m.bulk_view()
+            .offered_to_all
+            .contains(&Subtype::ComplexGrass)
+    };
+    assert!(!offered(&mut m), "premise: a is no grass file");
+    // As a plan that finds no `textures` folder above the file would give it (`grass_context`).
+    let item = m.items.iter_mut().find(|i| i.key == a).expect("a");
+    let job = item.job.as_mut().expect("a's job");
+    job.game_path = "loose/a_bump.png".into();
+    m.invalidate_views();
+    assert_eq!(
+        m.selected_items(),
+        vec![a, b],
+        "premise: the same selection"
+    );
+    assert!(offered(&mut m));
+}
+
 #[test]
 fn a_locked_texture_that_has_a_type_counts_as_a_peer() {
     let d = tempfile::tempdir().unwrap();
