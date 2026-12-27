@@ -1611,6 +1611,16 @@ fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
         edit(pm);
     });
     assert_eq!(both, text(&[&theirs, &with(5)]));
+    // The one left is edited until it reads like the one that went: it keeps its own text.
+    let kept_resize =
+        format!("# Another\n[[rules]]\n{matcher}\noverrides = {{ resize = \"half\" }} # 4\n");
+    let same = saved_after(&text(&[&branch, &kept_resize]), |pm| {
+        clear(pm);
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(3));
+        pm.clear_branch_field(Subtype::Diffuse, "d", "resize");
+    });
+    let became = kept_resize.replace("resize = \"half\" }", "mips = { levels = 3 } }");
+    assert_eq!(same, text(&[&became]));
     // The one left is then given what the one that went had, in a list too.
     let listed = |rule: &str, note: &str| format!("  # over {note}\n  {rule}, # {note}\n");
     let of =
