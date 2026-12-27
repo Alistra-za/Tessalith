@@ -1484,6 +1484,10 @@ pub fn copy_files(
             failed(fin, why);
             continue;
         }
+        if let Some(why) = fin.refuses(dst) {
+            failed(fin, why);
+            continue;
+        }
         let approved = super::json_finish::approved_for(approvals, dst);
         let claim = copy_publish_claim(approved, recorded);
         match publish(dst, &bytes, &claim, None) {
@@ -1612,6 +1616,10 @@ pub fn finish(
         Ok(t) => t,
         Err(why) => return why.map_or(Finish::Nothing, Finish::Failed),
     };
+    if let Some(why) = fin.refuses(&p.path) {
+        fin.notes.push(format!("PGPatcher JSON not written: {why}"));
+        return Finish::Failed(why);
+    }
     let claim = Claim {
         recorded_sha256: recorded,
         approved_sha256: approved,
@@ -1820,6 +1828,31 @@ mod tests {
             engine::publish::NotWrittenReason::AppearedDuringExport
         );
         assert_eq!(refused[0].entry.path, dst);
+    }
+
+    /// Note SJ: a copy goes through the export's folder guard.
+    #[test]
+    fn a_copy_the_guard_refuses_is_not_written() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("owner.dds");
+        std::fs::write(&src, b"owner bytes").unwrap();
+        let dst = d.path().join("borrower_n.dds");
+        let (mut shas, mut fin) = (Default::default(), Finishing::default());
+        fin.guard = Some(engine::api::FolderGuard::new(|_| Err("barred".into())));
+        copy_files(
+            &copy_only(&src, &dst),
+            &[],
+            &mut shas,
+            &Default::default(),
+            &Default::default(),
+            &mut fin,
+        );
+        assert!(!dst.exists() && shas.is_empty(), "{:?}", fin.notes);
+        assert!(
+            fin.notes.iter().any(|n| n.contains("barred")),
+            "{:?}",
+            fin.notes
+        );
     }
 
     /// A copy that cannot be made says where it was going, not only where it came from. Catches a note naming only
