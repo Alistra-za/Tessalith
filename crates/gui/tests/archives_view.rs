@@ -7811,6 +7811,58 @@ fn focus_ring<S>(h: &Harness<'static, S>, rect: egui::Rect) -> bool {
     })
 }
 
+/// The page with the extract destination's button focused, and that button's and Extract's places.
+fn destination_focused(fx: &Fx) -> (H, String, egui::Rect) {
+    let mut h = open_done(five(fx));
+    h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
+    h.run();
+    let dest = format!(
+        "{}{}",
+        sdc_gui::ui::archives::DEST_NAME,
+        fx.dir.path().join("out").display()
+    );
+    h.get_by_role_and_label(Role::Button, &dest).focus();
+    h.run();
+    let extract = h
+        .get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .rect();
+    (h, dest, extract)
+}
+
+/// L184: a screen reader's Focus on Extract stays there; only a Tab is moved past it.
+#[test]
+fn an_accesskit_focus_on_extract_stays_on_extract() {
+    let fx = Fx::new();
+    let (mut h, _dest, _) = destination_focused(&fx);
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .focus();
+    h.run();
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .is_focused());
+}
+
+/// L185: Shift+Tab from the destination passes Extract without painting its focus ring.
+#[test]
+fn shift_tab_never_rings_extract_on_its_way_past() {
+    let fx = Fx::new();
+    let (mut h, _dest, extract) = destination_focused(&fx);
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Tab,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+        repeat: false,
+        physical_key: None,
+    });
+    for frame in 0..4 {
+        h.step();
+        assert!(!focus_ring(&h, extract), "frame {frame}");
+    }
+    assert!(h
+        .get_by_role_and_label(Role::Button, OPEN_BUTTON)
+        .is_focused());
+}
+
 #[test]
 fn the_accent_button_shows_focus() {
     let fx = Fx::new();

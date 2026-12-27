@@ -577,8 +577,7 @@ fn browse_bar(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
             let off = m.picker.off();
             let r = ui.add_enabled(off.is_none(), button);
             ui.data_mut(|d| {
-                *d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids()) =
-                    [Some(r.id), None]
+                d.get_temp_mut_or_default::<[Option<egui::Id>; 2]>(bypass_ids())[0] = Some(r.id)
             });
             if !open {
                 super::accent_focus_ring(ui, &r);
@@ -622,6 +621,38 @@ fn bypass_ids() -> egui::Id {
     egui::Id::unique("archives-extract-bypass")
 }
 
+/// Extract also sits in egui's own order, between Open archive… and the destination, which would end the walk there.
+/// Focus that a key brings from either of them moves on to the other side of it; a click and a screen reader's Focus
+/// stay.
+fn pass_extract_by(ui: &egui::Ui, extract: egui::Id) {
+    let [open, dest] = ui
+        .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(bypass_ids()))
+        .unwrap_or_default();
+    let (gained, from_open, from_dest) = ui.memory(|m| {
+        (
+            m.has_focus(extract) && !m.had_focus_last_frame(extract),
+            open.is_some_and(|o| m.had_focus_last_frame(o)),
+            dest.is_some_and(|d| m.had_focus_last_frame(d)),
+        )
+    });
+    let asked_for = ui.input(|i| {
+        i.pointer.any_down()
+            || i.pointer.any_released()
+            || i.events.iter().any(|e| {
+                matches!(e, egui::Event::AccessKitActionRequest(r)
+                    if r.action == egui::accesskit::Action::Focus && r.target_node == extract.accesskit_id())
+            })
+    });
+    if !gained || asked_for {
+        return;
+    }
+    if let (true, Some(to)) = (from_open, dest) {
+        ui.memory_mut(|m| m.request_focus(to));
+    } else if let (true, Some(to)) = (from_dest, open) {
+        ui.memory_mut(|m| m.request_focus(to));
+    }
+}
+
 /// The one Extract button, "to", the destination button and the Open folder when done tick (Note IN8). The button's
 /// text is the scope it writes; it is off, with the reason beside it, when no file is shown.
 fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
@@ -633,7 +664,19 @@ fn extract_row(ui: &mut egui::Ui, m: &ArchivesModel, act: &mut Option<Act>) {
         } else {
             egui::Button::new(m.extract_label())
         };
+        // egui lands a Shift+Tab a frame late and a Tab as the button registers: asked before and after, so the
+        // ring is never painted on a stop the walk passes.
+        if let Some(id) = ui
+            .data(|d| d.get_temp::<Option<egui::Id>>(extract_stop()))
+            .flatten()
+            .filter(|_| off.is_none())
+        {
+            pass_extract_by(ui, id);
+        }
         let r = ui.add_enabled(off.is_none(), extract);
+        if off.is_none() {
+            pass_extract_by(ui, r.id);
+        }
         // The table's Tab goes to this button (the page draws it above the table), while it can take focus.
         // Updated in place: a fresh insert would box a value every frame.
         ui.data_mut(|d| {
@@ -2371,26 +2414,6 @@ fn tab_chain(ui: &egui::Ui, table_id: egui::Id, heads: [Option<egui::Id>; 5]) {
             go(extract);
         } else if let (true, Some(second)) = (forward(ui), heads[1]) {
             go(second);
-        }
-    }
-    // Extract also sits in egui's own order, between Open archive… and the destination, which would end the walk
-    // there. Focus that arrives from either of them (and not from a click) moves on to the other side of it.
-    let [open, dest] = ui
-        .data(|d| d.get_temp::<[Option<egui::Id>; 2]>(bypass_ids()))
-        .unwrap_or_default();
-    let (gained, from_open, from_dest) = ui.memory(|m| {
-        (
-            m.has_focus(extract) && !m.had_focus_last_frame(extract),
-            open.is_some_and(|o| m.had_focus_last_frame(o)),
-            dest.is_some_and(|d| m.had_focus_last_frame(d)),
-        )
-    });
-    let pointer = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
-    if gained && !pointer {
-        if let (true, Some(to)) = (from_open, dest) {
-            go(to);
-        } else if let (true, Some(to)) = (from_dest, open) {
-            go(to);
         }
     }
 }
