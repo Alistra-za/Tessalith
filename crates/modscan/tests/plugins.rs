@@ -820,3 +820,78 @@ fn plugin_path_lookup() {
     assert_eq!(s.plugin_path("sNOW.ESP").unwrap(), want);
     assert_eq!(s.plugin_path("Other.esp").unwrap(), None);
 }
+
+/// F31: a database error in the plugin pass comes after the NIF winners were replaced, so the old record winners go
+/// too, as for a cancel.
+#[test]
+fn a_failed_plugin_pass_leaves_no_old_record_winners() {
+    let d = load_order(ORDER);
+    let mut store = Store::open(&d.path().join("scan.db")).unwrap();
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    let go = |s: &mut Store| run(&src, s, &AtomicBool::new(false), &|_| {}, &|| vec![]);
+    go(&mut store).unwrap();
+    let winners = |s: &Store| -> i64 {
+        s.conn()
+            .query_row("SELECT count(*) FROM rec_winner", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert!(winners(&store) > 0);
+    // Every plugin is read again and its first record row fails.
+    store
+        .conn()
+        .execute_batch(
+            "UPDATE plugin SET mtime = 0;
+             CREATE TRIGGER boom BEFORE INSERT ON rec BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+    assert!(matches!(go(&mut store), Err(ScanError::Db(_))));
+    assert_eq!(winners(&store), 0);
+}
+
+fn record_winners(s: &Store) -> i64 {
+    one_i64(s, "SELECT count(*) FROM rec_winner", [])
+}
+
+/// F31: a process killed while the plugins are read must not leave the last run's winners beside new NIF winners. A
+/// direct cancelled pass stops where a kill would, with nothing unloaded after it.
+#[test]
+fn record_winners_are_gone_before_a_changed_plugin_is_read() {
+    let d = load_order(ORDER);
+    let (mut s, _) = scan(&d);
+    let had = record_winners(&s);
+    assert!(had > 0);
+    // Nothing changed: the winners stay through the pass.
+    assert!(scan_in(&d, &mut s, false).is_ok());
+    assert_eq!(record_winners(&s), had);
+    s.conn()
+        .execute_batch("UPDATE plugin SET mtime = 0")
+        .unwrap();
+    let inst = Instance::load(d.path(), None).unwrap();
+    let (loose, _) = loose_origins(&inst).unwrap();
+    let cancel = AtomicBool::new(false);
+    let r = scan_plugins(&inst, &loose, &mut s, &cancel, &|_| {
+        cancel.store(true, std::sync::atomic::Ordering::Relaxed)
+    });
+    assert!(matches!(r, Err(ScanError::Cancelled)));
+    assert_eq!(record_winners(&s), 0);
+}
+
+/// F31: the step before the plugin pass commits the origins, so its failure unloads too.
+#[test]
+fn a_failed_drop_of_unseen_copies_leaves_no_old_record_winners() {
+    let d = load_order(ORDER);
+    put(d.path(), "mods/A/meshes/gone.nif", b"x");
+    let mut s = Store::open(&d.path().join("scan.db")).unwrap();
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    let go = |s: &mut Store| run(&src, s, &AtomicBool::new(false), &|_| {}, &|| vec![]);
+    go(&mut s).unwrap();
+    assert!(record_winners(&s) > 0);
+    std::fs::remove_file(d.path().join("mods/A/meshes/gone.nif")).unwrap();
+    s.conn()
+        .execute_batch(
+            "CREATE TRIGGER boom BEFORE DELETE ON nif_copy BEGIN SELECT RAISE(ABORT, 'boom'); END",
+        )
+        .unwrap();
+    assert!(matches!(go(&mut s), Err(ScanError::Db(_))));
+    assert_eq!(record_winners(&s), 0);
+}

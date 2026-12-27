@@ -50,6 +50,7 @@ mod mip_quality;
 mod mip_render;
 pub mod mips;
 pub mod nearest;
+pub mod nif_wire;
 pub mod ops;
 pub mod outcome;
 pub mod overrides;

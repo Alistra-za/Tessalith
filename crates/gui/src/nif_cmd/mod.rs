@@ -12,28 +12,90 @@ mod out;
 mod pose;
 mod read;
 mod render;
-pub mod rows;
 mod set;
 mod sources;
 
-pub use blocks::{copy, new, node, order, remove, NodeRequest};
+pub use blocks::{copy, new, node, order, remove};
 pub use clips::{clips, set_clips};
-pub use collision::{collision, CollisionRequest};
+pub use collision::collision;
 pub use convert::convert;
 pub use dump::dump;
 use engine::api::CancelToken;
+pub use engine::nif_wire as rows;
+pub use engine::nif_wire::{
+    CollisionRequest, Lookup, NodeRequest, RenderRequest, SetRequest, WriteTo,
+};
 pub use export::export;
 use files::{collect, one, Input};
 use nif::edit::validate::validate;
 use nif::header::Header;
 use nif::model::read_model;
-pub use out::WriteTo;
-pub use render::{render, RenderRequest};
+pub use render::render;
 use rows::{Done, Row, SetState, Usage};
-pub use set::{set, SetRequest};
-pub use sources::Lookup;
+pub use set::set;
 use sources::Sources;
 use std::path::{Path, PathBuf};
+
+/// Runs what `sdc nif` asked for. `cache` is the folder of the compiled shaders.
+pub fn run(
+    req: rows::NifRequest,
+    cache: PathBuf,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    use rows::NifCommand as C;
+    let (at, to) = (&req.lookup, &req.to);
+    match req.command {
+        C::Info(i) => info(&i.paths, i.recursive, at, cancel, row),
+        C::Check(i) => check(&i.paths, i.recursive, at, cancel, row),
+        C::Diff { old, new } => diff(&old, &new, at, row),
+        C::Dump { file, block, full } => dump(&file, block, full, at, cancel, row),
+        C::Set(set) => {
+            let req = SetRequest {
+                lookup: at.clone(),
+                out: to.out.clone(),
+                dry_run: to.dry_run,
+                overwrite: to.overwrite,
+                allow_errors: to.allow_errors,
+                ..set
+            };
+            self::set(&req, cancel, row)
+        }
+        C::SetClips { file, from } => set_clips(&file, &from, at, to, row),
+        C::Clips(i) => clips(&i.paths, i.recursive, at, to, cancel, row),
+        C::Export(i) => export(&i.paths, i.recursive, at, to, cancel, row),
+        C::Render(i, asked) => {
+            let req = RenderRequest {
+                lookup: at.clone(),
+                cache,
+                ..*asked
+            };
+            render(&i.paths, i.recursive, &req, to, cancel, row)
+        }
+        C::Convert { inputs, head_part } => {
+            let (paths, below) = (&inputs.paths, inputs.recursive);
+            convert(paths, below, at, head_part, to, cancel, row)
+        }
+        C::Remove { file, block } => remove(&file, block, at, to, row),
+        C::Copy {
+            from,
+            block,
+            into,
+            under,
+        } => copy(&from, block, &into, &under, at, to, row),
+        C::New { file, kind, name } => new(&file, &kind, &name, to, row),
+        C::Node { file, node: req } => node(&file, &req, at, to, row),
+        C::Order {
+            file,
+            node,
+            children,
+        } => order(&file, &node, &children, at, to, row),
+        C::Collision {
+            file,
+            collision: req,
+        } => collision(&file, &req, at, to, row),
+    }
+}
 
 /// One [`Row::Info`] per file.
 pub fn info(
@@ -106,6 +168,12 @@ pub fn diff(
     tally.0.files = 2;
     row(out);
     Ok(tally.done())
+}
+
+/// Whether `asked` means the shape or node of this name and block: the name, or `#` and the number.
+fn means(asked: &str, name: Option<&str>, block: u32) -> bool {
+    let number = asked.strip_prefix('#').and_then(|n| n.parse().ok());
+    number == Some(block) || name.is_some_and(|n| !n.is_empty() && n == asked)
 }
 
 /// The nodes of a file.

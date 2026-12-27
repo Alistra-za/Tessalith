@@ -124,3 +124,56 @@ fn failed_loose_root_is_reported_once() {
         .count();
     assert_eq!(n, 1, "{:?}", rep.problems);
 }
+
+/// F30: a folder that cannot be walked for one scan keeps its parsed rows, as an archive that cannot be opened does.
+/// Files that are gone from the folders that were walked still leave.
+#[test]
+#[cfg(windows)]
+fn an_unwalkable_folder_keeps_its_cache() {
+    let d = common::instance_fixture("+A\n");
+    let r = d.path();
+    let n = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../nif/tests/fixtures/TestNifFile_Skinned_SE.nif"
+    ))
+    .unwrap();
+    // The folder is a junction, so its target can be taken away and brought back (an unplugged drive).
+    let target = r.join("drive");
+    common::put(r, "drive/x.nif", &n);
+    common::put(r, "mods/A/meshes/y.nif", &n);
+    let st = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(
+            r.join("mods/A/meshes/Sub")
+                .to_string_lossy()
+                .replace('/', "\\"),
+        )
+        .arg(target.to_string_lossy().replace('/', "\\"))
+        .output()
+        .unwrap();
+    assert!(st.status.success(), "{st:?}");
+    let scan = || {
+        let mut s = Store::open(&r.join("scan.db")).unwrap();
+        let src = Source::Mo2(Instance::load(r, None).unwrap());
+        let rep = run(&src, &mut s, &AtomicBool::new(false), &|_| {}, &|| vec![]).unwrap();
+        let mut st = s
+            .conn()
+            .prepare("SELECT p.p FROM nif_copy c JOIN path p ON p.id = c.path_id ORDER BY p.p")
+            .unwrap();
+        let rows: Vec<String> = st
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (rows, rep)
+    };
+    assert_eq!(scan().0, ["meshes/sub/x.nif", "meshes/y.nif"]);
+    std::fs::rename(&target, r.join("unplugged")).unwrap();
+    std::fs::remove_file(r.join("mods/A/meshes/y.nif")).unwrap();
+    let (rows, rep) = scan();
+    assert_eq!(rep.problems.len(), 1, "{:?}", rep.problems);
+    assert_eq!(rows, ["meshes/sub/x.nif"]);
+    std::fs::rename(r.join("unplugged"), &target).unwrap();
+    let (rows, rep) = scan();
+    assert_eq!((rows.len(), rep.parsed), (1, 0), "read from the cache");
+}

@@ -776,3 +776,135 @@ fn a_redone_duplicate_stays_clean_in_an_inline_files_table() {
     assert!(text(&m).contains(copy), "{}", text(&m));
     assert!(!m.unsaved(), "{}", text(&m));
 }
+
+/// Another program holds `sdc.toml` while the window comes back. Catches a read that failed and counts as done, so that
+/// the project stays read-only until **Reload**.
+#[cfg(windows)]
+#[test]
+fn a_project_file_held_for_a_moment_is_read_at_the_next_focus() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["a.png"], "# mine\n");
+    let path = d.path().join("sdc.toml");
+    let new = "# by hand, and longer\n";
+    std::fs::write(&path, new).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    m.check_sources();
+    idle(&mut m);
+    assert!(m.project.as_ref().unwrap().read_only(), "premise");
+    drop(held);
+    m.check_sources();
+    idle(&mut m);
+    let doc = m.project.as_ref().unwrap();
+    assert!(!doc.read_only(), "{:?}", doc.error());
+    // The recorder puts the type of `a.png` behind it.
+    assert!(doc.text().starts_with(new), "{}", doc.text());
+}
+
+/// Note RH3: an entry before the duplicate's changes while the duplicate is undone. Catches a redone entry that goes to the
+/// end of the inline table in the saved text, or into a comment that reads like the changed entry, so that a saved project
+/// reads as unsaved.
+#[test]
+fn a_redone_duplicate_keeps_its_place_when_an_earlier_entry_changed() {
+    use sdc_gui::model::sets::DropChoice;
+    let zinc = "\"zinc_n.png\" = { resize = \"half\" }";
+    let three = "\"iron.png\" = { subtype = \"diffuse\" }, \"iron_n.png\" = { subtype = \"normal\" }, \"gold.png\" = { subtype = \"diffuse\" }";
+    let cases = [
+        format!("files = {{ {zinc}, {three} }}\n"),
+        format!("files = {{ {three}, {zinc} }}\n"),
+        format!("# {zinc}\nfiles = {{ {three}, {zinc} }}\n"),
+    ];
+    let mut failed = vec![];
+    for toml in cases {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["iron.png", "iron_n.png", "gold.png"];
+        let mut m = flat_fixture(d.path(), &files, &toml);
+        m.save().unwrap();
+        support::accept_drop(&mut m, "iron_n.png", "gold", DropChoice::Duplicate).unwrap();
+        m.save().unwrap();
+        idle(&mut m);
+        let text = |m: &AppModel| m.project.as_ref().unwrap().text();
+        let copy = "\"gold_n.png\" = ";
+        assert!(text(&m).contains(copy) && !m.unsaved(), "{}", text(&m));
+        m.undo();
+        idle(&mut m);
+        // One file changes its entry, one gets a new entry behind the copy's place.
+        for name in ["zinc_n.png", "tin_n.png"] {
+            support::flat_png(d.path(), name, [128, 128, 255]);
+        }
+        m.reload_changed();
+        idle(&mut m);
+        let tin = "\"tin_n.png\" = ";
+        assert!(text(&m).contains(tin), "premise: {}", text(&m));
+        m.redo();
+        idle(&mut m);
+        let redone = text(&m);
+        let at = |k: &str| redone.find(k).unwrap_or_else(|| panic!("{k}: {redone}"));
+        if at(copy) > at(tin) || m.unsaved() {
+            failed.push(redone);
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// **Reset all settings** over entries whose sub-tables stand after all the entries, with a commented type beside a dotted
+/// key. Catches a reading of the whole file for each entry, and a walk of the whole document for each.
+#[test]
+fn a_reset_of_interleaved_tables_reads_the_file_no_more_often() {
+    let counts = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..n).map(|i| format!("t{i}.png")).collect();
+        let entries = names.iter().map(|f| {
+            format!("# above {f}\n[files.\"{f}\"]\nsubtype = \"diffuse\" # by hand\nencoder.effort = \"fast\"\n\n")
+        });
+        let subs = names
+            .iter()
+            .map(|f| format!("# the mips of {f}\n[files.\"{f}\".mips]\nlevels = 1 # one\n\n"));
+        let text: String = entries.chain(subs).collect();
+        let files: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut m = flat_fixture(d.path(), &files, &text);
+        let before = (config_parses(), place_visits());
+        m.reset_all_settings(&names);
+        let parses = config_parses() - before.0;
+        let visits = place_visits() - before.1;
+        let left = m.project.as_ref().unwrap().text();
+        assert!(!left.contains("levels"), "{left}");
+        assert_eq!(left.matches('#').count(), 4 * n, "{left}");
+        (parses, visits)
+    };
+    let (few, many) = (counts(100), counts(200));
+    assert_eq!(few.0, many.0, "parses: {few:?} {many:?}");
+    assert!(many.1 <= 2 * few.1 + 10, "visits: {few:?} {many:?}");
+}
+
+/// **Reset all settings** clears the settings one by one where an unusable one stays. Catches the places of the comments
+/// built again for each listed or dotted `mips` setting.
+#[test]
+fn a_reset_beside_unusable_text_walks_the_document_no_more_often() {
+    let reads = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..n).map(|i| format!("t{i}.png")).collect();
+        let entry = |f: &String| {
+            format!("[files.\"{f}\"]\nformat = \"bc9\"\nmips.levels = 2 # chosen by hand\n\n")
+        };
+        let text: String = names.iter().map(entry).collect();
+        let files: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut m = flat_fixture(d.path(), &files, &text);
+        let before = (config_parses(), place_visits());
+        m.reset_all_settings(&names);
+        let reads = (config_parses() - before.0, place_visits() - before.1);
+        let left = m.project.as_ref().unwrap().text();
+        assert!(!left.contains("levels"), "{left}");
+        assert_eq!(left.matches("bc9").count(), n, "{left}");
+        assert_eq!(left.matches('#').count(), n, "{left}");
+        reads
+    };
+    let (few, many) = (reads(100), reads(200));
+    eprintln!("READS {few:?} {many:?}");
+    assert_eq!(few.0, many.0, "parses");
+    assert!(many.1 <= 2 * few.1 + 10, "{few:?} {many:?}");
+}

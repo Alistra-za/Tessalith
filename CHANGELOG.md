@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
+- Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
+- Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
+- Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
+- Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
+- Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
+- Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
+- Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
+- Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
+- Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
+- Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
+- Fixed: **Create** now says that the game still loads an archive it keeps, and names every other pack that lists a file.
+- New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
 - The NIF editor plays moving parts: a door opens, a lever turns, a chest lid lifts. Pick a clip under **Clips** and press **Play**. A mesh still opens as it is stored.
@@ -15,7 +30,7 @@
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
 - The 3D view shows Community Shaders' Subsurface Scattering on skin.
-- The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
+- The 3D view uses the shaders of Community Shaders 2.1.5 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
 - An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
 - Fixed: closing the window lost a NIF edit that couldn't be saved, without a word, for example with the project folder gone. Tessalith now tries once more and then asks.
 - Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
@@ -102,6 +117,7 @@
 - Fixed: a set's new input name lost the settings of its packed file (`_rmaos`, `_rfaos`, `_p`, `_m`), such as a fill. This happened in the name box, with **Rename inputs** and with **Clear input alias**. The settings now go along in the same undo step. A name whose packed file already has settings in `sdc.toml` is refused, with the entry named. Two entries for one packed file that differ only in upper and lower case become one. If they set something differently, the name is refused.
 - Fixed: after **Rename inputs** swapped the names of two sets, each could end up with the other's settings. It happened when one of the two project files was changed outside Tessalith before the save. While a rename is unsaved, **Save** now asks one question for `sdc.toml` and `sdc-project.toml`, **Reload both files** or **Overwrite both files**. It writes both or neither.
 - Fixed: an export could use old settings if you had edited `sdc.toml` by hand while changes to sets weren't saved yet. The hand edit is now read first, and the unsaved changes to sets stay. **Undo** starts afresh then, as after any reload.
+- Fixed: if another program held `sdc.toml` for a moment while Tessalith read it, the project stayed read-only until you clicked **Reload**. It is now read again when you come back to the window.
 - Fixed: **Cancel** while a folder was opening after a crash left the message with **Undo** on screen. That **Undo** deleted the backup of your unsaved edits. The backup now stays, and the edits come back when you open the folder again.
 - Fixed: an **Export** that was still waiting for a plan ran after you chose **Reload from disk** for a project file changed outside Tessalith. It is now dropped with the edits it was for.
 - Fixed: after a reload of `sdc-project.toml` with another target mod in it, **Map to target** went on listing the files of the target mod before.
@@ -183,7 +199,7 @@
 - After an export that copied files to new names, the **Files** tab lists the old files under **Old names**, each with its new name, its size and **Show in Explorer**. Tessalith doesn't move or delete them: another mod or mesh may still use one.
 - Fixed: a click on a button that only a click can press (a red dialog button such as **Discard and reload**, a fix in **Problems** such as **Remove match**, or **Overwrite** and **Keep** under **Not written**) did nothing when Enter or Space was pressed at the same moment. Enter and Space alone still do nothing on these buttons.
 - Fixed: after a mod scan, **Problems** and the set editor could go on showing what the scan before it had found, until the next scan or a restart.
-- A PBR set without a diffuse writes its files into `textures\pbr\`, like every other PBR set, and its PGPatcher entry names them there. The first export copies a file to the new place when it is up to date and its record from the last export matches it. It encodes the others again: changed ones, and those last exported with 3.2.0 or earlier. The old files stay. Meshes you edited by hand to the old paths keep using the old files. To keep such a set where it was, use **Rename > Outputs** with *Whole path*, which works on these sets too.
+- A PBR set without a diffuse writes its files into `textures\pbr\`, like every other PBR set, and its PGPatcher entry names them there. The first export copies a file to the new place when it is up to date and its record from the last export matches it. It encodes the others again: changed ones, and those last exported with 3.2.0 or earlier. The old files stay. Meshes you edited by hand to the old paths keep using the old files. To keep such a set where it was, use **Rename > Outputs** with *Whole path*, which works on these sets too. A set with an output name from an older version moves too and keeps the name. **Old names** in the **Files** tab lists the old files it copied from.
 - Fixed: in a project opened on a folder inside `textures`, files that a **Rename > Outputs** path sends to another folder beside it were written once and then listed under **Not written** at every later export.
 - A slot path that names a file nobody has stops the export until you answer. PGPatcher leaves out a whole shape when one of its textures is missing. The row in Problems and Review says which scan knows no such file, also one from an earlier session, and offers **Use {path}** and **Mark as intended**. Tessalith also looks in your mod folders for a file added since that scan. With no scan it only warns.
 - Fixed: with `wall_n.png` in a PBR set and a `wall_n.png.tga` beside it, neither file was written, because both got the PBR set's path. Each now has its own.
@@ -246,6 +262,10 @@
 - Fixed: after **Replace**, nothing said so when another file of the set filled the slot instead of the one you dropped, for example in a set with a `_msn` and a `_n`. A message now names both.
 - Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.
 - Fixed: in a set without a diffuse that has an old `output_name`, a packed file went to another folder than without the name when one of its maps came from another folder.
+- Fixed: **Unlock** and clearing a shared slot did nothing for a slot written by hand as `slot02`.
+- Fixed: **Reset** did nothing, and an edit could be hidden, for a PGPatcher setting written by hand as a quoted dotted key such as `"glint.screen_space_scale"`.
+- Fixed: adding or removing a Community Shaders block, or setting a value, could delete a table written by hand at that setting's key in `sdc-project.toml`.
+- Fixed: **Duplicate the source for this set** into a set named like a map, such as `steel_b`, made a diffuse that was read as that map.
 - Fixed: **Duplicate the source for this set** could give the copy a name that `sdc.toml` or `sdc-project.toml` already says something about. The copy then took over settings meant for another file, brought a file back that you had put in no set, or undid the name of a renamed set. It now gets the next free number.
 - Fixed: a folder named `Sky` or `Interface` above `textures` (a mod folder, say) took the mipmaps from every texture in it. Those files are written again, with mipmaps.
 - Fixed: a JPEG or TIFF with an orientation tag, for example a phone photo, came out sideways or mirrored. It is now turned as the tag says, and the size follows. Outputs of such files are written again.

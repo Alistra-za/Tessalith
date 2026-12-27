@@ -1213,6 +1213,35 @@ pub(crate) fn slot_no(name: &str) -> Option<u8> {
     name.strip_prefix("slot")?.parse().ok()
 }
 
+/// The keys of `t` under which `read` takes a value for slot `n` (`slot_no`), in reading order: the last one counts. A
+/// line it can't read is the user's, and no write of a slot changes it.
+fn slot_keys(t: &dyn TableLike, n: u8, read: fn(&Item) -> bool) -> Vec<String> {
+    let of_n = (t.iter()).filter(|(k, v)| slot_no(k) == Some(n) && read(v));
+    of_n.map(|(k, _)| k.to_string()).collect()
+}
+
+/// The key to write slot `n` under: the last spelling `read` takes, else one no line holds (`slot2`, `slot02`, ...).
+fn slot_key(t: &dyn TableLike, n: u8, read: fn(&Item) -> bool) -> String {
+    let mut name = n.to_string();
+    slot_keys(t, n, read).pop().unwrap_or_else(|| loop {
+        let key = format!("slot{name}");
+        if !t.contains_key(&key) {
+            break key;
+        }
+        name.insert(0, '0');
+    })
+}
+
+/// What the reader of `borrow` takes.
+fn borrow_line(v: &Item) -> bool {
+    v.as_str().is_some()
+}
+
+/// What the reader of `slot_links` takes.
+fn link_of(v: &Item) -> bool {
+    SlotRef::of_item(v).is_some()
+}
+
 /// The entries an export reads: the first of each id, as ids compare.
 pub(crate) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
     let mut seen = std::collections::HashSet::new();
@@ -3090,27 +3119,30 @@ impl SetsDoc {
         // Each table by itself, never found again by its id: two entries can have one id (`HELM` and `helm`).
         for t in tables.into_iter().flat_map(ArrayOfTables::iter_mut) {
             let Some(e) = entry_of(t) else { continue };
-            let mut write = |sub: &str, slot: u8, v: Value| {
-                if let Some(b) = t.get_mut(sub).and_then(Item::as_table_like_mut) {
-                    set_value(b, &format!("slot{slot}"), v);
-                    changed = true;
-                }
-            };
             for (slot, src) in &e.borrow {
-                if let Some(to) = map.get(&fold_id(src)) {
-                    write("borrow", *slot, Value::from(*to));
+                let Some(to) = map.get(&fold_id(src)) else {
+                    continue;
+                };
+                if let Some(b) = t.get_mut("borrow").and_then(Item::as_table_like_mut) {
+                    let key = slot_key(b, *slot, borrow_line);
+                    set_value(b, &key, Value::from(*to));
+                    changed = true;
                 }
             }
             for (slot, link) in &e.slot_links {
-                let SlotSource::Pack { set, family } = &link.source else {
+                let SlotSource::Pack { set, .. } = &link.source else {
                     continue;
                 };
-                if let Some(to) = map.get(&fold_id(set)) {
-                    let source = SlotSource::Pack {
-                        set: to.to_string(),
-                        family: *family,
-                    };
-                    write("slot_links", *slot, link_line(&source, &link.path));
+                let Some(to) = map.get(&fold_id(set)) else {
+                    continue;
+                };
+                // Only `set` changes: what else the line holds is the user's.
+                if let Some(b) = t.get_mut("slot_links").and_then(Item::as_table_like_mut) {
+                    let key = slot_key(b, *slot, link_of);
+                    if let Some(line) = b.get_mut(&key).and_then(Item::as_table_like_mut) {
+                        set_value(line, "set", Value::from(*to));
+                        changed = true;
+                    }
                 }
             }
         }
@@ -3289,7 +3321,11 @@ impl SetsDoc {
             return;
         }
         let mut items = strings(self.table_mut(id).get(key));
-        items.retain(|f| !self.names_only(f, file));
+        let slot = slot_no(file);
+        items.retain(|f| match slot {
+            Some(n) => slot_no(f) != Some(n),
+            None => !self.names_only(f, file),
+        });
         if add {
             items.push(file.to_string());
         }
@@ -3475,11 +3511,15 @@ impl SetsDoc {
         }) else {
             return;
         };
-        let key = format!("slot{slot}");
         match from {
-            Some(f) => set_value(b, &key, Value::from(f)),
+            Some(f) => {
+                let key = slot_key(b, slot, borrow_line);
+                set_value(b, &key, Value::from(f));
+            }
             None => {
-                b.remove(&key);
+                for key in slot_keys(b, slot, borrow_line) {
+                    b.remove(&key);
+                }
             }
         }
         if t.get("borrow")
@@ -3517,21 +3557,25 @@ impl SetsDoc {
         if self.read_only() || (link.is_none() && self.table(id).is_none()) {
             return;
         }
-        let key = format!("slot{slot}");
         let t = self.table_mut(id);
         match link {
             Some((source, path)) => {
                 let Some(b) = sub_table(t, "slot_links", || Item::Table(Table::new())) else {
                     return;
                 };
+                let key = slot_key(b, slot, link_of);
                 set_value(b, &key, link_line(source, path));
             }
             None => {
                 let Some(b) = t.get_mut("slot_links").and_then(Item::as_table_like_mut) else {
                     return;
                 };
-                if b.remove(&key).is_none() {
+                let keys = slot_keys(b, slot, link_of);
+                if keys.is_empty() {
                     return;
+                }
+                for key in keys {
+                    b.remove(&key);
                 }
                 if b.is_empty() {
                     t.remove("slot_links");
@@ -3678,7 +3722,7 @@ impl SetsDoc {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
                 let held = t.get(Kind::Txst.key()).and_then(|b| b.get(cs));
                 let beside = fill && held.is_some();
-                let mut hit = !beside && write_path(t, key, None);
+                let mut hit = !beside && move_out(t, key);
                 let follows = mato_follows(t, cs.split('.').next().unwrap_or(cs));
                 for kind in [Some(Kind::Txst), follows.then_some(Kind::Mato)] {
                     let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());
@@ -3870,7 +3914,7 @@ impl SetsDoc {
                 }
             }
             for (_, pgp) in cs_pbr::PGP_MAP {
-                write_path(t, pgp, None);
+                move_out(t, pgp);
             }
         }
         self.f.touch();
@@ -3977,6 +4021,9 @@ impl SetsDoc {
         let Some(entry) = self.table(id) else {
             return true;
         };
+        if let Some(item) = quoted_setting(entry, path) {
+            return plain(item);
+        }
         let parts: Vec<&str> = path.split('.').collect();
         let (last, dirs) = parts.split_last().expect("one part at least");
         let mut cur: &dyn TableLike = entry;
@@ -3989,8 +4036,7 @@ impl SetsDoc {
                 },
             }
         }
-        cur.get(last)
-            .is_none_or(|item| item.is_value() && item.as_inline_table().is_none())
+        cur.get(last).is_none_or(plain)
     }
 
     /// Note NS13: whether a switch may fill companion `key` of set `id` from what the TOML holds raw: absent, or a
@@ -4022,16 +4068,72 @@ impl SetsDoc {
     }
 }
 
+/// The quoted key `"a.b"` of `t` where a reader takes it: PX16 reads that spelling for a PGPatcher setting only, so a
+/// `skin` or CS block field written so is some other key.
+fn quoted_setting<'a>(t: &'a dyn TableLike, path: &str) -> Option<&'a Item> {
+    let setting = path.contains('.') && crate::pgp::schema::spec(path).is_some();
+    setting.then(|| t.get(path)).flatten()
+}
+
+/// A value that is no table: what a write of a plain value may replace.
+fn plain(item: &Item) -> bool {
+    item.is_value() && item.as_inline_table().is_none()
+}
+
+/// The item at `parts` under the tables of `t`.
+fn nested<'a>(t: &'a dyn TableLike, parts: &[&str]) -> Option<&'a Item> {
+    let (first, rest) = parts.split_first()?;
+    let item = t.get(first)?;
+    match rest {
+        [] => Some(item),
+        _ => nested(item.as_table_like()?, rest),
+    }
+}
+
+/// `path` goes because a block takes its value over. A table the user wrote there is no value, and stays.
+fn move_out(t: &mut dyn TableLike, path: &str) -> bool {
+    let parts: Vec<&str> = path.split('.').collect();
+    let table = quoted_setting(t, path).is_none() && nested(t, &parts).is_some_and(|i| !plain(i));
+    !table && write_path(t, path, None)
+}
+
 /// Write `v` at dotted `path` under `t` (sub-tables as dotted keys), or remove it with `None` (and any sub-table it
 /// leaves empty). True when something changed.
 fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
     let parts: Vec<&str> = path.split('.').collect();
     let (last, dirs) = parts.split_last().expect("one part at least");
+    // A quoted setting is the one written, and a value at `b` of a table `a` goes. A table under either name stays.
+    let quoted = quoted_setting(t, path).is_some_and(plain);
+    // A value is never written over a table. A setting goes to its quoted key where that is free (PX16); else nothing is
+    // written.
+    if let (false, Some(json_v)) = (quoted, &v) {
+        if nested(t, &parts).is_some_and(|i| !plain(i)) {
+            let setting = path.contains('.') && crate::pgp::schema::spec(path).is_some();
+            let free = setting && !t.contains_key(path);
+            let v = json_to_toml(json_v).filter(|_| free);
+            let written = v.is_some();
+            if let Some(v) = v {
+                set_value(t, path, v);
+            }
+            return written;
+        }
+    }
     match v {
         Some(json_v) => {
             let Some(v) = json_to_toml(&json_v) else {
                 return false;
             };
+            if quoted {
+                let beside = nested(t, &parts).is_some_and(plain) && remove_path(t, &parts);
+                if t.get(path)
+                    .and_then(toml_to_json)
+                    .is_some_and(|now| now == json_v)
+                {
+                    return beside;
+                }
+                set_value(t, path, v);
+                return true;
+            }
             let mut cur: &mut dyn TableLike = t;
             for d in dirs {
                 match sub_table(cur, d, dotted_table) {
@@ -4051,24 +4153,30 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
             true
         }
         None => {
-            fn remove(t: &mut dyn TableLike, parts: &[&str]) -> bool {
-                if parts.len() == 1 {
-                    return t.remove(parts[0]).is_some();
-                }
-                let Some(sub) = t.get_mut(parts[0]).and_then(Item::as_table_like_mut) else {
-                    return false;
-                };
-                let hit = remove(sub, &parts[1..]);
-                // Pruning an emptied (or already empty) sub-table is a change too: the caller touches.
-                let pruned = sub.is_empty();
-                if pruned {
-                    t.remove(parts[0]);
-                }
-                hit || pruned
-            }
-            remove(t, &parts)
+            // Beside a quoted setting, a table at `a.b` is some other line of the user's.
+            let other =
+                quoted_setting(t, path).is_some() && nested(t, &parts).is_some_and(|i| !plain(i));
+            let literal = quoted && t.remove(path).is_some();
+            (!other && remove_path(t, &parts)) || literal
         }
     }
+}
+
+/// Remove the key at `parts` under `t`, and any sub-table it leaves empty. True when something changed.
+fn remove_path(t: &mut dyn TableLike, parts: &[&str]) -> bool {
+    if parts.len() == 1 {
+        return t.remove(parts[0]).is_some();
+    }
+    let Some(sub) = t.get_mut(parts[0]).and_then(Item::as_table_like_mut) else {
+        return false;
+    };
+    let hit = remove_path(sub, &parts[1..]);
+    // Pruning an emptied (or already empty) sub-table is a change too: the caller touches.
+    let pruned = sub.is_empty();
+    if pruned {
+        t.remove(parts[0]);
+    }
+    hit || pruned
 }
 
 /// Note BM16: whether the material object of set table `t` follows its texture set in the block field `field`, so that a
