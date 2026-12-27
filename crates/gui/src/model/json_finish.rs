@@ -274,6 +274,12 @@ pub(super) trait Guarded {
     fn planned(&self, written: &dyn Fn(&Path) -> bool) -> Vec<PlannedFolder>;
 }
 
+/// Every file `p` may write (`Guarded::planned`).
+pub(super) fn files<P: Guarded>(p: &Option<P>) -> impl Iterator<Item = PathBuf> + '_ {
+    let folders = p.iter().flat_map(|p| p.planned(&|_| true));
+    folders.flat_map(|(_, files)| files).map(|(path, _)| path)
+}
+
 /// `root` joined to each path of `files`, with the set `sets` names for it: `Guarded::targets` of a kind with one text
 /// per file.
 pub(super) fn with_sets(

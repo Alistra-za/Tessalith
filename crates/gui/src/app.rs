@@ -524,6 +524,7 @@ impl SdcApp {
 
     /// Note PV: both NIF writers ask this right before they write. A refusal drops the answers given for the NIF.
     fn nif_export_refused(&mut self) -> Option<String> {
+        self.meshes.export_guard = crate::model::command::check::folder_guard(&self.model, vec![]);
         let why = self.model.write_refused()?;
         match self.model.review.is_some() {
             true => self.meshes.drop_nif_answers(),

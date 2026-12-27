@@ -21,6 +21,7 @@ use engine::publish::path_key;
 use engine::sets::set_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checked {
@@ -129,13 +130,55 @@ pub(super) fn may_write(target: &Path, folder: &Path) -> Result<(), String> {
     outside(Some(target), folder, &resolve(folder)?)
 }
 
-/// `may_write` for the folders the run finds when it plans again. `None` in the window, and without a target mod.
-pub(in super::super) fn folder_guard(m: &AppModel) -> Option<FolderGuard> {
-    m.export_mode.as_ref()?;
-    let target = target(m).transpose()?;
+/// Note SJ: the one guard of every writer of an export, in the window and the command: no folder it is asked about is,
+/// lies in or holds the target mod as it resolves. The first question also asks about the project's records and about
+/// the folder of each of `files`, which are written after the run, so that a link there stops the run before it writes.
+/// `None` without a target mod.
+pub(crate) fn folder_guard(m: &AppModel, files: Vec<PathBuf>) -> Option<FolderGuard> {
+    let named = m.sets_doc.as_ref()?.target_mod()?;
+    let root = m.root.clone()?;
+    let window = m.export_mode.is_none();
+    let target = resolve_review_directory(&named).ok_or_else(|| {
+        format!(
+            "the target mod {} can't be resolved: a link on the way leads nowhere, or a folder can't be read. Repair \
+             it, or correct target_mod in [project] of sdc-project.toml",
+            named.display()
+        )
+    });
+    let own = root.join("_sdc");
+    let records = [own.join("nif-edits"), own.clone()];
+    let ask = move |folder: &Path| {
+        let may = target.clone().and_then(|t| {
+            let real = resolve(folder)?;
+            // The project may lie in the target mod; a link in place of its records that leads there may not.
+            if folder.starts_with(&own)
+                && (!real.starts_with(&t) || resolve(&root)?.starts_with(&t))
+            {
+                return Ok(());
+            }
+            outside(Some(&t), folder, &real)
+        });
+        may.map_err(|why| {
+            let advised = format!(", or choose another folder: {WHERE}");
+            let here = ", remove the link on the way, or choose another export folder";
+            stops_for(match window {
+                true => why.replace(&advised, here),
+                false => why,
+            })
+        })
+    };
+    let first = OnceLock::new();
     Some(FolderGuard::new(move |folder| {
-        let asked = target.clone().and_then(|t| may_write(&t, folder));
-        asked.map_err(stops_for)
+        let before = first.get_or_init(|| {
+            let after = files.iter().filter_map(|f| f.parent());
+            records
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(after)
+                .try_for_each(&ask)
+        });
+        before.clone()?;
+        ask(folder)
     }))
 }
 

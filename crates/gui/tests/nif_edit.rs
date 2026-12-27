@@ -23617,3 +23617,49 @@ fn the_nif_editor_fits_the_smallest_window() {
     assert!(frame3d.width() >= 239.0, "{frame3d:?}");
     assert!(frame3d.height() >= 120.0, "{frame3d:?}");
 }
+
+/// Note SJ: the NIF export asks too. A `meshes` folder of the export that links into the target mod gets no file; one
+/// that links elsewhere gets the NIF.
+#[test]
+fn a_meshes_link_into_the_target_mod_refuses_the_nif_export() {
+    for into_target in [true, false] {
+        let (t, _d, mut h) = review_app();
+        let target = t.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        h.state_mut()
+            .model
+            .set_target_mod(Some(target.clone()))
+            .unwrap();
+        h.run_steps(4);
+        let (_, out_path, out) = nif_out(&h);
+        let root = h.state().model.nif_export_root().unwrap();
+        let behind = match into_target {
+            true => target.join("meshes"),
+            false => t.path().join("library"),
+        };
+        std::fs::create_dir_all(&behind).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let meshes = root.join("meshes");
+        if meshes.exists() {
+            std::fs::remove_dir_all(&meshes).unwrap();
+        }
+        junction(&meshes, &behind);
+        right_click_3d(&mut h);
+        h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+            .click();
+        h.run_steps(6);
+        let said: Vec<String> = h
+            .state()
+            .model
+            .messages
+            .entries()
+            .map(|e| e.text.clone())
+            .collect();
+        if into_target {
+            assert!(support::tree_hashes(&[&behind]).is_empty(), "{said:?}");
+            assert!(said.iter().any(|s| s.contains("target mod")), "{said:?}");
+        } else {
+            assert_eq!(std::fs::read(&out_path).ok(), Some(out), "{said:?}");
+        }
+    }
+}

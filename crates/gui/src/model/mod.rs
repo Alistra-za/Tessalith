@@ -3970,6 +3970,9 @@ impl AppModel {
     /// write, so the list's is brought along: nothing the user edited changed.
     fn overwrite_sidecar_rows(&mut self) {
         use crate::sets_doc::SideWrite;
+        if self.records_barred() {
+            return;
+        }
         let rows = std::mem::take(&mut self.export.not_written);
         let mut list = Vec::with_capacity(rows.len());
         for mut row in rows {
@@ -5141,7 +5144,6 @@ impl AppModel {
             (None, _) => BTreeMap::new(),
         };
         req.overwrite = overwrite;
-        req.folder_guard = command::check::folder_guard(self);
         self.reencode_all = false;
         self.nif_export_queued = None;
         let also = self.also_runs();
@@ -5159,6 +5161,7 @@ impl AppModel {
         self.pending_xpmf = xpmf_json::prepare_for(self, true);
         self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
         self.pending_hair = hair_json::prepare(self, true);
+        req.folder_guard = command::check::folder_guard(self, self.files_after_run());
         let mut omissions = json_finish::left_out(self);
         let refused = [
             self.pending_cs.as_ref().map(|p| &p.omissions),
@@ -5244,6 +5247,33 @@ impl AppModel {
         }
     }
 
+    /// Note SJ: what the finishers of this export may write.
+    fn files_after_run(&self) -> Vec<PathBuf> {
+        use json_finish::files;
+        let mut out = vec![];
+        if let Some(p) = &self.pending_json {
+            out.extend((!p.entries.is_empty()).then(|| p.path.clone()));
+            out.extend(p.copies.iter().map(|c| c.1.clone()));
+        }
+        out.extend(files(&self.pending_cs));
+        out.extend(files(&self.pending_cm));
+        out.extend(files(&self.pending_xpmf));
+        out.extend(files(&self.pending_cs_skin));
+        out.extend(files(&self.pending_hair));
+        out
+    }
+
+    /// Note SJ: whether the guard bars the project's records, which then take no hash; says why.
+    fn records_barred(&mut self) -> bool {
+        let why = self.export.guard.as_ref().zip(self.sets_doc.as_ref());
+        let why = why.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
+        let barred = why.is_some();
+        self.export
+            .notes
+            .extend(why.map(|why| format!("hash not recorded: {why}")));
+        barred
+    }
+
     /// The export ended: write the copies and the JSON of the sets that exported (spec §6.1). Nothing is written
     /// after a cancelled or failed export.
     fn finish_json(&mut self) {
@@ -5292,7 +5322,10 @@ impl AppModel {
                 )
             })
             .collect();
-        let mut fin = export::Finishing::default();
+        let mut fin = export::Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
         let finish = pbr_export::finish(
             &p,
             &self.export.rows,
@@ -5350,7 +5383,10 @@ impl AppModel {
             _ => Arc::new(self.dds_sources()),
         };
         sources.look_again();
-        let mut fin = export::Finishing::default();
+        let mut fin = export::Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
         let Some(d) = self.sets_doc.as_ref() else {
             pbr_export::copy_files(
                 p,
@@ -5397,6 +5433,9 @@ impl AppModel {
         touched: &std::collections::BTreeSet<String>,
         changed: bool,
     ) {
+        if self.records_barred() {
+            return;
+        }
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
@@ -5558,6 +5597,9 @@ impl AppModel {
     /// the project file is read-only (a bad `sdc-project.toml`, ruling P8) the JSON is still written but no hash is
     /// recorded: the next export then asks before overwriting it.
     fn record_json_sha(&mut self, path: &std::path::Path, sha: &str) {
+        if self.records_barred() {
+            return;
+        }
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };

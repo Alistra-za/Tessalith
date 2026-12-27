@@ -5126,12 +5126,19 @@ impl MeshesModel {
                     }
                 }
             }
-            let why = match (&r.blocked, r.foreign, r.answer) {
+            // Note SJ: the NIF and its record go through the export's guard.
+            let linked = self.export_guard.as_ref().and_then(|g| {
+                let e = self.session(&r.path)?;
+                let files = [Some(&e.export_path), e.record_path.as_ref()];
+                let mut folders = files.into_iter().flatten().filter_map(|f| f.parent());
+                folders.find_map(|f| g.ask(f).err())
+            });
+            let why = linked.or_else(|| match (&r.blocked, r.foreign, r.answer) {
                 (Some(b), _, _) => Some(b.clone()),
                 (None, Some(_), None) => Some(NIF_UNANSWERED.to_string()),
                 (None, Some(_), Some(GuardChoice::KeepTheirs)) => Some(NIF_KEPT.to_string()),
                 _ => None,
-            };
+            });
             if let Some(why) = why {
                 skipped.push(format!("{}: {why}", r.path));
                 continue;

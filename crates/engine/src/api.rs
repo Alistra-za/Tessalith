@@ -252,7 +252,7 @@ pub struct BatchRequest {
     /// ends before it looks up the skipped DDS files in the records. Left out of `sig_without_files`.
     pub keep_lost: bool,
     /// Note PX29: asked about each folder the run is about to write outputs to. The run plans the project again (Note
-    /// NW8), so it can have one that no check before it saw. `None` (`convert`, the window) asks nothing. Left out of
+    /// NW8), so it can have one that no check before it saw. `None` (`convert`, or no target mod) asks nothing. Left out of
     /// `sig_without_files`.
     pub folder_guard: Option<FolderGuard>,
 }

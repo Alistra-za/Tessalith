@@ -1937,3 +1937,143 @@ fn a_tick_without_an_export_folder_refuses_no_target() {
     assert_eq!(m.set_target_mod(Some(root)), Ok(()));
     assert!(!blocked_row(&m));
 }
+
+/// Makes `dir/<at>` a link to `behind`, a folder that is there.
+fn link_at(dir: &Path, at: &str, behind: &Path) {
+    let link = dir.join(at);
+    if link.exists() {
+        std::fs::remove_dir_all(&link).unwrap();
+    }
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(behind).unwrap();
+    crate::command_check::dir_link(&link, behind);
+}
+
+/// The Skyrim-shaped project with `dir/mods/target` as its target mod, which holds one file.
+fn with_a_target(dir: &Path) -> (AppModel, PathBuf) {
+    let mut m = skyrim_shaped(dir);
+    let target = dir.join("mods/target");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("theirs.txt"), b"theirs").unwrap();
+    m.set_target_mod(Some(target.clone())).unwrap();
+    idle(&mut m);
+    (m, target)
+}
+
+/// What the window says of the export that just ran.
+fn said(m: &AppModel) -> String {
+    format!("{:?} {:?}", m.export.error, m.export.notes)
+}
+
+/// Note SJ: a link below the export folder, or in place of the project's `_sdc`, that leads into the target mod stops
+/// the export before anything is written. The same link to a folder beside the target mod changes nothing.
+#[test]
+fn a_link_into_the_target_mod_below_a_written_folder_refuses_the_export() {
+    for at in ["export/textures", "export/PBRNIFPatcher", "textures/_sdc"] {
+        for into_target in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut m, target) = with_a_target(d.path());
+            let behind = match into_target {
+                true => target.join("inside"),
+                false => d.path().join("mods/sibling"),
+            };
+            link_at(d.path(), at, &behind);
+            let before = crate::command_check::disk(&target);
+            export_through(&mut m);
+            idle(&mut m);
+            if into_target {
+                assert_eq!(
+                    crate::command_check::disk(&target),
+                    before,
+                    "{at}: {}",
+                    said(&m)
+                );
+                let why = said(&m);
+                let folder = at.rsplit('/').next().unwrap();
+                assert!(
+                    why.contains("The export stops: ") && why.contains("target mod"),
+                    "{at}: {why}"
+                );
+                assert!(why.contains(folder) && !why.contains("-o"), "{at}: {why}");
+                assert!(
+                    no_files(&d.path().join("export/textures/arch")),
+                    "{at}: {why}"
+                );
+            } else {
+                assert!(m.export.error.is_none(), "{at}: {}", said(&m));
+                assert!(!no_files(&behind), "{at}: {}", said(&m));
+                assert!(pgp_json_path(&m).is_file(), "{at}: {}", said(&m));
+            }
+        }
+    }
+}
+
+/// Note SJ: a link made while the textures were encoded is seen by the writers that come after them.
+#[test]
+fn a_link_made_during_the_run_gets_nothing_into_the_target_mod() {
+    for (at, said_of_it) in [
+        (
+            "export/PBRNIFPatcher",
+            "PGPatcher JSON not written: The export stops",
+        ),
+        ("textures/_sdc", "hash not recorded: The export stops"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, target) = with_a_target(d.path());
+        let (dir, behind) = (d.path().to_path_buf(), target.join("inside"));
+        std::fs::create_dir_all(&behind).unwrap();
+        let before = crate::command_check::disk(&target);
+        m.before_finishers = Some(Box::new(move |_| link_at(&dir, at, &behind)));
+        export_through(&mut m);
+        idle(&mut m);
+        assert_eq!(crate::command_check::disk(&target), before, "{}", said(&m));
+        assert!(said(&m).contains(said_of_it), "{}", said(&m));
+    }
+}
+
+/// Note SJ: what a target mod that can't be resolved holds is unknown, so nothing is written.
+#[test]
+fn a_target_mod_that_cannot_be_resolved_refuses_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skyrim_shaped(d.path());
+    let real = d.path().join("mods/real");
+    link_at(d.path(), "mods/alias", &real);
+    m.set_target_mod(Some(d.path().join("mods/alias"))).unwrap();
+    idle(&mut m);
+    std::fs::remove_dir(&real).unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    let why = said(&m);
+    assert!(
+        why.contains("alias") && why.contains("can't be resolved"),
+        "{why}"
+    );
+    assert!(no_files(&d.path().join("export")), "{why}");
+}
+
+/// Note SJ: the folders of an Also export's copies are asked too.
+#[test]
+fn a_link_in_an_also_folder_into_the_target_mod_writes_nothing_there() {
+    for into_target in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, target) = with_a_target(d.path());
+        m.set_also_location(&d.path().join("out"));
+        m.set_also_tick(AlsoTarget::Vanilla, true);
+        idle(&mut m);
+        assert!(m.also_on(), "guard");
+        let behind = match into_target {
+            true => target.join("inside"),
+            false => d.path().join("mods/sibling"),
+        };
+        link_at(d.path(), "out/textures Vanilla/textures", &behind);
+        let before = crate::command_check::disk(&target);
+        export_through(&mut m);
+        idle_long(&mut m);
+        if into_target {
+            assert_eq!(crate::command_check::disk(&target), before, "{}", said(&m));
+            assert!(said(&m).contains("target mod"), "{}", said(&m));
+        } else {
+            assert!(!no_files(&behind), "{}", said(&m));
+        }
+    }
+}
