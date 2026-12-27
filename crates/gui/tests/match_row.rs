@@ -3310,3 +3310,82 @@ fn a_name_refused_after_enter_says_why() {
         assert_eq!(documents(&h), docs, "{why}");
     }
 }
+
+const SEVERAL: &str = "mod_a/textures/x/cape";
+
+fn several_mods(dir: &Path) -> AppModel {
+    crate::slot_links::cape_project(dir, &[(SEVERAL, &["", "_n"], "")])
+}
+
+/// BQ8: in a folder of several mods the file path is longer than the game path.
+#[test]
+fn an_input_name_works_in_a_folder_of_several_mods() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = several_mods(d.path());
+    assert_eq!(
+        m.input_name_of(SEVERAL).as_deref(),
+        Some("textures/x/cape"),
+        "premise"
+    );
+    let p = m.input_name_plan(SEVERAL, "textures/x/hood");
+    let rows: Vec<_> = p.map(|p| p.rows).unwrap_or_else(|e| panic!("{e}"));
+    let mut new: Vec<_> = rows.iter().map(|r| r.new.as_str()).collect();
+    new.sort();
+    assert_eq!(
+        new,
+        ["mod_a/textures/x/hood.png", "mod_a/textures/x/hood_n.png"]
+    );
+    m.set_input_name(SEVERAL, "textures/x/hood").unwrap();
+    idle(&mut m);
+    let id = "mod_a/textures/x/hood";
+    assert_eq!(
+        m.read_as_of("mod_a/textures/x/cape.png").as_deref(),
+        Some("mod_a/textures/x/hood.png")
+    );
+    assert_eq!(m.input_name_of(id).as_deref(), Some("textures/x/hood"));
+    assert_eq!(
+        view(&m, id).derived_match.as_deref(),
+        Some(r"mod_a\textures\x\hood")
+    );
+    m.set_input_name(id, "textures/x/cowl").unwrap();
+    idle(&mut m);
+    assert_eq!(
+        m.input_name_of("mod_a/textures/x/cowl").as_deref(),
+        Some("textures/x/cowl")
+    );
+}
+
+#[test]
+fn a_match_pick_names_a_set_in_a_folder_of_several_mods() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = several_mods(d.path());
+    m.pick_match(SEVERAL, 2, "textures/x/hood_n").unwrap();
+    idle(&mut m);
+    assert!(view(&m, "mod_a/textures/x/hood")
+        .settings
+        .contains_key("match2"));
+    assert_eq!(
+        m.read_as_of("mod_a/textures/x/cape.png").as_deref(),
+        Some("mod_a/textures/x/hood.png")
+    );
+}
+
+#[test]
+fn a_name_outside_textures_is_refused_in_a_folder_of_several_mods() {
+    let d = tempfile::tempdir().unwrap();
+    let m = several_mods(d.path());
+    let why = m.input_name_plan(SEVERAL, "meshes/hood").unwrap_err();
+    assert!(why.contains("pick a path under textures/"), "{why}");
+}
+
+/// LY19: the folder above the game path keeps its own case.
+#[test]
+fn a_mod_folder_keeps_its_case_under_a_new_name() {
+    let d = tempfile::tempdir().unwrap();
+    let m = crate::slot_links::cape_project(d.path(), &[("Mod_A/textures/x/cape", &[""], "")]);
+    let id = views(&m)[0].id.clone();
+    let p = m
+        .input_name_plan(&id, "textures/x/hood")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p.rows[0].new, "Mod_A/textures/x/hood.png");
+}

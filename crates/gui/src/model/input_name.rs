@@ -43,6 +43,13 @@ pub(super) fn no_ext(p: &str) -> &str {
     &p[..dir.len() + split_ext(name).0.len()]
 }
 
+/// The folder of `read` above its game path `game` (`mod_a/` in a project folder that holds several mods, BQ8). Both
+/// are lower case, without extension.
+pub(super) fn mod_folder<'a>(read: &'a str, game: &str) -> Option<&'a str> {
+    let folder = read.strip_suffix(game)?;
+    (game.starts_with("textures/") && folder.ends_with('/')).then_some(folder)
+}
+
 /// Note DO: `list` (the scan's `textures/...` paths) in the form of input name `current`. A project with no
 /// `textures` folder in its path names its sets without it (`discover::game_path`), so the paths drop it too.
 pub fn in_form_of(list: Vec<String>, current: &str) -> Vec<String> {
@@ -688,12 +695,22 @@ impl AppModel {
         ));
         let d_cur = current(diffuse);
         let d_cur_l = lower(no_ext(&d_cur));
-        // The part of the game path above the folder holding sdc.toml (`textures/` when the project is a mod's
-        // `textures` folder's parent… or more).
-        let prefix = game
-            .strip_suffix(&d_cur_l)
-            .ok_or("the diffuse's game path does not end with its file path")?
-            .to_string();
+        // The part of the game path above the project folder (`textures/` in a project at a mod's `textures` folder),
+        // which a new name starts with. In a folder of several mods the file path is the longer one (SL2): the name
+        // starts at `textures/`, and the mod's folder stays in front, in its own case (LY19).
+        let (prefix, folder) = match (game.strip_suffix(&d_cur_l), mod_folder(&d_cur_l, &game)) {
+            (Some(prefix), _) => (prefix, String::new()),
+            (None, Some(folder)) => {
+                let depth = folder.matches('/').count();
+                (
+                    "textures/",
+                    d_cur.split_inclusive('/').take(depth).collect(),
+                )
+            }
+            (None, None) => {
+                return Err("the diffuse's game path does not end with its file path".into())
+            }
+        };
         let chosen = lower(chosen.trim()).replace('\\', "/");
         let chosen = super::known_paths::strip_dds(&chosen).trim_matches('/');
         // Note HC3: the diffuse keeps its suffix, so a name typed with it must not double it.
@@ -711,10 +728,14 @@ impl AppModel {
         if format!("{chosen}{tail}") == game {
             return Err(NameRefusal::Same);
         }
-        let Some(new_base) = chosen.strip_prefix(prefix.as_str()) else {
+        let Some(below) = chosen.strip_prefix(prefix) else {
             return Err(NameRefusal::Refused(format!(
                 "pick a path under {prefix}: the project folder is read from there"
             )));
+        };
+        let new_base = match folder.as_str() {
+            "" => below.to_string(),
+            folder => format!("{folder}{chosen}"),
         };
         let mut d = RenameDialog {
             mode: RenameMode::Inputs,

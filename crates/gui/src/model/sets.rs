@@ -1539,7 +1539,7 @@ fn is_fuzz_member(key: &str) -> bool {
 }
 
 /// Note JH1: the path texture `item` is read as: its `[inputs]` alias when the plan applied it (the job's game path
-/// ends with it, as `input_name_plan` checks), else its key. A refused alias (IN-ALIAS-INVALID) leaves the key.
+/// ends with it, or it ends with the game path below a mod's folder, as `input_name_plan` checks), else its key. A refused alias (IN-ALIAS-INVALID) leaves the key.
 fn read_name(m: &AppModel, item: &TextureItem) -> String {
     let alias = m.read_as_of(&item.key).map(|a| a.replace('\\', "/"));
     alias
@@ -1555,7 +1555,9 @@ fn planned_as(item: &TextureItem, name: &str) -> bool {
         )),
         super::rename::lower(super::input_name::no_ext(name)),
     );
-    game == name || game.ends_with(&format!("/{name}"))
+    game == name
+        || game.ends_with(&format!("/{name}"))
+        || super::input_name::mod_folder(&name, &game).is_some()
 }
 
 /// The stem the diffuse's output has when it mirrors its source (DECISIONS N2): the stem of the name it is read as

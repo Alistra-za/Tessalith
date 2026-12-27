@@ -4240,3 +4240,9 @@ The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. Th
 ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
 
 The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.
+
+## Note JH — A PBR set's match key follows the albedo's input name (main team, 2026-11-15)
+
+ARCHIVED (wording before the edit; superseded in part by Note SL, 2026-12-27)
+
+- **JH1 The albedo's match key is built from the name it is read as (agent ruling, on the owner's report).** `sets::read_name` takes the diffuse's `[inputs]` alias when the plan applied it (the job's `game_path` without extension ends with the alias without extension, as `input_name_plan` checks), else its key; `set_match` and `mirrored_stem` read that. So `derived_match`, `match1` / `match_diffuse` (with a Key-form `rename`, HJ4), the set preview's mesh query and the default prefix follow the alias, and the set's outputs under `textures\pbr\` move with the prefix (`rock02.dds` for a set named `landscape/rock02`), as the alias moves every other output (AA1). A refused alias (IN-ALIAS-INVALID) leaves the file name (`a_refused_alias_leaves_the_match_key_on_the_file_name`). The key takes the alias's case; the input name box writes lower case. Cost if wrong: an existing project whose PBR albedo has an input name writes its outputs and entry under the new name on the next export, and the old outputs stay on disk. Tests `set_preview_model::an_input_name_moves_the_match_key_and_the_meshes_follow`, `a_key_form_rename_of_an_input_named_set_matches_the_input_name`.
