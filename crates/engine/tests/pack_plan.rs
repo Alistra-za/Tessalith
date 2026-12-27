@@ -383,7 +383,14 @@ fn prefer_raw_with_mismatched_sources_keeps_the_prepacked_file() {
     let mut req = request(d.path(), Target::Cs, &["packing.prefer=raw"]);
     req.accept = AcceptSuggestions::High;
     let (p, ev) = plan_of(req);
-    assert!(p.skipped.is_empty(), "{:?}", p.skipped);
+    // The other raw map of the refused recipe ends as not converted (Note FQ1); the pre-packed file is not skipped.
+    let skipped: Vec<_> = (p.skipped.iter())
+        .map(|s| (s.path.file_name().unwrap(), s.code))
+        .collect();
+    assert_eq!(
+        skipped,
+        [("iron_ao.png".as_ref(), Some(Code::DeriveNotConverted))]
+    );
     let pre = job(&p, "iron_rmaos.png");
     assert!(pre.pack.is_none());
     assert_eq!(pre.status, JobStatus::Ready, "{:?}", pre.warnings);
@@ -401,7 +408,7 @@ fn prefer_raw_with_mismatched_sources_keeps_the_prepacked_file() {
         r.reason
     );
     let (s, _) = dry_run(p);
-    assert_eq!((s.skipped, s.failed, s.exit_code()), (0, 1, 1));
+    assert_eq!((s.skipped, s.failed, s.exit_code()), (1, 1, 1));
 }
 
 /// Review Focus 1, DECISIONS Note M11.
@@ -711,6 +718,7 @@ fn a_reencoded_prepacked_dds_follows_packing_prefer() {
 /// cancel already ends, and one a skip already ends get nothing, and a lone source ends once however often it is listed.
 #[test]
 fn lost_sources_end_once_and_never_when_something_else_ends_them() {
+    use engine::discover::{InputFile, InputKind};
     use engine::pack::plan::end_lost_sources;
     use engine::pack::RecipeKind;
     use std::path::PathBuf;
@@ -725,30 +733,31 @@ fn lost_sources_end_once_and_never_when_something_else_ends_them() {
         PathBuf::from("cancelled.png"),
         PathBuf::from("failed.png"),
     );
-    let entry = |path: &PathBuf| {
-        (
-            "set".to_string(),
-            RecipeKind::Rmaos,
-            path.clone(),
-            PathBuf::from("out.dds"),
-        )
+    let recipe = engine::unmade::FailedRecipe {
+        set_key: "set".into(),
+        kind: RecipeKind::Rmaos,
+        sources: [&shared, &lone, &lone, &cancelled, &failed_path]
+            .map(Clone::clone)
+            .into(),
+        unnamed: None,
     };
-    let lost = vec![
-        entry(&shared),
-        entry(&lone),
-        entry(&lone),
-        entry(&cancelled),
-        entry(&failed_path),
-    ];
-    let failed = vec![FailedFile {
-        path: failed_path,
-        output: PathBuf::new(),
-        stage: Stage::Load,
-        error: "x".into(),
-        set: None,
-    }];
-    let mut skipped = vec![];
-    end_lost_sources(&lost, &p.jobs, &failed, &[cancelled], &mut skipped);
+    let files: Vec<InputFile> = [&shared, &lone, &cancelled, &failed_path]
+        .map(|path| InputFile {
+            path: path.clone(),
+            rel: path.clone(),
+            game_path: String::new(),
+            output: PathBuf::from("out.dds"),
+            kind: InputKind::Image,
+            real_rel: None,
+        })
+        .into();
+    let ended = (p.jobs.iter())
+        .filter_map(|j| j.pack.as_ref())
+        .flat_map(|k| k.sources.iter().map(|s| s.path.as_path()))
+        .chain([failed_path.as_path(), cancelled.as_path()])
+        .collect();
+    let recipes = [recipe];
+    let skipped = end_lost_sources(&recipes, &[], &files, ended);
     let paths: Vec<&PathBuf> = skipped.iter().map(|s| &s.path).collect();
     assert_eq!(paths, vec![&lone], "{skipped:?}");
     assert_eq!(skipped[0].code, Some(Code::DeriveNotConverted));
@@ -800,6 +809,7 @@ fn a_packed_file_that_loses_its_path_ends_every_source() {
     for n in ["aaa.png", "iron_roughness.png", "iron_ao.png"] {
         assert_eq!(ends(&ev, n).len(), 1, "{n}: {:#?}", ends(&ev, n));
     }
+    assert_eq!(recipes(&ev)[0].status, RecipeStatus::Failed);
     assert_eq!((s.converted, s.skipped, s.failed), (1, 2, 0), "{s:#?}");
     assert_eq!(s.skipped_intentional, 1, "{s:#?}");
 }
@@ -845,6 +855,12 @@ fn a_refused_packed_or_cube_file_ends_every_source() {
         "{s:#?}"
     );
     assert_eq!(s.exit_code(), 1, "{s:#?}");
+    let r = &recipes(&ev)[0];
+    assert_eq!(r.status, RecipeStatus::Failed, "{r:?}");
+    assert!(
+        r.reason.as_deref().unwrap().contains("iron_rmaos.dds"),
+        "{r:?}"
+    );
 }
 
 /// HC1: a finished `_rmaos` joined with a loose specular is kept whatever `packing.prefer` says (the default is

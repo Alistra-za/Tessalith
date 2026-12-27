@@ -79,7 +79,7 @@
 - Fixed: a map whose role you set by hand, shared to another set, was reported in its own set as a second map its shader doesn't use. It happened when the other set's packing failed because its maps have different shapes.
 - Fixed: with **Also export as Vanilla** on, a PBR landscape set that was left out or couldn't be converted still got a `_p` in the Vanilla folder when it used the height map of another landscape, and that other set could lose its own `_p`.
 - Fixed: a normal map whose type was picked by hand had no green check once another map filled its alpha.
-- Fixed: when a packed texture was refused because another file had its path, only its first source got a result in `--json`. Every source gets one now.
+- Fixed: when a packed texture was not written, because its sources had different aspect ratios or another file had its path, not every source got a result in `--json`. Every source gets one now.
 - Fixed: an **Also export** run with `sdc convert --on-existing skip` could say of files it kept that they were "not written by this export", when it kept more than 20 or with `--verbose`.
 - Fixed: a `no_set` entry that names two files (`rock` for `rock.png` and `rock.tga`) took only the first out of its set, and the second was still written.
 - Fixed: a detail map in a set with a numbered name, such as `rock_01`, could move to the set `rock`.

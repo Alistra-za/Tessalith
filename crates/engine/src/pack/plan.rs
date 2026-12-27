@@ -500,6 +500,7 @@ pub struct PackPlan {
     /// drops them from their sets, as step 3b does its losers.
     pub gen_replaced: Vec<PathBuf>,
     /// Backlog T17: (set key, recipe, source) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
+    /// While there is one, no `[files]` key is said to match nothing.
     pub lost: Vec<(String, RecipeKind, PathBuf)>,
     /// Note PT: the recipes that failed, were cancelled or were refused, for `Plan::unmade` and never an event. Pass 2 adds
     /// its own.
@@ -561,36 +562,39 @@ pub(crate) fn refuse_key(
     })
 }
 
-/// Backlog T17: a recipe that failed or was cancelled has no job, so its sources besides the one that carries the
-/// `file_failed` would get no terminal event. After pass 2, ends each of `lost` (set key, recipe, source, its output)
-/// as not converted unless a job reads it, or a failure, a cancel or a skip already ends it. Each source ends once.
-pub fn end_lost_sources(
-    lost: &[(String, RecipeKind, PathBuf, PathBuf)],
-    jobs: &[ResolvedJob],
-    failed: &[crate::api::FailedFile],
-    cancelled: &[PathBuf],
-    skipped: &mut Vec<SkippedFile>,
-) {
-    for (set_key, kind, path, output) in lost {
-        let ended = failed.iter().any(|f| &f.path == path)
-            || cancelled.contains(path)
-            || skipped.iter().any(|s| &s.path == path)
-            || jobs.iter().any(|j| {
-                j.pack
-                    .as_ref()
-                    .is_some_and(|p| p.sources.iter().any(|x| &x.path == path))
-            });
-        if ended {
-            continue;
-        }
-        skipped.push(SkippedFile {
-            path: path.clone(),
-            output: output.clone(),
-            set: Some(set_key.clone()),
-            code: Some(Code::DeriveNotConverted),
-            reason: recipe_failed(path, *kind),
-        });
-    }
+/// Backlog T17, Note FQ1: a recipe that failed, was cancelled or was refused has no job, so only the file that carries
+/// its refusal would end. Ends as not converted, once each, every source of `recipes` and every face of a refused cube
+/// (`faces`, each with its set) that `ended`, the files this run ends already, does not hold.
+pub fn end_lost_sources<'a>(
+    recipes: &'a [FailedRecipe],
+    faces: &'a [(String, PathBuf)],
+    files: &'a [InputFile],
+    mut ended: BTreeSet<&'a Path>,
+) -> Vec<SkippedFile> {
+    // Once for them all: a link at the export folder refuses every packed file of a project.
+    let outputs: HashMap<&Path, &PathBuf> = (files.iter())
+        .map(|f| (f.path.as_path(), &f.output))
+        .collect();
+    let sources = recipes
+        .iter()
+        .flat_map(|r| (r.sources.iter()).map(move |p| (&r.set_key, p, Some(r.kind))));
+    let faces = faces.iter().map(|(set, p)| (set, p, None));
+    sources
+        .chain(faces)
+        .filter_map(|(set, path, kind)| {
+            let output = *outputs.get(path.as_path())?;
+            ended.insert(path).then(|| SkippedFile {
+                path: path.clone(),
+                output: output.clone(),
+                set: Some(set.clone()),
+                code: Some(Code::DeriveNotConverted),
+                reason: match kind {
+                    Some(kind) => recipe_failed(path, kind),
+                    None => format!("{} is not converted: its cube was not written", name(path)),
+                },
+            })
+        })
+        .collect()
 }
 /// The analysis pass 1 resolves a packed profile with: the packed image does not exist yet (DECISIONS Note M6).
 /// Pass 1 ignores rules that match on `alpha`, `source_alpha` or `min_bit_depth` (`layered_profile_placeholder`), so its

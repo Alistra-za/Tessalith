@@ -4592,16 +4592,6 @@ impl Engine {
                 }
             }
         }
-        // Backlog T17: the sources of failed or cancelled recipes end as not converted, once every job is known.
-        let lost: Vec<_> = packed
-            .lost
-            .iter()
-            .filter_map(|(s, k, p)| {
-                let f = files.iter().find(|f| f.path == *p)?;
-                Some((s.clone(), *k, p.clone(), f.output.clone()))
-            })
-            .collect();
-        pack::plan::end_lost_sources(&lost, &jobs, &failed, &cancelled, &mut skipped);
         // Note DY: each filled target is loaded, filled and analysed again, then re-resolved as 6c does, so alpha
         // policy, format, coverage and cutout all see the filled image. It runs before the derive step, so a target
         // a derive replaces loses its fill with it (Ruling 15). The filled analysis is cached in memory by both files'
@@ -4967,8 +4957,8 @@ impl Engine {
             false
         });
         let mut writers: BTreeMap<String, PathBuf> = BTreeMap::new();
-        // Note FQ1: a packed or cube file refused below ends its other sources too; its first one has the refusal.
-        let mut refused: Vec<ResolvedJob> = vec![];
+        // Note FQ1: the faces of the cubes refused below, each with its cube's set; a cube's first face has the refusal.
+        let mut faces: Vec<(String, PathBuf)> = vec![];
         // Again: packing can take a generated map out of a set.
         let no_set_sets = all_no_set(&sets);
         jobs.retain(|j: &ResolvedJob| {
@@ -4993,9 +4983,8 @@ impl Engine {
                     slash(first)
                 ),
             });
-            if j.pack.is_some() || j.cube.is_some() {
-                refused.push(j.clone());
-            }
+            let why = skipped.last().map_or("", |s| &s.reason);
+            refuse_sources(j, why, &mut packed, &mut faces);
             false
         });
         // Note PX53.
@@ -5019,6 +5008,7 @@ impl Engine {
             let Some(error) = sources.refuses(&j.output, ours) else {
                 return true;
             };
+            refuse_sources(j, &error, &mut packed, &mut faces);
             failed.push(FailedFile {
                 path: j.input.clone(),
                 output: j.output.clone(),
@@ -5026,60 +5016,44 @@ impl Engine {
                 error,
                 set: Some(j.set_key.clone()),
             });
-            if j.pack.is_some() || j.cube.is_some() {
-                refused.push(j.clone());
-            }
             false
         });
-        let mut lost: Vec<(String, crate::pack::RecipeKind, PathBuf)> = vec![];
         // Not run on a partial, as above.
         if scope.is_none() {
             let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
             for (i, other) in pack::plan::key_clashes(req, &jobs, writes) {
                 let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
-                if let Some(r) = &r {
-                    let others = r.sources.iter().filter(|p| **p != jobs[i].input);
-                    lost.extend(others.map(|p| (r.set_key.clone(), r.kind, p.clone())));
-                }
                 packed.failed_recipes.extend(r);
             }
         }
-        for j in &refused {
-            if let Some(p) = &j.pack {
-                let sources = p.sources.iter();
-                lost.extend(sources.map(|s| (j.set_key.clone(), p.kind, s.path.clone())));
-            }
+        // Note PT: the recipes in the run. Those of sets outside it are left out, and so are the PBR sets of an Also
+        // export, derived or not: what they would pack on their own is not due.
+        if let (Some(d), false) = (&req.derive, packed.failed_recipes.is_empty()) {
+            let ids = d.sets.iter().map(|s| &s.id).chain(d.left_out.ids.iter());
+            let ids: BTreeSet<&str> = ids.map(String::as_str).collect();
+            packed.failed_recipes.retain(|r| {
+                !ids.contains(crate::sets::set_id(&req.output_root, &r.set_key).as_str())
+            });
         }
-        if !lost.is_empty() || refused.iter().any(|j| j.cube.is_some()) {
-            // Once for them all: a link at the export folder refuses every packed file of a project.
-            let outputs: HashMap<&Path, &PathBuf> = files
-                .iter()
-                .map(|f| (f.path.as_path(), &f.output))
+        let only = req.write_only.as_ref();
+        let written =
+            |set: &String| !no_set_sets.contains(set) && only.is_none_or(|w| w.contains(set));
+        // As `run` filters the skips and failures.
+        let listed =
+            |set: &Option<String>| only.is_none_or(|w| set.as_ref().is_none_or(|s| w.contains(s)));
+        packed.failed_recipes.retain(|r| written(&r.set_key));
+        // Note FQ1: every source of a refused recipe ends exactly once, against what ends in this run. Not before here: a
+        // job can be refused this late. Not later: the skips name files for the `[files]` keys.
+        if !packed.failed_recipes.is_empty() || !faces.is_empty() {
+            let ended: BTreeSet<&Path> = (jobs.iter())
+                .filter(|j| written(&j.set_key))
+                .flat_map(crate::unmade::files_of)
+                .chain((skipped.iter().filter(|s| listed(&s.set))).map(|s| &*s.path))
+                .chain((failed.iter().filter(|f| listed(&f.set))).map(|f| &*f.path))
+                .chain(cancelled.iter().chain(&derive_own).map(PathBuf::as_path))
                 .collect();
-            let lost: Vec<_> = lost
-                .into_iter()
-                .filter_map(|(s, k, p)| {
-                    let output = (*outputs.get(p.as_path())?).clone();
-                    Some((s, k, p, output))
-                })
-                .collect();
-            pack::plan::end_lost_sources(&lost, &jobs, &failed, &cancelled, &mut skipped);
-            for j in &refused {
-                let Some(cube) = &j.cube else { continue };
-                for face in cube.sources.iter().filter(|s| s.path != j.input) {
-                    let Some(&output) = outputs.get(face.path.as_path()) else {
-                        continue;
-                    };
-                    let name = face.path.file_name().unwrap_or_default().to_string_lossy();
-                    skipped.push(SkippedFile {
-                        path: face.path.clone(),
-                        output: output.clone(),
-                        set: Some(j.set_key.clone()),
-                        code: Some(Code::DeriveNotConverted),
-                        reason: format!("{name} is not converted: its cube was not written"),
-                    });
-                }
-            }
+            let lost = pack::plan::end_lost_sources(&packed.failed_recipes, &faces, files, ended);
+            skipped.extend(lost);
         }
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
         // non-cube map, no slot-1 job, and one candidate (two leave no single map, so no size is consumed). It
@@ -5547,23 +5521,7 @@ impl Engine {
             cancelled.retain(|p| listed(p));
             cancelled_to.retain(|(p, _)| listed(p));
         }
-        // Note PT: judged last, when every job, skip and failure is known. The sets are known only here, so those outside
-        // the run are left out here too, and so are the PBR sets of an Also export, derived or not: what they would pack
-        // on their own is not due.
-        if let (Some(d), false) = (&req.derive, packed.failed_recipes.is_empty()) {
-            let ids = d.sets.iter().map(|s| &s.id).chain(d.left_out.ids.iter());
-            let ids: BTreeSet<&str> = ids.map(String::as_str).collect();
-            packed.failed_recipes.retain(|r| {
-                !ids.contains(crate::sets::set_id(&req.output_root, &r.set_key).as_str())
-            });
-        }
-        let only = req.write_only.as_ref();
-        let written =
-            |set: &String| !no_set_sets.contains(set) && only.is_none_or(|w| w.contains(set));
-        // As `run` filters the skips and failures.
-        let listed =
-            |set: &Option<String>| only.is_none_or(|w| set.as_ref().is_none_or(|s| w.contains(s)));
-        packed.failed_recipes.retain(|r| written(&r.set_key));
+        // Note PT: judged last, when every job, skip and failure is known.
         lost_sets.retain(|n| written(&crate::sets::set_key(&req.output_root, &n.id)));
         let unmade = crate::unmade::of_recipes(
             &packed.failed_recipes,
@@ -6656,6 +6614,29 @@ pub(crate) fn pre_edit_shaders(
         }
     }
     out
+}
+
+/// Note FQ1: a packed file or a cube that a late guard refuses lists what it reads for the end of the plan, as every
+/// refused recipe does, and its recipe no longer says it runs.
+fn refuse_sources(
+    j: &ResolvedJob,
+    why: &str,
+    packed: &mut pack::plan::PackPlan,
+    faces: &mut Vec<(String, PathBuf)>,
+) {
+    if let Some(p) = &j.pack {
+        pack::plan::fail_report(&mut packed.reports, &j.set_key, &j.output, why.to_string());
+        packed.failed_recipes.push(FailedRecipe {
+            set_key: j.set_key.clone(),
+            kind: p.kind,
+            sources: p.sources.iter().map(|s| s.path.clone()).collect(),
+            unnamed: None,
+        });
+    }
+    if let Some(cube) = &j.cube {
+        let others = cube.sources.iter().filter(|s| s.path != j.input);
+        faces.extend(others.map(|s| (j.set_key.clone(), s.path.clone())));
+    }
 }
 
 /// The first kept-DDS record (`InDdsSkipped`) of each path of a plan, keyed by path.
