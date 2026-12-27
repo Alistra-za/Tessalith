@@ -8237,24 +8237,19 @@ impl AppModel {
     }
 
     /// The Mode the documents give now (`engine::api::resolve_batch`): `target` is the landed plan's. Behind a plan that is
-    /// out it reads the user config and the presets, so ask on a click.
-    pub(crate) fn mode_now(&self) -> Target {
+    /// out it reads the user config and the presets, so ask on a click. `None`: they can't be read just now.
+    pub(crate) fn mode_now(&self) -> Option<Target> {
         let named = self.project.as_ref().and_then(ProjectDoc::target);
         let landed = !self.full_plan_pending() && !self.plan_failed;
         if let Some(t) = named.or(landed.then_some(self.target)) {
-            return t;
+            return Some(t);
         }
-        let Some((registry, project, user)) =
-            (self.project.as_ref()).and_then(|p| self.rdo_layers(p))
-        else {
-            return self.target;
-        };
+        let (registry, project, user) = (self.project.as_ref()).and_then(|p| self.rdo_layers(p))?;
         let preset = engine::api::usable_preset(&registry, None, Some(&project), user.as_ref());
         let chain = preset.and_then(|id| registry.chain(&id).ok());
         let of_preset = || chain?.iter().rev().find_map(|p| p.target);
-        (user.and_then(|u| u.target))
-            .or_else(of_preset)
-            .unwrap_or(Target::Cs)
+        let named = (user.and_then(|u| u.target)).or_else(of_preset);
+        Some(named.unwrap_or(Target::Cs))
     }
 
     /// Pick the project's Archive size in one undo step.
