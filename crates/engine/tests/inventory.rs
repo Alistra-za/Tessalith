@@ -1463,6 +1463,235 @@ fn an_unreadable_twin_or_destination_is_a_failure() {
     failed(&rows, format!("Pbr {vase}"), "could not be read");
 }
 
+/// Locks `p`'s bytes, as a bad sector or a dropped share does: it still opens, and a read of it fails.
+#[cfg(windows)]
+fn byte_lock(p: &Path) -> std::fs::File {
+    let held = std::fs::File::options().read(true).write(true).open(p);
+    let held = held.unwrap();
+    held.lock().unwrap();
+    held
+}
+
+/// The list reads the file the run reads, so one that opens but can't be read is not listed as kept or current.
+#[cfg(windows)]
+#[test]
+fn a_file_that_opens_but_cannot_be_read_is_a_failure() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let mut req = request(&m, &out);
+    req.validate = false;
+    export(&req, None);
+    req.validate = true;
+    // `cup` is due a check in place; `theirs` has no record.
+    let vase = "textures/clutter/vase.dds";
+    gradient(&m.join("textures/clutter/vase.png"));
+    std::fs::write(out.join(vase), b"theirs").unwrap();
+    let held = [CUP, vase].map(|f| byte_lock(&out.join(f)));
+    let rows = listed_then_run(&req, None);
+    for f in [CUP, vase] {
+        let got = state(&rows, &format!("Pbr {f}"));
+        assert!(
+            matches!(&got, Failed(why) if why.contains("could not be read")),
+            "{f}: {got:?}"
+        );
+    }
+    drop(held);
+
+    // A copy's destination that has no record.
+    let van = loc.join("Mod Vanilla").join(CUP);
+    std::fs::create_dir_all(van.parent().unwrap()).unwrap();
+    std::fs::write(&van, b"theirs").unwrap();
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let _held = byte_lock(&van);
+    let got = state(&listed_then_run(&req, Some(&sp)), &format!("Vanilla {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("could not be read")),
+        "{got:?}"
+    );
+}
+
+/// `reencode` gives an unchanged PBR file its old bytes, which leaves the copy's record fitting: the run keeps the
+/// copy without opening it, so a locked one is not known to fail.
+#[cfg(windows)]
+#[test]
+fn a_locked_copy_whose_record_fits_is_the_runs_to_decide() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    export(&req, Some(&sp));
+    req.on_existing = OnExisting::Reencode;
+    let van = loc.join("Mod Vanilla").join(CUP);
+    let held = lock(&van);
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(matches!(got, DecidedByRun(_)), "{got:?}");
+    drop(held);
+}
+
+/// The list's own opens of a destination pass `publish::on_read`, so `converts_dry_run_does_no_new_reads` sees them.
+#[test]
+fn the_lists_opens_of_a_destination_are_counted() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    // The PBR file is due, so its copy is only asked whether it opens.
+    std::fs::remove_file(loc.join("Mod PBR").join(CUP)).unwrap();
+    let van = [loc.join("Mod Vanilla").join(CUP)];
+    let (_, _, read) = reads(&[], &van, || look(&req, Some(&sp)).unwrap());
+    assert_eq!(read, [1]);
+}
+
+/// A folder where the manifest's lock goes keeps every record from being written, so nothing is replaced.
+#[test]
+fn a_folder_in_the_manifest_locks_place_stops_the_export_before_it_writes() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let req = request(&m, &out);
+    export(&req, None);
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let lock = out.join("_sdc/manifest.lock");
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    let before = tree(&out);
+
+    let got = state(&look(&req, None).unwrap(), &format!("Pbr {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let stopped = engine.run(plan, &rep, &cancel);
+    assert!(tree(&out) == before, "written: {stopped:?}");
+    assert!(stopped.is_err(), "{stopped:?}");
+}
+
+/// The copy's record can't fit a PBR file made from a changed source, so the run has to open the copy, and fails.
+#[cfg(windows)]
+#[test]
+fn a_locked_copy_of_a_changed_source_is_a_failure() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let _held = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("could not be read")),
+        "{got:?}"
+    );
+}
+
+/// An unrecorded copy's destination is read once, and what that read said counts, under an overwrite scope too.
+#[test]
+fn an_unrecorded_copy_destination_is_read_once() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    let van = loc.join("Mod Vanilla").join(CUP);
+    std::fs::create_dir_all(van.parent().unwrap()).unwrap();
+    std::fs::write(&van, b"theirs").unwrap();
+    export(&req, Some(&sp));
+    let files = [van.clone()];
+    let (rows, _, read) = reads(&[], &files, || look(&req, Some(&sp)).unwrap());
+    assert_eq!(read, [2], "opened, then read");
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(matches!(got, Kept(_)), "{got:?}");
+
+    #[cfg(windows)]
+    {
+        req.overwrite = OverwriteScope::Foreign;
+        let _held = byte_lock(&van);
+        let got = state(&listed_then_run(&req, Some(&sp)), &format!("Vanilla {CUP}"));
+        assert!(
+            matches!(&got, Failed(why) if why.contains("could not be read")),
+            "{got:?}"
+        );
+    }
+}
+
+/// The run reads a destination before it writes over it, whatever the overwrite scope allows.
+#[cfg(windows)]
+#[test]
+fn an_overwrite_scope_still_finds_a_file_that_cannot_be_read() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let mut req = request(&m, &out);
+    export(&req, None);
+    // `cup` is recorded and due a write; `vase` has no record.
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let vase = "textures/clutter/vase.dds";
+    gradient(&m.join("textures/clutter/vase.png"));
+    std::fs::write(out.join(vase), b"theirs").unwrap();
+    req.overwrite = OverwriteScope::Foreign;
+    let _held = [CUP, vase].map(|f| byte_lock(&out.join(f)));
+    let rows = listed_then_run(&req, None);
+    for f in [CUP, vase] {
+        let got = state(&rows, &format!("Pbr {f}"));
+        assert!(
+            matches!(&got, Failed(why) if why.contains("could not be read")),
+            "{f}: {got:?}"
+        );
+    }
+}
+
+/// A read-only lock file keeps every record from being written too, in a Vanilla folder before its first copy.
+#[cfg(windows)]
+#[test]
+fn a_read_only_lock_file_stops_the_export_before_it_writes() {
+    let read_only = |p: &Path, on: bool| {
+        let mut to = std::fs::metadata(p).unwrap().permissions();
+        to.set_readonly(on);
+        std::fs::set_permissions(p, to).unwrap();
+    };
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let req = request(&m, &out);
+    export(&req, None);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let also_req = request(&m, &loc);
+    export(&also_req, Some(&sp));
+
+    let van = loc.join("Mod Vanilla");
+    std::fs::remove_file(van.join(CUP)).unwrap();
+    let lock = van.join("_sdc/manifest.lock");
+    read_only(&lock, true);
+    let got = state(
+        &look(&also_req, Some(&sp)).unwrap(),
+        &format!("Vanilla {CUP}"),
+    );
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let (sum, _) = self::also(also_req, &sp);
+    assert!(!van.join(CUP).exists(), "{sum:?}");
+    read_only(&lock, false);
+
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let lock = out.join("_sdc/manifest.lock");
+    read_only(&lock, true);
+    let before = tree(&out);
+    let got = state(&look(&req, None).unwrap(), &format!("Pbr {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let stopped = engine.run(plan, &rep, &cancel);
+    assert!(tree(&out) == before, "written: {stopped:?}");
+    assert!(stopped.is_err(), "{stopped:?}");
+    read_only(&lock, false);
+}
+
 /// An approval of a file no verdict reads (it has no record) is asked of the file itself.
 #[test]
 fn an_approval_of_an_unread_file_is_checked() {
@@ -1684,7 +1913,8 @@ fn a_cancel_stops_the_look_at_the_next_file() {
         std::fs::write(van.join(f).with_extension("dds"), b"theirs").unwrap();
     }
     let cup = [pbr.join(CUP), van.join(CUP), van.join(CUP_N)];
-    assert_eq!(read(&cup, usize::MAX), 3);
+    // Each destination is opened, then read.
+    assert_eq!(read(&cup, usize::MAX), 5);
     assert_eq!(read(&cup, 1), 1);
 }
 

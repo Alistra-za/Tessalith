@@ -50,6 +50,28 @@ pub enum Observation {
     Unreadable(String),
 }
 
+/// How many names the open file has (hard links).
+pub(crate) fn link_count(file: &File) -> io::Result<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `file` is an open handle for the whole call, and `info` is a live struct of the type asked for.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(u64::from(info.nNumberOfLinks))
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(file.metadata()?.nlink())
+    }
+}
+
 /// Read and hash `path` once. A missing file (or folder on its way) is `Absent`; any other error is `Unreadable`.
 pub fn observe(path: &Path) -> Observation {
     reading(path);
@@ -417,13 +439,13 @@ fn prove(path: &Path) -> (Observation, Option<File>) {
 
 /// Whether an open failed because another handle's share mode denies the access asked for.
 #[cfg(windows)]
-fn sharing_violation(e: &io::Error) -> bool {
+pub(crate) fn sharing_violation(e: &io::Error) -> bool {
     use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
     e.raw_os_error().and_then(|c| u32::try_from(c).ok()) == Some(ERROR_SHARING_VIOLATION)
 }
 
 #[cfg(not(windows))]
-fn sharing_violation(_: &io::Error) -> bool {
+pub(crate) fn sharing_violation(_: &io::Error) -> bool {
     // Non-Windows has no share modes.
     false
 }
