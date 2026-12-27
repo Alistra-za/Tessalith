@@ -1726,6 +1726,24 @@ fn pack_impl(
             present,
         });
     }
+    // A read-only file can be moved aside but not deleted, which would stop publishing part way, a stale one in every
+    // later run too. Nothing has changed yet.
+    let replaced = targets
+        .iter()
+        .filter(|t| t.matched.is_some())
+        .map(|t| &t.name);
+    let removed = stale.iter().filter(|s| s.present).map(|s| &s.name);
+    if let Some(path) = replaced
+        .chain(removed)
+        .map(|n| dirs.dest.join(n))
+        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().readonly()))
+    {
+        return Err(PackError::Usage(format!(
+            "{} is read-only, so it cannot be replaced or removed; clear its Read-only attribute first",
+            path.display()
+        ))
+        .into());
+    }
     let record_file = RecordFile {
         path: record_path,
         found,

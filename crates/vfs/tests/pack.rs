@@ -1453,6 +1453,36 @@ fn set_readonly(p: &Path, on: bool) {
     std::fs::set_permissions(p, perm).unwrap();
 }
 
+/// T78: a read-only file Pack would remove or replace can be moved but not deleted, so the run stopped part way, and
+/// a stale one stopped every later run too. It is refused before anything changes.
+#[test]
+fn a_read_only_recorded_file_is_refused_before_anything_changes() {
+    for name in ["X1.esp", T0] {
+        let fx = Fx::new();
+        fx.twelve();
+        run(&fx.opts(CAP3)).unwrap();
+        fx.shrink();
+        let locked = fx.dest.join(name);
+        set_readonly(&locked, true);
+        let files = |fx: &Fx| -> BTreeMap<PathBuf, Vec<u8>> {
+            std::fs::read_dir(&fx.dest)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_file())
+                .chain([fx.record_path()])
+                .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+                .collect()
+        };
+        let before = files(&fx);
+        let e = run(&fx.opts(CAP3)).unwrap_err().to_string();
+        assert!(e.contains(name) && e.contains("read-only"), "{e}");
+        assert_eq!(files(&fx), before, "{name}");
+        assert!(displaced(&fx.dest).is_empty(), "{name}");
+        set_readonly(&locked, false);
+        run(&fx.opts(CAP3)).unwrap();
+    }
+}
+
 #[test]
 fn displacement_never_lands_on_an_existing_file() {
     // Leftovers of earlier runs, one in the folder this run tries first: all survive and are named.
