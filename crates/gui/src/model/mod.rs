@@ -5291,16 +5291,14 @@ impl AppModel {
         if !self.export.notes.contains(&note) {
             self.export.notes.push(note);
         }
-        // Neither file takes it, so it waits in a row.
-        if d.read_only() {
-            return Ok(SideWrite::Refused {
-                reason: engine::publish::NotWrittenReason::Unreadable(why.clone()),
-                observation: engine::publish::Observation::Unreadable(why),
-                pending: changes.clone(),
-                staged_left: None,
-            });
-        }
-        d.record_beside(changes, Err(std::io::Error::other(why)))
+        // Refused, not an error: it waits in a row whether or not `sdc-project.toml` can take the hash.
+        let refused = SideWrite::Refused {
+            reason: engine::publish::NotWrittenReason::Unreadable(why.clone()),
+            observation: engine::publish::Observation::Unreadable(why),
+            pending: changes.clone(),
+            staged_left: None,
+        };
+        d.record_beside(changes, Ok(refused))
     }
 
     /// The export ended: write the copies and the JSON of the sets that exported (spec §6.1). Nothing is written
