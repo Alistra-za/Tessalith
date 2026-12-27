@@ -1149,7 +1149,7 @@ thread_local! {
     static SHARED_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Tests (Note SH6): how many item keys the shared-pack guard of a partial plan has looked at on this thread.
+/// Tests (Note SH6): how many key comparisons the shared-pack guard of a partial plan has made on this thread.
 #[cfg(feature = "test-hooks")]
 pub fn shared_visits() -> usize {
     SHARED_VISITS.with(std::cell::Cell::get)
@@ -3110,21 +3110,18 @@ impl AppModel {
                 let landed = |k: &String| self.sets.iter().any(|s| &s.key == k);
                 let keys: BTreeSet<&String> = view.sets.iter().map(|s| &s.key).collect();
                 // An item that stands for a job of another set too: the partial has the one of its own sets alone.
-                let new: BTreeSet<String> = view
-                    .items
-                    .iter()
-                    .map(|i| {
-                        #[cfg(feature = "test-hooks")]
-                        SHARED_VISITS.with(|c| c.set(c.get() + 1));
-                        i.key.clone()
-                    })
-                    .collect();
+                let new: BTreeSet<String> = view.items.iter().map(|i| i.key.clone()).collect();
+                // Sorted, as the set iterates: each pack is looked up, not scanned for.
+                let sorted: Vec<&String> = new.iter().collect();
                 let shared = self.items.iter().any(|i| {
-                    !i.other_sources.is_empty() && {
-                        #[cfg(feature = "test-hooks")]
-                        SHARED_VISITS.with(|c| c.set(c.get() + 1));
-                        new.contains(&i.key)
-                    }
+                    !i.other_sources.is_empty()
+                        && sorted
+                            .binary_search_by(|k| {
+                                #[cfg(feature = "test-hooks")]
+                                SHARED_VISITS.with(|c| c.set(c.get() + 1));
+                                (**k).cmp(&i.key)
+                            })
+                            .is_ok()
                 });
                 if scope.iter().all(|k| keys.contains(k))
                     && keys.iter().all(|k| landed(k))

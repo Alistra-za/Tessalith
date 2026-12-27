@@ -376,8 +376,8 @@ fn cutout(m: &mut AppModel, key: &str) {
     m.set_field(key, "alpha.policy", json!(AlphaPolicy::Cutout));
 }
 
-/// Note SH6: the guard of a partial looks each shared pack up in the partial's keys, so what it looks at grows with the
-/// packs plus the partial's items, not with the one times the other.
+/// Note SH6: the guard of a partial looks each shared pack up in the partial's keys: a pack costs a few key comparisons,
+/// not one for each of the partial's items.
 #[test]
 fn the_shared_pack_guard_looks_each_pack_up_once() {
     let looked = |packs: usize| {
@@ -394,7 +394,20 @@ fn the_shared_pack_guard_looks_each_pack_up_once() {
         m.hold_plan_results = true;
         // Rock's set has two items: a partial of one item looks once per pack either way.
         cutout(&mut m, ROCK);
-        let (partials, full) = collect(&mut m, 1, 1);
+        let (mut partials, full) = collect(&mut m, 1, 1);
+        // A partial of 32 more items, so that a scan and a lookup differ.
+        let WorkerMsg::Partial {
+            result: Ok((view, _)),
+            ..
+        } = &mut partials[0]
+        else {
+            panic!("guard: a partial");
+        };
+        for n in 0..32 {
+            let mut item = spare.clone();
+            item.key = format!("extra{n}.png");
+            view.items.push(item);
+        }
         let before = sdc_gui::model::shared_visits();
         deliver(&mut m, partials);
         let visits = sdc_gui::model::shared_visits() - before;
@@ -408,7 +421,10 @@ fn the_shared_pack_guard_looks_each_pack_up_once() {
     };
     let (ten, twenty) = (looked(10), looked(20));
     assert!(ten > 0, "guard: the packs are looked at");
-    assert_eq!(twenty - ten, 10, "{ten} for 10 packs, {twenty} for 20");
+    assert!(
+        (10..=80).contains(&(twenty - ten)),
+        "{ten} for 10 packs, {twenty} for 20"
+    );
 }
 
 #[test]
