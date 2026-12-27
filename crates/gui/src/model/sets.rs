@@ -1540,16 +1540,20 @@ fn is_fuzz_member(key: &str) -> bool {
 /// ends with it, as `input_name_plan` checks), else its key. A refused alias (IN-ALIAS-INVALID) leaves the key.
 fn read_name(m: &AppModel, item: &TextureItem) -> String {
     let alias = m.read_as_of(&item.key).map(|a| a.replace('\\', "/"));
-    let applied = |a: &String| {
-        let (game, a) = (
-            super::rename::lower(super::input_name::no_ext(
-                item.job.as_ref().map_or("", |j| j.game_path.as_str()),
-            )),
-            super::rename::lower(super::input_name::no_ext(a)),
-        );
-        game == a || game.ends_with(&format!("/{a}"))
-    };
-    alias.filter(applied).unwrap_or_else(|| item.key.clone())
+    alias
+        .filter(|a| planned_as(item, a))
+        .unwrap_or_else(|| item.key.clone())
+}
+
+/// Whether the plan on screen reads `item` under the project-relative name `name`.
+fn planned_as(item: &TextureItem, name: &str) -> bool {
+    let (game, name) = (
+        super::rename::lower(super::input_name::no_ext(
+            item.job.as_ref().map_or("", |j| j.game_path.as_str()),
+        )),
+        super::rename::lower(super::input_name::no_ext(name)),
+    );
+    game == name || game.ends_with(&format!("/{name}"))
 }
 
 /// The stem the diffuse's output has when it mirrors its source (DECISIONS N2): the stem of the name it is read as
@@ -4361,18 +4365,32 @@ impl AppModel {
         };
         let entry = entry_of(&entries, &v.id);
         let own_name = entry.and_then(|e| e.renamed_from.as_ref()).unwrap_or(&v.id);
+        // The names the files are read as now. An `[inputs]` edit moves a file to another set with no membership edit.
+        let named = DefaultOutputs::new(self);
+        let read = |i: &TextureItem| {
+            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
+            file.map_or_else(
+                || i.key.clone(),
+                |f| f.rel.to_string_lossy().replace('\\', "/"),
+            )
+        };
         let automatic = |i: &TextureItem| {
-            let read = read_name(self, i);
+            let read = read(i);
             let bare = super::input_name::no_ext(&read);
             let stem = bare.rsplit('/').next().unwrap_or(bare);
             let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
             same_id(&bare[..bare.len() - tail.len()], own_name)
         };
-        let in_set = |i: &TextureItem| match said(&now, &i.key) {
-            e if e == said(&self.landed_membership, &i.key) => v.members.contains(&i.key),
-            Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
-            Some(_) => false,
-            None => automatic(i),
+        let in_set = |i: &TextureItem| {
+            let said_now = said(&now, &i.key);
+            let as_landed = said_now == said(&self.landed_membership, &i.key)
+                && (said_now.is_some() || i.job.is_none() || planned_as(i, &read(i)));
+            match said_now {
+                _ if as_landed => v.members.contains(&i.key),
+                Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
+                Some(_) => false,
+                None => automatic(i),
+            }
         };
         (self.items.iter())
             .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))

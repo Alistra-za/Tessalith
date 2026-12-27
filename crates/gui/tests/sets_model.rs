@@ -6853,3 +6853,37 @@ fn a_duplicate_into_a_set_named_like_a_map_stays_a_diffuse() {
     let got = view(&views, "armor/steel_b").slots.get(&SlotKind::Diffuse);
     assert_eq!(got.cloned(), own_fill("other/iron-2.png"));
 }
+
+/// Note JN4 (B2-12): an input name removed or given since the last plan changes which set a file is in.
+#[test]
+fn a_clear_after_a_failed_plan_reads_a_changed_input_name() {
+    for (before, after, lender) in [
+        (Some("a/rock01_n.png"), None, "a/rock02"),
+        (None, Some("a/rock01_n.png"), "a/rock01"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            "a/leaf.png",
+            "a/rock01.png",
+            "a/rock02.png",
+            "a/rock02_n.png",
+            "a/x_n.png",
+        ];
+        let toml = before.map_or(String::new(), |n| {
+            format!("[inputs.\"a/x_n.png\"]\nas = \"{n}\"\n")
+        });
+        let mut m = textures_fixture(d.path(), &files, &toml);
+        m.edit_docs("chain", None, true, |_, s| {
+            s.set_borrow("a/leaf", 2, Some("a/rock01"));
+            s.set_borrow("a/rock01", 2, Some("a/rock02"));
+        });
+        idle(&mut m);
+        m.hold_plan_results = true;
+        m.edit_docs("name", None, true, |p, _| p.set_read_as("a/x_n.png", after));
+        fail_the_plan(&mut m);
+        m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
+            .unwrap();
+        let leaf = borrow_of(&m, "a/leaf", 2);
+        assert_eq!(leaf.as_deref(), Some(lender), "{after:?}");
+    }
+}
