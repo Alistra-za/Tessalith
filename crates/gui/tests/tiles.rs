@@ -4,6 +4,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::bottom::{problems, At, Level};
 use sdc_gui::model::items::ItemStatus;
+use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::AppModel;
 use std::path::Path;
 use support::*;
@@ -207,4 +208,91 @@ fn two_long_suffixes_stay_apart_on_the_tiles() {
     assert!(shown.iter().all(|s| s.ends_with(".png")), "{shown:?}");
     let apart: std::collections::BTreeSet<_> = shown.iter().collect();
     assert_eq!(apart.len(), 6, "{shown:?}");
+}
+
+/// The card of set `i` of `support::many_sets`, whole inside the Sets column's view.
+fn card_shown(h: &Harness<'static, AppModel>, i: usize) -> bool {
+    let at = format!(", position {} of ", i + 1);
+    let r = h
+        .query_all_by_label_contains(&at)
+        .next()
+        .expect("a card or its stand-in")
+        .rect();
+    in_sets_column(h, r) && r.min.y > 60.0 && r.max.y < 800.0
+}
+
+/// T44 (Note HP5): both **Clear filter** buttons do what any other filter change does: the open set is scrolled to, and
+/// with none open, or the open one in a folded group (which stays folded, HF6), the list starts at its top. Catches the
+/// cards that matched before kept at the top of the view.
+#[test]
+fn clear_filter_scrolls_to_the_open_set_or_the_top() {
+    let d = tempfile::tempdir().unwrap();
+    // The search, the set that is open, whether its group is folded, and the set that must show afterwards.
+    let cases = [
+        ("leaf004", Some(10), false, 10),
+        ("leaf004", Some(80), false, 80),
+        ("zzz", Some(80), false, 80),
+        ("zzz", None, false, 0),
+        ("leaf006", Some(10), true, 0),
+        ("zzz", Some(10), true, 0),
+    ];
+    for (search, open, folded, shows) in cases {
+        let mut m = many_sets(d.path(), 100);
+        if let Some(i) = open.filter(|_| folded) {
+            let id = sdc_gui::model::sets::views(&m)[i].id.clone();
+            m.move_to_group(&[id], GroupTarget::New("G".into()))
+                .unwrap();
+            m.set_group_collapsed("G", true);
+        }
+        match open {
+            Some(i) => {
+                let key = sdc_gui::model::sets::views(&m)[i].key.clone();
+                m.select_set(&key);
+            }
+            None => m.selection = sdc_gui::model::Selection::None,
+        }
+        m.sets_filter.search = search.into();
+        let mut h = harness(m);
+        h.run();
+        assert_eq!(h.state().visible_sets().is_empty(), search == "zzz");
+        h.get_by_label("Clear filter").click();
+        h.run();
+        assert!(!h.state().sets_filter_active(), "premise");
+        assert!(card_shown(&h, shows), "{search}, {open:?}");
+        let views = sdc_gui::model::sets::views(h.state()).len();
+        let held = h.state().group_collapsed("G");
+        assert_eq!((views, held), (100, folded), "{search}, {open:?}");
+    }
+}
+
+/// L25: what a set card costs a frame grows with its members, not with their square. Catches a tile that walks every
+/// member for its own letters.
+#[test]
+fn a_card_walks_its_members_as_often_for_200_as_for_100() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let walks = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = folder(d.path(), &["wall.png", "wall_n.png"], &[]);
+        let i = m.sets.iter().position(|s| s.key.ends_with("wall")).unwrap();
+        // Members no slot holds: a second file of a kind is a plain tile with its letters.
+        let first = m.item("clutter/wall.png").unwrap().clone();
+        let mut items = m.items.clone();
+        for k in 0..n {
+            let mut copy = first.clone();
+            copy.key = format!("clutter/wall_x{k}.png");
+            copy.name = format!("wall_x{k}.png");
+            m.sets[i].members.push(copy.key.clone());
+            items.push(copy);
+        }
+        m.items = items;
+        m.invalidate_views();
+        let mut h = harness(m);
+        assert!(h.query_all_by_label_contains("wall_x99.png").count() > 0);
+        let before = hot_calls(Hot::TailWalks);
+        h.step();
+        hot_calls(Hot::TailWalks) - before
+    };
+    let (small, large) = (walks(100), walks(200));
+    assert!((1..=4).contains(&small), "{small} walks a frame");
+    assert_eq!(small, large);
 }

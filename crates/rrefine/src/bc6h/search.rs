@@ -469,29 +469,25 @@ pub fn refine_hdr_block_with_mask(
     base: &[u8; 16],
     mip_peak: f32,
 ) -> ([u8; 16], Option<u16>) {
-    let (out, mask, _) = refine_hdr_block_with_diagnostics(src, base, mip_peak, false);
+    let items = ITEM_NEIGH | ITEM_JOINT;
+    let (out, mask, _) = refine_hdr_block_with_diagnostics(src, base, mip_peak, items, false);
     (out, mask)
 }
 
-/// Return the qualifying mask and optional guard setup duration with the refined bytes.
+/// `refine_hdr_block_items` with the qualifying mask its guard used and the optional guard setup duration.
 #[cfg(feature = "test-hooks")]
 pub fn refine_hdr_block_with_diagnostics(
     src: &[Rgb; 16],
     base: &[u8; 16],
     mip_peak: f32,
+    items: u32,
     time_guard: bool,
 ) -> ([u8; 16], Option<u16>, std::time::Duration) {
     let mut observation = Observation {
         guard_time: time_guard.then_some(std::time::Duration::ZERO),
         ..Observation::default()
     };
-    let out = hdr_search(
-        src,
-        base,
-        mip_peak,
-        ITEM_NEIGH | ITEM_JOINT,
-        &mut observation,
-    );
+    let out = hdr_search(src, base, mip_peak, items, &mut observation);
     (
         out,
         observation.qmask,

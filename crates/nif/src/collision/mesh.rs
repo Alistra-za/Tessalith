@@ -41,6 +41,71 @@ pub fn layers(data: &[u8]) -> Result<Vec<usize>, NifError> {
     Ok((0..n).map(|i| from + 8 * i + 4).collect())
 }
 
+/// The one transform that all of the game's have, which does nothing: a place and a turn.
+pub const TRANSFORM: [f32; 8] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+/// The fourth number of all their big corners, 0x4479FFFF.
+pub const BIG_FOURTH: f32 = 999.999_94;
+
+/// Whether all values that are the same in all of the game's files are so, with nothing before or behind. Gives the
+/// bounds.
+pub fn strict(data: &[u8], layer: u8) -> Result<([f32; 3], [f32; 3]), String> {
+    let mut c = Cursor::new(data, 0);
+    let bits = |e: NifError| e.to_string();
+    let must = |ok: bool, what: &str| match ok {
+        true => Ok(()),
+        false => Err(what.to_string()),
+    };
+    let head = [(); 4].map(|_| c.u32().unwrap_or(0));
+    must(head == [17, 18, 0x3FFFF, 0x1FFFF], "the form of the keys")?;
+    must(c.f32().map_err(bits)? == 0.001, "the size of a step")?;
+    let bounds: [f32; 8] = c.f32s().map_err(bits)?;
+    must(bounds[3] == 0.0 && bounds[7] == 0.0, "the bounds")?;
+    let kinds = c.take(2).map_err(bits)?;
+    must(kinds == [0, 1], "the kind of welding or materials")?;
+    for _ in 0..3 {
+        must(
+            list(&mut c, 4).map_err(bits)?.is_empty(),
+            "a list of materials",
+        )?;
+    }
+    for m in list(&mut c, 8).map_err(bits)?.as_chunks::<8>().0 {
+        must(m[4..] == [layer, 0, 0, 0], "the layer of a material")?;
+    }
+    must(c.u32().map_err(bits)? == 0, "the named materials")?;
+    let place = list(&mut c, 32).map_err(bits)?;
+    let own = place.len() == 32 && floats::<8>(place) == TRANSFORM;
+    must(own, "the transform")?;
+    for p in list(&mut c, 16).map_err(bits)?.as_chunks::<16>().0 {
+        must(
+            floats::<4>(p)[3] == BIG_FOURTH,
+            "a corner of a big triangle",
+        )?;
+    }
+    list(&mut c, 12).map_err(bits)?;
+    for _ in 0..c.u32().map_err(bits)? {
+        let at: [f32; 4] = c.f32s().map_err(bits)?;
+        c.u32().map_err(bits)?;
+        let refer = (c.u16().map_err(bits)?, c.u16().map_err(bits)?);
+        must(at[3] == 0.0 && refer == (0xFFFF, 0), "the head of a chunk")?;
+        let corners = list(&mut c, 2).map_err(bits)?.len() / 2;
+        must(
+            corners % 3 == 0 && corners <= 3 * 255,
+            "the corners of a chunk",
+        )?;
+        let indices = list(&mut c, 2).map_err(bits)?.len();
+        must(
+            list(&mut c, 2).map_err(bits)?.is_empty(),
+            "the strips of a chunk",
+        )?;
+        let welds = list(&mut c, 2).map_err(bits)?.len();
+        must(welds == indices, "the welding of a chunk")?;
+    }
+    let rest = c.u32().map_err(bits)?;
+    must(rest == 0 && c.pos() == data.len(), "the end of the mesh")?;
+    let [a, b, d, _, e, f, g, _] = bounds;
+    Ok(([a, b, d], [e, f, g]))
+}
+
 /// None when there may be more than `most`.
 pub fn triangles(data: &[u8], most: usize) -> Result<Option<Vec<MeshTriangle>>, String> {
     let mut c = Cursor::new(data, 0);
@@ -95,8 +160,8 @@ pub fn triangles(data: &[u8], most: usize) -> Result<Option<Vec<MeshTriangle>>, 
         let corners = words(list(&mut c, 2).map_err(bits)?);
         let indices = words(list(&mut c, 2).map_err(bits)?);
         let strips = words(list(&mut c, 2).map_err(bits)?);
-        list(&mut c, 2).map_err(bits)?; // welding
-                                        // A triangle takes one index at least.
+        // The welding. A triangle takes one index at least.
+        list(&mut c, 2).map_err(bits)?;
         if out.len() + indices.len() > most {
             return Ok(None);
         }

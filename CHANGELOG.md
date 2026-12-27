@@ -79,6 +79,11 @@
 - Fixed: a map whose role you set by hand, shared to another set, was reported in its own set as a second map its shader doesn't use. It happened when the other set's packing failed because its maps have different shapes.
 - Fixed: with **Also export as Vanilla** on, a PBR landscape set that was left out or couldn't be converted still got a `_p` in the Vanilla folder when it used the height map of another landscape, and that other set could lose its own `_p`.
 - Fixed: a normal map whose type was picked by hand had no green check once another map filled its alpha.
+- Fixed: when a packed texture was not written, because its sources had different aspect ratios or another file had its path, not every source got a result in `--json`. Every source gets one now.
+- Fixed: an **Also export** run with `sdc convert --on-existing skip` could say of files it kept that they were "not written by this export", when it kept more than 20 or with `--verbose`.
+- Fixed: a `no_set` entry that names two files (`rock` for `rock.png` and `rock.tga`) took only the first out of its set, and the second was still written.
+- Fixed: a detail map in a set with a numbered name, such as `rock_01`, could move to the set `rock`.
+- Fixed: when a finished `_rmaos` and a loose map had different aspect ratios, the reason could name `packing.prefer = raw`, also when the setting was `prepacked`.
 - Fixed: a detail map that couldn't be read was counted as failed and as skipped when its set had a second one.
 - Fixed: **Export group** also writes the CS PBR files of a set that has no textures of its own, and such a set in an excluded group no longer blocks the export.
 - Fixed: a setting made on a packed texture (`_rmaos`, `_rfaos` and the like) could change another texture. With a dot in the set's name, an edit or a reset of `rock_rmaos.v2_rmaos` changed the `[files]` entry of `rock_rmaos`. An entry spelled with the extension (`iron_rmaos.png`) overrode the edit and stayed after a reset. Every setting now edits the texture's own entry. If `sdc.toml` has no name for that texture alone, or an entry it shares decides the setting, the edit is refused and the reason is shown. A change between `_rmaos` and `_rfaos` is also refused if the texture's name without a file extension belongs to another texture, because the recipe is written under that name.
@@ -149,6 +154,9 @@
 - New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
 - Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.
 - Fixed: `sdc dilate --overwrite` could replace another file when an input's name wasn't valid Unicode. Such an input is now refused by name, with exit 1.
+- Fixed: `sdc dilate` left out a folder it couldn't read, said nothing and exited 0. It now names the folder and exits 1; the other images are still written, but `--overwrite` replaces nothing until the folder can be read.
+- Fixed: `sdc dilate` with a `..` after a `*` or `?` (`tex\*\..\rock_*.png`) refused a file it reached through two folders as a second input and exited 1, or filled an image in a `dilated` folder.
+- Fixed: `sdc dilate --recursive` walked a folder again for every junction that led to it. One that led back to a folder above it was walked dozens of times, and with two of them the command did not end.
 - The set editor has one **Match** row under the name box, with the texture paths a PGPatcher entry matches. It replaces the **Matching** group and the match mark on the Diffuse and Normal rows. **+** beside the name box adds a match on any of the eight slots, Diffuse and Normal included. The JSON is the same as before.
 - **A pick under Match 2 to Match 8 now also names the set** after the texture, without the slot's suffix: `armor/steel/plate_n` under **Match 2** names the set `armor/steel/plate`. It used to set the match alone; the **Match** row still does that. The list says beforehand what a pick does. If another set has the name, nothing changes and the list says which one.
 - A set that matches nothing has **That's intended** at the top of its editor. It then reads ready and stays out of the PGPatcher JSON; **Undo mark** takes it back.
@@ -236,6 +244,17 @@
 - Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.
 - Fixed: in a set without a diffuse that has an old `output_name`, a packed file went to another folder than without the name when one of its maps came from another folder.
 - Fixed: **Duplicate the source for this set** could give the copy a name that `sdc.toml` or `sdc-project.toml` already says something about. The copy then took over settings meant for another file, brought a file back that you had put in no set, or undid the name of a renamed set. It now gets the next free number.
+- Fixed: in the set editor, a pick of **Format**, of a channel's **Source** or of **Enable parallax** made right after another change could be ignored, so a change back was lost. They now wait until that change is planned. A fill number typed at such a moment is kept.
+- Fixed: a number typed into the **Threshold** slider's box, or into the box of **Strength** under **Keep metal brightness**, was saved digit by digit, each digit with its own Undo step. It is now one change, made when you leave the box.
+- Fixed: Esc in a number box, such as a fill or **Bake limit**, saved the typed number. It now keeps the old one.
+- Fixed: `inf` or `nan` typed into a number box, such as a fill, set the largest value the box takes. It now keeps the old one.
+- Fixed: a ticked **Helper** box without a role was also ticked for a file of the same name in the next project you opened.
+- Fixed: **Go to set** in Review could lead to an empty editor when the set's files had just got another path.
+- Fixed: the red line under a set's slots, such as "slot 7 is locked; unlock it first", stayed after the file had been removed.
+- Fixed: **Clear filter** in the Sets column scrolled to the sets that had matched before. It now shows the open set, or the top of the list.
+- Fixed: a long output path without spaces made the set editor wider than its column. It is now cut, with the whole path on hover.
+- Fixed: the window was slow with hundreds of textures in one set, and Review with many undecided textures.
+- Fixed: a screen reader called the reset buttons of **Format** and **Texture type** only "↺". They now have names.
 
 ## 3.6.0
 

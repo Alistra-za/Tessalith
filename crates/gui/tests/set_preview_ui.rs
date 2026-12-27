@@ -661,3 +661,53 @@ fn render_the_preview_button() {
         }
     }
 }
+
+/// L24: Close window while a field has the focus closes a frame later, so the field commits; Preview turned off in that
+/// frame does not lose the close. Catches a window that is back when Preview goes on again.
+#[test]
+fn the_settings_window_stays_closed_when_preview_goes_off_meanwhile() {
+    use eframe::egui::{accesskit::Role, Key};
+    use sdc_gui::model::SetTarget;
+    use sdc_gui::ui::{set_preview::settings_window_id, State};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_selected(d.path());
+    m.settings.set_settings_open = true;
+    m.settings.layout.settings_window = Some([500.0, 200.0, 460.0, 560.0]);
+    open_texture_groups(&mut m);
+    let target = SetTarget::view(m.resolved_selection().view().unwrap());
+    m.pick_card_picture(target, "landscape/rock01_rmaos");
+    let state = State {
+        set3d: SetPreview::new(None, DEFAULT_CAP),
+        ..State::default()
+    };
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1600.0, 1600.0))
+        .build_ui_state(
+            |ui, (m, s): &mut (AppModel, State)| sdc_gui::ui::draw_with(ui, m, s),
+            (m, state),
+        );
+    h.run_steps(8);
+    let open = |h: &Harness<'static, (AppModel, State)>| {
+        let id = settings_window_id();
+        let on =
+            |m: &eframe::egui::Memory| m.areas().visible_layer_ids().iter().any(|l| l.id == id);
+        h.ctx.memory(on)
+    };
+    assert!(open(&h), "premise");
+    // No text field, which would keep this Esc for itself (Note RA10).
+    h.get_by_role_and_label(Role::CheckBox, "Mipmaps").focus();
+    h.run_steps(2);
+    h.get_by_label("Close window").click_accesskit();
+    h.step();
+    assert!(h.state().0.settings.set_settings_open, "premise: it waits");
+    support::press_in_one_frame(&mut h, Key::Escape);
+    assert!(!h.state().0.settings.set_view_3d, "premise: Preview is off");
+    h.run_steps(3);
+    h.state_mut().0.set_preview_on(true);
+    h.run_steps(6);
+    assert!(!open(&h));
+    assert!(!h.state().0.settings.set_settings_open);
+}

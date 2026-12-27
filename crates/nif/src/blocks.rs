@@ -293,6 +293,38 @@ pub(crate) fn add(d: &mut [u8], at: usize, n: i32) {
     }
 }
 
+/// `bytes` without the blocks that were used in the file whose links `old` are, and that nothing uses any more; and
+/// which stay. What nothing used before stays, with what it uses.
+pub(crate) fn sweep(bytes: Vec<u8>, old: &[Links]) -> Result<(Vec<u8>, Vec<bool>), Refused> {
+    let h = Header::parse(&bytes)?;
+    let now = all_links(&h, &bytes, false)?;
+    let roots = h.roots(&bytes)?;
+    let from = || roots.iter().filter_map(|&r| block_at(r));
+    let before = reached(old, from(), |r| r.to);
+    let orphans = (0..old.len()).filter(|&i| !before[i]);
+    let keep = reached(&now, from().chain(orphans), |r| r.to);
+    if keep.iter().all(|k| *k) {
+        return Ok((bytes, keep));
+    }
+    for (i, l) in now.iter().enumerate().filter(|(i, _)| keep[*i]) {
+        let gone = |to: i32| block_at(to).is_some_and(|t| t < keep.len() && !keep[t]);
+        if let Some(r) = l.refs.iter().find(|r| gone(r.to)) {
+            return Err(Refused::StillUsed {
+                block: r.to as u32,
+                by: i as u32,
+                by_kind: lossy(h.kind(i)),
+                field: r.path.clone(),
+            });
+        }
+    }
+    let refs: Vec<Vec<usize>> = now
+        .iter()
+        .map(|l| l.refs.iter().map(|r| r.at).collect())
+        .collect();
+    let bytes = drop_blocks(&bytes, &h, &keep, &refs, &roots);
+    Ok((bytes, keep))
+}
+
 /// `b` with only the blocks of `keep`, their refs (`refs`: offsets in each block) and `roots` renumbered, and unused
 /// block types dropped. Leftover strings stay. No kept block may name a dropped one.
 pub(crate) fn drop_blocks(

@@ -180,7 +180,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, h: &HelperReport
         match e {
             Edit::Role(r) => {
                 // A tick left from before the file became a helper must not come back with the panel (Note HI5).
-                ui.data_mut(|d| d.remove_temp::<bool>(tick_id(key)));
+                ui.data_mut(|d| d.remove_temp::<bool>(tick_id(model, key)));
                 model.set_helper_role(key, r);
             }
             Edit::Fills(f) => model.set_helper_fills(key, f),
@@ -321,9 +321,10 @@ pub(crate) fn role_combo(
     picked
 }
 
-/// The id of a texture's ticked Helper box while it has no role yet (Note HI5): egui temp data, never written.
-pub(crate) fn tick_id(key: &str) -> egui::Id {
-    egui::Id::unique(("helper-tick", key))
+/// The id of a texture's ticked Helper box while it has no role yet (Note HI5): egui temp data, never written. The
+/// folder is part of it, as another project can hold a file of the same name.
+pub(crate) fn tick_id(model: &AppModel, key: &str) -> egui::Id {
+    egui::Id::unique(("helper-tick", &model.root, key))
 }
 
 /// The Helper tick (Note HI4), named "Helper". `shared_with` other sets stop using the file when it is unticked (HI16).

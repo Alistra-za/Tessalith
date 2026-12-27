@@ -1647,11 +1647,21 @@ fn rdo_reference(c: &Converted) -> Vec<Vec<u8>> {
 fn an_rdo_level_keeps_the_stock_estimate() {
     // The complex `_m` has no RDO class (exact-zero alpha guard), so no level reaches it.
     for (subtype, name, path) in TYPES.into_iter().filter(|t| t.0 != COMPLEX) {
-        for level in ["light", "balanced", "strong"] {
+        for (level, resolved, lambda) in [
+            ("light", RdoLevel::Light, 0.071_504_995_f32),
+            ("balanced", RdoLevel::Balanced, 0.130_534_22),
+            ("strong", RdoLevel::Strong, 0.4),
+        ] {
             let what = format!("{subtype} {level}");
             let rdo = format!("encoder.rdo={level}");
             let c = at_max(path, &rgb_map(64, 64), &[subtype, &rdo]);
-            assert!(engine::rdo::class(&c.job.profile).is_some(), "{what}");
+            // `rdo_reference` takes production's lambda, so the reference can't show a wrong one.
+            assert_eq!(c.job.profile.encoder.rdo, resolved, "{what}");
+            assert_eq!(
+                engine::rdo::lambda(&c.job.profile),
+                Some((engine::rdo::RdoClass::Bc7Data, lambda)),
+                "{what}"
+            );
             assert_eq!(c.encoders["bc7e_fixes"], name, "{what}");
             let stock = expected(&c.job, Call::Stock);
             assert!(previewed(&c, u32::MAX) == stock, "{what}");

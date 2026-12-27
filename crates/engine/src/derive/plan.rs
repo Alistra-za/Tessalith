@@ -214,7 +214,12 @@ pub fn plan_derived(
             Some(p) => {
                 p.kind == crate::pack::RecipeKind::Parallax
                     && !lost.contains(&j.set_key)
-                    && (p.sources.iter()).any(|s| by(&s.path).any(|k| *k == j.set_key))
+                    && (p.sources.iter()).any(|s| {
+                        keep.get(s.path.as_path()).is_some_and(|owners| {
+                            visit!(HeightOwners, 1);
+                            owners.contains(&j.set_key)
+                        })
+                    })
             }
         }
     };

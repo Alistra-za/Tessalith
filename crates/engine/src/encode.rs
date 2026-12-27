@@ -971,28 +971,18 @@ fn encode_bc6h_mip(
             let block_rgb =
                 |x: usize| bc6h_block(rows, width, 4, x * 4, 0).map(|[r, g, b, _]| [r, g, b]);
             if rust_refine {
-                // The oracle qualifies each block once, inside `rrefine`; its guard setup counts as mask time. The
-                // re-pick reference has no diagnostics, so there it counts as refine time.
+                // The oracle qualifies each block once, inside `rrefine`; its guard setup counts as mask time.
                 #[cfg(feature = "test-hooks")]
                 for (x, base) in o.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-                    use rrefine::bc6h::oracle::{refine_hdr_block_items, ITEM_JOINT, ITEM_NEIGH};
-                    let src = block_rgb(x);
-                    let (bytes, mask, guard_time) = if repick {
-                        let items = repick_items(x, ITEM_NEIGH | ITEM_JOINT);
-                        let mask = rrefine::bc6h::unpacks(base).then(|| peak_qmask(&src));
-                        (
-                            refine_hdr_block_items(&src, base, peak, items),
-                            mask,
-                            Duration::ZERO,
-                        )
-                    } else {
+                    use rrefine::bc6h::oracle::{ITEM_JOINT, ITEM_NEIGH};
+                    let (bytes, mask, guard_time) =
                         rrefine::bc6h::refine_hdr_block_with_diagnostics(
-                            &src,
+                            &block_rgb(x),
                             base,
                             peak,
+                            repick_items(x, ITEM_NEIGH | ITEM_JOINT),
                             phase_times.is_some(),
-                        )
-                    };
+                        );
                     *base = bytes;
                     mask_time += guard_time;
                     if let Some(observations) = observations.as_mut() {
