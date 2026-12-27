@@ -70,6 +70,55 @@ fn a_scan_beside_an_open_reader_writes_the_database_file() {
     assert_ne!(std::fs::metadata(&db).unwrap().modified().unwrap(), old);
 }
 
+/// A scan that didn't complete leaves the store with nothing to read, so no window must take it for news.
+#[test]
+fn an_unfinished_scan_leaves_the_database_file_alone() {
+    let d = instance_fixture("+A\n");
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    drop(go(&d, vec![]));
+    let db = d.path().join("scan.db");
+    let reader = Store::open_read_only(&db).unwrap();
+    assert_eq!(reader.winners().unwrap().len(), 1);
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    // A run with `cancel`, with PGPatcher starting after the first look when `late`; did it write the file?
+    let writes = |store: &mut Store, cancel: bool, late: bool| {
+        let file = std::fs::File::options().write(true).open(&db).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let r = run(
+            &Source::Mo2(Instance::load(d.path(), None).unwrap()),
+            store,
+            &AtomicBool::new(cancel),
+            &|_| {},
+            &|| match calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => vec![],
+                _ if late => vec!["pgtools.exe".into()],
+                _ => vec![],
+            },
+        );
+        (
+            std::fs::metadata(&db).unwrap().modified().unwrap() != old,
+            r,
+        )
+    };
+    let mut store = Store::open(&db).unwrap();
+    let (cancelled, r) = writes(&mut store, true, false);
+    assert!(matches!(r, Err(modscan::ScanError::Cancelled)));
+    store
+        .conn()
+        .execute_batch("CREATE TRIGGER boom BEFORE INSERT ON nif_winner BEGIN SELECT RAISE(ABORT, 'boom'); END")
+        .unwrap();
+    let (failed, r) = writes(&mut store, false, false);
+    assert!(matches!(r, Err(modscan::ScanError::Db(_))));
+    store.conn().execute_batch("DROP TRIGGER boom").unwrap();
+    let (tainted, r) = writes(&mut store, false, true);
+    assert!(r.unwrap().tainted);
+    assert_eq!((cancelled, failed, tainted), (false, false, false));
+    let (completed, r) = writes(&mut store, false, false);
+    assert!(completed && !r.unwrap().tainted);
+}
+
 #[test]
 fn pgp_running_blocks_scan() {
     let d = instance_fixture("+A\n");

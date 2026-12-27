@@ -616,7 +616,7 @@ pub enum Supply {
 /// The scan database file's (mtime, length) and the scans finished in this session; `None` without a file.
 pub(crate) type Stamp = Option<(Option<SystemTime>, u64, u64)>;
 
-/// A scan checkpoints when it ends, so one made in another window shows in the file. `scans` is there for what that
+/// A scan checkpoints when it completes, so one made in another window shows in the file. `scans` is there for what that
 /// can't write: a reader in the middle of a read keeps later commits in the `-wal`.
 pub(crate) fn stamp(db: Option<&Path>, scans: u64) -> Stamp {
     let md = std::fs::metadata(db?).ok().filter(|m| m.is_file())?;

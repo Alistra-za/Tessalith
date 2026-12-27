@@ -854,7 +854,7 @@ pub(crate) fn tex_query(key: &TexKey, eff: &str) -> Option<TexQuery> {
 /// Exclusive `scan.lock` beside the store file, held for a whole scan (audit 17: a second scan's `delete_unseen`
 /// would wipe the first one's rows) and while `open` creates a store, moves an unreadable one aside or rebuilds the
 /// schema. Windows: the file is held open with share mode 0, so the OS frees it if the process dies. shortcut: no
-/// lock off Windows (std `File::try_lock` needs Rust 1.89, workspace is 1.88); this app ships on Windows only.
+/// lock off Windows, where this app doesn't ship; take one with std `File::try_lock` when it does.
 /// In-memory stores have no file and skip it.
 #[allow(dead_code, reason = "held only for its Drop")]
 pub(crate) struct ScanLock(#[cfg(windows)] Option<std::fs::File>);
@@ -1363,11 +1363,6 @@ impl Store {
         self.cold = false;
         self.intern = None;
         self.conn.pragma_update(None, "synchronous", "NORMAL")?;
-        // Another window sees a scan by the file's date and size, and while a reader is open the commits stay in the
-        // `-wal`. Passive: it waits for nobody, and what a reader mid-read holds back waits for the next checkpoint.
-        let _ = self
-            .conn
-            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
         Ok(())
     }
 

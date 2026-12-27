@@ -1616,6 +1616,10 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
 - **IB1 The GUI has no UV coverage checker; `CHK-UV-GUTTER` is removed.** Gone: the preview's "UV coverage" toggle and its overlay (so the whole preview overlay module, `ViewState::overlay` and the overlay worker message), "Check all UV coverage" and "Stop checking UV coverage", the Advanced → Checks "UV coverage" box (three boxes remain), the Problems row, `Check::Uv`, the UV worker messages and `v2_jobs_pending` (the overlay and UV reads were its only jobs), the `uv_reads_on_this_thread` test hook and the `code_text` entry. `ChecksSettings` has no `uv`; an old `[checks] uv` in `gui.toml` loads without a message and is dropped on the next save. `Code::parse` returns `None` for `CHK-UV-GUTTER`, and `migrate::REMOVED` has an `allow` row, so an `allow` list, `--allow` or `--set` that names it is refused with "removed in 3.0" and a hint to use `sdc uv`. The schemas lose the string. This supersedes the UV items of Note CL (CL28's UV use, CL30 to CL34, CL39 and CL44; the frozen 1.x file is unchanged).
 
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+- **IB7 modscan gained two read-only queries and a default-path function for `sdc uv`.** `Store::used_texture_paths()` lists the texture paths for which `winning_shapes_of_texture` finds a shape (one shared query body, so the list never names a texture the lookup cannot find); `Store::winning_shapes_of_texture(norm)` returns (copy to read, NIF path, block) for the game-winning copies (a derived winner on its source copy, as `nifs_using_canonical_texture` does) whose shape uses the texture in any lighting slot or as an effect source (slot 0, not the greyscale slot). The pattern is matched against the first list in the CLI, so no new index is needed. Test: `crates/modscan/tests/uv_queries.rs`.
+
 ## Note HY — bcenc, rgbcx's block encoders in Rust (main team, 2026-11-13)
 
 ARCHIVED (wording before the edit; superseded in part by Note HY9, 2026-11-13)
