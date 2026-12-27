@@ -6488,6 +6488,15 @@ impl AppModel {
         if slot.is_some_and(|n| self.slot_locked(set, n)) {
             return;
         }
+        let doc = self.sets_doc.as_ref();
+        if v.is_none() && doc.is_some_and(|d| !d.can_remove(set, key)) {
+            let why = format!(
+                "{key} was not removed: it is part of a table in sdc-project.toml. Edit the file to remove it."
+            );
+            self.messages
+                .notify(super::messages::Severity::Warning, why);
+            return;
+        }
         let replan = replans(key);
         let v = match v {
             Some(Value::String(t)) if is_path_key(key) => Some(Value::from(strip_lead(&t))),

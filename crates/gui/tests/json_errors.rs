@@ -424,6 +424,85 @@ fn a_key_that_only_starts_with_match_has_a_row() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_sets(d.path(), Subtype::PbrAlbedo);
     m.set_json_value(ROCK, "matching_x", Some(json!(1)));
+    // Only `glint_on` and `fuzz_on` are switches of their own.
+    m.set_json_value(ROCK, "matching_on", Some(json!(true)));
     let h = harness(m);
     h.get_by_label("matching_x: 1");
+    h.get_by_label("matching_on: true");
+}
+
+/// The two sets with `lines` written by hand into the rock's table.
+fn rock_with(dir: &std::path::Path, lines: &str) -> AppModel {
+    let mut m = two_sets(dir, Subtype::PbrAlbedo);
+    m.set_json_value(ROCK, "specular_level", Some(json!(0.5)));
+    m.save().unwrap();
+    let path = m.root.as_ref().unwrap().join("sdc-project.toml");
+    drop(m);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("specular_level = 0.5").count(), 1, "{text}");
+    let text = text.replace(
+        "specular_level = 0.5",
+        &format!("specular_level = 0.5\n{lines}"),
+    );
+    std::fs::write(&path, text).unwrap();
+    two_sets(dir, Subtype::PbrAlbedo)
+}
+
+/// Presses the `×` of the pill `label`.
+fn remove_pill(h: &mut Harness<'static, AppModel>, label: &str) {
+    let row = h.get_by_label(label).rect();
+    h.query_all_by_label("×")
+        .filter(|n| (n.rect().center().y - row.center().y).abs() < 8.0)
+        .filter(|n| n.rect().left() >= row.right())
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("the pill's remove button")
+        .click();
+    h.run();
+}
+
+fn saved_rock(h: &mut Harness<'static, AppModel>) -> Vec<(String, serde_json::Value)> {
+    h.state_mut().save().unwrap();
+    let doc = sdc_gui::sets_doc::SetsDoc::open(h.state().root.as_ref().unwrap());
+    let entry = doc.entries().iter().find(|e| e.id == ROCK).unwrap().clone();
+    let ours = |k: &String| k.starts_with("matching") || k.starts_with("a.");
+    entry
+        .settings
+        .into_iter()
+        .filter(|(k, _)| ours(k))
+        .collect()
+}
+
+/// Q116: Remove takes the key the row shows, never a table that happens to share its spelling.
+#[test]
+fn removing_an_unknown_key_takes_only_that_row() {
+    for (lines, label, left) in [
+        (
+            "matching = { x = { keep = 9 } }\n\"matching.x\" = 1",
+            "matching.x: 1",
+            vec![("matching.x.keep".to_string(), json!(9))],
+        ),
+        (
+            "matching = { x = { keep = 9 } }",
+            "matching.x.keep: 9",
+            vec![],
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(rock_with(d.path(), lines));
+        remove_pill(&mut h, label);
+        assert_eq!(saved_rock(&mut h), left, "{label}");
+    }
+}
+
+/// Q116: a row that is part of a table written under a quoted key is not removed by itself, and says so.
+#[test]
+fn an_unknown_key_inside_a_quoted_table_is_refused_with_a_sentence() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(rock_with(d.path(), "\"a.b\" = { c = 1 }"));
+    let undo = h.state().history.undo.len();
+    remove_pill(&mut h, "a.b.c: 1");
+    assert_eq!(h.state().history.undo.len(), undo);
+    let said = |e: &sdc_gui::model::messages::Entry| e.text.starts_with("a.b.c was not removed");
+    assert!(h.state().messages.entries().any(said));
+    assert_eq!(saved_rock(&mut h), vec![("a.b.c".to_string(), json!(1))]);
 }

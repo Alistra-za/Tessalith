@@ -3720,6 +3720,22 @@ impl SetsDoc {
         self.write_value(id, key, v, false);
     }
 
+    /// Q116: false where `key` shows a row that is only part of what is written (`"a.b" = { c = 1 }` shows `a.b.c`), so
+    /// removing it would take nothing, or more than the row.
+    pub(crate) fn can_remove(&self, id: &str, key: &str) -> bool {
+        let Some(t) = self.table(id) else {
+            return true;
+        };
+        let parts: Vec<&str> = key.split('.').collect();
+        if !unknown(&parts, key) || t.get(key).is_some_and(plain) {
+            return true;
+        }
+        match nested(t, &parts) {
+            Some(item) => plain(item),
+            None => entry_of(t).is_none_or(|e| !e.settings.contains_key(key)),
+        }
+    }
+
     /// `set_value` for a value a tick brings along (`fillable`): where the block holds one, the setting beside it is the
     /// user's and stays (Note RS4).
     pub(crate) fn fill_value(&mut self, id: &str, key: &str, v: Option<Json>) {
@@ -3743,7 +3759,8 @@ impl SetsDoc {
                     let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());
                     hit |= b.is_some_and(|b| match &cv {
                         Some(x) => write_json(b, cs, x),
-                        None => write_path(b, cs, None),
+                        // A block field is no unknown key.
+                        None => remove_path(b, &cs.split('.').collect::<Vec<_>>()),
                     });
                 }
                 if hit {
@@ -4134,6 +4151,11 @@ fn plain(item: &Item) -> bool {
     item.is_value() && item.as_inline_table().is_none()
 }
 
+/// A dotted key of a set's table that no reader of Tessalith's takes.
+fn unknown(parts: &[&str], path: &str) -> bool {
+    parts.len() > 1 && !RESERVED.contains(&parts[0]) && crate::pgp::schema::spec(path).is_none()
+}
+
 /// The item at `parts` under the tables of `t`.
 fn nested<'a>(t: &'a dyn TableLike, parts: &[&str]) -> Option<&'a Item> {
     let (first, rest) = parts.split_first()?;
@@ -4207,6 +4229,15 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
             true
         }
         None => {
+            // Q116: an unknown key's row is one value. A quoted key of that name goes alone, a table of that name stays.
+            if unknown(&parts, path) {
+                if t.get(path).is_some_and(plain) {
+                    return t.remove(path).is_some();
+                }
+                if nested(t, &parts).is_some_and(|i| !plain(i)) {
+                    return false;
+                }
+            }
             // Beside a quoted setting, a table at `a.b` is some other line of the user's.
             let other =
                 quoted_setting(t, path).is_some() && nested(t, &parts).is_some_and(|i| !plain(i));
