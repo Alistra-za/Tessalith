@@ -861,7 +861,7 @@ pub(crate) fn control(
             return Some(r);
         }
         KeyKind::Rgb | KeyKind::Rgba => {
-            // AG133: a float per channel, 0..=RGB_MAX; an old 0-255 colour reads as value/255.
+            // AG133: a float per channel, 0..=RGB_MAX.
             let mut rgb = value
                 .as_ref()
                 .and_then(rgb_of)

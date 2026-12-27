@@ -1386,9 +1386,13 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }),
         Some(Act::Set(target, slot)) => {
             let views = crate::model::sets::views(model);
-            if let Some(set) = views.iter().find(|v| target.matches(v)) {
-                let set = super::set_editor::SetRef::of(set);
-                super::set_editor::go_to_set(ui.ctx(), model, set, slot);
+            match views.iter().find(|v| target.matches(v)) {
+                Some(set) => {
+                    let set = super::set_editor::SetRef::of(set);
+                    super::set_editor::go_to_set(ui.ctx(), model, set, slot);
+                }
+                // Gone at the click already: the editor says so.
+                None => super::navigate(ui.ctx(), model, move |_, m| m.go_to_target(target, slot)),
             }
         }
         // Re-check A5: a Vanilla or CM row of the last Also export names no texture; its file is shown in Explorer.

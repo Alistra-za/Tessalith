@@ -421,9 +421,11 @@ pub(super) fn go_to_set(
         match found.map(SetTarget::view) {
             Some(target) => m.go_to_target(target, slot),
             // A toast: the status line is the next plan's.
-            None => m
-                .messages
-                .notify(Severity::Info, format!("{} is gone", set.id)),
+            None => {
+                let name = Some(set.id.as_str()).filter(|id| !id.is_empty());
+                let text = format!("{} is gone", name.unwrap_or("Unnamed set"));
+                m.messages.notify(Severity::Info, text);
+            }
         }
     });
 }

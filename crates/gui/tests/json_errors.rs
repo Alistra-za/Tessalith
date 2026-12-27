@@ -402,8 +402,15 @@ fn the_mesh_folder_picker_searches_with_a_slash() {
         .expect("the folder picker")
         .click();
     h.run();
+    h.get_by_role_and_label(Role::TextInput, "Filter paths")
+        .focus();
+    h.run();
     h.event(egui::Event::Text("armor/iron".into()));
     h.run();
+    assert!(
+        h.query_by_label("clutter").is_none(),
+        "the search took the text"
+    );
     h.get_by_label("armor/iron").click();
     h.run();
     let stored = &h.state().sets_doc.as_ref().unwrap().entries();

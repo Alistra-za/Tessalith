@@ -6833,8 +6833,12 @@ fn more_in_problems_lists_the_rows_of_an_empty_id_set() {
     pick_id(&mut m, "");
     let mut h = harness_at(m, egui::vec2(1100.0, 390.0));
     h.run();
-    click_and_settle(&mut h, "+1 more in Problems");
-    for name in ["landscape/empty-id.txt", second] {
-        h.get_by_label(&format!("Remove {name} from "));
-    }
+    // By keyboard: a pointer click at this height does not reach the link.
+    h.get_by_label("+1 more in Problems").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    // Each Problems row of the set links to it; the editor behind has no such link.
+    let links = h.query_all_by_role_and_label(egui::accesskit::Role::Link, "Unnamed set");
+    assert_eq!(links.count(), 2);
 }

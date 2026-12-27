@@ -1742,6 +1742,10 @@ ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 - **FO4 A bulk or copied BC7 weighting pick completes every texture (finding 4).** FC8's follow-up is a list, one entry per picked texture; `follow_weighting` writes each one that still does not show the pick, and the writes share one re-plan. They join the bulk's or the copy's one undo step (Note NF4). Test `bc7_weighting::bulk_linear_overrides_every_hidden_inherited`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SS, 2026-12-27)
+
+- **FO3 Number boxes show a stored value as it is (finding 3).** Ruling V6: `clamp_existing_to_range(false)` on the CS PBR `drag` (every Num and Glint row), the skin card, the complex-material card and the PGPatcher RGB boxes, so drawing never rewrites an out-of-range stored value (a template's `densityRandomization` 300 stays 300). A drag or a typed value is still clamped. shortcut: an AccessKit SetValue skips the range; clamp what is written if that matters. `presets.rs`, `marker_dialog.rs` and `viewport3d.rs` edit values that are not stored project values and keep the default. The boxes that moved out of the old `advanced.rs` (`number_input.rs`, `settings_tab.rs`, `also_tab.rs`, JI7) keep the default too; shortcut: the Also export recipe and the fill boxes edit stored values, so V6 may want them unclamped on draw; settle it when they are next touched. Test `cs_pbr_ui::a_draw_keeps_an_out_of_range_template_value`.
+
 ## Note FS — backlog batch B3: GUI input and keys (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix T12, 2026-12-26)
