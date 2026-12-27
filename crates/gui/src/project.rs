@@ -553,6 +553,8 @@ pub struct ProjectDoc {
     /// in step, and whatever replaces `f.doc` drops it.
     key_index: std::cell::RefCell<Option<KeyIndex>>,
     /// The [`Places`] of `f.doc`, kept from one removal of a batch to the next. Whatever else writes drops them.
+    // shortcut: a batch that writes between its removals builds them again after each write, and a removal from a list of
+    // tables reads the text; keep them across writes if a reset with a PBR follow-on is slow.
     places: Option<Places>,
     skips: std::cell::RefCell<Skips>,
     /// The places that can't be used in `f.saved_text`, and so in its baselines.
@@ -2302,6 +2304,7 @@ impl ProjectDoc {
 
     /// Writes `alias` to the `[inputs]` key `name`; `None` where there is no place for it.
     fn write_alias(&mut self, name: &str, alias: &str) -> Option<()> {
+        self.places = None;
         let inputs = own_table(self.f.doc.as_table_mut(), "inputs", || {
             let mut t = Table::new();
             t.set_implicit(true);
@@ -2473,6 +2476,7 @@ impl ProjectDoc {
             };
             let (key, tables) = path.split_last().expect("a leaf has a key");
             let table = || Item::Table(Table::new());
+            self.places = None;
             let mut at = own_table(self.f.doc.as_table_mut(), "export", table);
             for t in tables {
                 at = at.and_then(|a| own_table(a, t, table));
@@ -3465,6 +3469,39 @@ mod tests {
             }
         }
         assert!(quick > 300, "{quick}");
+    }
+
+    /// A held document writes a table and then removes another. Catches places kept from before the write.
+    #[test]
+    fn a_write_between_two_removals_moves_comments_as_the_text_says() {
+        let d = tempfile::tempdir().unwrap();
+        let text = "# a\n[inputs.a]\nas = \"x\"\n\n# b\n[inputs.b]\nas = \"y\"\n";
+        std::fs::write(d.path().join("sdc.toml"), text).unwrap();
+        let [fast, slow] = [true, false].map(|quick| {
+            let mut p = ProjectDoc::open(d.path());
+            p.hold();
+            assert!(p.take_at(&["inputs", "a"], 0, quick));
+            assert!(p.write_alias("c", "z").is_some());
+            assert!(p.take_at(&["inputs", "b"], 0, quick));
+            p.text()
+        });
+        assert_eq!(fast, slow);
+    }
+
+    /// The copy goes back behind the entry it stood behind, which changed, and before the one added since. Catches a place
+    /// found by the text, which a comment can hold too.
+    #[test]
+    fn an_inline_entry_goes_back_behind_its_neighbour() {
+        for above in ["", "# \"z\" = { r = 1 }\n"] {
+            let file = |entries: &str| format!("{above}files = {{ \"g\" = 1, {entries} }}\n");
+            let back = put_back(
+                &file("\"z\" = { r = 1, s = 2 }, \"t\" = 3"),
+                &file("\"z\" = { r = 1 }"),
+                &file("\"z\" = { r = 1 }, \"n\" = 2"),
+            );
+            let want = file("\"z\" = { r = 1, s = 2 }, \"n\" = 2 , \"t\" = 3");
+            assert_eq!(back, Some(want));
+        }
     }
 
     /// A document can turn into one the engine refuses with no `check` since. Catches a Save, or an Overwrite, that trusts the
