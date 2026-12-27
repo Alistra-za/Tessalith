@@ -1,14 +1,14 @@
 //! M6 Track F3a (design `2026-10-13-sdc-m6-f3a-design.md`): the multi-selection, the bulk edit plan and its
 //! commands. No egui types.
 use super::fields::{
-    all_fields, bake_limit_in_range, bc3_pair, effort_field, effort_write, encoding_options,
-    field_view, filter_option_lock, format_name, format_option_lock, green_read, hidden_reason,
-    is_weighting, landscape_bc1_lock, no_effect_reason, packed_header_lock, packed_lock,
-    requested_pair, type_lock, views_of, weighting_option_lock, weighting_options, weighting_value,
-    FieldView, BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM, BC3_SEARCH,
-    CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS, FLOW_FIELDS,
-    GREEN_FORCED, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD, NOT_VALID, NO_SEARCH,
-    PLAN_WAIT, VARIANCE_BAKE, WEIGHTING,
+    all_fields, bake_limit_in_range, bc3_pair, cube_idle, effort_field, effort_write,
+    encoding_options, field_view, filter_option_lock, format_name, format_option_lock, green_read,
+    hidden_reason, is_weighting, landscape_bc1_lock, no_effect_reason, packed_header_lock,
+    packed_lock, requested_pair, type_lock, views_of, weighting_option_lock, weighting_options,
+    weighting_value, FieldView, BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM,
+    BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS,
+    FLOW_FIELDS, GREEN_FORCED, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD,
+    NOT_VALID, NO_SEARCH, PLAN_WAIT, VARIANCE_BAKE, WEIGHTING,
 };
 use super::file_tables::{is_bake, resets_by_table, row_value, table_value, RowTables};
 use super::items::TextureItem;
@@ -1376,8 +1376,15 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     let mut unstopped = false;
     // The `no_effect_reason` they share, `Some(None)` once they don't.
     let mut idle: Option<Option<&'static str>> = None;
+    // A texture of a selection that is all cubemaps, for the rows that change none of their pixels.
+    let mut cube = None;
+    let mut all_cubes = true;
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
+        cube = job
+            .map(|j| &j.profile)
+            .filter(|p| p.subtype == Subtype::Cubemap);
+        all_cubes &= cube.is_some();
         let type_wait = m.type_wait(&dirty, k);
         if type_wait.is_some() {
             // A texture that becomes a receiver shows the rows at once, with the reason they wait. With no type of its
@@ -1514,6 +1521,11 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             row.hover = format!("{} · {}", why.trim_end_matches('.'), row.hover);
         } else if row.field == BAKE_LIMIT && receives_variance && all_off {
             row.hover = format!("{BAKE_OFF} · {}", row.hover);
+        } else if let Some(why) = cube
+            .filter(|_| all_cubes && row.applies > 0)
+            .and_then(|p| cube_idle(p, row.field))
+        {
+            row.hover = format!("{why} · {}", row.hover);
         }
     }
     // Notes PS4, PU: no bake rows over textures no bake can write; a receiver in a locked slot keeps them.
