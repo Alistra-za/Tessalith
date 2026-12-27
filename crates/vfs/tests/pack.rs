@@ -1453,6 +1453,59 @@ fn set_readonly(p: &Path, on: bool) {
     std::fs::set_permissions(p, perm).unwrap();
 }
 
+/// T78: a read-only file Pack would remove or replace can be moved but not deleted, so the run stopped part way, and
+/// a stale one stopped every later run too. It is refused before anything changes.
+#[test]
+fn a_read_only_recorded_file_is_refused_before_anything_changes() {
+    for name in ["X1.esp", T0] {
+        let fx = Fx::new();
+        fx.twelve();
+        run(&fx.opts(CAP3)).unwrap();
+        fx.shrink();
+        let locked = fx.dest.join(name);
+        set_readonly(&locked, true);
+        let files = |fx: &Fx| -> BTreeMap<PathBuf, Vec<u8>> {
+            std::fs::read_dir(&fx.dest)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_file())
+                .chain([fx.record_path()])
+                .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+                .collect()
+        };
+        let before = files(&fx);
+        let e = run(&fx.opts(CAP3)).unwrap_err().to_string();
+        assert!(e.contains(name) && e.contains("read-only"), "{e}");
+        assert_eq!(files(&fx), before, "{name}");
+        assert!(displaced(&fx.dest).is_empty(), "{name}");
+        set_readonly(&locked, false);
+        run(&fx.opts(CAP3)).unwrap();
+    }
+}
+
+/// F36: loose files beside the archives win in game, also when the input is the `textures` folder itself.
+#[test]
+fn a_textures_input_packed_beside_itself_warns_of_the_loose_copies() {
+    let fx = Fx::new();
+    fx.add(r"textures\a\b.dds", &noise(1000, 1));
+    let warned = |dest: &Path| {
+        let o = opts_for(&fx.input.join("textures"), dest, CAP3);
+        let r = run(&o).unwrap();
+        r.warnings.iter().any(|w| w.contains("loose copies"))
+    };
+    assert!(warned(&fx.input));
+    assert!(!warned(&fx.dest));
+}
+
+/// L156: the longest file name a run makes must fit Windows' 255.
+#[test]
+fn a_name_too_long_for_its_archives_is_refused() {
+    let ok = "a".repeat(240);
+    assert_eq!(check_pack_name(&ok), Ok(()));
+    let e = check_pack_name(&"a".repeat(241)).unwrap_err();
+    assert!(e.contains("240"), "{e}");
+}
+
 #[test]
 fn displacement_never_lands_on_an_existing_file() {
     // Leftovers of earlier runs, one in the folder this run tries first: all survive and are named.

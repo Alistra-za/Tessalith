@@ -136,6 +136,29 @@ fn a_large_store_answers_quickly() {
     assert!(t.elapsed().as_secs_f64() < 2.0, "took {:?}", t.elapsed());
 }
 
+/// `tex_use` is keyed by texture first: joined by texture set, SQLite indexed the whole table at each call.
+#[test]
+fn the_grass_query_builds_no_index_and_answers_as_tex_use_does() {
+    let (_d, s) = scanned(b"GRAS");
+    let plan = s.gras_query_plan().unwrap();
+    assert!(!plan.iter().any(|l| l.contains("AUTOMATIC")), "{plan:?}");
+    // Every slot-0 texture the scan stored is this model's, so `tex_use` gives the reference rows.
+    let mut st = s
+        .conn()
+        .prepare(
+            "SELECT p.p FROM tex_use u JOIN path p ON p.id = u.tex_path_id
+             WHERE u.slot = 0 AND u.texset_id IN (SELECT texset_id FROM shape WHERE shader_kind = 1)",
+        )
+        .unwrap();
+    let want: BTreeSet<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!want.is_empty());
+    assert_eq!(s.gras_diffuse_textures().unwrap(), want);
+}
+
 /// PBR grass design §4.2 (ruling R5): the `all` variant keeps TruePBR shapes; the complex-grass query still drops them.
 #[test]
 fn the_all_variant_keeps_truepbr_shapes() {

@@ -135,13 +135,44 @@ pub fn detect_launch() -> Option<PathBuf> {
     crate::win::mo2_exe_dir()
 }
 
-/// portable.txt next to ModOrganizer.exe → that folder; else the registry CurrentInstance (plan 02 §1.2).
+/// portable.txt next to ModOrganizer.exe → that folder; else the registry CurrentInstance (plan 02 §1.2); with none,
+/// a folder with ModOrganizer.ini is portable, as MO2 takes it.
 #[cfg(windows)]
 pub fn find_instance(exe_dir: &Path) -> Option<PathBuf> {
+    find_instance_with(exe_dir, crate::win::current_instance_name)
+}
+
+#[cfg(windows)]
+fn find_instance_with(exe_dir: &Path, current: impl FnOnce() -> Option<String>) -> Option<PathBuf> {
     if exe_dir.join("portable.txt").is_file() {
         return Some(exe_dir.to_path_buf());
     }
-    let name = crate::win::current_instance_name()?;
+    let Some(name) = current() else {
+        return exe_dir
+            .join("ModOrganizer.ini")
+            .is_file()
+            .then(|| exe_dir.to_path_buf());
+    };
     let local = std::env::var_os("LOCALAPPDATA")?;
     Some(PathBuf::from(local).join("ModOrganizer").join(name))
+}
+
+#[cfg(all(test, windows))]
+mod find_tests {
+    use super::*;
+
+    /// MO2 itself takes a folder with `ModOrganizer.ini` as portable when no instance is current (T88).
+    #[test]
+    fn an_ini_beside_mo2_is_offered_when_no_instance_is_current() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(find_instance_with(d.path(), || None), None);
+        std::fs::write(d.path().join("ModOrganizer.ini"), b"").unwrap();
+        assert_eq!(
+            find_instance_with(d.path(), || None).as_deref(),
+            Some(d.path())
+        );
+        // A current instance still comes first.
+        let named = find_instance_with(d.path(), || Some("Skyrim".into())).unwrap();
+        assert_ne!(named, d.path());
+    }
 }

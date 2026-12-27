@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
+- Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
+- Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
+- Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
+- Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
+- Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
+- Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
+- Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
+- Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
+- Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
+- Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
+- Fixed: **Create** now says that the game still loads an archive it keeps, and names every other pack that lists a file.
 - New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
