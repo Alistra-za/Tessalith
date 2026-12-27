@@ -5,7 +5,7 @@ use super::sources::Sources;
 use crate::model::meshes::edit_doc::doc_path;
 use engine::publish::{is_reparse_point, link_at};
 use nif::path::{canon_mesh, canon_model};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use vfs::archive::{check_exclude, excluded, rule_key, safe_rel, Archive};
 
@@ -59,6 +59,36 @@ impl Input {
         match &self.packed {
             None => std::fs::read(&self.path).map_err(|e| e.to_string()),
             Some((archive, i)) => archive.read(*i).map_err(|e| e.to_string()),
+        }
+    }
+
+    /// The file of the same name with the ending `ext`: beside this one, else by its game path in the load order.
+    pub(super) fn beside(&self, ext: &str, sources: &Sources) -> Result<Option<Input>, String> {
+        let game = PathBuf::from(self.game_path()).with_extension(ext);
+        let game = game.to_string_lossy();
+        if !self.found {
+            match &self.packed {
+                None => {
+                    let path = self.path.with_extension(ext);
+                    if path.is_file() {
+                        return Ok(Some(Input::named(path, self.rel.with_extension(ext))));
+                    }
+                }
+                Some((archive, _)) => {
+                    let mut all = 0..archive.items().len();
+                    let same = |i: &usize| canon_mesh(&archive.stored_name(*i)) == *game;
+                    if let Some(i) = all.find(same) {
+                        return Input::packed(archive, i).map(Some).map_err(|e| e.1);
+                    }
+                }
+            }
+        }
+        let meshes = |p: Component| p.as_os_str().eq_ignore_ascii_case("meshes");
+        let full = std::path::absolute(&self.path);
+        let inside = full.is_ok_and(|p| p.components().any(meshes));
+        match sources.any() && inside {
+            true => sources.find(&game),
+            false => Ok(None),
         }
     }
 
@@ -276,6 +306,41 @@ fn looked_up(arg: &Path, sources: &Sources) -> Result<(Vec<Input>, Vec<Row>), St
     match all.0.is_empty() && all.1.is_empty() {
         true => Err("no such mesh in the load order".into()),
         false => Ok(all),
+    }
+}
+
+/// One file of any kind: on disk, in an archive, or by its game path in the load order.
+pub(super) fn any_file(arg: &Path, sources: &Sources) -> Result<Input, Usage> {
+    let shown = arg.display();
+    let bad = |e: String| Usage {
+        text: format!("{shown}: {e}"),
+        ..Usage::default()
+    };
+    if let Some((file, name)) = in_archive(arg) {
+        if name.is_empty() {
+            return Err(bad("an archive; name a file in it".into()));
+        }
+        let archive = Archive::open(&file).map_err(|e| bad(e.to_string()))?;
+        let key = canon_mesh(&name);
+        let mut all = 0..archive.items().len();
+        let at = all.find(|i| canon_mesh(&archive.stored_name(*i)) == key);
+        let at = at.ok_or_else(|| bad("no such file in the archive".into()))?;
+        return Input::packed(&Rc::new(archive), at).map_err(|e| bad(e.1));
+    }
+    match std::fs::metadata(arg) {
+        Ok(m) if m.is_dir() => Err(bad("a folder; name a file".into())),
+        Ok(_) => {
+            let rel = arg.file_name().map(PathBuf::from).unwrap_or_default();
+            Ok(Input::named(arg.into(), rel))
+        }
+        Err(_) if is_game(arg) && !sources.any() => Err(bad(
+            "not found; --data or --mo2 names the load order to look in".into(),
+        )),
+        Err(_) if is_game(arg) => {
+            let hit = sources.find(&tidy(arg)).map_err(bad)?;
+            hit.ok_or_else(|| bad("not in the load order".into()))
+        }
+        Err(e) => Err(bad(e.to_string())),
     }
 }
 

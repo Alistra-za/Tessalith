@@ -1,3 +1,5 @@
+mod common;
+
 use render3d::scene::Scene;
 use render3d::textures::{default_for_register, register_for_slot};
 
@@ -134,4 +136,40 @@ fn render_bundled_tree_draws_with_no_cs() {
         "the centre is lit, got {block} of 4096"
     );
     assert!(lit(&px) > 256 * 256 / 50);
+}
+
+/// Note OB: a leaf that doesn't sway (vertex alpha 0) is drawn like one that does. Without Tree_Anim the alpha is
+/// transparency, and the alpha test drops it.
+#[test]
+fn render_a_leaf_that_the_wind_leaves_alone() {
+    const TREE: u32 = 1 << 29;
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = render3d::Renderer::new(cache.path().to_path_buf()).unwrap();
+    let mut pixels = |slsf2: u32, alpha: u8| {
+        let mut leaf =
+            common::plane_shape(0, common::IDENT, [0.5; 3], slsf2 | 1 | (1 << 4) | (1 << 5));
+        let mut mesh = (*leaf.mesh).clone();
+        mesh.colors = vec![[255, 255, 255, alpha]; mesh.positions.len()];
+        leaf.mesh = std::sync::Arc::new(mesh);
+        leaf.material.has_vertex_colors = true;
+        leaf.material.alpha = Some(nif::props::Alpha {
+            flags: 4844, // test, greater
+            threshold: 128,
+        });
+        let parsed = render3d::ParsedNif {
+            shapes: vec![leaf],
+            ..Default::default()
+        };
+        let rep = r.load_parsed(&parsed, &|_| None);
+        assert!(
+            rep.errors.is_empty() && rep.compile_errors.is_empty(),
+            "{rep:?}"
+        );
+        r.render(&Scene::neutral(), 128, 128).unwrap()
+    };
+    let still = pixels(TREE, 0);
+    assert!(lit(&still) > 128 * 128 / 50, "{}", lit(&still));
+    assert_eq!(still, pixels(TREE, 255), "the preview has no wind");
+    let glass = pixels(0, 0);
+    assert!(lit(&glass) < lit(&still) / 10, "{}", lit(&glass));
 }
