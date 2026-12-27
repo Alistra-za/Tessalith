@@ -5,6 +5,7 @@
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
 - Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
 - Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
 - Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
 - Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
 - Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.

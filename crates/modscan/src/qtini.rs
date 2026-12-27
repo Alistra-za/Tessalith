@@ -104,9 +104,6 @@ mod tests {
             .unwrap()
     }
 
-    /// Fixtures follow Qt's `iniEscapedString` / reader rules (qsettings.cpp): bytes >= 0x80 inside a byte array
-    /// are `\xHH`, a backslash is doubled, and a hex digit right after an escape is split off with `""` (the
-    /// value is then quoted).
     /// MO2 2.4 and older write a plain QString's non-ASCII letters as `\x` + its UTF-16 unit (T87).
     #[test]
     fn a_plain_value_decodes_qt_escapes() {
@@ -117,6 +114,9 @@ mod tests {
         assert_eq!(value(r"D:\\xe9\\mods"), r"D:\xe9\mods");
     }
 
+    /// Fixtures follow Qt's `iniEscapedString` / reader rules (qsettings.cpp): bytes >= 0x80 inside a byte array
+    /// are `\xHH`, a backslash is doubled, and a hex digit right after an escape is split off with `""` (the
+    /// value is then quoted).
     #[test]
     fn bytearray_decodes_like_qt() {
         assert_eq!(value(r"@ByteArray(C:\\Mods\\Cafe)"), r"C:\Mods\Cafe");

@@ -4775,7 +4775,7 @@ The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD 
 
 ## Note OF - Mod scan, plugins and archives: limits and refusals (NIF team, 2026-12-27)
 
-- **OF1 What a damaged or hostile file may take.** `esp` keeps at most 1,000,000 records, 1,000,000 model paths and alternate textures together, and 100 error lines per plugin; `vfs` refuses a BSA whose file-name table is over 256 bytes per file. A Pack or Create name is at most 240 characters, so `<name> - Textures.bsa` fits Windows' 255.
-- **OF2 Pack and Create refuse a read-only file before anything changes,** when they would replace or remove it: it can be moved aside but not deleted, so the run would stop part way.
-- **OF3 A loose folder that the mesh walk cannot read keeps its cached NIF rows,** closing the part BU1 left open. Only a plugin that is on disk attaches its archives.
+- **OF1 What a damaged or hostile file may take.** `esp` keeps at most 1,000,000 records, 1,000,000 model paths and alternate textures together, and 100 error lines and 128 MiB of kept names and paths per plugin; `vfs` refuses a BSA whose file-name table is over 256 bytes per file. A Pack or Create name is at most 240 characters, so `<name> - Textures.bsa` fits Windows' 255.
+- **OF2 A read-only file of Pack's, or a read-only plugin of Create's, is refused before anything changes** when the run would replace or remove it: it can be moved aside but not deleted, so the run would stop part way. An archive that Create replaces is not refused (backlog B24, open).
+- **OF3 A loose folder that the mesh walk cannot read keeps its cached NIF rows,** closing the part BU1 left open; a kept copy has no winner until the folder reads again, so it shows as Overridden. A folder scan whose folder is not there is an error, before anything changes. Only a plugin that is on disk attaches its archives.
 - **OF4 A scan tainted by PGPatcher keeps the rows of files gone since the last clean scan,** until the next clean one (accepted with BT3 and BT6, whose banner asks for that scan).
