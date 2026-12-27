@@ -3329,3 +3329,89 @@ fn a_new_model_is_never_drawn_with_the_old_camera() {
         "drawn with a camera nobody sent for this model"
     );
 }
+
+/// The list of problems stops at its limit and says how many it left out.
+#[test]
+fn a_cut_problem_list_says_how_much_is_left() {
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    let many = |n: usize, t: &str| (0..n).map(|i| format!("{t}{i}")).collect::<Vec<_>>();
+    v.report = Some(render3d::LoadReport {
+        missing_textures: many(60, "textures/a"),
+        errors: many(57, "e"),
+        compile_errors: many(50, "c"),
+        ..Default::default()
+    });
+    let mut h = harness(v);
+    h.run();
+    h.get_by_label("and 10 more missing textures");
+    h.get_by_label("and 7 more errors");
+    assert!(h.query_by_label_contains("more compile error").is_none());
+    let mut v = Viewport3d::with_state(V3State::Ready);
+    v.report = Some(render3d::LoadReport {
+        errors: many(51, "e"),
+        ..Default::default()
+    });
+    let mut h = harness(v);
+    h.run();
+    h.get_by_label("and 1 more error");
+}
+
+/// The 3D view says why an archive does not open.
+#[test]
+fn an_archive_that_does_not_open_says_why() {
+    let d = tempfile::tempdir().unwrap();
+    let archive = d.path().join("cut.bsa");
+    std::fs::write(&archive, b"BSA\0").unwrap();
+    let why = v3::read_file(&v3::FileSource::Bsa {
+        archive: archive.clone(),
+        norm: "meshes/x.nif".into(),
+    })
+    .unwrap_err();
+    let cause = vfs::bsa::Bsa::open(&archive).err().unwrap().to_string();
+    assert_eq!(
+        why,
+        format!("{}: cannot open the archive: {cause}", archive.display())
+    );
+}
+
+/// A layer texture that cannot be read gives the reason, not only "not in the load order".
+#[test]
+fn a_layer_texture_that_cannot_be_read_gives_the_reason() {
+    use nif::material::MaterialState;
+    let d = tempfile::tempdir().unwrap();
+    let gone = d.path().join("projecteddiffuse.dds");
+    let mut v = Viewport3d::new();
+    v.use_shader_folder(PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../render3d/tests/fixtures/standin"
+    )));
+    v.cache_dir = Some(d.path().to_path_buf());
+    v.set_content(
+        Some(v3::Content::Builtin {
+            key: 1,
+            shape: render3d::builtin::Builtin::Sphere,
+            material: MaterialState::builtin_default(),
+            textures: Arc::new(HashMap::from([(
+                "textures/effects/projecteddiffuse.dds".to_string(),
+                v3::FileSource::Loose(gone),
+            )])),
+        }),
+        false,
+    );
+    v.request_frame(64, 64);
+    v.set_projected_layer(Some(render3d::material::ProjectedLayer {
+        falloff_scale: 0.2,
+        falloff_bias: 0.0,
+        noise_uv_scale: 1.0,
+        material_uv_scale: None,
+        detail_uv_scale: None,
+        colour: [1.0; 3],
+        base_color_scale: [1.0; 3],
+        roughness: 1.0,
+        specular_level: 0.04,
+        glint: None,
+    }));
+    poll_until(&mut v, "a notice", |v| v.notice.is_some());
+    let notice = v.notice.clone().unwrap();
+    assert!(notice.contains("projecteddiffuse.dds: "), "{notice}");
+}

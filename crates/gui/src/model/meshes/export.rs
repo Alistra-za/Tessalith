@@ -1,6 +1,6 @@
 //! Export of a NIF edit into the export folder (spec §8, plan A19, Note CI29): the MO2 placement check, the export outcomes
 //! and the per-NIF badges read from the edit documents. No egui types. The export routine is Review's
-//! `MeshesModel::export_nif_edits`.
+//! `MeshesModel::export_reviewed_nif_edits`.
 use super::edit_doc::{self, EditDoc};
 use modscan::store::{ModRow, PathCopy, KIND_BSA, KIND_MOD, KIND_OVERWRITE};
 use std::path::{Path, PathBuf};
@@ -19,6 +19,8 @@ pub enum Placement {
     AbovePg(String),
     /// The export folder is not a folder directly in the instance's `mods` (Note CI29).
     NotInMo2,
+    /// The scanned MO2 instance does not load.
+    Unread,
 }
 
 impl Placement {
@@ -41,6 +43,9 @@ impl Placement {
                  it there.".into(),
             Placement::NotInMo2 => {
                 "The export folder is not an MO2 mod here: load order not checked.".into()
+            }
+            Placement::Unread => {
+                "The MO2 instance could not be read: load order not checked.".into()
             }
         }
     }

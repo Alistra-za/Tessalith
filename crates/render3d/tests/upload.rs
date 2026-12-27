@@ -107,6 +107,39 @@ fn check(w: u32, h: u32, cube: bool) {
     }
 }
 
+/// Legacy headers go to the GPU under texcore's own DXGI number, but for the three layouts DXGI has no number for.
+#[test]
+fn a_legacy_format_has_texcores_dxgi_number() {
+    use texcore::dds::DdsPixelFormat as P;
+    let mut all = vec![P::Bc4, P::Bc5, P::Bc6hUf16, P::Bc6hSf16, P::Bgrx8, P::Rgb8];
+    all.extend([P::La8, P::R16, P::R8, P::Rg8, P::Rgba16f, P::Rgba32f]);
+    for srgb in [false, true] {
+        all.extend([P::Bc1 { srgb }, P::Bc2 { srgb }, P::Bc3 { srgb }]);
+        all.extend([P::Bc7 { srgb }, P::Rgba8 { srgb }, P::Bgra8 { srgb }]);
+    }
+    for f in all {
+        // Note FM38: 24-bit RGB and A8L8 are expanded to RGBA8, L16 is R16 as stored.
+        let want = match f {
+            P::Rgb8 | P::La8 => 28,
+            P::R16 => 56,
+            _ => f.dxgi() as i32,
+        };
+        assert_eq!(render3d::textures::dxgi_format(f, None).0, want, "{f:?}");
+        assert_eq!(render3d::textures::dxgi_format(f, Some(7)).0, 7);
+    }
+}
+
+/// A damaged file is told in the reader's own sentence.
+#[test]
+fn a_cut_dds_is_told_in_words() {
+    let gpu = Gpu::new_warp().unwrap();
+    let (file, _) = dds_bc1_chain(8, 8, false);
+    for cut in [&file[..file.len() - 1], &file[..64]] {
+        let want = texcore::dds::read_dds(cut).unwrap_err().to_string();
+        assert_eq!(load_dds(&gpu, cut).err(), Some(want));
+    }
+}
+
 #[test]
 fn a_bc1_mip_chain_uploads_every_level() {
     check(8, 8, false);

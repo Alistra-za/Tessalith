@@ -2,7 +2,7 @@
 //! samplers, so the CS shader math is compared in isolation from render3d's own extraction and cbuffer writers.
 //! Ruling D-P2: the captured IA + mesh.vb/ib are drawn as they are; the VS defines are derived from the PS list and
 //! the IA ([`vs_defines`]) and checked against the compiled VS input signature.
-use crate::compile::{compile, to_defines};
+use crate::compile::{compile, to_defines, CompiledPair};
 use crate::composite::{Composite, EnvMaps, Inputs};
 use crate::device::{Gpu, Target, MRT_FORMATS};
 use crate::draw::create_program;
@@ -14,6 +14,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::CString;
 use std::path::Path;
+use std::sync::Arc;
 use windows::core::PCSTR;
 use windows::Win32::Graphics::Direct3D::{
     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D,
@@ -1116,7 +1117,7 @@ impl Renderer {
             Some(_) => self.sources.get_debug(lighting)?,
             None => self.sources.get(lighting)?,
         };
-        let vs_d = to_defines(&vs_defines(ps_list, &r.mesh));
+        let vs_d = to_defines(vs_defines(ps_list, &r.mesh));
         let mut ps_d = to_defines(std::iter::once(&"PSHADER".to_string()).chain(ps_list));
         if let Some(n) = debug {
             ps_d.0.push(("SDC_DEBUG".into(), n.to_string()));
@@ -1141,7 +1142,7 @@ impl Renderer {
                 "captured IA {ia:?} does not match the VS inputs {vs_inputs:?}"
             ));
         }
-        let prog = create_program(&self.gpu, vs, ps)?;
+        let prog = create_program(&self.gpu, Arc::new(CompiledPair { vs, ps }))?;
         let gpu = &self.gpu;
 
         let names = r
@@ -1169,7 +1170,7 @@ impl Renderer {
         // SAFETY: `elems` points into `names`, both alive for the call; the bytecode slice is valid.
         unsafe {
             gpu.device
-                .CreateInputLayout(&elems, &prog.vs.bytecode, Some(&mut layout))
+                .CreateInputLayout(&elems, &prog.pair.vs.bytecode, Some(&mut layout))
         }
         .map_err(|e| gpu.fail("CreateInputLayout", e))?;
         let layout = layout.ok_or("CreateInputLayout returned no layout")?;
@@ -1185,7 +1186,10 @@ impl Renderer {
 
         // Every reflected cbuffer from its file, verbatim (zero-padded to the reflection).
         let mut cbs = Vec::new();
-        for (stage, refl) in [("vs", &prog.vs.reflection), ("ps", &prog.ps.reflection)] {
+        for (stage, refl) in [
+            ("vs", &prog.pair.vs.reflection),
+            ("ps", &prog.pair.ps.reflection),
+        ] {
             for l in &refl.cbuffers {
                 let raw = r
                     .cbuffers
@@ -1202,7 +1206,7 @@ impl Renderer {
         }
         // SRVs at their registers; a "null" register stays unbound like in game (reads 0), not render3d's defaults.
         let mut srvs = Vec::new();
-        for (name, reg, kind) in &prog.ps.reflection.srvs {
+        for (name, reg, kind) in &prog.pair.ps.reflection.srvs {
             if r.null_srvs.contains(reg) {
                 continue;
             }
@@ -1224,7 +1228,7 @@ impl Renderer {
             }
         }
         let mut samplers = Vec::new();
-        for (name, slot) in &prog.ps.reflection.samplers {
+        for (name, slot) in &prog.pair.ps.reflection.samplers {
             match r.samplers.iter().find(|s| s.0 == *slot) {
                 Some((_, s)) => samplers.push((*slot, sampler_state(gpu, s)?)),
                 None => {

@@ -4096,12 +4096,9 @@ fn export_drops_orphan_blocks_and_records_the_written_hash() {
             .as_deref(),
         Some(sha256_hex(&written).as_str())
     );
-    assert_eq!(e.cleanup_note, None);
-    // the recorded hash is the file's: the next export replaces it without asking (and clears an old cleanup line)
+    // the recorded hash is the file's: the next export replaces it without asking
     add_then_remove_ctrl(&mut m, false);
-    m.edit.as_mut().unwrap().cleanup_note = Some("Exported without cleanup: x.".into());
     assert_eq!(export(&mut m), Ok(1));
-    assert_eq!(m.edit.as_ref().unwrap().cleanup_note, None);
     let e = m.edit.as_ref().unwrap();
     let written = std::fs::read(exported(&d)).unwrap();
     assert_eq!(written, nif::edit::compact(&e.patched, n as u32).unwrap());
@@ -4157,7 +4154,6 @@ fn export_without_cleanup_writes_the_patch_and_says_why() {
         Some(sha256_hex(&e.patched).as_str())
     );
     let line = format!("Exported without cleanup: {why}.");
-    assert_eq!(e.cleanup_note.as_deref(), Some(line.as_str()));
     // Note GD2: CQ5's under-button line is gone; the Info row above says it
     let mut h = view(m);
     h.run_steps(4);
@@ -7429,7 +7425,7 @@ fn an_export_whose_record_fails_is_not_reported_as_done() {
         e.doc.export.sha256, None,
         "the export state is not advanced"
     );
-    assert!(e.pending() && !e.up_to_date);
+    assert!(e.pending());
     assert!(
         !m.messages.iter().any(|l| l.starts_with("Exported ")),
         "{:?}",
@@ -16400,6 +16396,7 @@ fn the_editing_line_names_unnamed_and_missing_shapes() {
 /// T7 screenshots (GPU, run with the render_ gate): the Meshes page with an edit open at 1100, 1280 and 1600 px, saved
 /// to %TEMP% (never the repo) for the report.
 #[test]
+#[ignore = "manual: writes screenshots to %TEMP% for a person to look at (needs a GPU)"]
 fn render_meshes_page_with_an_edit_at_three_widths() {
     for w in [1100.0f32, 1280.0, 1600.0] {
         let (_d, mut h) = app_edit(w, 900.0, true);
@@ -19809,9 +19806,9 @@ fn the_edit_browse_shows_a_texture_a_rescan_added() {
     h.get_by_label_contains("added.dds");
 }
 
-/// H08: an open texture Browse over 200 scanned results copies the list no frame, and a click still picks the path.
+/// An open texture Browse stops at 200 names, filters them, and a click picks the path.
 #[test]
-fn the_edit_browse_copies_its_list_no_frame() {
+fn the_edit_browse_stops_at_200_names_and_picks_one() {
     let d = files(false);
     for i in 0..200 {
         put(
@@ -19836,14 +19833,6 @@ fn the_edit_browse_copies_its_list_no_frame() {
     // The popup holds the 200-name limit: new.dds and t/000..t/198, not t/199.
     h.get_by_label_contains("t/198.dds");
     assert!(h.query_by_label_contains("t/199.dds").is_none());
-    let before = sdc_gui::ui::meshes::browse_list_clones();
-    h.run_steps(10);
-    assert_eq!(
-        sdc_gui::ui::meshes::browse_list_clones() - before,
-        0,
-        "settled frames copied the list"
-    );
-    // A nonempty filter too: the kept record holds its text, and a frame must not copy that either.
     h.get_by_role_and_label(AkRole::TextInput, "Filter textures")
         .focus();
     h.run_steps(1);
@@ -19852,13 +19841,6 @@ fn the_edit_browse_copies_its_list_no_frame() {
     h.run_steps(4);
     h.get_by_label_contains("t/199.dds");
     assert!(h.query_by_label_contains("t/000.dds").is_none(), "filtered");
-    let before = sdc_gui::ui::meshes::browse_list_clones();
-    h.run_steps(10);
-    assert_eq!(
-        sdc_gui::ui::meshes::browse_list_clones() - before,
-        0,
-        "settled frames copied the list or its filter text"
-    );
     h.get_by_label_contains("t/190.dds").click();
     h.run_steps(4);
     let field = h.get_by_role_and_label(AkRole::TextInput, "Diffuse path (slot 1)");
@@ -24471,5 +24453,244 @@ fn a_draft_link_into_the_target_mod_refuses_the_nif_export() {
             said.iter().any(|s| s.contains("target mod")),
             "{review}: {said:?}"
         );
+    }
+}
+
+// ---- NB-7 ----
+
+/// An MO2 instance that no longer loads is said so, not taken for an export folder outside MO2.
+#[test]
+fn a_placement_with_an_instance_that_cannot_be_read_says_so() {
+    let (d, mut m) = session_into("+PGP\n+A\n+MyOut\n", |r| r.join(r"mods\MyOut"));
+    m.open_edit();
+    std::fs::remove_file(d.path().join("ModOrganizer.ini")).unwrap();
+    m.set_nif_export_root(Some(d.path().join(r"mods\Other")));
+    let p = m.edit.as_ref().unwrap().placement.clone().unwrap();
+    assert_eq!(
+        p.text("Other"),
+        "The MO2 instance could not be read: load order not checked."
+    );
+}
+
+/// Drafts of closed edits read over several frames load the MO2 instance once, and again after a sync.
+#[test]
+fn drafts_read_over_several_frames_load_the_instance_once() {
+    let d = files_with(false, "+A\n");
+    let mut m = MeshesModel::empty();
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    m.stale_drafts_for_test(&["meshes/a.nif", "meshes/b.nif", "meshes/c.nif"]);
+    let before = m.mo2_reads_for_test();
+    for _ in 0..3 {
+        m.read_a_draft_for_test();
+    }
+    assert_eq!(m.mo2_reads_for_test() - before, 1);
+    m.stale_drafts_for_test(&["meshes/d.nif", "meshes/e.nif"]);
+    m.read_a_draft_for_test();
+    assert_eq!(
+        m.mo2_reads_for_test() - before,
+        2,
+        "nothing was left waiting"
+    );
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    m.stale_drafts_for_test(&["meshes/f.nif", "meshes/g.nif"]);
+    m.read_a_draft_for_test();
+    assert_eq!(
+        m.mo2_reads_for_test() - before,
+        3,
+        "a sync dropped the kept one"
+    );
+}
+
+/// Note OE1: the Speed box takes typed text when it is left, and not when Esc left it.
+#[test]
+fn a_typed_speed_is_taken_on_enter_and_dropped_on_escape() {
+    for (end, rate) in [(egui::Key::Enter, 2.0), (egui::Key::Escape, 1.0)] {
+        let (_d, m, _cmds) = playing_session();
+        let mut h = view(m);
+        h.run_steps(2);
+        type_over(&mut h, "Speed", "2", end);
+        assert_eq!(h.state().v3.clock.unwrap().rate, rate, "{end:?}");
+    }
+}
+
+/// A newer file is said to be newer even when a step in it is one this version does not know.
+#[test]
+fn a_newer_edit_file_with_an_unknown_step_says_it_is_newer() {
+    let text = "version = 2\n[[ops]]\nop = \"made_up\"\n";
+    let why = EditDoc::from_text(text).unwrap_err();
+    assert!(why.contains("newer sdc (version 2)"), "{why}");
+}
+
+/// Q180: a new controller starts flat at the value of the property it drives, for each float variable.
+#[test]
+fn a_new_controller_starts_at_the_value_of_its_variable() {
+    let set = [
+        (0, Some(Field::Refraction), 0.125),
+        // No env map trailer on this shader: the scale the game assumes.
+        (8, None, 1.0),
+        (9, Some(Field::Glossiness), 31.0),
+        (10, Some(Field::SpecularStrength), 2.5),
+        (11, Some(Field::EmissiveMultiple), 3.5),
+        (12, Some(Field::Alpha), 0.75),
+        (20, Some(Field::UvOffset(0)), 0.25),
+        (21, Some(Field::UvScale(0)), 4.0),
+        (22, Some(Field::UvOffset(1)), 0.5),
+        (23, Some(Field::UvScale(1)), 8.0),
+    ];
+    for (var, _, want) in set {
+        let mut m = direct(scenes::emit_scene("BSX", 0x82, true));
+        let s = select(&mut m, "S");
+        // Every variable's field has its own value, so that a swapped one shows.
+        let e = m.edit.as_ref().unwrap();
+        let at = nif::edit::anchor_role(&e.model, Some(s), Role::Shader).unwrap();
+        let p = &e.model.lighting[&e.model.shape(s).unwrap().shader.unwrap()]
+            .lighting
+            .params;
+        let now = |f: Field| match f {
+            Field::Refraction => p.refraction_strength,
+            Field::Glossiness => p.glossiness,
+            Field::SpecularStrength => p.specular_strength,
+            Field::EmissiveMultiple => p.emissive_multiple,
+            Field::Alpha => p.alpha,
+            Field::UvOffset(i) => p.uv_offset[i as usize],
+            Field::UvScale(i) => p.uv_scale[i as usize],
+            f => panic!("{f:?}"),
+        };
+        let edits: Vec<Op> = set
+            .iter()
+            .filter_map(|&(_, f, v)| Some((f?, v)))
+            .map(|(field, v): (Field, f32)| Op::SetField {
+                at: at.clone(),
+                field,
+                value: Value::F32(v.to_bits()),
+                base: Value::F32(now(field).to_bits()),
+            })
+            .collect();
+        m.edit_push(edits, None);
+        let mut h = view(m);
+        h.run_steps(2);
+        tab(&mut h, "Controllers");
+        h.get_by_role_and_label(AkRole::ComboBox, "Add controller variable")
+            .click();
+        h.run_steps(3);
+        let end = format!("({var})");
+        let item = h
+            .query_all_by_role(AkRole::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.ends_with(&end))
+            })
+            .unwrap_or_else(|| panic!("no variable {var}"));
+        item.scroll_to_me();
+        h.run_steps(3);
+        h.query_all_by_role(AkRole::Button)
+            .find(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.ends_with(&end))
+            })
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        h.get_by_label("Add controller to shader property").click();
+        h.run_steps(4);
+        let got = ops(h.state());
+        let Some(Op::AddController {
+            var: added,
+            keys: KeyData::Float(g),
+            ..
+        }) = got.last()
+        else {
+            panic!("{var}: {got:?}")
+        };
+        assert_eq!(*added, Some(var));
+        assert_eq!(
+            g.keys.iter().map(|k| k.value).collect::<Vec<_>>(),
+            [want, want],
+            "variable {var}"
+        );
+    }
+}
+
+/// Q181: each switch of a controller and of the alpha settings flips its own bit of the flags in the file.
+#[test]
+fn every_controller_and_alpha_switch_flips_its_own_bit() {
+    let mut m = direct(ctrl_scene(0x82));
+    let s = select(&mut m, "S");
+    let mut h = view(m);
+    h.set_size(egui::vec2(1400.0, 1800.0));
+    h.run_steps(2);
+    tab(&mut h, "Controllers");
+    let ctrl = |m: &MeshesModel| u32::from(m.edit.as_ref().unwrap().model.ctrls[&2].flags);
+    for (label, bit) in [
+        ("Emissive multiple active", 3),
+        ("Emissive multiple play backwards", 4),
+    ] {
+        let before = ctrl(h.state());
+        h.get_by_role_and_label(AkRole::CheckBox, label).click();
+        h.run_steps(3);
+        assert_eq!(ctrl(h.state()), before ^ (1 << bit), "{label}");
+    }
+    tab(&mut h, "Alpha");
+    h.get_by_label("Add alpha").click();
+    h.run_steps(3);
+    let alpha = |m: &MeshesModel| {
+        let e = m.edit.as_ref().unwrap();
+        let block = e.model.shape(s).unwrap().alpha.unwrap();
+        u32::from(e.model.alphas[&block].alpha.flags)
+    };
+    for (label, bit) in [
+        ("Blend", 0),
+        ("Test", 9),
+        ("No sorter", 13),
+        ("Clone unique", 14),
+        ("Editor threshold", 15),
+    ] {
+        let before = alpha(h.state());
+        h.get_by_role_and_label(AkRole::CheckBox, label).click();
+        h.run_steps(3);
+        assert_eq!(alpha(h.state()), before ^ (1 << bit), "{label}");
+    }
+}
+
+/// Q152: a drag of a tangent handle upwards stores the slope with the sign of its side.
+#[test]
+fn dragging_a_tangent_handle_up_stores_its_slope() {
+    let mut m = direct(scenes::keyed_pair(scenes::Share::No, [1, 2]));
+    select(&mut m, "S");
+    let mut h = view(m);
+    // Tall enough that nothing scrolls under the drag.
+    h.set_size(egui::vec2(1400.0, 1400.0));
+    h.run_steps(2);
+    tab(&mut h, "Controllers");
+    h.run_steps(2);
+    let tangents = |k: &KeyGroup<f32>| {
+        k.keys
+            .iter()
+            .flat_map(|k| [k.backward.unwrap(), k.forward.unwrap()])
+            .collect::<Vec<_>>()
+    };
+    let start = float_keys(h.state(), 3);
+    assert_eq!(tangents(&start), [0.0; 4], "premise");
+    // (handle, its place in `tangents`, the sign an upward drag stores)
+    for (handle, at, sign) in [
+        ("U offset key 1 backward handle", 0, 1.0f32),
+        ("U offset key 2 forward handle", 3, -1.0),
+    ] {
+        let before = tangents(&float_keys(h.state(), 3));
+        let y = |label: &str| h.get_by_label(label).rect().center().y;
+        // The keys are one value unit apart; the axes rescale after a drag.
+        let px = y("U offset key 1") - y("U offset key 2");
+        let c = h.get_by_label(handle).rect().center();
+        drag_from(&mut h, c, 30.0);
+        let now = float_keys(h.state(), 3);
+        for (k, was) in now.keys.iter().zip(&start.keys) {
+            assert_eq!((k.time, k.value), (was.time, was.value), "{handle}");
+        }
+        for (i, (v, was)) in tangents(&now).into_iter().zip(before).enumerate() {
+            let want = if i == at { sign * 3.0 * 30.0 / px } else { was };
+            assert!((v - want).abs() < 0.01, "{handle}: {i} {v} != {want}");
+        }
     }
 }

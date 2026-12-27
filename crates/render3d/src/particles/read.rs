@@ -1,7 +1,8 @@
 //! A NIF's particle systems, read with the same block layouts as `sdc nif dump`.
 use super::sim::*;
+use crate::effect::inverse;
 use nif::ctrl::{read_sequence, CtrlBlock, Sequence};
-use nif::graph::{world, Mat3x4, NodeGraph, IDENTITY};
+use nif::graph::{mul, world, Mat3x4, NodeGraph, IDENTITY};
 use nif::header::Header;
 use nif::keys::{read_data, KeyData, KeyGroup};
 use nif::schema::{self, Node, Value};
@@ -121,34 +122,6 @@ fn colour(v: &Value) -> [f32; 4] {
             .map_or(1.0, |n| number(&n.value))
     };
     ["r", "g", "b", "a"].map(part)
-}
-
-/// The inverse of an affine transform; `None` for one that flattens.
-fn inverse(m: &Mat3x4) -> Option<Mat3x4> {
-    let c = |r: usize, k: usize| {
-        let (a, b, d, e) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
-        m[a][d] * m[b][e] - m[a][e] * m[b][d]
-    };
-    let det: f32 = (0..3).map(|k| m[0][k] * c(0, k)).sum();
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return None;
-    }
-    let mut out = [[0.0; 4]; 3];
-    for (r, row) in out.iter_mut().enumerate() {
-        for (k, v) in row.iter_mut().take(3).enumerate() {
-            *v = c(k, r) / det;
-        }
-        row[3] = -(0..3).map(|k| row[k] * m[k][3]).sum::<f32>();
-    }
-    Some(out)
-}
-
-fn compose(a: &Mat3x4, b: &Mat3x4) -> Mat3x4 {
-    std::array::from_fn(|r| {
-        std::array::from_fn(|c| {
-            (0..3).map(|k| a[r][k] * b[k][c]).sum::<f32>() + if c == 3 { a[r][3] } else { 0.0 }
-        })
-    })
 }
 
 impl File<'_> {
@@ -427,7 +400,7 @@ fn system(
     let b = f.block(i)?;
     let data = f.block(b.to("Data").ok_or("it has no particle data")?)?;
     let object = |b: &Block, name: &str| match b.to(name) {
-        Some(o) => compose(&inside, &f.place(o)),
+        Some(o) => mul(&inside, &f.place(o)),
         None => IDENTITY,
     };
     let origin = |m: &Mat3x4| [m[0][3], m[1][3], m[2][3]];
@@ -656,7 +629,7 @@ fn mesh_source(f: &File, b: &Block, inside: &Mat3x4) -> Result<Source, String> {
         read.push(i);
         let mesh = nif::geom::read_shape(f.h, f.b, i as usize)
             .map_err(|e| format!("its emitter mesh: {e}"))?;
-        let m = compose(inside, &world(f.graph, i, &mesh.transform));
+        let m = mul(inside, &world(f.graph, i, &mesh.transform));
         let at = |k: u16| {
             let p = mesh.positions.get(usize::from(k))?;
             let q: [f32; 3] =
@@ -693,7 +666,7 @@ mod tests {
             [2.0, 0.0, 0.0, -3.0],
             [0.0, 0.0, 2.0, 7.0],
         ];
-        let one = compose(&inverse(&m).unwrap(), &m);
+        let one = mul(&inverse(&m).unwrap(), &m);
         for (r, row) in one.iter().enumerate() {
             for (c, v) in row.iter().enumerate() {
                 assert!((v - IDENTITY[r][c]).abs() < 1e-6, "{one:?}");
