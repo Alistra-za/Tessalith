@@ -277,10 +277,20 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                         Vec::new()
                     };
                     set_pending(ui, &Owner::Section(j), next);
-                    // A refused path left in a box belongs to the section that is going.
-                    for m in 1..=8u8 {
-                        let id = ("json-match", Owner::Section(j).salt(), Mode::Exact(m).key());
-                        ui.data_mut(|d| d.remove::<String>(egui::Id::unique(id)));
+                    // What a match box holds but has not stored (a refused path) moves up with its section.
+                    for mode in (1..=8).map(Mode::Exact).chain([Mode::Contains]) {
+                        let id = |s: usize| {
+                            let salt = Owner::Section(s).salt();
+                            egui::Id::unique(("json-match", salt, mode.key()))
+                        };
+                        ui.data_mut(|d| {
+                            match d.get_temp::<String>(id(j + 1)).filter(|_| j + 1 < n) {
+                                Some(t) => {
+                                    d.insert_temp(id(j), t);
+                                }
+                                None => d.remove::<String>(id(j)),
+                            }
+                        });
                     }
                 }
                 model.remove_section(i);

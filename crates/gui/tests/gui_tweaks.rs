@@ -793,3 +793,37 @@ fn path_contains_is_compared_with_the_prepared_diffuse() {
     assert_eq!(v["path_contains"], json!("textures\\architecture\\"));
     assert_eq!(written_sections(&m)[0]["path_contains"], json!(".dds"));
 }
+
+/// A refused path stays in its box when a section above it is removed.
+#[test]
+fn removing_a_section_keeps_the_refused_text_of_the_next() {
+    use egui_kittest::kittest::{by, NodeT as _};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.add_section("aaa_one");
+    m.add_section("bbb_two");
+    m.open_json_editor();
+    let mut h = harness(m, false);
+    h.run();
+    let role = egui::accesskit::Role::TextInput;
+    h.get(by().role(role).value("bbb_two")).click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+    let drive = "C:\\Data\\textures\\glow01";
+    h.input_mut().events.push(egui::Event::Text(drive.into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.get_all_by_label("Remove").next().unwrap().click();
+    h.run();
+    h.run();
+    let written = written_sections(&h.state().0);
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0]["match1"], json!("bbb_two.dds"));
+    let kept = h.query_all_by_role(role);
+    assert!(kept
+        .into_iter()
+        .any(|n| n.accesskit_node().value().as_deref() == Some(drive)));
+    h.get_by_label_contains("not stored");
+}
