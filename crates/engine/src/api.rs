@@ -4357,7 +4357,7 @@ impl Engine {
                     }
                     crate::policy::judge_retype(&ctx, &facts, &mut old);
                 }
-                old.read_by_non_pbr |= read_as_stored;
+                old.keeps_blue = read_as_stored;
                 old.warnings.extend(grass_note(&old));
                 jobs.push(old);
                 continue;
@@ -4381,7 +4381,7 @@ impl Engine {
                     gras.contains(&crate::shader::gras_key(&f.game_path, &f.output)),
                     read_as_stored,
                 );
-                job.read_by_non_pbr |= read_as_stored;
+                job.keeps_blue = read_as_stored;
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
                 }
@@ -4765,6 +4765,7 @@ impl Engine {
                 job.source = old.source;
                 // Judged above, on the file and its readers; the fill changes neither.
                 job.read_by_non_pbr = old.read_by_non_pbr;
+                job.keeps_blue = old.keeps_blue;
                 job.offer = old.offer;
                 job.warnings
                     .extend(c.size_warning(job.profile.subtype).cloned());

@@ -469,7 +469,10 @@ fn a_borrower_without_a_pick_turns_the_default_back_to_bc7() {
             "textures/pbr/02/cloak".into(),
         );
         let plan = plan_of(req);
-        assert_eq!(planned(&plan, "02/cloak_n.png").profile.format, want);
+        let j = planned(&plan, "02/cloak_n.png");
+        assert_eq!(j.profile.format, want);
+        // Only the default: the pickers and the write guard lock on this flag.
+        assert!(!j.read_by_non_pbr);
     }
 }
 
@@ -488,7 +491,9 @@ fn a_normal_read_with_its_stored_blue_keeps_bc7() {
             .insert(IRON.into(), engine::shader::Shader::Pbr);
         req.blue_read_normals.insert(input);
         let plan = plan_of(req);
-        assert_eq!(planned(&plan, "iron_n.png").profile.format, want);
+        let j = planned(&plan, "iron_n.png");
+        assert_eq!(j.profile.format, want);
+        assert!(!j.read_by_non_pbr);
     }
 }
 

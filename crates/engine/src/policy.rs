@@ -2120,9 +2120,13 @@ pub struct ResolvedJob {
     #[serde(skip)]
     pub bc1_alpha_before_storage: Option<bool>,
     /// Notes IP2, NP3, IR: a set whose shader does not rebuild a two-channel normal's Z
-    /// (`Shader::rebuilds_bc5_normal_z`), or is not known to (Note SG), reads this file's blue.
+    /// (`Shader::rebuilds_bc5_normal_z`) reads this file through a shared Normal slot.
     #[serde(skip)]
     pub read_by_non_pbr: bool,
+    /// Note SG: a reader may take this file's blue as stored, so the default stays BC7. Unlike `read_by_non_pbr` it
+    /// refuses no chosen format.
+    #[serde(skip)]
+    pub keeps_blue: bool,
     /// Note NC6: the source planning read is a float above 1 as the conversion reads it (Note NC11: an EXR read
     /// straight by its stored values), so the preview needs no cache to tell real HDR. Not serialised: the JSON stays
     /// as it was.
@@ -2229,6 +2233,7 @@ impl ResolvedJob {
             flip_green_forced: false,
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
+            keeps_blue: false,
             hdr_source: false,
             opaque_alpha: false,
             data_alpha: false,
@@ -3727,7 +3732,8 @@ pub(crate) fn resolve_filled(
     unfilled: &ResolvedJob,
 ) -> ResolvedJob {
     if role != RawMap::HairFlow {
-        return resolve_file_read_by(ctx, f, gras_diffuse, unfilled.read_by_non_pbr);
+        let keeps_blue = unfilled.read_by_non_pbr || unfilled.keeps_blue;
+        return resolve_file_read_by(ctx, f, gras_diffuse, keeps_blue);
     }
     let d = SubtypeDecision {
         subtype: Subtype::HairNormalFlow,
@@ -4328,6 +4334,71 @@ mod tests {
         };
         assert!(stored(true), "an EXR read straight");
         assert!(!stored(false));
+    }
+
+    /// Note SG: the BC5 default needs a shader pick; pass 1 has none. `textures\pbr` is the last `textures` folder of
+    /// the output path, wherever that lies.
+    #[test]
+    fn the_bc5_default_needs_a_pick_and_reads_the_output_path() {
+        let under = |p: &str| under_textures_pbr(std::path::Path::new(p));
+        assert!(under("out/textures/PBR/a_n.dds"));
+        assert!(under("x/textures/pbr/out/armor/a_n.dds"));
+        assert!(!under("out/pbr/a_n.dds"));
+        assert!(!under("textures/pbr/out/textures/armor/a_n.dds"));
+
+        let registry = PresetRegistry::builtin().unwrap();
+        let allow = BTreeSet::new();
+        let typed = [crate::overrides::parse_set("file:**/a_n.png.subtype=pbr_normal").unwrap()];
+        let ctx = ResolveCtx {
+            target: Target::Cs,
+            registry: &registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: None,
+            overrides: &typed,
+            accept: AcceptSuggestions::High,
+            allow: &allow,
+            files: &crate::overrides::NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
+        };
+        let input = InputFile {
+            path: "src/textures/pbr/a_n.png".into(),
+            rel: "textures/pbr/a_n.png".into(),
+            game_path: "textures/pbr/a_n.png".into(),
+            output: "out/textures/pbr/a_n.dds".into(),
+            kind: crate::discover::InputKind::Image,
+            real_rel: None,
+        };
+        let set = TextureSet {
+            key: "k".into(),
+            members: vec![0],
+            suffixes: BTreeSet::new(),
+            shared_skin: false,
+            shares: vec![],
+        };
+        let info = SourceInfo {
+            bit_depth: 8,
+            channels: 3,
+            has_alpha: false,
+            is_float: false,
+            stored_half: false,
+            reread: false,
+        };
+        let a = crate::analyse::analyse(&crate::image::Rgba32F::new(4, 4, [0.5; 4]), &info);
+        let facts = FileFacts {
+            input: &input,
+            suffix: Some("n"),
+            alias: None,
+            set: &set,
+            analysis: &a,
+            info: &info,
+        };
+        let j = resolve_file(&ctx, &facts);
+        assert_eq!(j.profile.subtype, Subtype::PbrNormal);
+        assert_eq!(j.profile.format, Format::Bc7);
     }
 
     /// Pin: every construction path starts from `ResolvedJob::from_input`, so each leaves the same fields neutral,
