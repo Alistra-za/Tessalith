@@ -139,7 +139,12 @@ fn feature_clash(settings: &Settings, row: &JsonRow) -> Option<String> {
         Some(FOLIAGE_KEY)
     } else {
         let f = FEATURE_KEYS.iter().find(|(_, k)| *k == row.key)?.0;
-        blocked_by(settings, f).map(feature_key)
+        // Foliage is Subsurface too (AG101), which `blocked_by` does not read.
+        let foliage = sub_mode(settings) == SubMode::Foliage
+            && matches!(f, Feature::Hair | Feature::Multilayer);
+        blocked_by(settings, f)
+            .map(feature_key)
+            .or(foliage.then_some(FOLIAGE_KEY))
     };
     Some(format!(
         "already uses {}, which can't be combined with {}",
