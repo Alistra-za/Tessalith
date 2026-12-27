@@ -3,6 +3,7 @@
 mod blocks;
 mod clips;
 mod collision;
+mod convert;
 mod dump;
 mod export;
 mod files;
@@ -17,6 +18,7 @@ mod sources;
 pub use blocks::{copy, new, node, order, remove, NodeRequest};
 pub use clips::{clips, set_clips};
 pub use collision::{collision, CollisionRequest};
+pub use convert::convert;
 pub use dump::dump;
 use engine::api::CancelToken;
 pub use export::export;
@@ -136,6 +138,10 @@ impl Tally {
                 state: SetState::Refused(_),
                 ..
             }
+            | Row::Convert {
+                state: SetState::Refused(_),
+                ..
+            }
             | Row::Failed { .. } => self.0.failed += 1,
             Row::Set {
                 state: SetState::Kept(_),
@@ -150,6 +156,10 @@ impl Tally {
                 ..
             }
             | Row::Clips {
+                state: SetState::Kept(_),
+                ..
+            }
+            | Row::Convert {
                 state: SetState::Kept(_),
                 ..
             } => self.0.kept += 1,

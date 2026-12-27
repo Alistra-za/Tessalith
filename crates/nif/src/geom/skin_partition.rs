@@ -50,7 +50,7 @@ pub(crate) fn tris(c: &mut Cursor, n: usize) -> Result<Vec<[u16; 3]>, NifError> 
     (0..n).map(|_| Ok([c.u16()?, c.u16()?, c.u16()?])).collect()
 }
 
-fn u16s(c: &mut Cursor, n: usize) -> Result<Vec<u16>, NifError> {
+pub(crate) fn u16s(c: &mut Cursor, n: usize) -> Result<Vec<u16>, NifError> {
     if n.saturating_mul(2) > c.remaining() {
         return Err(NifError::Truncated {
             at: c.pos(),

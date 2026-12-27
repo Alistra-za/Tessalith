@@ -7,6 +7,7 @@ pub mod blocks;
 pub mod clipfile;
 pub mod clips;
 pub mod collision;
+pub mod convert;
 pub mod ctrl;
 pub mod cursor;
 pub mod diff;
