@@ -546,6 +546,8 @@ pub struct ProjectDoc {
     /// `apply_writes` adds and removes keys several times before one `touch`. So `entry_mut_as` and `drop_entry` keep it
     /// in step, and whatever replaces `f.doc` drops it.
     key_index: std::cell::RefCell<Option<KeyIndex>>,
+    /// The [`Places`] of `f.doc`, kept from one removal of a batch to the next. Whatever else writes drops them.
+    places: Option<Places>,
     skips: std::cell::RefCell<Skips>,
     /// The places that can't be used in `f.saved_text`, and so in its baselines.
     saved_skipped: SkipPaths,
@@ -969,6 +971,7 @@ impl ProjectDoc {
             judged: Default::default(),
             alias_cache: Default::default(),
             key_index: Default::default(),
+            places: None,
             skips: std::cell::RefCell::new(Skips {
                 raw: true,
                 paths: skipped.clone(),
@@ -1007,6 +1010,7 @@ impl ProjectDoc {
             judged: Default::default(),
             alias_cache: Default::default(),
             key_index: Default::default(),
+            places: None,
             skips: Default::default(),
             saved_skipped: Default::default(),
         };
@@ -1210,7 +1214,15 @@ impl ProjectDoc {
         self.f.rev
     }
     fn touch(&mut self) {
+        self.places = None;
         self.f.touch();
+    }
+
+    /// `touch_field` after a removal, which leaves the places of the rest as they are.
+    fn touch_removed(&mut self, field: &str) {
+        let places = self.places.take();
+        self.touch_field(field);
+        self.places = places;
     }
     pub fn read_only(&self) -> bool {
         self.error().is_some()
@@ -1235,15 +1247,18 @@ impl ProjectDoc {
     /// `f.doc` was replaced.
     fn drop_key_index(&mut self) {
         self.key_index.take();
+        self.places = None;
         self.skips.get_mut().rev = None;
     }
 
     /// `TomlFile::hold`, around a batch's writes.
     pub(crate) fn hold(&mut self) {
+        self.places = None;
         self.f.hold();
         self.freeze(true);
     }
     pub(crate) fn release(&mut self) {
+        self.places = None;
         self.f.release();
         self.freeze(false);
     }
@@ -1469,8 +1484,9 @@ impl ProjectDoc {
         self.take_at(path, keep, true)
     }
 
-    /// [`Self::take_own`]. `quick`: comments move in the document where what follows them is known; else, and there without
-    /// it, the whole text is written and parsed for them, which takes long for each of thousands of removals.
+    /// [`Self::take_own`]. `quick`: comments move in the document, by its [`Places`]; else, and where those can't tell, the
+    /// whole text is written and parsed for them, which takes long for each of thousands of removals. A batch keeps the
+    /// places until it writes (Note PB5).
     fn take_at(&mut self, path: &[&str], keep: usize, quick: bool) -> bool {
         let doc = self.f.doc.as_table_mut();
         let there = path
@@ -1494,9 +1510,14 @@ impl ProjectDoc {
         // Tables can stand in the text in another order than in the document's tree, so the place is found in the text.
         let mut comments = String::new();
         let commented = node_at(doc, up).is_some_and(|n| n.commented(key));
-        let next = (commented && quick)
-            .then(|| follower(self.f.doc.as_table(), up, key))
-            .flatten();
+        // A removal from a list of tables moves the numbers of those behind it.
+        let listed = matches!(node_at(doc, up), Some(Node::Tables(_) | Node::Array(_)));
+        let mut places = self.places.take().filter(|_| !listed);
+        if places.is_none() && commented && quick && !listed {
+            places = Some(Places::of(self.f.doc.as_table()));
+        }
+        let at = places.as_mut().and_then(|p| p.remove(&path[..=depth]));
+        let next = at.filter(|_| commented && quick);
         let marked = if next.is_some() {
             if let Some(n) = node_at(self.f.doc.as_table_mut(), up) {
                 n.take_comments(key, &mut comments);
@@ -1514,31 +1535,10 @@ impl ProjectDoc {
         if let Some(n) = node_at(self.f.doc.as_table_mut(), up) {
             n.remove(key);
         }
-        if let Some(next) = next {
-            let above = |raw: Option<&RawString>| {
-                let old = raw.and_then(RawString::as_str).unwrap_or_default();
-                format!("{comments}{old}")
-            };
-            let doc = self.f.doc.as_table_mut();
-            match next {
-                Follower::Key(k) => {
-                    if let Some(Node::Table(t)) = node_at(doc, up) {
-                        if let Some(mut k) = t.key_mut(&k) {
-                            let prefix = above(k.leaf_decor().prefix());
-                            k.leaf_decor_mut().set_prefix(prefix);
-                        }
-                    }
-                }
-                Follower::Table(at) => {
-                    if let Some(t) = table_mut_at(doc, at) {
-                        let prefix = above(t.decor().prefix());
-                        t.decor_mut().set_prefix(prefix);
-                    }
-                }
-                Follower::End => {
-                    let trailing = above(Some(self.f.doc.trailing()));
-                    self.f.doc.set_trailing(trailing);
-                }
+        if let Some((places, next)) = places.as_ref().zip(next) {
+            if places.put(&mut self.f.doc, next, &comments).is_none() {
+                comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
+                self.f.doc.set_trailing(comments);
             }
         } else if let Some(marked) = marked {
             #[cfg(feature = "test-hooks")]
@@ -1556,6 +1556,8 @@ impl ProjectDoc {
             }
         }
         self.forget_place(&path[..=depth]);
+        // The text path reads the document again, with other positions.
+        self.places = places.filter(|_| self.f.is_held() && (at.is_some() || !commented));
         true
     }
 
@@ -1842,6 +1844,7 @@ impl ProjectDoc {
     }
 
     fn write_field(&mut self, key: &str, field: &str, value: &Json, resolve: bool) -> bool {
+        self.places = None;
         if self.read_only() {
             return false;
         }
@@ -1895,7 +1898,7 @@ impl ProjectDoc {
     /// `field` is `RowTables::reset`.
     pub fn clear_file_value(&mut self, key: &str, field: &str) {
         if self.remove_field(key, field) {
-            self.touch_field(field);
+            self.touch_removed(field);
         }
     }
 
@@ -1921,6 +1924,7 @@ impl ProjectDoc {
             entry.filter(|t| field.starts_with("mips.") && field_value(*t, field).is_some())
         {
             name_list(t, "mips");
+            self.places = None;
         }
         if own {
             self.take_own(&path, 1)
@@ -1936,7 +1940,7 @@ impl ProjectDoc {
     /// The user's own reset of `field` in the `[files]` table spelled byte for byte `table`, whatever its text is.
     pub(crate) fn clear_field_in(&mut self, table: &str, field: &str) {
         if !self.read_only() && (self.remove_in(table, field, true) || self.drop_empty(table)) {
-            self.touch_field(field);
+            self.touch_removed(field);
         }
     }
 
@@ -1955,7 +1959,7 @@ impl ProjectDoc {
         if held.as_ref() != Some(want) || !self.remove_in(key, field, false) {
             return false;
         }
-        self.touch_field(field);
+        self.touch_removed(field);
         true
     }
 
@@ -2394,7 +2398,9 @@ impl ProjectDoc {
             return;
         }
         if self.drop_entry(key) {
+            let places = self.places.take();
             self.touch();
+            self.places = places;
         }
     }
 
@@ -2556,6 +2562,17 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 pub fn config_parses() -> usize {
     CONFIG_PARSES.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static PLACE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many tables and places were visited on this thread to find where a removal's comments go (tests only).
+#[cfg(feature = "test-hooks")]
+pub fn place_visits() -> usize {
+    PLACE_VISITS.with(std::cell::Cell::get)
 }
 
 /// Tests (Note PB5): how many whole-document texts this thread has made to compare an edited document with the saved one:
@@ -2971,100 +2988,123 @@ fn move_element(list: &mut Array, from: usize, to: usize) {
     list.insert_formatted(to, v);
 }
 
-/// What stands right after a setting in the text.
-enum Follower {
-    /// This key of the same table.
-    Key(String),
-    /// The header of the table at this position.
-    Table(isize),
-    End,
+/// Where each header and value of a document stands in its text, in the order the encoder writes them. A removal takes
+/// out what goes, so the next one stands where the gone text's comments belong.
+#[derive(Default)]
+struct Places {
+    /// By position in the text: the path, and whether it is a header.
+    order: BTreeMap<(isize, usize), (Vec<String>, bool)>,
+    /// The position of each path, so all of a table's can be found.
+    paths: BTreeMap<Vec<String>, (isize, usize)>,
 }
 
-/// Whether `t` has a header in the text.
-fn has_header(t: &Table) -> bool {
-    !t.is_dotted() && (!t.is_implicit() || t.iter().any(|(_, i)| i.is_value()))
-}
-
-/// The positions of the headers of `t` and of the tables in it, in the order [`take_table_comments`] walks them. `None`
-/// where one was added since the text was parsed.
-fn headers(t: &Table, out: &mut Vec<isize>) -> Option<()> {
-    if has_header(t) {
-        out.push(t.position()?);
+impl Places {
+    fn of(root: &Table) -> Places {
+        let (mut out, mut last) = (Places::default(), 0);
+        out.walk(root, &mut vec![], &mut last);
+        out
     }
-    t.iter().try_for_each(|(_, i)| match i {
-        Item::Table(t) => headers(t, out),
-        Item::ArrayOfTables(a) => a.iter().try_for_each(|t| headers(t, out)),
-        _ => Some(()),
-    })
-}
 
-/// What follows the setting `key` of the table at `up` in the text of `root`, or `None` where it takes the text to tell: a
-/// dotted key beside it, or a table added since the text was parsed. The comments of a table go to the first other header
-/// behind its own first one, also where its sub-tables stand further down.
-fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
-    let dotted = |i: &Item| i.as_table().is_some_and(Table::is_dotted);
-    let mut table = root;
-    for k in up {
-        table = table.get(k)?.as_table()?;
+    fn add(&mut self, position: isize, path: Vec<String>, header: bool) {
+        #[cfg(feature = "test-hooks")]
+        PLACE_VISITS.with(|c| c.set(c.get() + 1));
+        let at = (position, self.paths.len());
+        self.paths.insert(path.clone(), at);
+        self.order.insert(at, (path, header));
     }
-    let mut gone = None;
-    let from = match table.get(key)? {
-        Item::Value(_) => {
-            if table.is_dotted() || table.iter().any(|(_, i)| dotted(i)) {
-                return None;
+
+    /// As `toml_edit` writes a document: the root first, then each table by its position, one added since the parse
+    /// behind the one walked before it.
+    fn walk(&mut self, t: &Table, path: &mut Vec<String>, last: &mut isize) {
+        if !t.is_dotted() {
+            *last = t.position().unwrap_or(*last);
+            let position = if path.is_empty() { isize::MIN } else { *last };
+            let values = t.get_values();
+            if !path.is_empty() && !(t.is_implicit() && values.is_empty()) {
+                self.add(position, path.clone(), true);
             }
-            let mut rest = table.iter().skip_while(|(k, _)| *k != key).skip(1);
-            if let Some((k, _)) = rest.find(|(_, i)| i.is_value()) {
-                return Some(Follower::Key(k.to_owned()));
-            }
-            if up.is_empty() {
-                isize::MIN
-            } else {
-                table.position()?
+            for (keys, _) in values {
+                let keys = keys.iter().map(|k| k.get().to_owned());
+                let full = path.iter().cloned().chain(keys).collect();
+                self.add(position, full, false);
             }
         }
-        Item::Table(t) if !t.is_dotted() => {
-            let mut own = vec![];
-            headers(t, &mut own)?;
-            gone = Some(t);
-            own.into_iter().min()?
-        }
-        _ => return None,
-    };
-    let mut next: Option<isize> = None;
-    let mut open = vec![root];
-    while let Some(t) = open.pop() {
-        if gone.is_some_and(|gone| std::ptr::eq(t, gone)) {
-            continue;
-        }
-        for (_, i) in t {
-            match i {
-                Item::Table(t) => open.push(t),
-                Item::ArrayOfTables(a) => open.extend(a.iter()),
+        for (key, item) in t {
+            path.push(key.to_owned());
+            match item {
+                Item::Table(t) => self.walk(t, path, last),
+                Item::ArrayOfTables(a) => {
+                    for (i, t) in a.iter().enumerate() {
+                        path.push(i.to_string());
+                        self.walk(t, path, last);
+                        path.pop();
+                    }
+                }
                 _ => {}
             }
-        }
-        if std::ptr::eq(t, root) || !has_header(t) {
-            continue;
-        }
-        let at = t.position()?;
-        if at > from {
-            next = Some(next.map_or(at, |n| n.min(at)));
+            path.pop();
         }
     }
-    Some(next.map_or(Follower::End, Follower::Table))
+
+    /// Takes out `path` and all below it. The position of the first of them.
+    fn remove(&mut self, path: &[&str]) -> Option<(isize, usize)> {
+        let path: Vec<String> = path.iter().map(|k| k.to_string()).collect();
+        let gone: Vec<Vec<String>> = (self.paths.range(path.clone()..))
+            .map(|(p, _)| p)
+            .take_while(|p| p.starts_with(&path))
+            .cloned()
+            .collect();
+        let taken = gone.iter().filter_map(|p| self.paths.remove(p));
+        taken.inspect(|at| drop(self.order.remove(at))).min()
+    }
+
+    /// Writes `comments` into `doc` in front of what stands at or behind `at`.
+    fn put(&self, doc: &mut DocumentMut, at: (isize, usize), comments: &str) -> Option<()> {
+        let above = |raw: Option<&RawString>, unset: &str| {
+            let old = raw.map_or(unset, |r| r.as_str().unwrap_or_default());
+            format!("{comments}{old}")
+        };
+        let Some((_, (path, header))) = self.order.range(at..).next() else {
+            let trailing = above(Some(doc.trailing()), "");
+            doc.set_trailing(trailing);
+            return Some(());
+        };
+        if *header {
+            let unset = match self.order.range(..at).next() {
+                Some(_) => "\n",
+                None => "",
+            };
+            let t = table_at(doc.as_table_mut(), path)?;
+            let prefix = above(t.decor().prefix(), unset);
+            t.decor_mut().set_prefix(prefix);
+        } else {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let (key, up) = path.split_last()?;
+            let Node::Table(t) = node_at(doc.as_table_mut(), up)? else {
+                return None;
+            };
+            let mut key = t.key_mut(key)?;
+            let prefix = above(key.leaf_decor().prefix(), "");
+            key.leaf_decor_mut().set_prefix(prefix);
+        }
+        Some(())
+    }
 }
 
-/// The table whose header stands at `position`.
-fn table_mut_at(t: &mut Table, position: isize) -> Option<&mut Table> {
-    if t.position() == Some(position) && !t.is_dotted() && !t.is_implicit() {
+fn table_at<'a>(t: &'a mut Table, path: &[String]) -> Option<&'a mut Table> {
+    let [key, rest @ ..] = path else {
         return Some(t);
-    }
-    t.iter_mut().find_map(|(_, i)| match i {
-        Item::Table(t) => table_mut_at(t, position),
-        Item::ArrayOfTables(a) => a.iter_mut().find_map(|t| table_mut_at(t, position)),
+    };
+    match t.get_mut(key)? {
+        Item::Table(t) => table_at(t, rest),
+        Item::ArrayOfTables(a) => {
+            let [i, rest @ ..] = rest else {
+                return None;
+            };
+            table_at(a.get_mut(i.parse().ok()?)?, rest)
+        }
         _ => None,
-    })
+    }
 }
 
 /// No TOML text holds a NUL.
@@ -3375,8 +3415,8 @@ mod tests {
                 });
                 assert_eq!(taken[0], taken[1], "{path:?} of\n{text}");
                 let doc = ProjectDoc::open(d.path()).f.doc;
-                let (key, up) = path.split_last().unwrap();
-                quick += usize::from(follower(doc.as_table(), up, key).is_some());
+                let path: Vec<String> = path.iter().map(|k| k.to_string()).collect();
+                quick += usize::from(Places::of(doc.as_table()).paths.contains_key(&path));
             }
         }
 
@@ -3388,6 +3428,8 @@ mod tests {
         std::fs::write(d.path().join("sdc.toml"), format!("{text}# end\n")).unwrap();
         for order in [[3, 4, 5, 2, 11, 10], [0, 1, 2, 11, 6, 5]] {
             let [mut fast, mut slow] = [true, false].map(|_| ProjectDoc::open(d.path()));
+            // A batch keeps the places from one removal to the next.
+            fast.hold();
             for i in order.map(|i| i.to_string()) {
                 for path in [vec!["files", &i, "format"], vec!["files", &i]] {
                     assert!(fast.take_at(&path, 0, true) && slow.take_at(&path, 0, false));
@@ -3396,6 +3438,25 @@ mod tests {
             }
             let left = fast.text();
             assert_eq!(left.matches('#').count(), text.matches('#').count() + 1);
+        }
+        // In one batch, sub-tables apart from their entries: a type beside a dotted key, then the rest.
+        let entry = |i: usize| {
+            format!("# above {i}\n[files.\"{i}\"]\nsubtype = \"diffuse\" # by hand\nencoder.effort = \"fast\"\n\n")
+        };
+        let sub = |i: usize| format!("# mips of {i}\n[files.\"{i}\".mips]\nlevels = 1 # one\n\n");
+        let text: String = (0..6).map(entry).chain((0..6).map(sub)).collect();
+        std::fs::write(d.path().join("sdc.toml"), format!("{text}# end\n")).unwrap();
+        let [mut fast, mut slow] = [true, false].map(|_| ProjectDoc::open(d.path()));
+        fast.hold();
+        for i in [3, 0, 5, 1, 4, 2].map(|i| i.to_string()) {
+            for path in [
+                vec!["files", &i, "subtype"],
+                vec!["files", &i, "encoder", "effort"],
+                vec!["files", &i],
+            ] {
+                assert!(fast.take_at(&path, 0, true) && slow.take_at(&path, 0, false));
+                assert_eq!(fast.text(), slow.text(), "{path:?}");
+            }
         }
         assert!(quick > 300, "{quick}");
     }
