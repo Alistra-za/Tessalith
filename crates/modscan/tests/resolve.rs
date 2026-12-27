@@ -114,6 +114,33 @@ fn names(b: &[ActiveBsa]) -> Vec<String> {
         .collect()
 }
 
+/// The plugin files that make the game attach their archives.
+fn plugins(dir: &std::path::Path, names: &[&str]) {
+    for n in names {
+        std::fs::write(dir.join(n), b"").unwrap();
+    }
+}
+
+/// The game attaches an archive only with a plugin it loads, so one left behind by a hidden or deleted plugin is not
+/// active (T86).
+#[test]
+fn an_archive_without_its_plugin_on_disk_is_not_active() {
+    let d = instance_fixture("+A\n");
+    let r = d.path();
+    std::fs::write(r.join("Game/Skyrim.ccc"), "Fish.esm\n").unwrap();
+    std::fs::write(
+        r.join("profiles/Default/plugins.txt"),
+        "*Gone.esp\n*Here.esp\n",
+    )
+    .unwrap();
+    for f in ["Fish.bsa", "Gone.bsa", "Here.bsa"] {
+        std::fs::write(r.join("mods/A").join(f), b"").unwrap();
+    }
+    plugins(&r.join("mods/A"), &["HERE.ESP"]);
+    let (b, _) = bsas(r, None);
+    assert_eq!(names(&b), ["Here.bsa"]);
+}
+
 fn bsas(r: &std::path::Path, ini_dir: Option<&std::path::Path>) -> (Vec<ActiveBsa>, Vec<String>) {
     let inst = Instance::load(r, None).unwrap();
     let (loose, _) = loose_origins(&inst).unwrap();
@@ -132,6 +159,7 @@ fn plugin_bsas_follow_load_order_and_keep_disk_case() {
     std::fs::write(r.join("mods/A/Foo.bsa"), b"").unwrap();
     std::fs::write(r.join("mods/A/Bar.bsa"), b"").unwrap();
     std::fs::write(r.join("mods/B/Baz - Textures.bsa"), b"").unwrap();
+    plugins(&r.join("mods/A"), &["Foo.esp", "Bar.esp", "Baz.esp"]);
     let ini = tempfile::tempdir().unwrap();
     let (b, _) = bsas(r, Some(ini.path()));
     assert_eq!(names(&b), ["Foo.bsa", "Baz - Textures.bsa"]);
@@ -147,6 +175,7 @@ fn higher_priority_origin_provides_the_bsa() {
     std::fs::write(r.join("profiles/Default/plugins.txt"), "*Foo.esp\n").unwrap();
     std::fs::write(r.join("mods/A/foo.bsa"), b"").unwrap();
     std::fs::write(r.join("mods/B/FOO.BSA"), b"").unwrap();
+    plugins(&r.join("mods/A"), &["Foo.esp"]);
     let (b, _) = bsas(r, None);
     assert_eq!(names(&b), ["FOO.BSA"]);
     assert_eq!(b[0].providing_mod.as_deref(), Some("B"));
@@ -166,6 +195,7 @@ fn a_symlinked_bsa_in_a_loose_origin_is_indexed() {
     std::fs::create_dir_all(r.join("Real/Dir")).unwrap();
     std::fs::write(r.join("Real/a.bsa"), b"").unwrap();
     let a = r.join("mods/A");
+    plugins(&a, &["A.esp", "Dir.esp", "Gone.esp"]);
     if !common::symlink(&r.join("Real/a.bsa"), &a.join("A.bsa"), false) {
         return;
     }
@@ -201,6 +231,7 @@ fn vanilla_bsas_are_active_without_any_ini() {
     }
     std::fs::write(r.join("profiles/Default/plugins.txt"), "*Foo.esp\n").unwrap();
     std::fs::write(r.join("mods/A/Foo.bsa"), b"").unwrap();
+    plugins(&r.join("mods/A"), &["Foo.esp"]);
     let empty = tempfile::tempdir().unwrap();
     let (b, notes) = bsas(r, Some(empty.path()));
     assert_eq!(
@@ -227,6 +258,7 @@ fn ini_lists_add_archives_after_vanilla_and_before_plugins() {
     std::fs::write(r.join("mods/A/Extra.bsa"), b"").unwrap();
     std::fs::write(r.join("mods/A/Foo.bsa"), b"").unwrap();
     std::fs::write(r.join("profiles/Default/plugins.txt"), "*Foo.esp\n").unwrap();
+    plugins(&r.join("mods/A"), &["Foo.esp"]);
     let ini = tempfile::tempdir().unwrap();
     std::fs::write(
         ini.path().join("skyrim.ini"),
@@ -275,6 +307,15 @@ fn skyrim_ccc_plugins_follow_the_base_masters() {
         "*Foo.esp\n*ccQDRSSE001-SurvivalMode.esl\n",
     )
     .unwrap();
+    plugins(
+        &r.join("mods/A"),
+        &[
+            "ccBGSSSE001-Fish.esm",
+            "ccQDRSSE001-SurvivalMode.esl",
+            "Foo.esp",
+        ],
+    );
+    plugins(&r.join("Game/Data"), &["Dawnguard.esm"]);
     let (b, _) = bsas(r, None);
     // SurvivalMode is listed in plugins.txt, so it keeps its plugins.txt place (after Foo).
     assert_eq!(
