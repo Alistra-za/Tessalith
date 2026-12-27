@@ -157,8 +157,8 @@ pub struct Claim {
     pub rel: PathBuf,
 }
 
-/// Stored folder or scope text as a game path: ASCII lower case, `/` read as `\`.
-fn game_path(s: &str) -> String {
+/// The form two archive names are compared in (Note BF): ASCII lower case, `/` read as `\`.
+pub fn game_path(s: &str) -> String {
     s.to_ascii_lowercase().replace('/', "\\")
 }
 
