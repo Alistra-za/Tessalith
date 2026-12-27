@@ -888,7 +888,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let choices = choice_rows(m);
     let hold = m.export_hold();
     let toml_row = m.toml_read_only_reason();
-    let nif_folder = m.export_folder_chosen();
+    // Note CI29: under an Also tick the NIF edits go to the PBR folder.
+    let nif_folder = m.nif_export_root();
     let folder_chosen = nif_folder.is_some();
     let json = m.review_json_shared();
     let writes = m.review_writes();

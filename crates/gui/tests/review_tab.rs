@@ -1296,3 +1296,20 @@ fn a_press_lost_to_a_typed_match_path_says_so() {
     assert!(h.state().export.summary.is_some(), "the next press exports");
     assert!(h.query_by_label(LINE).is_none());
 }
+
+/// F28: with a tick on, the NIF edits go to the PBR folder below the Also location, and their row says that folder.
+#[test]
+fn a_nif_row_names_the_also_folder_it_is_written_to() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.set_also_location(&d.path().join("mods"));
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let want = m.nif_export_root().expect("an export folder is chosen");
+    assert_ne!(Some(&want), m.export_folder_chosen().as_ref());
+    m.open_review();
+    m.set_nif_review_rows(vec![nif_row(None)]);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label_contains(&format!("written to {}", want.display()));
+}
