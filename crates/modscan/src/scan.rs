@@ -560,6 +560,9 @@ fn enable_run(store: &mut Store, loose: &[i64], bsa: &[i64]) -> Result<(), ScanE
     store.enable_origins(&all)
 }
 
+/// NIF copies, where each one's bytes are, the opened archives, and the texture copies.
+type Walked = (Vec<Copy>, Vec<Loc>, Vec<Bsa>, Vec<Copy>);
+
 /// Step 3: loose NIFs per origin and NIF entries per BSA (FaceGen excluded), one copy per (path, origin).
 fn walk(
     loose: &[LooseOrigin],
@@ -570,7 +573,7 @@ fn walk(
     unwalked: &mut Vec<(usize, String)>,
     cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
-) -> Result<(Vec<Copy>, Vec<Loc>, Vec<Bsa>, Vec<Copy>), ScanError> {
+) -> Result<Walked, ScanError> {
     let go_on = || match cancel.load(Ordering::Relaxed) {
         true => Err(ScanError::Cancelled),
         false => Ok(()),
