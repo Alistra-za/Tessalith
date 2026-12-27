@@ -2459,3 +2459,36 @@ fn a_records_folder_barred_during_the_run_fails_the_export_and_names_the_files()
         "{r:#?}"
     );
 }
+
+/// D351: the run ends with 1 for a JSON whose hash it can't record, so the dry run does too: a folder in the lock's
+/// place, on a first export and over its own files, and U+FFFD in the export path.
+#[test]
+fn a_dry_run_says_when_a_json_hash_cant_be_recorded() {
+    let mut got = vec![];
+    for case in ["lock", "lock over an export", "U+FFFD"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let lock = root.join("_sdc/generated.lock");
+        let mut req = request(&root);
+        if case == "U+FFFD" {
+            req.out = Some(d.path().join("out\u{fffd}"));
+        } else {
+            if case == "lock over an export" {
+                assert_eq!(run(&req).exit_code, 0);
+                let _ = std::fs::remove_file(&lock);
+            }
+            std::fs::create_dir_all(&lock).unwrap();
+        }
+        let said = dry(&req);
+        let why = said
+            .blocks
+            .iter()
+            .map(|b| b.text.clone())
+            .collect::<String>();
+        let r = run(&req);
+        got.push((case, said.exit_code, r.exit_code, why.contains("record")));
+    }
+    let want = |case| (case, 1, 1, true);
+    assert_eq!(got, ["lock", "lock over an export", "U+FFFD"].map(want));
+}
+

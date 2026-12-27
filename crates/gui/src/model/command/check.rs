@@ -7,7 +7,7 @@ use super::super::pbr_export::{
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
 use super::super::target_mod::{overlaps_resolved, resolve_review_directory};
-use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, slot_paths, AppModel};
+use super::super::{also, cs_pbr, cs_pbr_export, history, recovery_kind, slot_paths, AppModel};
 use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
 use crate::pgp::prefix::NO_MATCH;
@@ -429,15 +429,32 @@ fn blocked_files(seen: &Inspected) -> Vec<Issue> {
     by_place.into_iter().map(one).collect()
 }
 
-/// `_sdc/generated.json` can't take the hashes of the JSON files, so the next export would keep them as someone else's.
+/// The hashes of the JSON files can't be recorded, so the run ends with 1 and the next one keeps them as someone else's.
 fn records(m: &AppModel, seen: &Inspected) -> Option<Issue> {
-    let doc = m.sets_doc.as_ref();
-    let doc = doc.filter(|d| d.sidecar_refused() && !seen.json.is_empty())?;
+    let doc = m.sets_doc.as_ref().filter(|_| !seen.json.is_empty())?;
     let at = doc.sidecar_path();
-    let at = at.display();
+    if doc.sidecar_refused() {
+        let at = at.display();
+        return Some(general(
+            format!("{at} can't take the records of the JSON files: it is a link, can't be read or holds no JSON object"),
+            format!("Repair, move or remove {at}"),
+        ));
+    }
+    let lock = at.with_file_name("generated.lock");
+    if lock.is_dir() {
+        let lock = lock.display();
+        return Some(general(
+            format!("{lock} is a folder, so no record of a JSON file can be written"),
+            format!("Move or rename {lock}"),
+        ));
+    }
+    let file = (seen.json.iter()).find(|f| history::exact_key(&f.path).is_none())?;
     Some(general(
-        format!("{at} can't take the records of the JSON files: it is a link, can't be read or holds no JSON object"),
-        format!("Repair, move or remove {at}"),
+        format!(
+            "{} can't be recorded: its path holds a character that is not valid Unicode, or U+FFFD",
+            file.path.display()
+        ),
+        format!("Rename the folder or file with that character, or choose another folder: {WHERE}"),
     ))
 }
 
