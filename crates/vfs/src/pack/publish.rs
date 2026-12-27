@@ -778,14 +778,13 @@ pub(super) enum Hold {
     File {
         held: Held,
         seen: crate::archive::Seen,
-        tuple: Tuple,
     },
     InUse,
     NotAFile,
     Missing,
 }
 
-/// Opens the entry itself. The observation and hash both describe the open file.
+/// Opens the entry itself, unread. The observation describes the open file.
 pub(super) fn hold(path: &Path) -> io::Result<Hold> {
     #[cfg(not(windows))]
     match std::fs::symlink_metadata(path) {
@@ -808,14 +807,12 @@ pub(super) fn hold(path: &Path) -> io::Result<Hold> {
         len: meta.len(),
         modified: meta.modified().ok(),
     };
-    let tuple = hash_read(&file)?;
     Ok(Hold::File {
         held: Held {
             file,
             path: path.to_path_buf(),
         },
         seen,
-        tuple,
     })
 }
 

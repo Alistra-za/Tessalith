@@ -4776,3 +4776,79 @@ fn a_record_that_appears_before_provisional_write_is_kept() {
     assert_eq!(unrepaired, ["X.bsa", "X1.bsa"]);
     assert!(listing(&fx.dest).is_empty());
 }
+
+/// Q147: an old archive whose size settles the reason is never read: a foreign one, or a recorded one of another
+/// size, is asked about even when its bytes cannot be read.
+#[test]
+#[cfg(windows)]
+fn an_old_archive_is_read_only_when_its_size_is_the_recorded_one() {
+    let locked = |fx: &Fx, name: &str, bytes: &[u8]| {
+        put(fx, name, bytes);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(fx.dest.join(name))
+            .unwrap();
+        // A byte-range lock: the file opens, and reading it fails.
+        file.lock().unwrap();
+        file
+    };
+    for recorded in [false, true] {
+        let fx = Fx::new();
+        let opts = two_mains(&fx);
+        if recorded {
+            run(&opts).unwrap();
+        } else {
+            std::fs::create_dir_all(&fx.dest).unwrap();
+        }
+        // The first batch asks about the main archive, the second about the one only the fill reaches.
+        let held = [
+            locked(&fx, "X.bsa", b"short"),
+            locked(&fx, "X1.bsa", b"short too"),
+        ];
+        let why = if recorded {
+            ForeignWhy::Changed
+        } else {
+            ForeignWhy::NotOurs
+        };
+        let mut asked = Vec::new();
+        let result = create(&opts, &|| false, &mut |_| {}, &mut |rows| {
+            asked.extend(rows.iter().map(|r| (r.name.clone(), r.why)));
+            // A recorded X1.bsa is in the first batch; otherwise it comes alone in the second.
+            !recorded && asked.len() == 1
+        });
+        assert!(
+            matches!(result, Err(CreateError::Declined(_))),
+            "{result:?}"
+        );
+        assert_eq!(
+            asked,
+            [("X.bsa".to_owned(), why), ("X1.bsa".to_owned(), why)]
+        );
+        drop(held);
+        assert_eq!(fx.read("X.bsa"), b"short");
+    }
+}
+
+/// Q147: Cancel is asked for between the holds on the old archives, so it need not wait for the last one.
+#[test]
+#[cfg(windows)]
+fn a_cancel_while_holding_old_archives_stops_before_the_next_one() {
+    let fx = Fx::new();
+    let opts = two_mains(&fx);
+    run(&opts).unwrap();
+    let before = listing(&fx.dest);
+    let (first, second) = (fx.dest.join("X.bsa"), fx.dest.join("X1.bsa"));
+    let held = |p: &Path| std::fs::File::open(p).is_err();
+    let result = create(
+        &opts,
+        &|| held(&first) && !held(&second),
+        &mut |_| {},
+        &mut |_| true,
+    );
+    assert!(
+        matches!(result, Err(CreateError::Pack(PackError::Cancelled))),
+        "{result:?}"
+    );
+    assert_eq!(listing(&fx.dest), before);
+}

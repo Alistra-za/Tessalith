@@ -1607,7 +1607,7 @@ fn pack_impl(
             let path = dirs.dest.join(&p);
             match look_and_hash(&path).map_err(io_at(&path))? {
                 Look::Nothing => looked.push(None),
-                Look::File(_, t) if accepts(&p, &t) => looked.push(Some(t)),
+                Look::File(t) if accepts(&p, &t) => looked.push(Some(t)),
                 Look::File(..) | Look::LinkOrFolder => {
                     let loads: Vec<&str> = archives
                         .iter()
@@ -1719,7 +1719,7 @@ fn pack_impl(
             // A changed one is kept, and the next record no longer lists it.
             Recipe::Create(_) => match look_and_hash(&path).map_err(io_at(&path))? {
                 Look::Nothing => (f.accepted.clone(), false),
-                Look::File(_, t) if f.accepted.contains(&t) => (vec![t], true),
+                Look::File(t) if f.accepted.contains(&t) => (vec![t], true),
                 Look::File(..) | Look::LinkOrFolder => {
                     notes.push(format!(
                         "{} is no longer written and was changed by something else; it was kept",
@@ -1994,12 +1994,15 @@ impl<'a> ArchiveCheck<'a> {
         Err(CreateError::Foreign(refusals))
     }
 
-    fn reason(&self, name: &str, tuple: &Tuple) -> ForeignWhy {
-        match self.record.and_then(|r| r.get(name)) {
+    /// Why `name`, open as `file` and `len` bytes long, is asked about. The file is read only when the record has that
+    /// name with that size: nothing else can be Tessalith's, and an archive can hold 2 GiB.
+    fn reason(&self, name: &str, file: &File, len: u64) -> io::Result<ForeignWhy> {
+        Ok(match self.record.and_then(|r| r.get(name)) {
             None => ForeignWhy::NotOurs,
-            Some(f) if f.accepted.contains(tuple) => ForeignWhy::Recorded,
+            Some(f) if f.accepted.iter().all(|t| t.size != len) => ForeignWhy::Changed,
+            Some(f) if f.accepted.contains(&record::hash_read(file)?) => ForeignWhy::Recorded,
             Some(_) => ForeignWhy::Changed,
-        }
+        })
     }
 
     fn ask_first(
@@ -2066,10 +2069,15 @@ impl<'a> ArchiveCheck<'a> {
             if kept {
                 continue;
             }
-            if let Look::File(mut seen, tuple) = look_and_hash(path).map_err(io_at(path))? {
+            if let Opened::File(file, meta) = record::open_entry(path).map_err(io_at(path))? {
+                let mut seen = Seen {
+                    len: meta.len(),
+                    modified: meta.modified().ok(),
+                };
+                let why = self.reason(name, &file, seen.len).map_err(io_at(path))?;
                 hooks.adjust_seen(&mut seen);
                 let comparable = seen.modified.is_some();
-                let mut row = self.row(path.clone(), Some(seen), self.reason(name, &tuple));
+                let mut row = self.row(path.clone(), Some(seen), why);
                 row.fate = Some(if name.eq_ignore_ascii_case(&main) {
                     Fate::Replaced
                 } else {
@@ -2170,8 +2178,8 @@ impl<'a> ArchiveCheck<'a> {
             } else if let Some(row) = first {
                 approved.push((row.clone(), written));
             } else if written {
-                let tuple = record::hash_read(&file).map_err(io_at(&path))?;
-                let mut row = self.row(path, Some(seen), self.reason(name, &tuple));
+                let why = self.reason(name, &file, seen.len).map_err(io_at(&path))?;
+                let mut row = self.row(path, Some(seen), why);
                 row.fate = Some(Fate::Replaced);
                 late.push(row.clone());
                 approved.push((row, true));
@@ -2206,6 +2214,9 @@ impl<'a> ArchiveCheck<'a> {
         }
         let mut held = Vec::new();
         for (row, written) in approved {
+            if cancelled() {
+                return Err(PackError::Cancelled.into());
+            }
             match publish::hold(&row.path).map_err(io_at(&row.path))? {
                 publish::Hold::Missing => {}
                 publish::Hold::NotAFile => {
@@ -2225,15 +2236,11 @@ impl<'a> ArchiveCheck<'a> {
                 publish::Hold::File {
                     held: handle,
                     mut seen,
-                    tuple,
                 } => {
                     hooks.adjust_seen(&mut seen);
                     // shortcut: consent tracks size and time, so an edit that preserves both is covered.
                     // Upgrade the question to a content identity if users need to distinguish those edits.
-                    if seen.modified.is_none()
-                        || row.seen.as_ref() != Some(&seen)
-                        || seen.len != tuple.size
-                    {
+                    if seen.modified.is_none() || row.seen.as_ref() != Some(&seen) {
                         return Err(CreateError::Foreign(vec![self.row(
                             row.path,
                             Some(seen),
