@@ -4984,6 +4984,102 @@ fn a_path_typed_without_enter_survives_a_tab_click() {
     );
 }
 
+/// Note HS15: a click on another shape's card, or on Root, ends the typing too; the path goes to the shape it was
+/// typed for.
+#[test]
+fn a_path_typed_without_enter_survives_a_click_on_another_card() {
+    let mut lost = vec![];
+    for root in [false, true] {
+        let mut m = direct(scenes::reversed_owners("textures\\a.dds"));
+        let shape = select(&mut m, "A");
+        let other = shape_named(m.edit.as_ref().unwrap(), "B");
+        let mut h = view(m);
+        h.run_steps(3);
+        type_path(&mut h, "textures\\typed.dds");
+        if root {
+            h.get_by_label("Root").click();
+        } else {
+            h.query_all_by_role(AkRole::Button)
+                .find(|n| {
+                    n.accesskit_node()
+                        .label()
+                        .is_some_and(|l| l.starts_with("Select shape") && l.ends_with(" B"))
+                })
+                .expect("B's header")
+                .click();
+        }
+        h.run_steps(4);
+        let e = h.state().edit.as_ref().unwrap();
+        let want = if root {
+            Selection::Root
+        } else {
+            Selection::Shape(other)
+        };
+        assert_eq!(e.selection, want, "the click still selects");
+        let typed: Vec<u32> = ops(h.state())
+            .iter()
+            .filter_map(|o| match o {
+                Op::SetTexturePath { at, path, .. } if path == "textures\\typed.dds" => {
+                    Some(nif::edit::resolve(&e.model, at).unwrap().0)
+                }
+                _ => None,
+            })
+            .collect();
+        if typed != [shape] {
+            lost.push((root, typed));
+        }
+    }
+    assert!(lost.is_empty(), "(on Root, committed for): {lost:?}");
+}
+
+/// L29: the window's close ends the typing too, in a path field and in a number box: the text is in the draft when the
+/// window closes.
+#[test]
+fn a_value_typed_without_enter_survives_the_windows_close() {
+    let (_t, _d, mut h) = review_app();
+    let at = draft(h.state().model.root.as_deref().unwrap());
+    let held = |h: &mut AppH| {
+        let first = closes(h);
+        h.run_steps(3);
+        assert!(first || closes(h), "it closes once the text is taken");
+    };
+    let gloss_box = |h: &mut AppH| {
+        h.query_all_by_label("Glossiness")
+            .find(|n| n.accesskit_node().role() == AkRole::SpinButton)
+            .expect("the Glossiness box")
+            .focus();
+        h.run_steps(2);
+    };
+    let e = h.state().meshes.edit.as_ref().unwrap();
+    let (shape, _) = lit_shape(e);
+    h.state_mut().meshes.select_edit(Selection::Shape(shape));
+    h.run_steps(3);
+    let field = "Diffuse path (slot 1)";
+    h.get_by_role_and_label(AkRole::TextInput, field).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(AkRole::TextInput, field)
+        .type_text("textures\\typed.dds");
+    h.run_steps(1);
+    assert!(!has_path(&h.state().meshes, "textures\\typed.dds"));
+    held(&mut h);
+    assert!(
+        has_path(&h.state().meshes, "textures\\typed.dds"),
+        "the path"
+    );
+    gloss_box(&mut h);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.query_all_by_label("Glossiness")
+        .find(|n| n.accesskit_node().role() == AkRole::SpinButton)
+        .expect("the Glossiness box")
+        .type_text("61");
+    h.run_steps(1);
+    held(&mut h);
+    assert_eq!(doc_values(&at).last(), Some(&61.0));
+}
+
 /// Note HS15: a later control's click (here a flag's Fix) keeps the typed path as well as its own edit.
 #[test]
 fn a_path_typed_without_enter_survives_a_click_on_a_later_control() {

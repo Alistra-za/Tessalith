@@ -454,6 +454,9 @@ impl SdcApp {
         if !self.model.request_close() {
             return true;
         }
+        if crate::ui::meshes::ends_typing(ctx, &self.meshes) {
+            return true;
+        }
         match self.meshes.may_close(self.model.lose_nif_edit) {
             Ok(()) => self.model.preset_holds_close(preset_yes),
             Err((why, edit)) => {
