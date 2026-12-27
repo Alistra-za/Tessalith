@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fixed: the set preview did not look for meshes and textures again after a mod scan.
+- Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
+- Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.
+- Fixed: a change to or from Skin albedo right after **Clear recipe**, or a Redo of it, could end in another packed output.
+- Fixed: an extra-map row could not tell a kept DDS from another file of its output name, and offered only **Change shader…**.
+- Fixed: Enter or Space on a note row of an undecided texture confirmed its alpha question.
+- Fixed: a blocker of a set with no files of its own stood under Project, and the set read as ready or empty.
+- Fixed: sets and files left out of an export still gave Problems rows that stopped **Export without review**.
+- Fixed: the set preview kept the old picture when a file dated before 1970 was replaced by one of the same size.
+- Fixed: an out-of-range setting was not named and opened no group.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
 - Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.

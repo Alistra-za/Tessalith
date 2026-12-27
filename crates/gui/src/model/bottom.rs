@@ -5,6 +5,7 @@ use super::helpers::packed_flow;
 use super::items::{self, Decision};
 use super::meshes::{NifLevel, NifTab};
 use super::nav::SlotTarget;
+use super::panel_groups::{problem_field, setting_label};
 use super::{
     checks, code_text, counts_toward_badge, makes_a_row, pbr_export, sets, AppModel, ItemStatus,
 };
@@ -12,6 +13,7 @@ use crate::pgp::settings::Feature;
 use crate::sets_doc::{normalise_sentence, slot_path_mark, IntendedKey};
 use engine::codes::Code;
 use engine::config_clean::{ChoiceId, Origin, Skipped};
+use engine::presets::Provenance;
 use nif::fields::Field;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -567,7 +569,12 @@ impl Problem {
         if self.level == Level::Queued {
             return self.text.as_str().into();
         }
-        code_text::shown_for(self.code, &self.text)
+        let shown = code_text::shown_for(self.code, &self.text);
+        let code = self.code.filter(|c| *c == Code::CfgInvalid);
+        match code.and_then(|c| problem_field(c.as_str(), &self.text)) {
+            Some(f) => format!("{}: {shown}", setting_label(f)).into(),
+            None => shown,
+        }
     }
 
     /// Review E2: a row that needs nothing from the user: an Info or queued row, or one marked as intended.
@@ -1247,7 +1254,8 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     let told = m.sets_doc.as_ref().is_some_and(|d| d.read_only());
     let blocks = pbr_export::export_blocks(m);
     for b in blocks.iter().filter(|_| !told).cloned() {
-        let at = if b.set_key.is_empty() {
+        // A set with no files has an id and no key: the block is still its own.
+        let at = if b.set_key.is_empty() && b.set_id.is_empty() {
             At::Project
         } else {
             set_at(&b.set_key, &b.set_id)
@@ -1272,7 +1280,20 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             })
     };
     out.extend(nif_rows(NifLevel::Blocks, Level::Blocks));
-    for i in &m.items {
+    // A failed or refused recipe belongs to the set that makes it: its first source may be another's helper, in no set.
+    let of_recipe = |i: &items::TextureItem| {
+        let recipe = (i.job.as_ref())
+            .is_some_and(|j| matches!(j.provenance.get("subtype"), Some(Provenance::Recipe(_))));
+        let found = || m.item(&i.key).filter(|f| f.helper.is_some());
+        recipe || found().is_some_and(|f| f.set_key != i.set_key)
+    };
+    let counts = |i: &&items::TextureItem| match &i.set_key {
+        Some(set) if of_recipe(i) => m.in_run(set),
+        _ => m.item_in_run(i),
+    };
+    let failed =
+        |i: &&items::TextureItem| matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_));
+    for i in m.items.iter().filter(failed).filter(counts) {
         let (text, also) = match &i.status {
             ItemStatus::Failed(r) => (format!("Failed: {r}"), vec![]),
             ItemStatus::Error(cs0) => {
@@ -1414,7 +1435,9 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     let unused = sets::borrowed_unused(m);
     let index = std::cell::OnceCell::new();
     let index = || index.get_or_init(|| m.view_index()).clone();
-    for v in views.iter() {
+    // Note HF10: rows of the sets the export writes, and of no other.
+    let in_run: Vec<&sets::SetView> = views.iter().filter(|v| m.view_in_run(v)).collect();
+    for &v in &in_run {
         for w in sets::all_set_warnings(v, &unused).filter(|w| makes_a_row(w)) {
             let at = set_at(&v.key, &v.id);
             if w.code == Code::SetSlotBorrowedUnused {
@@ -1502,7 +1525,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     // Note DU3: a set entry that matches no file, with its removal as the fix.
-    for v in views.iter() {
+    for v in &in_run {
         for miss in &v.missing {
             let text = match miss {
                 sets::Missing::NoFilesLeft => "No texture of this set is left in the folder".into(),
@@ -1515,7 +1538,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             out.push(kinded(p, kind::SET_MISSING_ENTRY));
         }
     }
-    for v in views.iter() {
+    for v in &in_run {
         for (n, l) in &v.linked {
             let Some(why) = &l.broken else { continue };
             let p = Problem {
@@ -1534,7 +1557,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     let hints = super::slot_paths::path_hints(m);
-    for v in views.iter() {
+    for v in &in_run {
         let of_set = hints.get(&v.id).into_iter().flatten();
         for (n, h) in of_set {
             let (Some(l), Some(text)) = (v.linked.get(n), h.problem(*n)) else {
@@ -1546,7 +1569,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             let missing = matches!(h.state, super::slot_paths::PathState::Missing(_));
             out.push(Problem {
                 mark: Some(mark),
-                question: missing && m.view_in_run(v) && super::slot_paths::asks(m, &v.id, *n),
+                question: missing && super::slot_paths::asks(m, &v.id, *n),
                 fix: Some(Fix::UsePath(
                     v.id.clone(),
                     *n,
@@ -1559,7 +1582,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     // Note HG: a mapped set whose record's winning copy now names other paths than the stored ones.
-    for v in views.iter().filter(|v| !m.record_ignored(v)) {
+    for v in in_run.iter().filter(|v| !m.record_ignored(v)) {
         let Some(map) = v.txst.as_ref().filter(|t| !t.is_base()) else {
             continue;
         };
@@ -1613,7 +1636,20 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     }
     // Note FC3 (Y4): an entry of the folder the plan could not read, with its folder to open.
     for w in &m.unreadable {
+        // The row shows one fixed sentence, so the mark names the entry: below the project, since sdc-project.toml
+        // travels with the mod, and without the error, whose text follows the Windows language.
+        let path = unreadable_path(&w.message).unwrap_or(&w.message);
+        let path = match &m.root {
+            Some(r) => path.replace(&*r.to_string_lossy(), ""),
+            None => path.to_string(),
+        };
+        let mark = IntendedKey {
+            code: w.code.as_str().into(),
+            subject: "project".into(),
+            sentence: path.replace('\\', "/"),
+        };
         out.push(Problem {
+            mark: Some(mark),
             fix: unreadable_folder(&w.message).map(Fix::OpenFolder),
             ..row(Level::Warning, At::Project, w.message.clone(), Some(w.code))
         });
@@ -1713,7 +1749,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             });
         }
     }
-    for v in views.iter() {
+    for v in &in_run {
         for w in m
             .set_check_warnings(&v.key)
             .iter()
@@ -1937,7 +1973,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     // Note HG: a mapped set whose record is in no winning copy of a non-empty scan; the mapping and paths stay. An
     // empty scan says nothing (a scan that has not run is not a record that went away).
     if !m.known.records.is_empty() {
-        for v in views.iter().filter(|v| !m.record_ignored(v)) {
+        for v in in_run.iter().filter(|v| !m.record_ignored(v)) {
             let Some(map) = v
                 .txst
                 .as_ref()
@@ -2062,11 +2098,33 @@ fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> 
     };
     only(named()).or_else(|| {
         let spec = v.shader.as_ref()?.shader.spec_for(m.target);
+        let set_suffixes = v
+            .members
+            .iter()
+            .filter_map(|k| sets::read_suffix(m, k))
+            .collect();
         only(named().filter(|i| {
+            let suffix = sets::read_suffix(m, &i.key);
+            // A DDS kept as it is has no job: the engine reads the type its name suggests (`map_members`).
+            let by_name = || {
+                use engine::suggest::{suggest, SuggestContext};
+                let first = suggest(&SuggestContext {
+                    target: m.target,
+                    suffix: suffix.as_deref(),
+                    game_path: i.game_path.as_deref().unwrap_or(&i.key),
+                    set_suffixes: &set_suffixes,
+                    alpha: engine::presets::AlphaContent::None,
+                    is_float: false,
+                    advanced_skin: false,
+                    may_wait: false,
+                });
+                first.first().map(|s| s.subtype)
+            };
+            let job = i.job.as_ref().map(|j| j.profile.subtype);
             let map = engine::shader::MemberMap {
                 name: String::new(),
-                suffix: sets::read_suffix(m, &i.key),
-                subtype: i.job.as_ref().map(|j| j.profile.subtype),
+                subtype: job.or_else(|| i.kept_dds().then(by_name).flatten()),
+                suffix,
             };
             engine::shader::assign(spec, &[map])[0].is_none()
         }))
@@ -2170,10 +2228,15 @@ pub(crate) fn first_line(s: &str) -> &str {
 /// `discover.rs`), with no `data` field.
 /// shortcut: parses the IN-UNREADABLE message; switch to `w.data` once the engine puts the path there (Note NU3).
 fn unreadable_folder(message: &str) -> Option<PathBuf> {
+    Path::new(unreadable_path(message)?)
+        .parent()
+        .map(PathBuf::from)
+}
+
+fn unreadable_path(message: &str) -> Option<&str> {
     let rest = message.strip_prefix("skipped: ")?;
     // A drive's `C:\` has no space after its colon; the error's separator does.
-    let path = rest.split_once(": ").map_or(rest, |(p, _)| p);
-    PathBuf::from(path).parent().map(PathBuf::from)
+    Some(rest.split_once(": ").map_or(rest, |(p, _)| p))
 }
 
 /// The list narrowed by `f`: a set keeps its own rows and its members' rows; `Undecided` keeps the Decide rows.

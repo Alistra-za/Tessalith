@@ -2181,6 +2181,30 @@ fn render_bake_limit_shots() {
     }
 }
 
+/// The CFG-INVALID line of an out-of-range Bake limit names it, and its code leads to the row's group.
+#[test]
+fn a_limit_out_of_range_names_the_row_and_marks_normal_map() {
+    use sdc_gui::model::bottom::{problems, At};
+    use sdc_gui::model::panel_groups::problem_levels;
+    let d = tempfile::tempdir().unwrap();
+    let m = project(
+        d.path(),
+        &[RMAOS, N],
+        &[(RMAOS, "mips = { bake_clamp = 2.0 }")],
+    );
+    let rows = problems(&m);
+    let row = rows
+        .iter()
+        .find(|p| p.code == Some(engine::codes::Code::CfgInvalid))
+        .unwrap_or_else(|| panic!("premise: {rows:?}"));
+    assert_eq!(row.at, At::Texture(RMAOS.into()));
+    assert!(row.shown().starts_with("Bake limit: "), "{}", row.shown());
+    assert!(
+        problem_levels([row]).contains_key(&panel_group(LIMIT).unwrap()),
+        "{row:?}"
+    );
+}
+
 /// F26: a right-click on another tile is a selection change like a click, so the typed number is written first.
 #[test]
 fn a_right_click_on_another_tile_writes_the_typed_limit_to_its_own_texture() {

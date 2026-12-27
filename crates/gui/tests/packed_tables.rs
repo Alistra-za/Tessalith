@@ -1155,7 +1155,11 @@ fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
     let recipes = text(&m).matches("packing.recipe = \"rfaos\"").count();
     assert_eq!(recipes, N, "premise: each recipe followed");
     // The landed type allows BC7; the one written since, which the guard reads, does not.
+    // Off Skin albedo, where the follow also asks whether the set inherits `rfaos`: still a fixed cost per texture.
+    let before = counts();
     m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("gray")));
+    let [visits, indexes, _] = counts();
+    assert_eq!((visits - before[0], indexes - before[1]), (3 * n, 2));
     let start = counts()[2];
     m.apply_bulk_edit(&keys, "format", BulkOp::Set(json!("bc7")));
     let said = m.bulk.report.clone().unwrap();

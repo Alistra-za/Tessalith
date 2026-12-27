@@ -1943,7 +1943,8 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
     const B: &str = "textures/a/wall";
     const C: &str = "textures/a/door";
     const P: &str = "textures/a/portal";
-    for named in [false, true] {
+    // Also as two batches: Gate's files have left before Door's are read under its name.
+    for (named, split) in [(false, false), (true, false), (false, true), (true, true)] {
         let d = tempfile::tempdir().unwrap();
         for file in [format!("{A}_n"), B.into(), C.into()] {
             paint(&d.path().join(format!("{file}.png")), [128, 128, 255]);
@@ -1964,7 +1965,7 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
         m.reorder_set(gate, 0);
         settle(&mut m);
         m.save().unwrap();
-        let first = (sets_text(&m), saved_order(&m), skipped(&m));
+        let first = (entries_text(&m), saved_order(&m), skipped(&m));
         assert_eq!(first.1.len(), 3, "premise: {first:?}");
         let pair = |a: &str, b: &str| (format!("{a}.png"), format!("{b}.png"));
         let files = [
@@ -1972,8 +1973,14 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
             pair(B, P),
             pair(C, A),
         ];
-        assert!(read_as(&mut m, &files), "{}", m.status_line);
-        let what = format!("named {named}, renamed: {}", sets_text(&m));
+        let (before, after) = files.split_at(if split { 2 } else { 3 });
+        assert!(read_as(&mut m, before), "{}", m.status_line);
+        assert!(
+            after.is_empty() || read_as(&mut m, after),
+            "{}",
+            m.status_line
+        );
+        let what = format!("named {named}, split {split}, renamed: {}", sets_text(&m));
         once_each(&saved_order(&m), &what);
         assert_eq!(saved_order(&m).len(), 3, "{what}");
         assert_eq!(skipped(&m), first.2, "{what}");
@@ -1985,9 +1992,9 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
         m.reload_documents();
         settle(&mut m);
         assert_eq!(
-            (sets_text(&m), saved_order(&m), skipped(&m)),
+            (entries_text(&m), saved_order(&m), skipped(&m)),
             first,
-            "named {named}"
+            "named {named}, split {split}"
         );
     }
 }
@@ -2045,4 +2052,32 @@ fn asks_about(m: &mut AppModel, id: &str) {
     assert!(m.save().is_err(), "{id}");
     assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{id}");
     assert_eq!(files(), before, "{id}");
+}
+
+/// A deleted set's id that only the saved order and an opt-out still name, and that no file has on disk, is free: the set
+/// whose diffuse takes it keeps its settings (NW2), and the order lists the id once.
+#[test]
+fn a_deleted_sets_id_stops_no_set() {
+    const A: &str = "textures/a/wall";
+    const OLD: &str = "textures/a/old";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(A, &["", "_n"], "slot1 = \"white.dds\"")]);
+    by_hand_sets(&mut m, |t| {
+        let order = format!("[project]\norder = [\"{OLD}\", \"{A}\"]");
+        t.replace("[project]", &order)
+    });
+    m.set_skip_also(OLD, true);
+    settle(&mut m);
+    assert_eq!(saved_order(&m).len(), 2, "premise: {}", sets_text(&m));
+    let files = pairs_of(&[(A, "", OLD), (A, "_n", OLD)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    assert_eq!(
+        view(&m, OLD).settings.get("slot1"),
+        Some(&json!("white.dds")),
+        "{}",
+        sets_text(&m)
+    );
+    assert_eq!(saved_order(&m), [OLD], "{}", sets_text(&m));
+    // As in 3.6.0: the opt-out names an id, so the set that takes the id is left out.
+    assert_eq!(skipped(&m), [OLD]);
 }

@@ -524,6 +524,8 @@ pub struct SetView {
     pub(crate) shows_cm_card: bool,
     /// The engine's recipe reports for this set (`SetItem::recipes`), read by the Sets column pill.
     pub recipes: Vec<engine::events::RecipeReport>,
+    /// The set's `_rfaos` keeps `rfaos` with no `[files]` entry saying so.
+    pub rfaos_inherited: bool,
     /// The id's last parts that tell it from every other set (see [`short_names`]). Set by `build_views`; a view
     /// `splice_views` rebuilds keeps its old value.
     pub short: String,
@@ -934,6 +936,7 @@ impl SetView {
             cs_mato: None,
             shows_cm_card: false,
             recipes: vec![],
+            rfaos_inherited: false,
             short: String::new(),
             linked: BTreeMap::new(),
             slot_refs: BTreeMap::new(),
@@ -1992,6 +1995,7 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
     v.shader.clone_from(&s.shader);
     v.set_warnings.clone_from(&s.warnings);
     v.recipes.clone_from(&s.recipes);
+    v.rfaos_inherited = s.rfaos_inherited;
     v.slots = own_fills(m, &s.members);
     drop_supplied_missing_maps(m, &mut v);
     drop_unreadable_maps(m, &mut v);
