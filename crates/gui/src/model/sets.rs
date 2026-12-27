@@ -5114,9 +5114,14 @@ impl AppModel {
     /// and neither document may say anything about it: no `[files]` or `no_set` key names it, `[inputs]` has it on
     /// neither side, and no saved rename gives its set's id to another set (the engine refuses that rename).
     fn name_is_free(&self, root: &Path, key: &str, taken: &HashSet<String>) -> bool {
-        let bare = |p: &str| super::rename::lower(super::input_name::no_ext(p));
         let aliased = |(k, a): (&String, &engine::presets::ReadAs)| {
-            path_key_matches(k, key) || bare(&a.path) == bare(key)
+            // As the engine reads the name: without `./`, and only an input extension is one (`gold.v2_n`).
+            let to = engine::discover::read_as_name(&a.path, &a.path).unwrap_or_default();
+            let cut = match to.rsplit_once('.') {
+                Some((s, e)) if engine::discover::is_input_ext(&e.to_ascii_lowercase()) => s,
+                _ => &to,
+            };
+            path_key_matches(k, key) || path_key_matches(cut, key)
         };
         let spoken_for = self.project.as_ref().is_some_and(|p| {
             !p.matching_file_keys(key).is_empty() || p.read_as_all().iter().any(aliased)

@@ -6734,3 +6734,34 @@ fn a_loop_of_shares_gives_each_borrower_its_own_file() {
         );
     }
 }
+
+/// Duplicates the normal of `a` into the set of `b/<set>.png` and returns that set's normal.
+fn duplicate_normal(m: &mut sdc_gui::model::AppModel, src: &str, set: &str) -> Option<SlotFill> {
+    accept_drop(m, src, set, DropChoice::Duplicate).unwrap();
+    idle(m);
+    view(&set_views(m), set)
+        .slots
+        .get(&SlotKind::Normal)
+        .cloned()
+}
+
+fn own_fill(item: &str) -> Option<SlotFill> {
+    Some(SlotFill::Own { item: item.into() })
+}
+
+/// Note RU2: an `[inputs]` name is spoken for however it is spelled, also while its file is away.
+#[test]
+fn a_duplicate_takes_no_input_name_however_it_is_spelled() {
+    for (set, name, copy) in [
+        ("b/gold", "./a/gold_n.png", "a/gold-2_n.tga"),
+        ("b/gold.v2", "a/gold.v2_n", "a/gold.v2-2_n.tga"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let diffuse = format!("{set}.png");
+        let toml = format!("[inputs.\"a/gone.png\"]\nas = \"{name}\"\n");
+        let files = ["a/iron.png", "a/iron_n.tga", &diffuse];
+        let mut m = textures_fixture(d.path(), &files, &toml);
+        let got = duplicate_normal(&mut m, "a/iron_n.tga", set);
+        assert_eq!(got, own_fill(copy), "{name}");
+    }
+}
