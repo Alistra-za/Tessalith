@@ -534,3 +534,49 @@ fn a_mod_pick_outside_ascii_is_found_in_the_scan() {
         Some("textures/häuser/wall.dds")
     );
 }
+
+/// A scan database that cannot be read is not the same as a texture that is not in the scan.
+#[test]
+fn a_store_error_under_a_skin_pick_is_said() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("scan.db");
+    drop(modscan::store::Store::open(&db).unwrap());
+    let mut m = MeshesModel::new(Some(db.clone()), Default::default());
+    m.activate_with(None);
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("DROP TABLE tex_winner")
+        .unwrap();
+    let err = m
+        .set_skin_map(
+            4,
+            SkinMap::Rfaos,
+            Some(SkinPick::Mod("textures/a/x.dds".into())),
+        )
+        .unwrap_err();
+    assert!(err.starts_with("Scan database:"), "{err}");
+}
+
+/// Note OE1: the Wet box takes typed text when it is left, and not when Esc left it.
+#[test]
+fn a_typed_wet_amount_is_taken_on_enter_and_dropped_on_escape() {
+    use eframe::egui::{self, accesskit::Role};
+    for (end, wet) in [(egui::Key::Enter, 0.5), (egui::Key::Escape, 0.0)] {
+        let mut h = harness(model());
+        h.run();
+        // The sliders' value boxes, in block order.
+        h.query_all_by_role(Role::SpinButton)
+            .next()
+            .expect("the number box")
+            .focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text("0.5".into()));
+        h.run_steps(1);
+        h.key_press(end);
+        h.run_steps(4);
+        let got = h.state().skin_entry(4).map_or(0.0, |e| e.preview.wet);
+        assert_eq!(got, wet, "{end:?}");
+    }
+}

@@ -752,6 +752,10 @@ pub struct MeshesModel {
     scan_rev: u64,
     /// H19: the store's presence answers for the simulation and the missing-file check (`pg_entries::Presence`).
     presence: pg_entries::Presence,
+    /// The MO2 look `load_closed` keeps while drafts wait, with the export folder and the target it was taken for.
+    mo2_kept: Option<(Option<PathBuf>, Option<ScanTarget>, nif_edit::Mo2Look)>,
+    #[cfg(feature = "test-hooks")]
+    mo2_reads: std::cell::Cell<usize>,
 }
 
 impl MeshesModel {
@@ -880,6 +884,9 @@ impl MeshesModel {
             mod_kinds: HashMap::new(),
             scan_rev: 0,
             presence: Default::default(),
+            mo2_kept: None,
+            #[cfg(feature = "test-hooks")]
+            mo2_reads: Default::default(),
         }
     }
 
@@ -949,9 +956,11 @@ impl MeshesModel {
     }
 
     fn read_profiles(&mut self) {
+        let mut unread = None;
         let profiles = match &self.target {
             Some(ScanTarget::Mo2 { root, profile }) => Instance::load(root, Some(profile))
                 .or_else(|_| Instance::load(root, None))
+                .map_err(|e| unread = Some((root.clone(), e.to_string())))
                 .ok()
                 .and_then(|i| std::fs::read_dir(i.profiles).ok())
                 .map(|rd| {
@@ -967,6 +976,9 @@ impl MeshesModel {
             _ => vec![],
         };
         self.profiles = profiles;
+        if let Some((root, why)) = unread {
+            self.instance_unreadable(&root, why);
+        }
     }
 
     /// What the scan reads, in words (the MO2… button's hover text).
@@ -986,6 +998,10 @@ impl MeshesModel {
             Ok(inst) => return self.use_instance(root, inst.profile),
             Err(e) => e.to_string(),
         };
+        self.instance_unreadable(&root, why);
+    }
+
+    fn instance_unreadable(&mut self, root: &Path, why: String) {
         let ini = root.join("ModOrganizer.ini").is_file();
         let root = root.display().to_string();
         let text = match ini {
@@ -1109,6 +1125,11 @@ impl MeshesModel {
         let source = match &self.target {
             None => {
                 self.error = Some("Choose an MO2 instance or a folder first.".into());
+                return;
+            }
+            // The scan refuses it too, but `finished` cannot tell that from a failed scan and would distrust the store.
+            Some(ScanTarget::Folder(f)) if !f.is_dir() => {
+                self.error = Some(format!("Scan failed: {} is not there", f.display()));
                 return;
             }
             Some(ScanTarget::Folder(f)) => Source::Folder(f.clone()),

@@ -416,7 +416,7 @@ pub(super) struct ClosedEdit {
 
 /// `MeshesModel::mo2_look`: the scanned MO2 instance (None: a plain folder is scanned), and whether its modlist names the
 /// export mod.
-struct Mo2Look {
+pub(super) struct Mo2Look {
     instance: Option<Option<Instance>>,
     listed: std::cell::OnceCell<bool>,
 }
@@ -4278,6 +4278,7 @@ impl MeshesModel {
     /// each draft is read again (`load_closed`). A session still pending for a reason no badge knows (its exported file
     /// or its source changed) stays; one with no draft here any more goes. `bad`: the drafts that do not read.
     fn sync_closed(&mut self, bad: Vec<String>) {
+        self.mo2_kept = None; // the modlist may have changed with what made it run
         let open = self.edit.as_ref().map(|e| badge_key(&e.data_path));
         let waits =
             |b: Option<&DocBadge>| matches!(b, Some(DocBadge::Pending | DocBadge::Conflict));
@@ -4314,7 +4315,10 @@ impl MeshesModel {
         }
         let start = Instant::now();
         let (edit_mod, project) = (self.edit_mod(), self.project_root.clone());
-        let mo2 = self.mo2_look();
+        let mo2 = match self.mo2_kept.take() {
+            Some((m, t, look)) if m == edit_mod && t == self.target => look,
+            _ => self.mo2_look(),
+        };
         loop {
             let next = self.closed.iter().find(|(_, c)| c.stale);
             let Some(key) = next.map(|(key, _)| key.clone()) else {
@@ -4360,7 +4364,28 @@ impl MeshesModel {
                 break;
             }
         }
+        let waiting = self.closed_loading();
+        self.mo2_kept = waiting.then(|| (edit_mod, self.target.clone(), mo2));
         true
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn mo2_reads_for_test(&self) -> usize {
+        self.mo2_reads.get()
+    }
+
+    /// Marks the drafts of `paths` as waiting to be read.
+    #[cfg(feature = "test-hooks")]
+    pub fn stale_drafts_for_test(&mut self, paths: &[&str]) {
+        for p in paths {
+            self.closed.entry(badge_key(p)).or_default().stale = true;
+        }
+    }
+
+    /// Reads one waiting draft, as a frame whose time is used up does.
+    #[cfg(feature = "test-hooks")]
+    pub fn read_a_draft_for_test(&mut self) {
+        self.load_closed(Some(Duration::ZERO), true);
     }
 
     /// Note KG: every closed edit as its draft is on disk now, before Review opens or an export writes.
@@ -5420,6 +5445,8 @@ impl MeshesModel {
 
     /// The MO2 instance that is scanned; read once for many NIFs.
     fn mo2_look(&self) -> Mo2Look {
+        #[cfg(feature = "test-hooks")]
+        self.mo2_reads.set(self.mo2_reads.get() + 1);
         let instance = match &self.target {
             Some(ScanTarget::Mo2 { root, profile }) => {
                 Some(Instance::load(root, Some(profile)).ok())
@@ -5437,9 +5464,12 @@ impl MeshesModel {
         if e.edit_mod.as_os_str().is_empty() {
             return None;
         }
+        let Some(inst) = inst else {
+            return Some(Placement::Unread);
+        };
         // Only a folder directly in the instance's `mods` is an MO2 mod (Note CI29); its folder name is the mod name.
-        let name = match (e.edit_mod.parent(), e.edit_mod.file_name(), inst) {
-            (Some(parent), Some(name), Some(i)) if same_dir(parent, &i.mods) => {
+        let name = match (e.edit_mod.parent(), e.edit_mod.file_name()) {
+            (Some(parent), Some(name)) if same_dir(parent, &inst.mods) => {
                 name.to_string_lossy().into_owned()
             }
             _ => return Some(Placement::NotInMo2),
@@ -5450,9 +5480,8 @@ impl MeshesModel {
         }
         // Every NIF of one export goes to the one mod.
         let listed = mo2.listed.get_or_init(|| {
-            let origins = inst.as_ref();
-            origins
-                .and_then(|i| modscan::mo2::loose_origins(i).ok())
+            modscan::mo2::loose_origins(inst)
+                .ok()
                 .is_some_and(|(on, missing)| {
                     on.iter().any(|o| o.name.eq_ignore_ascii_case(&name))
                         || missing.iter().any(|n| n.eq_ignore_ascii_case(&name))

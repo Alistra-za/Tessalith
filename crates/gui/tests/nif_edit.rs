@@ -24471,3 +24471,60 @@ fn a_draft_link_into_the_target_mod_refuses_the_nif_export() {
         );
     }
 }
+
+// ---- NB-7 ----
+
+/// An MO2 instance that no longer loads is said so, not taken for an export folder outside MO2.
+#[test]
+fn a_placement_with_an_instance_that_cannot_be_read_says_so() {
+    let (d, mut m) = session_into("+PGP\n+A\n+MyOut\n", |r| r.join(r"mods\MyOut"));
+    m.open_edit();
+    std::fs::remove_file(d.path().join("ModOrganizer.ini")).unwrap();
+    m.set_nif_export_root(Some(d.path().join(r"mods\Other")));
+    let p = m.edit.as_ref().unwrap().placement.clone().unwrap();
+    assert_eq!(
+        p.text("Other"),
+        "The MO2 instance could not be read: load order not checked."
+    );
+}
+
+/// Drafts of closed edits read over several frames load the MO2 instance once, and again after a sync.
+#[test]
+fn drafts_read_over_several_frames_load_the_instance_once() {
+    let d = files_with(false, "+A\n");
+    let mut m = MeshesModel::empty();
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    m.stale_drafts_for_test(&["meshes/a.nif", "meshes/b.nif", "meshes/c.nif"]);
+    let before = m.mo2_reads_for_test();
+    for _ in 0..3 {
+        m.read_a_draft_for_test();
+    }
+    assert_eq!(m.mo2_reads_for_test() - before, 1);
+    m.stale_drafts_for_test(&["meshes/d.nif", "meshes/e.nif"]);
+    m.read_a_draft_for_test();
+    assert_eq!(
+        m.mo2_reads_for_test() - before,
+        2,
+        "nothing was left waiting"
+    );
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    m.stale_drafts_for_test(&["meshes/f.nif", "meshes/g.nif"]);
+    m.read_a_draft_for_test();
+    assert_eq!(
+        m.mo2_reads_for_test() - before,
+        3,
+        "a sync dropped the kept one"
+    );
+}
+
+/// Note OE1: the Speed box takes typed text when it is left, and not when Esc left it.
+#[test]
+fn a_typed_speed_is_taken_on_enter_and_dropped_on_escape() {
+    for (end, rate) in [(egui::Key::Enter, 2.0), (egui::Key::Escape, 1.0)] {
+        let (_d, m, _cmds) = playing_session();
+        let mut h = view(m);
+        h.run_steps(2);
+        type_over(&mut h, "Speed", "2", end);
+        assert_eq!(h.state().v3.clock.unwrap().rate, rate, "{end:?}");
+    }
+}

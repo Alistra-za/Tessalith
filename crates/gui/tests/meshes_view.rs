@@ -274,9 +274,9 @@ fn mo2_first_run_dialog_saves_the_answer() {
     h.get_by_label("Choose instance…");
     h.get_by_label("Open a folder instead");
     // egui hit-tests against the previous frame: let the pointer settle on the button first (as in ui_smoke.rs).
-    h.get_by_label("Use").hover();
+    h.get_by_label("Use this instance").hover();
     h.run();
-    h.get_by_label("Use").click();
+    h.get_by_label("Use this instance").click();
     h.run();
     let m = h.state_mut();
     assert!(m.dialog.is_none());
@@ -3933,4 +3933,51 @@ fn the_shape_cards_are_readable_in_both_themes() {
         h.run_steps(4);
         support::readable::assert_readable(&h, 20, &format!("{theme:?}, the other pointed at"));
     }
+}
+
+/// A folder that is not there is refused before the scan starts, so the scan on hand stays readable.
+#[test]
+fn a_folder_that_is_not_there_leaves_the_scan_on_hand_readable() {
+    let (d, mut m) = scanned();
+    let rock = m.nif_at(0).0.copy_id;
+    m.use_folder(d.path().join("gone"));
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    wait(&mut m);
+    let error = m.error.clone().unwrap_or_default();
+    assert!(error.contains("gone is not there"), "{error}");
+    m.select_nif(rock);
+    assert_eq!(m.selected_nif, Some(rock));
+}
+
+/// An instance that was moved or removed says why its profile list is empty, also when the view is first opened.
+#[test]
+fn an_instance_that_is_gone_says_why_its_profiles_are_empty() {
+    let d = tempfile::tempdir().unwrap();
+    let gone = d.path().join("moved");
+    let mut m = scan_model(d.path().join("scan.db"));
+    m.use_instance(gone.clone(), "Default".into());
+    let used = m.error.take().unwrap_or_default();
+    assert!(used.contains(&gone.display().to_string()), "{used}");
+    m.activate_with(None);
+    let opened = m.error.clone().unwrap_or_default();
+    assert!(opened.contains("ModOrganizer.ini"), "{opened}");
+    assert!(m.profiles().is_empty());
+}
+
+/// Esc closes the first-run question without an answer; its buttons are the shared dialog frame's.
+#[test]
+fn esc_closes_the_mo2_question() {
+    let mut m = MeshesModel::empty();
+    m.activate_with(Some((PathBuf::from("C:\\MO2\\Acherus"), "Nexus".into())));
+    let mut h = harness(m);
+    h.run();
+    h.run();
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    let m = h.state_mut();
+    assert!(m.dialog.is_none());
+    assert!(m.target.is_none());
+    assert!(m.take_settings().is_none());
 }
