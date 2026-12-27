@@ -9,12 +9,16 @@
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
 - Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
 - Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: the mod scan missed a mod or plugin whose name has a curly quote, a dash or the euro sign when Mod Organizer's text file is not UTF-8.
 - Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
+- Fixed: after a mod scan in one Tessalith window, the PBR cards of a second one, and its notes about files at a linked path, could keep the answers from before.
+- Fixed: the **Browse** filter of a texture slot and of the skin card found no scanned texture for two words such as `body rfaos`. It now matches each word, in any order.
 - Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
 - Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
 - Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
 - Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
 - Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the window could freeze for a second or more for each PBR set while it looked up which meshes use its textures.
 - Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
 - Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.

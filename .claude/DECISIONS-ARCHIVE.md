@@ -442,6 +442,10 @@ ARCHIVED (wording before the edit; superseded in part by Note RL, 2026-12-25)
 ARCHIVED (wording before the edit, 2026-12-26)
 - **FM23 The Also export writes no zip, sums file or conversion report; Krita and OpenRaster files are not read (plan task 12, controller rulings).** An Also export writes the PBR, Vanilla and CM folders and nothing beside them. Gone: `[export] zip`, `engine::zip`, `also::report`, `AlsoSummary::{report, zips, zip_failed, report_failed}`, `AlsoSpec::inner_layer_sets`, the Review checkbox "Also write a zip of each folder" with its Blockers row, `AppModel::set_zip_limits`, and the codes `ALSO-ZIP-FAILED` and `ALSO-REPORT-FAILED`. The key and both codes are skipped in a file with a warning (PV1); `zip` needs no choice (PV2). The `start_also` / `finish_also` split and the GUI hand-off stay: `finish_also(run, extra, cancel)` walks each folder that ran and notes every file this run did not write (`NOT_WRITTEN`, CN94; ruling P12), the `extra` files counting as written; an export that a cancel or an engine error stopped, a cancel during the walk included, notes none (PX9). `derive_error` and the skipped-set `SetNote`s (`skipped_sets`) moved from `report.rs` to `also/mod.rs`. The CLI prints `AlsoSummary::notes` and `AlsoSummary::sets` after an Also export as plain lines on stderr, one per note ("not written by this export", "not derived: N maps undecided"), where the GUI lists them in its export notes. The `_sdc/also.json` record is gone with `OwnedFiles`, `OwnedWriteError`, the code `ALSO-OWNED-UNREADABLE` and the Problems row and button **Reset also.json**; an `also.json` a 1.x export left is never read, rewritten or deleted. `.kra` and `.ora` stay discovered as inputs and are `IN-DECODE` with "Krita and OpenRaster files are not read; export the image as PNG" from `load_image`, `load_image_meta` and `image_size`; `engine::archive` and its inflation caps go, and `flate2` is a dev-dependency of the engine (a test fixture). No encoded byte changes, and `identity.json` is untouched.
 
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+  - **The feature.** `sdc-gui` has a `test-hooks` feature, off by default; it also turns on the `render3d`, `modscan` and `pgpsim` hooks (Note GJ2). Its own dev-dependency (`sdc-gui = { path = ".", features = ["test-hooks"] }`, the engine's pattern, Note K) turns it on for `cargo test` and `--all-targets`; `cargo build --release` never enables it (resolver 2). `#[doc(hidden)]` is not used in `crates/gui/src`.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -1356,6 +1360,18 @@ ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RT1, 2026-12-26)
 - Save, header Export, Review's Export and the centre tab strip (Note HS9) blur a focused text field on press so it commits and the release clicks; when that commit starts a plan or changes the NIF edit, Review's Export writes nothing and needs a second press (NW8, IV1). A NIF edit changed after the press, while the textures export, is skipped with a message (IV2). Ctrl+S in a text field ends the edit and saves next frame. [FC8, FC14]
 
+ARCHIVED (wording before the removal; the method had no caller and was taken out, 2026-12-27)
+- `Store::nifs_using_canonical_texture(slot, path, limit)` returns the same `MatchRow`s as `nifs_using_texture` for every raw spelling of one canonical texture path, through the `path.p = ?` index (a test pins the plan). It is a method, not a new `TexKey` variant, because the GUI matches `TexKey` exhaustively. [CK, CK1, CK2]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- MO2 text files are read per line: a UTF-8 BOM is dropped, a valid UTF-8 line stays, any other line decodes as Latin-1. [DA1, CV25]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- OPEN (NIF team): non-UTF-8 lines decode as Latin-1, so an ANSI en dash or curly quote (0x80-0x9F) in a mod or plugin name becomes a control character; the `shortcut:` in `modscan/src/lib.rs` and `qtini.rs` asks for a Windows-1252 table. [GJ9]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- Test-only hooks sit behind each crate's `test-hooks` feature (off by default, on through the crate's own dev-dependency, never in release); `sdc-gui`'s also forwards render3d, modscan, pgpsim and encoders-sys `test-hooks`; `engine`'s forwards encoders-sys's, which caps the ISPC path at AVX2; render3d's hooks are `#[doc(hidden)]`. [K, FM27, GJ2, HZ3]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -1599,6 +1615,10 @@ ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
 - **IB1 The GUI has no UV coverage checker; `CHK-UV-GUTTER` is removed.** Gone: the preview's "UV coverage" toggle and its overlay (so the whole preview overlay module, `ViewState::overlay` and the overlay worker message), "Check all UV coverage" and "Stop checking UV coverage", the Advanced → Checks "UV coverage" box (three boxes remain), the Problems row, `Check::Uv`, the UV worker messages and `v2_jobs_pending` (the overlay and UV reads were its only jobs), the `uv_reads_on_this_thread` test hook and the `code_text` entry. `ChecksSettings` has no `uv`; an old `[checks] uv` in `gui.toml` loads without a message and is dropped on the next save. `Code::parse` returns `None` for `CHK-UV-GUTTER`, and `migrate::REMOVED` has an `allow` row, so an `allow` list, `--allow` or `--set` that names it is refused with "removed in 3.0" and a hint to use `sdc uv`. The schemas lose the string. This supersedes the UV items of Note CL (CL28's UV use, CL30 to CL34, CL39 and CL44; the frozen 1.x file is unchanged).
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+- **IB7 modscan gained two read-only queries and a default-path function for `sdc uv`.** `Store::used_texture_paths()` lists the texture paths for which `winning_shapes_of_texture` finds a shape (one shared query body, so the list never names a texture the lookup cannot find); `Store::winning_shapes_of_texture(norm)` returns (copy to read, NIF path, block) for the game-winning copies (a derived winner on its source copy, as `nifs_using_canonical_texture` does) whose shape uses the texture in any lighting slot or as an effect source (slot 0, not the greyscale slot). The pattern is matched against the first list in the CLI, so no new index is needed. Test: `crates/modscan/tests/uv_queries.rs`.
 
 ## Note HY — bcenc, rgbcx's block encoders in Rust (main team, 2026-11-13)
 
@@ -4263,3 +4283,9 @@ The owner asked for collision making and approved the plans. The details are age
 
 ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
 - **KF4 A colour's three numbers** go on a line of their own when the panel has no room for three of five decimals beside the swatch. The visible width alone decides, and the line never wraps by itself, so a drag that changes a number's length never moves the box under the pointer.
+
+## Note IU - The GUI reads scan.db through typed queries (NIF team, 2026-12-12)
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+- **IU2 `Store::conn()` is for tests and fixtures.** Its doc says product code reads through the typed queries; `git grep -n "conn()" crates/gui/src crates/cli/src crates/engine/src` lists no production read. No GUI read carries a raw-SQL `shortcut:`; `scan_root`'s own `shortcut:` (an MO2 overwrite outside the instance, the file time) is about something else. `rusqlite` is a dev-dependency of `sdc-gui` (test fixtures).
