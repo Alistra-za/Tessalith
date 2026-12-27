@@ -1451,3 +1451,42 @@ fn a_failed_recipe_counts_with_its_set_not_with_its_first_source() {
     support::idle(&mut m);
     assert!(!failed(&m), "{:?}", problems(&m));
 }
+
+/// I4: the engine reads a kept DDS's type from its game path, which a project opened at `textures/pbr` leaves out of the
+/// item's key.
+#[test]
+fn a_kept_dds_under_a_pbr_root_is_judged_by_its_game_path() {
+    use sdc_gui::model::nav::SlotTarget;
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures/pbr");
+    let kept = root.join("a/wall_g.dds");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let level = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
+    let dds = sdc_gui::model::set_preview::uncompressed_dds(&[level], false, false).unwrap();
+    std::fs::write(kept, dds).unwrap();
+    for f in ["a/wall.png", "b/wall_g.png"] {
+        support::flat(&root.join(f));
+    }
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"b/wall_g.png\"]\nsubtype = \"glow\"\n",
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    support::idle(&mut m);
+    accept_drop(&mut m, "b/wall_g.png", "a/wall", DropChoice::Move).unwrap();
+    support::idle(&mut m);
+    m.set_shader("a/wall", Some(engine::shader::Shader::Pbr));
+    support::idle(&mut m);
+    let rows = problems(&m);
+    let row = rows
+        .iter()
+        .find(|p| p.code == Some(Code::ShaderExtraMap) && p.text.contains("wall_g"))
+        .unwrap_or_else(|| panic!("premise: {rows:?}"));
+    assert_eq!(
+        row.target,
+        Some(SlotTarget::Item("b/wall_g.png".into())),
+        "{row:?}"
+    );
+}

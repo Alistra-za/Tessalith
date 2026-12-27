@@ -2109,7 +2109,7 @@ fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> 
                 let first = suggest(&SuggestContext {
                     target: m.target,
                     suffix: suffix.as_deref(),
-                    game_path: &i.key,
+                    game_path: i.game_path.as_deref().unwrap_or(&i.key),
                     set_suffixes: &set_suffixes,
                     alpha: engine::presets::AlphaContent::None,
                     is_float: false,
