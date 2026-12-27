@@ -843,6 +843,7 @@ fn the_export_folder_is_looked_at_on_a_thread_once_for_each_path() {
     }
     assert!(m.open_export_folder().is_err() && m.take_shell().is_empty());
     assert_eq!(m.folder_looks.borrow().looks, 1, "one look is out");
+    assert!(m.request_close(), "a look that is out holds no close");
     release.send(()).unwrap();
     m.folder_looks.borrow_mut().settle();
     assert!(m.export_folder_state(&ctx).folder.is_ok());
