@@ -11,6 +11,7 @@
 - The 3D view no longer shows shapes that the mesh file hides (the *Hidden* flag), as in game. A note names them.
 - Fixed: the 3D view showed nothing of a few skinned meshes from mods, which keep an empty copy of their vertices beside the real ones.
 - Fixed: the 3D view left out heads and eyes with the TruePBR flag, and skinned meshes with the *Projected UV* flag.
+- Fixed: the 3D view left out most leaves of trees and bushes that sway in the wind (the *Tree Anim* flag).
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
 - The 3D view shows Community Shaders' Subsurface Scattering on skin.
@@ -246,6 +247,15 @@
 - Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.
 - Fixed: in a set without a diffuse that has an old `output_name`, a packed file went to another folder than without the name when one of its maps came from another folder.
 - Fixed: **Duplicate the source for this set** could give the copy a name that `sdc.toml` or `sdc-project.toml` already says something about. The copy then took over settings meant for another file, brought a file back that you had put in no set, or undid the name of a renamed set. It now gets the next free number.
+- Fixed: a folder named `Sky` or `Interface` above `textures` (a mod folder, say) took the mipmaps from every texture in it. Those files are written again, with mipmaps.
+- Fixed: a JPEG or TIFF with an orientation tag, for example a phone photo, came out sideways or mirrored. It is now turned as the tag says, and the size follows. Outputs of such files are written again.
+- Fixed: a TIFF with premultiplied (associated) alpha was read as straight alpha, so soft edges came out dark. Outputs of such files are written again.
+- Fixed: an alpha made by `channels.swizzle` was dropped without a word on a source with no alpha, for example `rgb0` on a normal map, which then had full specular. The new warning `LOSS-ALPHA-SWIZZLE` says so; the files are written as before.
+- Fixed: a texture under a second `textures` folder (`textures\mod\textures\a`) took the edge setting of the meshes that use `textures\a`. Where that changes the setting, the file is written again.
+- Fixed: the published schemas of the manifest and of `--json` events now describe `edge_evidence`, which the profile of a texture with a mesh edge hint has; such a line did not validate.
+- Fixed: moving a set that is in a group, but is not its first, to a place outside the group (by dragging or **Move to**) took the whole group there, or left the set at the group's end. Such a move now does nothing; **Move to group** takes a set out.
+- Fixed: in the input name box, a slow or slightly moved press on a suggestion did nothing you could see, but a later Enter, Esc or click elsewhere then renamed the set to that suggestion.
+- Fixed: closing the window dropped a preset you hadn't saved, without a word. Tessalith now asks.
 - Fixed: in the set editor, a pick of **Format**, of a channel's **Source** or of **Enable parallax** made right after another change could be ignored, so a change back was lost. They now wait until that change is planned. A fill number typed at such a moment is kept.
 - Fixed: a number typed into the **Threshold** slider's box, or into the box of **Strength** under **Keep metal brightness**, was saved digit by digit, each digit with its own Undo step. It is now one change, made when you leave the box.
 - Fixed: Esc in a number box, such as a fill or **Bake limit**, saved the typed number. It now keeps the old one.
@@ -257,6 +267,12 @@
 - Fixed: a long output path without spaces made the set editor wider than its column. It is now cut, with the whole path on hover.
 - Fixed: the window was slow with hundreds of textures in one set, and Review with many undecided textures.
 - Fixed: a screen reader called the reset buttons of **Format** and **Texture type** only "↺". They now have names.
+- Fixed: `sdc inspect --json` and `--verbose` showed a temporary folder, and with it your user name, in the reason for two files writing one output.
+- Fixed: `sdc inspect --verbose` on a folder without images did not name the entries it could not read.
+- Fixed: `sdc dilate` ended with exit 1 when one image was named or found by two paths, although everything was written. It now takes each image once.
+- Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
+- Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
+- Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
 
 ## 3.6.0
 

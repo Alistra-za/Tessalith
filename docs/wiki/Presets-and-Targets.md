@@ -44,7 +44,7 @@ The preset is chosen from the first of these that is set:
 
 The first **Preset** row shows the target default once, for example **cs-quality · default**. Pick it to clear the project's override. <!-- D:JY16 -->
 
-Every built-in preset inherits the `interface` and `sky` mip exclusions: any file under an `interface` or `sky` folder gets `mips.levels = "none"`.
+Every built-in preset inherits the `interface` and `sky` mip exclusions: any file under an `interface` or `sky` folder of its path in the game gets `mips.levels = "none"`; a folder of that name above `textures` does not count.
 
 ## Making your own preset in the GUI
 

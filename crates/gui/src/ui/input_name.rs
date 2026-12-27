@@ -538,11 +538,13 @@ pub fn picker(
             }
         }
         if live.pressed.is_some() && ui.input(|i| i.pointer.any_released()) {
-            let at = ui.input(|i| i.pointer.interact_pos());
+            // Only a press egui counts as a click takes the box's focus (Note RN2); a pick kept from any other release
+            // would be committed by whatever takes the focus later.
+            let (at, click) = ui.input(|i| (i.pointer.interact_pos(), i.pointer.any_click()));
             live.clicked = live
                 .pressed
                 .take()
-                .filter(|(_, r)| at.is_some_and(|p| r.contains(p)))
+                .filter(|(_, r)| click && at.is_some_and(|p| r.contains(p)))
                 .map(|(s, _)| s);
         }
         if shown {

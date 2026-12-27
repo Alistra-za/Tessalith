@@ -94,7 +94,8 @@ pub fn row_class(code: Code) -> RowClass {
         DimNpot | EncWeightsIgnored | EncBc1WeightsIgnored | PackDefaulted | PackUnusedInput
         | ShaderExtraMap => Note,
         ChkGreenGuess | DeriveNifSuggest => Problem,
-        LossClampHdr
+        LossAlphaSwizzle
+        | LossClampHdr
         | LossReencode
         | ChanNotGray
         | ChanNormalLength

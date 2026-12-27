@@ -70,6 +70,7 @@ impl Code {
             LossAlphaData => {
                 "This alpha channel carries data the format would drop — choose what it means"
             }
+            LossAlphaSwizzle => "The alpha your channel remap makes is not written — set Alpha to Data to keep it",
             LossClampHdr => "Some values are brighter than this format can hold — pick an HDR format or accept the clipping",
             LossReencode => "This DDS would be decoded and encoded again, losing quality — keep its format or use the original image",
             ChanNotGray => "This map should be grey but has colour — replace the file or convert it to grey",
@@ -162,6 +163,7 @@ impl Code {
 
 codes! {
     LossAlphaData = "LOSS-ALPHA-DATA" => Blocking,
+    LossAlphaSwizzle = "LOSS-ALPHA-SWIZZLE" => Warning,
     LossClampHdr = "LOSS-CLAMP-HDR" => Warning,
     LossReencode = "LOSS-REENCODE" => Warning,
     ChanNotGray = "CHAN-NOT-GRAY" => Warning,
@@ -387,7 +389,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 106);
+        assert_eq!(Code::ALL.len(), 107);
         assert_eq!(Code::parse("CFG-SKIPPED"), Some(Code::CfgSkipped));
         assert_eq!(Code::CfgSkipped.severity(), Severity::Warning);
         assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);

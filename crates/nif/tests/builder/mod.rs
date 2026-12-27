@@ -3,6 +3,7 @@
     dead_code,
     reason = "not every test binary that includes this file uses every helper"
 )]
+pub mod hkx;
 pub mod scenes;
 pub struct Nif {
     pub bsver: u32,

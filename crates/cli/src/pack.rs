@@ -1,6 +1,7 @@
 //! `sdc pack`: puts the `.dds` files under `textures\` of a folder into Skyrim SE BSAs (Note IK).
 use crate::args::PackArgs;
 use crate::cancel::{install, FILES_NOTE};
+use crate::summary::plural;
 use engine::api::{CancelToken, EngineError};
 use std::fmt::Write as _;
 use std::io::IsTerminal;
@@ -146,10 +147,10 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     };
     for ar in &rep.archives {
         out!(
-            "{}  {}  {} files",
+            "{}  {}  {}",
             ar.file_name,
             vfs::human(ar.bytes),
-            ar.files
+            plural(ar.files, "file")
         );
     }
     for p in &rep.plugins {
@@ -158,7 +159,7 @@ pub fn run(a: PackArgs) -> Result<i32, EngineError> {
     for r in &rep.removed {
         out!("removed {r}");
     }
-    out!("loose: {} files", rep.loose.len());
+    out!("loose: {}", plural(rep.loose.len(), "file"));
     for l in &rep.loose {
         out!("  {} ({})", l.rel.display(), l.reason);
     }

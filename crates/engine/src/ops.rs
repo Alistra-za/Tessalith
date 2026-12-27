@@ -162,6 +162,17 @@ fn swizzle(px: [f32; 4], s: &str) -> [f32; 4] {
     out
 }
 
+/// What [`sanitize_non_finite`] writes for the non-finite sample `v`; `half` for a colour lane of a half-float domain.
+pub(crate) fn replacement(v: f32, half: bool) -> f32 {
+    if v.is_nan() || v == f32::NEG_INFINITY {
+        0.0
+    } else if half {
+        65504.0
+    } else {
+        1.0
+    }
+}
+
 /// Replace NaN and infinite samples so they cannot poison the mip accumulation; returns how many were
 /// replaced. NaN and -inf become 0 (for vector channels that decodes to -1, the most negative
 /// component), +inf becomes 65504 in the two half-float domains and 1 otherwise. Alpha: NaN and -inf become 0,
@@ -173,13 +184,7 @@ pub(crate) fn sanitize_non_finite(img: &mut Rgba32F, hdr: bool, alpha_present: b
             if v.is_finite() || (c == 3 && !alpha_present) {
                 continue;
             }
-            *v = if v.is_nan() || *v == f32::NEG_INFINITY {
-                0.0
-            } else if hdr && c < 3 {
-                65504.0
-            } else {
-                1.0
-            };
+            *v = replacement(*v, hdr && c < 3);
             replaced += 1;
         }
     }
@@ -383,6 +388,7 @@ pub(crate) mod tests {
             has_alpha: false,
             is_float: true,
             stored_half: false,
+            reread: false,
         };
         assert_eq!(SourceTransfer::of(&info), SourceTransfer::Linear);
     }

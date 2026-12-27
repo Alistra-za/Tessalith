@@ -442,6 +442,9 @@ impl BranchFacts<'_> {
     }
 }
 
+/// A draft's loaded id and table: what tells one unsaved draft from another.
+pub(crate) type DraftContent = (Option<String>, toml::Table);
+
 /// The preset being shown.
 pub struct Draft {
     pub table: toml::Table,
@@ -1233,6 +1236,12 @@ impl PresetsModel {
     pub fn dirty(&self) -> bool {
         let unsaved = |d: &Draft| d.orig.is_none() && !d.read_only;
         self.edited() || self.draft.as_ref().is_some_and(unsaved)
+    }
+
+    /// What a close would lose: the content of a `dirty` draft.
+    pub(super) fn unsaved_content(&self) -> Option<DraftContent> {
+        let d = self.draft.as_ref().filter(|_| self.dirty())?;
+        Some((d.orig.clone(), d.table.clone()))
     }
 
     /// The draft's aliases `(alias, canonical)` whose canonical suffix can name `st`.

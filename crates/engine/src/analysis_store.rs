@@ -29,7 +29,9 @@ const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 /// 7: +inf alpha no longer counts as opaque (Note NW3), so a cached `Constant255` for such a source is read again.
 /// 8: the thumbnail is stored as BC7 blocks, not RGBA8 (Note NW16); a raw 2x2 RGBA8 thumbnail written under 7 has one
 /// block's length.
-pub const ANALYSIS_VERSION: u32 = 8;
+/// 9: an orientation tag turns a JPEG or TIFF, a TIFF's associated alpha is divided out, and `SourceInfo::reread` says
+/// so (Note SD2), and `Analysis::cross_min` (Note SD4); an entry written under 8 holds the facts of the file read plainly.
+pub const ANALYSIS_VERSION: u32 = 9;
 
 const EXT: &str = "ent";
 
@@ -351,6 +353,7 @@ mod tests {
             has_alpha: true,
             is_float: false,
             stored_half: false,
+            reread: false,
         };
         (
             analyse(&Rgba32F::new(2, 2, [0.5, 0.25, 1.0, 1.0]), &info),

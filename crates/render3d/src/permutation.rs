@@ -69,6 +69,10 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
                 ))
         }));
     }
+    // Note OB: Tree_Anim makes a default shape a tree (technique TreeAnim). Its vertex alpha is the wind's strength.
+    if m.shader_type == 0 && bit(m.slsf2, 29) {
+        out.push("TREE_ANIM");
+    }
     if m.skinned {
         out.push("SKINNED");
     }

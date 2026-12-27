@@ -262,8 +262,13 @@ pub fn partial_profile_schema(gen: &mut schemars::SchemaGenerator) -> schemars::
         {
             props.remove("resize_reference");
             props.remove("format_requested");
+            props.remove("edge_evidence");
+            props.remove("source_reread");
         }
     }
+    // Only `edge_evidence` referred to it.
+    defs.remove("EdgeEvidence");
+    defs.remove("PartialEdgeEvidence");
     // Note LR: a settings table may write the channel guard's A as `encoder.channel_guard.a`; the loader moves it to
     // `alpha.exact_opaque` (`overrides::alias_channel_guard_a`), so a profile has no `a`.
     if let Some(Value::Object(props)) = defs

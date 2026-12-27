@@ -176,6 +176,7 @@ fn fills_and_reports_pin_first_match_order() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let plan: FillPlan = plan_fills(
         &ctx,
@@ -347,6 +348,7 @@ fn reports_sort_by_file_name_and_keep_member_order_for_equal_names() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let plan = FillPlan {
         candidates: vec![],
