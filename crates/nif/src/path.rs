@@ -59,8 +59,13 @@ fn rebase(s: &str, root: &str) -> (bool, String) {
     }
 }
 
+/// A texture path as a NIF or plugin holds it, in bytes. Text that is already decoded goes to [`canon_texture_str`].
 pub fn canon_texture(raw: &[u8]) -> TexPath {
-    let raw_s = lossy(raw);
+    canon_texture_str(&lossy(raw))
+}
+
+pub fn canon_texture_str(raw: &str) -> TexPath {
+    let raw_s = raw.to_string();
     let mut flags = PathFlags::default();
     let mut s = slashes_lower(&raw_s);
     if s.is_empty() {
