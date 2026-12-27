@@ -1508,8 +1508,8 @@ fn a_quoted_key_no_reader_takes_is_left_alone() {
     let again = SetsDoc::open(d.path());
     let e = again.entries()[0].clone();
     assert_eq!(e.skin["Roughness"], json!(0.7), "{}", again.text());
-    let glint = &e.cs_txst.unwrap().values["glintParameters.enabled"];
-    assert_eq!(*glint, json!(true), "{}", again.text());
+    let glint = &e.cs_txst.unwrap().values["glintParameters"];
+    assert_eq!(glint["enabled"], json!(true), "{}", again.text());
     for kept in [
         "\"skin.Roughness\" = 0.2",
         "\"glintParameters.enabled\" = false # mine",
