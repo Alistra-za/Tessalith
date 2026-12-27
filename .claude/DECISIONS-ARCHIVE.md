@@ -3331,6 +3331,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PB, 2026-12-16)
 ARCHIVED (wording before the edit; superseded in part by Note KK, 2026-12-25)
 - **IP5 Tessalith's own 3D preview rebuilds Z itself (agent ruling; PB8).** The pinned CS shaders (Note GT) predate PR 3385 and read the stored blue, so the set preview serves a two-channel normal with its blue rebuilt, as the 2D preview does. Known limit: it is rebuilt per texel before filtering, from 8-bit codes; the game rebuilds after filtering. The rebuild goes once the pinned shaders do it.
 
+ARCHIVED (wording before the edit; superseded in part by Note SG, 2026-12-26)
+- **IP3 Presets and versions.** The built-in presets keep BC7 for `pbr_normal`: they switch to BC5 only when the CS `dev` build reaches a CS release (backlog row `cs-bc5-normals`; owner, 2026-12-07), and no new warning code says which CS reads it (owner); the wiki's Texture Types page does. `encode_version(PbrNormal)` is `ENGINE_VERSION` (Note DM: its validation verdict changed); `LandscapeNormal`, `SkinRfaos` and `ComplexMaterial` keep `"3.2.0"` (`Normal`, `CoatNormal` and `Rmaos` moved to `ENGINE_VERSION` later in 3.5, NR11). No output byte, golden, identity pin or profile hash moved. `bumped(PbrNormal)` in `encode_versions.rs` is now true for the rest of 3.4, so `encode_inputs.json` and `profile_hashes.json` accept a `pbr_normal` change without a note; `identity.json` stays strict. NL admits BC7 cells only (`route_at` is `Std` for any other format), so a BC5 `pbr_normal` is no admitted cell. A texture's own pickers and `format_write_ok` leave BC5 out for a `pbr_normal` whose resolved `mips.normal_base` is `keep` (`Subtype::needs_unit_base`), because the error would lock the Normal base row (agent ruling); the current BC5 stays listed. Bulk, Copy settings and presets are batches and keep LA1's CFG-INVALID: they write BC5 and report what the write guard let through (`AppModel::batch_refused`), and a Copy of BC5 and Renormalize onto a Keep texture writes both.
+
 ## Note NP — 3.4.1 fixes: recovery discovery, borrowed BC5 normals, Copy's 1-bit alpha (main team, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note IR, 2026-12-09)
@@ -3962,6 +3965,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RU, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note PX25, 2026-12-25)
 - **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again. A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again (not in the export mode of `sdc export`: PX25). A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
+
 ## Note GV — v3 generate from normal removed (owner, 2026-11-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
@@ -4057,6 +4063,10 @@ Of PX27:
 
 ARCHIVED (wording before the edit; superseded in part by the last review of sdc export, 2026-12-26)
 - **PX53 No run writes to a DDS file it found as a source, whatever the overwrite answer** (main team, 2026-12-26). `engine::sources::Sources` holds the DDS files of a plan by the folder they really lie in, and refuses an output that leads to one through a junction, a linked folder or another spelling of its path. The plan asks, so a dry run lists the file as not made and names the source; the run asks again right before each publish: an encode (`process_file`), an Also copy (`do_copies`) and a borrowed copy (`pbr_export::copy_files`). The file counts as failed. A folder is resolved once for a plan and once for its run, and a project without DDS files costs nothing. The window's live plan does not ask, since it only looks (`plan_only`).
+
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **PX25 In export mode the project's own exports are never its sources, whatever `-o` says.** `BatchRequest::own_exports` names the saved export folder and the saved Also location (with no tick on, its three folders), and with a tick on also the location in use. The walk skips them and `discover::root_prefix` doesn't read them as layout, so `-o` gives the files of a run without it, in another place. A folder that is or holds the project counts for nothing.
+  - The window and `sdc convert` leave the list empty. So the window still reads a saved export folder in the project as source while another Also location is in use, and the saved Also folders in the project while no tick is on. An Also folder named `textures` in the project can still change the paths of the others there.
 
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 

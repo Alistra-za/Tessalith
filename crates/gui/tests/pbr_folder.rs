@@ -259,6 +259,9 @@ fn a_whole_path_keeps_the_set_at_the_old_place() {
 fn the_first_export_after_the_update_copies() {
     let d = tempfile::tempdir().unwrap();
     let mut m = gate(d.path(), "");
+    // A chosen format: by default the normal is BC5 only under `textures\pbr\` (Note SG), so a move would encode it.
+    m.set_field(&format!("{GATE}_n.png"), "format", json!("bc5"));
+    settle(&mut m);
     export_at_the_old_place(&mut m);
     let done = export(&mut m);
     assert_eq!((done.converted, done.copied), (2, 2));
@@ -677,6 +680,8 @@ fn the_old_vanilla_and_cm_files_are_copied_kept_and_listed() {
     let parts = &["", "_n", "_roughness", "_ao"];
     let mut m = cape_project(d.path(), &[(WALL, parts, "")]);
     m.set_also_tick(AlsoTarget::Cm, true);
+    // A chosen format, as in `the_first_export_after_the_update_copies` (Note SG).
+    m.set_field(&format!("{WALL}_n.png"), "format", json!("bc5"));
     m.set_json_value(WALL, "rename", Some(json!(r"old\b\wall")));
     idle_long(&mut m);
     export(&mut m);
@@ -954,6 +959,8 @@ fn a_project_opened_below_textures_lists_only_the_old_also_files() {
     }
     m.decide("iron_n.png", Answer::Green(GreenConvention::Directx));
     m.set_also_tick(AlsoTarget::Cm, true);
+    // A chosen format, as in `the_first_export_after_the_update_copies` (Note SG).
+    m.set_field("iron_n.png", "format", json!("bc5"));
     settle(&mut m);
     let notes = |m: &AppModel| -> Vec<String> {
         let all = m.export.notes.iter();

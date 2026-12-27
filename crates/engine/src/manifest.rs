@@ -118,6 +118,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
         // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
         // (Note NZ1).
+        // 3.7 moves its default format to BC5 (Note SG) and leaves this arm: no profile's bytes or verdict moved.
         Subtype::PbrNormal => "3.5.0",
     }
 }
@@ -811,11 +812,20 @@ impl Manifest {
             // On Windows the lock created the folder; elsewhere the lock is a no-op.
             #[cfg(not(windows))]
             std::fs::create_dir_all(self.dir())?;
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .read(true)
-                .append(true)
-                .open(&self.path)?;
+            let open = || {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .append(true)
+                    .open(&self.path)
+            };
+            let mut f = open()?;
+            // Note SK: a hard-linked copy of the export folder shares this file, and its records are not this folder's.
+            if crate::publish::link_count(&f)? > 1 {
+                drop(f);
+                self.unshare()?;
+                f = open()?;
+            }
             if f.metadata()?.len() > 0 {
                 let mut last = [0u8; 1];
                 f.seek(SeekFrom::End(-1))?;
@@ -834,12 +844,48 @@ impl Manifest {
         })
     }
 
+    /// Puts a copy of its own at the manifest's name; the file's other names keep the old bytes. Caller holds
+    /// [`with_locks`].
+    fn unshare(&self) -> io::Result<()> {
+        let mut f = std::fs::File::open(&self.path)?;
+        let stamp = SourceStamp::of_metadata(&f.metadata()?);
+        let mut bytes = vec![];
+        f.read_to_end(&mut bytes)?;
+        drop(f);
+        match stamp {
+            Some(stamp) if crate::publish::replace_if_unchanged(&self.path, &bytes, stamp)? => {
+                Ok(())
+            }
+            _ => Err(io::Error::other(
+                "manifest.jsonl is shared with another folder, and no copy of it could be put here",
+            )),
+        }
+    }
+
     /// The latest entry per output path, keyed by exact spelling for new records and lowercase for legacy records.
     /// Lines that are not a manifest record (torn, foreign, not UTF-8) are skipped. Records of a newer schema are kept (see
     /// [`ManifestEntry::is_newer_schema`]). A file past
     /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
         self.load_above(COMPACT_MIN_BYTES)
+    }
+
+    /// `Err`: no record could be appended here (the lock file's place holds a folder, or a file that can't be opened
+    /// for writing), so nothing must be published into this folder (Note SK2). Asked by what is about to publish and
+    /// by the list of it, never by a reader. It creates nothing, and a lock another process holds passes.
+    pub(crate) fn check_appendable(&self) -> io::Result<()> {
+        let lock = self.dir().join("manifest.lock");
+        let why = match std::fs::metadata(&lock) {
+            Ok(m) if m.is_dir() => "is a folder".to_string(),
+            // Without `create`: a look, which changes neither the file nor its date.
+            Ok(_) => match std::fs::OpenOptions::new().write(true).open(&lock) {
+                Err(e) if !crate::publish::sharing_violation(&e) => e.to_string(),
+                _ => return Ok(()),
+            },
+            Err(_) => return Ok(()),
+        };
+        let why = format!("{}: {why}; no record can be written", lock.display());
+        Err(io::Error::new(io::ErrorKind::InvalidInput, why))
     }
 
     /// [`Manifest::load`] with the compaction threshold as an argument, so a test needs no 32 MiB file.
@@ -1915,6 +1961,88 @@ mod tests {
         );
         assert!(std::fs::read(m.path()).unwrap() == bytes, "rewritten");
         assert_eq!(mtime(&m), t, "rewritten");
+    }
+
+    /// An export folder made as a hard-linked copy shares the manifest, and an append goes to this folder alone, one
+    /// line each, behind what was there byte for byte. The copy is put in place whole: at the swap the manifest reads.
+    #[test]
+    fn an_append_leaves_the_other_names_of_a_hard_linked_manifest_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(&d.path().join("this"));
+        m.append(&record("a.dds")).unwrap();
+        // A line an earlier writer left torn.
+        let mut before = std::fs::read(m.path()).unwrap();
+        before.extend_from_slice(b"{\"torn");
+        std::fs::write(m.path(), &before).unwrap();
+        let other = d.path().join("other.jsonl");
+        std::fs::hard_link(m.path(), &other).unwrap();
+        let swaps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (n, path, whole) = (swaps.clone(), m.path().to_path_buf(), before.clone());
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            assert!(std::fs::read(&path).unwrap() == whole);
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        let (b, c) = (record("b.dds"), record("c.dds"));
+        m.append(&b).unwrap();
+        m.append(&c).unwrap();
+        assert!(
+            std::fs::read(&other).unwrap() == before,
+            "the other folder's"
+        );
+        let mut want = before;
+        for r in [&b, &c] {
+            if !want.ends_with(b"\n") {
+                want.push(b'\n');
+            }
+            want.extend(serde_json::to_vec(r).unwrap());
+            want.push(b'\n');
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&std::fs::read(m.path()).unwrap()),
+            String::from_utf8_lossy(&want)
+        );
+        assert_eq!(
+            swaps.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "copied once"
+        );
+    }
+
+    /// When the copy can't be put in place, nothing is appended to the shared file.
+    #[test]
+    fn a_failed_copy_of_a_hard_linked_manifest_appends_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(&d.path().join("this"));
+        m.append(&record("a.dds")).unwrap();
+        let mut before = std::fs::read(m.path()).unwrap();
+        let other = d.path().join("other.jsonl");
+        std::fs::hard_link(m.path(), &other).unwrap();
+        // Another writer between the read and the swap.
+        let path = m.path().to_path_buf();
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(b"late\n").unwrap();
+        });
+        m.append(&record("b.dds")).unwrap_err();
+        before.extend_from_slice(b"late\n");
+        assert!(std::fs::read(m.path()).unwrap() == before);
+        assert!(std::fs::read(&other).unwrap() == before);
+    }
+
+    /// Note SK2: a reader appends nothing, so a folder at the lock path keeps it from no record.
+    #[test]
+    fn a_folder_at_the_lock_path_keeps_no_reader_from_the_records() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        m.append(&record("a.dds")).unwrap();
+        let lock = m.path().with_file_name("manifest.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(m.read().unwrap().len(), 1);
+        assert_eq!(m.load().unwrap().len(), 1);
     }
 
     /// Compaction writes the latest records, then every line it does not recognise, byte for byte and in order.

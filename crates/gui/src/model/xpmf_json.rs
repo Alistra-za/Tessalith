@@ -21,7 +21,7 @@ pub const SCHEMA_URL: &str =
     "https://raw.githubusercontent.com/hakasapl/xpmf/main/schema/profile.schema.json";
 
 /// The profiles' folder under the export root.
-const FOLDER: &str = "SKSE/Plugins/XPMF";
+pub(super) const FOLDER: &str = "SKSE/Plugins/XPMF";
 
 /// The type of a profile key, for the card (Task 7).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -487,6 +487,17 @@ pub fn to_text(doc: &Map<String, Value>) -> String {
     s
 }
 
+/// A recorded profile on disk: its size and date when it was read (`None`: unreadable), and the normals it names.
+pub(crate) type LeftProfile = (Option<(u64, Option<std::time::SystemTime>)>, Vec<String>);
+
+/// The normals the profile at `path` names; `None` when it can't be read.
+fn read_normals(path: &Path) -> Option<Vec<String>> {
+    let doc: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let keys = ["normalTexture", "detailNormalTexture"];
+    let named = keys.iter().filter_map(|k| doc.get(k)?.as_str());
+    Some(named.map(str::to_string).collect())
+}
+
 /// What an export about to start writes once it has ended (computed when it starts, like the CS PBR files).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PendingXpmf {
@@ -497,6 +508,8 @@ pub struct PendingXpmf {
     pub sets: BTreeMap<String, String>,
     /// The sets a refusal leaves without a file; the Vanilla folder's are in the main one's list.
     pub omissions: Vec<Omission>,
+    /// (profile path, its normals that a set outside the run lends with their blue, and that set).
+    pub lent_normals: BTreeMap<String, Vec<(String, String)>>,
     /// The sets of each file name more than one set has; the first is in the run.
     pub clashes: BTreeMap<String, Vec<String>>,
     /// Refused profiles, for the export report.
@@ -607,6 +620,15 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         None => Places::new(),
     };
     let (own_outputs, vanilla_outputs) = (outputs(None), outputs(Some(&places)));
+    // Note SG: the normals of sets outside the run that the plan stores with their blue, by folded path.
+    let lenders: HashMap<String, String> = (m.items.iter())
+        .filter(|i| !m.item_in_run(i))
+        .filter_map(|i| {
+            let job = i.job.as_ref()?;
+            let set = super::pbr_export::stores_blue(m, job)?;
+            Some((lower(&texture_rel(&p.root, job, None)?), set))
+        })
+        .collect();
     for e in &blocks {
         let refuse = |note: &str| {
             const SAID: &str = "XPMF profile not written";
@@ -648,6 +670,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         let van = p.vanilla.as_mut().filter(|_| copy);
         match build(None, &own_outputs) {
             Ok((text, own)) => {
+                let lent: Vec<(String, String)> = own
+                    .iter()
+                    .filter_map(|t| Some((t.clone(), lenders.get(&lower(t))?.clone())))
+                    .collect();
+                if !lent.is_empty() {
+                    p.lent_normals.insert(rel.clone(), lent);
+                }
                 if !own.is_empty() {
                     p.own_textures.insert(rel.clone(), own);
                 }
@@ -730,7 +759,12 @@ pub(super) fn not_exported(
     rel: &str,
     exists: &dyn Fn(&Path) -> bool,
 ) -> Option<String> {
-    missing_texture(p, rel, exists).map(|t| format!("{t} was not exported"))
+    if let Some(t) = missing_texture(p, rel, exists) {
+        return Some(format!("{t} was not exported"));
+    }
+    let mut lent = p.lent_normals.get(rel).into_iter().flatten();
+    let held = lent.find(|(t, _)| super::pbr_export::holds_two_channels(&p.root.join(t)));
+    held.map(|(t, set)| format!("{t} is still BC5: export {set} too"))
 }
 
 impl PendingXpmf {
@@ -791,8 +825,12 @@ pub fn finish(
         .into_iter()
         .filter(|_| !p.scoped)
     {
+        let unread = match read_normals(&path) {
+            Some(_) => "",
+            None => ". It can't be read, so a normal it names may now be written as BC5",
+        };
         fin.notes.push(format!(
-            "{}: no set writes this XPMF profile any more; the file was left in place",
+            "{}: no set writes this XPMF profile any more; the file was left in place{unread}",
             path.display()
         ));
     }
@@ -804,6 +842,33 @@ pub fn finish(
 }
 
 impl AppModel {
+    /// Note SG: read again which normals the recorded profiles on disk name. A file is read once for each size and
+    /// date; one that can't be read keeps the normals known from before. Called when the documents load, when an
+    /// export is asked for and when one ends, never for a plan or a frame.
+    pub(super) fn refresh_left_profiles(&mut self) {
+        let records = self.sets_doc.as_ref().map(|d| d.xpmf_shas());
+        let mut before = std::mem::take(&mut self.left_profiles);
+        for path in records.iter().flat_map(|r| r.keys()).map(PathBuf::from) {
+            let old = before.remove(&path);
+            let stamp = match std::fs::metadata(&path) {
+                Ok(f) => (f.len(), f.modified().ok()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    self.left_profiles.extend(old.map(|o| (path, o)));
+                    continue;
+                }
+            };
+            let now = match old {
+                Some(o) if o.0 == Some(stamp) => o,
+                old => match read_normals(&path) {
+                    Some(n) => (Some(stamp), n),
+                    None => (None, old.map(|o| o.1).unwrap_or_default()),
+                },
+            };
+            self.left_profiles.insert(path, now);
+        }
+    }
+
     /// The card's toggle (Task 7): an empty `[sets.xpmf]` block, or none. One undo step.
     pub fn set_xpmf_on(&mut self, set: &str, on: bool) {
         if !self.sets_editable() {

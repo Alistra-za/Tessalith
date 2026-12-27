@@ -96,11 +96,8 @@ impl AppModel {
 
     /// Note PX25: the folders that hold this project's exports, whatever `-o` says: the saved export folder, and the saved
     /// Also location or, with no tick on, its three folders. With a tick on also the location in use, since one folder of
-    /// an Also export can be named `textures` and the next one's layout is read after it. Empty in the window.
+    /// an Also export can be named `textures` and the next one's layout is read after it.
     pub(super) fn own_exports(&self) -> Vec<PathBuf> {
-        if self.export_mode.is_none() {
-            return vec![];
-        }
         let mut own: Vec<_> = self
             .project_export_ref()
             .map(Path::to_path_buf)

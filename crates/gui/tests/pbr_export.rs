@@ -575,6 +575,7 @@ fn dep(key: &str) -> JsonDependency {
         refused: false,
         broken: None,
         command: None,
+        needs_blue: None,
     }
 }
 
