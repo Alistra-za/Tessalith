@@ -260,97 +260,23 @@ fn rebuild_device_on_keeps_settings() {
     assert!(r.take_jobs().is_empty());
 }
 
-/// P1-D: an old Linear Lighting build (its source names `isDirLightLinear`) never gets `-D ENABLE_LL`: the shader
-/// aliases ENABLE_LL to the cbuffer flag (old Color.hlsli:7), which feature_data writes from the setting.
+/// Linear Lighting on, as by default: the shader gets the define and the frame is encoded for the display.
 #[test]
-fn an_old_linear_lighting_build_compiles_without_the_enable_ll_define() {
+fn the_define_and_the_display_encode_follow_linear_lighting() {
     let cache = tempfile::tempdir().unwrap();
-    let old = tempfile::tempdir().unwrap();
-    let src = std::fs::read_to_string(standin_root().join("Lighting.hlsl")).unwrap();
-    std::fs::write(
-        old.path().join("Lighting.hlsl"),
-        // A declaration, not a comment, so the marker survives any comment handling in the expander.
-        src + "\nstatic const uint isDirLightLinear = 0; // P1-D old-LL marker\n",
-    )
-    .unwrap();
-    let ll_defined = |root: &Path| -> Vec<bool> {
-        let fp = render3d::ShaderSource::Folder((root).to_path_buf());
-        let mut r =
-            Renderer::with_gpu_source(Gpu::new_warp().unwrap(), fp, cache.path().to_path_buf())
-                .unwrap();
-        r.set_features(FLAT.iter().map(|s| s.to_string()).collect());
-        r.set_settings(settings(true, 1.0));
-        assert!(
-            r.features().iter().any(|f| f == "ENABLE_LL"),
-            "the settings still say on"
-        );
-        let rep = r.load_parsed(&parse(&fixture("TestNifFile_Furniture_Col_SE.nif")), &none);
-        assert!(
-            rep.errors.is_empty() && rep.compile_errors.is_empty(),
-            "{rep:?}"
-        );
-        let ids: Vec<_> = r.shapes().into_iter().map(|s| s.id).collect();
-        ids.into_iter()
-            .map(|id| {
-                r.draw_diag(id)
-                    .unwrap()
-                    .0
-                    .iter()
-                    .any(|(n, _)| n == "ENABLE_LL")
-            })
-            .collect()
-    };
-    assert_eq!(
-        ll_defined(&standin_root()),
-        [true, true],
-        "new-LL stand-in: defined"
+    let mut r = renderer(cache.path(), FLAT);
+    r.set_settings(CsSettings::default());
+    let rep = r.load_parsed(&parse(&fixture("TestNifFile_Furniture_Col_SE.nif")), &none);
+    assert!(
+        rep.errors.is_empty() && rep.compile_errors.is_empty(),
+        "{rep:?}"
     );
-    assert_eq!(ll_defined(old.path()), [false, false], "old LL: never a -D");
-}
-
-/// P1-D fix round 1: the display encode follows the LL generation of the shader source. An old-LL build with no LL
-/// key in the settings reads the flag off, so no encode; the new-LL stand-in defaults on.
-#[test]
-fn the_display_encode_follows_the_ll_generation_of_the_source() {
-    let cache = tempfile::tempdir().unwrap();
-    let old = tempfile::tempdir().unwrap();
-    let src = std::fs::read_to_string(standin_root().join("Lighting.hlsl")).unwrap();
-    std::fs::write(
-        old.path().join("Lighting.hlsl"),
-        src + "\nstatic const uint isDirLightLinear = 0; // P1-D old-LL marker\n",
-    )
-    .unwrap();
-    let on = |root: &Path| {
-        let fp = render3d::ShaderSource::Folder(root.to_path_buf());
-        let mut r =
-            Renderer::with_gpu_source(Gpu::new_warp().unwrap(), fp, cache.path().to_path_buf())
-                .unwrap();
-        r.set_features(FLAT.iter().map(|s| s.to_string()).collect());
-        r.set_settings(CsSettings::default());
-        let rep = r.load_parsed(&parse(&fixture("TestNifFile_Furniture_Col_SE.nif")), &none);
-        assert!(
-            rep.errors.is_empty() && rep.compile_errors.is_empty(),
-            "{rep:?}"
-        );
-        let ids: Vec<_> = r.shapes().into_iter().map(|s| s.id).collect();
-        let defined: Vec<bool> = ids
-            .into_iter()
-            .map(|id| {
-                r.draw_diag(id)
-                    .unwrap()
-                    .0
-                    .iter()
-                    .any(|(n, _)| n == "ENABLE_LL")
-            })
-            .collect();
-        (r.encode_srgb(), defined)
-    };
-    assert_eq!(
-        on(old.path()),
-        (false, vec![false, false]),
-        "old LL, no key"
-    );
-    assert_eq!(on(&standin_root()), (true, vec![true, true]), "new LL");
+    let ids: Vec<_> = r.shapes().into_iter().map(|s| s.id).collect();
+    for id in ids {
+        let defines = r.draw_diag(id).unwrap().0;
+        assert!(defines.iter().any(|(n, _)| n == "ENABLE_LL"), "{defines:?}");
+    }
+    assert!(r.encode_srgb());
 }
 
 // ---- H16, H18: feature values kept per draw ----

@@ -818,7 +818,7 @@ fn apply(m: &mut MeshesModel, mut act: Act) {
             if let Some(i) = act.keep_mine {
                 e.keep_mine(i);
             }
-            // Take source is a Revert (`NifEdit::take_source`); both name the index the panel drew, so the higher
+            // Take source is a Revert; both name the index the panel drew, so the higher
             // goes first and the first removal cannot shift the second.
             let mut gone = [act.take_source, act.revert];
             gone.sort_unstable_by(|a, b| b.cmp(a));

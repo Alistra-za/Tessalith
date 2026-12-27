@@ -30,6 +30,14 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static VIEW_LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TYPE_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static WORDINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TYPE_REACHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// F3a D1: every selected key of one kind, the active one included, in the order they were added. It is in effect
 /// only while it holds two or more keys and the active entry (`AppModel::selection`) is one of them; otherwise the
 /// selection is the single active entry, as before F3a.
@@ -114,6 +122,8 @@ pub struct BulkView {
     pub chips: Vec<KindChip>,
     /// `reencode_split(keys)`: the DDS files the Re-encode button can take, and the two kinds it leaves out.
     pub reencode: (Vec<String>, Vec<String>, Vec<String>),
+    /// The Re-encode row's line on the files it leaves out, and that line's hover, worded once per view.
+    pub left_out: (String, String),
     /// `type_card_split`: the selected textures the type card asks about, and the count of typed ones beside them.
     pub undecided: (Vec<String>, usize),
     /// The types every one of those textures is offered (`complex_grass` depends on the texture, so each is asked),
@@ -168,11 +178,36 @@ pub struct GreenReach {
     /// The note's hover: the note, then one "locked on {count} of {n}: {reason}" line per skip reason. A texture whose
     /// flip is forced takes the write (LQ13), so its reason has a line of its own.
     pub hover: String,
+    /// The wait of a texture left out for its pending type change (`type_wait`); the row stays, off, when none takes it.
+    pub wait: Option<&'static str>,
 }
 
 /// What texture `k` resolves green to when it takes a green write, or the reason it does not (`green_reach` and Copy
 /// settings share it).
-fn green_verdict<'a>(
+fn green_verdict(
+    m: &AppModel,
+    locked: &std::collections::BTreeMap<String, String>,
+    dirty: &HashSet<String>,
+    k: &str,
+    will_be: Option<Subtype>,
+) -> Result<engine::config::GreenConvention, String> {
+    // Before the type verdict, which would read the type the texture is leaving (Note PU); a copy that writes the type
+    // decides it.
+    if will_be.is_none() && !locked.contains_key(k) {
+        if let Some(why) = m.type_wait(dirty, k) {
+            return Err(why.into());
+        }
+    }
+    let green = green_type_verdict(m, locked, k, will_be)?;
+    // What `decide` would refuse is no write to report.
+    match m.row_off(k, "channels.green_convention") {
+        Some(why) => Err(why),
+        None => Ok(green),
+    }
+}
+
+/// `green_verdict` by the lock and the type, before the table the write goes to.
+fn green_type_verdict<'a>(
     m: &AppModel,
     locked: &'a std::collections::BTreeMap<String, String>,
     k: &str,
@@ -208,8 +243,16 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
     let mut r = GreenReach::default();
     let mut values: Vec<engine::config::GreenConvention> = vec![];
     let locked = locked_items(m);
+    let dirty = m.dirty_folded();
     for k in keys {
-        let reason = match green_verdict(m, &locked, k, None) {
+        // Only a texture that has a green to write, before or after the change, keeps the row up.
+        let takes = |t: Option<Subtype>| t.is_some_and(engine::policy::takes_green);
+        let landed = || m.item(k)?.job.as_ref().map(|j| j.profile.subtype);
+        r.wait = r.wait.or_else(|| {
+            let waits = m.type_wait(&dirty, k).filter(|_| !locked.contains_key(k));
+            waits.filter(|_| takes(landed()) || takes(m.own_type(k)))
+        });
+        let reason = match green_verdict(m, &locked, &dirty, k, None) {
             Ok(g) => {
                 r.takes.push(k.clone());
                 if !values.contains(&g) {
@@ -221,14 +264,17 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
         };
         match r.skipped.iter_mut().find(|e| e.0 == reason) {
             Some(e) => e.1 += 1,
-            None => r.skipped.push((reason.to_string(), 1)),
+            None => r.skipped.push((reason, 1)),
         }
     }
     if let [g] = values[..] {
         r.value = Some(g);
     }
-    if !r.takes.is_empty() {
-        r.label = format!("Green: {}", r.value.map_or("mixed", green_name));
+    if !r.takes.is_empty() || r.wait.is_some() {
+        r.label = match r.takes.is_empty() {
+            true => "Green".to_string(),
+            false => format!("Green: {}", r.value.map_or("mixed", green_name)),
+        };
         r.note = format!("applies to {} of {}", r.takes.len(), keys.len());
         r.hover = if r.skipped.is_empty() {
             r.note.clone()
@@ -957,9 +1003,15 @@ fn judged_by(m: &AppModel, field: &str) -> Target {
     }
 }
 
-/// Note PU: why the row `field` takes no edit on the texture of `job` now: whether a bake can write a bake row is its
-/// type's to say, and the plan that shows its new type has not landed (`wait`, its `type_wait`), or (not for a reset,
-/// `clear`) `tables` has none of its own to write.
+/// Whether a write of the row `field` is judged by the landed type, so it waits while another one is planned. Not the
+/// type itself, nor the format and its tag, which the write guard judges by the type written (Note IP3).
+fn waits_for_type(field: &str) -> bool {
+    !["subtype", "format", "color.tag"].contains(&field)
+}
+
+/// Note PU: why the row `field` takes no edit on the texture of `job` now: the other rows are judged by the texture's
+/// type, and the plan that shows its new type has not landed (`wait`, its `type_wait`), or (not for a reset, `clear`)
+/// `tables` has none of its own to write.
 fn table_off(
     m: &AppModel,
     wait: Option<&'static str>,
@@ -968,7 +1020,7 @@ fn table_off(
     field: &str,
     clear: bool,
 ) -> Option<String> {
-    let wait = wait.filter(|_| is_bake(field)).map(String::from);
+    let wait = wait.filter(|_| waits_for_type(field)).map(String::from);
     wait.or_else(|| {
         let shown = hidden_reason(&job?.profile, field).is_none();
         // A packed output's Texture type has a reason of its own (`fields::PACKED_TYPE`).
@@ -1000,6 +1052,18 @@ pub fn plan_bulk_edit(
     field: &str,
     op: &BulkOp,
 ) -> Vec<(String, Change)> {
+    plan_edit(m, keys, field, op, true)
+}
+
+/// `plan_bulk_edit`; `waits` is off for Copy settings, which asks for a pending type change once it knows which textures
+/// get the copied type.
+fn plan_edit(
+    m: &AppModel,
+    keys: &[String],
+    field: &str,
+    op: &BulkOp,
+    waits: bool,
+) -> Vec<(String, Change)> {
     let locked = locked_items(m);
     let dirty = m.dirty_folded();
     let target = judged_by(m, field);
@@ -1008,7 +1072,7 @@ pub fn plan_bulk_edit(
         .map(|k| {
             let job = m.item(k).and_then(|i| i.job.as_ref());
             let view = job.and_then(|j| field_view(m.target, j, field));
-            let wait = is_bake(field).then(|| m.type_wait(&dirty, k)).flatten();
+            let wait = waits.then(|| m.type_wait(&dirty, k)).flatten();
             let tables = m.row_tables(k, field);
             let off = table_off(m, wait, job, &tables, field, *op == BulkOp::Clear);
             let change = skip_of(
@@ -1040,14 +1104,17 @@ pub fn effort_rung_label(rung: &str) -> &'static str {
 /// (`effort_write`), and one without the rung, without a search or in a locked slot is skipped with its reason.
 pub fn plan_bulk_effort(m: &AppModel, keys: &[String], rung: &str) -> Vec<(String, Change)> {
     let locked = locked_items(m);
+    let dirty = m.dirty_folded();
     keys.iter()
         .map(|k| {
             let why = match (locked.get(k), m.item(k).and_then(|i| i.job.as_ref())) {
                 (Some(lock), _) => Some(lock.clone()),
                 (None, None) => Some(NO_SETTINGS.to_string()),
-                (None, Some(j)) => match effort_write(&j.profile, rung) {
-                    Ok((field, _)) => m.row_off(k, field),
-                    Err(why) => Some(why),
+                // The rungs are the format's, which the type gives.
+                (None, Some(j)) => match (m.type_wait(&dirty, k), effort_write(&j.profile, rung)) {
+                    (Some(wait), _) => Some(wait.to_string()),
+                    (None, Ok((field, _))) => m.row_off(k, field),
+                    (None, Err(why)) => Some(why),
                 },
             };
             (k.clone(), why.map_or(Change::Write, Change::Skip))
@@ -1216,6 +1283,12 @@ fn skipped_lines(skipped: &[(String, usize)], total: usize) -> String {
 /// counts; a value-dependent row also lists each option's reach (`option_reach`). One profile serialisation per
 /// texture; `AppModel::bulk_view` caches.
 pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
+    rows_and_resize_note(m, keys).0
+}
+
+/// `bulk_fields`, and why Resize has no effect when every texture the row writes says so (TPC-T7-1), whichever one is
+/// active.
+fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Option<&'static str>) {
     let fields = panel_fields();
     let mut rows: Vec<BulkField> = fields
         .iter()
@@ -1297,8 +1370,12 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     };
     let dirty = m.dirty_folded();
     let (mut receives_variance, mut all_off) = (false, true);
-    // Note RJ16: what the size floor does to each texture Resize applies to, each answer once.
-    let mut floors: Vec<Option<FloorStop>> = vec![];
+    // Note RJ16: what the size floor does to the textures Resize applies to: the first answer, whether another differs
+    // from it, and whether one is stopped by no floor.
+    let mut floor: Option<(Option<FloorStop>, bool)> = None;
+    let mut unstopped = false;
+    // The `no_effect_reason` they share, `Some(None)` once they don't.
+    let mut idle: Option<Option<&'static str>> = None;
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
         let type_wait = m.type_wait(&dirty, k);
@@ -1356,7 +1433,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             if own_tables {
                 // A locked row of a loose texture counts for nothing here, as `applies` has it.
                 let op = resets_by_table(job, row.field).then_some(&BulkOp::Clear);
-                let lock = slot.or(type_wait.filter(|_| bake));
+                let lock = slot.or(type_wait.filter(|_| waits_for_type(row.field)));
                 let off = skip_of(job, view, row.field, op, lock, m.target, facts);
                 let owns = || (m.project.as_ref()).is_some_and(|p| tables.owns(p, row.field));
                 row.edited += usize::from(off.is_none() && owns());
@@ -1372,9 +1449,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                         // The job of a pending edit is the one from before it: no answer yet.
                         let landed = job.filter(|_| !m.plan_behind(&dirty, k));
                         let stop = landed.and_then(|j| m.floor_stop(j));
-                        if !floors.contains(&stop) {
-                            floors.push(stop);
-                        }
+                        unstopped |= stop.is_none();
+                        let first = floor.get_or_insert((stop, false));
+                        first.1 |= first.0 != stop;
+                        let why = job.and_then(|j| no_effect_reason(&j.profile, "resize"));
+                        idle = Some(idle.map_or(why, |same| same.filter(|_| same == why)));
                     }
                     if let Some(v) = view {
                         let own = live.and_then(|p| own_value(p, tables, row.field));
@@ -1415,11 +1494,13 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             row.hover.push_str(&row.skipped_text());
         }
         if row.field == "resize" {
-            row.floor_stop = match floors[..] {
-                [] => None,
-                [stop] => stop.map(floor_text),
-                _ if floors.contains(&None) => None,
-                _ => Some("no effect: the size floor stops it on every selected texture".into()),
+            row.floor_stop = match floor {
+                None => None,
+                Some((stop, false)) => stop.map(floor_text),
+                Some(_) if unstopped => None,
+                Some(_) => {
+                    Some("no effect: the size floor stops it on every applicable texture".into())
+                }
             };
             if let Some(why) = &row.floor_stop {
                 row.hover = format!("{why}\n{}", row.hover);
@@ -1439,7 +1520,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     if !receives_variance {
         rows.retain(|r| ![VARIANCE_BAKE, BAKE_LIMIT].contains(&r.field));
     }
-    rows
+    (rows, idle.flatten())
 }
 
 /// E14: whether the field's locks depend on the value picked (so its row lists each option's reach).
@@ -1505,10 +1586,76 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
     }
 }
 
+/// What the Re-encode row says of the files another one writes (`blocked`) and of those that take no edit (`refused`,
+/// each with its reason).
+fn left_out_words(blocked: &[String], refused: &[String]) -> (String, String) {
+    let n = blocked.len() + refused.len();
+    if n == 0 {
+        return Default::default();
+    }
+    #[cfg(feature = "test-hooks")]
+    WORDINGS.set(WORDINGS.get() + 1);
+    if refused.is_empty() {
+        let line = format!("{n} left out: another file already writes them");
+        return (line, blocked.join("\n"));
+    }
+    let twins = blocked
+        .iter()
+        .map(|b| format!("{b}: another file already writes it"));
+    let lines: Vec<_> = twins.chain(refused.iter().cloned()).collect();
+    (format!("{n} left out"), lines.join("\n"))
+}
+
+/// Backlog L48: how many of `keys` a pick of each of `types` writes, as `plan_bulk_edit` decides it. Two things in a
+/// type pick turn on the type: the target's lock on it, and whether a packed recipe follows onto skin albedo or off it.
+/// So each texture is asked once for both, however many types there are.
+pub fn type_reach(m: &AppModel, keys: &[String], types: &[Subtype]) -> Vec<usize> {
+    #[cfg(feature = "test-hooks")]
+    TYPE_REACHES.set(TYPE_REACHES.get() + 1);
+    let locked = locked_items(m);
+    let target = judged_by(m, "subtype");
+    let index = std::cell::OnceCell::new();
+    let index = || index.get_or_init(|| m.view_index()).clone();
+    // [any other type, skin albedo]
+    let mut takes = [0; 2];
+    for k in keys {
+        let job = m.item(k).and_then(|i| i.job.as_ref());
+        let view = job.and_then(|j| field_view(m.target, j, "subtype"));
+        let lock = locked.get(k).map(String::as_str);
+        if skip_of(job, view.as_ref(), "subtype", None, lock, target, None).is_some() {
+            continue;
+        }
+        for (n, st) in [Subtype::Diffuse, Subtype::SkinAlbedo]
+            .into_iter()
+            .enumerate()
+        {
+            takes[n] += usize::from(m.type_change_off(k, Some(st), &index).is_none());
+        }
+    }
+    (types.iter())
+        .map(|&st| match type_lock(target, st) {
+            Some(_) => 0,
+            None => takes[usize::from(st == Subtype::SkinAlbedo)],
+        })
+        .collect()
+}
+
 /// The members of sets `set_keys` (in that order, then member order) whose slot is `kind`; `None` is every member.
 pub fn members_of(m: &AppModel, set_keys: &[String], kind: Option<SlotKind>) -> Vec<String> {
     let views = super::sets::views(m);
-    let by_key = views_by_key(&views);
+    members_in(m, &views_by_key(&views), set_keys, kind)
+}
+
+/// The set views by key.
+type ByKey<'a> = std::collections::HashMap<&'a str, &'a super::sets::SetView>;
+
+/// `members_of` over `views_by_key` built once by the caller.
+fn members_in(
+    m: &AppModel,
+    by_key: &ByKey<'_>,
+    set_keys: &[String],
+    kind: Option<SlotKind>,
+) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<String> = vec![];
     for s in set_keys {
@@ -1527,9 +1674,9 @@ pub fn members_of(m: &AppModel, set_keys: &[String], kind: Option<SlotKind>) -> 
 
 /// The views by key, the first of a key winning as a linear `find` would; callers walk their own key list, so the
 /// map's iteration order never reaches an output.
-fn views_by_key(
-    views: &[super::sets::SetView],
-) -> std::collections::HashMap<&str, &super::sets::SetView> {
+fn views_by_key(views: &[super::sets::SetView]) -> ByKey<'_> {
+    #[cfg(feature = "test-hooks")]
+    VIEW_LOOKUPS.set(VIEW_LOOKUPS.get() + 1);
     let mut map = std::collections::HashMap::with_capacity(views.len());
     for v in views {
         map.entry(v.key.as_str()).or_insert(v);
@@ -1731,11 +1878,16 @@ impl AppModel {
 
     /// Whether the picker offers `st` for texture `key` under the target (`complex_grass` only in a grass context).
     pub fn type_offered_to(&self, key: &str, st: Subtype) -> bool {
-        self.item(key)
-            .and_then(|i| i.job.as_ref())
-            .is_some_and(|j| {
-                engine::policy::offered_for(self.target, st, engine::policy::grass_context(j))
-            })
+        self.grass_of(key)
+            .is_some_and(|grass| engine::policy::offered_for(self.target, st, grass))
+    }
+
+    /// Whether texture `key` is in a grass context; `None` without a job, which is offered no type.
+    fn grass_of(&self, key: &str) -> Option<bool> {
+        #[cfg(feature = "test-hooks")]
+        TYPE_ASKS.set(TYPE_ASKS.get() + 1);
+        let job = self.item(key)?.job.as_ref()?;
+        Some(engine::policy::grass_context(job))
     }
 
     /// The selected textures the bulk type card asks about (Task 10, 3d-R3).
@@ -1932,11 +2084,13 @@ impl AppModel {
     }
 
     /// Why texture `k`'s landed type is not to be used: the document gives it another type of its own, or none any more,
-    /// and the plan that shows it is still out, or failed. Never on a packed output, whose recipe decides its type.
+    /// and the plan that shows it is still out, or failed. Never on a packed output, whose recipe decides its type, nor
+    /// on a normal with a packed flow, whose file decides it (Note PP).
     /// `dirty` is `dirty_folded()`.
     // shortcut: a type inherited from `[defaults]` or a rule is not compared; upgrade if the GUI ever edits one.
     pub(crate) fn type_wait(&self, dirty: &HashSet<String>, k: &str) -> Option<&'static str> {
-        let job = self.item(k)?.job.as_ref().filter(|j| j.pack.is_none())?;
+        let job = (self.item(k)?.job.as_ref())
+            .filter(|j| j.pack.is_none() && super::helpers::packed_flow(j).is_none())?;
         let changed = match self.own_type(k) {
             Some(t) => t != job.profile.subtype,
             None => job.provenance.get("subtype") == Some(&Provenance::ProjectFile),
@@ -1992,7 +2146,7 @@ impl AppModel {
                         .or_else(|| from_job.map(|j| serde_json::json!(j.profile.color.tag)))?;
                     v = serde_json::json!([v, tag]);
                 }
-                let plan = plan_bulk_edit(self, to, f, &BulkOp::Set(v.clone()));
+                let plan = plan_edit(self, to, f, &BulkOp::Set(v.clone()), false);
                 Some((f.clone(), v, plan))
             })
             .collect();
@@ -2076,17 +2230,17 @@ impl AppModel {
         // Notes PS4, PU: a copied Texture type can leave a destination that no bake writes, so its own limit and switch
         // stay.
         self.rejudge(&mut writes, to, is_bake);
-        // Note PU: a destination whose own type change is still planned takes neither, unless this copy decides its type.
-        // One with no table of its own to write takes neither at all.
+        // Note PU: a destination whose own type change is still planned takes nothing its type judges, unless this copy
+        // decides that type. One with no table of its own to write takes no bake row at all.
         let dirty = self.dirty_folded();
         for (n, k) in to.iter().enumerate() {
             let retyped = (writes.iter()).any(|w| w.0 == "subtype" && w.2[n].1 == Change::Write);
             if locked.contains_key(k) {
                 continue;
             }
-            for (f, _, plan) in writes.iter_mut().filter(|w| is_bake(&w.0)) {
+            for (f, _, plan) in writes.iter_mut().filter(|w| waits_for_type(&w.0)) {
                 let wait = (!retyped).then(|| self.type_wait(&dirty, k)).flatten();
-                let table = || self.row_off(k, f);
+                let table = || is_bake(f).then(|| self.row_off(k, f)).flatten();
                 let wait = wait.map(String::from);
                 let off = wait.or_else(|| (plan[n].1 == Change::Write).then(table).flatten());
                 if let Some(why) = off {
@@ -2149,9 +2303,9 @@ impl AppModel {
                                 .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
                                 .flatten()
                         });
-                        let c = match (&off, green_verdict(self, &locked, k, will_be)) {
+                        let c = match (&off, green_verdict(self, &locked, &dirty, k, will_be)) {
                             (Some(why), _) => Change::Skip(why.clone()),
-                            (_, Err(why)) => Change::Skip(why.to_string()),
+                            (_, Err(why)) => Change::Skip(why),
                             (_, Ok(_)) => Change::Write,
                         };
                         (k.clone(), c)
@@ -2304,7 +2458,10 @@ pub struct KindChip {
 /// Members without a slot (raw packing sources, sub-types without a card) are under All only.
 pub fn kind_chips(m: &AppModel, set_keys: &[String]) -> Vec<KindChip> {
     let views = super::sets::views(m);
-    let by_key = views_by_key(&views);
+    chips_in(m, &views_by_key(&views), set_keys)
+}
+
+fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindChip> {
     let mut seen = std::collections::HashSet::new();
     let mut all: Vec<String> = vec![];
     let mut by_kind: Vec<(SlotKind, Vec<String>, usize)> =
@@ -2485,10 +2642,16 @@ impl AppModel {
         if sets.len() < 2 {
             return self.selected_items();
         }
-        let picked = members_of(self, &sets, self.bulk.kind);
+        let views = super::sets::views(self);
+        self.targets_in(&views_by_key(&views), &sets)
+    }
+
+    /// `bulk_targets` of the selected `sets`, two or more.
+    fn targets_in(&mut self, by_key: &ByKey<'_>, sets: &[String]) -> Vec<String> {
+        let picked = members_in(self, by_key, sets, self.bulk.kind);
         if picked.is_empty() {
             self.bulk.kind = None;
-            return members_of(self, &sets, None);
+            return members_in(self, by_key, sets, None);
         }
         picked
     }
@@ -2560,40 +2723,30 @@ impl AppModel {
                 return c.view.clone();
             }
         }
-        let keys = self.bulk_targets();
-        let rows = bulk_fields(self, &keys);
         let sets = self.selected_sets();
-        let chips = if sets.len() >= 2 {
-            kind_chips(self, &sets)
-        } else {
-            vec![]
+        // One lookup for the targets and the chips, and none for a texture selection.
+        let views = (sets.len() >= 2).then(|| super::sets::views(self));
+        let by_key = views.as_deref().map(|v| views_by_key(v));
+        let keys = match &by_key {
+            Some(by_key) if self.in_bulk() => self.targets_in(by_key, &sets),
+            _ => self.bulk_targets(),
         };
+        let (rows, size_no_effect) = rows_and_resize_note(self, &keys);
+        let chips = by_key.map_or_else(Vec::new, |k| chips_in(self, &k, &sets));
         let reencode = self.reencode_split(&keys);
+        let left_out = left_out_words(&reencode.1, &reencode.2);
         let undecided = self.type_card_split();
         let likely = super::likely::likely_types(self, &undecided.0);
-        let offered_to_all: Vec<Subtype> = if undecided.0.is_empty() {
-            vec![]
-        } else {
-            crate::ui::settings_panel::offered_groups(self.target, true)
-                .into_iter()
-                .flat_map(|(_, ms)| ms)
-                .filter(|st| undecided.0.iter().all(|k| self.type_offered_to(k, *st)))
+        // A grass context only adds a type (`complex_grass`), so what all are offered is what the least of them is.
+        let grass = (undecided.0.iter())
+            .try_fold(true, |all, k| Some(self.grass_of(k)? && all))
+            .filter(|_| !undecided.0.is_empty());
+        let offered_to_all: Vec<Subtype> = grass.map_or_else(Vec::new, |grass| {
+            (Subtype::ALL.into_iter())
+                .filter(|&s| engine::policy::offered_for(self.target, s, grass))
                 .collect()
-        };
-        let job = self.bulk_job(&keys);
-        // TPC-T7-1: Resize has no effect only when every texture it applies to says so, whichever one is active.
-        let locked = locked_items(self);
-        let applying: Vec<&ResolvedJob> = keys
-            .iter()
-            .filter(|k| !locked.contains_key(*k))
-            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()))
-            .collect();
-        let size_no_effect = applying.split_first().and_then(|(first, rest)| {
-            let why = no_effect_reason(&first.profile, "resize")?;
-            rest.iter()
-                .all(|j| no_effect_reason(&j.profile, "resize") == Some(why))
-                .then_some(why)
         });
+        let job = self.bulk_job(&keys);
         let floor_stop = rows.iter().find_map(|r| r.floor_stop.as_deref());
         let size_no_effect = floor_stop.or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
@@ -2636,6 +2789,7 @@ impl AppModel {
             rows,
             chips,
             reencode,
+            left_out,
             undecided,
             offered_to_all,
             likely,
@@ -2649,6 +2803,17 @@ impl AppModel {
             computes,
         });
         view
+    }
+
+    /// Set lookups built, textures asked for their offered types and left-out lines worded on this thread (tests).
+    #[cfg(feature = "test-hooks")]
+    pub fn bulk_counts(&self) -> (u32, u32, u32, u32) {
+        (
+            VIEW_LOOKUPS.get(),
+            TYPE_ASKS.get(),
+            WORDINGS.get(),
+            TYPE_REACHES.get(),
+        )
     }
 
     /// How many times `bulk_view` has recomputed since the selection last changed (tests).
@@ -2878,17 +3043,20 @@ impl AppModel {
             label,
             disabled,
         };
-        let in_any = ids.iter().any(|i| self.group_of(i).is_some());
+        // Built once: the open menu asks every frame, over selections of thousands.
+        let groups = self.groups();
+        let of: std::collections::HashMap<String, usize> = (groups.iter().enumerate())
+            .flat_map(|(i, g)| g.sets.iter().map(move |s| (fold_id(s), i)))
+            .collect();
+        let at: Vec<Option<usize>> = ids.iter().map(|i| of.get(&fold_id(i)).copied()).collect();
+        let in_any = at.iter().any(Option::is_some);
         let mut v = vec![entry(
             MenuAction::MoveToGroup,
             "Move to group".into(),
             off.clone(),
         )];
-        v.extend(self.groups().into_iter().map(|g| {
-            let all_in = !ids.is_empty()
-                && ids
-                    .iter()
-                    .all(|i| g.sets.iter().any(|s| engine::sets::same_id(s, i)));
+        v.extend(groups.into_iter().enumerate().map(|(n, g)| {
+            let all_in = !at.is_empty() && at.iter().all(|a| *a == Some(n));
             let why = off
                 .clone()
                 .or(all_in.then(|| "already in this group".to_string()));

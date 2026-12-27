@@ -403,7 +403,7 @@ pub(super) type JsonCache = (
 
 /// Ruling 3c-46: the NIF export writes this row (and saves its record): not blocked, and, when the file at its export
 /// path is not Tessalith's, answered Overwrite.
-// shortcut: this is `MeshesModel::export_nif_edits`' own test, its three skip arms over the same row fields; it is a match
+// shortcut: this is `MeshesModel::export_reviewed_nif_edits`' own test, its three skip arms over the same row fields; it is a match
 // inside that loop in a NIF-team file, with nothing callable. Upgrade to calling it when nif_edit exposes one.
 fn nif_row_written(r: &super::meshes::NifReviewRow) -> bool {
     !matches!(

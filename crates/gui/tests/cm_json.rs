@@ -1316,4 +1316,10 @@ fn the_views_and_the_no_json_count_follow_the_first_entry_of_a_repeated_id() {
     );
     // Independent count: the keyed sets that write no JSON are those before, less the one that exports now.
     assert_eq!(m.set_counts().no_json, base.no_json - 1);
+    m.sets_filter.no_json = true;
+    let views = set_views(&m);
+    let shown: Vec<&str> = (m.visible_sets().iter())
+        .map(|&i| views[i].id.as_str())
+        .collect();
+    assert_eq!(shown, ["m/bolt", "m/iron"], "of {ids:?}");
 }

@@ -1983,3 +1983,202 @@ fn a_bulk_type_change_leaves_a_list_it_cannot_read() {
     idle_long(&mut m);
     assert!(text(&m).contains("auto_pbr = [7]\n"), "{}", text(&m));
 }
+
+/// While a texture's own type change is being planned, every row judged by its type waits, not the bake rows alone
+/// (backlog L56). A copy onto it waits too, unless it writes the type itself. Once the plan lands, both write.
+#[test]
+fn a_planned_type_change_makes_every_row_wait() {
+    use sdc_gui::model::bulk::plan_bulk_effort;
+    use sdc_gui::model::fields::{all_fields, PLAN_WAIT, WEIGHTING};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_field(ROCK, "encoder.effort", json!("fast"));
+    idle_long(&mut m);
+    m.set_field(NORMAL, "subtype", json!("normal"));
+    let wait = Change::Skip(PLAN_WAIT.to_string());
+    let ks = strings(&[NORMAL]);
+    let rows = [
+        ("mips.normal_base", json!("keep")),
+        (WEIGHTING, json!("alpha4")),
+        ("mips.levels", json!("none")),
+    ];
+    let listed = all_fields();
+    for (f, v) in &rows {
+        assert!(listed.iter().any(|r| r.0 == *f), "premise: {f} is a row");
+        let plan = plan_bulk_edit(&m, &ks, f, &BulkOp::Set(v.clone()));
+        assert_eq!(plan[0].1, wait, "{f}");
+    }
+    assert_eq!(plan_bulk_effort(&m, &ks, "fast")[0].1, wait, "Effort");
+    let copy = strings(&["encoder.effort"]);
+    m.apply_copy_settings(ROCK, &ks, &copy);
+    let report = m.bulk.report.clone().unwrap();
+    assert!(report.contains(PLAN_WAIT), "{report}");
+    assert_eq!(file(&m, NORMAL, "encoder.effort"), None);
+
+    idle_long(&mut m);
+    for (f, v) in &rows {
+        let plan = plan_bulk_edit(&m, &ks, f, &BulkOp::Set(v.clone()));
+        assert_eq!(plan[0].1, Change::Write, "{f}");
+    }
+    m.apply_copy_settings(ROCK, &ks, &copy);
+    assert_eq!(file(&m, NORMAL, "encoder.effort"), Some(json!("fast")));
+}
+
+/// Green waits per texture as the other rows do, on the Green row and in Copy settings: a normal changed to another type
+/// whose plan failed keeps its old job (backlog L56).
+#[test]
+fn green_waits_for_a_planned_type_change() {
+    use sdc_gui::model::fields::GREEN_FIELD;
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    const AGAIN: &str = "The plan must run again first.";
+    let toml = "[files.\"a_n.png\"]\nsubtype = \"normal\"\n\
+        [files.\"b_n.png\"]\nsubtype = \"normal\"\n\
+        [files.\"c_n.png\"]\nsubtype = \"normal\"\nchannels.green_convention = \"opengl\"\n";
+    // `b_n.png` changed to a diffuse whose plan failed: every write starts a plan, so each path has its own project.
+    let failed = |d: &std::path::Path| {
+        let mut m = flat_fixture(d, &["a_n.png", "b_n.png", "c_n.png"], toml);
+        for (n, k) in ["a_n.png", "b_n.png"].into_iter().enumerate() {
+            m.click_item(k, n > 0, false);
+        }
+        let (partial, _full) = held_edit(&mut m, |m| {
+            m.set_field("b_n.png", "subtype", json!("diffuse"));
+        });
+        m.handle_held(WorkerMsg::Planned {
+            generation: m.generation(),
+            result: Err(PlanFailure {
+                exit_code: 2,
+                message: "the input folder is gone".into(),
+            }),
+        });
+        m.handle_held(partial);
+        m.dialog = None;
+        m
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = failed(d.path());
+    let both = strings(&["a_n.png", "b_n.png"]);
+    let view = m.bulk_view();
+    assert_eq!(view.green.note, "applies to 1 of 2");
+    assert!(view.green.hover.contains(AGAIN), "{}", view.green.hover);
+    let alone = sdc_gui::model::bulk::green_reach(&m, &strings(&["b_n.png"]));
+    let row = (alone.label.as_str(), alone.note.as_str(), alone.wait);
+    assert_eq!(row, ("Green", "applies to 0 of 1", Some(AGAIN)));
+    let done = m.decide_many_green(&both, engine::config::GreenConvention::Directx);
+    assert_eq!(done, Ok(1));
+    assert_eq!(file(&m, "b_n.png", "channels.green_convention"), None);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = failed(d.path());
+    m.apply_copy_settings("c_n.png", &both, &strings(&[GREEN_FIELD.0]));
+    let report = m.bulk.report.clone().unwrap();
+    assert!(report.starts_with("Green: written to 1 of 2; "), "{report}");
+    assert!(report.contains(AGAIN), "{report}");
+    assert_eq!(file(&m, "b_n.png", "channels.green_convention"), None);
+}
+
+/// The type a packed flow gives its normal is no pending change, whatever the normal's own entry says; a hand-picked
+/// Hair normal + flow is one (backlog L56, Note PP).
+#[test]
+fn a_packed_flow_makes_no_row_wait() {
+    use sdc_gui::model::fields::PLAN_WAIT;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hair(d.path(), OWN);
+    let levels = |m: &AppModel, k: &str| {
+        let pick = BulkOp::Set(json!("none"));
+        plan_bulk_edit(m, &strings(&[k]), "mips.levels", &pick)[0]
+            .1
+            .clone()
+    };
+    m.set_field("x_n.png", "mips.filter", json!("box"));
+    assert_eq!(levels(&m, "x_n.png"), Change::Write);
+    idle_long(&mut m);
+    m.set_field("y_n.png", "subtype", json!("hair_normal_flow"));
+    assert_eq!(levels(&m, "y_n.png"), Change::Skip(PLAN_WAIT.into()));
+    idle_long(&mut m);
+}
+
+/// A copy of Format and DDS header onto a packed normal with two hand-written tables reports only what the engine then
+/// applies (backlog L65).
+#[test]
+fn a_copy_onto_two_tables_reports_what_the_plan_takes() {
+    let two = "[files.\"X_n.png\"]\nheader = \"dx10\"\n[files.x_n]\nformat = \"bc7\"\n\
+        [files.\"y_n.png\"]\nsubtype = \"normal\"\nformat = \"rgba8\"\nheader = \"legacy\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hair(d.path(), two);
+    m.apply_copy_settings(
+        "y_n.png",
+        &strings(&["x_n.png"]),
+        &strings(&["format", "header"]),
+    );
+    idle_long(&mut m);
+    let report = m.bulk.report.clone().unwrap();
+    let p = &m.item("x_n.png").unwrap().job.as_ref().unwrap().profile;
+    let p = serde_json::to_value(p).unwrap();
+    for (label, field, want) in [
+        ("Format", "format", "rgba8"),
+        ("DDS header", "header", "legacy"),
+    ] {
+        let line = report.lines().find(|l| l.starts_with(label));
+        let line = line.unwrap_or_else(|| panic!("{label}: {report}"));
+        assert!(line.contains("written to 1 of 1"), "{report}");
+        assert_eq!(p[field], json!(want), "{label}: {report}\n{p}");
+    }
+}
+
+/// A green write refused by text that can't be used is not counted as written, by the Green row or a copy (backlog
+/// T113).
+#[test]
+fn a_refused_green_is_not_reported_as_written() {
+    use engine::config::GreenConvention;
+    let toml = "[files.\"a_n.png\"]\nsubtype = \"normal\"\nchannels = \"opengl\"\n\
+        [files.\"b_n.png\"]\nsubtype = \"normal\"\n\
+        [files.\"c_n.png\"]\nsubtype = \"normal\"\nchannels.green_convention = \"opengl\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["a_n.png", "b_n.png", "c_n.png"], toml);
+    for (n, k) in ["a_n.png", "b_n.png"].into_iter().enumerate() {
+        m.click_item(k, n > 0, false);
+    }
+    let view = m.bulk_view();
+    assert_eq!(view.green.note, "applies to 1 of 2");
+    let done = m.decide_many_green(&strings(&["a_n.png", "b_n.png"]), GreenConvention::Opengl);
+    assert_eq!(done, Ok(1));
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some("Green: OpenGL written to 1 of 2")
+    );
+    idle_long(&mut m);
+    m.apply_copy_settings(
+        "c_n.png",
+        &strings(&["a_n.png"]),
+        &strings(&["channels.green_convention"]),
+    );
+    let report = m.bulk.report.clone().unwrap();
+    assert!(report.starts_with("Green: written to 0 of 1; "), "{report}");
+}
+
+/// A pending type change between types that take no green brings up no Green row (backlog L56).
+#[test]
+fn a_pending_colour_type_change_shows_no_green_row() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let toml =
+        "[files.\"a.png\"]\nsubtype = \"diffuse\"\n[files.\"b.png\"]\nsubtype = \"diffuse\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["a.png", "b.png"], toml);
+    let (partial, _full) = held_edit(&mut m, |m| {
+        m.set_field("b.png", "subtype", json!("glow"));
+    });
+    let both = strings(&["a.png", "b.png"]);
+    let running = |m: &AppModel| sdc_gui::model::bulk::green_reach(m, &both).label;
+    assert_eq!(running(&m), "", "running");
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            exit_code: 2,
+            message: "the input folder is gone".into(),
+        }),
+    });
+    m.handle_held(partial);
+    let plan = plan_bulk_edit(&m, &both, "mips.levels", &BulkOp::Set(json!("none")));
+    let again = Change::Skip("The plan must run again first.".to_string());
+    assert_eq!(plan[1].1, again, "premise: b.png waits");
+    assert_eq!(running(&m), "", "failed");
+}

@@ -514,6 +514,7 @@ impl Scene {
     /// Writes the scene and camera into one cbuffer (any stage, any slot); fields the layout lacks are
     /// skipped. `model` is the shape's `Mesh.transform`; `feature_values` the FeatureData values
     /// ([`crate::cs_settings::feature_data`]). Returns the names this writer accepted.
+    #[cfg(feature = "test-hooks")]
     pub fn write(
         &self,
         w: &mut CbWriter,
@@ -646,7 +647,7 @@ pub const LIGHT_NAMES: [&str; 7] = [
 ];
 
 /// The values of [`VIEW_NAMES`] for one frame, computed once per frame (the inverses included: three computed, the projection one shared by two fields) instead of
-/// once per cbuffer (03 §7). Same values as [`Scene::write`].
+/// once per cbuffer (03 §7). Same values as `Scene::write`.
 pub struct ViewValues {
     pub values: Vec<Vec<f32>>,
 }
@@ -682,7 +683,7 @@ impl ViewValues {
     }
 }
 
-/// The values of [`LIGHT_NAMES`] for one scene. Same values as [`Scene::write`].
+/// The values of [`LIGHT_NAMES`] for one scene. Same values as `Scene::write`.
 pub struct LightValues {
     pub values: Vec<Vec<f32>>,
 }
@@ -825,7 +826,7 @@ const ONES: [&str; 5] = [
     "MaterialEmissiveMultiplier",
 ];
 
-/// Every field [`Scene::write`] writes that depends on neither the camera nor the lights: constants and the
+/// Every field `Scene::write` writes that depends on neither the camera nor the lights: constants and the
 /// FeatureData block (03 §7 "static"). Written when a draw is built and after every material rewrite (the
 /// rewrite zeroes the whole writer). `Timer` is not static (v2 B3): it is a light row, and comes back with the light
 /// fields on the next `update`, because `rewrite_material` sets `stale`.

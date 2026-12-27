@@ -5,15 +5,23 @@ use render3d::scene::{inverse4, world_rows, Camera, Mat3x4, Mat4, View, ViewValu
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+mod common;
+
 thread_local! {
     static CALLS: Cell<usize> = const { Cell::new(0) };
+    /// Two sizes to watch for, and how often they were asked for.
+    static WATCH: Cell<([usize; 2], usize)> = const { Cell::new(([0; 2], 0)) };
 }
 
 struct Counting;
-// SAFETY: forwards every call to the system allocator; only bumps a per-thread counter.
+// SAFETY: forwards every call to the system allocator; only bumps per-thread counters.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let _ = CALLS.try_with(|c| c.set(c.get() + 1));
+        let _ = WATCH.try_with(|w| {
+            let (sizes, n) = w.get();
+            w.set((sizes, n + usize::from(sizes.contains(&l.size()))));
+        });
         // SAFETY: the caller's layout contract passes straight through to `System`.
         unsafe { System.alloc(l) }
     }
@@ -129,6 +137,32 @@ fn world_rows_is_view_world_in_register_order() {
         assert_eq!(bits(&w[r * 4..r * 4 + 4]), bits(&want), "row {r}");
     }
     assert!(v.eye.iter().any(|e| *e != 0.0));
+}
+
+/// Shapes of one permutation share its program: none takes a copy of the bytecode.
+#[test]
+fn ten_shapes_copy_no_bytecode() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = common::renderer(cache.path(), common::FLAT);
+    let shape = |i| common::plane_shape(i, common::IDENT, [1.0; 3], 0);
+    let nif = render3d::ParsedNif {
+        shapes: (0..10).map(shape).collect(),
+        ..Default::default()
+    };
+    let rep = r.load_parsed(&nif, &|_| None);
+    assert!(rep.compile_errors.is_empty(), "{rep:?}");
+    // The vertex and the pixel shader, as the disk cache has them.
+    let sizes: Vec<usize> = std::fs::read_dir(cache.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "cso"))
+        .map(|p| std::fs::metadata(p).unwrap().len() as usize)
+        .collect();
+    assert_eq!(sizes.len(), 2, "one program");
+    WATCH.set(([sizes[0], sizes[1]], 0));
+    r.load_parsed(&nif, &|_| None);
+    let copies = WATCH.replace(([0; 2], 0)).1;
+    assert_eq!(copies, 0, "allocations as long as a shader");
 }
 
 #[test]

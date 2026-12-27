@@ -1,6 +1,7 @@
 //! Read-only view of time controllers, interpolators, NiControllerManager and NiControllerSequence
 //! (layouts: nif-edit-v2 01-format sections 3-4). Every entry point validates the block index and sizes first;
 //! hostile input is an error, never a panic or an unbounded allocation.
+use crate::clips::{read_sequence_out, read_text_keys};
 use crate::{header::Header, NifError};
 use std::sync::Arc;
 
@@ -111,14 +112,18 @@ pub fn read_ctrl(h: &Header, b: &[u8], block: usize) -> Result<TimeCtrl, NifErro
     })
 }
 
-/// The interpolator of any controller that has one of its own (NiSingleInterpController), also of the classes
-/// [`read_ctrl`] doesn't know.
-pub(crate) fn single_interp(h: &Header, b: &[u8], block: usize) -> Option<i32> {
-    if !crate::schema::is_a(h.kind(block), "NiSingleInterpController") {
-        return None;
+/// Every interpolator a controller names (one, or a list), also of the classes [`read_ctrl`] doesn't know.
+pub(crate) fn interp_refs(h: &Header, b: &[u8], block: usize) -> Vec<i32> {
+    if let Ok(l) = crate::schema::links(h, b, block) {
+        let refs = l.refs.into_iter().filter(|r| r.wants == "NiInterpolator");
+        return refs.map(|r| r.to).collect();
     }
-    let d = body(h, b, block).ok()?;
-    (d.len() >= BASE_LEN + 4).then(|| u32_at(d, BASE_LEN) as i32)
+    // One bad ref or a wrong size fails the whole walk: a single interpolator still counts as used.
+    let single = crate::schema::is_a(h.kind(block), "NiSingleInterpController");
+    let d = body(h, b, block)
+        .ok()
+        .filter(|d| single && d.len() >= BASE_LEN + 4);
+    d.map(|d| u32_at(d, BASE_LEN) as i32).into_iter().collect()
 }
 
 /// Block ids of the controller chain starting at `first`, following `next`. The ids end at a particle controller
@@ -300,26 +305,12 @@ impl Sequence {
 /// The strings are shared ([`Header::string_arc`]), so one large string named by many keys cannot amplify.
 fn text_keys(h: &Header, b: &[u8], r: i32) -> Vec<(f32, Option<Arc<[u8]>>)> {
     // shortcut: a malformed text-key block reads as none; the sequence itself still reads.
-    let Ok(r) = usize::try_from(r) else {
-        return vec![];
-    };
-    if r >= h.sizes.len() || h.kind(r) != b"NiTextKeyExtraData" {
-        return vec![];
-    }
-    let Ok(t) = body(h, b, r) else { return vec![] };
-    if t.len() < 8 {
-        return vec![];
-    }
-    let n = u32_at(t, 4) as usize;
-    // the length check bounds n by the block before anything is allocated
-    if n.checked_mul(8).and_then(|x| x.checked_add(8)) != Some(t.len()) {
-        return vec![];
-    }
-    (0..n)
-        .map(|k| {
-            let s = h.string_arc(u32_at(t, 12 + 8 * k) as i32);
-            (f32_at(t, 8 + 8 * k), s)
-        })
+    let read = usize::try_from(r)
+        .ok()
+        .and_then(|r| read_text_keys(h, b, r).ok());
+    let keys = read.map_or_else(Vec::new, |k| k.1);
+    keys.into_iter()
+        .map(|(t, s)| (t, h.string_arc(s)))
         .collect()
 }
 
@@ -337,41 +328,22 @@ fn string(h: &Header, block: usize, idx: i32, what: &str) -> Result<Option<Arc<[
 }
 
 pub fn read_sequence(h: &Header, b: &[u8], block: usize) -> Result<Sequence, NifError> {
-    let d = body(h, b, block)?;
-    if h.kind(block) != b"NiControllerSequence" {
-        return Err(geo(block, "not a NiControllerSequence"));
-    }
-    // name, count, grow-by (12), CB[], then weight, text keys, cycle, freq, start, stop (24),
-    // manager, accum root name (8) and the note-array count u16
-    if d.len() < 12 + 34 {
-        return Err(geo(block, "sequence shorter than its fixed fields"));
-    }
-    let n = u32_at(d, 4) as usize;
-    let tail = n
-        .checked_mul(CB_LEN)
-        .and_then(|c| c.checked_add(12))
-        .filter(|&t| t + 34 <= d.len())
-        .ok_or_else(|| geo(block, "controlled-block count runs past the block"))?;
-    let notes = u16::from_le_bytes([d[tail + 32], d[tail + 33]]) as usize;
-    exact(h, block, tail + 34 + 4 * notes, d.len())?;
-    let mut blocks = Vec::with_capacity(n);
-    for i in 0..n {
-        let c = &d[12 + i * CB_LEN..];
-        let s = |k: usize| {
-            let what = format!("controlled block {i}");
-            string(h, block, u32_at(c, 9 + 4 * k) as i32, &what)
-        };
+    let s = read_sequence_out(h, b, block)?;
+    let mut blocks = Vec::with_capacity(s.blocks.len());
+    for (i, c) in s.blocks.iter().enumerate() {
+        let what = format!("controlled block {i}");
+        let get = |idx| string(h, block, idx, &what);
         blocks.push(CtrlBlock {
-            interp: u32_at(c, 0) as i32,
-            controller: u32_at(c, 4) as i32,
-            node: s(0)?,
-            property: s(1)?,
-            ctrl_type: s(2)?,
-            ctrl_id: s(3)?,
+            interp: c.interp,
+            controller: c.controller,
+            node: get(c.node)?,
+            property: get(c.property)?,
+            ctrl_type: get(c.ctrl_type)?,
+            ctrl_id: get(c.ctrl_id)?,
         });
     }
     // fix round 1 (Note CU): Windows-1252, as the editor shows and writes it; one byte, one char, so it is an identity
-    let name = match u32_at(d, 0) as i32 {
+    let name = match s.name {
         -1 => None,
         i => Some(
             h.name_arc(i)
@@ -382,12 +354,12 @@ pub fn read_sequence(h: &Header, b: &[u8], block: usize) -> Result<Sequence, Nif
         block: block as u32,
         name,
         blocks,
-        manager: u32_at(d, tail + 24) as i32,
-        cycle: u32_at(d, tail + 8),
-        frequency: f32_at(d, tail + 12),
-        start: f32_at(d, tail + 16),
-        stop: f32_at(d, tail + 20),
-        text_keys: text_keys(h, b, u32_at(d, tail + 4) as i32),
+        manager: s.manager,
+        cycle: s.cycle,
+        frequency: s.freq,
+        start: s.start,
+        stop: s.stop,
+        text_keys: text_keys(h, b, s.text_keys),
     })
 }
 

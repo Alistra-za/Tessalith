@@ -1,6 +1,7 @@
 //! The user's HDRI as a background: one full-screen triangle at the far plane that samples the equirectangular
 //! image by the world direction of each pixel. Repo-owned shader (not CS's), compiled with `D3DCompile` once.
 //! The image is uploaded once as RGBA16F; the pass does not touch the depth buffer.
+use crate::compile::blob_bytes;
 use crate::device::Gpu;
 use crate::hdri::{Hdr, YAW};
 use crate::scene::{inverse4, srgb_to_linear, View};
@@ -81,15 +82,10 @@ pub(crate) fn compile_source(
             Some(&mut errs),
         )
     };
-    let blob = |b: &ID3DBlob| {
-        // SAFETY: a blob's pointer/size describe a live buffer.
-        unsafe { std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()) }
-            .to_vec()
-    };
     match r {
-        Ok(()) => Ok(blob(&code.ok_or("D3DCompile returned no bytecode")?)),
+        Ok(()) => Ok(blob_bytes(&code.ok_or("D3DCompile returned no bytecode")?)),
         Err(x) => Err(errs
-            .map(|b| String::from_utf8_lossy(&blob(&b)).to_string())
+            .map(|b| String::from_utf8_lossy(&blob_bytes(&b)).to_string())
             .unwrap_or_else(|| x.to_string())),
     }
 }
