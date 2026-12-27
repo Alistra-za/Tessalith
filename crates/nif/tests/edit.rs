@@ -1371,11 +1371,13 @@ fn shared_data_key_edit_copies() {
 fn keys_an_unshown_controller_shares_are_copied() {
     let keys = lin(&[(0.0, 0.0), (0.5, 2.0), (1.0, 1.0)]);
     let glow = "BSEffectShaderPropertyFloatController";
-    // The second is a class whose layout `ctrl::read_ctrl` doesn't know.
+    // The others are classes whose layout `ctrl::read_ctrl` doesn't know; the last two hold lists of interpolators.
     for (class, same_interp) in [
         (glow, false),
         (glow, true),
         ("NiFloatExtraDataController", false),
+        ("NiGeomMorpherController", false),
+        ("BSProceduralLightningController", false),
     ] {
         let b = scenes::keyed_with_glow(class, same_interp);
         let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");
