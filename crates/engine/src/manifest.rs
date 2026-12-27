@@ -118,6 +118,7 @@ pub const fn encode_version(st: Subtype) -> &'static str {
         // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
         // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
         // (Note NZ1).
+        // 3.7 moves its default format to BC5 (Note SG) and leaves this arm: no profile's bytes or verdict moved.
         Subtype::PbrNormal => "3.5.0",
     }
 }

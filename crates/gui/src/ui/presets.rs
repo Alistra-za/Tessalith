@@ -637,6 +637,9 @@ fn row_header(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, ro: bool, acts: &
         });
 }
 
+/// Note SG: the Format hover of a `pbr_normal` no layer gave a format.
+const BC5_DEFAULT_HOVER: &str = "BC5 in an Advanced Skin set, and in a PBR set whose file is under textures\\pbr\\, for Community Shaders 2.1.0 or newer. It stays BC7 where a shader that reads it needs the blue channel, or a varying alpha is kept.";
+
 /// Where a field edit lands (Note AP): the sub-type's own table (`None`, the "no suffix" default) or a suffix branch.
 type Scope<'a> = Option<&'a str>;
 
@@ -707,7 +710,7 @@ fn tree(
             }
         });
     });
-    if uses_alpha(row) {
+    if row.alpha {
         sub(ui, st, scope, "Alpha", |ui| {
             grid(ui, st, scope, "a", |ui| {
                 field_row(ui, pm, row, p, scope, "alpha.policy", "Policy", acts);
@@ -729,14 +732,6 @@ fn tree(
             fills(ui, pm, row, p, scope, acts)
         });
     }
-}
-
-/// AM5: the Alpha subheader shows where the base's format keeps an alpha channel.
-fn uses_alpha(row: &Row) -> bool {
-    row.base
-        .as_ref()
-        .or(row.profile.as_ref().ok())
-        .is_some_and(|b| b.format.has_alpha())
 }
 
 fn grid(
@@ -888,6 +883,10 @@ fn field_row(
     } else {
         std::borrow::Cow::Owned(field_options(field, t, p))
     };
+    let bc5 = match scope.and_then(|s| row.branches.iter().find(|b| b.suffix == s)) {
+        Some(b) => b.bc5_default,
+        None => row.bc5_default,
+    };
     let value;
     let cur = if effort {
         effort_value(field, p)
@@ -949,6 +948,8 @@ fn field_row(
     });
     if let Some(why) = lock {
         r.response.on_disabled_hover_text(why);
+    } else if field == "format" && bc5 {
+        r.response.on_hover_text(BC5_DEFAULT_HOVER);
     } else if let Some(f) = fallback {
         r.response.on_hover_ui(|ui| {
             let to = label_of(&opts, &json!(f.to));

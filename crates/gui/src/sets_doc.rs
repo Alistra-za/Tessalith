@@ -1593,6 +1593,15 @@ impl SetsDoc {
     /// FC14: the error is returned, since a read-only document has no such copy.
     pub fn record_changes(&mut self, changes: &SideChanges) -> std::io::Result<SideWrite> {
         let written = self.merge_into_sidecar(changes);
+        self.record_beside(changes, written)
+    }
+
+    /// `record_changes` once the sidecar's part is over, `written` saying how it went: the document takes its copy.
+    pub(crate) fn record_beside(
+        &mut self,
+        changes: &SideChanges,
+        written: std::io::Result<SideWrite>,
+    ) -> std::io::Result<SideWrite> {
         if matches!(written, Ok(SideWrite::Locked)) {
             return written;
         }
