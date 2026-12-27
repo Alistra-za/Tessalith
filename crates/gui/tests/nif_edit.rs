@@ -3417,7 +3417,7 @@ fn managed_variable_change_rewrites_clip_ids() {
 
 #[test]
 fn bsx_bits_toggle_and_inv_marker_round_trips() {
-    let mut m = direct(ctrl_scene(0x82));
+    let mut m = direct(ctrl_scene(0x83));
     select(&mut m, "S");
     let mut h = view(m);
     h.run_steps(2);
@@ -3436,8 +3436,8 @@ fn bsx_bits_toggle_and_inv_marker_round_trips() {
     let Op::EditExtra { value, base, at } = &got[0] else {
         panic!("{got:?}")
     };
-    assert_eq!(*value, ExtraValue::Bsx(0x82 & !2));
-    assert_eq!(*base, ExtraValue::Bsx(0x82));
+    assert_eq!(*value, ExtraValue::Bsx(0x83 & !2));
+    assert_eq!(*base, ExtraValue::Bsx(0x83));
     assert!(
         matches!(&at.role, Role::Extra { on_root: true, .. }),
         "{at:?}"
@@ -3450,6 +3450,42 @@ fn bsx_bits_toggle_and_inv_marker_round_trips() {
     };
     assert_eq!(rot, [1571, 6283, 0]);
     assert_eq!(zoom, 1.0f32.to_bits());
+}
+
+/// A free controller needs the bit, so a file that lacks it shows it clear and lets the user set it; once set it locks.
+#[test]
+fn a_clear_animated_bit_can_be_ticked_while_a_controller_is_free() {
+    let mut m = direct(ctrl_scene(0x82));
+    select(&mut m, "S");
+    let mut h = view(m);
+    h.run_steps(2);
+    tab(&mut h, "Extra data");
+    let a = h.get_by_role_and_label(AkRole::CheckBox, "Animated");
+    assert_eq!(
+        a.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::False)
+    );
+    assert!(!a.accesskit_node().is_disabled());
+    a.click();
+    h.run_steps(3);
+    let got = ops(h.state());
+    assert!(
+        matches!(
+            &got[..],
+            [Op::EditExtra {
+                value: ExtraValue::Bsx(0x83),
+                base: ExtraValue::Bsx(0x82),
+                ..
+            }]
+        ),
+        "{got:?}"
+    );
+    let a = h.get_by_role_and_label(AkRole::CheckBox, "Animated");
+    assert_eq!(
+        a.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    assert!(a.accesskit_node().is_disabled(), "set and needed: locked");
 }
 
 /// Animated is not locked when no property has a free controller, and ticking it writes `old | 1`.

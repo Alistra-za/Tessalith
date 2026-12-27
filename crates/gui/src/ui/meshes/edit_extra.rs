@@ -217,7 +217,8 @@ fn row(
     }
 }
 
-/// The named BSXFlags bits. Bit 0 stays ticked and locked while a free controller animates the model (D9).
+/// The named BSXFlags bits. A set bit 0 is locked while a free controller animates the model (D9); a clear one can be
+/// ticked.
 fn bsx(
     ui: &mut egui::Ui,
     act: &mut Act,
@@ -233,8 +234,8 @@ fn bsx(
         .show(ui, |ui| {
             for (i, name) in BSX_NAMES.iter().enumerate() {
                 let mask = 1u32 << i;
-                let locked = i == 0 && animated;
-                let mut on = locked || bits & mask != 0;
+                let mut on = bits & mask != 0;
+                let locked = i == 0 && animated && on;
                 let r = ui.add_enabled(!locked, egui::Checkbox::new(&mut on, *name));
                 let (n, enabled, sel) = (scoped(root, name), r.enabled(), on);
                 r.widget_info(move || {
