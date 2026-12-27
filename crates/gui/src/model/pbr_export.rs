@@ -1350,9 +1350,9 @@ fn entry_ok(
         let slot_file = d.slot_file.as_deref();
         dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)?;
         // A file outside the run stays as an earlier export wrote it.
-        let outside = !ran.0.contains_key(&folded_key(&d.job_key));
+        let outside = || !ran.0.contains_key(&folded_key(&d.job_key));
         match &d.needs_blue {
-            Some(set) if outside && holds_two_channels(&d.output) => Err(format!(
+            Some(set) if outside() && holds_two_channels(&d.output) => Err(format!(
                 "{} is still BC5: export {set} too",
                 file_label(&d.output)
             )),
