@@ -3554,36 +3554,59 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
-/// Note SH7: a lost device during an export leaves a mark, which the next open of the folder says once and removes. The
+/// Note SH7: a lost device during a job leaves a mark, which the next open of the folder says once and removes. The
 /// lost device itself ends the process, so the test calls what runs before that.
 #[test]
 fn a_job_cut_by_a_lost_device_is_said_at_the_next_open() {
+    use engine::api::{BatchSummary, CancelToken};
     app_data();
     let d = tempfile::tempdir().unwrap();
     let m = support::ready_project(d.path(), &["a"]);
     let root = m.root.clone().unwrap();
     let mark = root.join("sdc.toml.recovery.cut");
     let mut h = app_harness::plain_harness(m);
-    h.state().mark_cut_job();
+    assert_eq!(h.state_mut().mark_cut_job(), None);
     assert!(!mark.exists(), "no job, no mark");
-    h.state_mut().model.export_clicked();
-    assert!(h.state().model.export.running.is_some(), "premise");
-    h.state().mark_cut_job();
-    assert!(mark.is_file());
-    support::idle(&mut h.state_mut().model);
+    // A result already queued: the job ended.
+    let m = &mut h.state_mut().model;
+    m.export.running = Some(CancelToken::default());
+    m.queue_export_done(Ok(BatchSummary::default()));
+    assert_eq!(h.state_mut().mark_cut_job(), None);
+    assert!(!mark.exists(), "a queued result, no mark");
+    // An export whose result is taken but whose NIF writes wait for a frame has not ended.
+    h.state_mut().model.owe_nif_writes();
+    let said = h.state_mut().mark_cut_job().expect("the NIFs are owed");
+    assert!(said.contains("an export"), "{said}");
+    std::fs::remove_file(&mark).unwrap();
+    let _ = h.state_mut().model.take_owed_nif_writes();
+    // An older mark of ours is replaced.
+    std::fs::write(
+        &mark,
+        "The graphics device was lost during Pack, which may have been interrupted: check its output.",
+    )
+    .unwrap();
+    h.state_mut().model.export.running = Some(CancelToken::default());
+    let said = h.state_mut().mark_cut_job().expect("said for the dialog");
+    assert!(
+        said.contains("an export") && !said.contains("Pack"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), said);
+    h.state_mut().model.export.running = None;
     for told in [true, false] {
         let mut next = AppModel::new(Default::default(), None, support::session());
         next.open_folder(root.clone());
         support::idle(&mut next);
-        let said = next
-            .messages
-            .entries()
-            .any(|e| e.text.contains("so it was cut"));
-        assert_eq!(said, told);
+        let shown = next.messages.entries().any(|e| e.text == said);
+        assert_eq!(shown, told);
         assert!(!mark.exists(), "the mark is taken");
     }
+    // With no project open there is no mark; the dialog alone says it.
+    let mut h =
+        app_harness::plain_harness(AppModel::new(Default::default(), None, support::session()));
+    h.state_mut().model.export.running = Some(CancelToken::default());
+    assert!(h.state_mut().mark_cut_job().is_some());
 }
-
 /// Note RN3: an edited user preset and an untouched duplicate are asked about; Enter, Esc and **Keep open** keep the
 /// edit.
 #[test]

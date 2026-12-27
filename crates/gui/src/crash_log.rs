@@ -198,7 +198,10 @@ pub fn should_relaunch(started_with_flag: bool, uptime: std::time::Duration) -> 
 /// Note FC4 (supersedes DN1's exit): called from the frame after a device loss, before egui-wgpu's paint would
 /// panic. eframe cannot recreate the device, so the app writes the unsaved documents to their recovery files, runs
 /// `on_exit` (the layout save, DN3), starts itself again on the same folder, and exits.
-pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) -> ! {
+pub fn close_after_device_loss(
+    folder: Option<&Path>,
+    on_exit: impl FnOnce() -> Option<String>,
+) -> ! {
     let files = RECOVERY.lock().map(|r| r.clone()).unwrap_or_default();
     // Each text is named where it was kept, which is a fallback name when `.recovery` could not take it.
     let kept: Vec<String> = files
@@ -206,7 +209,7 @@ pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) ->
         .filter_map(|(p, text)| write_recovery_one(p, text))
         .map(|(at, _)| at.display().to_string())
         .collect();
-    on_exit();
+    let cut = on_exit().map_or_else(String::new, |said| format!("\n\n{said}"));
     if let Some(path) = RUN_LOG.get() {
         append(
             path,
@@ -224,11 +227,14 @@ pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) ->
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title(crate::PRODUCT_NAME)
-            .set_description(if kept.is_empty() || folder.is_none() {
-                "The graphics device was lost. Tessalith restarts."
-            } else {
-                "The graphics device was lost. Tessalith restarts and brings your unsaved edits back."
-            })
+            .set_description(format!(
+                "{}{cut}",
+                if kept.is_empty() || folder.is_none() {
+                    "The graphics device was lost. Tessalith restarts."
+                } else {
+                    "The graphics device was lost. Tessalith restarts and brings your unsaved edits back."
+                }
+            ))
             .set_buttons(rfd::MessageButtons::OkCustom("Restart".into()))
             .show();
         let spawned = std::env::current_exe().and_then(|exe| {
@@ -258,6 +264,7 @@ pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) ->
     if !kept.is_empty() {
         text += "\n\nUnsaved edits were kept and come back the next time you open the folder.";
     }
+    text += &cut;
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title(crate::PRODUCT_NAME)
@@ -278,36 +285,55 @@ pub fn set_recovery(files: Vec<(PathBuf, String)>) {
     }
 }
 
-/// What the next open says about a job a lost device cut (Note SH7), by `[export, Pack, Archives]`.
+/// What is said about a job a lost device ends the app under (Note SH7), by `[export, Pack, Archives]`.
 const CUT: [&str; 3] = [
-    "The graphics device was lost during an export, so it was cut. Export again.",
-    "The graphics device was lost during Pack, so it was cut. Pack again.",
-    "The graphics device was lost during an Archives job, so it was cut. Run it again.",
+    "The graphics device was lost during an export, which may have been interrupted: check its output.",
+    "The graphics device was lost during Pack, which may have been interrupted: check its output.",
+    "The graphics device was lost during an Archives job, which may have been interrupted: check its output.",
 ];
+
+/// A line for each of the `running` jobs.
+pub fn cut_note(running: [bool; 3]) -> Option<String> {
+    let said: Vec<&str> = running
+        .into_iter()
+        .zip(CUT)
+        .filter_map(|(running, said)| running.then_some(said))
+        .collect();
+    (!said.is_empty()).then(|| said.join("\n"))
+}
 
 fn cut_mark(folder: &Path) -> PathBuf {
     suffixed(&recovery_path(&folder.join("sdc.toml")), ".cut")
 }
 
-/// Leaves a mark in the project `folder` when one of the jobs is `running`; the app ends without waiting for it.
-pub fn mark_cut(folder: &Path, running: [bool; 3]) {
-    let Some((_, said)) = running.into_iter().zip(CUT).find(|(running, _)| *running) else {
-        return;
-    };
-    if let Err(e) = engine::publish::publish_new(&cut_mark(folder), said.as_bytes()) {
+/// The note a mark of ours holds, and its hash. A file of another program at the name is none.
+fn read_cut(mark: &Path) -> Option<(String, String)> {
+    let text = String::from_utf8(std::fs::read(mark).ok()?).ok()?;
+    let ours = text.lines().all(|line| CUT.contains(&line)) && !text.is_empty();
+    ours.then(|| {
+        let sha256 = engine::publish::sha256_hex(text.as_bytes());
+        (text, sha256)
+    })
+}
+
+/// Leaves `said` ([`cut_note`]) in the project `folder` for its next open, over an older mark of ours.
+pub fn mark_cut(folder: &Path, said: &str) {
+    let mark = cut_mark(folder);
+    if let Some((_, sha256)) = read_cut(&mark) {
+        let _ = engine::publish::remove_if(&mark, &sha256);
+    }
+    if let Err(e) = engine::publish::publish_new(&mark, said.as_bytes()) {
         log_line(&e.to_string());
     }
 }
 
-/// What the mark in `folder` says, removing it. A file of another program at its name stays and says nothing.
-pub fn take_cut(folder: &Path) -> Option<&'static str> {
+/// What the mark in `folder` says, removing it. One that can't be removed says it again at the next open.
+pub fn take_cut(folder: &Path) -> Option<String> {
     let mark = cut_mark(folder);
-    let text = std::fs::read(&mark).ok()?;
-    let said = CUT.into_iter().find(|said| said.as_bytes() == text)?;
-    let _ = engine::publish::remove_if(&mark, &engine::publish::sha256_hex(&text));
+    let (said, sha256) = read_cut(&mark)?;
+    let _ = engine::publish::remove_if(&mark, &sha256);
     Some(said)
 }
-
 /// `sdc.toml` → `sdc.toml.recovery`, beside it.
 pub fn recovery_path(file: &Path) -> PathBuf {
     suffixed(file, ".recovery")
@@ -2229,5 +2255,13 @@ mod tests {
         assert!(should_relaunch(false, Duration::from_secs(600)));
         assert!(!should_relaunch(true, Duration::from_secs(59)));
         assert!(should_relaunch(true, Duration::from_secs(60)));
+    }
+
+    /// Note SH7: every running job is named. Catches one that names the first alone.
+    #[test]
+    fn each_running_job_has_its_line() {
+        let said = cut_note([true, true, true]).unwrap();
+        assert_eq!(said.lines().collect::<Vec<_>>(), CUT);
+        assert_eq!(cut_note([false; 3]), None);
     }
 }

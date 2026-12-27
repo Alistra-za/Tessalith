@@ -441,11 +441,19 @@ impl SdcApp {
         ]
     }
 
-    /// Note SH7: what a lost device, which ends the app at once, leaves about a job it cuts.
-    pub fn mark_cut_job(&self) {
+    /// Note SH7: what a lost device, which ends the app at once, leaves about a job it cuts, and returns for the
+    /// Restart dialog. A result already queued ends its job first, as before a close (Note IQ4).
+    pub fn mark_cut_job(&mut self) -> Option<String> {
+        self.model.closing();
+        self.poll_model();
+        self.archives.poll();
+        let mut running = self.jobs_running();
+        running[0] |= self.model.nif_writes_owed();
+        let said = crate::crash_log::cut_note(running)?;
         if let Some(root) = &self.model.root {
-            crate::crash_log::mark_cut(root, self.jobs_running());
+            crate::crash_log::mark_cut(root, &said);
         }
+        Some(said)
     }
 
     /// The close guard's checks (IL4's archive job first, then `AppModel::request_close`, then the open NIF edit, Note
@@ -588,8 +596,9 @@ impl eframe::App for SdcApp {
             // Nobody can be asked: the open NIF edit is saved if it can be (Note KO).
             let _ = self.meshes.may_close(None);
             crate::crash_log::close_after_device_loss(folder.as_deref(), || {
-                self.mark_cut_job();
-                eframe::App::on_exit(self)
+                let cut = self.mark_cut_job();
+                eframe::App::on_exit(self);
+                cut
             });
         }
         let ctx = ui.ctx().clone();

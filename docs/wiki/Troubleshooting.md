@@ -63,7 +63,7 @@ An automatic normal type and its ownership list alone need no recovery. If you a
 
 ### The graphics device was lost
 
-The log has a "wgpu device lost" line. It isn't a crash: a message appears with **Restart**, and Tessalith reopens the same folder with your edits restored. An export, **Pack** or Archives job that was running is cut; when the folder opens again, **Messages** says so: run it again. <!-- D:SH7 -->
+The log has a "wgpu device lost" line. It isn't a crash: a message appears with **Restart**, and Tessalith reopens the same folder with your edits restored. If an export, **Pack** or Archives job was running, the message and, on the next open, **Messages** say it may have been interrupted: check its output. <!-- D:SH7 -->
 
 ## Reporting a problem
 
