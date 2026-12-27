@@ -9,6 +9,8 @@ How it is kept:
 
 | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|
+| 2026-12-27 | Package 8 (2026-12-27) | run 52077844987 | `alloc_frame::a_settled_review_with_many_undecided_rows_…` failed once on GitHub: one of five frames made 10,265 allocation calls (the others 3,661, budget 4,100). Something still landed or was looked up anew in that frame. Find out what, and wait for it before counting. | Minor, developer test | gui/tests/alloc_frame.rs 1225 | open |
+| 2026-12-27 | Backlog batch FB-4 (2026-12-26) | r3 | The Vanilla and CM copies of a PBR set with a stored `output_name` can lie in another folder than those of a set without one, when its sources are in another folder than its match (`mod_a\textures\…`). | Minor, edge case | engine/src/also, gui/src/model/sets.rs `stored_names` | open |
 | 2026-12-26 | Backlog batch FB-4 (2026-12-26) | r1 I2 | A PBR file that moves to `textures\pbr\` and is encoded anew (its record is older than the type's version) leaves the old file unlisted: Old names lists only files whose bytes were reused (RF1). | Important, normal use | gui/src/model/old_names.rs, engine/src/reuse.rs 80 | open |
 | 2026-12-26 | Backlog batch FB-4 (2026-12-26) | r1 M2 | A long chain of shares still costs quadratic work when its first borrower is edited, and in `owns_of` at each full build of the views. | Minor, edge case | gui/src/model/sets.rs 1834, 2590 | open |
 | 2026-12-26 | Backlog batch FB-4 (2026-12-26) | report | The text of a path clash suggests another rename, which a set with a stored output name doesn't offer. | Minor, edge case | gui/src/model/pbr_export.rs `path_collisions` | open |
