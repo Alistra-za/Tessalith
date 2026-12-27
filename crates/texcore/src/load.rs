@@ -194,7 +194,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
     img.apply_orientation(orientation);
     let ct = img.color();
     let channels = ct.channel_count();
-    let info = SourceInfo {
+    let mut info = SourceInfo {
         bit_depth: (ct.bits_per_pixel() / u16::from(channels)) as u8,
         channels,
         has_alpha: ct.has_alpha(),
@@ -251,11 +251,44 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         }
         None
     };
+    if format == Some(image::ImageFormat::Tiff) && info.has_alpha && associated_alpha(path) {
+        info.reread |= unassociate(&mut px, info.is_float);
+    }
     let meta = SourceMeta {
         exr_stored,
         ..SourceMeta::default()
     };
     Ok((Rgba32F { width, height, px }, info, meta))
+}
+
+/// Whether a TIFF marks its alpha as associated (ExtraSamples 1): the colour is stored multiplied by it. `image` does
+/// not say, so a TIFF with alpha has its first directory read once more.
+fn associated_alpha(path: &Path) -> bool {
+    let extra = || -> Option<Vec<u16>> {
+        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        let mut tiff = tiff::decoder::Decoder::new(file).ok()?;
+        tiff.find_tag_unsigned_vec(tiff::tags::Tag::ExtraSamples)
+            .ok()?
+    };
+    extra().is_some_and(|e| e.first() == Some(&1))
+}
+
+/// Associated alpha to straight alpha (Note SD3): RGB / A where A > 0, and A = 0 keeps the stored RGB. Integer colour
+/// ends at 1, as the straight sample it stands for does; float colour is not clamped. True when a texel has an alpha
+/// between 0 and 1, the only ones a division changes.
+fn unassociate(px: &mut [[f32; 4]], float: bool) -> bool {
+    let top = if float { f32::INFINITY } else { 1.0 };
+    let mut soft = false;
+    for p in px {
+        let a = p[3];
+        if a > 0.0 && a != 1.0 {
+            soft = true;
+            for c in &mut p[..3] {
+                *c = (*c / a).min(top);
+            }
+        }
+    }
+    soft
 }
 
 /// Width and height of `path` from its header alone, MAX_DIM-checked: a `.dds` from its DDS header, anything else

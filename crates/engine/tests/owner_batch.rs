@@ -254,3 +254,52 @@ fn a_rotated_source_is_written_again_and_no_other() {
         ("upright_n.tif", ramp_tiff(Some(1))),
     );
 }
+
+/// T52: a TIFF whose alpha is marked associated (1) is divided by it at load; alpha 0 keeps the stored colour. One
+/// marked unassociated (2) reads as stored, as does an associated one with no soft alpha.
+#[test]
+fn an_associated_alpha_tiff_loads_as_straight_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("a.tif");
+    let px = [
+        100, 90, 80, 128, 7, 8, 9, 0, 200, 100, 50, 255, 90, 90, 90, 51,
+    ];
+    let load = |extra: u16, px: &[u8]| {
+        std::fs::write(&p, tiff(4, 1, 4, Some(extra), None, px)).unwrap();
+        engine::load::load_image(&p).unwrap()
+    };
+    let near = |got: [f32; 4], want: [f32; 4]| {
+        assert!(
+            got.iter()
+                .zip(want)
+                .all(|(g, w)| (g * 255.0 - w).abs() < 0.01),
+            "{:?} for {want:?}",
+            got.map(|g| g * 255.0)
+        );
+    };
+    let (img, info) = load(1, &px);
+    assert!(info.reread);
+    near(img.px[0], [199.21875, 179.29688, 159.375, 128.0]);
+    near(img.px[1], [7.0, 8.0, 9.0, 0.0]);
+    near(img.px[2], [200.0, 100.0, 50.0, 255.0]);
+    // More colour than the alpha allows ends at 1.
+    near(img.px[3], [255.0, 255.0, 255.0, 51.0]);
+    let (img, info) = load(2, &px);
+    assert!(!info.reread);
+    near(img.px[0], [100.0, 90.0, 80.0, 128.0]);
+    assert!(!load(1, &px[4..12]).1.reread, "nothing to divide");
+}
+
+#[test]
+fn an_associated_alpha_source_is_written_again_and_no_other() {
+    let soft = |extra| {
+        let px: Vec<u8> = (0..256u32)
+            .flat_map(|i| [(i % 16) as u8 * 5, (i / 16) as u8 * 5, 60, 128])
+            .collect();
+        tiff(16, 16, 4, Some(extra), None, &px)
+    };
+    only_the_affected_file_is_written_again(
+        ("premultiplied_rmaos.tif", soft(1)),
+        ("straight_rmaos.tif", soft(2)),
+    );
+}
