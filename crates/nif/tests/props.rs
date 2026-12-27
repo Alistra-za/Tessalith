@@ -177,6 +177,29 @@ fn effect_has_two_inline_strings() {
     assert_eq!(e.params.lighting_influence, 255);
 }
 
+/// A string's length is read within its own block: one that reaches into the next is not followed.
+#[test]
+fn a_string_does_not_reach_into_the_next_block() {
+    let mut n = Nif::new(100);
+    let body = W::default()
+        .i32(-1)
+        .u32(0)
+        .i32(-1)
+        .u32(1)
+        .u32(2)
+        .fs(&[0.0, 0.0])
+        .fs(&[1.0, 1.0])
+        .u32(8);
+    n.block("BSEffectShaderProperty", body.0);
+    n.block("NiExtraData", vec![b'a'; 64]);
+    let b = n.bytes();
+    let h = Header::parse(&b).unwrap();
+    assert!(matches!(
+        decode_effect(&h, &b, 0),
+        Err(NifError::Truncated { need: 8, .. })
+    ));
+}
+
 #[test]
 fn alpha_flags() {
     let mut n = Nif::new(100);
