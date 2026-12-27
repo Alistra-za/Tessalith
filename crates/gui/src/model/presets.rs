@@ -325,6 +325,8 @@ pub struct Branch {
     pub overrides: usize,
     /// The last of the draft's own rules that gives the branch its DDS tag, by its place among those that can be used.
     tag_rule: Option<usize>,
+    /// [`Self::tag_rule`] for the format.
+    format_rule: Option<usize>,
 }
 
 /// The filter a row's or branch's jobs use in place of the stored `mips.filter`.
@@ -915,10 +917,20 @@ impl PresetsModel {
         self.edit_table(["subtypes", st.id()], |sub| put_field(sub, field, &value));
     }
 
-    /// The rule of the draft behind the branch's rule `at` that gives it another DDS tag.
-    fn tag_behind(&self, st: Subtype, suffix: &str, at: Option<usize>) -> Option<usize> {
+    /// The rule of the draft behind the branch's rule `at` that sets its `key`, the format or the DDS tag.
+    fn rule_behind(
+        &self,
+        st: Subtype,
+        suffix: &str,
+        key: &str,
+        at: Option<usize>,
+    ) -> Option<usize> {
         let mut branches = self.row(st)?.branches.iter();
-        let n = branches.find(|b| b.suffix == suffix)?.tag_rule?;
+        let b = branches.find(|b| b.suffix == suffix)?;
+        let n = match key {
+            "format" => b.format_rule,
+            _ => b.tag_rule,
+        }?;
         let i = (0..self.rules().len())
             .filter(|i| !self.is_left_out(*i))
             .nth(n)?;
@@ -939,17 +951,28 @@ impl PresetsModel {
                 (self.rule_of(st, suffix, keys), key, v)
             })
             .collect();
-        // A later rule that gives the branch another tag would override the one written here, so nothing is written.
-        if let Some((at, _, tag)) = writes.iter().find(|w| w.1 == "color.tag") {
-            if let Some(i) = self.tag_behind(st, suffix, *at) {
-                let rules = self.rules();
-                let o = rules[i].get("overrides").and_then(toml::Value::as_table);
-                let there = o.and_then(|o| get_at(o, &["color", "tag"]));
-                if there.and_then(toml::Value::as_str) != tag.as_str() {
-                    self.error = Some(format!("DDS tag not changed: a later rule of the preset sets it for _{suffix} files. Change it there, in the preset's file."));
-                    return;
-                }
+        // A later rule that gives the branch another format or tag would override the one written here, so nothing is
+        // written.
+        let overridden = writes.iter().any(|(at, key, v)| {
+            if !matches!(*key, "format" | "color.tag") {
+                return false;
             }
+            let Some(i) = self.rule_behind(st, suffix, key, *at) else {
+                return false;
+            };
+            let o = self.draft_rules()[i].get("overrides");
+            let path: Vec<&str> = key.split('.').collect();
+            let there = o.and_then(|o| get_at(o.as_table()?, &path));
+            there.and_then(toml::Value::as_str) != v.as_str()
+        });
+        if overridden {
+            let what = if field == "format" {
+                "Format"
+            } else {
+                "DDS tag"
+            };
+            self.error = Some(format!("{what} not changed: a later rule of the preset sets it for _{suffix} files. Change it there, in the preset's file."));
+            return;
         }
         let at = writes.iter().map(|w| w.0).collect();
         self.edit_branch(st, suffix, at, |rule, sub| {
@@ -1543,12 +1566,15 @@ impl PresetsModel {
                         let filter_fallback = (profile.as_ref().ok())
                             .and_then(|p| FilterFallback::of(p, patches, unless_rule));
                         let inherited = layered(&own_rules, &[]).and_then(|(d, _)| finish(d));
-                        let tag_rule = rules.iter().rposition(|r| {
-                            r.overrides.pointer("/color/tag").is_some()
-                                && facts.applies(r) == Some(true)
-                        });
+                        let last = |key: &str| {
+                            let at = rules.iter().rposition(|r| {
+                                r.overrides.pointer(key).is_some() && facts.applies(r) == Some(true)
+                            });
+                            at.and_then(|i| i.checked_sub(draft_start))
+                        };
                         Branch {
-                            tag_rule: tag_rule.and_then(|i| i.checked_sub(draft_start)),
+                            tag_rule: last("/color/tag"),
+                            format_rule: last("/format"),
                             overrides: count_fields(&own),
                             own_effort: OwnEffort::resolve(
                                 Some(&own),

@@ -671,20 +671,25 @@ fn reset_takes_a_setting_out_of_every_entry_of_the_branch() {
     plan_agrees(&mut m);
 }
 
-/// A later rule that isn't of the branch and gives another DDS tag would override the tag a Format pick writes, so the
-/// whole pick is refused. One that gives the picked tag stops nothing.
+/// A later rule that isn't of the branch and gives another format or DDS tag would override what a Format pick writes, so
+/// the whole pick is refused. One that gives the picked values stops nothing.
 #[test]
 fn a_format_pick_a_later_rule_would_override_is_refused() {
-    let later = "\n[[rules]]\nmatch = { subtypes = [\"pbr_albedo\"] }\noverrides = { color = { tag = \"srgb\" } }\n";
-    for (own, pick, taken) in [
+    let tag = "color = { tag = \"srgb\" }";
+    for (own, overrides, pick, taken) in [
         (
             "format = \"bc7\", color = { tag = \"srgb\" }",
+            tag,
             json!(["bc6h_uf16", "n/a"]),
             false,
         ),
-        (HDR, json!(["bc7", "srgb"]), true),
+        (HDR, tag, json!(["bc7", "srgb"]), true),
+        (HDR, "format = \"bc6h_uf16\"", json!(["bc7", "srgb"]), false),
     ] {
-        let text = two_entries("resize = \"half\"", own, later);
+        let later = format!(
+            "\n[[rules]]\nmatch = {{ subtypes = [\"pbr_albedo\"] }}\noverrides = {{ {overrides} }}\n"
+        );
+        let text = two_entries("resize = \"half\"", own, &later);
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("two.toml"), &text).unwrap();
         let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
