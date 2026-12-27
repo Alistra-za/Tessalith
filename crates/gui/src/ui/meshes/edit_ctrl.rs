@@ -3,8 +3,8 @@
 //! Interpolation, Remove controller, and an Add controller row per property.
 use super::curve::{self, Part};
 use super::edit_fields::{
-    drag_speed, exact_box, fit_width, float_named, from_picker, row_label, selected, set_name,
-    take_focus, warnings, Act, OUT_OF_RANGE,
+    drag_speed, exact_box, fit_width, float_named, from_picker, picker_button, row_label, selected,
+    set_name, take_focus, warnings, Act, OUT_OF_RANGE,
 };
 use crate::look::Combo036 as _;
 use crate::model::code_text::counted;
@@ -601,17 +601,8 @@ fn swatch(ui: &mut egui::Ui, keys: &KeyData, k: usize, name: &str) -> (Option<Ke
     // egui writes the picker's colour back through HSV every frame (not bit-exact): use it only on a change.
     let lin = v.map(egui::ecolor::linear_from_gamma);
     let mut picked = lin;
-    let (r, was, open) = ui
-        .add_enabled_ui(!hdr, |ui| {
-            // The id egui's colour button gives its popup (auto_id_with does not advance the id).
-            let popup = ui.auto_id_with("popup");
-            let was = egui::Popup::is_id_open(ui.ctx(), popup);
-            let r = ui.color_edit_button_rgb(&mut picked);
-            (r, was, egui::Popup::is_id_open(ui.ctx(), popup))
-        })
-        .inner;
+    let (r, done) = picker_button(ui, hdr, &mut picked);
     set_name(&r, egui::Role::ColorWell, name, None, None);
-    let done = (was && !open) || (open && ui.input(|i| i.pointer.any_released()));
     let changed = r.changed();
     if hdr {
         r.on_disabled_hover_text(OUT_OF_RANGE);

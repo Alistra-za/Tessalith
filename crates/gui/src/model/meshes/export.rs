@@ -19,6 +19,8 @@ pub enum Placement {
     AbovePg(String),
     /// The export folder is not a folder directly in the instance's `mods` (Note CI29).
     NotInMo2,
+    /// The scanned MO2 instance does not load.
+    Unread,
 }
 
 impl Placement {
@@ -41,6 +43,9 @@ impl Placement {
                  it there.".into(),
             Placement::NotInMo2 => {
                 "The export folder is not an MO2 mod here: load order not checked.".into()
+            }
+            Placement::Unread => {
+                "The MO2 instance could not be read: load order not checked.".into()
             }
         }
     }

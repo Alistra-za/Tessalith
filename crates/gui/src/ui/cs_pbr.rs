@@ -10,7 +10,7 @@ use crate::model::cs_pbr::{
     PGP_BOX_UNAVAILABLE,
 };
 use crate::model::cs_pbr::{
-    field_note, mato_synced, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
+    field_note, mato_synced, shown_set, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
 };
 use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
@@ -86,6 +86,8 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
     let s = if n == 1 { "" } else { "s" };
     let head = (!card).then(|| egui::RichText::new(format!("{n} record{s}")).weak());
     let title = if card { CARD } else { SECTION };
+    // The model's own check, so the card is never enabled while its edits are dropped.
+    let off = m.sets_read_only_reason();
     super::group::group(
         ui,
         ("cs-pbr", card, v.id.as_str()),
@@ -96,30 +98,34 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
             if ui.small_button("Refresh scan").clicked() {
                 acts.push(Act::Refresh);
             }
-            if card {
-                // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
-                shared(ui, v, Link::of(v, frame.state.mirrors), &mut acts);
-            }
-            for kind in [Kind::Txst, Kind::Mato] {
-                ui.separator();
-                let always = card && kind == Kind::Txst;
-                match v.cs_block(kind) {
-                    None if !always => {
-                        if ui.button(format!("Add {}", kind.label())).clicked() {
-                            acts.push(if card { Act::AddMato } else { Act::Add(kind) });
-                        }
-                    }
-                    b => block(
-                        ui,
-                        m,
-                        v,
-                        frame,
-                        kind,
-                        b.unwrap_or(&CsBlock::default()),
-                        &mut acts,
-                    ),
+            ui.add_enabled_ui(off.is_none(), |ui| {
+                if card {
+                    // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
+                    shared(ui, v, Link::of(v, frame.state.mirrors), &mut acts);
                 }
-            }
+                for kind in [Kind::Txst, Kind::Mato] {
+                    ui.separator();
+                    let always = card && kind == Kind::Txst;
+                    match v.cs_block(kind) {
+                        None if !always => {
+                            if ui.button(format!("Add {}", kind.label())).clicked() {
+                                acts.push(if card { Act::AddMato } else { Act::Add(kind) });
+                            }
+                        }
+                        b => block(
+                            ui,
+                            m,
+                            v,
+                            frame,
+                            kind,
+                            b.unwrap_or(&CsBlock::default()),
+                            &mut acts,
+                        ),
+                    }
+                }
+            })
+            .response
+            .on_disabled_hover_text(off.as_deref().unwrap_or_default());
         },
     );
     for a in acts {
@@ -349,7 +355,7 @@ fn field_row(
     link: Link,
     acts: &mut Vec<Act>,
 ) {
-    let cur = b.values.get(f.name);
+    let cur = b.values.get(f.name).filter(|v| shown_set(v));
     // Note NA2: a value of the wrong type is the user's: its row reads as set, and a click only clears it.
     let bad = b.bad.iter().any(|k| k == f.name);
     ui.horizontal_wrapped(|ui| {
@@ -481,6 +487,18 @@ fn edids(
     if scanned.is_none() {
         ui.weak(NOT_CHECKED);
     }
+    // A list the file can't take takes no write, so the typed text must stay.
+    let list = format!("{}.edids", kind.key());
+    let open = (m.sets_doc.as_ref()).is_none_or(|d| d.path_open(&v.id, &list));
+    if !open {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!(
+                "edids can't be written under [sets.{}] in sdc-project.toml (something else is in the way), so no EDID can be added; correct it there",
+                kind.key()
+            ),
+        );
+    }
     let id = ui.make_persistent_id(("cs-edid-text", kind.key(), v.id.as_str()));
     let mut text: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
     ui.horizontal(|ui| {
@@ -488,7 +506,8 @@ fn edids(
             crate::look::text_box(ui, egui::TextEdit::singleline(&mut text)),
             "EDID to add",
         );
-        if ui.button("Add EDID").clicked() && !text.trim().is_empty() {
+        let add = ui.add_enabled(open, egui::Button::new("Add EDID"));
+        if add.clicked() && !text.trim().is_empty() {
             let mut l = b.edids.clone();
             l.push(text.trim().to_string());
             acts.push(Act::Edids(kind, l));
@@ -518,7 +537,8 @@ fn edids(
         ui.horizontal_wrapped(|ui| {
             ui.weak("From the scan:");
             for (e, label) in new {
-                if ui.small_button(format!("+ {label}")).clicked() {
+                let pick = egui::Button::new(format!("+ {label}")).small();
+                if ui.add_enabled(open, pick).clicked() {
                     let mut l = b.edids.clone();
                     l.push(e);
                     acts.push(Act::Edids(kind, l));

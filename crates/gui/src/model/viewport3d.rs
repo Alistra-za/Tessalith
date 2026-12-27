@@ -1186,19 +1186,10 @@ impl Viewport3d {
     /// thread after the load it follows. False when no load of this content has been sent yet (the caller then puts
     /// the material into a new content instead).
     pub fn set_material(&mut self, id: ShapeId, material: MaterialState) -> bool {
-        if !matches!(
-            self.content,
-            Some(Content::Parsed { .. } | Content::Builtin { .. })
-        ) {
-            return false;
-        }
-        if self.need_load || (self.loaded.is_none() && self.pending_load.is_none()) {
-            return false;
-        }
-        let Some(t) = &self.thread else {
+        let content = self.loaded.or(self.pending_load);
+        let (Some(t), Some(content)) = (self.content_thread(), content) else {
             return false;
         };
-        let content = self.loaded.or(self.pending_load).expect("checked above");
         let cmd = V3Cmd::SetMaterial {
             content,
             id,
@@ -1214,7 +1205,7 @@ impl Viewport3d {
     }
 
     /// The render thread, once a load of the current `Parsed`/`Builtin` content has been sent: the guard of every
-    /// edit that follows a load (texture swaps).
+    /// edit that follows a load.
     fn content_thread(&self) -> Option<Sender<V3Cmd>> {
         if !matches!(
             self.content,
@@ -1263,12 +1254,6 @@ impl Viewport3d {
         let Some(t) = self.content_thread() else {
             return false;
         };
-        if !matches!(
-            cmd,
-            V3Cmd::SwapTexture { .. } | V3Cmd::SetTextureVariant { .. }
-        ) {
-            return false;
-        }
         if t.send(cmd).is_err() {
             return false;
         }
@@ -1516,10 +1501,6 @@ impl Viewport3d {
                 self.reconf_sent += 1;
             }
         }
-    }
-
-    pub fn debug_support(&self) -> bool {
-        self.debug_support
     }
 
     /// The views the selector and the V key offer: Lit always; each other view when render3d supports
@@ -1890,7 +1871,7 @@ impl Default for Viewport3d {
 
 fn read_source(
     src: &FileSource,
-    bsas: &RefCell<HashMap<PathBuf, Option<BsaIndex>>>,
+    bsas: &RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
 ) -> Result<Vec<u8>, String> {
     match src {
         FileSource::Loose(p) => std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())),
@@ -1899,19 +1880,21 @@ fn read_source(
         FileSource::Bsa { archive, norm } => {
             let mut map = bsas.borrow_mut();
             let idx = map.entry(archive.clone()).or_insert_with(|| {
-                vfs::bsa::Bsa::open(archive).ok().map(|b| {
-                    let names = b
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .map(|(i, e)| (e.norm.clone(), i))
-                        .collect();
-                    BsaIndex { bsa: b, names }
-                })
+                vfs::bsa::Bsa::open(archive)
+                    .map_err(|e| e.to_string())
+                    .map(|b| {
+                        let names = b
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .map(|(i, e)| (e.norm.clone(), i))
+                            .collect();
+                        BsaIndex { bsa: b, names }
+                    })
             });
-            let Some(idx) = idx else {
-                return Err(format!("{}: cannot open the archive", archive.display()));
-            };
+            let idx = idx
+                .as_ref()
+                .map_err(|e| format!("{}: cannot open the archive: {e}", archive.display()))?;
             let i = *idx
                 .names
                 .get(norm)
@@ -1930,7 +1913,7 @@ pub fn read_file(src: &FileSource) -> Result<Vec<u8>, String> {
 
 /// Reads files and keeps each archive it opened indexed, for a worker that reads many NIFs.
 #[derive(Default)]
-pub struct FileReader(RefCell<HashMap<PathBuf, Option<BsaIndex>>>);
+pub struct FileReader(RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>);
 
 impl FileReader {
     pub fn read(&self, src: &FileSource) -> Result<Vec<u8>, String> {
@@ -1959,7 +1942,7 @@ impl Drop for Viewport3d {
 /// The texture resolver over `map` (canonical path → bytes); read errors are collected in `errors`.
 fn resolver<'a>(
     map: &'a HashMap<String, FileSource>,
-    bsas: &'a RefCell<HashMap<PathBuf, Option<BsaIndex>>>,
+    bsas: &'a RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
     errors: &'a RefCell<Vec<String>>,
 ) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
     move |norm: &str| {
@@ -2399,6 +2382,9 @@ fn render_loop(
                 let bsas = RefCell::new(HashMap::new());
                 let errors = RefCell::new(vec![]);
                 r.set_projected_layer(l, &resolver(c.textures(), &bsas, &errors));
+                for e in errors.into_inner() {
+                    send(V3Reply::Notice(e));
+                }
                 send(V3Reply::ProjectedMissing(r.projected_missing()));
             }
             // Shapes re-permuted or rewritten: report them and redraw from the last camera (a load does both itself).

@@ -9,7 +9,9 @@ use super::pgp_fields::{
 };
 use crate::look::Combo036 as _;
 use crate::model::pbr_export::{json_issues, json_name, written_json_entries, JsonIssues};
-use crate::model::sections::{delete_hits, not_written_reason, DeleteHit};
+use crate::model::sections::{
+    delete_hits, match_warnings, names_drive, not_written_reason, DeleteHit,
+};
 use crate::model::sets::{free_slots, SetView};
 use crate::model::{AppModel, SetTarget};
 use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match};
@@ -176,6 +178,9 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         ui.heading(WINDOW_TITLE);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             super::centre_tabs::controls(ui, model, crate::model::CentreTab::Json);
+            if model.target != Target::Cs {
+                return;
+            }
             let r = ui
                 .add_enabled(
                     read_only.is_none(),
@@ -272,6 +277,21 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                         Vec::new()
                     };
                     set_pending(ui, &Owner::Section(j), next);
+                    // What a match box holds but has not stored (a refused path) moves up with its section.
+                    for mode in (1..=8).map(Mode::Exact).chain([Mode::Contains]) {
+                        let id = |s: usize| {
+                            let salt = Owner::Section(s).salt();
+                            egui::Id::unique(("json-match", salt, mode.key()))
+                        };
+                        ui.data_mut(|d| {
+                            match d.get_temp::<String>(id(j + 1)).filter(|_| j + 1 < n) {
+                                Some(t) => {
+                                    d.insert_temp(id(j), t);
+                                }
+                                None => d.remove::<String>(id(j)),
+                            }
+                        });
+                    }
                 }
                 model.remove_section(i);
             }
@@ -488,7 +508,22 @@ fn match_pill(
             acts.push(Act::Edits(owner.clone(), edits));
         }
         let id = egui::Id::unique(("json-match", owner.salt(), mode.key()));
-        if let Some(t) = text_box(ui, id, "Match path", path, 260.0) {
+        let section = matches!(owner, Owner::Section(_)) && mode != Mode::Contains;
+        let typed = text_box(ui, id, "Match path", path, 260.0);
+        if let Some(t) = typed.as_ref().filter(|t| section && names_drive(t)) {
+            ui.data_mut(|d| d.insert_temp(id, t.clone()));
+        }
+        if section
+            && ui
+                .data(|d| d.get_temp::<String>(id))
+                .is_some_and(|t| names_drive(&t))
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "A path with a drive is not stored",
+            );
+        }
+        if let Some(t) = typed.filter(|t| !(section && names_drive(t))) {
             let (k, v) = if t.is_empty() {
                 acts.push(Act::Unpend(owner.clone(), mode.key()));
                 unstore(owner, mode)
@@ -927,6 +962,9 @@ fn section_entry(
             }
         });
         if let Some(why) = not_written_reason(s) {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        }
+        for why in match_warnings(s) {
             ui.colored_label(ui.visuals().warn_fg_color, why);
         }
         for h in hits.iter().filter(|h| h.section == i) {
