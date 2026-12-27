@@ -3607,7 +3607,7 @@ mod tests {
                         note(pick, "beside")
                     );
                     for v in own {
-                        t += &format!("{}{v}{}\n", note(pick, "above"), note(pick, "beside"));
+                        t = format!("{t}{}{v}{}\n", note(pick, "above"), note(pick, "beside"));
                     }
                     let behind = note(pick, "behind");
                     tables.push(t + &behind);
