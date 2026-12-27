@@ -3,6 +3,8 @@
 //! classes must match tests/fixtures/golden-baseline.txt (D-P20). D5 adds the Dynamic Cubemaps profiles A_DC and
 //! A_DC_N (A_DC_LOG is a define-log capture, R8): their composite reads the captured env cube (X3e); a subject whose
 //! capture saved none is class `no-env-cube` (MRTs asserted, composite not compared).
+//! The 2.1.5 set has Linear Lighting off, so no `ENABLE_LL` code, which the 3D view draws with, is compared (Note OG2).
+//! The defines of its A_DC captures (A1_frame8953, A1_frame8954, A2_frame10852, A2S_frame13228) are inferred (OG4).
 use render3d::golden::{self, Diff, Noise};
 use render3d::{load_fixture, Renderer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,16 +85,14 @@ fn replay_matches_capture_per_mrt() {
     let cache = tempfile::tempdir().unwrap();
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(
-        &root.join("noise_Skyrim_AE_1.6.1170_frame207657_Skyrim_AE_1.6.1170_frame207658.json"),
-    )
-    .unwrap();
+    let noise = Noise::load(&root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
     let subjects = golden::subjects(root, PROFILES).unwrap();
 
     let mut table = String::from(
         "capture | subject | profile | masked px | RT0..RT7 over%/max (bit-identical%, evidence px) | main [mask] | main [clean] (px) | warnings\n",
     );
     let mut skipped: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut warned = BTreeSet::new();
     let (mut run, mut nonfinite, mut failures) = (0usize, Vec::new(), Vec::new());
     let (mut outcomes, mut no_clean, mut no_env) = (Vec::new(), Vec::new(), Vec::new());
     let mut rt_worst: Vec<Worst> = (0..8).map(|_| Worst::default()).collect();
@@ -244,6 +244,7 @@ fn replay_matches_capture_per_mrt() {
                 row.push_str(" | - | -");
             }
         }
+        warned.extend(out.warnings.iter().cloned());
         let depth = if r.depth.is_some() { " depth" } else { "" };
         let _ = writeln!(row, " | {}{depth}", out.warnings.len());
         print!("{row}");
@@ -310,6 +311,7 @@ fn replay_matches_capture_per_mrt() {
     let _ = writeln!(summary, "{}", main_mask.line("main [mask]"));
     let _ = writeln!(summary, "{}", main_clean.line("main [clean]"));
     let _ = writeln!(summary, "non-finite: {nonfinite:?}");
+    let _ = writeln!(summary, "warnings: {warned:#?}");
     let _ = writeln!(summary, "failing (D-P18): {}", failures.len());
     for f in &failures {
         let _ = writeln!(summary, "  {f}");
