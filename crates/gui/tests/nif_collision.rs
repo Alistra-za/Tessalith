@@ -175,11 +175,76 @@ fn what_does_not_fit_the_file_is_refused() {
     let e = refused(&b, &ask("", "static", &[("box", "all")], &["#12=ICE"]));
     assert!(e.starts_with("cylinder_1: give it a material"), "{e}");
     let six = [("box", "all"), ("hull", "all"), ("capsule", "all")];
-    let e = refused(&b, &ask("", "static", &six, &["WOOD"]));
-    assert!(e.starts_with("6 shapes need"), "{e}");
+    let m = run(&b, &ask("", "static", &six, &["WOOD"]));
+    assert_eq!((m.state, solids(&m.bytes, 0).len()), (SetState::Written, 6));
+    assert!(
+        m.notes.iter().any(|n| n.starts_with("proven: ")),
+        "{:?}",
+        m.notes
+    );
+    let e = refused(&b, &ask("", "static", &[("box", "all"); 128], &["WOOD"]));
+    assert!(e.starts_with("256 shapes are more than"), "{e}");
     let mut req = ask("Constraint", "static", &[("box", "all")], &["WOOD"]);
     req.replace = true;
     assert!(refused(&b, &req).contains("no shape to go around"));
+}
+
+#[test]
+fn a_mesh_is_made_of_the_triangles_themselves() {
+    let d = tempfile::tempdir().unwrap();
+    let b = bench(d.path());
+    // One of them named twice counts once.
+    let all = [("mesh", "all"), ("mesh", "cylinder_1")];
+    let m = run(&b, &ask("", "static", &all, &["WOOD", "#12=Cloth"]));
+    assert_eq!(
+        (&m.state, m.done.exit_code),
+        (&SetState::Written, 0),
+        "{:?}",
+        m.notes
+    );
+    assert_eq!(solids(&m.bytes, 0), [("mesh", WOOD), ("mesh", CLOTH)]);
+    let has = |m: &Made, t: &str| assert!(m.notes.iter().any(|n| n.contains(t)), "{:?}", m.notes);
+    has(&m, "cylinder_1, cylinder_2: a mesh of ");
+    has(&m, "proven: ");
+    let e = refused(&b, &ask("", "clutter", &all, &["WOOD"]));
+    assert!(e.contains("can't be moved by physics"), "{e}");
+
+    // The same from an export, and without its triangles.
+    let out = d.path().join("npz");
+    let cancel = engine::api::CancelToken::default();
+    let none = Lookup::default();
+    export(
+        std::slice::from_ref(&b),
+        false,
+        &none,
+        &to(&out),
+        &cancel,
+        &mut |_| (),
+    )
+    .unwrap();
+    let mut req = ask("", "static", &all, &["WOOD", "cylinder_2=Cloth"]);
+    req.from = Some(out.join("bench.npz"));
+    let n = run(&b, &req);
+    assert_eq!(n.state, SetState::Written, "{:?}", n.notes);
+    let triangles = |b: &[u8]| {
+        let all = read(&Header::parse(b).unwrap(), b);
+        let body = all.into_iter().find(|x| x.node == 0).unwrap();
+        body.solids
+    };
+    assert_eq!(triangles(&n.bytes), triangles(&m.bytes));
+    let only = d.path().join("only.npz");
+    let v = floats(
+        "a_v",
+        &[3, 3],
+        vec![0.0, 0.0, 0.0, 9.0, 0.0, 0.0, 0.0, 9.0, 0.0],
+    );
+    std::fs::write(&only, npz::write(&[v]).unwrap()).unwrap();
+    req.shapes = vec![("mesh".into(), "a".into())];
+    (req.materials, req.from) = (vec!["WOOD".into()], Some(only));
+    assert_eq!(
+        refused(&b, &req),
+        "the npz: a_t isn't an int array of n x 3"
+    );
 }
 
 #[test]
@@ -195,8 +260,9 @@ fn what_can_not_start_is_a_usage_error() {
         r.unwrap_err().text
     };
     assert!(usage(&|r| r.for_use = "door".into()).contains("static, clutter, weapon, animated"));
-    assert!(usage(&|r| r.shapes[0].0 = "cone".into()).contains("box, sphere, capsule, hull"));
-    assert!(usage(&|r| r.shapes[0].0 = "mesh".into()).contains("can't be made yet"));
+    assert!(usage(&|r| r.shapes[0].0 = "cone".into()).contains("box, sphere, capsule, hull, mesh"));
+    let beside = |r: &mut CollisionRequest| r.shapes.push(("mesh".into(), "all".into()));
+    assert!(usage(&beside).contains("stands alone"));
     assert!(usage(&|r| r.shapes[0].1.clear()).contains("goes around"));
     for n in [3, 256] {
         assert!(usage(&|r| r.corners = Some(n)).contains("4 to 255"));

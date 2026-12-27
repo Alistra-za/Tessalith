@@ -65,11 +65,11 @@ impl ShapeArrays {
     }
 }
 
-fn field<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
+pub(crate) fn field<'a>(nodes: &'a [Node], name: &str) -> Option<&'a Node> {
     nodes.iter().find(|n| n.name == name)
 }
 
-fn int(nodes: &[Node], name: &str) -> Option<i64> {
+pub(crate) fn int(nodes: &[Node], name: &str) -> Option<i64> {
     match field(nodes, name)?.value {
         Value::Int(v) => Some(v),
         Value::Uint(v) | Value::Named { raw: v, .. } => i64::try_from(v).ok(),
@@ -91,13 +91,18 @@ fn items<'a>(nodes: &'a [Node], name: &str) -> impl Iterator<Item = &'a [Node]> 
 }
 
 /// A block read by the layout table, for the places of its arrays; the table is too slow for their values.
-struct Block<'a> {
-    bytes: &'a [u8],
-    fields: Vec<Node>,
+pub(crate) struct Block<'a> {
+    pub bytes: &'a [u8],
+    pub fields: Vec<Node>,
 }
 
 impl<'a> Block<'a> {
-    fn read(h: &Header, b: &'a [u8], block: i64, max_items: usize) -> Result<Block<'a>, String> {
+    pub fn read(
+        h: &Header,
+        b: &'a [u8],
+        block: i64,
+        max_items: usize,
+    ) -> Result<Block<'a>, String> {
         let i = usize::try_from(block).map_err(|_| "it isn't there")?;
         let fields = schema::read(h, b, i, max_items).map_err(|e| format!("block {i}: {e}"))?;
         let at = h.offsets[i];
@@ -105,11 +110,11 @@ impl<'a> Block<'a> {
         Ok(Block { bytes, fields })
     }
 
-    fn raw(&self, n: Option<&Node>) -> &'a [u8] {
+    pub fn raw(&self, n: Option<&Node>) -> &'a [u8] {
         n.map_or(&[], |n| &self.bytes[n.at..n.at + n.len])
     }
 
-    fn floats<const N: usize>(&self, name: &str) -> Vec<[f32; N]> {
+    pub fn floats<const N: usize>(&self, name: &str) -> Vec<[f32; N]> {
         let v = floats(self.raw(field(&self.fields, name)));
         v.as_chunks().0.to_vec()
     }

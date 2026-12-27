@@ -1,6 +1,7 @@
 //! The Slot commands dialog (M3b spec §4.2): per slot 1–8, from this set / a path / clear, and the slot pin (F3a
 //! Task 8).
 use super::dialogs::{dialog, Role};
+use super::sets_column::DropState;
 use crate::look::Combo036 as _;
 use crate::model::bulk::MenuAction;
 use crate::model::sets::{is_plan_wait, slot_gives_of, slot_name, views, SlotCommand, SLOT_LOCKED};
@@ -210,25 +211,40 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
 }
 
 /// F3a Task 8: run a slot menu pick. "Path…" opens this window on that slot to type the path; a refused command
-/// opens it with the reason on that slot's row. Any other pick runs as is.
-pub fn run(model: &mut AppModel, st: &mut SlotCmdState, a: MenuAction) {
+/// opens it with the reason on that slot's row. Any other pick runs as is. One that changed the set takes the red line
+/// under its slots away, whether the editor or a card ran it; one that changed nothing or was refused leaves it.
+pub fn run(model: &mut AppModel, st: &mut SlotCmdState, drops: &mut DropState, a: MenuAction) {
     let (set, n) = match &a {
         MenuAction::Slot { set, n, .. }
         | MenuAction::SlotPath { set, n }
         | MenuAction::SlotLink { set, n, .. }
         | MenuAction::OwnLink { set, n, .. }
         | MenuAction::UsePath { set, n, .. }
-        | MenuAction::SlotLock { set, n, .. } => (set.clone(), *n),
+        | MenuAction::SlotLock { set, n, .. } => (set.clone(), Some(*n)),
+        MenuAction::SlotMove { set, .. }
+        | MenuAction::SlotBorrow { set, .. }
+        | MenuAction::ClearBorrow { set, .. }
+        | MenuAction::RestoreFill { set, .. }
+        | MenuAction::PgpLock { set, .. } => (set.clone(), None),
         _ => {
             model.menu_picked(a);
             return;
         }
     };
     let path = matches!(a, MenuAction::SlotPath { .. });
-    let err = model.run_menu(a);
-    if !path && err.is_none() {
-        return;
+    let pushes = model.history.pushes;
+    let err = if n.is_some() {
+        model.run_menu(a)
+    } else {
+        model.menu_picked(a);
+        None
+    };
+    if model.history.pushes != pushes {
+        drops.end_note(&set);
     }
+    let Some(n) = n.filter(|_| path || err.is_some()) else {
+        return;
+    };
     if st.open.as_deref() != Some(set.as_str()) {
         *st = SlotCmdState::default();
         st.open = Some(set);

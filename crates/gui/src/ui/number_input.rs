@@ -3,6 +3,18 @@
 //! drawer, whose module they lived in.
 use eframe::egui;
 
+/// egui's own number parsing (whitespace ignored, U+2212 read as a minus) without `inf` and `nan`, which egui would bring
+/// into the box's range: they would write its largest number.
+pub(super) fn parse_number(s: &str) -> Option<f64> {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '\u{2212}' { '-' } else { c })
+        .collect::<String>()
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
+}
+
 /// A number box named `name`; true once its value is settled and differs from what came in: a drag ended, or typed
 /// text was accepted by leaving the box (Enter, Tab or a click away; Esc keeps the old value). Typing "200" is one
 /// edit, not three (Note FN2): the text is applied only when the box loses focus (`update_while_editing(false)`).
@@ -28,6 +40,7 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
             egui::DragValue::new(v)
                 .speed(speed)
                 .range(range)
+                .custom_parser(parse_number)
                 .update_while_editing(false),
         );
         let x = v.to_f64();
@@ -41,6 +54,25 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     });
     *value = shown;
     out.is_some()
+}
+
+/// Whether Esc took the focus from the widget `r` in this pass or the one before: what was typed and not written yet goes.
+/// egui 0.37 says for two passes that the focus was lost, and a number box applies its text in the second one, which no
+/// longer sees the key. Called once a pass, after `r` was drawn.
+pub(super) fn left_by_esc(ui: &egui::Ui, id: egui::Id, r: &egui::Response) -> bool {
+    let before = ui
+        .data_mut(|d| d.remove_temp::<()>(id.with("left")))
+        .is_some();
+    let now = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+    if now {
+        text_done(ui, id);
+    }
+    now || before
+}
+
+/// The text of the box `id` is dealt with: `left_by_esc` says so to the next pass, where egui reads it once more.
+pub(super) fn text_done(ui: &egui::Ui, id: egui::Id) {
+    ui.data_mut(|d| d.insert_temp(id.with("left"), ()));
 }
 
 /// A widget over a model value that is written once per gesture (L29): the value in flight, and one already sent,
@@ -67,7 +99,9 @@ pub(super) fn held<T: egui::emath::Numeric>(
     }
     let mut x = pending.map_or(current, |p| T::from_f64(p.0));
     let r = add(ui, &mut x);
-    if r.changed() {
+    if left_by_esc(ui, id, &r) {
+        pending = pending.filter(|p| p.1);
+    } else if r.changed() {
         pending = Some((x.to_f64(), false));
     }
     let settled = r.drag_stopped()
@@ -210,6 +244,9 @@ mod tests {
     #[test]
     fn settled_drag_commits_a_typed_value_and_an_arrow_key_once() {
         assert_eq!(typed(settled, Role::SpinButton, "25"), vec![25.0]);
+        for text in ["nan", "inf", "-inf"] {
+            assert!(typed(settled, Role::SpinButton, text).is_empty(), "{text}");
+        }
         assert_eq!(arrow(settled, Role::SpinButton, egui::Key::ArrowUp), [1.0]);
     }
 
