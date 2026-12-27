@@ -2250,6 +2250,8 @@ impl Store {
     }
 
     /// Raw connection for tests and fixtures; product code reads through the typed queries (Note IU).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
     pub fn conn(&self) -> &Connection {
         &self.conn
     }

@@ -4266,3 +4266,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
 
 The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.
+
+## Note IU - The GUI reads scan.db through typed queries (NIF team, 2026-12-12)
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+- **IU2 `Store::conn()` is for tests and fixtures.** Its doc says product code reads through the typed queries; `git grep -n "conn()" crates/gui/src crates/cli/src crates/engine/src` lists no production read. No GUI read carries a raw-SQL `shortcut:`; `scan_root`'s own `shortcut:` (an MO2 overwrite outside the instance, the file time) is about something else. `rusqlite` is a dev-dependency of `sdc-gui` (test fixtures).
