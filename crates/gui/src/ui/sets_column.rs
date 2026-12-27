@@ -2623,7 +2623,13 @@ pub fn draw(
                 }
             }
         }
-        if let (Some(from), Some(to)) = (dragged_index, hovered) {
+        // No line for a drop that moves nothing (HS14).
+        let moving = dragged_index.zip(hovered).filter(|&(from, to)| {
+            let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
+            reorder_target(Some(ids[from]), Some(to), &ids, &grouped)
+                .is_some_and(|(id, to)| model.reorder_moves(&id, to))
+        });
+        if let Some((from, to)) = moving {
             if let Some((r, y)) = rects
                 .get(&to)
                 .and_then(|r| insertion_y(from, to, *r).map(|y| (*r, y)))

@@ -3504,3 +3504,33 @@ fn a_replaced_share_says_which_own_file_comes_back() {
         })
     );
 }
+
+/// F35: a drop that moves nothing draws no insertion line: a group's first set over its own group, and a later member
+/// dragged out of its group.
+#[test]
+fn no_insertion_line_for_a_drop_that_moves_nothing() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let lines = |h: &H| {
+        shapes(h)
+            .iter()
+            .filter(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.width == 3.0))
+            .count()
+    };
+    // The sets put into one group (by position), the dragged one, the one under it, and the lines.
+    for (group, from, to, want) in [(0, 0, 1, 1), (3, 0, 1, 0), (2, 1, 2, 0), (2, 1, 0, 1)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = three_cards(d.path());
+        let ids: Vec<String> = set_views(&m).into_iter().map(|v| v.id).collect();
+        if group > 0 {
+            m.move_to_group(&ids[..group], GroupTarget::New("g".into()))
+                .unwrap();
+            idle(&mut m);
+        }
+        let mut h = harness(m);
+        h.run();
+        let at = on_card_of(&h, &ids[from], "≡")[0].rect().center();
+        let over = card_of(&h, &ids[to]).center();
+        drag_over(&mut h, at, over, egui::Modifiers::NONE);
+        assert_eq!(lines(&h), want, "group of {group}: {from} over {to}");
+    }
+}

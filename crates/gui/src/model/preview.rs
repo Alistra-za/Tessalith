@@ -955,6 +955,20 @@ impl AppModel {
                 .is_some_and(|j| j.cube.is_some())
     }
 
+    /// The expanded texture is a kept DDS not read yet, which only its read can say is a cube: no tiling until then.
+    pub fn kept_dds_unread(&self) -> bool {
+        self.preview.encoded.shown().is_none()
+            && self.expanded_item().is_some_and(TextureItem::kept_dds)
+    }
+
+    /// Whether moving set `id` to position `to` (as `reorder_set` counts it) moves anything.
+    pub(crate) fn reorder_moves(&self, id: &str, to: usize) -> bool {
+        let before: Vec<String> = (super::sets::views(self).iter())
+            .map(|v| v.id.clone())
+            .collect();
+        super::set_groups::moved_order(&before, &self.groups(), id, to).is_some()
+    }
+
     /// The type of the kept DDS `key`, which has no job to say it: what the engine suggests for the suffix of
     /// the name the plan read it as.
     /// shortcut: a skin set's detail map (`_detail`) gets none, so a BC5 one shows its stored blue; ask the set's shader
