@@ -2165,3 +2165,28 @@ fn a_bulk_type_pick_does_not_come_back_after_the_selection_was_cleared() {
         Some("Choose a type")
     );
 }
+
+/// A cubemap and `x.png`, whose entry in `sdc.toml` takes no edit, both selected.
+fn a_cube_and_a_file_with_no_table(dir: &std::path::Path) -> AppModel {
+    image::RgbImage::from_pixel(384, 64, image::Rgb([90, 90, 90]))
+        .save(dir.join("cube.png"))
+        .unwrap();
+    let toml = "[files]\n\"x.png\" = \"bad\"\n[files.\"cube.png\"]\nsubtype = \"cubemap\"\n";
+    let mut m = flat_fixture(dir, &["x.png"], toml);
+    m.click_item("cube.png", false, false);
+    m.click_item("x.png", true, false);
+    m
+}
+
+/// The bulk Resize note counts only the textures Resize writes (backlog L26).
+#[test]
+fn the_resize_note_counts_only_what_resize_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_cube_and_a_file_with_no_table(d.path());
+    let view = m.bulk_view();
+    let resize = view.rows.iter().find(|r| r.field == "resize").unwrap();
+    assert_eq!((resize.applies, resize.total), (1, 2), "premise");
+    let size = view.groups.iter().find(|g| g.0.title() == "Size").unwrap();
+    let said = format!("{} {:?}", size.1.text, size.1.hover);
+    assert!(said.contains("no effect on a cubemap"), "{said}");
+}

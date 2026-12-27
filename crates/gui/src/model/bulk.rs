@@ -30,6 +30,14 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fmt::Write as _;
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static VIEW_LOOKUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TYPE_ASKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static WORDINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TYPE_REACHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// F3a D1: every selected key of one kind, the active one included, in the order they were added. It is in effect
 /// only while it holds two or more keys and the active entry (`AppModel::selection`) is one of them; otherwise the
 /// selection is the single active entry, as before F3a.
@@ -1240,6 +1248,12 @@ fn skipped_lines(skipped: &[(String, usize)], total: usize) -> String {
 /// counts; a value-dependent row also lists each option's reach (`option_reach`). One profile serialisation per
 /// texture; `AppModel::bulk_view` caches.
 pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
+    rows_and_resize_note(m, keys).0
+}
+
+/// `bulk_fields`, and why Resize has no effect when every texture the row writes says so (TPC-T7-1), whichever one is
+/// active.
+fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Option<&'static str>) {
     let fields = panel_fields();
     let mut rows: Vec<BulkField> = fields
         .iter()
@@ -1321,8 +1335,12 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     };
     let dirty = m.dirty_folded();
     let (mut receives_variance, mut all_off) = (false, true);
-    // Note RJ16: what the size floor does to each texture Resize applies to, each answer once.
-    let mut floors: Vec<Option<FloorStop>> = vec![];
+    // Note RJ16: what the size floor does to the textures Resize applies to: the first answer, whether another differs
+    // from it, and whether one is stopped by no floor.
+    let mut floor: Option<(Option<FloorStop>, bool)> = None;
+    let mut unstopped = false;
+    // The `no_effect_reason` they share, `Some(None)` once they don't.
+    let mut idle: Option<Option<&'static str>> = None;
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
         let type_wait = m.type_wait(&dirty, k);
@@ -1396,9 +1414,11 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
                         // The job of a pending edit is the one from before it: no answer yet.
                         let landed = job.filter(|_| !m.plan_behind(&dirty, k));
                         let stop = landed.and_then(|j| m.floor_stop(j));
-                        if !floors.contains(&stop) {
-                            floors.push(stop);
-                        }
+                        unstopped |= stop.is_none();
+                        let first = floor.get_or_insert((stop, false));
+                        first.1 |= first.0 != stop;
+                        let why = job.and_then(|j| no_effect_reason(&j.profile, "resize"));
+                        idle = Some(idle.map_or(why, |same| same.filter(|_| same == why)));
                     }
                     if let Some(v) = view {
                         let own = live.and_then(|p| own_value(p, tables, row.field));
@@ -1439,11 +1459,13 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
             row.hover.push_str(&row.skipped_text());
         }
         if row.field == "resize" {
-            row.floor_stop = match floors[..] {
-                [] => None,
-                [stop] => stop.map(floor_text),
-                _ if floors.contains(&None) => None,
-                _ => Some("no effect: the size floor stops it on every selected texture".into()),
+            row.floor_stop = match floor {
+                None => None,
+                Some((stop, false)) => stop.map(floor_text),
+                Some(_) if unstopped => None,
+                Some(_) => {
+                    Some("no effect: the size floor stops it on every applicable texture".into())
+                }
             };
             if let Some(why) = &row.floor_stop {
                 row.hover = format!("{why}\n{}", row.hover);
@@ -1463,7 +1485,7 @@ pub fn bulk_fields(m: &AppModel, keys: &[String]) -> Vec<BulkField> {
     if !receives_variance {
         rows.retain(|r| ![VARIANCE_BAKE, BAKE_LIMIT].contains(&r.field));
     }
-    rows
+    (rows, idle.flatten())
 }
 
 /// E14: whether the field's locks depend on the value picked (so its row lists each option's reach).
@@ -1532,7 +1554,19 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
 /// The members of sets `set_keys` (in that order, then member order) whose slot is `kind`; `None` is every member.
 pub fn members_of(m: &AppModel, set_keys: &[String], kind: Option<SlotKind>) -> Vec<String> {
     let views = super::sets::views(m);
-    let by_key = views_by_key(&views);
+    members_in(m, &views_by_key(&views), set_keys, kind)
+}
+
+/// The set views by key.
+type ByKey<'a> = std::collections::HashMap<&'a str, &'a super::sets::SetView>;
+
+/// `members_of` over `views_by_key` built once by the caller.
+fn members_in(
+    m: &AppModel,
+    by_key: &ByKey<'_>,
+    set_keys: &[String],
+    kind: Option<SlotKind>,
+) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out: Vec<String> = vec![];
     for s in set_keys {
@@ -1551,9 +1585,9 @@ pub fn members_of(m: &AppModel, set_keys: &[String], kind: Option<SlotKind>) -> 
 
 /// The views by key, the first of a key winning as a linear `find` would; callers walk their own key list, so the
 /// map's iteration order never reaches an output.
-fn views_by_key(
-    views: &[super::sets::SetView],
-) -> std::collections::HashMap<&str, &super::sets::SetView> {
+fn views_by_key(views: &[super::sets::SetView]) -> ByKey<'_> {
+    #[cfg(feature = "test-hooks")]
+    VIEW_LOOKUPS.set(VIEW_LOOKUPS.get() + 1);
     let mut map = std::collections::HashMap::with_capacity(views.len());
     for v in views {
         map.entry(v.key.as_str()).or_insert(v);
@@ -1756,11 +1790,16 @@ impl AppModel {
 
     /// Whether the picker offers `st` for texture `key` under the target (`complex_grass` only in a grass context).
     pub fn type_offered_to(&self, key: &str, st: Subtype) -> bool {
-        self.item(key)
-            .and_then(|i| i.job.as_ref())
-            .is_some_and(|j| {
-                engine::policy::offered_for(self.target, st, engine::policy::grass_context(j))
-            })
+        self.grass_of(key)
+            .is_some_and(|grass| engine::policy::offered_for(self.target, st, grass))
+    }
+
+    /// Whether texture `key` is in a grass context; `None` without a job, which is offered no type.
+    fn grass_of(&self, key: &str) -> Option<bool> {
+        #[cfg(feature = "test-hooks")]
+        TYPE_ASKS.set(TYPE_ASKS.get() + 1);
+        let job = self.item(key)?.job.as_ref()?;
+        Some(engine::policy::grass_context(job))
     }
 
     /// The selected textures the bulk type card asks about (Task 10, 3d-R3).
@@ -2329,7 +2368,10 @@ pub struct KindChip {
 /// Members without a slot (raw packing sources, sub-types without a card) are under All only.
 pub fn kind_chips(m: &AppModel, set_keys: &[String]) -> Vec<KindChip> {
     let views = super::sets::views(m);
-    let by_key = views_by_key(&views);
+    chips_in(m, &views_by_key(&views), set_keys)
+}
+
+fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindChip> {
     let mut seen = std::collections::HashSet::new();
     let mut all: Vec<String> = vec![];
     let mut by_kind: Vec<(SlotKind, Vec<String>, usize)> =
@@ -2510,10 +2552,16 @@ impl AppModel {
         if sets.len() < 2 {
             return self.selected_items();
         }
-        let picked = members_of(self, &sets, self.bulk.kind);
+        let views = super::sets::views(self);
+        self.targets_in(&views_by_key(&views), &sets)
+    }
+
+    /// `bulk_targets` of the selected `sets`, two or more.
+    fn targets_in(&mut self, by_key: &ByKey<'_>, sets: &[String]) -> Vec<String> {
+        let picked = members_in(self, by_key, sets, self.bulk.kind);
         if picked.is_empty() {
             self.bulk.kind = None;
-            return members_of(self, &sets, None);
+            return members_in(self, by_key, sets, None);
         }
         picked
     }
@@ -2585,40 +2633,30 @@ impl AppModel {
                 return c.view.clone();
             }
         }
-        let keys = self.bulk_targets();
-        let rows = bulk_fields(self, &keys);
         let sets = self.selected_sets();
-        let chips = if sets.len() >= 2 {
-            kind_chips(self, &sets)
-        } else {
-            vec![]
+        // One lookup for the targets and the chips, and none for a texture selection.
+        let views = (sets.len() >= 2).then(|| super::sets::views(self));
+        let by_key = views.as_deref().map(|v| views_by_key(v));
+        let keys = match &by_key {
+            Some(by_key) if self.in_bulk() => self.targets_in(by_key, &sets),
+            _ => self.bulk_targets(),
         };
+        let (rows, size_no_effect) = rows_and_resize_note(self, &keys);
+        let chips = by_key.map_or_else(Vec::new, |k| chips_in(self, &k, &sets));
         let reencode = self.reencode_split(&keys);
         let undecided = self.type_card_split();
         let likely = super::likely::likely_types(self, &undecided.0);
-        let offered_to_all: Vec<Subtype> = if undecided.0.is_empty() {
-            vec![]
-        } else {
-            crate::ui::settings_panel::offered_groups(self.target, true)
+        // A grass context only adds a type (`complex_grass`), so what all are offered is what the least of them is.
+        let grass = (undecided.0.iter())
+            .try_fold(true, |all, k| Some(self.grass_of(k)? && all))
+            .filter(|_| !undecided.0.is_empty());
+        let offered_to_all: Vec<Subtype> = grass.map_or_else(Vec::new, |grass| {
+            crate::ui::settings_panel::offered_groups(self.target, grass)
                 .into_iter()
                 .flat_map(|(_, ms)| ms)
-                .filter(|st| undecided.0.iter().all(|k| self.type_offered_to(k, *st)))
                 .collect()
-        };
-        let job = self.bulk_job(&keys);
-        // TPC-T7-1: Resize has no effect only when every texture it applies to says so, whichever one is active.
-        let locked = locked_items(self);
-        let applying: Vec<&ResolvedJob> = keys
-            .iter()
-            .filter(|k| !locked.contains_key(*k))
-            .filter_map(|k| self.item(k).and_then(|i| i.job.as_ref()))
-            .collect();
-        let size_no_effect = applying.split_first().and_then(|(first, rest)| {
-            let why = no_effect_reason(&first.profile, "resize")?;
-            rest.iter()
-                .all(|j| no_effect_reason(&j.profile, "resize") == Some(why))
-                .then_some(why)
         });
+        let job = self.bulk_job(&keys);
         let floor_stop = rows.iter().find_map(|r| r.floor_stop.as_deref());
         let size_no_effect = floor_stop.or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
@@ -2674,6 +2712,17 @@ impl AppModel {
             computes,
         });
         view
+    }
+
+    /// Set lookups built, textures asked for their offered types and left-out lines worded on this thread (tests).
+    #[cfg(feature = "test-hooks")]
+    pub fn bulk_counts(&self) -> (u32, u32, u32, u32) {
+        (
+            VIEW_LOOKUPS.get(),
+            TYPE_ASKS.get(),
+            WORDINGS.get(),
+            TYPE_REACHES.get(),
+        )
     }
 
     /// How many times `bulk_view` has recomputed since the selection last changed (tests).
