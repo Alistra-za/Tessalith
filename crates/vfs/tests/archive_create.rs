@@ -2919,7 +2919,7 @@ fn a_survey_refuses_a_duplicate_stored_name() {
     assert_eq!(
         rows(&r.pack.loose)
             .into_iter()
-            .filter(|(_, why)| *why == LooseReason::Name(NameError::Duplicate))
+            .filter(|(_, why)| matches!(why, LooseReason::Name(NameError::Duplicate(_))))
             .count(),
         1
     );
@@ -4375,6 +4375,12 @@ fn a_first_move_that_fails_moves_nothing() {
             .warnings
             .iter()
             .any(|w| w.contains(name) && w.contains("not recorded as Tessalith's")));
+        // L167: kept does not mean dead.
+        assert!(report
+            .pack
+            .warnings
+            .iter()
+            .any(|w| w.contains(name) && w.contains("the game still loads it")));
     }
 }
 

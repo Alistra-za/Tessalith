@@ -17,7 +17,7 @@ use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, NullSink, PrefixSink, Reporter, SkipKind,
     Stage,
 };
-use crate::inventory::{cancelled, state_of, to_write, Listing, OutputState};
+use crate::inventory::{cancelled, kept, state_of, to_write, Listing, OutputState};
 use crate::manifest::{
     output_key, planned_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
     ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
@@ -1017,11 +1017,15 @@ fn copy_state(
         Presence::Absent => Observation::Absent,
         _ => observe(output),
     };
+    if let Observation::Unreadable(e) = &observed {
+        return Ok(kept(NotWrittenReason::Unreadable(e.clone())));
+    }
     if matches!(&observed, Observation::Present { sha256 } if *sha256 == twin) {
         return Ok(if refresh { OutputState::Current } else { at });
     }
-    let (verdict, ownership) = read_verdict(req, output, mine, stamp, observed);
-    Ok(state_of(req, output, verdict, ownership.as_ref()))
+    let (verdict, ownership) = read_verdict(req, output, mine, stamp, observed.clone());
+    let seen = Some(observed);
+    Ok(state_of(req, output, verdict, ownership.as_ref(), seen))
 }
 
 /// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its
@@ -1663,7 +1667,13 @@ fn run_phases(
     let records = |root: &Path| {
         go_on()?;
         let m = Manifest::at(root);
-        m.read()
+        // The list alone asks: copies are listed before `judge`, and `convert --dry-run` reads here too.
+        let appendable = match listing {
+            true => m.check_appendable(),
+            false => Ok(()),
+        };
+        appendable
+            .and_then(|()| m.read())
             .map_err(|e| EngineError::Fatal(format!("manifest {}: {e}", m.path().display())))
     };
     let read = records(pbr_out).and_then(|pbr| Ok((pbr, records(&vreq.output_root)?)));
@@ -1722,7 +1732,24 @@ fn run_phases(
                 if own_stands(&j) {
                     keep.push(j);
                 } else {
-                    list.await_twin(&vreq, &j, &t.output);
+                    list.await_twin(&vreq, &j, &t.output, || {
+                        // Written again from the same source and settings, the PBR file records what it does now.
+                        let Some(e) = planned_record(&pbr_records, &pbr_req, &t.output) else {
+                            return false;
+                        };
+                        let ev = ev_covers(&vreq, e, t);
+                        if currency(e, t, &encoders, &bc6h, ev) != Currency::Current {
+                            return false;
+                        }
+                        let c = Copy {
+                            job: j.clone(),
+                            twin: e.clone(),
+                            twin_output: t.output.clone(),
+                        };
+                        let mine = planned_record(&van_records, &vreq, &j.output);
+                        let look = look_at_copy(&c, mine, &vreq, &encoders).2;
+                        matches!(look, CopyLook::UpToDate)
+                    });
                 }
                 continue;
             }
@@ -1781,7 +1808,20 @@ fn run_phases(
             return Ok(s);
         }
     }
-    if let Err(e) = vreq.guard_folders(copies.iter().map(|c| c.job.output.as_path())) {
+    // Before the first copy: the Vanilla run asks only once they are published.
+    let may_copy = vreq
+        .guard_folders(copies.iter().map(|c| c.job.output.as_path()))
+        .and_then(|()| {
+            let m = Manifest::at(&vreq.output_root);
+            match (!vreq.dry_run && !copies.is_empty()).then(|| m.check_appendable()) {
+                Some(Err(e)) => {
+                    let text = format!("manifest {}: {e}", m.path().display());
+                    Err(EngineError::Fatal(text))
+                }
+                _ => Ok(()),
+            }
+        });
+    if let Err(e) = may_copy {
         vplan.jobs.extend(copies.into_iter().map(|c| c.job));
         failed(&mut s, Phase::Vanilla, e, &[]);
         s.unmade = vplan.not_run();

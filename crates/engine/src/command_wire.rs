@@ -5,6 +5,7 @@ use crate::also::{AlsoSummary, Phase, SetNote};
 use crate::api::BatchSummary;
 use crate::events::{EngineEvent, EventKind};
 use crate::inventory::OutputState;
+use crate::nif_wire::{NifRequest, NifResult, Row};
 use crate::outcome::{FileKind, FileOutcome, FileState, Omission};
 use crate::policy::PackedName;
 use crate::publish::{NotWritten, NotWrittenReason};
@@ -33,6 +34,8 @@ pub enum ToProgram {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Export(ExportRequest),
+    /// Note OA.
+    Nif(Box<NifRequest>),
 }
 
 /// Its paths are absolute. One that is not valid Unicode can't be sent: a stand-in would name another folder.
@@ -66,6 +69,8 @@ pub enum FromProgram {
     /// that the line leaves out and `sdc` reads (`ResolvedJob::named`); the others that are never serialised are empty.
     /// The event and its job are read as the engine's types, which refuse a setting they don't know.
     Event(#[serde(with = "event")] Box<EngineEvent>),
+    /// What a NIF command did with one file or picture.
+    Nif(Box<Row>),
     Result(Box<CommandResult>),
 }
 
@@ -82,6 +87,7 @@ pub enum RunPhase {
 #[serde(rename_all = "snake_case")]
 pub enum CommandResult {
     Export(Box<ExportResult>),
+    Nif(Box<NifResult>),
     /// There is no command to have a result of, and why: the request can't be read or isn't one. Exit 3.
     NoCommand(String),
 }
@@ -91,6 +97,7 @@ impl CommandResult {
     pub fn exit_code(&self) -> i32 {
         match self {
             CommandResult::Export(r) => r.exit_code,
+            CommandResult::Nif(r) => r.exit_code,
             CommandResult::NoCommand(_) => 3,
         }
     }
@@ -98,6 +105,7 @@ impl CommandResult {
     pub fn message(&self) -> Option<&str> {
         match self {
             CommandResult::Export(r) => r.message.as_deref(),
+            CommandResult::Nif(r) => r.error.as_ref().map(|e| e.text.as_str()),
             CommandResult::NoCommand(why) => Some(why),
         }
     }

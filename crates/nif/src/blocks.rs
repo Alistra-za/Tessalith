@@ -393,8 +393,13 @@ pub(crate) fn i32_at(d: &[u8], at: usize) -> i32 {
     i32::from_le_bytes(d[at..at + 4].try_into().unwrap())
 }
 
-/// The node of `to` that `under` means: a name, or `#` and a block number.
+/// The node that `under` means: a name, or `#` and a block number; the root for an empty one.
 pub(crate) fn place(h: &Header, b: &[u8], under: &[u8]) -> Result<usize, Refused> {
+    let root = h.roots(b)?.first().map(|r| format!("#{r}").into_bytes());
+    let under = match &root {
+        Some(root) if under.is_empty() => root,
+        _ => under,
+    };
     let refused = || Refused::Under(lossy(under));
     let nodes = || (0..h.sizes.len()).filter(|&i| is_a(h.kind(i), "NiNode"));
     let named: Vec<usize> = nodes()
@@ -418,7 +423,7 @@ pub(crate) fn place(h: &Header, b: &[u8], under: &[u8]) -> Result<usize, Refused
         .ok_or_else(refused)
 }
 
-/// `to` with `block` of `from` and all it owns, under the node `under`: a name, or `#` and a block number. A shape or
+/// `to` with `block` of `from` and all it owns, under the node `under`: a name, or `#` and a block number, or empty for the root. A shape or
 /// node goes into the children, extra data into its own list. A pointer out of the copy (a bone) goes to the block of
 /// the same name in `to`.
 pub fn copy(from: &[u8], block: u32, to: &[u8], under: &[u8]) -> Result<Changed, Refused> {

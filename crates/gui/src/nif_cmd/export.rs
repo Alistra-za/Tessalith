@@ -2,8 +2,8 @@
 //! KR).
 use super::files::{collect, Input};
 use super::npz::{self, Array, Data, Npz};
-use super::out::{kept, no_clash, real_output, write, WriteTo};
-use super::rows::{Done, ExportShape, Row, SetState, Usage};
+use super::out::{kept, no_clash, real_output, write};
+use super::rows::{Done, ExportShape, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, Lookup, Tally};
 use engine::api::CancelToken;

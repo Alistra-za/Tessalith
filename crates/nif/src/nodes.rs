@@ -80,16 +80,7 @@ pub struct NewNode<'a> {
 
 /// The block of the node `text` means, by name or `#` and a number; the root for an empty one.
 pub fn find(b: &[u8], text: &[u8]) -> Result<u32, Refused> {
-    Ok(parent(&Header::parse(b)?, b, text)? as u32)
-}
-
-/// The node `text` means; the root for an empty one.
-fn parent(h: &Header, b: &[u8], text: &[u8]) -> Result<usize, Refused> {
-    let root = h.roots(b)?.first().map(|r| format!("#{r}"));
-    match root.filter(|_| text.is_empty()) {
-        Some(root) => place(h, b, root.as_bytes()),
-        None => place(h, b, text),
-    }
+    Ok(place(&Header::parse(b)?, b, text)? as u32)
 }
 
 /// Where the children of `node` are in the block, and which blocks they are.
@@ -140,7 +131,7 @@ pub fn add_node(b: &[u8], n: &NewNode) -> Result<Changed, Refused> {
         return Err(Refused::Le);
     }
     let all = all_links(&h, b, false)?;
-    let up = parent(&h, b, n.under)?;
+    let up = place(&h, b, n.under)?;
     let slots = slots(&all, up);
     let held = n.holds.iter().map(|c| child(&h, b, &all, up, c));
     let held: BTreeSet<i32> = held.collect::<Result<_, _>>()?;
@@ -275,7 +266,7 @@ pub fn add_node(b: &[u8], n: &NewNode) -> Result<Changed, Refused> {
 pub fn order(b: &[u8], node: &[u8], first: &[&[u8]]) -> Result<Changed, Refused> {
     let h = Header::parse(b)?;
     let all = all_links(&h, b, false)?;
-    let node = parent(&h, b, node)?;
+    let node = place(&h, b, node)?;
     let slots: Vec<(usize, i32)> = slots(&all, node).into_iter().filter(|s| s.1 >= 0).collect();
     let mut rest: Vec<i32> = slots.iter().map(|s| s.1).collect();
     let mut sorted = vec![];

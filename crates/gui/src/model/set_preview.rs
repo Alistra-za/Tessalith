@@ -94,7 +94,7 @@ pub fn cap_text(cap: u32) -> String {
 
 /// The canonical render path (`textures/…`, lower case, `/`) of a texture path in any form.
 pub fn canon(p: &str) -> String {
-    nif::path::canon_texture(p.as_bytes()).norm
+    nif::path::canon_texture_str(p).norm
 }
 
 /// Where a set the simulation cannot preview (D3) puts its textures: `textures/sdcpreview/<suffix>.dds`.
@@ -1494,8 +1494,8 @@ fn view_slots(v: &ShapeView) -> Vec<TexPath> {
         .iter()
         .zip(&v.raw)
         .map(|(norm, raw)| match (raw, norm) {
-            (Some(r), _) => nif::path::canon_texture(r.raw.as_bytes()),
-            (None, Some(n)) => nif::path::canon_texture(n.replace('/', "\\").as_bytes()),
+            (Some(r), _) => nif::path::canon_texture_str(&r.raw),
+            (None, Some(n)) => nif::path::canon_texture_str(&n.replace('/', "\\")),
             (None, None) => nif::path::canon_texture(b""),
         })
         .collect()

@@ -165,12 +165,71 @@ fn define_table() {
         let d = defines(&m(st, 0, 0, true), Stage::Pixel, &[], false);
         assert!(names(&d).contains(&technique));
     }
-    // VS VC needs SLSF2.5 and vertex colours present.
-    let mut vc = m(0, 0, 1 << 5, false);
-    assert!(!names(&defines(&vc, Stage::Vertex, &[], false)).contains(&"VC"));
-    vc.has_vertex_colors = true;
-    assert!(names(&defines(&vc, Stage::Vertex, &[], false)).contains(&"VC"));
-    assert!(!names(&defines(&vc, Stage::Pixel, &[], false)).contains(&"VC"));
+}
+
+/// The engine sets Vertex_Colors itself from the mesh (owner, Notes GG21, KQ5).
+#[test]
+fn vertex_colours_follow_the_mesh_not_the_flag() {
+    for flag in [0, 1 << 5] {
+        for colours in [false, true] {
+            let mut mat = m(0, 0, flag, false);
+            mat.has_vertex_colors = colours;
+            let vs = defines(&mat, Stage::Vertex, &[], false);
+            assert_eq!(
+                names(&vs).contains(&"VC"),
+                colours,
+                "flag {flag:#x}: {vs:?}"
+            );
+            let ps = defines(&mat, Stage::Pixel, &[], false);
+            assert!(!names(&ps).contains(&"VC"), "flag {flag:#x}: {ps:?}");
+        }
+    }
+}
+
+/// Compiles both stages of each material with the default CS features, as the preview does.
+fn compile_with_preview_features(rows: &[(u32, u32, u32, bool)]) {
+    let features = render3d::cs_settings::preview_defines(render3d::cs_settings::defaults(), true);
+    let features: Vec<&str> = features.iter().map(String::as_str).collect();
+    let src = SourceSet::new(render3d::ShaderSource::Bundled)
+        .get(Path::new("Lighting.hlsl"))
+        .unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut errors = vec![];
+    for &(st, slsf1, slsf2, skinned) in rows {
+        for (stage, target) in [(Stage::Pixel, "ps_5_0"), (Stage::Vertex, "vs_5_0")] {
+            let d = defines(&m(st, slsf1, slsf2, skinned), stage, &features, false);
+            if let Err(e) = render3d::compile::compile(&src, &d, target, cache.path()) {
+                errors.push(format!("type {st} skinned {skinned} {target}: {e}"));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
+/// Lighting.hlsl has no tangent frame for a static shape with model-space normals.
+#[test]
+fn a_static_shape_with_model_space_normals_compiles() {
+    const MSN: u32 = 1 << 12;
+    compile_with_preview_features(&[(1, MSN, 0, false), (6, MSN, 0, false), (11, MSN, 0, false)]);
+}
+
+/// The eye vertex shader reads the bone matrix, which only a skinned shape has.
+#[test]
+fn a_static_eye_compiles() {
+    compile_with_preview_features(&[(16, 0, 0, false)]);
+}
+
+/// A `NAME=value` feature is a macro with that value, not a macro of that whole name.
+#[test]
+fn a_valued_feature_define_is_split() {
+    let d = defines(
+        &m(0, 0, 0, false),
+        Stage::Pixel,
+        &["CS_GAME_GAMMA=2.2"],
+        false,
+    );
+    let want = ("CS_GAME_GAMMA".to_string(), "2.2".to_string());
+    assert!(d.0.contains(&want), "{d:?}");
 }
 
 /// Note OB: a shape with Tree_Anim (SLSF2.29) takes the tree variant on both stages. Its vertex alpha is the wind's

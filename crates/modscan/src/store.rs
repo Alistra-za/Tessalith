@@ -1530,6 +1530,15 @@ impl Store {
         Ok(id)
     }
 
+    /// (id, path) of the stored copies of one origin.
+    pub(crate) fn copy_paths(&self, origin_id: i64) -> Result<Vec<(i64, String)>, ScanError> {
+        let mut st = self.conn.prepare(
+            "SELECT c.id, p.p FROM nif_copy c JOIN path p ON p.id = c.path_id WHERE c.origin_id = ?1",
+        )?;
+        let rows = st.query_map([origin_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn copy_ids(&self) -> Result<HashMap<(i64, i64), i64>, ScanError> {
         let mut st = self
             .conn
@@ -1977,7 +1986,7 @@ impl Store {
         path: &str,
         limit: usize,
     ) -> Result<Vec<MatchRow>, ScanError> {
-        let norm = nif::path::canon_texture(path.as_bytes()).norm;
+        let norm = nif::path::canon_texture_str(path).norm;
         if limit == 0 || norm.is_empty() {
             return Ok(vec![]);
         }

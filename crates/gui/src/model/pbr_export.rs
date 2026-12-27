@@ -2,7 +2,7 @@
 use super::bottom::Fix;
 use super::export::{Finishing, Row, RowState};
 use super::sets::{
-    engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
+    add_stored_names, engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
     projected_slot, set_views, slot_kind, slot_string, JsonFile, Missing, SetView, SlotFill,
     SlotKind,
@@ -694,7 +694,9 @@ fn path_lower(p: &std::path::Path) -> String {
 fn explicit_outputs(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
     let record = record_entries(m, views);
     let mut out = if m.target == Target::Cs {
-        output_candidates(m, views)
+        let mut all = output_candidates(m, views);
+        add_stored_names(m, views, &mut all);
+        all
     } else {
         vec![]
     };

@@ -2724,6 +2724,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RL, 2026-12-25)
 ARCHIVED (superseded by Note RL, 2026-12-25)
 - **HJ8 A no-albedo JSON set gets no Rename outputs (agent ruling).** A set with `json && !pbr` (Note HL5) keeps its outputs at the mesh's own paths and its slot 1 at the mapping's; a vanilla set renames through Map to target (Note HG). Cost if wrong: the owner wanted those sets renamed too; `renames_outputs` would then read `json` and the slot rows would need the HL5 paths.
 
+ARCHIVED (wording before the edit; superseded in part by Note SA2, 2026-12-26)
+- **HJ2 An `output_name` already saved keeps working and can be cleared (agent ruling).** Dropping it would silently move an old project's outputs. The set editor's Clear button stays. Cost if wrong: an old project keeps a name the user can no longer set.
+
 ## Note LH - Rust audit follow-ups (main team, 2026-11-22)
 
 ARCHIVED (wording before the edit; superseded in part by Note LK1, 2026-11-22)
@@ -3861,6 +3864,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RQ2, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note SF, 2026-12-26)
 - **IK8 `sdc pack`.** `sdc pack <folder> --out <dir>` (`--name`, `--max-size`, `--keep-main-bsa-free`, `--loader-plugin`) calls `vfs::pack::pack` and prints one line per archive, one per plugin written, one `removed <name>` per removed file, `loose: <n> files` with every loose file and its reason, the saving line, and warnings on stderr as `sdc: warning: <text>`. Exit 0 written; 1 cancelled, or publishing stopped part way (`PublishStopped`, `PublishFailed`: the error's own text lists what was written, and a second Pack finishes); 2 a usage error or a refusal before publishing (`NothingToPack` also lists every loose file on stderr); 3 an I/O or compress error, and the second Ctrl-C. Pack installs its own Ctrl-C handler (no I/O in the handler, a helper thread prints the note), and prints `packing <done>/<total>` every 2 s only when stderr is a terminal. Its timer reads done and total as one pair under a `Mutex`.
 
+ARCHIVED (wording before the edit; superseded in part by Note OF, 2026-12-27)
+- **IK6 Problem files stay loose** (spec deviation 3). A `.dds` under `textures\` with a non-ASCII or control-character name, a stored path over 255 bytes, a name hash already taken in its archive, the stored path of another file, or more than 512 MiB (at the walk, or grown before its read) is listed in `loose` with the reason, like files outside `textures\` or not `.dds`. When nothing packs, the run is `NothingToPack` and publishes and removes nothing. Folders named `_sdc` are skipped silently. The texture root is the input when its name is `textures`, else `input\textures`; a destination at or inside it is refused (a fresh one is resolved through its nearest existing parent; paths compare with verbatim and ordinary prefixes made one form, ASCII case-insensitively), a destination inside the input is not walked, and a destination equal to the input skips the recorded outputs at its top and warns that the loose copies override the archives.
+
 ## Note IJ — lz4f: own binding over liblz4 1.11.1 replaces lzzzz (NIF team, 2026-11-28)
 
 ARCHIVED (wording before the edit; superseded in part by Note PO, 2026-12-20)
@@ -3970,6 +3976,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RU, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note PX25, 2026-12-25)
 - **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again. A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again (not in the export mode of `sdc export`: PX25). A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
+
 ## Note GV — v3 generate from normal removed (owner, 2026-11-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
@@ -4033,6 +4042,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** CS 2 ships no such file: ours holds the defaults of its C++ for the seven features the preview compiles (Note KK2). It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
 
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 76 files (767 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `Effect.hlsl` (Note KM), `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
+
 ## Note JU — Tests for UI invariants and the codes page (main team, 2026-11-18)
 
 ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
@@ -4062,6 +4075,10 @@ Of PX27:
 ARCHIVED (wording before the edit; superseded in part by the last review of sdc export, 2026-12-26)
 - **PX53 No run writes to a DDS file it found as a source, whatever the overwrite answer** (main team, 2026-12-26). `engine::sources::Sources` holds the DDS files of a plan by the folder they really lie in, and refuses an output that leads to one through a junction, a linked folder or another spelling of its path. The plan asks, so a dry run lists the file as not made and names the source; the run asks again right before each publish: an encode (`process_file`), an Also copy (`do_copies`) and a borrowed copy (`pbr_export::copy_files`). The file counts as failed. A folder is resolved once for a plan and once for its run, and a project without DDS files costs nothing. The window's live plan does not ask, since it only looks (`plan_only`).
 
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **PX25 In export mode the project's own exports are never its sources, whatever `-o` says.** `BatchRequest::own_exports` names the saved export folder and the saved Also location (with no tick on, its three folders), and with a tick on also the location in use. The walk skips them and `discover::root_prefix` doesn't read them as layout, so `-o` gives the files of a run without it, in another place. A folder that is or holds the project counts for nothing.
+  - The window and `sdc convert` leave the list empty. So the window still reads a saved export folder in the project as source while another Also location is in use, and the saved Also folders in the project while no tick is on. An Also folder named `textures` in the project can still change the paths of the others there.
+
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
@@ -4082,6 +4099,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
   - A shape without a lighting shader (effects, particles) isn't drawn, as in the 3D view: a note names it.
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for pictures of meshes from the command line, because agents kept writing their own render programs, and one of them drew metal without reflections. A function like the other NIF commands (Notes KB to KD), called by nothing yet. The details are agent rulings; the studio made in code is the owner's choice over an HDRI in the exe.
+
 
 ## Note RE - An output that only got a new name is copied from its old file (owner, 2026-12-24)
 
@@ -4127,6 +4148,9 @@ ARCHIVED (wording before the edit; the main team's ruling on backlog T17, 2026-1
 ARCHIVED (wording before the edit; superseded in part by backlog fixes L14, L16 and L13, 2026-12-26)
 - **RL11 An answer counts for what it was asked for.** That is the plan, the exports' record, the places (scan, export folder, MO2 instance) and the paths (`slot_paths::Request`). After a change of one of them the rows show the last answer until the next one is there, but no export goes by it. An export, one queued behind a plan and an early Overwrite (RD) too, waits for the answers its own sets need and for no others, then goes on by itself. A click that has waited half a second for one says once which slot it waits for. One look runs at a time: an answer to an older request is dropped and the newest request is asked next, so a drive that hangs holds one thread.
 
+ARCHIVED (wording before the edit; superseded in part by Note SA2, 2026-12-26)
+- **RL2 `SetView::own_prefix` says which sets.** `pbr` still means "has a PBR albedo". Without one, a set stays where it was when a mapping (HG, HL3) or a stored `output_name` (HJ2) places its files, or when the project switches its entry off (a match that matches nothing, statics Never). A scan is never asked: a set on statics Auto moves with no usable scan too, or a finished scan would move files. `AppModel::record_ignored` (HG8) stays with the albedo, so such a set can still be mapped.
+
 ## Note KU - The parts of a mesh stand as in game (owner, 2026-12-26)
 
 ARCHIVED (wording before the edit, 2026-12-26)
@@ -4149,6 +4173,14 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
 
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- Known limit: some shapes without a skin aren't drawn, because Community Shaders' own code for them doesn't compile: an eye (type 16; 16 vanilla shapes, for example `clutter\quest\tgdrinkinghorn.nif`), and types 1, 6 and 11 with a model-space normal map and no TruePBR (no vanilla shape).
+
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
+
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-12-26)
@@ -4170,6 +4202,68 @@ ARCHIVED (wording before the edit; superseded in part by Note KX, 2026-12-26)
 - **KW5 `collision` makes a box, sphere, capsule or hull** around a render shape at or below a node, or around points of an npz (`<name>_v`; without `<name>_world` in the space of the node). Two to five shapes become a list, which has the material of the first, as most of the game's; more need a search tree, which isn't made yet. The use (`static`, `clutter`, `weapon`, `animated`) sets all values of the body to those most of the game's bodies of that use have; mass is 10 unless given, inertia, centre and penetration depth follow from the shape.
 - **KW9 Export this NIF waits while `sdc-project.toml` can't be used,** as while `sdc.toml` can't (Note PV): the file may name the export folder. Asked for by the main team beside their stop of the texture exports.
 - Left out: triggers and water, ragdolls and constraints, collision for skinned bodies, automatic convex parts. Collision from a whole mesh is the next step.
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for collision making on 2026-12-25 and approved the plans. The details are agent rulings; the numbers come from the 11,077 vanilla meshes with Havok blocks. Nothing made here was tried in the game yet.
+
+## Note RU - Replace, Duplicate and Share in a set (builder, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SA2, 2026-12-26)
+- **RU4 A saved `output_name` (HJ2) changes a packed file's name, not its folder.** The file stays where the engine puts it without one: beside its set's diffuse (PY7), else beside its first source, also when that source came in from another folder. On Community Shaders the name still beats the `textures\pbr` prefix of a PBR set without an albedo.
+
+## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.
+
+## Note KR - NIF commands: export to npz, and colours back from one (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye data; positions, normals, UVs and weights are work for a 3D editor. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+## Note KT - NIF commands: a new file, a new node, the order of children (2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+Agent rulings within the owner's approval of the plans. Functions like the other NIF commands, called by nothing yet.
+
+## Note KV - NIF commands: clips as text, and back (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet. Functions like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet.
+
+## Note KY - NIF commands: LE meshes as SE meshes (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet. A function like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet.
+
+## Note KZ - NIF commands: a mesh in the pose of an animation file (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
+
+The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- **KZ4 Refused:** an additive clip, a file without a clip, a .hkx for LE or as XML (`hkxc` converts both), another Havok version, a clip of two actors (`PairedRoot`, 300 of the game's), a clip that counts more bones than the skeleton has.
+  - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.
+  - Told: a length that differs from the frames by more than one of them, in 37 clips of the owner's mods and none of the game. The motion is spread over the length; whether the game goes by the time per frame isn't known.
+  - Told: motion over the ground, which is held apart from the bones and left out. A clip that holds one but moves by at most 0.1 units and 0.001 radians in it isn't told: 6,522 of the 6,625 clips of the owner's mods that hold one.
+
+## Note KX - Collision from a whole mesh, and long lists (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.
 
 ## Note RN - Moves, closing and clicks that did more than asked (owner and builder, 2026-12-26)
 

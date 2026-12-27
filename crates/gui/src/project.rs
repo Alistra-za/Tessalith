@@ -52,6 +52,8 @@ pub(crate) struct TomlFile {
     /// The hash of the bytes last loaded or saved, `None` when there was no file (spec C12): Save replaces the file
     /// only while it still has them.
     pub(crate) disk_sha256: Option<String>,
+    /// The last load couldn't read the file that is there.
+    unread: bool,
     pub(crate) dirty: bool,
     /// The text last loaded or saved: `restore` compares with it, so an Undo back to it is clean (Note FB3).
     pub(crate) saved_text: String,
@@ -103,6 +105,7 @@ impl TomlFile {
         // One read gives the text parsed and the hash Save's claim is bound to.
         let read = std::fs::read(&self.path);
         self.disk_sha256 = read.as_deref().ok().map(engine::publish::sha256_hex);
+        self.unread = matches!(&read, Err(e) if e.kind() != std::io::ErrorKind::NotFound);
         let text = read.and_then(|b| {
             String::from_utf8(b)
                 .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
@@ -202,8 +205,10 @@ impl TomlFile {
             && self.before_switch.as_deref() != Some(text);
     }
 
+    /// Also a file that another program held at the load and lets go now.
     pub(crate) fn changed_on_disk(&self) -> bool {
         SourceStamp::of(&self.path) != self.disk
+            || self.unread && std::fs::File::open(&self.path).is_ok()
     }
 
     /// Why a save can't replace the file, as far as that shows without writing.
@@ -303,13 +308,44 @@ fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
     put_back_lines(text, without, with).or_else(|| put_back_inside(text, without, with))
 }
 
-/// [`put_back`] for part of a line, an entry of an inline table: only where `text` reads as `without` up to its place.
+/// [`put_back`] for entries of an inline `files` table: each goes back behind the entry that stood before it.
 fn put_back_inside(text: &str, without: &str, with: &str) -> Option<String> {
-    let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
-    let (head, tail) = without.split_at_checked(same.count())?;
-    let taken = with.strip_prefix(head)?.strip_suffix(tail)?;
-    let back = format!("{head}{taken}{}", text.strip_prefix(head)?);
-    back.parse::<DocumentMut>().is_ok().then_some(back)
+    let parse = |s: &str| s.parse::<DocumentMut>().ok();
+    let (mut doc, old, new) = (parse(text)?, parse(without)?, parse(with)?);
+    let (old, new) = (
+        old.get("files")?.as_inline_table()?,
+        new.get("files")?.as_inline_table()?,
+    );
+    let files = doc.get_mut("files")?.as_inline_table_mut()?;
+    // The missing entries, by the last entry before them that is there.
+    let mut missing = HashMap::<Option<&str>, Vec<(&toml_edit::Key, &Value)>>::new();
+    let mut neighbour = None;
+    for (name, value) in new {
+        if files.contains_key(name) {
+            neighbour = Some(name);
+        } else if !old.contains_key(name) {
+            let entry = (new.key(name)?, value);
+            missing.entry(neighbour).or_default().push(entry);
+        }
+    }
+    if missing.is_empty() {
+        return None;
+    }
+    let mut built = files.clone();
+    built.clear();
+    let mut add = |key: &toml_edit::Key, value: &Value| {
+        #[cfg(test)]
+        KEYS_COPIED.set(KEYS_COPIED.get() + 1);
+        built.insert_formatted(key, value.clone());
+    };
+    let behind = |name| missing.get(&name).into_iter().flatten();
+    behind(None).for_each(|(k, v)| add(k, v));
+    for (name, value) in files.iter() {
+        add(files.key(name)?, value);
+        behind(Some(name)).for_each(|(k, v)| add(k, v));
+    }
+    *files = built;
+    Some(doc.to_string())
 }
 
 fn put_back_lines(text: &str, without: &str, with: &str) -> Option<String> {
@@ -509,6 +545,10 @@ fn files_append_at_end(text: &str) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SKIPPED_IDS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Comments are placed by the text written and parsed, the reference of the comparison test.
+    static INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TEXT_PATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static KEYS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub struct ProjectDoc {
@@ -527,6 +567,11 @@ pub struct ProjectDoc {
     /// `apply_writes` adds and removes keys several times before one `touch`. So `entry_mut_as` and `drop_entry` keep it
     /// in step, and whatever replaces `f.doc` drops it.
     key_index: std::cell::RefCell<Option<KeyIndex>>,
+    /// The [`Places`] of `f.doc`, kept from one removal of a batch to the next. Whatever else writes drops them.
+    // shortcut: a batch that writes between its removals builds them again after each write, and a removal from a list of
+    // tables, or beside a table added since the parse, reads the text; keep them across writes if a reset with a PBR
+    // follow-on is slow.
+    places: Option<Places>,
     skips: std::cell::RefCell<Skips>,
     /// The places that can't be used in `f.saved_text`, and so in its baselines.
     saved_skipped: SkipPaths,
@@ -950,6 +995,7 @@ impl ProjectDoc {
             judged: Default::default(),
             alias_cache: Default::default(),
             key_index: Default::default(),
+            places: None,
             skips: std::cell::RefCell::new(Skips {
                 raw: true,
                 paths: skipped.clone(),
@@ -988,6 +1034,7 @@ impl ProjectDoc {
             judged: Default::default(),
             alias_cache: Default::default(),
             key_index: Default::default(),
+            places: None,
             skips: Default::default(),
             saved_skipped: Default::default(),
         };
@@ -1191,7 +1238,15 @@ impl ProjectDoc {
         self.f.rev
     }
     fn touch(&mut self) {
+        self.places = None;
         self.f.touch();
+    }
+
+    /// `touch_field` after a removal, which leaves the places of the rest as they are.
+    fn touch_removed(&mut self, field: &str) {
+        let places = self.places.take();
+        self.touch_field(field);
+        self.places = places;
     }
     pub fn read_only(&self) -> bool {
         self.error().is_some()
@@ -1216,15 +1271,18 @@ impl ProjectDoc {
     /// `f.doc` was replaced.
     fn drop_key_index(&mut self) {
         self.key_index.take();
+        self.places = None;
         self.skips.get_mut().rev = None;
     }
 
     /// `TomlFile::hold`, around a batch's writes.
     pub(crate) fn hold(&mut self) {
+        self.places = None;
         self.f.hold();
         self.freeze(true);
     }
     pub(crate) fn release(&mut self) {
+        self.places = None;
         self.f.release();
         self.freeze(false);
     }
@@ -1450,8 +1508,9 @@ impl ProjectDoc {
         self.take_at(path, keep, true)
     }
 
-    /// [`Self::take_own`]. `quick`: comments move in the document where what follows them is known; else, and there without
-    /// it, the whole text is written and parsed for them, which takes long for each of thousands of removals.
+    /// [`Self::take_own`]. `quick`: comments move in the document, by its [`Places`]; else, and where those can't tell, the
+    /// whole text is written and parsed for them, which takes long for each of thousands of removals. A batch keeps the
+    /// places until it writes (Note PB5).
     fn take_at(&mut self, path: &[&str], keep: usize, quick: bool) -> bool {
         let doc = self.f.doc.as_table_mut();
         let there = path
@@ -1465,6 +1524,8 @@ impl ProjectDoc {
         while depth > keep && node_at(doc, &path[..depth]).is_some_and(|n| n.len() == 1) {
             depth -= 1;
         }
+        #[cfg(test)]
+        let quick = quick && !TEXT_PATH.get();
         let (up, key) = (&path[..depth], path[depth]);
         if let Some(t) = inline_at(self.f.doc.as_table_mut(), up) {
             remove_key(t, key);
@@ -1475,9 +1536,14 @@ impl ProjectDoc {
         // Tables can stand in the text in another order than in the document's tree, so the place is found in the text.
         let mut comments = String::new();
         let commented = node_at(doc, up).is_some_and(|n| n.commented(key));
-        let next = (commented && quick)
-            .then(|| follower(self.f.doc.as_table(), up, key))
-            .flatten();
+        // A removal from a list of tables moves the numbers of those behind it.
+        let listed = matches!(node_at(doc, up), Some(Node::Tables(_) | Node::Array(_)));
+        let mut places = self.places.take().filter(|_| !listed);
+        if places.is_none() && commented && quick && !listed {
+            places = Places::of(self.f.doc.as_table());
+        }
+        let at = places.as_mut().and_then(|p| p.remove(&path[..=depth]));
+        let next = at.filter(|_| commented && quick);
         let marked = if next.is_some() {
             if let Some(n) = node_at(self.f.doc.as_table_mut(), up) {
                 n.take_comments(key, &mut comments);
@@ -1495,31 +1561,12 @@ impl ProjectDoc {
         if let Some(n) = node_at(self.f.doc.as_table_mut(), up) {
             n.remove(key);
         }
-        if let Some(next) = next {
-            let above = |raw: Option<&RawString>| {
-                let old = raw.and_then(RawString::as_str).unwrap_or_default();
-                format!("{comments}{old}")
-            };
-            let doc = self.f.doc.as_table_mut();
-            match next {
-                Follower::Key(k) => {
-                    if let Some(Node::Table(t)) = node_at(doc, up) {
-                        if let Some(mut k) = t.key_mut(&k) {
-                            let prefix = above(k.leaf_decor().prefix());
-                            k.leaf_decor_mut().set_prefix(prefix);
-                        }
-                    }
-                }
-                Follower::Table(at) => {
-                    if let Some(t) = table_mut_at(doc, at) {
-                        let prefix = above(t.decor().prefix());
-                        t.decor_mut().set_prefix(prefix);
-                    }
-                }
-                Follower::End => {
-                    let trailing = above(Some(self.f.doc.trailing()));
-                    self.f.doc.set_trailing(trailing);
-                }
+        if let Some((places, next)) = places.as_ref().zip(next) {
+            #[cfg(test)]
+            INDEXED.set(INDEXED.get() + 1);
+            if places.put(&mut self.f.doc, next, &comments).is_none() {
+                comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
+                self.f.doc.set_trailing(comments);
             }
         } else if let Some(marked) = marked {
             #[cfg(feature = "test-hooks")]
@@ -1537,6 +1584,8 @@ impl ProjectDoc {
             }
         }
         self.forget_place(&path[..=depth]);
+        // The text path reads the document again, with other positions.
+        self.places = places.filter(|_| self.f.is_held() && (at.is_some() || !commented));
         true
     }
 
@@ -1823,6 +1872,7 @@ impl ProjectDoc {
     }
 
     fn write_field(&mut self, key: &str, field: &str, value: &Json, resolve: bool) -> bool {
+        self.places = None;
         if self.read_only() {
             return false;
         }
@@ -1876,7 +1926,7 @@ impl ProjectDoc {
     /// `field` is `RowTables::reset`.
     pub fn clear_file_value(&mut self, key: &str, field: &str) {
         if self.remove_field(key, field) {
-            self.touch_field(field);
+            self.touch_removed(field);
         }
     }
 
@@ -1901,7 +1951,9 @@ impl ProjectDoc {
         if let Some(t) =
             entry.filter(|t| field.starts_with("mips.") && field_value(*t, field).is_some())
         {
-            name_list(t, "mips");
+            if name_list(t, "mips") {
+                self.places = None;
+            }
         }
         if own {
             self.take_own(&path, 1)
@@ -1917,7 +1969,7 @@ impl ProjectDoc {
     /// The user's own reset of `field` in the `[files]` table spelled byte for byte `table`, whatever its text is.
     pub(crate) fn clear_field_in(&mut self, table: &str, field: &str) {
         if !self.read_only() && (self.remove_in(table, field, true) || self.drop_empty(table)) {
-            self.touch_field(field);
+            self.touch_removed(field);
         }
     }
 
@@ -1936,7 +1988,7 @@ impl ProjectDoc {
         if held.as_ref() != Some(want) || !self.remove_in(key, field, false) {
             return false;
         }
-        self.touch_field(field);
+        self.touch_removed(field);
         true
     }
 
@@ -2273,6 +2325,7 @@ impl ProjectDoc {
 
     /// Writes `alias` to the `[inputs]` key `name`; `None` where there is no place for it.
     fn write_alias(&mut self, name: &str, alias: &str) -> Option<()> {
+        self.places = None;
         let inputs = own_table(self.f.doc.as_table_mut(), "inputs", || {
             let mut t = Table::new();
             t.set_implicit(true);
@@ -2375,7 +2428,9 @@ impl ProjectDoc {
             return;
         }
         if self.drop_entry(key) {
+            let places = self.places.take();
             self.touch();
+            self.places = places;
         }
     }
 
@@ -2442,6 +2497,7 @@ impl ProjectDoc {
             };
             let (key, tables) = path.split_last().expect("a leaf has a key");
             let table = || Item::Table(Table::new());
+            self.places = None;
             let mut at = own_table(self.f.doc.as_table_mut(), "export", table);
             for t in tables {
                 at = at.and_then(|a| own_table(a, t, table));
@@ -2539,6 +2595,17 @@ pub fn config_parses() -> usize {
     CONFIG_PARSES.with(std::cell::Cell::get)
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static PLACE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many tables and places were visited on this thread to find where a removal's comments go (tests only).
+#[cfg(feature = "test-hooks")]
+pub fn place_visits() -> usize {
+    PLACE_VISITS.with(std::cell::Cell::get)
+}
+
 /// Tests (Note PB5): how many whole-document texts this thread has made to compare an edited document with the saved one:
 /// of `sdc.toml`, of `sdc-project.toml`.
 #[cfg(feature = "test-hooks")]
@@ -2588,11 +2655,13 @@ fn named_keys(key: &str, item: &Item) -> Option<&'static [&'static str]> {
 }
 
 /// Writes `t`'s mip setting `key` by name where it is such a list, so that an edit of one setting in it keeps the others:
-/// each keeps its spelling and the text around it, comments included.
-pub(crate) fn name_list(t: &mut dyn TableLike, key: &str) {
-    let Some(item) = t.get_mut(key) else { return };
+/// each keeps its spelling and the text around it, comments included. `true` where it was one.
+pub(crate) fn name_list(t: &mut dyn TableLike, key: &str) -> bool {
+    let Some(item) = t.get_mut(key) else {
+        return false;
+    };
     let (Some(keys), Some(list)) = (named_keys(key, item), item.as_array()) else {
-        return;
+        return false;
     };
     fn text(raw: Option<&RawString>) -> &str {
         raw.and_then(RawString::as_str).unwrap_or_default()
@@ -2614,7 +2683,9 @@ pub(crate) fn name_list(t: &mut dyn TableLike, key: &str) {
     if let Some(Ok(mut v)) = doc.and_then(|mut d| Some(d.remove("v")?.into_value())) {
         *v.decor_mut() = list.decor().clone();
         *item = Item::Value(v);
+        return true;
     }
+    false
 }
 
 fn field_value(entry: &dyn TableLike, field: &str) -> Option<Json> {
@@ -2952,109 +3023,128 @@ fn move_element(list: &mut Array, from: usize, to: usize) {
     list.insert_formatted(to, v);
 }
 
-/// What stands right after a setting in the text.
-enum Follower {
-    /// This key of the same table.
-    Key(String),
-    /// The header of the table at this position.
-    Table(isize),
-    End,
+/// Where each header and value of a document stands in its text, in the order the encoder writes them. A removal takes
+/// out what goes, so the next one stands where the gone text's comments belong.
+#[derive(Default)]
+struct Places {
+    /// By position in the text: the path, and whether it is a header.
+    order: BTreeMap<(isize, usize), (Vec<String>, bool)>,
+    /// The position of each path, so all of a table's can be found.
+    paths: BTreeMap<Vec<String>, (isize, usize)>,
 }
 
-/// Whether `t` has a header in the text.
-fn has_header(t: &Table) -> bool {
-    !t.is_dotted() && (!t.is_implicit() || t.iter().any(|(_, i)| i.is_value()))
-}
-
-/// The positions of the headers of `t` and of the tables in it, in the order [`take_table_comments`] walks them. `None`
-/// where one was added since the text was parsed.
-fn headers(t: &Table, out: &mut Vec<isize>) -> Option<()> {
-    if has_header(t) {
-        out.push(t.position()?);
+impl Places {
+    /// `None` where a table that shows in the text has no position: one added since the parse, or one that only its
+    /// values make visible. `toml_edit` writes it behind whatever it walks before it, which a removal can change, and it
+    /// goes with its last value.
+    fn of(root: &Table) -> Option<Places> {
+        let mut out = Places::default();
+        out.walk(root, &mut vec![])?;
+        Some(out)
     }
-    t.iter().try_for_each(|(_, i)| match i {
-        Item::Table(t) => headers(t, out),
-        Item::ArrayOfTables(a) => a.iter().try_for_each(|t| headers(t, out)),
-        _ => Some(()),
-    })
-}
 
-/// What follows the setting `key` of the table at `up` in the text of `root`, or `None` where it takes the text to tell: a
-/// dotted key beside it, a table in it that stands before it or behind another one, or a table added since the text was
-/// parsed.
-// shortcut: with the headers of the entries interleaved (all `[files.x]`, then all `[files.x.mips]`) each removal writes and
-// parses the whole text; upgrade to one reading of the header order for a batch if such a file resets slowly.
-fn follower(root: &Table, up: &[&str], key: &str) -> Option<Follower> {
-    let dotted = |i: &Item| i.as_table().is_some_and(Table::is_dotted);
-    let mut table = root;
-    for k in up {
-        table = table.get(k)?.as_table()?;
+    fn add(&mut self, position: isize, path: Vec<String>, header: bool) {
+        #[cfg(feature = "test-hooks")]
+        PLACE_VISITS.with(|c| c.set(c.get() + 1));
+        let at = (position, self.paths.len());
+        self.paths.insert(path.clone(), at);
+        self.order.insert(at, (path, header));
     }
-    let mut gone = None;
-    let (from, last) = match table.get(key)? {
-        Item::Value(_) => {
-            if table.is_dotted() || table.iter().any(|(_, i)| dotted(i)) {
-                return None;
+
+    /// As `toml_edit` writes a document: the root first, then each table by its position.
+    fn walk(&mut self, t: &Table, path: &mut Vec<String>) -> Option<()> {
+        if !t.is_dotted() {
+            let values = t.get_values();
+            let header = !path.is_empty() && !(t.is_implicit() && values.is_empty());
+            if header || path.is_empty() {
+                let position = if header { t.position()? } else { isize::MIN };
+                if header {
+                    self.add(position, path.clone(), true);
+                }
+                for (keys, _) in values {
+                    let keys = keys.iter().map(|k| k.get().to_owned());
+                    let full = path.iter().cloned().chain(keys).collect();
+                    self.add(position, full, false);
+                }
             }
-            let mut rest = table.iter().skip_while(|(k, _)| *k != key).skip(1);
-            if let Some((k, _)) = rest.find(|(_, i)| i.is_value()) {
-                return Some(Follower::Key(k.to_owned()));
-            }
-            let at = if up.is_empty() {
-                isize::MIN
-            } else {
-                table.position()?
-            };
-            (at, at)
         }
-        Item::Table(t) if !t.is_dotted() => {
-            let mut own = vec![];
-            headers(t, &mut own)?;
-            if !own.is_sorted() {
-                return None;
-            }
-            gone = Some(t);
-            (*own.first()?, *own.last()?)
-        }
-        _ => return None,
-    };
-    let mut next: Option<isize> = None;
-    let mut open = vec![root];
-    while let Some(t) = open.pop() {
-        if gone.is_some_and(|gone| std::ptr::eq(t, gone)) {
-            continue;
-        }
-        for (_, i) in t {
-            match i {
-                Item::Table(t) => open.push(t),
-                Item::ArrayOfTables(a) => open.extend(a.iter()),
+        for (key, item) in t {
+            path.push(key.to_owned());
+            match item {
+                Item::Table(t) => self.walk(t, path)?,
+                Item::ArrayOfTables(a) => {
+                    for (i, t) in a.iter().enumerate() {
+                        path.push(i.to_string());
+                        self.walk(t, path)?;
+                        path.pop();
+                    }
+                }
                 _ => {}
             }
+            path.pop();
         }
-        if std::ptr::eq(t, root) || !has_header(t) {
-            continue;
-        }
-        let at = t.position()?;
-        if (from..last).contains(&at) {
-            return None;
-        }
-        if at > last {
-            next = Some(next.map_or(at, |n| n.min(at)));
-        }
+        Some(())
     }
-    Some(next.map_or(Follower::End, Follower::Table))
+
+    /// Takes out `path` and all below it. The position of the first of them.
+    fn remove(&mut self, path: &[&str]) -> Option<(isize, usize)> {
+        let path: Vec<String> = path.iter().map(|k| k.to_string()).collect();
+        let gone: Vec<Vec<String>> = (self.paths.range(path.clone()..))
+            .map(|(p, _)| p)
+            .take_while(|p| p.starts_with(&path))
+            .cloned()
+            .collect();
+        let taken = gone.iter().filter_map(|p| self.paths.remove(p));
+        taken.inspect(|at| drop(self.order.remove(at))).min()
+    }
+
+    /// Writes `comments` into `doc` in front of what stands at or behind `at`.
+    fn put(&self, doc: &mut DocumentMut, at: (isize, usize), comments: &str) -> Option<()> {
+        let above = |raw: Option<&RawString>, unset: &str| {
+            let old = raw.map_or(unset, |r| r.as_str().unwrap_or_default());
+            format!("{comments}{old}")
+        };
+        let Some((_, (path, header))) = self.order.range(at..).next() else {
+            let trailing = above(Some(doc.trailing()), "");
+            doc.set_trailing(trailing);
+            return Some(());
+        };
+        if *header {
+            let unset = match self.order.range(..at).next() {
+                Some(_) => "\n",
+                None => "",
+            };
+            let t = table_at(doc.as_table_mut(), path)?;
+            let prefix = above(t.decor().prefix(), unset);
+            t.decor_mut().set_prefix(prefix);
+        } else {
+            let path: Vec<&str> = path.iter().map(String::as_str).collect();
+            let (key, up) = path.split_last()?;
+            let Node::Table(t) = node_at(doc.as_table_mut(), up)? else {
+                return None;
+            };
+            let mut key = t.key_mut(key)?;
+            let prefix = above(key.leaf_decor().prefix(), "");
+            key.leaf_decor_mut().set_prefix(prefix);
+        }
+        Some(())
+    }
 }
 
-/// The table whose header stands at `position`.
-fn table_mut_at(t: &mut Table, position: isize) -> Option<&mut Table> {
-    if t.position() == Some(position) && !t.is_dotted() && !t.is_implicit() {
+fn table_at<'a>(t: &'a mut Table, path: &[String]) -> Option<&'a mut Table> {
+    let [key, rest @ ..] = path else {
         return Some(t);
-    }
-    t.iter_mut().find_map(|(_, i)| match i {
-        Item::Table(t) => table_mut_at(t, position),
-        Item::ArrayOfTables(a) => a.iter_mut().find_map(|t| table_mut_at(t, position)),
+    };
+    match t.get_mut(key)? {
+        Item::Table(t) => table_at(t, rest),
+        Item::ArrayOfTables(a) => {
+            let [i, rest @ ..] = rest else {
+                return None;
+            };
+            table_at(a.get_mut(i.parse().ok()?)?, rest)
+        }
         _ => None,
-    })
+    }
 }
 
 /// No TOML text holds a NUL.
@@ -3339,7 +3429,9 @@ mod tests {
         let more = "a = 1\n# x\n[files.\"b\"]\nformat = \"bc7\"\n\n# y\n[z]\nq.a = 1\nr = 2\nq.b = 3\n[files.\"a\"]\nformat = \"bc1\"\nmips = { a = 1 }\n[files.\"a\".sub]\nk = 1\n";
         let d = tempfile::tempdir().unwrap();
         let mut quick = 0;
-        for text in faults.iter().map(String::as_str).chain([more]) {
+        // Sub-tables behind the next entry, and one before its parent.
+        let apart = "[files.\"a\"]\nx = 1\n[files.\"b\"]\nx = 2\n[files.\"a\".mips]\nlevels = 1\n[files.\"b\".mips]\nlevels = 2\n[files.\"c\".mips]\nlevels = 3\n[files.\"d\"]\nx = 4\n[files.\"c\"]\nx = 3\n";
+        for text in faults.iter().map(String::as_str).chain([more, apart]) {
             let lines = text.lines().enumerate();
             let text: Vec<String> = lines.map(|(n, l)| format!("{l} # n{n}\n")).collect();
             let text = format!("# top\n{}# end\n", text.concat());
@@ -3363,8 +3455,9 @@ mod tests {
                 });
                 assert_eq!(taken[0], taken[1], "{path:?} of\n{text}");
                 let doc = ProjectDoc::open(d.path()).f.doc;
-                let (key, up) = path.split_last().unwrap();
-                quick += usize::from(follower(doc.as_table(), up, key).is_some());
+                let path: Vec<String> = path.iter().map(|k| k.to_string()).collect();
+                let places = Places::of(doc.as_table());
+                quick += usize::from(places.is_some_and(|p| p.paths.contains_key(&path)));
             }
         }
 
@@ -3376,6 +3469,8 @@ mod tests {
         std::fs::write(d.path().join("sdc.toml"), format!("{text}# end\n")).unwrap();
         for order in [[3, 4, 5, 2, 11, 10], [0, 1, 2, 11, 6, 5]] {
             let [mut fast, mut slow] = [true, false].map(|_| ProjectDoc::open(d.path()));
+            // A batch keeps the places from one removal to the next.
+            fast.hold();
             for i in order.map(|i| i.to_string()) {
                 for path in [vec!["files", &i, "format"], vec!["files", &i]] {
                     assert!(fast.take_at(&path, 0, true) && slow.take_at(&path, 0, false));
@@ -3385,7 +3480,296 @@ mod tests {
             let left = fast.text();
             assert_eq!(left.matches('#').count(), text.matches('#').count() + 1);
         }
+        // In one batch, sub-tables apart from their entries: a type beside a dotted key, then the rest.
+        let entry = |i: usize| {
+            format!("# above {i}\n[files.\"{i}\"]\nsubtype = \"diffuse\" # by hand\nencoder.effort = \"fast\"\n\n")
+        };
+        let sub = |i: usize| format!("# mips of {i}\n[files.\"{i}\".mips]\nlevels = 1 # one\n\n");
+        let text: String = (0..6).map(entry).chain((0..6).map(sub)).collect();
+        std::fs::write(d.path().join("sdc.toml"), format!("{text}# end\n")).unwrap();
+        let [mut fast, mut slow] = [true, false].map(|_| ProjectDoc::open(d.path()));
+        fast.hold();
+        for i in [3, 0, 5, 1, 4, 2].map(|i| i.to_string()) {
+            for path in [
+                vec!["files", &i, "subtype"],
+                vec!["files", &i, "encoder", "effort"],
+                vec!["files", &i],
+            ] {
+                assert!(fast.take_at(&path, 0, true) && slow.take_at(&path, 0, false));
+                assert_eq!(fast.text(), slow.text(), "{path:?}");
+            }
+        }
         assert!(quick > 300, "{quick}");
+    }
+
+    /// A held document writes a table and then removes another. Catches places kept from before the write.
+    #[test]
+    fn a_write_between_two_removals_moves_comments_as_the_text_says() {
+        let d = tempfile::tempdir().unwrap();
+        let text = "# a\n[inputs.a]\nas = \"x\"\n\n# b\n[inputs.b]\nas = \"y\"\n";
+        std::fs::write(d.path().join("sdc.toml"), text).unwrap();
+        let [fast, slow] = [true, false].map(|quick| {
+            let mut p = ProjectDoc::open(d.path());
+            p.hold();
+            assert!(p.take_at(&["inputs", "a"], 0, quick));
+            assert!(p.write_alias("c", "z").is_some());
+            assert!(p.take_at(&["inputs", "b"], 0, quick));
+            p.text()
+        });
+        assert_eq!(fast, slow);
+    }
+
+    /// The copy goes back behind the entry it stood behind, which changed, and before the one added since. Catches a place
+    /// found by the text, which a comment can hold too.
+    #[test]
+    fn an_inline_entry_goes_back_behind_its_neighbour() {
+        for above in ["", "# \"z\" = { r = 1 }\n"] {
+            let file = |entries: &str| format!("{above}files = {{ \"g\" = 1, {entries} }}\n");
+            let back = put_back(
+                &file("\"z\" = { r = 1, s = 2 }, \"t\" = 3"),
+                &file("\"z\" = { r = 1 }"),
+                &file("\"z\" = { r = 1 }, \"n\" = 2"),
+            );
+            let want = file("\"z\" = { r = 1, s = 2 }, \"n\" = 2 , \"t\" = 3");
+            assert_eq!(back, Some(want));
+        }
+    }
+
+    /// A comment put on a header that only its values make visible. Catches one that goes with the last of them.
+    #[test]
+    fn a_comment_moved_to_an_implied_header_outlives_its_last_value() {
+        let d = tempfile::tempdir().unwrap();
+        let text = "[files.\"a.png\"]\nmips.levels = 2\nformat = \"bc7\" # keep this explanation\n\n[files.\"b.png\".mips]\nlevels = 3\n";
+        for held in [false, true] {
+            std::fs::write(d.path().join("sdc.toml"), text).unwrap();
+            let mut p = ProjectDoc::open(d.path());
+            if held {
+                p.hold();
+            }
+            p.set_file_value("b.png", "format", &json!("bc7"));
+            p.clear_file_value("a.png", "format");
+            p.clear_file_value("b.png", "format");
+            if held {
+                p.release();
+            }
+            p.save(false).unwrap();
+            let back = ProjectDoc::open(d.path()).text();
+            assert!(
+                back.contains("# keep this explanation"),
+                "held {held}:\n{back}"
+            );
+        }
+    }
+
+    /// Catches a copy of the inline table's keys for each of them.
+    #[test]
+    fn an_inline_entry_goes_back_without_a_copy_of_the_keys_for_each() {
+        let copied = |n: usize| {
+            let entries: String = (0..n).map(|i| format!("\"t{i}\" = 1, ")).collect();
+            let file = |end: &str| format!("files = {{ {entries}{end} }}\n");
+            let before = KEYS_COPIED.get();
+            let back = put_back(
+                &file("\"z\" = 1"),
+                &file("\"y\" = 1"),
+                &file("\"y\" = 1, \"n\" = 2"),
+            );
+            assert!(back.is_some_and(|b| b.contains("\"n\"")));
+            KEYS_COPIED.get() - before
+        };
+        let (few, many) = (copied(1_000), copied(2_000));
+        assert!(many <= 2 * few + 10, "{few} {many}");
+    }
+
+    /// One random small document: entries written under headers, as dotted and inline keys under `[files]`, and only as
+    /// sub-tables, with comments above, beside and behind.
+    fn some_document(pick: &mut impl FnMut(usize) -> usize) -> String {
+        let mut n = 0;
+        let mut note = |pick: &mut dyn FnMut(usize) -> usize, at: &str| {
+            n += 1;
+            match pick(3) {
+                0 => String::new(),
+                _ if at == "beside" => format!(" # c{n};"),
+                _ => format!("# c{n};\n"),
+            }
+        };
+        let values = [
+            "format = \"bc7\"",
+            "subtype = \"diffuse\"",
+            "mips.levels = 3",
+            "encoder.effort = \"fast\"",
+        ];
+        let (mut tables, mut under) = (vec![], vec![]);
+        for name in ["a.png", "b.png", "c.png", "d.png"] {
+            let form = pick(6);
+            let own: Vec<&str> = values.into_iter().filter(|_| pick(2) == 0).collect();
+            match form {
+                0 | 1 => {
+                    let mut t = format!(
+                        "{}[files.\"{name}\"]{}\n",
+                        note(pick, "above"),
+                        note(pick, "beside")
+                    );
+                    for v in own {
+                        t = format!("{t}{}{v}{}\n", note(pick, "above"), note(pick, "beside"));
+                    }
+                    let behind = note(pick, "behind");
+                    tables.push(t + &behind);
+                }
+                2 => {
+                    for v in own {
+                        under.push(format!(
+                            "{}\"{name}\".{v}{}\n",
+                            note(pick, "above"),
+                            note(pick, "beside")
+                        ));
+                    }
+                }
+                3 => {
+                    let own = own.join(", ");
+                    under.push(format!(
+                        "{}\"{name}\" = {{ {own} }}{}\n",
+                        note(pick, "above"),
+                        note(pick, "beside")
+                    ));
+                }
+                _ => {}
+            }
+            if form != 3 && (form == 4 || pick(3) == 0) {
+                let above = note(pick, "above");
+                let beside = note(pick, "beside");
+                tables.push(format!(
+                    "{above}[files.\"{name}\".mips]\nfilter = \"box\"{beside}\n"
+                ));
+            }
+        }
+        if !under.is_empty() {
+            tables.push(format!(
+                "{}[files]\n{}",
+                note(pick, "above"),
+                under.concat()
+            ));
+        }
+        for i in (1..tables.len()).rev() {
+            tables.swap(i, pick(i + 1));
+        }
+        let top = note(pick, "above");
+        let text = format!("{top}{}{}", tables.join("\n"), note(pick, "behind"));
+        if pick(4) == 0 {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        }
+    }
+
+    /// One thing production does to an entry.
+    fn some_edit(p: &mut ProjectDoc, step: [usize; 3]) -> String {
+        const NAMES: [&str; 5] = ["a.png", "b.png", "c.png", "d.png", "e.png"];
+        const FIELDS: [&str; 6] = [
+            "format",
+            "subtype",
+            "mips.levels",
+            "mips.filter",
+            "encoder.effort",
+            "resize",
+        ];
+        let [what, name, field] = step;
+        let (name, field) = (NAMES[name % 5], FIELDS[field % 6]);
+        let value = match field {
+            "format" => json!("bc1"),
+            "subtype" => json!("normal"),
+            "mips.levels" => json!(2),
+            "mips.filter" => json!("tent"),
+            "encoder.effort" => json!("max"),
+            _ => json!("half"),
+        };
+        match what % 7 {
+            0 => p.set_file_value(name, field, &value),
+            1 => p.set_exact_file_value(name, field, &value),
+            2 => p.clear_file_value(name, field),
+            3 => p.clear_field_in(name, field),
+            4 => p.reset_file_entry(name, if field == "format" { &["subtype"] } else { &[] }),
+            5 => {
+                if let Some(held) = p.exact_value(name, "subtype") {
+                    p.clear_exact_file_value(name, "subtype", &held);
+                }
+            }
+            _ => {
+                let to = "f.png";
+                if p.has_file_key(name) && !p.has_file_key(to) {
+                    let from = name.to_owned();
+                    let to = to.to_owned();
+                    let copy = field == "format";
+                    p.move_file_entries(&[EntryMove { from, to, copy }]);
+                }
+            }
+        }
+        format!("{} {name} {field}", what % 7)
+    }
+
+    /// The comments of a text, each `# c<n>;` as often as it stands there.
+    fn comments(text: &str) -> Vec<&str> {
+        let mut all: Vec<&str> = (text.match_indices("# c"))
+            .map(|(i, _)| &text[i..i + text[i..].find(';').unwrap_or(0)])
+            .collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// Comments moved by the places of the document against the text written and parsed for them, over generated
+    /// documents and edits, one by one and in held batches. The reference takes each step from a copy of the document
+    /// that keeps its places: the text path reads it again, which would move what a later step adds.
+    #[test]
+    fn places_move_comments_as_the_text_path_does() {
+        let mut seed = 11u64;
+        let mut pick = move |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        let (mut ran, mut reordered, mut indexed) = (0, 0, 0);
+        while ran < 2_500 {
+            let text = some_document(&mut pick);
+            let Some(mut fast) = ProjectDoc::from_snapshot(&text) else {
+                continue;
+            };
+            // A file as read is placed by its positions; else no hand-written one would be.
+            assert!(Places::of(fast.f.doc.as_table()).is_some(), "{text}");
+            ran += 1;
+            let held = ran % 2 == 0;
+            if held {
+                fast.hold();
+            }
+            let mut done = vec![];
+            for _ in 0..8 {
+                let step = [pick(7), pick(5), pick(6)];
+                let before = fast.text();
+                let mut slow = ProjectDoc::from_snapshot("").unwrap();
+                slow.f.doc = fast.f.doc.clone();
+                TEXT_PATH.set(true);
+                some_edit(&mut slow, step);
+                TEXT_PATH.set(false);
+                let placed = INDEXED.get();
+                done.push(some_edit(&mut fast, step));
+                indexed += INDEXED.get() - placed;
+                let after = fast.text();
+                let context = format!("held {held}, {done:?} on\n{text}");
+                let slow = slow.text();
+                // The text path reads the document again, which lists a table's settings in the order their first line
+                // or header stands. Read back the same way, the two must be one text.
+                if after != slow {
+                    let read = after.parse::<DocumentMut>().unwrap().to_string();
+                    assert_eq!(read, slow, "{context}\n--- places\n{after}");
+                    reordered += 1;
+                }
+                let left = comments(&after);
+                let lost = comments(&before).into_iter().find(|c| !left.contains(c));
+                assert_eq!(lost, None, "{context}\n--- after\n{after}");
+            }
+        }
+        // Else the comparison has stopped comparing.
+        assert!(reordered < 100 && indexed > 500, "{reordered} {indexed}");
+        eprintln!("REORDERED {reordered} INDEXED {indexed}");
     }
 
     /// A document can turn into one the engine refuses with no `check` since. Catches a Save, or an Overwrite, that trusts the

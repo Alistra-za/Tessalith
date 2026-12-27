@@ -2567,12 +2567,12 @@ impl AppModel {
     ) -> Option<BatchRequest> {
         let root = self.root.clone()?;
         let project = self.project.as_ref()?;
-        let mut req = BatchRequest::new(vec![root], self.output_root(), Target::Cs);
-        let own = self.own_exports();
-        if !own.is_empty() {
-            req.own_exports = own;
-            req.set_export(self.output_root());
-        }
+        // The inputs come after `new`, so the output root is worked out once.
+        let mut req = BatchRequest::new(vec![], PathBuf::new(), Target::Cs);
+        req.inputs = vec![root];
+        req.own_exports = self.own_exports();
+        req.own_layout_only = self.export_mode.is_none();
+        req.set_export(self.output_root());
         // TA10, P15: while a tick is on the plan is the PBR phase's (its folder, the whole location skipped).
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
@@ -8615,7 +8615,8 @@ impl AppModel {
         };
         // shortcut: FS-T1 R1 - a write to the preset after publish's re-check and before its move is replaced (spec
         // §3.7 R1); Windows has no replace-if-unchanged.
-        match engine::publish::publish(file, doc.to_string().as_bytes(), &claim, Some(read)) {
+        let out = presets::written_like(&text, &doc.to_string());
+        match engine::publish::publish(file, out.as_bytes(), &claim, Some(read)) {
             Ok(engine::publish::Outcome::Done { .. }) => {}
             Ok(engine::publish::Outcome::NotWritten(nw)) => {
                 return Err(crate::project::refusal_text(
@@ -9774,6 +9775,34 @@ mod tests {
             assert_eq!(m.view_builds.get() - builds, u64::from(whole), "{n} sets");
             assert_eq!(v, *fresh, "{n} sets");
         }
+    }
+
+    /// A partial over one set of a chain of shares rebuilds every borrower, so a long chain builds every view.
+    #[test]
+    fn a_splice_that_reaches_more_than_32_sets_builds_whole() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = packed_named_model(d.path());
+        let first = m.sets[0].clone();
+        m.sets = (0..40)
+            .map(|i| SetItem {
+                key: format!("{}{i:02}", first.key),
+                ..first.clone()
+            })
+            .collect();
+        m.invalidate_views();
+        let ids: Vec<String> = sets::views(&m).iter().map(|v| v.id.clone()).collect();
+        let s = m.sets_doc.as_mut().unwrap();
+        for pair in ids.windows(2) {
+            s.set_borrow(&pair[0], 2, Some(&pair[1]));
+        }
+        m.invalidate_views();
+        let fresh = sets::views(&m);
+        let far = fresh.iter().find(|v| v.id == ids[39]).unwrap().key.clone();
+        let mut v = (*fresh).clone();
+        let builds = m.view_builds.get();
+        sets::splice_views(&m, &mut v, &BTreeSet::from([far]));
+        assert_eq!(m.view_builds.get() - builds, 1);
+        assert_eq!(v, *fresh);
     }
 
     /// Task 5: a plan request borrows the cached set views, so building it deep-clones none. On a planned `cs` project
