@@ -81,6 +81,11 @@
 - Fixed: a map whose role you set by hand, shared to another set, was reported in its own set as a second map its shader doesn't use. It happened when the other set's packing failed because its maps have different shapes.
 - Fixed: with **Also export as Vanilla** on, a PBR landscape set that was left out or couldn't be converted still got a `_p` in the Vanilla folder when it used the height map of another landscape, and that other set could lose its own `_p`.
 - Fixed: a normal map whose type was picked by hand had no green check once another map filled its alpha.
+- Fixed: when a packed texture was not written, because its sources had different aspect ratios or another file had its path, not every source got a result in `--json`. Every source gets one now.
+- Fixed: an **Also export** run with `sdc convert --on-existing skip` could say of files it kept that they were "not written by this export", when it kept more than 20 or with `--verbose`.
+- Fixed: a `no_set` entry that names two files (`rock` for `rock.png` and `rock.tga`) took only the first out of its set, and the second was still written.
+- Fixed: a detail map in a set with a numbered name, such as `rock_01`, could move to the set `rock`.
+- Fixed: when a finished `_rmaos` and a loose map had different aspect ratios, the reason could name `packing.prefer = raw`, also when the setting was `prepacked`.
 - Fixed: a detail map that couldn't be read was counted as failed and as skipped when its set had a second one.
 - Fixed: **Export group** also writes the CS PBR files of a set that has no textures of its own, and such a set in an excluded group no longer blocks the export.
 - Fixed: a setting made on a packed texture (`_rmaos`, `_rfaos` and the like) could change another texture. With a dot in the set's name, an edit or a reset of `rock_rmaos.v2_rmaos` changed the `[files]` entry of `rock_rmaos`. An entry spelled with the extension (`iron_rmaos.png`) overrode the edit and stayed after a reset. Every setting now edits the texture's own entry. If `sdc.toml` has no name for that texture alone, or an entry it shares decides the setting, the edit is refused and the reason is shown. A change between `_rmaos` and `_rfaos` is also refused if the texture's name without a file extension belongs to another texture, because the recipe is written under that name.
