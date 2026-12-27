@@ -1962,14 +1962,17 @@ mod tests {
         assert_eq!(mtime(&m), t, "rewritten");
     }
 
-    /// An export folder made as a hard-linked copy shares the manifest, and an append goes to this folder alone. The
-    /// copy is put in place whole: at the swap the manifest still reads.
+    /// An export folder made as a hard-linked copy shares the manifest, and an append goes to this folder alone, one
+    /// line each, behind what was there byte for byte. The copy is put in place whole: at the swap the manifest reads.
     #[test]
     fn an_append_leaves_the_other_names_of_a_hard_linked_manifest_alone() {
         let d = tempfile::tempdir().unwrap();
         let m = Manifest::at(&d.path().join("this"));
         m.append(&record("a.dds")).unwrap();
-        let before = std::fs::read(m.path()).unwrap();
+        // A line an earlier writer left torn.
+        let mut before = std::fs::read(m.path()).unwrap();
+        before.extend_from_slice(b"{\"torn");
+        std::fs::write(m.path(), &before).unwrap();
         let other = d.path().join("other.jsonl");
         std::fs::hard_link(m.path(), &other).unwrap();
         let swaps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1978,18 +1981,54 @@ mod tests {
             assert!(std::fs::read(&path).unwrap() == whole);
             n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
-        m.append(&record("b.dds")).unwrap();
-        m.append(&record("c.dds")).unwrap();
+        let (b, c) = (record("b.dds"), record("c.dds"));
+        m.append(&b).unwrap();
+        m.append(&c).unwrap();
         assert!(
             std::fs::read(&other).unwrap() == before,
             "the other folder's"
         );
-        assert_eq!(m.read().unwrap().len(), 3);
+        let mut want = before;
+        for r in [&b, &c] {
+            if !want.ends_with(b"\n") {
+                want.push(b'\n');
+            }
+            want.extend(serde_json::to_vec(r).unwrap());
+            want.push(b'\n');
+        }
+        assert_eq!(
+            String::from_utf8_lossy(&std::fs::read(m.path()).unwrap()),
+            String::from_utf8_lossy(&want)
+        );
         assert_eq!(
             swaps.load(std::sync::atomic::Ordering::SeqCst),
             1,
             "copied once"
         );
+    }
+
+    /// When the copy can't be put in place, nothing is appended to the shared file.
+    #[test]
+    fn a_failed_copy_of_a_hard_linked_manifest_appends_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(&d.path().join("this"));
+        m.append(&record("a.dds")).unwrap();
+        let mut before = std::fs::read(m.path()).unwrap();
+        let other = d.path().join("other.jsonl");
+        std::fs::hard_link(m.path(), &other).unwrap();
+        // Another writer between the read and the swap.
+        let path = m.path().to_path_buf();
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            let mut f = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            f.write_all(b"late\n").unwrap();
+        });
+        m.append(&record("b.dds")).unwrap_err();
+        before.extend_from_slice(b"late\n");
+        assert!(std::fs::read(m.path()).unwrap() == before);
+        assert!(std::fs::read(&other).unwrap() == before);
     }
 
     /// Note SK2: a reader appends nothing, so a folder at the lock path keeps it from no record.
