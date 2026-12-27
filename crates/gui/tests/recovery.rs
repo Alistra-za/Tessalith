@@ -1223,34 +1223,38 @@ fn a_read_only_reopen_keeps_the_recovery_an_earlier_load_showed() {
 }
 
 /// Note SH3: the right to remove a recovery ends with it. Here the shown one goes, by the toast's Undo, by a Save or
-/// is dropped by a Reload, and another window then writes the same text. Catches a path and hash kept after that.
+/// is dropped by a Reload, and another window then writes the same text. Catches a path and hash kept after that, also
+/// by the toast, whose Undo still stands after a Save.
 #[test]
 fn a_recovery_written_after_the_shown_one_is_not_removed() {
-    for how in ["Undo", "Save", "Reload"] {
+    let mut lost = vec![];
+    for how in ["Undo", "Save", "Reload", "Save, toast Undo"] {
         let d = tempfile::tempdir().unwrap();
         let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
         match how {
             "Undo" => m.undo_crash_restore(),
-            "Save" => m.save().unwrap(),
-            _ => m.resolve_external_change(DocKind::SdcToml, false),
+            "Reload" => m.resolve_external_change(DocKind::SdcToml, false),
+            _ => m.save().unwrap(),
         }
         assert!(m.wait_idle(Duration::from_secs(60)));
         assert_eq!(rec.exists(), how == "Reload", "{how}: premise");
         if how != "Reload" {
             crash(&file, CRASHED);
         }
-        m.set_target(engine::config::Target::Vanilla);
-        m.set_target(engine::config::Target::Cs);
-        m.set_field("landscape/rock01.png", "format", serde_json::json!("rgba8"));
-        m.save().unwrap();
-        assert_eq!(
-            std::fs::read(&rec).ok().as_deref(),
-            Some(CRASHED.as_bytes()),
-            "{how}"
-        );
+        if how == "Save, toast Undo" {
+            m.undo_crash_restore();
+        } else {
+            m.set_target(engine::config::Target::Vanilla);
+            m.set_target(engine::config::Target::Cs);
+            m.set_field("landscape/rock01.png", "format", serde_json::json!("rgba8"));
+            m.save().unwrap();
+        }
+        if std::fs::read(&rec).ok().as_deref() != Some(CRASHED.as_bytes()) {
+            lost.push(how);
+        }
     }
+    assert_eq!(lost, Vec::<&str>::new());
 }
-
 /// Note SH3: random orders of what a window does and of crashes, its own and another one's. After each step every
 /// recovery another window wrote that this one has not shown since is still in a file.
 #[test]

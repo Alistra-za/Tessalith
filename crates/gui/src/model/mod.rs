@@ -7729,8 +7729,10 @@ impl AppModel {
         }
         self.crash_restore = None;
         self.undo();
-        for rec in &files {
-            for note in crate::crash_log::discard_recovery(rec) {
+        for mut rec in files {
+            // The toast still stands after a Save, which may have ended the right (Note SH3).
+            rec.candidates.retain(|c| self.offered_recovery.contains(c));
+            for note in crate::crash_log::discard_recovery(&rec) {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
