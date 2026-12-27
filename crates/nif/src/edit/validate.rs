@@ -71,6 +71,32 @@ pub const FACE_TINT_FLAG: &str =
 /// Note CU8 (C6E): Skyrim crashes in Load3D on a NiControllerManager that lists no sequences.
 pub const EMPTY_MANAGER: &str =
     "This file has a NiControllerManager with no clips: the game crashes on it.";
+/// Heel data: an extra named HH_OFFSET or SDTA (any case).
+pub fn is_heel(x: &Extra) -> bool {
+    x.name
+        .as_deref()
+        .is_some_and(|n| n.eq_ignore_ascii_case(b"HH_OFFSET") || n.eq_ignore_ascii_case(b"SDTA"))
+}
+
+/// The shapes the root reaches that carry heel data, in block order, each with those blocks: the first one wins
+/// (controller ruling, T5b fix round 1).
+// shortcut: block order is unverified against scene-graph order (HH-results cannot tell them apart); settle it
+// in game with two heeled shapes whose block order and child order disagree (swap them under the root).
+pub fn heeled_shapes(m: &NifModel) -> impl Iterator<Item = (u32, Vec<u32>)> + '_ {
+    m.shapes
+        .iter()
+        .filter(|s| m.index3d.contains_key(&s.block))
+        .filter_map(|s| {
+            let mine: Vec<u32> = m
+                .extras_of(&s.net)
+                .into_iter()
+                .filter(|x| is_heel(x))
+                .map(|x| x.block)
+                .collect();
+            (!mine.is_empty()).then_some((s.block, mine))
+        })
+}
+
 /// Heel data (HH_OFFSET or SDTA) on the root or a property: RaceMenu reads it only on a shape (HH-results).
 pub const HEEL_NOT_ON_SHAPE: &str = "The game ignores heel height here. Put it on a shape.";
 /// Heel data on a shape after the first shape that has some: the first shape wins (HH-results).
@@ -471,11 +497,6 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
     }
 
     // Meshes UI T5b (HH-results, 2026-10-22): RaceMenu reads heel data only on a shape, and the first shape wins.
-    let heel = |x: &&Extra| {
-        x.name.as_deref().is_some_and(|n| {
-            n.eq_ignore_ascii_case(b"HH_OFFSET") || n.eq_ignore_ascii_case(b"SDTA")
-        })
-    };
     let on_shape: BTreeSet<u32> = m
         .shapes
         .iter()
@@ -485,7 +506,7 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
     for x in m
         .extras
         .values()
-        .filter(heel)
+        .filter(|x| is_heel(x))
         .filter(|x| !on_shape.contains(&x.block))
     {
         push(
@@ -495,26 +516,10 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
             None,
         );
     }
-    // Controller ruling (T5b fix round 1): only shapes the root reaches count, in block order.
-    // shortcut: block order is unverified against scene-graph order (HH-results cannot tell them apart); settle it
-    // in game with two heeled shapes whose block order and child order disagree (swap them under the root).
-    let mut first = true;
-    for s in m.shapes.iter().filter(|s| m.index3d.contains_key(&s.block)) {
-        let mine: Vec<u32> = m
-            .extras_of(&s.net)
-            .into_iter()
-            .filter(heel)
-            .map(|x| x.block)
-            .collect();
-        if !mine.is_empty() && !std::mem::take(&mut first) {
-            for b in mine {
-                push(
-                    Level::Warn,
-                    Target::Extra { block: b },
-                    HEEL_EARLIER_WINS,
-                    None,
-                );
-            }
+    for (_, mine) in heeled_shapes(m).skip(1) {
+        for b in mine {
+            let tgt = Target::Extra { block: b };
+            push(Level::Warn, tgt, HEEL_EARLIER_WINS, None);
         }
     }
 
