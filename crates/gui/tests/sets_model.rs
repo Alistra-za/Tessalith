@@ -6770,10 +6770,12 @@ fn a_duplicate_takes_no_input_name_however_it_is_spelled() {
 #[test]
 fn a_duplicate_takes_no_name_a_remove_line_covers() {
     let d = tempfile::tempdir().unwrap();
-    let files = ["a/iron.png", "a/iron_n.tga", "b/gold.png"];
+    // `a/gold_n.png` is out of every set by its exact name, so only the `remove` line speaks for `a/gold_n.tga`.
+    let files = ["a/iron.png", "a/iron_n.tga", "a/gold_n.png", "b/gold.png"];
     let mut m = textures_fixture(d.path(), &files, "");
     let doc = m.sets_doc.as_ref().unwrap().path().to_owned();
-    let own = "[[sets]]\nid = \"b/gold\"\nremove = [\"a/gold_n\"]\n";
+    let own = "[project]\nno_set = [\"a/gold_n.png\"]\n\n\
+               [[sets]]\nid = \"b/gold\"\nremove = [\"a/gold_n\"]\n";
     std::fs::write(&doc, own).unwrap();
     m.reload_documents();
     idle(&mut m);
