@@ -11,7 +11,7 @@ use sdc_gui::model::command::check::{check, Checked};
 use sdc_gui::model::command::inventory::{inspect, Inspected, ObservedFile};
 use sdc_gui::model::cs_pbr::{Kind, Statics};
 use sdc_gui::model::export_mode::ExportMode;
-use sdc_gui::model::pbr_export::json_entries;
+use sdc_gui::model::pbr_export::{json_entries, key_looks};
 use sdc_gui::model::review::DiskState;
 use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::member_game_path;
@@ -2236,4 +2236,37 @@ fn hair_without_readable_records_is_a_block() {
     };
     has(&one.text, &["manifest.jsonl"]);
     has(&one.fix, &["-o, or export_folder"]);
+}
+/// Items gone past to say why each of `n` refused packs has no PGPatcher entry.
+fn refused_looks(n: usize) -> u64 {
+    let d = tempfile::tempdir().unwrap();
+    let ids: Vec<String> = (0..n).map(|i| format!("textures/b/c{i:02}")).collect();
+    let half = image::GrayImage::from_fn(64, 32, |x, _| image::Luma([x as u8 * 4]));
+    std::fs::create_dir_all(d.path().join("textures/b")).unwrap();
+    for id in &ids {
+        half.save(d.path().join(format!("{id}_ao.png"))).unwrap();
+    }
+    let tails: &[&str] = &["", "_n", "_roughness"];
+    let sets: Vec<(&str, &[&str], &str)> = ids.iter().map(|id| (&id[..], tails, "")).collect();
+    let root = saved(crate::slot_links::cape_project(d.path(), &sets));
+    let m = headless(&root, Some(&d.path().join("out")));
+    let before = key_looks();
+    let seen = inspect(&m, &CancelToken::default()).unwrap();
+    let looks = key_looks() - before;
+    let said = |i: &&Issue| i.text.contains("different aspect ratios");
+    assert_eq!(
+        seen.refused.iter().filter(said).count(),
+        n,
+        "{:#?}",
+        seen.refused
+    );
+    looks
+}
+
+/// D344. Catches a walk through all items for each refused pack.
+#[test]
+fn the_reasons_of_many_refused_packs_are_found_at_once() {
+    let (few, many) = (refused_looks(20), refused_looks(40));
+    eprintln!("{few} looks at 20 refused packs, {many} at 40");
+    assert!(many <= few * 2, "{few} at 20, {many} at 40");
 }
