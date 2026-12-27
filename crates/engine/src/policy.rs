@@ -860,7 +860,11 @@ fn alpha_policy_explicit(ctx: &ResolveCtx, prov: &BTreeMap<String, Provenance>) 
 }
 
 /// Whether `field` was chosen by an explicit layer (see [`alpha_policy_explicit`]).
-fn field_explicit(ctx: &ResolveCtx, prov: &BTreeMap<String, Provenance>, field: &str) -> bool {
+pub(crate) fn field_explicit(
+    ctx: &ResolveCtx,
+    prov: &BTreeMap<String, Provenance>,
+    field: &str,
+) -> bool {
     match prov.get(field) {
         None | Some(Provenance::Builtin) => false,
         Some(from) => from

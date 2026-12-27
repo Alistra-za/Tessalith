@@ -4324,7 +4324,11 @@ impl Engine {
                     if stores_two_channels(old.profile.format) {
                         !rebuilds
                     } else {
-                        rebuilds && !read_as_stored && old.profile.format == Format::Bc7
+                        rebuilds
+                            && !read_as_stored
+                            && old.profile.format == Format::Bc7
+                            && old.profile.mips.normal_base != crate::config::NormalBase::Keep
+                            && !crate::policy::field_explicit(&ctx, &old.provenance, "format")
                     }
                 });
             // Note DV1: a chosen Advanced Skin makes the set skin (`chosen_recipe`), so its members are typed again
