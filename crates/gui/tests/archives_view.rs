@@ -5460,6 +5460,50 @@ fn a_picked_link_leaves_its_case_twin_in_the_archive() {
     assert_eq!(names, ["meshes\\a.nif"]);
 }
 
+/// An AF_UNIX socket at `path`: a reparse point that `symlink_metadata` calls a file.
+#[cfg(windows)]
+fn unix_socket(path: &std::path::Path) {
+    use windows_sys::Win32::Networking::WinSock as ws;
+    let name = path.to_str().expect("a UTF-8 path").as_bytes();
+    let mut addr = ws::SOCKADDR_UN {
+        sun_family: ws::AF_UNIX,
+        sun_path: [0; 108],
+    };
+    assert!(name.len() < addr.sun_path.len(), "{path:?} is too long");
+    for (to, from) in addr.sun_path.iter_mut().zip(name) {
+        *to = *from as _;
+    }
+    // SAFETY: `data` and `addr` are live and of the sizes passed; the socket is closed before it goes.
+    unsafe {
+        let mut data = std::mem::zeroed();
+        assert_eq!(ws::WSAStartup(0x202, &mut data), 0, "WSAStartup");
+        let s = ws::socket(ws::AF_UNIX.into(), ws::SOCK_STREAM, 0);
+        assert_ne!(s, ws::INVALID_SOCKET, "socket");
+        let size = std::mem::size_of_val(&addr) as i32;
+        let bound = ws::bind(s, std::ptr::from_ref(&addr).cast(), size);
+        assert_eq!(bound, 0, "bind: {}", ws::WSAGetLastError());
+        ws::closesocket(s);
+    }
+}
+
+/// L204: a picked socket keys nothing, as a link does.
+#[cfg(windows)]
+#[test]
+fn a_picked_socket_excludes_nothing() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    std::fs::create_dir_all(input.join("Meshes")).unwrap();
+    let socket = input.join("Meshes").join("s.sock");
+    unix_socket(&socket);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    dialogs(h.state(), vec![Some(socket)]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    assert_eq!(h.state().exclude_note.as_deref(), Some(NOT_A_FILE_PICK));
+    assert!(h.state().create.exclude_files.is_empty());
+}
+
 /// The same with a real file symlink; skips, saying why, where the runner cannot make one.
 #[test]
 fn a_picked_real_file_link_excludes_nothing() {

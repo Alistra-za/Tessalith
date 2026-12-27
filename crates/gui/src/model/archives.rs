@@ -77,12 +77,26 @@ pub enum LeafKind {
 impl LeafKind {
     fn of(path: &Path) -> LeafKind {
         match std::fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() => LeafKind::File,
+            Ok(m) if m.is_file() && !unopenable_reparse_point(path, &m) => LeafKind::File,
             Ok(m) if m.is_dir() => LeafKind::Folder,
             Ok(_) => LeafKind::Link,
             Err(_) => LeafKind::Missing,
         }
     }
+}
+
+/// Windows calls an AF_UNIX socket a file: a reparse point no open follows, unlike a cloud or dedup file, which Create
+/// packs (Note IL6).
+#[cfg(windows)]
+fn unopenable_reparse_point(path: &Path, m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    m.file_attributes() & REPARSE_POINT != 0 && std::fs::File::open(path).is_err()
+}
+
+#[cfg(not(windows))]
+fn unopenable_reparse_point(_: &Path, _: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// A picked file's row when a still-pack pattern matches it.
