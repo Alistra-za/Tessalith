@@ -7947,6 +7947,26 @@ impl AppModel {
         });
     }
 
+    /// A pick in the cubemap section, written at the click (Note SI2). Nothing is written only where there is no own
+    /// value and `value` is what applies now, which no pending plan may still change.
+    pub fn set_cube_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
+        let tables = self.row_tables(item_key, field);
+        let own = (self.project.as_ref()).is_some_and(|p| tables.own_value(p, field).is_some());
+        let job = self.item(item_key).and_then(|i| i.job.as_ref());
+        let applies = job
+            .map(|j| &j.profile.cubemap)
+            .is_some_and(|c| match field {
+                "cubemap.mirror" => value == json!(c.mirror),
+                "cubemap.vcross_negz_rotate" => value == json!(c.vcross_negz_rotate),
+                "cubemap.face_rotate" => value == json!(c.face_rotate),
+                "cubemap.face_flip" => value == json!(c.face_flip),
+                _ => false,
+            });
+        if own || !applies || self.full_plan_pending() {
+            self.set_field(item_key, field, value);
+        }
+    }
+
     pub fn clear_field(&mut self, item_key: &str, field: &str) {
         if self.packed_field(item_key, field) {
             return self.note_refused(item_key, field);

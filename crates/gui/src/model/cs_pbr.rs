@@ -188,7 +188,52 @@ pub fn field_note(kind: Kind, name: &str) -> Option<&'static str> {
 /// holding the same value (differing blocks, as in an older project, show as unsynced and are never overwritten).
 pub fn mato_synced(txst: Option<&CsBlock>, mato: &CsBlock, field: &str) -> bool {
     !mato.unsynced.iter().any(|f| f == field)
-        && txst.and_then(|b| b.values.get(field)) == mato.values.get(field)
+        && read_alike(
+            txst.and_then(|b| b.values.get(field)),
+            mato.values.get(field),
+        )
+}
+
+/// Whether `read_value` gives the same for both, without its copies: the card asks on every frame.
+fn read_alike(a: Option<&Json>, b: Option<&Json>) -> bool {
+    fn read(v: Option<&Json>) -> Option<&Json> {
+        v.filter(|v| {
+            v.as_object()
+                .is_none_or(|o| o.keys().any(|k| glint_known(k)))
+        })
+    }
+    match (read(a), read(b)) {
+        (Some(Json::Object(a)), Some(Json::Object(b))) => std::iter::once("enabled")
+            .chain(GLINT_FIELDS.iter().map(|g| g.name))
+            .all(|k| a.get(k) == b.get(k)),
+        (a, b) => a == b,
+    }
+}
+
+/// A member of `glintParameters` that Community Shaders reads.
+pub(crate) fn glint_known(k: &str) -> bool {
+    k == "enabled" || GLINT_FIELDS.iter().any(|g| g.name == k)
+}
+
+/// Whether the card shows `v` as set. A glint table of the user's own members only is not (Note RS6); the export still
+/// says it left it out.
+pub(crate) fn shown_set(v: &Json) -> bool {
+    v.as_object()
+        .is_none_or(|o| o.is_empty() || o.keys().any(|k| glint_known(k)))
+}
+
+/// A field's value as Community Shaders reads it: of a glint table only the members it knows, `None` when none is
+/// left. The others are the user's text (Note RS6).
+fn read_value(v: Option<&Json>) -> Option<Json> {
+    let Some(Json::Object(o)) = v else {
+        return v.cloned();
+    };
+    let read: Map<String, Json> = o
+        .iter()
+        .filter(|(k, _)| glint_known(k))
+        .map(|(k, x)| (k.clone(), x.clone()))
+        .collect();
+    (!read.is_empty()).then_some(Json::Object(read))
 }
 
 pub fn fields(kind: Kind) -> &'static [Field] {
@@ -543,7 +588,7 @@ impl AppModel {
         let label = if synced { "Sync" } else { "Unsync" };
         self.cs_edit(set, &format!("{label} {field}"), None, move |d, s| {
             if synced {
-                d.set_cs_value(s, Kind::Mato, &f, shared);
+                d.sync_mato_field(s, &f, read_value(shared.as_ref()).as_ref());
             }
             d.set_cs_value(s, Kind::Mato, UNSYNCED, list);
         });
@@ -914,7 +959,7 @@ pub fn statics_text(s: &StaticsStatus) -> String {
             "No mesh of the latest scan uses this diffuse yet (LOD meshes do not count); the PGPatcher entry is still written".into()
         }
         StaticsStatus::NoScan(e) => {
-            format!("{e} No PGPatcher entry is written until a scan finds meshes using this diffuse.")
+            format!("{e} No PGPatcher entry is written until there is a scan that can be read.")
         }
         StaticsStatus::Always => "statics = always: PGPatcher entry written".into(),
         StaticsStatus::Never => "statics = never: no PGPatcher entry".into(),
@@ -933,7 +978,7 @@ pub fn pgp_box_text(s: Option<&StaticsStatus>) -> String {
         Some(StaticsStatus::Never) => "Unticked by you: no PGPatcher entry".into(),
         // Note BM6 (owner): with no usable scan a PBR Landscape set keeps its entry.
         Some(StaticsStatus::NoScan(e)) => format!(
-            "{e} The PGPatcher entry is written until a scan finds no mesh using this diffuse (LOD meshes do not count)."
+            "{e} The PGPatcher entry is written, and stays written after a scan; untick the box to leave it out."
         ),
         Some(s) => statics_text(s),
     }
