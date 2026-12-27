@@ -296,10 +296,10 @@
 - Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
 - Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
 - Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The same holds for a `textures` folder you had in the project that is its saved export or Also folder: with `armor\textures` as the export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The old files stay where they are.
-- Fixed: a right-click on another texture dropped what you had typed into a field and not yet entered.
+- Fixed: a right-click on another texture while you had typed a number and not yet entered it, such as **Bake limit**, wrote the number to the texture you clicked.
 - Fixed: a press of Review's **Export** that a field you had just typed in turned into a new plan did nothing and said nothing. A line beside the button now asks you to press again.
 - Fixed: the line that shows where a dragged set will land was also drawn where a drop moves nothing.
-- Fixed: on a cubemap, **Lens** could be switched on and did nothing, and **T** could still change **Tile 3×3** while a cube DDS was loading.
+- Fixed: on a cubemap, **Lens** could be switched on and did nothing.
 - Fixed: after **Heatmap** was switched off, the last picture it was made from stayed in memory until you closed the texture.
 - Fixed: with an **Also export** on, a NIF row in **Review** named the export folder instead of the folder the NIF is written to.
 - Fixed: **Clear** beside a set's old output name looked enabled while it could not work.
