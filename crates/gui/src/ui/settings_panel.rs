@@ -1517,6 +1517,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     let r = own_name_after_link(r, f.field);
     take_field_focus(cx, f.field, &r, actions);
     let r = switch_hover(r, f.field, help);
+    let r = strip_idle(cx, f.field, r);
     if let Some(flow) = packed_flow(cx.job).filter(|_| f.lock == Some(PACKED_LOCK)) {
         r.on_disabled_hover_ui(|ui| {
             ui.label(packed_hover(flow));
@@ -1563,6 +1564,14 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     }
     ui.end_row();
     push_edit(actions, f.field, edit);
+}
+
+/// The strip has no hint column, so a cubemap's idle Filter and Edge say it on the control.
+fn strip_idle(cx: &Ctx, field: &str, r: egui::Response) -> egui::Response {
+    match crate::model::fields::cube_idle(&cx.job.profile, field).filter(|_| cx.compact) {
+        Some(why) => r.on_hover_text(why),
+        None => r,
+    }
 }
 
 /// The Variance bake combo shows its row's help too, on both panels (Note PU); any other control keeps the hover its
@@ -1805,6 +1814,7 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
         Some(why) => r.on_hover_text(why),
         None => r,
     };
+    let r = strip_idle(cx, f.field, r);
     if let Some(why) = f.lock.or(cx.edit_off.as_deref()) {
         r.on_disabled_hover_text(why);
     }

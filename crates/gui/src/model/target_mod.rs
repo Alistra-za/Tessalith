@@ -112,9 +112,21 @@ pub fn suffix_slot(suffix: Option<&str>) -> Option<u8> {
     })
 }
 
+/// One entry of a folder listing: its path, and its type if it can be read.
+type Listed = std::io::Result<(PathBuf, std::io::Result<std::fs::FileType>)>;
+
 /// Read `root` once. Pure: no egui, no writes.
 // shortcut: loose files only; a BSA-packed target lists records only. Upgrade by reading the scan's origin rows when owners hit it.
 pub fn read(root: &Path) -> TargetMod {
+    read_listing(root, |dir| {
+        std::fs::read_dir(dir).map(|d| d.map(|e| e.map(|e| (e.path(), e.file_type()))))
+    })
+}
+
+fn read_listing<I: Iterator<Item = Listed>>(
+    root: &Path,
+    list: impl Fn(&Path) -> std::io::Result<I>,
+) -> TargetMod {
     let mut t = TargetMod {
         root: root.to_path_buf(),
         ..Default::default()
@@ -123,21 +135,28 @@ pub fn read(root: &Path) -> TargetMod {
     let mut files: BTreeMap<String, Vec<(u8, String)>> = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
+        // Only the root's own listing says which plugins the folder has.
+        let mut fail = |e: std::io::Error| {
+            if dir == root {
+                t.unread = Some(e.to_string());
+            }
+            t.problems.push(format!("{}: {e}", dir.display()));
+        };
+        let entries = match list(&dir) {
             Ok(e) => e,
             Err(e) => {
-                if dir == root {
-                    t.unread = Some(e.to_string());
-                }
-                t.problems.push(format!("{}: {e}", dir.display()));
+                fail(e);
                 continue;
             }
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
+        let mut found = vec![];
+        for entry in entries {
+            match entry.and_then(|(path, kind)| Ok((path, kind?))) {
+                Ok(e) => found.push(e),
+                Err(e) => fail(e),
+            }
+        }
+        for (path, kind) in found {
             if kind.is_dir() {
                 stack.push(path);
                 continue;
@@ -491,5 +510,28 @@ mod tests {
         assert_eq!(t.no_records_text(), RECORDS_NO_PLUGIN);
         std::fs::write(d.path().join("a.esp"), b"").unwrap();
         assert_eq!(read(d.path()).no_records_text(), RECORDS_NOT_IN_SCAN);
+    }
+
+    /// An error part way through the root's listing, or an entry without a type, leaves its plugins unknown; a read
+    /// that then succeeds says so no longer.
+    #[test]
+    fn a_root_listing_that_fails_part_way_is_not_called_one_without_a_plugin() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("readme.txt");
+        std::fs::write(&file, b"").unwrap();
+        let kind = || std::fs::metadata(&file).map(|m| m.file_type());
+        let denied = || std::io::Error::other("the drive went away");
+        for bad in [Err(denied()), Ok((d.path().join("a.esp"), Err(denied())))] {
+            let bad = std::cell::Cell::new(Some(bad));
+            let t = read_listing(d.path(), |_| {
+                Ok([Ok((file.clone(), kind())), bad.take().unwrap()].into_iter())
+            });
+            let text = t.no_records_text();
+            assert!(
+                text.contains("can't be read: the drive went away"),
+                "{text}"
+            );
+        }
+        assert_eq!(read(d.path()).no_records_text(), RECORDS_NO_PLUGIN);
     }
 }

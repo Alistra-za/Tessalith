@@ -665,7 +665,7 @@
         },
         "edge": {
           "$ref": "#/$defs/MipEdge",
-          "description": "Edge handling: read by tent, Mitchell and Kaiser, by the tent that ranks the coverage fit (`coverage_rank = tent`), and by every enlarge, whatever the filter."
+          "description": "Edge handling: read by tent, Mitchell and Kaiser, by the tent that ranks the coverage fit (`coverage_rank = tent`), and by every enlargement in ordinary resizing and in helper fills, whatever the filter. Sources that a pack or a derived map brings to a common size clamp, and a cubemap has its own face resampling and mip levels."
         },
         "filter": {
           "$ref": "#/$defs/MipFilter"

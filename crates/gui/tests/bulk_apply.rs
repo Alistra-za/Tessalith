@@ -2182,3 +2182,28 @@ fn a_pending_colour_type_change_shows_no_green_row() {
     assert_eq!(plan[1].1, again, "premise: b.png waits");
     assert_eq!(running(&m), "", "failed");
 }
+
+/// A selection of cubemaps only says on its Filter and Edge rows that they change no pixel; the rows still write.
+#[test]
+fn a_selection_of_cubes_says_the_filter_and_edge_do_nothing() {
+    use sdc_gui::model::bulk::bulk_fields;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    for k in [ROCK, LEAF] {
+        m.set_field(k, "subtype", json!("cubemap"));
+        idle_long(&mut m);
+    }
+    let idle = |m: &AppModel, keys: &[&str]| {
+        bulk_fields(m, &strings(keys))
+            .into_iter()
+            .filter(|r| r.hover.starts_with("no effect on a cubemap"))
+            .map(|r| {
+                assert!(r.applies > 0, "{}", r.field);
+                r.field
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(idle(&m, &[ROCK, LEAF]), ["mips.filter", "mips.edge"]);
+    assert_eq!(idle(&m, &[ROCK, LEAF, NORMAL]), [""; 0]);
+    assert_eq!(idle(&m, &[NORMAL, ROCK]), [""; 0]);
+}

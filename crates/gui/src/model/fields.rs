@@ -939,12 +939,15 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
         "resize_relative_to" | "resize_floor" if p.resize == ResizeMode::None => {
             Some("no effect while Resize is None")
         }
-        // Its faces are never enlarged and its mips are built in direction space (Note LZ2).
-        "mips.filter" | "mips.edge" if p.subtype == Subtype::Cubemap => {
-            Some("no effect on a cubemap")
-        }
-        _ => None,
+        _ => cube_idle(p, field),
     }
+}
+
+/// Why the Mip filter and Edge change no pixel of a cubemap: it has its own face resampling and mip levels (Note LZ2).
+/// The rows stay editable.
+pub fn cube_idle(p: &Profile, field: &str) -> Option<&'static str> {
+    (p.subtype == Subtype::Cubemap && matches!(field, "mips.filter" | "mips.edge"))
+        .then_some("no effect on a cubemap")
 }
 
 /// The Bake limit's reason while Variance bake is off (Note PU).
@@ -1245,7 +1248,8 @@ pub const KAISER_ALPHA_NOTE: &str = "Sharper than Box on see-through colour. On 
 
 /// A note for an option [`filter_option_lock`] leaves open; only meaningful for such an option. Two field reads, no clone.
 pub fn filter_option_note(p: &Profile, f: MipFilter) -> Option<&'static str> {
-    (f == MipFilter::Kaiser && p.alpha_weighted_mips()).then_some(KAISER_ALPHA_NOTE)
+    (f == MipFilter::Kaiser && p.subtype != Subtype::Cubemap && p.alpha_weighted_mips())
+        .then_some(KAISER_ALPHA_NOTE)
 }
 
 /// Whether the level value means mipmaps are on: anything but `"none"`.

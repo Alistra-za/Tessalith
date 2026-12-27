@@ -130,7 +130,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - Non-box filters need sRGB colour (an HDR format on colour or HDR without alpha weighting also takes tent, and Kaiser within 0 to 1, LZ2); tent, mitchell and kaiser levels are built directly from mip 0 with the kernel widened per level. [S-mips-2, S-mips-3]
 - On alpha-weighted colour (`cutout`, `blend`, `cutout_blend`) the filter is box, tent or Kaiser; Mitchell is barred; HDR with alpha weighting takes box only. Weighted tent and weighted Kaiser keep the box alpha bit for bit. [FM28, NQ]
 - Kaiser is width 3 by default, selectable 3 to 8 with `mips.kaiser_width`, α 4, stretch 1; each tap is the kernel's mean over its source texel (32 samples), as NVTT (LX8); Mitchell is B = C = 1/3, radius 2; tent radius 1. [S-mips-4]
-- `mips.edge` = `wrap` (default), `clamp` or `auto` (per axis from the seam, LX5); the polyphase kernels, the tent of `coverage_rank = tent` and every enlarge read it; box mips do not. [S-mips-5, LX5, LX6, NS17]
+- `mips.edge` = `wrap` (default), `clamp` or `auto` (per axis from the seam, LX5); the polyphase kernels, the tent of `coverage_rank = tent` and every enlargement in ordinary resizing and helper fills read it; box mips do not, sources that a pack or a derived map brings to a common size clamp, and a cubemap has its own face resampling and mip levels. [S-mips-5, LX5, LX6, NS17]
 - Kaiser levels and resizes are always clamped to each texel's source footprint; Mitchell's never are; `mips.anti_ringing` is read and ignored with one `CFG-KEY-IGNORED`. [LX4, NQ3, NQ9]
 - A mip filter that a texture can't use falls back to box, with a console message, when it was set unscoped or by any table or rule of a preset. [S-mips-13, RC3]
 - Normal, `_msn`, `_flow` and roughness chains are never alpha-weighted. [R11]
@@ -4892,4 +4892,4 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 
 ## Note SR - Edge is open under the Box filter (builder, 2026-12-27)
 
-- **SR1 No filter locks Edge (owner, 2026-12-27),** because every enlarge reads it (NS17); bulk edits and Copy settings therefore write it to Box textures. A cubemap's row is open and says it has no effect, since its faces are never enlarged and its mips are built in direction space. No output byte, profile hash or `encode_version` arm moves. Test `fields::an_edge_the_panel_calls_idle_changes_no_byte`.
+- **SR1 No filter locks Edge (owner, 2026-12-27),** because every enlargement in ordinary resizing and in helper fills reads it (NS17); sources that a pack or a derived map brings to a common size clamp; bulk edits and Copy settings therefore write it to Box textures. A cubemap's row is open and says it has no effect, since it has its own face resampling and mip levels. No output byte, profile hash or `encode_version` arm moves. Test `fields::an_edge_the_panel_calls_idle_changes_no_byte`.

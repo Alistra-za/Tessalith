@@ -603,6 +603,22 @@ fn export_matrix(
             );
         }
     }
+    // The XYZ lengths are kept down the chain.
+    file(
+        "nk_32_none".into(),
+        (32, 32),
+        "subtype = \"normal\"\nmips.normal_base = \"keep\"",
+    );
+    // The faces, 16 px in the source, enlarged and shrunk.
+    for face in [32, 8] {
+        file(
+            format!("cube_face_{face}"),
+            (64, 48),
+            &format!(
+                "subtype = \"cubemap\"\ncubemap.layout = \"hcross\"\ncubemap.face_size = {face}\ncubemap.blur = 0.35"
+            ),
+        );
+    }
     for filter in ["box", "tent", "mitchell", "kaiser"] {
         file(
             format!("cube_{filter}"),
@@ -640,7 +656,7 @@ fn an_edge_the_panel_calls_idle_changes_no_byte() {
     let (wrap_dir, clamp_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let (m, wrap) = export_matrix(wrap_dir.path(), "wrap");
     let (_, clamp) = export_matrix(clamp_dir.path(), "clamp");
-    assert_eq!(wrap.len(), 24, "{:?}", wrap.keys());
+    assert_eq!(wrap.len(), 27, "{:?}", wrap.keys());
     assert!(wrap.keys().eq(clamp.keys()));
     let mut idle = 0;
     for (name, bytes) in &wrap {
@@ -655,14 +671,13 @@ fn an_edge_the_panel_calls_idle_changes_no_byte() {
             );
         }
     }
-    assert_eq!(idle, 4, "the four cubes");
-    // The premise, and the reason the row is open: a Box texture that grows reads the edge, as a filtered down resize
-    // does.
-    for name in ["d_31_none_box", "n_31_none", "d_32_half_tent"] {
-        assert!(
-            wrap[name] != clamp[name],
-            "{name}: the edge changes nothing"
-        );
+    assert_eq!(idle, 6, "the six cubes");
+    // The edge is read where a side grows (31 to 32; at half size the target is below the source) and by a filter
+    // other than Box.
+    for (name, bytes) in &wrap {
+        let filtered = name.starts_with("d_") && !name.ends_with("_box");
+        let grown = name.contains("_31_none");
+        assert_eq!(*bytes != clamp[name], filtered || grown, "{name}");
     }
     // Note LZ2: a cube's mips are built in direction space, so no filter reaches them.
     for filter in ["tent", "mitchell", "kaiser"] {
@@ -715,6 +730,48 @@ fn a_cubes_filter_and_edge_rows_say_they_do_nothing() {
         );
     h.run();
     assert_eq!(h.query_all_by_label(IDLE).count(), 2, "Filter and Edge");
+
+    // The expanded preview's Settings has no hint column: the controls say it.
+    use sdc_gui::ui::settings_panel::{draw, Surface};
+    let m = std::mem::replace(
+        h.state_mut(),
+        sdc_gui::model::AppModel::placeholder(Default::default()),
+    );
+    let mut strip = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| draw(ui, m, ROCK, Surface::Strip),
+            m,
+        );
+    instant_tips(&strip.ctx);
+    strip.run();
+    assert_eq!(
+        strip.query_all_by_label_contains(IDLE).count(),
+        0,
+        "premise"
+    );
+    for name in ["Filter", "Edge"] {
+        let at = |h: &egui_kittest::Harness<'_, sdc_gui::model::AppModel>| {
+            h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, name)
+                .rect()
+        };
+        assert!(hover_says(&mut strip, at, IDLE), "{name}");
+        strip.hover_at(eframe::egui::pos2(1.0, 1590.0));
+        strip.run();
+        assert_eq!(strip.query_all_by_label_contains(IDLE).count(), 0);
+    }
+}
+
+/// A cube never gets the sharper result Kaiser's note promises.
+#[test]
+fn a_cube_has_no_note_on_kaiser() {
+    let mut p = REG.base_profile(Target::Cs, Subtype::Cubemap);
+    p.alpha.policy = AlphaPolicy::Blend;
+    assert!(p.alpha_weighted_mips(), "premise");
+    assert_eq!(filter_option_note(&p, MipFilter::Kaiser), None);
 }
 
 /// F5: default `mips.edge` and `resize` are not serialised; the views fall back to their defaults.
