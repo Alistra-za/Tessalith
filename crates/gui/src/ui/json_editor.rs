@@ -844,11 +844,10 @@ fn set_entry(
                 }
             }
             // Hand-written keys sdc does not know: shown, and removable.
-            for (k, val) in c
-                .own
-                .iter()
-                .filter(|(k, _)| spec(k).is_none() && !k.ends_with("_on") && !is_match_key(k))
-            {
+            for (k, val) in c.own.iter().filter(|(k, _)| {
+                let switch = matches!(k.as_str(), "glint_on" | "fuzz_on");
+                spec(k).is_none() && !switch && !is_match_key(k)
+            }) {
                 pill(ui, |ui| {
                     ui.label(
                         egui::RichText::new(format!("{k}: {val}"))
