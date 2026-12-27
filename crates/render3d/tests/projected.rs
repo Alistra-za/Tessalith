@@ -115,14 +115,14 @@ fn defines_match_capture() {
     m.has_vertex_colors = true;
     let mut pm = perm_material(&m);
     assert!(!pm.projected && !pm.projected_glint);
-    // Layer off: the lists before this feature (builtin_default + TruePBR: no SLSF2.5, so no VS VC).
+    // Layer off: the lists before this feature (builtin_default + TruePBR: colours on the mesh, so VS VC without SLSF2.5).
     assert_eq!(
         names(&defines(&pm, Stage::Pixel, &[], true)),
         ["PSHADER", "TRUE_PBR", "DEFERRED"]
     );
     assert_eq!(
         names(&defines(&pm, Stage::Vertex, &[], true)),
-        ["VSHADER", "DEFERRED"]
+        ["VSHADER", "VC", "DEFERRED"]
     );
     // Ash (descriptor 8019): DEFERRED + PROJECTED_UV + TRUE_PBR + VC, no GLINT.
     pm.projected = true;

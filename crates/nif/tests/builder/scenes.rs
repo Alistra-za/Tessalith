@@ -980,6 +980,22 @@ pub fn keyed_with_sequence(seq_interp: Option<i32>) -> Vec<u8> {
     n.bytes()
 }
 
+/// `keyed_pair(Share::No, [1, 2])` plus a BSEffectShaderProperty (8), which no shape shows, with a `class` controller (9)
+/// on interpolator 4 (`same_interp`), or on its own (10) over the same data 6.
+pub fn keyed_with_glow(class: &str, same_interp: bool) -> Vec<u8> {
+    let mut n = keyed_nif(Share::No, [1, 2]);
+    n.block("BSEffectShaderProperty", nif::net::encode_net(-1, &[], 9));
+    let interp = if same_interp { 4 } else { 10 };
+    n.block(
+        class,
+        ctrl_body(-1, 0x48, 8, W::default().i32(interp).u32(0)),
+    );
+    if !same_interp {
+        n.block("NiFloatInterpolator", W::default().f(0.5).i32(6).0);
+    }
+    n.bytes()
+}
+
 fn keyed_nif(share: Share, types: [u32; 2]) -> Nif {
     let mut n = Nif::new(100);
     let s = n.string("S");

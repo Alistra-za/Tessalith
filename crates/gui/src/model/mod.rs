@@ -4519,8 +4519,9 @@ impl AppModel {
             return;
         }
         // Note SG: a profile deleted since the last look plans again, and this export waits for that plan.
-        self.refresh_left_profiles();
-        self.replan_if_unsettled();
+        if self.refresh_left_profiles() {
+            self.replan_if_unsettled();
+        }
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
         if self.full_plan_pending() {
@@ -8819,7 +8820,6 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.refresh_left_profiles();
-        self.replan_if_unsettled();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of

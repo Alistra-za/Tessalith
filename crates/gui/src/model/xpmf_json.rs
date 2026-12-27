@@ -845,9 +845,11 @@ impl AppModel {
     /// Note SG: read again which normals the recorded profiles on disk name. A file is read once for each size and
     /// date; one that can't be read keeps the normals known from before. Called when the documents load, when an
     /// export is asked for and when one ends, never for a plan or a frame.
-    pub(super) fn refresh_left_profiles(&mut self) {
+    /// Returns whether anything changed since the last look.
+    pub(super) fn refresh_left_profiles(&mut self) -> bool {
         let records = self.sets_doc.as_ref().map(|d| d.xpmf_shas());
         let mut before = std::mem::take(&mut self.left_profiles);
+        let was = before.clone();
         for path in records.iter().flat_map(|r| r.keys()).map(PathBuf::from) {
             let old = before.remove(&path);
             let stamp = match std::fs::metadata(&path) {
@@ -867,6 +869,7 @@ impl AppModel {
             };
             self.left_profiles.insert(path, now);
         }
+        self.left_profiles != was
     }
 
     /// The card's toggle (Task 7): an empty `[sets.xpmf]` block, or none. One undo step.

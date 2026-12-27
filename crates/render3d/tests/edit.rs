@@ -238,7 +238,6 @@ fn vertex_colours_without_a_colour_stream_read_white() {
         "cylinder_1 has no colour stream (vertex attributes 0x1B)"
     );
     m.has_vertex_colors = true;
-    m.slsf2 |= 1 << 5; // Vertex_Colors: with has_vertex_colors → VC define (VS)
     assert_eq!(
         r.set_material(CYL1, m, &|_| None),
         Ok(EditKind::Permutation)

@@ -1140,6 +1140,8 @@ fn a_moved_stored_name_keeps_the_files_at_the_old_place() {
     ];
     let d = tempfile::tempdir().unwrap();
     let mut m = gate(d.path(), "");
+    // A chosen format, as in `the_first_export_after_the_update_copies` (Note SG).
+    m.set_field(&format!("{GATE}_n.png"), "format", json!("bc5"));
     m.set_output_name(GATE, Some(r"arch\gate\rip")).unwrap();
     settle(&mut m);
     export(&mut m);

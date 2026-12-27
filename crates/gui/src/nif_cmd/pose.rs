@@ -138,14 +138,6 @@ impl Posed {
                 label(own)
             ));
         }
-        let (long, frames) = (p.clip.duration, p.clip.frames);
-        let off = |held: &f32| (held - long).abs() * (frames - 1) as f32 > *held;
-        if let Some(held) = p.clip.held.filter(off) {
-            p.notes.push(format!(
-                "its frames last {held:.3} s by their own time, and the clip {long:.3} s: they are spread over the clip, which \
-                 the game may not do"
-            ));
-        }
         if p.clip.ground {
             let way = "the clip moves over the ground, apart from its bones: that is left out";
             p.notes.push(way.into());

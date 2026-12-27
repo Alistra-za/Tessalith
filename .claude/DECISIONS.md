@@ -31,7 +31,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG, OF
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA, OC
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU, KW, KZ, OB
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB, OD
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4403,7 +4403,6 @@ The owner asked for the bundle to go to 2.1, or its release candidate if it wasn
   - Nor does a skinned shape or an eye (type 16) whose NIF sets the flag: the shader has no `TexProj` there, and they weren't drawn.
 - **KK6 The reflection blur takes texel centres,** as `SpecularIrradianceCS.hlsl` does now, so texcore's `corner_dir` is gone.
 - **KK7 A TruePBR head (type 4) or eye (16) is drawn as a plain PBR shape** (`permutation::defines`), as CS's `BSLightingShaderMaterialPBR` gives every PBR shape the default type. With FACEGEN or EYE 2.1.3 doesn't compile, so such a shape wasn't drawn. Types 5 and 6 keep their technique, which compiles: no capture says which is right. Test `compile::bundled_pbr_heads_and_projected_skins_compile`.
-- Known limit: some shapes without a skin aren't drawn, because Community Shaders' own code for them doesn't compile: an eye (type 16; 16 vanilla shapes, for example `clutter\quest\tgdrinkinghorn.nif`), and types 1, 6 and 11 with a model-space normal map and no TruePBR (no vanilla shape).
 - Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.5.
 - **KK8 The pin went to 2.1.5 on 2026-12-27** (owner), so that new game captures fit it. 13 of its files changed since 2.1.3, for terrain, distant land and the first-person view. `SharedData::FirstPersonView` stays 0, so the shaders take `CameraPosAdjust` as before, and no other value the game fills in changed for what is drawn here.
 - Tests: `material::pbr_flags_branch_table`, `material::a_pbr_shape_takes_the_defaults_of_cs_2`, `material::a_type_11_shape_names_its_fuzz_roughness`, `material::only_skinned_transparent_shapes_get_the_fabric_opacity`, `parallax::*`, `projected::render_projected_srgb_diffuse_is_decoded_once`, `projected::an_ordinary_mesh_compiles_the_pbr_layer`, `projected::render_projected_is_pbr_on_an_ordinary_mesh`, `projected::render_projected_type_edit_compiles_the_pbr_layer`, `projected::a_multilayer_shape_keeps_its_inner_layer`, `projected::a_coat_hair_or_fuzz_takes_no_projected_glint`, and the pinned pixels in `composite` and `hair_shadow`.
@@ -4766,7 +4765,7 @@ The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. Th
 - **KZ3 A node of the mesh goes with the bone of its name,** without regard to case, whatever is above it in the mesh. A bone that the skeleton lacks goes with the nearest known one above it, or stays where the file has it; each kind is told by name, the second as not the game's. A mesh with none of the bones fails, or stays as it is as a part of one model.
 - **KZ4 Refused:** an additive clip, a file without a clip, a .hkx for LE or as XML (`hkxc` converts both), another Havok version, a clip of two actors (`PairedRoot`, 300 of the game's), a clip that counts more bones than the skeleton has.
   - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.
-  - Told: a length that differs from the frames by more than one of them, in 37 clips of the owner's mods and none of the game. The motion is spread over the length; whether the game goes by the time per frame isn't known.
+  - A length that differs from the time per frame times the frames is not told: the frames are spread over the length, as Havok's own code does (`hkxcmd exportkf` of a clip of 251 frames that lasts 8.33 s by the time per frame and 4.33 s by its length gave 11,367 keys at most 0.00005 units from ours).
   - Told: motion over the ground, which is held apart from the bones and left out. A clip that holds one but moves by at most 0.1 units and 0.001 radians in it isn't told: 6,522 of the 6,625 clips of the owner's mods that hold one.
 - **KZ5 `nif::hkx` reads four classes,** `hkaSkeleton`, `hkaAnimationBinding`, spline-compressed and plain animations. A class with another signature is an error, because its members would lie elsewhere. A bone whose place in the clip is no number (a helper bone in 59 of the game's clips) stays at rest, told.
   - Turns of 40 bits are centred on 2047. PyNifly has 2049, and lets the blocks of a clip of more than 256 frames begin a frame late.
@@ -4794,6 +4793,11 @@ The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD 
 - **OB1 A shape of the default type with `Tree_Anim` (SLSF2 bit 29) compiles `TREE_ANIM` on both stages,** as Community Shaders takes the technique TreeAnim for it, TruePBR or not. Its vertex alpha is the strength of the wind, not transparency: taken as transparency, the alpha test dropped nearly every leaf. All 290 shapes with the flag in the vanilla landscape and plant meshes and Mesh Improvement Compilation have the default type; another type keeps its own technique.
 - **OB2 Trees stand still.** `TreeParams` stays zero, so the wind shifts nothing.
 - Tests: `render3d` `compile::a_tree_takes_the_tree_variant`, `draw::render_a_leaf_that_the_wind_leaves_alone`. A converted `florajuniper01.nif` was looked at before and after.
+
+## Note OD - 3D view: shapes the CS shaders cannot build (agent, 2026-12-27)
+
+- **OD1 A static shape (no skeleton) is drawn without what Lighting.hlsl cannot compile for it** (`permutation::defines`), so that it shows at all: an eye loses its eye technique; with model-space normals an env map or multilayer shape loses Extended Materials, multilayer also its inner layer, and hair loses Community Shaders' hair shading for the game's own. No capture says what the game draws. Tests `compile::a_static_eye_compiles`, `compile::a_static_shape_with_model_space_normals_compiles`.
+- **OD2 Vertex colours in the 3D view follow the mesh, not SLSF2 Vertex_Colors,** on lighting shapes (`permutation::defines`), as KQ5 says the engine does. Effect shaders there still need the flag: the engine evidence covers lighting shapes alone.
 
 ## Note OC - What the NIF commands make, tried in the game (owner, 2026-12-27)
 
