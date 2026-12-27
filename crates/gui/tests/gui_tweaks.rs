@@ -783,6 +783,20 @@ fn path_contains_is_compared_with_the_prepared_diffuse() {
     m.set_section_value(0, "match1", None);
     m.set_section_value(0, "path_contains", Some(json!(".dds")));
     assert!(!hit(&m), "PGPatcher drops the extension before it searches");
+    // PGPatcher drops a doubled separator in front of the file name.
+    m.set_json_value(ROCK_SET, "path_contains", Some(json!("textures\\foo\\bar")));
+    idle_long(&mut m);
+    m.set_section_value(0, "path_contains", None);
+    m.set_section_value(0, "match1", Some(json!("foo\\\\bar")));
+    assert!(hit(&m), "{:?}", m.sections());
+    m.set_json_value(
+        ROCK_SET,
+        "path_contains",
+        Some(json!("textures\\architecture\\")),
+    );
+    idle_long(&mut m);
+    m.set_section_value(0, "match1", None);
+    m.set_section_value(0, "path_contains", Some(json!(".dds")));
     let p = sdc_gui::model::pbr_export::prepare(&m).expect("a JSON to write");
     let set = p
         .entries

@@ -129,7 +129,11 @@ fn slot_paths(m: &AppModel, v: &SetView) -> Vec<(u8, String)> {
 /// A diffuse path as PGPatcher searches it for a `path_contains`: lower case, `\\`, no extension, and
 /// `textures\\pbr\\` read as `textures\\`.
 fn prepared(p: &str) -> String {
-    let p = p.replace('/', "\\").to_lowercase();
+    let mut p = p.replace('/', "\\").to_lowercase();
+    // As `parent_path` does, every separator in front of the file name becomes one.
+    if let Some(i) = p.rfind('\\').filter(|i| *i > 0) {
+        p = format!("{}{}", p[..i].trim_end_matches('\\'), &p[i..]);
+    }
     let p = p.strip_suffix(".dds").unwrap_or(&p);
     p.strip_prefix("textures\\pbr\\")
         .map_or_else(|| p.to_string(), |rest| format!("textures\\{rest}"))
