@@ -31,7 +31,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KZ
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU, KW, KZ
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU, KW, KZ, OB
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4647,3 +4647,9 @@ The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. Th
 - **KZ6 `info` shows the project file of a `BSBehaviorGraphExtraData`.** It is no field to set: `set` and the NIF editor don't offer it.
 - Left out: paired animations, root motion apart from the bones, ragdolls, annotations, blending, cloth, face morphs; writing or converting .hkx.
 - Tests: `nif` test `hkx`; `render_nif::*pose*`, `render_nif::a_bone_the_skeleton_lacks_is_named`, `render_nif::a_nif_skeleton_beside_it_is_used`, `nif_cmd::info_shows_the_behaviour_file`. Ignored, with `SDC_HKX`: all 6,126 vanilla clips but 21 additive ones are read, and 15,406 of mods. With `SDC_HAVOK`: at 66,498 keys that Havok's own code gave for 20 clips, 5 of them longer than a block, places differ by at most 0.00003 units and turns by 0.000005. A man, a cow and a dragon of the game were looked at in five clips.
+
+## Note OB - 3D view: a shape with Tree_Anim is a tree (agent, 2026-12-26)
+
+- **OB1 A shape of the default type with `Tree_Anim` (SLSF2 bit 29) compiles `TREE_ANIM` on both stages,** as Community Shaders takes the technique TreeAnim for it, TruePBR or not. Its vertex alpha is the strength of the wind, not transparency: taken as transparency, the alpha test dropped nearly every leaf. All 290 shapes with the flag in the vanilla landscape and plant meshes and Mesh Improvement Compilation have the default type; another type keeps its own technique.
+- **OB2 Trees stand still.** `TreeParams` stays zero, so the wind shifts nothing.
+- Tests: `render3d` `compile::a_tree_takes_the_tree_variant`, `draw::render_a_leaf_that_the_wind_leaves_alone`. A converted `florajuniper01.nif` was looked at before and after.
