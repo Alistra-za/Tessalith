@@ -15,3 +15,11 @@ fn plugin_model_paths_get_the_meshes_prefix() {
     assert_eq!(canon_model(b"  \\Clutter\\x.nif"), "meshes/clutter/x.nif");
     assert_eq!(canon_model(b""), "");
 }
+
+#[test]
+fn text_is_not_decoded_again() {
+    assert_eq!(
+        nif::path::canon_model_str("Meshes\\Häuser\\x.nif"),
+        "meshes/häuser/x.nif"
+    );
+}

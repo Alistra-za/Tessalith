@@ -574,11 +574,7 @@ pub(crate) fn set_keys(
             "changed in the source: the keys differ from the edit's base".into(),
         ));
     }
-    let interp_users = m
-        .ctrls
-        .values()
-        .filter(|c| c.interp == Some(i as i32))
-        .count()
+    let interp_users = m.interp_ctrls(i as i32)
         + m.sequences
             .iter()
             .flat_map(|s| &s.blocks)

@@ -173,3 +173,131 @@ fn render_a_leaf_that_the_wind_leaves_alone() {
     let glass = pixels(0, 0);
     assert!(lit(&glass) < lit(&still) / 10, "{}", lit(&glass));
 }
+
+/// A card facing +Y, emissive `colour`, at `y`.
+fn flat_card(id: u32, colour: [f32; 3], y: f32) -> render3d::ParsedShape {
+    let world = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, y], common::IDENT[2]];
+    common::plane_shape(id, world, colour, 1)
+}
+
+/// Looks at the origin from the +Y side, `pitch` radians above it.
+fn front(pitch: f32) -> Scene {
+    Scene {
+        camera: render3d::scene::Camera::Orbit {
+            target: [0.0; 3],
+            yaw: std::f32::consts::PI,
+            pitch,
+            distance: 100.0,
+        },
+        ..Scene::neutral()
+    }
+}
+
+fn loaded(
+    cache: &std::path::Path,
+    shapes: Vec<render3d::ParsedShape>,
+    texture: Option<&[u8]>,
+) -> (render3d::Renderer, render3d::LoadReport) {
+    let mut r = common::renderer(cache, common::FLAT);
+    let parsed = render3d::ParsedNif {
+        shapes,
+        ..Default::default()
+    };
+    let rep = r.load_parsed(&parsed, &|_| texture.map(<[u8]>::to_vec));
+    assert!(
+        rep.errors.is_empty() && rep.compile_errors.is_empty(),
+        "{rep:?}"
+    );
+    (r, rep)
+}
+
+/// A shape out of reach is left out, so the camera still has a place for the others.
+#[test]
+fn a_shape_too_far_away_leaves_the_others_drawn() {
+    let good = flat_card(0, [1.0, 0.0, 0.0], 0.0);
+    let far = flat_card(1, [0.0, 1.0, 0.0], 1e20);
+    let cache = tempfile::tempdir().unwrap();
+    let (mut r, _) = loaded(cache.path(), vec![good.clone()], None);
+    let (bounds, alone) = (r.bounds(), r.render(&front(0.0), 64, 64).unwrap());
+    let (mut r, rep) = loaded(cache.path(), vec![good, far], None);
+    assert_eq!(r.bounds(), bounds);
+    assert_eq!(rep.shapes, 1);
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.starts_with("plane1: not drawn")),
+        "{:?}",
+        rep.warnings
+    );
+    assert_eq!(r.render(&front(0.0), 64, 64).unwrap(), alone);
+}
+
+/// NIF clamp mode: bit 0 = V wraps, bit 1 = U wraps, as for effects. The texture's quarters are red, green over
+/// blue, white, and the card shows it four times each way.
+#[test]
+fn a_lighting_shape_samples_by_its_clamp_mode() {
+    const TEXELS: [[u8; 4]; 4] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 255, 255],
+    ];
+    let dds = common::dds_rgba8(2, 2, &TEXELS);
+    let card = |mode| {
+        let mut s = flat_card(0, [0.0; 3], 0.0);
+        s.material.params.uv_scale = [4.0, 4.0];
+        s.material.params.texture_clamp_mode = mode;
+        s.material.set_slot_raw(0, r"textures\quarters.dds");
+        s
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let frame = |mode| {
+        let (mut r, _) = loaded(cache.path(), vec![card(mode)], Some(&dds));
+        r.render(&front(0.0), 64, 64).unwrap()
+    };
+    let sums = |px: &[u8]| [0, 1, 2].map(|c| common::channel(px, c));
+    let [clamp, v_wraps, u_wraps, wrap] = [0, 1, 2, 3].map(|m| sums(&frame(m)));
+    // Clamped both ways the last texel, white, covers most of the card.
+    assert!(
+        clamp[0] > wrap[0] && clamp[2] > wrap[2],
+        "{clamp:?} {wrap:?}"
+    );
+    // V wraps: the right column, green over white. U wraps: the bottom row, blue beside white.
+    assert!(v_wraps[1] > v_wraps[2], "{v_wraps:?}");
+    assert!(u_wraps[2] > u_wraps[1], "{u_wraps:?}");
+
+    // An edit changes it too.
+    let (mut r, _) = loaded(cache.path(), vec![card(3)], Some(&dds));
+    let m = card(0).material;
+    r.set_material(render3d::ShapeId(0), m, &|_| Some(dds.clone()))
+        .unwrap();
+    assert_eq!(r.render(&front(0.0), 64, 64).unwrap(), frame(0));
+}
+
+/// A lighting decal is drawn a little nearer, as effect decals are, so the surface it lies on doesn't hide it:
+/// blended (flags 0x00ED), alpha-tested only (0x12EC) and with no NiAlphaProperty.
+#[test]
+fn a_lighting_decal_is_drawn_over_its_surface() {
+    let base = flat_card(0, [1.0, 0.0, 0.0], 0.0);
+    for alpha in [Some((0x00ED, 0)), Some((0x12EC, 28)), None] {
+        let over = |slsf1: u32| {
+            // Just behind the surface: what rounding does to a decal in the same plane.
+            let mut s = flat_card(1, [0.0, 1.0, 0.0], -0.05);
+            s.material.slsf1 |= slsf1;
+            s.material.alpha =
+                alpha.map(|(flags, threshold)| nif::props::Alpha { flags, threshold });
+            s
+        };
+        let cache = tempfile::tempdir().unwrap();
+        let green = |slsf1| {
+            let (mut r, _) = loaded(cache.path(), vec![base.clone(), over(slsf1)], None);
+            common::channel(&r.render(&front(1.2), 128, 128).unwrap(), 1)
+        };
+        let (plain, decal, dynamic) = (green(0), green(1 << 26), green(1 << 27));
+        assert!(
+            decal > plain + 10_000,
+            "{alpha:?}: decal {decal}, plain {plain}"
+        );
+        assert_eq!(dynamic, decal, "{alpha:?}");
+    }
+}

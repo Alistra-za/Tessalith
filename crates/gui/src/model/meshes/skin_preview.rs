@@ -95,7 +95,7 @@ impl MeshesModel {
     fn skin_source(&self, p: &SkinPick) -> Result<(String, FileSource), String> {
         match p {
             SkinPick::Mod(path) => {
-                let norm = nif::path::canon_texture(path.as_bytes()).norm;
+                let norm = nif::path::canon_texture_str(path).norm;
                 let found = self
                     .store
                     .as_ref()
