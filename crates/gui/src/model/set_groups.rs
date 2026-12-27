@@ -411,11 +411,9 @@ mod tests {
         assert_eq!(moved_order(&before, &groups, "s101", 0), None);
         let folds = engine::sets::id_folds() - folds;
         assert!(folds < 2000, "{folds} folds for 200 sets");
-        // A set two groups name belongs to the first: the second group's later member has no block before it.
-        let groups = [
-            group(&before[..2]),
-            group(&[before[0].clone(), before[5].clone()]),
-        ];
-        assert_eq!(moved_order(&before, &groups, "s005", 0), None);
+        // A set two groups name belongs to the first, so it is no part of the second group's block.
+        let shared = [before[0].clone(), before[5].clone(), before[6].clone()];
+        let groups = [group(&before[..2]), group(&shared)];
+        assert_eq!(moved_order(&before, &groups, "s006", 4), None);
     }
 }
