@@ -4,6 +4,7 @@ use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::bottom::{problems, At, Level};
 use sdc_gui::model::items::ItemStatus;
+use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::AppModel;
 use std::path::Path;
 use support::*;
@@ -221,19 +222,28 @@ fn card_shown(h: &Harness<'static, AppModel>, i: usize) -> bool {
 }
 
 /// T44 (Note HP5): both **Clear filter** buttons do what any other filter change does: the open set is scrolled to, and
-/// with none open the list starts at its top. Catches the cards that matched before kept at the top of the view.
+/// with none open, or the open one in a folded group (which stays folded, HF6), the list starts at its top. Catches the
+/// cards that matched before kept at the top of the view.
 #[test]
 fn clear_filter_scrolls_to_the_open_set_or_the_top() {
     let d = tempfile::tempdir().unwrap();
-    // The search, the set that is open, and the one that must show afterwards.
+    // The search, the set that is open, whether its group is folded, and the set that must show afterwards.
     let cases = [
-        ("leaf004", Some(10), 10),
-        ("leaf004", Some(80), 80),
-        ("zzz", Some(80), 80),
-        ("zzz", None, 0),
+        ("leaf004", Some(10), false, 10),
+        ("leaf004", Some(80), false, 80),
+        ("zzz", Some(80), false, 80),
+        ("zzz", None, false, 0),
+        ("leaf006", Some(10), true, 0),
+        ("zzz", Some(10), true, 0),
     ];
-    for (search, open, shows) in cases {
+    for (search, open, folded, shows) in cases {
         let mut m = many_sets(d.path(), 100);
+        if let Some(i) = open.filter(|_| folded) {
+            let id = sdc_gui::model::sets::views(&m)[i].id.clone();
+            m.move_to_group(&[id], GroupTarget::New("G".into()))
+                .unwrap();
+            m.set_group_collapsed("G", true);
+        }
         match open {
             Some(i) => {
                 let key = sdc_gui::model::sets::views(&m)[i].key.clone();
@@ -249,6 +259,9 @@ fn clear_filter_scrolls_to_the_open_set_or_the_top() {
         h.run();
         assert!(!h.state().sets_filter_active(), "premise");
         assert!(card_shown(&h, shows), "{search}, {open:?}");
+        let views = sdc_gui::model::sets::views(h.state()).len();
+        let held = h.state().group_collapsed("G");
+        assert_eq!((views, held), (100, folded), "{search}, {open:?}");
     }
 }
 

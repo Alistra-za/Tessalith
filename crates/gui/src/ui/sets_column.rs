@@ -2423,6 +2423,8 @@ pub fn draw(
         rows.iter()
             .position(|r| matches!(r, Row::Card(i) if *i == index))
     });
+    // The open set's group is folded and stays so (Note HF6): the filter's reveal has no card to go to.
+    to_top |= changed && reveal_at.is_none() && reveal.is_some() && st.quiet_reveal == reveal;
     let row_h = |r: &Row| match r {
         Row::Header(_) => head_h,
         Row::Card(i) => card_h(&views[*i].id),
