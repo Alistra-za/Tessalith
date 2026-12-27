@@ -621,6 +621,10 @@ fn export_during_preview_counts_new_writer_keys() {
     m.open_review();
     assert!(m.written_text().contains("checking which changed"));
     assert!(m.review_gate().is_ok());
+    // Note SQ: Review was opened before the new set, so the first press writes nothing and the next writes all.
+    m.export_from_review();
+    idle_long(&mut m);
+    assert_eq!(support::dds_under(&m.output_root()), 0);
     m.export_from_review();
     idle_long(&mut m);
     assert_eq!(support::dds_under(&m.output_root()), 6);
@@ -644,7 +648,11 @@ fn a_corrupt_source_counts_as_failed_alongside_ready_outputs() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::opened_chosen_decided(d.path());
     std::fs::write(d.path().join("textures/g/broken.png"), b"broken image").unwrap();
+    // Note SQ: the file is in no plan yet, so the first press asks again.
     m.open_review();
+    m.export_from_review();
+    idle_long(&mut m);
+    assert_eq!(support::dds_under(&m.output_root()), 0);
     m.export_from_review();
     idle_long(&mut m);
     assert!(m

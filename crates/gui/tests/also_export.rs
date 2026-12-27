@@ -13,6 +13,7 @@ use sdc_gui::model::review::DiskState;
 use sdc_gui::model::{AppModel, SetTarget};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use support::break_keeping_stamp;
 use support::idle_long;
 use support::projects::also::png;
 pub(crate) use support::projects::also::project;
@@ -2343,7 +2344,7 @@ fn an_excluded_keyless_set_is_no_failure() {
     let good = std::fs::read(&lender).unwrap();
     m.before_export_worker = Some(|m| {
         let lender = m.root.as_ref().unwrap().join("textures/pbr/arm/steel.png");
-        std::fs::write(lender, b"bad").unwrap();
+        break_keeping_stamp(&lender);
     });
     let o = by_name(&mut m);
     assert!(

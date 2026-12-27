@@ -473,6 +473,8 @@ fn a_cancelled_or_failed_export_writes_no_profile() {
         .unwrap()
         .set_modified(mtime)
         .unwrap();
+    // Note SQ: the plan on screen does not know yet, so the first Export asks again.
+    export(&mut m);
     export(&mut m);
     let s = m.export.summary.as_ref().unwrap();
     assert!(

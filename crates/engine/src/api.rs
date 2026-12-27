@@ -260,6 +260,9 @@ pub struct BatchRequest {
     /// NW8), so it can have one that no check before it saw. `None` (`convert`, or no target mod) asks nothing. Left out of
     /// `sig_without_files`.
     pub folder_guard: Option<FolderGuard>,
+    /// Note SQ: the print of the plan Review showed. `Session::export_listed` and the Also export's PBR phase write
+    /// nothing when their own plan differs from it ([`EngineError::PlanChanged`]).
+    pub shown: Option<Arc<crate::print::PlanPrint>>,
 }
 
 /// See [`BatchRequest::folder_guard`]. `Err`: why nothing may be written to the folder; the run stops with exit 2.
@@ -358,6 +361,7 @@ impl BatchRequest {
             overwrite: OverwriteScope::None,
             keep_lost: false,
             folder_guard: None,
+            shown: None,
         };
         r.set_export(export);
         r
@@ -468,6 +472,7 @@ impl BatchRequest {
             overwrite: _,
             keep_lost: _,
             folder_guard: _,
+            shown: _,
         } = self;
         let fields: [&dyn std::fmt::Debug; 41] = [
             inputs,
@@ -1015,6 +1020,9 @@ pub enum EngineError {
     /// Output-root I/O, encoder initialisation, internal error (exit 3).
     #[error("{0}")]
     Fatal(String),
+    /// Note SQ: the run's plan would not write what the shown one did, at these output paths. Nothing was written.
+    #[error("the plan changed since it was shown")]
+    PlanChanged(Vec<String>),
 }
 
 impl EngineError {
@@ -1022,6 +1030,7 @@ impl EngineError {
         match self {
             EngineError::Usage(_) | EngineError::Config(_) => 2,
             EngineError::Fatal(_) => 3,
+            EngineError::PlanChanged(_) => 1,
         }
     }
 }

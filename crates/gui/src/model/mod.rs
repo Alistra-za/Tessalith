@@ -1080,6 +1080,13 @@ pub struct ExportPress {
     pub(crate) rows: Option<RowsRev>,
 }
 
+/// Note SQ: what the start of a Review export takes, for a run that writes nothing and hands it back.
+struct HeldExport {
+    export: export::ExportModel,
+    review: Option<review::Review>,
+    reencode_all: bool,
+}
+
 /// E3: the whole project's keyed header terms and the keys they were read under.
 type WholeAnswer = (ViewKey, ProblemsKey, review::WholeTerms);
 
@@ -1729,6 +1736,9 @@ pub struct AppModel {
     pub nif_diff_request: Option<String>,
     /// Note FC5: the running export was started by Review's Export and not cancelled: the NIF edits export after it.
     nif_export_queued: Option<review::ReviewedNif>,
+    /// Note SQ: the print of the last full plan that landed, and what the running Review export's start took.
+    plan_print: Option<Arc<engine::print::PlanPrint>>,
+    held_export: Option<Box<HeldExport>>,
     /// The finished run's approved NIF edit, handed to the app once. An empty path list authorizes no files.
     nif_export_due: Option<review::ReviewedNif>,
     /// Note LY: the approvals of an overwrite with no project, for `app.rs` to run the one NIF export they belong to.
@@ -2131,6 +2141,8 @@ impl AppModel {
             open_review_request: false,
             nif_diff_request: None,
             nif_export_queued: None,
+            plan_print: None,
+            held_export: None,
             nif_export_due: None,
             nif_approvals: None,
             also_error: None,
@@ -3559,6 +3571,7 @@ impl AppModel {
             WorkerMsg::AlsoWalked(s) => self.also_walked(*s),
             WorkerMsg::ExportDetail(d) => self.export.detail = Some(*d),
             WorkerMsg::ExportDone(result) => self.export_ended(result),
+            WorkerMsg::PlanChanged(changed) => self.export_refused(&changed),
             WorkerMsg::Source { token, result } => self.on_source(token, result),
             WorkerMsg::Encoded { token, result } => self.on_encoded(token, result),
             WorkerMsg::Heatmap { id, image } => self.heatmap_landed(id, image),
@@ -3571,6 +3584,7 @@ impl AppModel {
     /// stops, the JSON/CS/CM files are written or noted, and an error is always logged.
     fn export_ended(&mut self, result: Result<engine::api::BatchSummary, String>) {
         let token = self.export.running.take();
+        self.held_export = None;
         // Note LY: this end's result is made final once, after its last producer.
         self.export.finished = false;
         let cancelled = token.as_ref().is_some_and(|c| c.is_cancelled());
@@ -3640,6 +3654,49 @@ impl AppModel {
         self.finish_export(completed, failure);
         // Another folder that waited for this end is planning already.
         if refused && self.planning.is_none() {
+            self.replan();
+        }
+    }
+
+    /// Note SQ: the run stopped before its first file, because it would not write what Review showed. Everything its
+    /// start took is put back, the JSON and NIF files it queued are dropped unwritten, and the window plans again for
+    /// another press.
+    fn export_refused(&mut self, changed: &[String]) {
+        self.export.running = None;
+        let Some(held) = self.held_export.take() else {
+            return;
+        };
+        self.pending_json = None;
+        self.pending_cs = None;
+        self.pending_cm = None;
+        self.pending_xpmf = None;
+        self.pending_cs_skin = None;
+        self.pending_hair = None;
+        self.nif_export_queued = None;
+        self.export = held.export;
+        self.reencode_all |= held.reencode_all;
+        if self.review.is_none() {
+            self.review = held.review;
+        }
+        self.review_json_cache.take();
+        self.drawer_epoch += 1;
+        if self.review.is_some() {
+            self.show_tab(bottom::BottomTab::Review);
+        }
+        // The press took the overwrite Review held: its preview is made again without it.
+        self.intent_dropped(true);
+        self.plan_changed_dropped();
+        let more = match changed.len().saturating_sub(3) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        let named = changed[..changed.len().min(3)].join(", ");
+        self.messages.notify(
+            messages::Severity::Warning,
+            format!("Nothing was written. Changed since Review: {named}{more}."),
+        );
+        // A close or another folder asked for while the run started still happens.
+        if !self.run_after_export() {
             self.replan();
         }
     }
@@ -4460,7 +4517,7 @@ impl AppModel {
         if self.export_stopped() {
             return;
         }
-        self.start_export_pass_with(None);
+        self.start_export_pass_with(None, false);
     }
 
     /// E3: the answer of the last settled plan, kept while a plan is pending so the header label never flips
@@ -4620,7 +4677,7 @@ impl AppModel {
             self.open_review_with(intent);
             return;
         }
-        self.start_export_pass_with(intent);
+        self.start_export_pass_with(intent, false);
     }
 
     /// The plan on screen is not the one for these sets: the inputs the latest plan was requested with differ from
@@ -5018,7 +5075,7 @@ impl AppModel {
                 match self.review_gate() {
                     Ok(_) => {
                         // Note LY: the overwrite this click carries goes to this run, and only to it.
-                        self.start_export_pass_with(intent);
+                        self.start_export_pass_with(intent, true);
                         // Note FC5: Review's Export also writes the NIF edits, once the run has ended.
                         self.nif_export_queued = (self.export.running.is_some())
                             .then(|| self.reviewed_nif(nif_paths, approvals));
@@ -5147,7 +5204,8 @@ impl AppModel {
     /// Save first, then consume Re-encode once the pass has its request. The overwrite intent of this export (Note
     /// LY) is `intent`: its approvals are used only while the
     /// project is the one the list was made for, read before the save (a save moves the documents' revisions).
-    fn start_export_pass_with(&mut self, intent: Option<ExportIntent>) {
+    /// `reviewed`: Review's Export, which writes only what Review showed (Note SQ).
+    fn start_export_pass_with(&mut self, intent: Option<ExportIntent>, reviewed: bool) {
         let overwrite = self.approved_scope(intent.as_ref());
         if self.export.running.is_some() || self.save().is_err() {
             return;
@@ -5163,7 +5221,11 @@ impl AppModel {
             (None, _) => BTreeMap::new(),
         };
         req.overwrite = overwrite;
-        self.reencode_all = false;
+        // `sdc export` presses Review's Export too, over its own plan (Note SQ).
+        if reviewed && self.export_mode.is_none() {
+            req.shown.clone_from(&self.plan_print);
+        }
+        let reencode_all = std::mem::take(&mut self.reencode_all);
         self.nif_export_queued = None;
         let also = self.also_runs();
         self.also_error = None;
@@ -5197,7 +5259,7 @@ impl AppModel {
             failure: false,
         }));
         // R4: the ticks are for this export only.
-        self.review.take();
+        let review = self.review.take();
         self.invalidate_currency();
         self.review_json_cache.take();
         // Note HF9: the textures a partial or excluding run leaves out get no Files row.
@@ -5225,7 +5287,7 @@ impl AppModel {
         // One still waits only when this export was asked for before it.
         self.drop_queued_overwrite(dropped::EXPORT);
         self.old_names_for_export();
-        self.export = export::ExportModel {
+        let export = export::ExportModel {
             primary_keys: self
                 .primary_items()
                 .map(|i| (i.job_key.clone(), None))
@@ -5240,6 +5302,14 @@ impl AppModel {
             run_revision: Some(self.project_revision()),
             ..Default::default()
         };
+        let export = std::mem::replace(&mut self.export, export);
+        self.held_export = req.shown.is_some().then(|| {
+            Box::new(HeldExport {
+                export,
+                review,
+                reencode_all,
+            })
+        });
         self.export.take_in(export::Finishing {
             omissions,
             ..Default::default()
@@ -5844,6 +5914,7 @@ impl AppModel {
         self.skipped_user_presets = view.skipped_user_presets;
         self.plan_skipped = view.skipped.into();
         self.old_names.planned = view.planned;
+        self.plan_print = view.print;
         if let Some(presets) = self.presets.as_mut() {
             presets.follow_folder();
         }

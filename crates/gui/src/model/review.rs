@@ -2282,11 +2282,8 @@ impl AppModel {
             self.queue_continue(how);
             return;
         }
-        // shortcut: a source added on disk, a removed one that had no job, or a user preset edited on disk starts no
-        // plan, so the run's own re-plan can write an output Review did not list, give a listed destination another
-        // job, or fill an approved overwrite from a source added later (Note NW8); no unapproved foreign or
-        // user-edited file is replaced. Upgrade by retaining the landed plan and its Also phase plans and running
-        // those; the smallest guard is the worker's re-plan (worker.rs `spawn_export`).
+        // Note SQ: a source added on disk or a preset edited there starts no plan here; the run compares its own plan
+        // with the shown one.
         let (n, hand_edited) = self.read_sources();
         if (n > 0 || hand_edited) && self.session.is_some() {
             // Note NW8: the plan this starts may change the rows the press was made over.
