@@ -3852,7 +3852,9 @@ impl AppModel {
             self.export.queued = Some(intent);
             return Ok(());
         }
-        self.overwrite_sidecar_rows();
+        if sidecar_rows > 0 {
+            self.overwrite_sidecar_rows()?;
+        }
         if intent.approvals.is_empty() {
             return Ok(());
         }
@@ -3968,12 +3970,13 @@ impl AppModel {
     /// is written leaves the list; one that is refused again keeps its place with the new reason, hash and staged file;
     /// one that met the lock or an error keeps its place as it was (FS-C57). The project's own revision moves with the
     /// write, so the list's is brought along: nothing the user edited changed.
-    fn overwrite_sidecar_rows(&mut self) {
+    fn overwrite_sidecar_rows(&mut self) -> Result<(), String> {
         use crate::sets_doc::SideWrite;
-        let barred = self.export.guard.as_ref().zip(self.sets_doc.as_ref());
-        if barred.is_some_and(|(g, d)| d.sidecar_path().parent().is_some_and(|p| g.ask(p).is_err()))
-        {
-            return;
+        // Note SJ: its own guard: the last export's holds that export's folders and its first answer.
+        let guard = command::check::folder_guard(self, vec![]).zip(self.sets_doc.as_ref());
+        let why = guard.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
+        if let Some(why) = why {
+            return Err(why);
         }
         let rows = std::mem::take(&mut self.export.not_written);
         let mut list = Vec::with_capacity(rows.len());
@@ -4028,6 +4031,7 @@ impl AppModel {
         }
         self.export.replace_not_written(list);
         self.export.revision_at_end = Some(self.project_revision());
+        Ok(())
     }
 
     /// Note LY: Keep on the not-written list: the files stay as they are and the list is cleared, with a note. Note RD:
