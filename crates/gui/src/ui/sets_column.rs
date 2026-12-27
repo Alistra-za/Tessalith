@@ -4911,13 +4911,7 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
     let no_records = model
         .target()
         .filter(|_| !rows.iter().any(|r| matches!(r, TargetPick::Record(_))))
-        .map(|t| {
-            if t.plugins.is_empty() {
-                crate::model::target_mod::RECORDS_NO_PLUGIN
-            } else {
-                crate::model::target_mod::RECORDS_NOT_IN_SCAN
-            }
-        });
+        .map(|t| t.no_records_text());
     let title = if mapped {
         "Change mapping…"
     } else {

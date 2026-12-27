@@ -37,6 +37,21 @@ pub struct TargetMod {
     pub textures: BTreeSet<String>,
     /// One line per file that could not be read; the rest is still listed.
     pub problems: Vec<String>,
+    /// Why the folder itself could not be listed: its plugins are unknown then.
+    pub unread: Option<String>,
+}
+
+impl TargetMod {
+    /// Why the records wanted from this mod are not there.
+    pub fn no_records_text(&self) -> String {
+        if let Some(e) = &self.unread {
+            format!("Records come from the MO2 scan; this folder can't be read: {e}")
+        } else if self.plugins.is_empty() {
+            RECORDS_NO_PLUGIN.into()
+        } else {
+            RECORDS_NOT_IN_SCAN.into()
+        }
+    }
 }
 
 /// One distinct slot-1 path of the target's meshes, with the other slots of the first shape that names it.
@@ -111,6 +126,9 @@ pub fn read(root: &Path) -> TargetMod {
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(e) => {
+                if dir == root {
+                    t.unread = Some(e.to_string());
+                }
                 t.problems.push(format!("{}: {e}", dir.display()));
                 continue;
             }
@@ -452,5 +470,26 @@ impl AppModel {
             .filter(|r| has(&r.slots))
             .count();
         (meshes + records) as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder that can't be read is not said to hold no plugin; one that reads is, whatever one of its meshes does.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_called_one_without_a_plugin() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = read(&d.path().join("gone")).no_records_text();
+        assert!(gone.contains("can't be read"), "{gone}");
+        let meshes = d.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        std::fs::write(meshes.join("broken.nif"), b"not a nif").unwrap();
+        let t = read(d.path());
+        assert!(!t.problems.is_empty(), "premise: the nif is not read");
+        assert_eq!(t.no_records_text(), RECORDS_NO_PLUGIN);
+        std::fs::write(d.path().join("a.esp"), b"").unwrap();
+        assert_eq!(read(d.path()).no_records_text(), RECORDS_NOT_IN_SCAN);
     }
 }
