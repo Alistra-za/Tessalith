@@ -342,6 +342,68 @@ fn duplicate_drops_the_remap_rules_of_the_aliases_it_drops() {
     assert_eq!(pm.status(), &Ok(()));
 }
 
+/// Note SE3: a rule listed as read-only is not changed or removed by Remove of an alias, Duplicate, Reset preset or a
+/// pick on a branch beside it. Catches a rule dropped because its glob names the alias, whatever else it says.
+#[test]
+fn a_read_only_rule_survives_every_button() {
+    let added = format!("{HEAD}\n[[rules]]\nmatch = {{ glob = \"*_FOO.*\", subtypes = [\"diffuse\", \"pbr_albedo\"] }}\noverrides = {{ resize = \"half\" }} # keep this\n");
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), &added);
+    pm.add_alias("foo", "d").unwrap();
+    pm.save().unwrap();
+    pm.remove_alias("foo");
+    let file = pm.save().unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), added);
+
+    let beside = "[[rules]]\nmatch = { glob = \"*_foo.*\", subtypes = [\"diffuse\"] }\noverrides = { mips = { levels = 3 } }\n";
+    let shapes = [
+        "match = { glob = \"*_foo.*\", subtypes = [\"diffuse\", \"pbr_albedo\"] }\noverrides = { resize = \"half\" }",
+        "match = { glob = \"*_foo.*\", subtypes = [\"diffuse\"], set_has = \"n\" }\noverrides = { resize = \"half\" }",
+        "match = { glob = \"*_FOO.*\" }\noverrides = { channels = { swizzle = \"bgr1\" } }",
+        "match = { glob = \"*_foo.*\" }\noverrides = { resize = \"half\" }",
+        "match = { glob = \"*_foo.*\" }\nsubtype = \"envmask\"\noverrides = { channels = { swizzle = \"bgr1\" } }",
+    ];
+    let buttons: [(&str, fn(&mut PresetsModel)); 4] = [
+        ("remove", |pm| pm.remove_alias("foo")),
+        ("duplicate", PresetsModel::duplicate),
+        ("reset", PresetsModel::reset_all),
+        ("pick", |pm| {
+            pm.set_branch_field(Subtype::Diffuse, "foo", "mips.levels", json!(5))
+        }),
+    ];
+    let rules = |text: &str| {
+        let t: toml::Table = toml::from_str(text).unwrap();
+        t.get("rules")
+            .and_then(|r| r.as_array().cloned())
+            .unwrap_or_default()
+    };
+    for shape in shapes {
+        let block = format!("# theirs\n[[rules]]\n{shape}\n");
+        let text = format!("{HEAD}\n[suffix_aliases]\nfoo = \"d\"\n\n{block}\n{beside}");
+        let kept = rules(&block)[0].clone();
+        for (name, button) in buttons {
+            let d = tempfile::tempdir().unwrap();
+            let mut pm = opened(d.path(), &text);
+            assert_eq!(pm.hand_rules().len(), 1, "{shape}");
+            button(&mut pm);
+            let after = pm.toml_text();
+            assert!(rules(&after).contains(&kept), "{name}: {after}");
+            if name != "duplicate" {
+                assert!(after.contains(&block), "{name}: {after}");
+            }
+        }
+    }
+    // The alias's remap in its exact shape (AM10) goes with it.
+    let remap = "[[rules]]\nmatch = { glob = \"*_foo.*\" }\noverrides = { channels = { swizzle = \"bgr1\" } }\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(
+        d.path(),
+        &format!("{HEAD}\n[suffix_aliases]\nfoo = \"d\"\n\n{remap}\n{beside}"),
+    );
+    pm.remove_alias("foo");
+    assert!(rules(&pm.toml_text()).is_empty(), "{}", pm.toml_text());
+}
+
 #[test]
 fn a_save_keeps_the_files_comments_and_order_and_writes_atomically() {
     let d = tempfile::tempdir().unwrap();

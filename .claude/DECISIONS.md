@@ -254,7 +254,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - Every matching rule of a source layers its overrides (preset chain, user config, project config), not first match. One exception: a rule's `color.tag = "n/a"` goes with its HDR format when another kind of format wins (NC9). [T14, AP10, NC9]
 - Duplicate preset ids are refused, naming both sources (`CFG-PRESET-SKIPPED` in the folder, an error from `--preset-file`). [T7]
 - Presets and configs are at schema 1 with no migration steps; newer versions are refused. [T9, FM13]
-- A preset's sub-type settings are the "no suffix" default; a suffix branch is a rule after the others, recognised by shape (a hand-written preset may have several, SE1); remaps live in the branch. [AP1, AP2, AP3, AP6, SE1]
+- A preset's sub-type settings are the "no suffix" default; a suffix branch is a rule after the others, recognised by shape (a hand-written preset may have several, SE1); remaps live in the branch. [AP1, AP2, AP3, AP6, SE1, SE3]
 - The preset creator has two families, PBR / Community Shaders then Vanilla (`family_of`: cs only is PBR / CS, else Vanilla; `complex_grass` placed in PBR / CS by hand); the Target dropdown lists base, cs, vanilla. [AP9, AP12, AZ6]
 - The preset creator edits the preset's TOML table as a draft, validated through the engine loader; broken preset files show in the window; unsaved edits ask first. [AM3, AM4, AM15, AM16]
 - A built-in preset views without an error and offers only Duplicate. [FB6]
@@ -4715,3 +4715,4 @@ The owner approved the plans. The details are agent rulings. Every rule was meas
 
 - **SE1 A branch may have several `[[rules]]` entries, written by hand, and they layer in file order (AP10).** So a setting of the branch lives in the last entry that holds it and can be used: the preset editor reads it there and writes a pick there (to the first entry when none holds it), ↺ takes it out of every entry that holds it (an emptied entry goes, AP), and the row shows what the entries give together. A Format pick writes the format and its tag together into the last entry that holds either, since NC9 takes them for a pair only in one rule; the entries before it stay.
 - **SE2 Save writes a preset file with the line end that most of its lines have, and its byte order mark.** A file of one kind keeps its line ends, a mixed one gets one kind. `toml_edit` writes LF, which the editor's preview shows.
+- **SE3 A rule the preset editor lists as read-only is never changed or removed by a button (amends AP6, AM13).** Removing an alias, and Duplicate for the aliases it drops, take the rules that are that alias's branches and its remap in AM10's exact shape, and no other rule that names its glob.

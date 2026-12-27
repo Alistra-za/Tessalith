@@ -709,9 +709,7 @@ impl PresetsModel {
             .remove("suffix_aliases")
             .and_then(|v| v.as_table().map(|a| a.keys().cloned().collect()))
             .unwrap_or_default();
-        for a in aliases {
-            drop_alias_rules(&mut t, &mut places, &a);
-        }
+        drop_rules(&mut t, &mut places, &self.alias_rules(&aliases));
         self.begin_new_draft(t, opened);
     }
 
@@ -1277,10 +1275,23 @@ impl PresetsModel {
 
     /// Remove an alias and its branch rules (and an AM10 remap rule).
     pub fn remove_alias(&mut self, alias: &str) {
+        let gone = self.alias_rules(&[alias.to_string()]);
         self.edit_rules(|t, places| {
             remove_at(t, &["suffix_aliases", alias]);
-            drop_alias_rules(t, places, alias);
+            drop_rules(t, places, &gone);
         });
+    }
+
+    /// The rules that go with `aliases` (Note SE3): their branches, as [`Self::branch_key`] has them, and their remaps in
+    /// AM10's exact shape. Any other rule is read-only, to Remove and Duplicate too.
+    fn alias_rules(&self, aliases: &[String]) -> Vec<usize> {
+        let goes = |r: &toml::Value, a: &String| {
+            let branch = self.branch_key(r);
+            branch.is_some_and(|(_, s, alias)| alias && s == *a) || is_remap(r, a)
+        };
+        let rules = self.draft_rules().iter().enumerate();
+        let gone = rules.filter(|(_, r)| aliases.iter().any(|a| goes(r, a)));
+        gone.map(|(i, _)| i).collect()
     }
 
     /// What Save writes, without the line end and byte order mark of the preset's file (Note SE2).
@@ -2068,22 +2079,27 @@ fn branch_rule(st_id: &str, suffix: &str, alias: bool) -> toml::Value {
     toml::Value::Table(r)
 }
 
-/// Drop the rules matched only by `alias`'s glob (its branches, and an AM10 remap rule).
-fn drop_alias_rules(t: &mut toml::Table, places: &mut Vec<Option<usize>>, alias: &str) {
-    let glob = remap_glob(alias);
+/// Whether `rule` is `alias`'s remap as AM10 writes it: its glob and a swizzle, nothing else.
+fn is_remap(rule: &toml::Value, alias: &str) -> bool {
+    let only = |v: Option<&toml::Value>, key: &str| {
+        let t = v?.as_table()?;
+        (t.len() == 1).then(|| t.get(key).cloned()).flatten()
+    };
+    let glob = only(rule.get("match"), "glob");
+    let channels = only(rule.get("overrides"), "channels");
+    rule.as_table().is_some_and(|r| r.len() == 2)
+        && glob.is_some_and(|g| g.as_str() == Some(remap_glob(alias).as_str()))
+        && only(channels.as_ref(), "swizzle").is_some()
+}
+
+/// Drop the draft's rules at `gone`, in file order, and their places.
+fn drop_rules(t: &mut toml::Table, places: &mut Vec<Option<usize>>, gone: &[usize]) {
     let Some(rules) = t.get_mut("rules").and_then(toml::Value::as_array_mut) else {
         return;
     };
-    for i in (0..rules.len()).rev() {
-        let m = rules[i].get("match").and_then(toml::Value::as_table);
-        if m.is_some_and(|m| {
-            (m.get("glob").and_then(toml::Value::as_str))
-                .is_some_and(|g| g.eq_ignore_ascii_case(&glob))
-                && m.keys().all(|k| k == "glob" || k == "subtypes")
-        }) {
-            rules.remove(i);
-            places.remove(i);
-        }
+    for &i in gone.iter().rev() {
+        rules.remove(i);
+        places.remove(i);
     }
     if rules.is_empty() {
         t.remove("rules");
