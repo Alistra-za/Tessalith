@@ -298,7 +298,7 @@
 - Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The same holds for a `textures` folder you had in the project that is its saved export or Also folder: with `armor\textures` as the export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The old files stay where they are.
 - Fixed: a right-click on another texture while you had typed a number and not yet entered it, such as **Bake limit**, wrote the number to the texture you clicked.
 - Fixed: a press of Review's **Export** that a field you had just typed in turned into a new plan did nothing and said nothing. A line beside the button now asks you to press again.
-- Fixed: the line that shows where a dragged set will land was also drawn where a drop moves nothing.
+- Fixed: the line that shows where a dragged set will land was also drawn over the set's own place and its own group.
 - Fixed: on a cubemap, **Lens** could be switched on and did nothing.
 - Fixed: after **Heatmap** was switched off, the last picture it was made from stayed in memory until you closed the texture.
 - Fixed: with an **Also export** on, a NIF row in **Review** named the export folder instead of the folder the NIF is written to.

@@ -2625,11 +2625,11 @@ pub fn draw(
                 }
             }
         }
-        // No line for a drop that moves nothing (HS14).
+        // No line over the set's own place or its own group. A later member over a card outside its group keeps the
+        // line, though the set stays (Note RN1).
         let moving = dragged_index.zip(hovered).filter(|&(from, to)| {
             let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
-            reorder_target(Some(ids[from]), Some(to), &ids, &grouped)
-                .is_some_and(|(id, to)| model.reorder_moves(&id, to))
+            reorder_target(Some(ids[from]), Some(to), &ids, &grouped).is_some()
         });
         if let Some((from, to)) = moving {
             if let Some((r, y)) = rects

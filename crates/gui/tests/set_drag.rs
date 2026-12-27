@@ -3505,8 +3505,8 @@ fn a_replaced_share_says_which_own_file_comes_back() {
     );
 }
 
-/// F35: a drop that moves nothing draws no insertion line: a group's first set over its own group, and a later member
-/// dragged out of its group.
+/// F35: no insertion line over the dragged set's own place or its own group. A later member dragged out of its group
+/// keeps the line, though the set stays (RN1).
 #[test]
 fn no_insertion_line_for_a_drop_that_moves_nothing() {
     use sdc_gui::model::set_groups::GroupTarget;
@@ -3517,7 +3517,7 @@ fn no_insertion_line_for_a_drop_that_moves_nothing() {
             .count()
     };
     // The sets put into one group (by position), the dragged one, the one under it, and the lines.
-    for (group, from, to, want) in [(0, 0, 1, 1), (3, 0, 1, 0), (2, 1, 2, 0), (2, 1, 0, 1)] {
+    for (group, from, to, want) in [(0, 0, 1, 1), (3, 0, 1, 0), (2, 1, 2, 1), (2, 1, 0, 1)] {
         let d = tempfile::tempdir().unwrap();
         let mut m = three_cards(d.path());
         let ids: Vec<String> = set_views(&m).into_iter().map(|v| v.id).collect();
