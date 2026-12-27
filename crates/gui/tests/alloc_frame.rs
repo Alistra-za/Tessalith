@@ -1543,8 +1543,8 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
 // 2.6 percent over the measurement so that the old count fails it.
 const REVIEW_JSON_FRAME_CALLS: u64 = 3_400;
 // Measured 2026-12-27: 899435 bytes in each frame; 927567 with a footer list that names every JSON line again. The
-// ceiling sits 1.5 percent over the measurement, so the long list fails it.
-const REVIEW_JSON_FRAME_BYTES: u64 = 913_000;
+// drawn rows hold the temp folder's path (913687 under one about 90 characters longer), so the ceiling sits between.
+const REVIEW_JSON_FRAME_BYTES: u64 = 920_000;
 
 /// H02 through Review itself: five settled frames of Review over 300 skipped PBR sets search the skip list for a recipe
 /// set no time.
