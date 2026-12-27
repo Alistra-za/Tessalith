@@ -2235,13 +2235,17 @@ fn a_masked_inverse_fill_does_not_make_the_box_wait() {
 }
 
 /// L22: a reason of the status line, pressed from the keyboard, waits a frame; a plan that gives the set another key
-/// meanwhile does not lose it. Catches the key read at the press.
+/// meanwhile does not lose it. Catches the key read at the press, and a press that leads nowhere: the plan keeps the set
+/// selected on its own, but only the reason gives the slot's **Assign…** the focus.
 #[test]
 fn a_reason_follows_a_key_that_changes_meanwhile() {
     use engine::codes::{Code, Warning};
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     choose_export(&mut m, d.path().join("one"));
+    m.remove_member("landscape/rock01", "landscape/rock01_normal.png")
+        .unwrap();
+    idle(&mut m);
     let rock = |m: &AppModel| {
         let s = m
             .sets
@@ -2266,6 +2270,17 @@ fn a_reason_follows_a_key_that_changes_meanwhile() {
     h.run_steps(4);
     let now = h.state().resolved_selection();
     assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
+    let focused: Vec<f32> = h
+        .query_all_by_label("Assign…")
+        .filter(|n| n.is_focused())
+        .map(|n| n.rect().top())
+        .collect();
+    let slot = h.get_by_label("Normal (slot 2) thumbnail").rect();
+    assert_eq!(focused.len(), 1, "the slot's Assign…");
+    assert!(
+        (focused[0] - slot.top()).abs() < 4.0,
+        "{focused:?}, {slot:?}"
+    );
 }
 
 /// T76: the red answer to a refused ✕ goes once an act on the set's slots goes through. Catches a line that stays until
