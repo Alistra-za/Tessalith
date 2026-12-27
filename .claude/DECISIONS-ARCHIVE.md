@@ -442,6 +442,10 @@ ARCHIVED (wording before the edit; superseded in part by Note RL, 2026-12-25)
 ARCHIVED (wording before the edit, 2026-12-26)
 - **FM23 The Also export writes no zip, sums file or conversion report; Krita and OpenRaster files are not read (plan task 12, controller rulings).** An Also export writes the PBR, Vanilla and CM folders and nothing beside them. Gone: `[export] zip`, `engine::zip`, `also::report`, `AlsoSummary::{report, zips, zip_failed, report_failed}`, `AlsoSpec::inner_layer_sets`, the Review checkbox "Also write a zip of each folder" with its Blockers row, `AppModel::set_zip_limits`, and the codes `ALSO-ZIP-FAILED` and `ALSO-REPORT-FAILED`. The key and both codes are skipped in a file with a warning (PV1); `zip` needs no choice (PV2). The `start_also` / `finish_also` split and the GUI hand-off stay: `finish_also(run, extra, cancel)` walks each folder that ran and notes every file this run did not write (`NOT_WRITTEN`, CN94; ruling P12), the `extra` files counting as written; an export that a cancel or an engine error stopped, a cancel during the walk included, notes none (PX9). `derive_error` and the skipped-set `SetNote`s (`skipped_sets`) moved from `report.rs` to `also/mod.rs`. The CLI prints `AlsoSummary::notes` and `AlsoSummary::sets` after an Also export as plain lines on stderr, one per note ("not written by this export", "not derived: N maps undecided"), where the GUI lists them in its export notes. The `_sdc/also.json` record is gone with `OwnedFiles`, `OwnedWriteError`, the code `ALSO-OWNED-UNREADABLE` and the Problems row and button **Reset also.json**; an `also.json` a 1.x export left is never read, rewritten or deleted. `.kra` and `.ora` stay discovered as inputs and are `IN-DECODE` with "Krita and OpenRaster files are not read; export the image as PNG" from `load_image`, `load_image_meta` and `image_size`; `engine::archive` and its inflation caps go, and `flate2` is a dev-dependency of the engine (a test fixture). No encoded byte changes, and `identity.json` is untouched.
 
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+
+  - **The feature.** `sdc-gui` has a `test-hooks` feature, off by default; it also turns on the `render3d`, `modscan` and `pgpsim` hooks (Note GJ2). Its own dev-dependency (`sdc-gui = { path = ".", features = ["test-hooks"] }`, the engine's pattern, Note K) turns it on for `cargo test` and `--all-targets`; `cargo build --release` never enables it (resolver 2). `#[doc(hidden)]` is not used in `crates/gui/src`.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -1364,6 +1368,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 - OPEN (NIF team): non-UTF-8 lines decode as Latin-1, so an ANSI en dash or curly quote (0x80-0x9F) in a mod or plugin name becomes a control character; the `shortcut:` in `modscan/src/lib.rs` and `qtini.rs` asks for a Windows-1252 table. [GJ9]
+
+ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
+- Test-only hooks sit behind each crate's `test-hooks` feature (off by default, on through the crate's own dev-dependency, never in release); `sdc-gui`'s also forwards render3d, modscan, pgpsim and encoders-sys `test-hooks`; `engine`'s forwards encoders-sys's, which caps the ISPC path at AVX2; render3d's hooks are `#[doc(hidden)]`. [K, FM27, GJ2, HZ3]
 
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
