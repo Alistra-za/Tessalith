@@ -204,7 +204,7 @@ pub struct NifEdit {
     /// Note GD1: this edit's worklist rows, rebuilt with `blocked` (a new `Arc` only when they change, rule 9.1).
     pub problems: Arc<Vec<NifProblem>>,
     /// Note CS: what a shader type change also did to the flags, until the next change.
-    pub notice: Option<String>,
+    pub notice: Option<(u32, String)>,
     /// The last export's result line, and whether it is an error. While `partial` holds, an op change keeps it: it is
     /// the reason the session stays pending.
     pub export_note: Option<(String, bool)>,
@@ -1796,6 +1796,39 @@ impl NifEdit {
         }
         self.refresh_blocked();
         same
+    }
+
+    /// The shape to select so that a warning on `field` has its widget on screen; None when the selected one has the
+    /// warning already, or no shape does.
+    fn shape_to_show(&self, field: Field) -> Option<u32> {
+        let warned: Vec<u32> = (self.warnings.iter())
+            .chain(&self.op_warnings)
+            .chain(&self.pg_warnings)
+            .filter_map(|w| match w.target {
+                Target::Field { block, field: f } if f == field => Some(block),
+                _ => None,
+            })
+            .collect();
+        let shows = |s: &nif::model::ShapeModel| {
+            let props = [s.shader, s.alpha];
+            let ctrls = [
+                s.shader
+                    .and_then(|b| self.model.lighting.get(&b))
+                    .map(|l| &l.prop.ctrls),
+                s.alpha
+                    .and_then(|b| self.model.alphas.get(&b))
+                    .map(|a| &a.prop.ctrls),
+            ];
+            warned
+                .iter()
+                .any(|b| props.contains(&Some(*b)) || ctrls.iter().flatten().any(|c| c.contains(b)))
+        };
+        if let Selection::Shape(b) = self.selection {
+            if self.model.shape(b).is_some_and(shows) {
+                return None;
+            }
+        }
+        self.model.shapes.iter().find(|s| shows(s)).map(|s| s.block)
     }
 
     pub fn export_block(&self) -> Option<String> {
@@ -5208,6 +5241,9 @@ impl MeshesModel {
     pub fn show_nif_tab(&mut self, path: &str, tab: NifTab, field: Option<Field>) {
         if self.open_nif(path) {
             self.nif_tab = Some((tab, field));
+            if let Some(b) = field.and_then(|f| self.edit.as_ref()?.shape_to_show(f)) {
+                self.select_edit(Selection::Shape(b));
+            }
         }
     }
 

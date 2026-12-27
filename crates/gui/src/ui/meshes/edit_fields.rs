@@ -46,7 +46,7 @@ pub(super) struct Act {
     /// The Preview selector picked free chains or a clip (v2 B7).
     pub playing: Option<crate::model::meshes::nif_edit::Playing>,
     /// Note CS: the line shown after `push` (a shader type change that also fixed a flag).
-    pub notice: Option<String>,
+    pub notice: Option<(u32, String)>,
 }
 
 impl Act {
@@ -467,12 +467,13 @@ pub(super) fn shader_tab(ui: &mut egui::Ui, m: &MeshesModel, e: &NifEdit, act: &
                 notice.push(n);
             }
             if !notice.is_empty() {
-                act.notice = Some(notice.join(" "));
+                act.notice = Some((at.block, notice.join(" ")));
             }
             act.push(ops, None);
         }
     });
-    if let Some(n) = &e.notice {
+    // Only under the shader whose change it tells of.
+    if let Some((_, n)) = e.notice.as_ref().filter(|n| n.0 == at.block) {
         ui.horizontal(|ui| {
             ui.add_space(LABEL_W);
             ui.add(egui::Label::new(n).wrap());

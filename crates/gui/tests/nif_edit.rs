@@ -15552,6 +15552,50 @@ fn a_type_change_off_11_clears_the_mlp_flag_in_the_same_undo_step() {
     assert!(m.undo_edit());
     assert!(ops(m).is_empty(), "type and flag are one undo step");
 }
+/// A worklist fix selects the shape its warning is on, also from Root, and leaves no focus request behind.
+#[test]
+fn a_worklist_fix_selects_the_warned_shape() {
+    use sdc_gui::model::meshes::NifTab;
+    let mut m = direct(scenes::reversed_owners("textures\\a.dds"));
+    let shape = select(&mut m, "A");
+    let e = m.edit.as_ref().unwrap();
+    let shader = e.model.shape(shape).unwrap().shader.unwrap();
+    let base = e.model.lighting[&shader].lighting.slsf1;
+    let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+    m.edit_push(
+        vec![Op::SetBits {
+            at,
+            field: Field::Slsf1,
+            mask: 1 << 21,
+            value: 1 << 21,
+            base,
+        }],
+        None,
+    );
+    m.select_edit(Selection::Root);
+    m.show_nif_tab("meshes/x.nif", NifTab::Shader, Some(Field::Slsf1));
+    assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(shape));
+}
+
+/// The line a shader type change shows stands under that shader only.
+#[test]
+fn a_shader_type_notice_does_not_follow_the_selection() {
+    let mut m = direct(scenes::reversed_owners("textures\\a.dds"));
+    select(&mut m, "A");
+    let mut h = view(m);
+    h.run_steps(2);
+    h.get_by_role_and_label(AkRole::ComboBox, "Shader type")
+        .click();
+    h.run_steps(3);
+    h.get_by_label("Face Tint").click();
+    h.run_steps(3);
+    let notice = "FaceGen detail flag set: the Face Tint shader type needs it.";
+    h.get_by_label(notice);
+    select(h.state_mut(), "B");
+    h.run_steps(3);
+    assert!(h.query_by_label(notice).is_none(), "nothing of B changed");
+}
+
 #[test]
 fn flags_that_need_another_type_are_greyed_with_the_reason() {
     let mut m = direct(typed(0, 0));
