@@ -1932,8 +1932,9 @@ impl ProjectDoc {
         if let Some(t) =
             entry.filter(|t| field.starts_with("mips.") && field_value(*t, field).is_some())
         {
-            name_list(t, "mips");
-            self.places = None;
+            if name_list(t, "mips") {
+                self.places = None;
+            }
         }
         if own {
             self.take_own(&path, 1)
@@ -2635,11 +2636,13 @@ fn named_keys(key: &str, item: &Item) -> Option<&'static [&'static str]> {
 }
 
 /// Writes `t`'s mip setting `key` by name where it is such a list, so that an edit of one setting in it keeps the others:
-/// each keeps its spelling and the text around it, comments included.
-pub(crate) fn name_list(t: &mut dyn TableLike, key: &str) {
-    let Some(item) = t.get_mut(key) else { return };
+/// each keeps its spelling and the text around it, comments included. `true` where it was one.
+pub(crate) fn name_list(t: &mut dyn TableLike, key: &str) -> bool {
+    let Some(item) = t.get_mut(key) else {
+        return false;
+    };
     let (Some(keys), Some(list)) = (named_keys(key, item), item.as_array()) else {
-        return;
+        return false;
     };
     fn text(raw: Option<&RawString>) -> &str {
         raw.and_then(RawString::as_str).unwrap_or_default()
@@ -2661,7 +2664,9 @@ pub(crate) fn name_list(t: &mut dyn TableLike, key: &str) {
     if let Some(Ok(mut v)) = doc.and_then(|mut d| Some(d.remove("v")?.into_value())) {
         *v.decor_mut() = list.decor().clone();
         *item = Item::Value(v);
+        return true;
     }
+    false
 }
 
 fn field_value(entry: &dyn TableLike, field: &str) -> Option<Json> {
