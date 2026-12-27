@@ -734,7 +734,6 @@ fn tree(
     }
 }
 
-/// AM5: the Alpha subheader shows where the base's format keeps an alpha channel.
 fn grid(
     ui: &mut egui::Ui,
     st: Subtype,

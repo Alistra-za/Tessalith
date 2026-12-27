@@ -183,7 +183,7 @@ pub struct Row {
     pub profile: Result<Profile, String>,
     /// `profile` without the draft's own table for the type: what its fields' hints show.
     pub base: Option<Profile>,
-    /// Whether the Alpha rows show: the underlying base format, not a shown BC5, has alpha.
+    /// Whether the Alpha rows show (AM5): the underlying base format, not a shown BC5, has alpha.
     pub alpha: bool,
     /// Note SG: no layer chose a format, so the engine writes BC5 where `profile` holds the built-in BC7
     /// ([`bc5_by_default`]).
