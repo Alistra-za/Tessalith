@@ -5219,7 +5219,14 @@ impl AppModel {
             .unwrap_or_default();
         let tails = if joined { Tails::Skin } else { Tails::Plain };
         let tail = member_tail(&stem, tails, &self.suffix_aliases).to_string(); // e.g. "_roughness"
-        let set_base = set.rsplit('/').next().unwrap_or(set).to_string();
+        let mut set_base = set.rsplit('/').next().unwrap_or(set).to_string();
+        // `steel_b.png` reads as the backlight map of `steel`: a diffuse then keeps its own name (RU1).
+        if tail.is_empty()
+            && !member_tail(&set_base, Tails::Skin, &self.suffix_aliases).is_empty()
+            && mirrored_stem(&set_base) == set_base
+        {
+            set_base = stem.to_string();
+        }
         let dir = src
             .parent()
             .ok_or("the source has no folder")?

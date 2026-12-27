@@ -6832,3 +6832,24 @@ fn a_duplicate_takes_no_name_that_empties_a_renamed_set() {
         ["a/gold-2_detail.png"]
     );
 }
+
+/// `steel_b.png` is read as the backlight map of `steel`, so a diffuse copied into `armor/steel_b` keeps its own name.
+#[test]
+fn a_duplicate_into_a_set_named_like_a_map_stays_a_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["armor/wall.png", "other/iron.png"];
+    let mut m = textures_fixture(d.path(), &files, "");
+    m.rename_set("armor/wall", "armor/steel_b").unwrap();
+    idle(&mut m);
+    accept_drop(
+        &mut m,
+        "other/iron.png",
+        "armor/steel_b",
+        DropChoice::Duplicate,
+    )
+    .unwrap();
+    idle(&mut m);
+    let views = set_views(&m);
+    let got = view(&views, "armor/steel_b").slots.get(&SlotKind::Diffuse);
+    assert_eq!(got.cloned(), own_fill("other/iron-2.png"));
+}
