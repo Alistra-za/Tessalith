@@ -1510,7 +1510,7 @@ fn a_refused_press_keeps_the_unsaved_edits() {
     asked_again(&m, d.path(), "late.dds");
     let saved = std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap();
     assert!(saved.contains("cs-max"), "{saved}");
-    assert!(!m.is_dirty());
+    assert!(!m.save_pending());
 }
 
 /// Note HH4: the set decides what is written, so a packed file whose first map is a shared no-set one is compared.
@@ -1530,7 +1530,11 @@ fn a_recipe_that_starts_with_a_shared_no_set_map_is_compared() {
     idle_long(&mut m);
     export_through(&mut m);
     idle_long(&mut m);
-    let dds = m.output_root().join("c/slab_rmaos.dds");
+    let jobs = m.items.iter().filter_map(|i| i.job.as_ref());
+    let mut outputs = jobs.map(|j| j.output.clone());
+    let dds = outputs
+        .find(|o| o.ends_with("c/slab_rmaos.dds"))
+        .expect("premise: the packed job");
     let before = std::fs::read(&dds).expect("premise: the packed file");
     m.open_review();
     idle_long(&mut m);
@@ -1579,7 +1583,7 @@ fn a_destination_that_is_a_source_is_not_asked_about() {
     let source = textures.join("other/a.dds");
     std::fs::create_dir_all(source.parent().unwrap()).unwrap();
     std::fs::write(&source, b"a source").unwrap();
-    let link = d.path().join("export/textures/g");
+    let link = d.path().join("export").join("textures").join("g");
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
     link_folder(&link, &textures.join("other"));
     let mut m = opened_as_the_app(textures, d.path().join("export"));

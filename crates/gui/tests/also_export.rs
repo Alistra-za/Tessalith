@@ -389,7 +389,7 @@ fn an_also_file_row_reveals_its_file_instead_of_selecting() {
     let revealed = m.also_file(key);
     m.open_review();
     idle_long(&mut m);
-    colour(&m.root.clone().unwrap().join("arm/late.png"), 20);
+    support::colour(&m.root.clone().unwrap().join("arm/late.png"), 20);
     m.export_from_review();
     idle_long(&mut m);
     assert!(
