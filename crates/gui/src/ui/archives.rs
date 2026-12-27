@@ -899,6 +899,15 @@ fn extract_details(ui: &mut egui::Ui, m: &ArchivesModel, cap: f32) {
             return;
         }
     };
+    // The lines above the list scroll with it when a short window cannot hold them and three rows.
+    egui::ScrollArea::vertical()
+        .id_salt("archives-extract-details")
+        .max_height(cap)
+        .auto_shrink([false, true])
+        .show(ui, |ui| extract_report(ui, m, cap));
+}
+
+fn extract_report(ui: &mut egui::Ui, m: &ArchivesModel, cap: f32) {
     if m.extract_gate().is_some() {
         ui.label(OVERWRITE_FIRST);
     }

@@ -7032,6 +7032,21 @@ fn the_table_never_moves() {
     assert!((table_top(&h) - y0).abs() < 0.5, "collapsed again");
 }
 
+/// L183: in a short window the details stay within their share, the lines above the list included.
+#[test]
+fn the_details_keep_their_cap_in_a_short_window() {
+    let fx = Fx::new();
+    let mut h = many_listed(&fx, &fx.dir.path().join("out"), 40);
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 40 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    let open = overlay_rect(&h).expect("the details overlay");
+    let limit = h.ctx.content_rect().height() * 0.4;
+    assert!(open.height() <= limit + 0.5, "{} of {limit}", open.height());
+}
+
 #[test]
 fn a_running_job_shows_a_progress_bar_with_cancel_at_its_end() {
     let fx = Fx::new();
