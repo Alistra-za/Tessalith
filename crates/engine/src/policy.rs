@@ -2458,6 +2458,18 @@ fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
     )
 }
 
+/// Note SD4: `channels.swizzle` makes an alpha that is not all white and `remove` drops it. Stored statistics only.
+fn drops_swizzled_alpha(p: &Profile, a: &Analysis) -> bool {
+    let lane = match alpha_letter(p) {
+        'r' => 0,
+        'g' => 1,
+        'b' => 2,
+        letter => return p.alpha.policy == AlphaPolicy::Remove && letter == '0',
+    };
+    let (min, _, nonfinite) = colour_lane(p, a, lane);
+    p.alpha.policy == AlphaPolicy::Remove && (nonfinite > 0 || crate::analyse::code8(min) != 255)
+}
+
 /// The letter `channels.swizzle` writes to alpha (`ops::swizzle`: a missing one is 0); `a` without a swizzle.
 fn alpha_letter(p: &Profile) -> char {
     match &p.channels.swizzle {
@@ -3210,6 +3222,13 @@ fn check_profile_with(
             );
         }
     }
+    // Note SD4: `written` above reads the source's alpha under `remove`, so the one a swizzle makes is asked about here.
+    if !explicit_remove && st != Subtype::PbrNormal && drops_swizzled_alpha(p, a) {
+        add(
+            LossAlphaSwizzle,
+            "the alpha made by channels.swizzle is not written (alpha is removed)".into(),
+        );
+    }
     // DECISIONS S1: a float source is linear light; Quantise clamps it to [0, 1] and encodes it per color.content.
     // Values outside that range are lost: a warning, never a block.
     if st == Subtype::Cubemap {
@@ -3896,7 +3915,9 @@ fn resolve_unhinted(
     warnings.extend(check_profile_with(
         &profile,
         f,
-        alpha_policy_explicit(ctx, &provenance),
+        // Analysis's own `remove` is a fact about the source, not a choice of the user's (Note SD4).
+        alpha_policy_explicit(ctx, &provenance)
+            && provenance.get("alpha.policy") != Some(&Provenance::Analysis),
         filter_key,
     ));
     if let Inherit::Filled(normal) = inherit {

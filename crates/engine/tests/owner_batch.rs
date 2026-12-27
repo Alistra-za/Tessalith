@@ -303,3 +303,43 @@ fn an_associated_alpha_source_is_written_again_and_no_other() {
         ("straight_rmaos.tif", soft(2)),
     );
 }
+
+/// T35: an alpha that `channels.swizzle` makes is not written when the alpha policy resolves to `remove`, and the
+/// plan says so. No alpha asked for, an all-white one, and an explicit `remove` say nothing.
+#[test]
+fn a_dropped_swizzled_alpha_is_warned_about() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("in");
+    // Red is 255 everywhere, green varies.
+    let p = root.join("textures/a/x_n.png");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    image::RgbImage::from_fn(16, 16, |_, y| image::Rgb([255, y as u8 * 9 + 40, 230]))
+        .save(p)
+        .unwrap();
+    let warned = |sets: &[&str]| {
+        let out = d.path().join("out");
+        let mut req = BatchRequest::new(vec![root.clone()], out, Target::Cs);
+        req.recursive = true;
+        req.accept = engine::policy::AcceptSuggestions::High;
+        req.overrides = sets
+            .iter()
+            .map(|s| engine::overrides::parse_set(s).unwrap())
+            .collect();
+        let plan = plan_req(req);
+        let j = job(&plan, "x_n.png");
+        assert_eq!(j.status, engine::policy::JobStatus::Ready, "{sets:?}");
+        j.warnings
+            .iter()
+            .any(|w| serde_json::to_value(w.code).unwrap() == "LOSS-ALPHA-SWIZZLE")
+    };
+    assert!(warned(&["channels.swizzle=rgb0"]));
+    assert!(warned(&["channels.swizzle=rgbg"]));
+    assert!(!warned(&[]));
+    assert!(!warned(&["channels.swizzle=rgb1"]));
+    assert!(
+        !warned(&["channels.swizzle=rgbr"]),
+        "all white: nothing is lost"
+    );
+    assert!(!warned(&["channels.swizzle=rgb0", "alpha.policy=remove"]));
+    assert!(!warned(&["channels.swizzle=rgb0", "alpha.policy=data"]));
+}
