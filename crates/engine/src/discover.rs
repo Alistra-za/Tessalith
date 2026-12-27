@@ -82,7 +82,7 @@ fn is_textures(c: Component) -> bool {
 /// a sub-folder (a `textures` folder of mod folders, Note BQ8): game paths start there, and `rel` already has it (HQ8).
 /// Note HS4: an `export` strictly inside `root` is ignored in that check, with every folder in it, so its own `textures`
 /// folder (made by the first run) does not flip the output root. So is each folder of `own`
-/// (`BatchRequest::own_exports`).
+/// (`BatchRequest::own_exports`), and a folder that holds nothing but these (Note SK).
 // shortcut: HQ8 is all or nothing (files beside such a nested folder export without `textures`) and looks two levels
 // down only; upgrade to a per-file prefix if such a layout shows up.
 // shortcut: HS4 compares these folders as written, so one reached through a junction or `..` is not recognised;
@@ -112,7 +112,7 @@ pub fn root_prefix(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
         .map(crate::overrides::absolute_or_same)
         .filter(|out| !is_under(&root, out))
         .collect();
-    let ours = |p: &Path| outs.iter().any(|out| is_under(p, out));
+    let ours = |p: &Path| only_ours(p, &outs);
     if dirs(&root)
         .iter()
         .filter(|d| !ours(d))
@@ -135,6 +135,19 @@ pub fn root_prefix(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
         prefix.push(name);
     }
     prefix
+}
+
+/// Whether `dir` is one of `outs` or lies in one, or is a folder on the way to them that holds nothing else.
+fn only_ours(dir: &Path, outs: &[PathBuf]) -> bool {
+    if outs.iter().any(|out| is_under(dir, out)) {
+        return true;
+    }
+    let all_ours = |mut entries: std::fs::ReadDir| {
+        entries.all(|e| {
+            e.is_ok_and(|e| e.file_type().is_ok_and(|t| t.is_dir()) && only_ours(&e.path(), outs))
+        })
+    };
+    outs.iter().any(|out| is_under(out, dir)) && std::fs::read_dir(dir).is_ok_and(all_ours)
 }
 
 /// Note HQ3, HQ5: whether `export` is `root` or an ancestor of it.

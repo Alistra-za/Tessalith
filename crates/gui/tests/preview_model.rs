@@ -1187,6 +1187,9 @@ fn a_shader_pick_leaves_the_a1_route_and_the_open_preview() {
     let job = |m: &AppModel| m.item(NORMAL).unwrap().job.clone().unwrap();
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
+    // Only BC7 takes the weights, and BC5 is the PBR default (Note SG).
+    m.set_field(NORMAL, "format", serde_json::json!("bc7"));
+    settle(&mut m);
     let before = job(&m);
     assert_eq!(
         (before.profile.subtype, before.profile.encoder.effort),

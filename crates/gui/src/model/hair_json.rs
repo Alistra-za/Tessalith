@@ -372,6 +372,12 @@ impl PendingHair {
             .filter_map(|r| Some((r.refusal()?, r.flow.as_ref()?.0.as_path())))
     }
 
+    /// The JSON of each row one is expected of.
+    pub(super) fn rows_due(&self) -> impl Iterator<Item = &Path> {
+        let due = self.rows.iter().filter(|r| r.expected);
+        due.map(|r| r.json.as_path())
+    }
+
     /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
     /// left beside a set that has no flow any more. Not one that another record of the same file (a name that differs only
     /// in case) calls another type with the same bytes: the hash cannot tell which of the two was written last.

@@ -48,7 +48,7 @@ pub(crate) fn dir_link(link: &Path, target: &Path) {
     crate::export_shell::dir_link(&own(link), &own(target));
 }
 
-fn headless(root: &Path, out: Option<&Path>) -> AppModel {
+pub(crate) fn headless(root: &Path, out: Option<&Path>) -> AppModel {
     let mut m = AppModel::new(GuiSettings::default(), None, support::session());
     m.export_mode = Some(ExportMode {
         out: out.map(Path::to_path_buf),
@@ -1385,7 +1385,9 @@ fn a_cancel_in_an_output_reads_no_further_manifest() {
     let (done, all) = read(false);
     let at = all.iter().position(|name| *name == "cup").unwrap();
     assert!(done && all[at..].contains(&"records"), "guard: {all:?}");
-    assert_eq!(read(true), (false, all[..=at].to_vec()), "{all:?}");
+    // The one file's opens and reads end together; no manifest follows them.
+    let end = at + all[at..].iter().take_while(|name| **name == "cup").count();
+    assert_eq!(read(true), (false, all[..end].to_vec()), "{all:?}");
 }
 
 /// With a target mod each folder of a DDS is resolved, which can take long on a share. Catches a token that is asked before

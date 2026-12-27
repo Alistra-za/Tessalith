@@ -53,6 +53,7 @@ fn job(f: &InputFile, subtype: Subtype, status: JobStatus, n: u64) -> ResolvedJo
         flip_green_forced: false,
         bc1_alpha_before_storage: None,
         read_by_non_pbr: false,
+        keeps_blue: false,
         hdr_source: false,
         opaque_alpha: false,
         data_alpha: false,

@@ -8,7 +8,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use vfs::bsa::Bsa;
 use vfs::bsa_write::NameError;
 use vfs::pack::{
-    check_pack_name, default_name, pack, pack_with_hooks, parse_size, parse_size_in, slot,
+    check_pack_name, default_name, pack, pack_with_hooks, parse_size, parse_size_in,
     ArchiveSummary, Fault, Loose, LooseReason, Op, PackError, PackOptions, PackReport, SizeError,
     SizeUnit, Step, TestHooks, BLANK_PLUGIN, DEFAULT_MAX_SIZE,
 };
@@ -263,24 +263,6 @@ fn blank_plugin_bytes() {
     assert!(facts.masters.is_empty());
     assert!(facts.records.is_empty());
     assert!(facts.errors.is_empty(), "{:?}", facts.errors);
-}
-
-#[test]
-fn slots_default_and_keep_main_free() {
-    let s = |i, k| slot("Mod", i, k);
-    let o = |a: &str, p: Option<&str>| (a.to_string(), p.map(str::to_string));
-    assert_eq!(s(0, false), o("Mod - Textures.bsa", None));
-    assert_eq!(s(1, false), o("Mod.bsa", None));
-    assert_eq!(s(2, false), o("Mod1 - Textures.bsa", Some("Mod1.esp")));
-    assert_eq!(s(3, false), o("Mod1.bsa", Some("Mod1.esp")));
-    assert_eq!(s(4, false), o("Mod2 - Textures.bsa", Some("Mod2.esp")));
-    assert_eq!(s(5, false), o("Mod2.bsa", Some("Mod2.esp")));
-    assert_eq!(s(0, true), o("Mod - Textures.bsa", None));
-    assert_eq!(s(1, true), o("Mod1 - Textures.bsa", Some("Mod1.esp")));
-    assert_eq!(s(2, true), o("Mod1.bsa", Some("Mod1.esp")));
-    assert_eq!(s(3, true), o("Mod2 - Textures.bsa", Some("Mod2.esp")));
-    assert_eq!(s(4, true), o("Mod2.bsa", Some("Mod2.esp")));
-    assert_eq!(s(5, true), o("Mod3 - Textures.bsa", Some("Mod3.esp")));
 }
 
 #[test]
@@ -1363,6 +1345,7 @@ fn edit_between_check_and_publish_is_kept() {
             path,
             kept_at: Some(k),
             restored: true,
+            not_back: None,
             written,
         }) => {
             assert_eq!(path, t);
@@ -1394,6 +1377,7 @@ fn edit_between_check_and_publish_is_kept() {
             path,
             kept_at: Some(k),
             restored: true,
+            not_back: None,
             written,
         }) => {
             assert_eq!(path, s);
@@ -2161,6 +2145,7 @@ fn a_stop_says_whether_the_moved_file_went_back() {
             );
         }
         if case == "path taken" {
+            assert!(msg.contains("(the name is already taken)"), "{case}: {msg}");
             assert_eq!(std::fs::read(&t).unwrap(), b"new at T", "{case}");
         }
     }
@@ -2328,6 +2313,7 @@ fn publish_errors_state_each_fact() {
             path: PathBuf::from(r"D:\out\X.esp"),
             kept_at: Some(PathBuf::from(r"D:\out\_sdc\displaced\1-a\X.esp")),
             restored,
+            not_back: None,
             written: vec![],
         }
         .to_string();
@@ -3166,4 +3152,34 @@ fn an_archive_from_3_6_is_replaced_and_an_edited_one_is_kept() {
             assert_eq!(accepted(&fx.record(), T0), [(sha(&now), now.len() as u64)]);
         }
     }
+}
+
+/// Q185: a file Pack moved and cannot put back says why.
+#[test]
+#[cfg(windows)]
+fn a_file_that_cannot_be_put_back_says_why() {
+    let fx = Fx::new();
+    fx.twelve();
+    let opts = fx.opts(CAP1);
+    run(&opts).unwrap();
+    fx.add(r"textures\l\00.dds", &noise(102_400, 100));
+    let sdc = fx.sdc();
+    let edit = move || {
+        let aside = std::fs::read_dir(sdc.join("displaced"))
+            .unwrap()
+            .map(|run| run.unwrap().path().join(T0))
+            .find(|p| p.is_file())
+            .expect("the old archive is aside");
+        std::fs::write(&aside, b"edited").unwrap();
+        // NTFS allows 1024 names for a file, so no link back can be made.
+        for i in 0..1023 {
+            std::fs::hard_link(&aside, aside.with_extension(i.to_string())).unwrap();
+        }
+    };
+    let fault = Fault::Pause(Step::AfterDisplaceTarget(0), Box::new(edit));
+    let error = hooked(&opts, fault).unwrap_err();
+    let text = error.to_string();
+    let want = format!("It was not put back at {} (", fx.dest.join(T0).display());
+    assert!(text.contains(&want), "{text}");
+    assert!(text.contains("os error 1142"), "{text}");
 }

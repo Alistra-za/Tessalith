@@ -55,7 +55,7 @@ fn field_tab(f: Field) -> NifTab {
     }
 }
 
-fn target_tab(t: &Target) -> (NifTab, Option<Field>) {
+pub(super) fn target_tab(t: &Target) -> (NifTab, Option<Field>) {
     match t {
         Target::Field { field, .. } => (field_tab(*field), Some(*field)),
         Target::Slot { .. } => (NifTab::Shader, None),

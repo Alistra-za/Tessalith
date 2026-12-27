@@ -451,6 +451,9 @@ impl SdcApp {
             crate::ui::header::set_archives_view(ctx, true);
             return true;
         }
+        if crate::ui::meshes::ends_typing(ctx, &self.meshes) {
+            return true;
+        }
         if !self.model.request_close() {
             return true;
         }
@@ -524,6 +527,8 @@ impl SdcApp {
 
     /// Note PV: both NIF writers ask this right before they write. A refusal drops the answers given for the NIF.
     fn nif_export_refused(&mut self) -> Option<String> {
+        self.meshes.export_guard =
+            crate::model::command::check::folder_guard(&self.model, Vec::new);
         let why = self.model.write_refused()?;
         match self.model.review.is_some() {
             true => self.meshes.drop_nif_answers(),
@@ -709,6 +714,8 @@ impl eframe::App for SdcApp {
             self.meshes.load_closed_now(false);
             let answered = !self.meshes.approved_nifs(Some(&approvals)).is_empty();
             self.model.nif_overwrite_started(answered);
+            // No project, so no target mod: the last project's guard must not stay.
+            self.meshes.export_guard = None;
             if answered {
                 written.push((self.meshes).export_reviewed_nif_edits(None, Some(&approvals)));
             }

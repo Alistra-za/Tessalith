@@ -616,16 +616,16 @@ pub enum Supply {
 /// The scan database file's (mtime, length) and the scans finished in this session; `None` without a file.
 pub(crate) type Stamp = Option<(Option<SystemTime>, u64, u64)>;
 
-/// `scans` is there because the file alone can miss a scan: while any reader has the database open, SQLite leaves what
-/// the scan wrote in the `-wal` beside it.
+/// A scan checkpoints when it completes, so one made in another window shows in the file. `scans` is there for what that
+/// can't write: a reader in the middle of a read keeps later commits in the `-wal`.
 pub(crate) fn stamp(db: Option<&Path>, scans: u64) -> Stamp {
     let md = std::fs::metadata(db?).ok().filter(|m| m.is_file())?;
     Some((md.modified().ok(), md.len(), scans))
 }
 
 /// The scan reads of the CS PBR section, the statics rule and the badges, for the session. shortcut: read on the UI
-/// thread on demand (card open, a badge, export start); move to a worker if a modlist makes
-/// them slow. Errors are cached like answers (an old-schema database is not re-opened every frame); everything is
+/// thread on demand (card open, a badge, export start), and a new key costs one pass over the scan's texture paths;
+/// move to a worker if a modlist makes them slow. Errors are cached like answers (an old-schema database is not re-opened every frame); everything is
 /// forgotten when the per-frame database stamp (`AppModel::poll`, Note BI4) changes (a new scan, or a running scan's
 /// checkpoint) and on "Refresh scan". Reads in one frame share one open database (Note BM, review M2).
 #[derive(Default)]

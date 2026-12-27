@@ -1883,7 +1883,8 @@ fn format_combo(
         .or(field_lock(model.target, &job.profile, "format")
             .or_else(|| model.row_owns(&i.key).format_off)
             .map(str::to_string));
-    let mut choice = current;
+    // Note SG: picking the shown format stores it, as it may be automatic.
+    let mut picked = None;
     // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
     // leave, up to the painted value. The values are short fixed strings; `truncate` is the floor's answer.
     let key = button_fit_key(ui).with(("slot-format", current, marked));
@@ -1921,7 +1922,7 @@ fn format_combo(
             list.sort_by_key(|x| x.0);
             for (bits, e, label) in list {
                 let st = job.profile.subtype;
-                let b = super::settings_panel::format_button(choice == e, label, bits);
+                let b = super::settings_panel::format_button(current == e, label, bits);
                 match format_option_lock(model.target, st, i.source.as_ref(), alpha, e.0)
                     .or_else(|| {
                         landscape_bc1_lock(job, i.analysis.as_deref(), e.0).map(String::from)
@@ -1933,7 +1934,7 @@ fn format_combo(
                     }
                     None => {
                         if ui.add(b).clicked() {
-                            choice = e;
+                            picked = Some(e);
                         }
                     }
                 }
@@ -1961,8 +1962,8 @@ fn format_combo(
     })
     .response
     .on_disabled_hover_text(lock.unwrap_or_default());
-    if choice != current {
-        acts.push(Act::Format(i.key.clone(), choice.0, choice.1));
+    if let Some((f, t)) = picked {
+        acts.push(Act::Format(i.key.clone(), f, t));
     }
 }
 

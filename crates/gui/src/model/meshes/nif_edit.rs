@@ -6,7 +6,7 @@ use super::pg_entries::{
     candidates, crash_lines, pg_ignore, pg_stock, simulate_shape, PgFile, PGP_ENV_SCALE,
     PG_IGNORED, PG_STOCK_REVERT,
 };
-use super::worklist::{NifProblem, NifTab};
+use super::worklist::{target_tab, NifProblem, NifTab};
 use super::{db_err, texture_sources, MeshesModel, ScanTarget};
 use crate::model::review::ReviewedNif;
 use crate::model::sets::{slot_name, SlotNames};
@@ -204,7 +204,7 @@ pub struct NifEdit {
     /// Note GD1: this edit's worklist rows, rebuilt with `blocked` (a new `Arc` only when they change, rule 9.1).
     pub problems: Arc<Vec<NifProblem>>,
     /// Note CS: what a shader type change also did to the flags, until the next change.
-    pub notice: Option<String>,
+    pub notice: Option<(u32, String)>,
     /// The last export's result line, and whether it is an error. While `partial` holds, an op change keeps it: it is
     /// the reason the session stays pending.
     pub export_note: Option<(String, bool)>,
@@ -1309,6 +1309,8 @@ impl NifEdit {
         if changed {
             doc.source = id; // saved with the next change; the statuses carry the conflicts
         }
+        // The draft remembers its own record, also after a revert, Keep mine or a re-anchor made the two differ.
+        let record_fp = doc.known_record.clone();
         let mut e = NifEdit {
             legacy,
             legacy_fp,
@@ -1325,7 +1327,7 @@ impl NifEdit {
             project: project.map(Path::to_path_buf),
             record_path,
             foreign_record: None,
-            record_fp: None,
+            record_fp,
             record_meta: None,
             export_path,
             edit_mod,
@@ -1475,6 +1477,9 @@ impl NifEdit {
         let path = self.record_path.clone().unwrap_or_default();
         let ours = self.owns_record(&path, &fp, &r);
         self.record_fp = ours.then_some((path, fp));
+        if ours {
+            self.doc.known_record.clone_from(&self.record_fp);
+        }
         self.record_needs_backup = !ours && r.pending();
         self.foreign_record = (!self.record_needs_backup
             && !ours
@@ -1798,6 +1803,41 @@ impl NifEdit {
         same
     }
 
+    /// The shape to select so that the warning of a worklist row (its tab and field) is on screen; None when the
+    /// selected one has it already, or no shape does.
+    // shortcut: a row carries no block, so any two shapes with a warning on the same tab and field get mixed up (the
+    // selected or the first one wins); put the target in `NifProblem` (main-team callers) to tell them apart.
+    fn shape_to_show(&self, tab: NifTab, field: Option<Field>) -> Option<u32> {
+        let warned: Vec<&Target> = (self.warnings.iter())
+            .chain(&self.op_warnings)
+            .chain(&self.pg_warnings)
+            .map(|w| &w.target)
+            .filter(|t| target_tab(t) == (tab, field))
+            .collect();
+        let shows = |s: &nif::model::ShapeModel| {
+            let lit = s.shader.and_then(|b| self.model.lighting.get(&b));
+            let alpha = s.alpha.and_then(|b| self.model.alphas.get(&b));
+            let ctrls = [lit.map(|l| &l.prop.ctrls), alpha.map(|a| &a.prop.ctrls)];
+            let has = |block: u32| {
+                [s.shader, s.alpha].contains(&Some(block))
+                    || ctrls.iter().flatten().any(|c| c.contains(&block))
+            };
+            warned.iter().any(|t| match t {
+                Target::Slot { set, .. } => lit.and_then(|l| l.texture_set) == Some(*set),
+                Target::Extra { block } => (self.model.extras_of(&s.net))
+                    .iter()
+                    .any(|x| x.block == *block),
+                Target::Field { block, .. } | Target::Block { block } => has(*block),
+            })
+        };
+        if let Selection::Shape(b) = self.selection {
+            if self.model.shape(b).is_some_and(shows) {
+                return None;
+            }
+        }
+        self.model.shapes.iter().find(|s| shows(s)).map(|s| s.block)
+    }
+
     pub fn export_block(&self) -> Option<String> {
         // the project switch's block (`switch_failed`) and an export folder's bad record share this field
         if let Some(why) = &self.retarget_error {
@@ -1886,11 +1926,37 @@ impl NifEdit {
     /// the hash of the bytes on disk now. The NIF and its records are published through `engine::publish` (Note LY):
     /// a NIF that is not as read, or changed before its swap, is kept and returned as `Foreign` with the hash seen,
     /// and one gone while an Overwrite answer was given for it is not created (FS-C79), returned as `Foreign` with none.
+    /// Why `guard` refuses one of the folders `write_out` changes. The draft and its recovery files only when the
+    /// draft is to be saved.
+    fn refused_folder(
+        &self,
+        guard: &engine::api::FolderGuard,
+        record: &Path,
+        move_aside: Option<&Path>,
+    ) -> Option<String> {
+        let mut files = vec![self.export_path.as_path(), record];
+        files.extend(move_aside);
+        if self.draft_unsaved() {
+            files.push(&self.draft_path);
+            files.extend(self.draft_backup.as_deref());
+            files.extend(self.draft_removals().map(PathBuf::as_path));
+            if let Some(k) = &self.kept_older {
+                files.extend([k.path.as_path(), k.backup.path.as_path()]);
+            }
+        }
+        let folders: std::collections::BTreeSet<&Path> =
+            files.into_iter().filter_map(Path::parent).collect();
+        // A read-only session has no draft path.
+        let mut named = folders.into_iter().filter(|f| !f.as_os_str().is_empty());
+        named.find_map(|f| guard.ask(f).err())
+    }
+
     fn write_out(
         &mut self,
         overwrite: Option<[u8; 32]>,
         approved: Option<&ReviewedNif>,
         reviewed_backups: &mut HashMap<String, PathBuf>,
+        guard: Option<&engine::api::FolderGuard>,
     ) -> ExportOutcome {
         let Some(record_path) = self.record_path.clone() else {
             return ExportOutcome::Blocked(NO_EXPORT_FOLDER.into());
@@ -1911,6 +1977,10 @@ impl NifEdit {
             return ExportOutcome::Blocked(why);
         }
         let move_aside = reviewed_backups.get(&self.data_path).map(PathBuf::as_path);
+        // Note SJ: every folder this export writes in, moves aside or removes from.
+        if let Some(why) = guard.and_then(|g| self.refused_folder(g, &record_path, move_aside)) {
+            return ExportOutcome::Blocked(why);
+        }
         if approved.is_some_and(|ReviewedNif { paths: files, .. }| {
             !files.contains(&self.export_path)
                 || !files.contains(&record_path)
@@ -2124,6 +2194,7 @@ impl NifEdit {
         // Ruling E6-E: the export counts once its record is saved; until then the state stays (the row pending)
         let record = EditDoc {
             export: export.clone(),
+            known_record: None,
             ..self.doc.clone()
         };
         #[cfg(feature = "test-hooks")]
@@ -2160,6 +2231,7 @@ impl NifEdit {
         self.up_to_date = true;
         self.foreign_record = None;
         self.record_fp = Some((record_path, fp));
+        self.doc.known_record.clone_from(&self.record_fp);
         self.record_meta = self.record_path.as_deref().and_then(file_meta);
         self.cleanup_note = skipped.map(|why| format!("Exported without cleanup: {why}."));
         ExportOutcome::Written {
@@ -3081,6 +3153,7 @@ impl NifEdit {
                 d.export = std::mem::take(&mut self.doc.export);
                 d.source = self.doc.source.clone();
                 d.id.clone_from(&self.doc.id);
+                d.known_record = self.doc.known_record.take();
                 self.doc = d;
             }
             Err(e) => {
@@ -4468,7 +4541,7 @@ impl MeshesModel {
         self.edit_checks();
     }
 
-    /// The Browse list: scanned winning texture paths that contain `filter` (at most `limit`).
+    /// The Browse list: scanned winning texture paths that contain every word of `filter` (at most `limit`).
     pub fn texture_paths(&self, filter: &str, limit: usize) -> Vec<String> {
         self.store
             .as_ref()
@@ -5104,6 +5177,7 @@ impl MeshesModel {
                 skipped.push(format!("{nif}: {NIF_GONE_SINCE}"));
             }
         }
+        let guard = self.export_guard.clone();
         for r in rows {
             if is_refused(&r.path) {
                 continue; // said above
@@ -5140,7 +5214,7 @@ impl MeshesModel {
             let mut backups = std::mem::take(&mut self.move_aside_shown);
             let done = (self.sessions_mut().find(|e| e.data_path == r.path)).map(|e| {
                 let before = is_open.then(|| e.materials());
-                let out = e.write_out(overwrite, approved, &mut backups);
+                let out = e.write_out(overwrite, approved, &mut backups, guard.as_ref());
                 (before, out, e.placement.clone(), e.export_path.clone())
             });
             self.move_aside_shown = backups;
@@ -5166,7 +5240,17 @@ impl MeshesModel {
                         self.messages.push(p.text(&r.mod_name));
                     }
                 }
-                ExportOutcome::Blocked(why) => skipped.push(format!("{}: {why}", r.path)),
+                ExportOutcome::Blocked(why) => {
+                    // The NIF was published and only its record failed: it is written, so its not-written row goes.
+                    let published = self.session(&r.path).is_some_and(|e| {
+                        let now = edit_doc::fingerprint(&export_path).ok().flatten();
+                        e.partial.is_some() && e.partial == now
+                    });
+                    if published {
+                        self.nif_written.push(export_path);
+                    }
+                    skipped.push(format!("{}: {why}", r.path));
+                }
                 // Note LY: the file is listed as not written too, and the list's Overwrite approves its hash
                 refused @ ExportOutcome::Foreign { .. } => {
                     let seen = matches!(
@@ -5208,6 +5292,9 @@ impl MeshesModel {
     pub fn show_nif_tab(&mut self, path: &str, tab: NifTab, field: Option<Field>) {
         if self.open_nif(path) {
             self.nif_tab = Some((tab, field));
+            if let Some(b) = self.edit.as_ref().and_then(|e| e.shape_to_show(tab, field)) {
+                self.select_edit(Selection::Shape(b));
+            }
         }
     }
 

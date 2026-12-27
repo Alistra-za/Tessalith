@@ -815,6 +815,8 @@ fn coverage_fixture(dir: &Path) -> Vec<String> {
         ],
     );
     sets.push("file:**/c/gpick_rmaos.png.channels.grayscale_source=g".into());
+    // Note SG: BC5 is the PBR default; this key pins the weighted BC7 route.
+    sets.push("file:**/landscape/rock_n.png.format=bc7".into());
     sets
 }
 
@@ -1241,6 +1243,8 @@ fn encode_inputs_are_pinned_or_their_type_was_bumped() {
             sets.push(format!("file:**/h/{file}.alpha.policy=blend"));
         }
     }
+    // Note SG: BC5 is the PBR default; `pbr_n.dds` pins the weighted BC7 cell (Note NL6).
+    sets.push("file:**/h/pbr_normal.png.format=bc7".into());
     for (rel, img) in pbr_fixture() {
         put(d.path(), rel, img);
     }
