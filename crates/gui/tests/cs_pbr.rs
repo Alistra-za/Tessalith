@@ -748,3 +748,98 @@ fn the_set_key_is_pgpatchers_match_rule() {
     v.derived_match = None;
     assert_eq!(set_key(&v), None);
 }
+
+/// The CS PBR card of `landscape/rock01` with a texture-set block.
+fn edid_card(m: AppModel) -> egui_kittest::Harness<'static, AppModel> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1200.0, 2400.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| {
+                let views = sdc_gui::model::sets::views(m);
+                let v = views
+                    .iter()
+                    .find(|v| v.id == "landscape/rock01")
+                    .expect("the set");
+                sdc_gui::ui::cs_pbr::card(ui, m, v);
+            },
+            m,
+        );
+    h.run();
+    h
+}
+
+fn edid_box<'a>(h: &'a egui_kittest::Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+    use egui_kittest::kittest::Queryable as _;
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::TextInput, "EDID to add")
+}
+
+fn type_edid(h: &mut egui_kittest::Harness<'static, AppModel>, text: &str) {
+    edid_box(h).click();
+    h.run();
+    edid_box(h).type_text(text);
+    h.run();
+}
+
+fn txst_edids(m: &AppModel) -> Vec<String> {
+    m.cs_block("landscape/rock01", Kind::Txst).unwrap().edids
+}
+
+/// Each EDID button of the card writes the block: the scan's `+`, Add EDID, the exact-case fix and the remove.
+#[test]
+fn the_cards_edid_buttons_write_the_block() {
+    use egui_kittest::kittest::Queryable as _;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    m.add_cs_block("landscape/rock01", Kind::Txst);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.cs_pbr.facts.borrow_mut().insert(
+        set_key(&rock(&m)).unwrap(),
+        Ok(SetFacts {
+            txst_edids: vec!["ScanRock".to_string()],
+            statics: vec![],
+        }),
+    );
+    *m.cs_pbr.records.borrow_mut() = Some(Ok(std::sync::Arc::new(ScanRecords {
+        txst: vec![win("MyRock", None)],
+        mato: vec![],
+    })));
+    let mut h = edid_card(m);
+    h.get_by_label("+ ScanRock").click();
+    h.run();
+    assert_eq!(txst_edids(h.state()), ["ScanRock"]);
+    type_edid(&mut h, "myrock");
+    h.get_by_label("Add EDID").click();
+    h.run();
+    assert_eq!(txst_edids(h.state()), ["ScanRock", "myrock"]);
+    h.get_by_label("Use MyRock").click();
+    h.run();
+    assert_eq!(txst_edids(h.state()), ["ScanRock", "MyRock"]);
+    h.query_all_by_label("\u{d7}").next().unwrap().click();
+    h.run();
+    assert_eq!(txst_edids(h.state()), ["MyRock"]);
+}
+
+/// FN3: with a sets file that cannot be edited the card is off, so Add EDID cannot throw the typed text away.
+#[test]
+fn a_read_only_project_greys_the_card_and_keeps_the_typed_edid() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let d = tempfile::tempdir().unwrap();
+    let m = support::pbr_opened(d.path());
+    let mut h = edid_card(m);
+    type_edid(&mut h, "MyRock");
+    let bad = d.path().join("bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    std::fs::write(bad.join("sdc-project.toml"), "[[sets]\nbroken").unwrap();
+    h.state_mut().sets_doc = Some(SetsDoc::open(&bad));
+    h.run();
+    assert!(h.get_by_label("Add EDID").accesskit_node().is_disabled());
+    h.get_by_label("Add EDID").click();
+    h.run();
+    assert_eq!(
+        edid_box(&h).accesskit_node().value().as_deref(),
+        Some("MyRock")
+    );
+}

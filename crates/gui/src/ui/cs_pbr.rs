@@ -86,6 +86,8 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
     let s = if n == 1 { "" } else { "s" };
     let head = (!card).then(|| egui::RichText::new(format!("{n} record{s}")).weak());
     let title = if card { CARD } else { SECTION };
+    // The model's own check, so the card is never enabled while its edits are dropped.
+    let off = m.sets_read_only_reason();
     super::group::group(
         ui,
         ("cs-pbr", card, v.id.as_str()),
@@ -96,30 +98,34 @@ fn draw(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, card: bool) {
             if ui.small_button("Refresh scan").clicked() {
                 acts.push(Act::Refresh);
             }
-            if card {
-                // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
-                shared(ui, v, Link::of(v, frame.state.mirrors), &mut acts);
-            }
-            for kind in [Kind::Txst, Kind::Mato] {
-                ui.separator();
-                let always = card && kind == Kind::Txst;
-                match v.cs_block(kind) {
-                    None if !always => {
-                        if ui.button(format!("Add {}", kind.label())).clicked() {
-                            acts.push(if card { Act::AddMato } else { Act::Add(kind) });
-                        }
-                    }
-                    b => block(
-                        ui,
-                        m,
-                        v,
-                        frame,
-                        kind,
-                        b.unwrap_or(&CsBlock::default()),
-                        &mut acts,
-                    ),
+            ui.add_enabled_ui(off.is_none(), |ui| {
+                if card {
+                    // Note NA7: unset mapped texture-set fields take the PGPatcher entry's values while the file mirrors it.
+                    shared(ui, v, Link::of(v, frame.state.mirrors), &mut acts);
                 }
-            }
+                for kind in [Kind::Txst, Kind::Mato] {
+                    ui.separator();
+                    let always = card && kind == Kind::Txst;
+                    match v.cs_block(kind) {
+                        None if !always => {
+                            if ui.button(format!("Add {}", kind.label())).clicked() {
+                                acts.push(if card { Act::AddMato } else { Act::Add(kind) });
+                            }
+                        }
+                        b => block(
+                            ui,
+                            m,
+                            v,
+                            frame,
+                            kind,
+                            b.unwrap_or(&CsBlock::default()),
+                            &mut acts,
+                        ),
+                    }
+                }
+            })
+            .response
+            .on_disabled_hover_text(off.as_deref().unwrap_or_default());
         },
     );
     for a in acts {
