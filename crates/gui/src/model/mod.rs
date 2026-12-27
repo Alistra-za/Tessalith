@@ -1234,17 +1234,12 @@ pub struct AppModel {
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
     /// editable load drops it only when its discovery read everything.
     // shortcut: the hash is kept in memory only (owner, Note NP2). Quit, fix the file by hand and relaunch, and the
-    // named recovery, now older than the document, is not offered, and the first Save deletes it unseen; persist the
-    // hash beside the document if users report lost crash edits.
+    // named recovery, now older than the document, is not offered, and the load names it as kept; persist the hash
+    // beside the document if users ask for it back.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
-    /// Note NP1: the documents whose last `apply_recovery` left recoveries unexamined: an editable one whose
-    /// discovery could not read a place one of them may be (`crash_log::Discovery::unread`), and a read-only one, which
-    /// restores nothing. Save and Overwrite leave those documents' recoveries alone, and Review lists no
-    /// removal for them, until the next `apply_recovery` (an open or `reload_documents`) looks again.
-    recovery_unread: std::collections::BTreeSet<PathBuf>,
-    /// Note RS3: a document → the hashes of its recoveries that can't be restored and are still in the index, which could
-    /// not be written. Each load tries them again, and the document stays in `recovery_unread` while one is left.
-    unreleased: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// Note SH3: the recovery files put before the user, as `(path, sha256)`: with those this process wrote, the only
+    /// ones a Save removes.
+    offered_recovery: std::collections::BTreeSet<(PathBuf, String)>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
     /// Bumped by `open_folder`: the UI then drops its Sets column modal and Slot commands (trace-debug #52).
@@ -1916,8 +1911,7 @@ impl AppModel {
             recovery_key: None,
             crash_restore: None,
             held_recovery: Default::default(),
-            recovery_unread: Default::default(),
-            unreleased: Default::default(),
+            offered_recovery: Default::default(),
             drawer_epoch: 0,
             folder_epoch: 0,
             user_config: None,
@@ -7460,8 +7454,7 @@ impl AppModel {
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
-    /// themselves go only when the user saves or takes the restore back, and not on a Save of a document that was
-    /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note NP1).
+    /// themselves go only when the user saves or takes the restore back, and only those (Note SH3).
     /// Export mode neither loads nor deletes one: the window still offers it (Note PX).
     pub fn apply_recovery(&mut self) {
         if self.saves_nothing() {
@@ -7472,7 +7465,6 @@ impl AppModel {
         self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
         self.messages.crash_restore_gone();
-        self.recovery_unread.clear();
         // Each unread path and the document it was looked for; the folder is named once for both documents.
         let mut unread: std::collections::BTreeMap<PathBuf, PathBuf> = Default::default();
         let docs = [
@@ -7492,24 +7484,19 @@ impl AppModel {
                 continue;
             };
             if read_only {
-                // Note NP1: nothing is restored here, and a focus reload that makes the file editable does not look
-                // again, so Save keeps its recoveries until the next load. No warning: the banner names a waiting file.
-                // No hold is recorded here: it must come from the discovery that draws the banner, or a later crash's
-                // file at the same name would not move it (Note NP2).
-                self.recovery_unread.insert(path);
+                // Note NP1: nothing is restored here. No warning: the banner names a waiting file. No hold is recorded
+                // here: it must come from the discovery that draws the banner, or a later crash's file at the same
+                // name would not move it (Note NP2).
                 continue;
             }
             let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
-            let mut unreleased = self.unreleased.remove(&path).unwrap_or_default();
             let mut notes = vec![];
-            unreleased.retain(|sha256| !crash_log::release(&path, sha256, &mut notes));
             let mut missed = first.unread;
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
-            // runs again so the next older one is offered in this load: a Save before the next open removes every indexed
-            // recovery, unseen ones included.
+            // runs again so the next older one is offered in this load.
             while let Some(mut rec) = next.take() {
                 let sets = self.sets_doc.as_ref().filter(|_| i == 1);
                 let (kind, keys) = recovery_kind(sets, &rec, &path, &doc_text);
@@ -7526,16 +7513,15 @@ impl AppModel {
                             _ => crate::sets_doc::unrestorable(&t),
                         };
                         let Some(why) = refused else {
-                            // The toast's Undo discards all of these.
-                            rec.candidates.retain(|(_, s)| !unreleased.contains(s));
+                            // The toast's Undo discards these: the text the user is shown, not the other candidates.
+                            rec.candidates.retain(|(p, _)| *p == rec.chosen);
+                            let shown = (rec.chosen.clone(), rec.chosen_sha256().to_string());
+                            self.offered_recovery.insert(shown);
                             *slot = Some((t, rec));
                             break;
                         };
                         unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
-                        let sha256 = rec.chosen_sha256();
-                        if !crash_log::release(&path, sha256, &mut notes) {
-                            unreleased.insert(sha256.to_string());
-                        }
+                        crash_log::release(&path, rec.chosen_sha256(), &mut notes);
                     }
                     Recovery::Empty => {
                         // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
@@ -7552,40 +7538,27 @@ impl AppModel {
                 missed.extend(again.unread);
                 next = again.found;
             }
-            // Note SH3: what this load could not read must outlive the session, whose Save makes the file newer.
-            if !missed.is_empty() || !unreleased.is_empty() {
-                crash_log::mark_unread(&path);
-            } else if let Some(kept) = crash_log::keep_missed(&path, held.as_deref(), &mut notes) {
-                let doc = path.file_name().unwrap_or_default().to_string_lossy();
-                let why = format!(
-                    "An earlier session could not read every recovery of {doc}, and this one is older than the file"
-                );
-                unrestored.extend(
-                    kept.iter()
-                        .map(|k| crash_log::unrestored_note(&path, k, &why)),
-                );
-            } else {
-                self.recovery_unread.insert(path.clone());
+            // Note SH3: after the loop, which restores at most one.
+            let offered = slot
+                .as_ref()
+                .map(|(_, r)| (r.chosen.as_path(), r.chosen_sha256()));
+            let doc = path.file_name().unwrap_or_default().to_string_lossy();
+            for kept in crash_log::set_aside(&path, offered, &mut notes) {
+                unrestored.push(crash_log::set_aside_note(&doc, &kept));
             }
             for note in notes {
                 self.messages.log(messages::Severity::Warning, note);
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
-            // this session's Save keeps them all and Messages names it.
+            // it is kept and Messages names it.
             let read_all = missed.is_empty();
             for p in missed {
                 unread.entry(p).or_insert_with(|| path.clone());
             }
-            if !read_all || !unreleased.is_empty() {
-                self.recovery_unread.insert(path.clone());
-            }
-            if !unreleased.is_empty() {
-                self.unreleased.insert(path.clone(), unreleased);
-            }
             if read_all {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
-                // not offer it, and the next Save would delete it unseen.
+                // not offer it.
                 self.held_recovery.remove(&path);
             }
         }
@@ -9053,13 +9026,16 @@ impl AppModel {
         Err(SaveError::ReadOnly)
     }
 
-    /// `crash_log::discard_on_save` for the document at `path`, with its notes logged, unless its load left its
-    /// recoveries unexamined (`recovery_unread`, Note NP1).
+    /// Test seam: as `apply_recovery` after it has put the recovery at `at` before the user.
+    #[cfg(feature = "test-hooks")]
+    pub fn offer_recovery(&mut self, at: &Path, sha256: &str) {
+        self.offered_recovery
+            .insert((at.to_path_buf(), sha256.to_string()));
+    }
+
+    /// `crash_log::discard_on_save` for the document at `path`, with its notes logged.
     fn discard_saved_recovery(&mut self, path: &Path) {
-        if self.recovery_unread.contains(path) {
-            return;
-        }
-        for note in crate::crash_log::discard_on_save(path) {
+        for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
             self.messages.log(messages::Severity::Warning, note);
         }
     }

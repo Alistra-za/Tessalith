@@ -3290,6 +3290,9 @@ ARCHIVED (wording before the edit; superseded in part by Note IO, 2026-12-06)
 ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 - **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers the first candidate only. A newest recovery equal to disk with no retired key takes the same loop. Known limits (owner, 2026-12-07): an older recovery that cannot be read during the load (another program holds it) is skipped, and a Save in that session still deletes it with the other indexed recoveries; and if the recovery a read-only document's banner named is removed before the reload, the age exemption goes to the first recovery that reload finds instead.
 
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+- **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers only the recovery its banner named (NP2). A newest recovery equal to disk with no retired key takes the same loop. A load that could not read a recovery keeps Save from cleaning that document's recoveries (NP1).
+
 ## Note NH - BC3 with alpha removed is stored as BC1 (owner, 2026-12-02)
 
 ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
@@ -3344,6 +3347,14 @@ ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
     - Once a Save has written the document, the kept file is older than it, so a later load does not offer it, and a Save in a session that reads it removes it.
+
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+  - The document goes into `AppModel::recovery_unread`, and so does a document that is read-only at the load: it restores nothing, and a focus reload that makes it editable does not look again. Save and Overwrite skip a marked document's recovery cleanup (`discard_saved_recovery`), and Review does not list a removal Save will not make.
+  - The mark resets at the next `apply_recovery`: an open or `reload_documents` (the banner's Reload). The external-change dialog's Reload and the focus reload (`check_sources`) keep it.
+    - Once a Save has written the document, the kept file is older than it, so no later load offers it; the next load that reads everything lets go of it (SH3).
+    - Another window rotating the recoveries during the listing shows as "not found", which is not counted unread, so a Save in that session can remove the rotated file.
+    - A same-session reopen can offer the kept crash text over the saved text, as one Undo step with the restore toast, in two cases: a read-only `sdc.toml` fixed on disk, taken back by the focus check (`check_sources`, which reloads without `apply_recovery`) and saved in that session; and a load that restored the named file but could not read some other recovery path. In both, Save kept the files and the hold (NP2) still exempts the named one from the age test. After the banner's Reload instead, `apply_recovery` restores the named file and clears the hold and the mark, so Save removes the files.
+  - The hold is in memory only (owner 2026-12-09, "Known limit"; `shortcut:` on `held_recovery`). Quit, fix the file by hand and relaunch, and the named recovery is older than the document: it is not offered, and the first Save that writes the document deletes it unseen.
 
 ## Note HT — audit 2026-11-10: one guarded write, per-crate test runs (main team, 2026-11-10)
 
@@ -4164,3 +4175,8 @@ ARCHIVED (wording before the edit; superseded in part by Note KX, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window (test `app_shell::keeping_the_window_brings_back_the_form_the_question_covered`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
+
+## Note RS - Hand-written text in sdc-project.toml (main team, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+- **RS3 `sdc-project.toml` can't be used as a whole when `sets`, `groups` or `pgp_sections` isn't `[[…]]` tables, or `no_set` or `order` isn't a list** (`sets_doc::unusable`). It loads as a file with broken TOML does (P8): read-only, nothing in it is read, and the message says how to write the value. A gate per command would let one half of an edit through, such as the type of a shader pick in `sdc.toml`. A filled inline list of tables (`sets = [{…}]`) is one of these forms. A crash's text with such a value, or one that is no TOML, isn't restored: its file leaves the recovery index, so no **Save** or **Overwrite** of this session or a later one removes it, a warning names the file and the reason, and so does the banner of a read-only document, and the next older recovery is offered (`crash_log::release`). Where the index can't be written, that session keeps the document's recoveries (NP1) and each load tries again to let go of each such file (`AppModel::unreleased`). An empty list has nothing to lose and is replaced; an odd element in a list stays (PV).

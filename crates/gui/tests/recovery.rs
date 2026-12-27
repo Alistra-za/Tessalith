@@ -1031,7 +1031,7 @@ fn a_recovery_held_during_the_load_is_named_in_messages() {
 }
 
 /// Note SH3: the list is held for a whole session, whose Save makes the sets file newer than the recovery, so no later
-/// load offers it. A later session's Save must still leave it. Catches a "not read" kept in memory alone.
+/// load offers it. No Save may remove it, and the load that finds it says once that it is kept.
 #[cfg(windows)]
 #[test]
 fn a_recovery_a_session_could_not_load_survives_a_later_sessions_save() {
@@ -1066,9 +1066,146 @@ fn a_recovery_a_session_could_not_load_survives_a_later_sessions_save() {
         let told = said.iter().any(|w| w.contains(name));
         assert_eq!(told, session == 2, "{said:?}");
     }
-    let mark = PathBuf::from(format!("{}.recovery.unread", file.display()));
-    assert!(!mark.exists(), "the mark goes once the file is the user's");
 }
+/// Every file of `file`'s recovery: the recoveries, their backups and the index.
+fn recovery_files(file: &Path) -> Vec<String> {
+    let start = format!("{}.recovery", file.file_name().unwrap().to_str().unwrap());
+    let mut names: Vec<String> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(&start))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The one file beside `file` that holds `text`.
+fn file_holding(file: &Path, text: &str) -> PathBuf {
+    let found: Vec<PathBuf> = std::fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p != file && std::fs::read(p).is_ok_and(|b| b == text.as_bytes()))
+        .collect();
+    let [one] = found.as_slice() else {
+        panic!("one file holds {text:?}: {found:?}");
+    };
+    one.clone()
+}
+
+/// Note SH3: two windows of one folder. A recovery that appeared after a window's open is not its to remove; the
+/// window that restored it removes it. Catches a Save that collects every indexed recovery.
+#[test]
+fn a_save_leaves_a_recovery_that_appeared_after_the_open() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    let mut first = open(root.clone());
+    let rec = crash(&file, CRASHED);
+    let mut second = open(root);
+    assert_eq!(text(&second), CRASHED, "premise: the second restores it");
+    first.set_target(engine::config::Target::Cs);
+    first.save().unwrap();
+    assert_eq!(
+        std::fs::read(&rec).ok().as_deref(),
+        Some(CRASHED.as_bytes())
+    );
+    second.resolve_external_change(DocKind::SdcToml, true);
+    assert!(!rec.exists(), "the window that showed it removes it");
+}
+
+/// Note SH3: where the index can't be rewritten at the open, a recovery that was not shown stays, and the next open
+/// says it again. Neither a Save nor the toast's Undo removes it while its record is still there.
+#[cfg(windows)]
+#[test]
+fn an_index_that_cannot_be_written_keeps_the_recovery_and_warns_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FIRST: &str = "target = \"vanilla\"\n# first crash\n";
+    for undo in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let file = root.join("sdc.toml");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        age(&file, 86_400);
+        crash(&file, FIRST);
+        crash(&file, CRASHED);
+        let first = file_holding(&file, FIRST);
+        let name = first.file_name().unwrap().to_str().unwrap().to_string();
+        let index = PathBuf::from(format!("{}.recovery.index.json", file.display()));
+        // Readers only: it can't be replaced.
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&index)
+            .unwrap();
+        let mut m = open(root.clone());
+        assert!(warnings(&m).iter().any(|w| w.contains(&name)), "{name}");
+        if undo {
+            m.undo_crash_restore();
+        } else {
+            m.save().unwrap();
+        }
+        drop(held);
+        drop(m);
+        let m = open(root);
+        assert!(warnings(&m).iter().any(|w| w.contains(&name)), "again");
+        assert_eq!(
+            std::fs::read(&first).ok().as_deref(),
+            Some(FIRST.as_bytes())
+        );
+    }
+}
+/// Note SH3: of two newer recoveries one is put before the user. Neither the Save nor the toast's Undo removes the
+/// other, and the load names it.
+#[test]
+fn only_the_recovery_that_was_shown_is_removed() {
+    const FIRST: &str = "target = \"vanilla\"\n# first crash\n";
+    for undo in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let file = root.join("sdc.toml");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        age(&file, 86_400);
+        crash(&file, FIRST);
+        let rec = crash(&file, CRASHED);
+        let first = file_holding(&file, FIRST);
+        let mut m = open(root.clone());
+        assert_eq!(text(&m), CRASHED, "premise: the newest is restored");
+        let name = first.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(warnings(&m).iter().any(|w| w.contains(&name)), "{name}");
+        if undo {
+            m.undo_crash_restore();
+        } else {
+            m.save().unwrap();
+        }
+        assert!(!rec.exists(), "undo {undo}: the shown one goes");
+        assert_eq!(
+            std::fs::read(&first).ok().as_deref(),
+            Some(FIRST.as_bytes())
+        );
+        drop(m);
+        let m = open(root);
+        assert!(!warnings(&m).iter().any(|w| w.contains(&name)), "said once");
+    }
+}
+
+/// Note SH3: a recovery with the document's own text goes silently, so a crash, a restore and a Save leave nothing.
+#[test]
+fn a_crash_restore_and_save_leave_no_recovery_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    crash(&file, ORIGINAL);
+    crash(&file, CRASHED);
+    let mut m = open(root);
+    assert_eq!(warnings(&m), Vec::<String>::new());
+    m.save().unwrap();
+    assert_eq!(recovery_files(&file), Vec::<String>::new());
+}
+
 /// Catches an index the load could not read being named as a recovery file, or not at all: the sets index is held
 /// during the load, Messages names it with the index wording, and a Save keeps the recovery it records.
 #[cfg(windows)]

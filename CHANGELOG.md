@@ -270,7 +270,7 @@
 - Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
 - Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
 - Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
-- Fixed: after a crash, when another program had locked the list of recovery files, a Save in a later session could delete unsaved edits that Tessalith had never loaded. They now stay on disk and Messages names the file.
+- Fixed: after a crash, a Save could delete unsaved edits that Tessalith had never shown you. It now removes only the recovery files it restored; others stay on disk and Messages names them.
 - Fixed: when `sdc.toml` was changed outside Tessalith and read again during an export, **Overwrite** could still replace a hand-edited JSON with text made from the old settings. The file is now kept and listed.
 - Fixed: when the graphics device was lost during an export, Pack or an Archives job, the restarted app did not say that the job was cut.
 

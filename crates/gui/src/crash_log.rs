@@ -1,4 +1,5 @@
 //! Panic log: `tessalith.exe` has no console (`windows_subsystem = "windows"`), so a panic message would be lost.
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -380,6 +381,7 @@ fn write_all(files: &[(PathBuf, String)]) -> Vec<String> {
 /// between a move and the index update loses nothing (FS-C108).
 pub fn write_recovery_one(file: &Path, text: &str) -> Option<(PathBuf, String)> {
     let (kept, notes) = write_recovery_at(file, text, now_secs());
+
     for note in &notes {
         log_line(note);
     }
@@ -868,80 +870,62 @@ pub fn release(file: &Path, sha256: &str, notes: &mut Vec<String>) -> bool {
     index.saved == index.ops.len()
 }
 
-/// `sdc.toml` → `sdc.toml.recovery.unread`: some load could not read every recovery of the document (Note SH3).
-fn unread_mark(file: &Path) -> PathBuf {
-    suffixed(&recovery_path(file), ".unread")
-}
-
-const UNREAD_MARK: &[u8] = b"Tessalith could not read every crash recovery of this file.\n";
-
-/// Leaves the mark, for [`keep_missed`] in a later session. A file of its own: the index may be what can't be read.
-pub fn mark_unread(file: &Path) {
-    if let Err(e) = engine::publish::publish_new(&unread_mark(file), UNREAD_MARK) {
-        log_line(&e.to_string());
-    }
-}
-
-/// For a load that read everything. Under a mark, each recorded recovery this load can't offer (not newer than the
-/// document, and not `held`) may be the one nobody saw: its record is dropped, so no Save removes it, and the mark
-/// goes. Returns those files, or `None` when that could not be done and the mark stays.
-pub fn keep_missed(
+/// Note SH3: after a load. `offered` is the recovery put before the user. Each other recorded one is removed when its
+/// text is the document's or the offered one's; else it is the user's from now on: its record is dropped and it is
+/// returned, to be named. One that can't be read keeps its record.
+pub fn set_aside(
     file: &Path,
-    held: Option<&str>,
+    offered: Option<(&Path, &str)>,
     notes: &mut Vec<String>,
-) -> Option<Vec<PathBuf>> {
-    let mark = unread_mark(file);
-    if std::fs::symlink_metadata(&mark).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-        return Some(vec![]);
-    }
-    let mut index = Indexed::load(file)?;
-    let doc_time = modified(file);
-    let (all, unread) = candidates(file, &index.index);
-    if !unread.is_empty() {
-        return None;
-    }
-    let (offered, missed): (Vec<_>, Vec<_>) =
-        all.into_iter().partition(|c| offers(c, held, doc_time));
+) -> Vec<PathBuf> {
+    use engine::publish::Removed;
+    let Some(mut index) = Indexed::load(file) else {
+        return vec![];
+    };
+    let doc = std::fs::read(file)
+        .ok()
+        .map(|b| engine::publish::sha256_hex(&b));
     let mut kept = vec![];
-    // The record is the text's: one that a file still offered shares stays.
-    for c in missed {
-        if !offered.iter().any(|o| o.sha256 == c.sha256) {
+    for c in candidates(file, &index.index).0 {
+        if offered.is_some_and(|(p, _)| *p == c.path) {
+            continue;
+        }
+        // The record is the text's, so one the offered file shares stays.
+        let shared = offered.is_some_and(|(_, s)| s == c.sha256);
+        if !shared && doc.as_deref() != Some(c.sha256.as_str()) {
             index.record(Op::Drop(c.sha256));
             kept.push(c.path);
+            continue;
+        }
+        match engine::publish::remove_if(&c.path, &c.sha256) {
+            Ok(Removed::Removed | Removed::Absent) => {}
+            Ok(Removed::Different) => kept.push(c.path),
+            Ok(Removed::KeptAs(at)) => kept.push(at),
+            Ok(Removed::Unreadable { .. }) | Err(_) => continue,
+        }
+        if !shared {
+            index.record(Op::Drop(c.sha256));
         }
     }
     notes.extend(index.save(file));
-    if index.saved != index.ops.len() {
-        return None;
-    }
-    // A file of another program at this name is left, and keeps the older recoveries for good.
-    let _ = engine::publish::remove_if(&mark, &engine::publish::sha256_hex(UNREAD_MARK));
-    Some(kept)
+    kept
 }
-
-fn modified(file: &Path) -> Option<std::time::SystemTime> {
-    std::fs::metadata(file).and_then(|m| m.modified()).ok()
-}
-
-/// Whether discovery offers `c`: newer than the document (or the document is gone), or the one a banner named.
-fn offers(c: &Candidate, held: Option<&str>, doc_time: Option<std::time::SystemTime>) -> bool {
-    held == Some(c.sha256.as_str()) || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d))
-}
-
-/// What [`discard_on_save`] removes: every candidate of `file`, whatever its age.
-fn saved_candidates(file: &Path) -> Vec<(PathBuf, String)> {
+/// What [`discard_on_save`] removes (Note SH3): the recoveries `offered` to the user, each by its path and hash.
+/// Never by age, and never because the index lists it. A recovery this process writes is written as it ends.
+fn saved_candidates(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     Indexed::load(file).map_or_else(Vec::new, |i| {
         candidates(file, &i.index)
             .0
             .into_iter()
             .map(|c| (c.path, c.sha256))
+            .filter(|c| offered.contains(c))
             .collect()
     })
 }
 
-/// A saved document's recovery files are stale: [`discard_recovery`] every candidate, whatever its age.
-pub fn discard_on_save(file: &Path) -> Vec<String> {
-    let found = saved_candidates(file);
+/// A saved document's recovery files that the user has seen are stale: [`discard_recovery`] each.
+pub fn discard_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<String> {
+    let found = saved_candidates(file, offered);
     if found.is_empty() {
         return vec![];
     }
@@ -949,10 +933,9 @@ pub fn discard_on_save(file: &Path) -> Vec<String> {
 }
 
 /// Whether [`discard_on_save`] has anything to remove for `file` (Review lists the document then, FS-C95).
-pub fn removed_on_save(file: &Path) -> bool {
-    !saved_candidates(file).is_empty()
+pub fn removed_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> bool {
+    !saved_candidates(file, offered).is_empty()
 }
-
 fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
     use engine::publish::Removed;
     let mut notes = vec![];
@@ -1080,12 +1063,15 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
             unread: vec![],
         };
     }
-    let doc_time = modified(file);
+    let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let (all, unread) = candidates(file, &index.index);
     let mut found: Vec<Candidate> = all
         .into_iter()
         .filter(|c| !skip.contains(&c.path))
-        .filter(|c| offers(c, held, doc_time))
+        .filter(|c| {
+            held == Some(c.sha256.as_str())
+                || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d))
+        })
         .collect();
     found.sort_by_key(|c| std::cmp::Reverse((c.modified, c.order)));
     // The text is the bytes hashed and matched, read once.
@@ -1157,6 +1143,14 @@ pub fn unread_note(file: &Path, unread: &Path) -> String {
     }
 }
 
+/// Note SH3: a recovery the load did not put before the user, and will not touch again.
+pub fn set_aside_note(doc: &str, kept: &Path) -> String {
+    format!(
+        "{} holds other unsaved edits of {doc} from a crash. Tessalith keeps the file: copy what you need from it by \
+         hand.",
+        name_of(kept)
+    )
+}
 /// The Messages warning and the banner line for `kept`, a recovery of the document `file` that can't be restored for the
 /// reason `why` (a sentence without its full stop). As in [`unread_note`], no `:` before the name.
 pub fn unrestored_note(file: &Path, kept: &Path, why: &str) -> String {
@@ -1335,6 +1329,13 @@ mod tests {
 
     /// Note FB5: only a newer, non-empty, different recovery file is restored; an empty or equal one is deleted
     /// (Review Focus 2); an older one is left alone. Each case has its own folder, so earlier texts are not found.
+    /// Every indexed recovery of `doc`, as though each had been shown.
+    fn every(doc: &Path) -> BTreeSet<(PathBuf, String)> {
+        let index = Indexed::load(doc).map(|i| i.index).unwrap_or_default();
+        let all = candidates(doc, &index).0.into_iter();
+        all.map(|c| (c.path, c.sha256)).collect()
+    }
+
     #[test]
     fn recovery_text_sorts_files_into_pending_empty_and_none() {
         let case = |rec: &str| {
@@ -1578,8 +1579,8 @@ mod tests {
         assert_eq!(at, sibling(&doc, ".recovery.new-1"));
         std::fs::write(&at, "edited\n").unwrap();
         assert_eq!(found(&doc), None, "its bytes match no record");
-        assert!(!removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(!removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "edited\n");
         assert_eq!(std::fs::read_to_string(&rec).unwrap(), "theirs\n");
     }
@@ -1659,7 +1660,7 @@ mod tests {
         let rec = recovery_path(&doc);
         write_recovery_one(&doc, "crash\n").unwrap();
         let f = found(&doc).expect("found");
-        discard_on_save(&doc);
+        discard_on_save(&doc, &every(&doc));
         assert!(!rec.exists() && !index_path(&doc).exists(), "precondition");
         std::fs::write(&rec, "crash\n").unwrap();
         discard_recovery(&f);
@@ -1894,11 +1895,14 @@ mod tests {
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
         assert_eq!(found(&doc).map(|f| f.chosen), Some(at.clone()));
-        assert!(removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert!(!at.exists());
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
-        assert!(!removed_on_save(&doc), "nothing left to remove");
+        assert!(
+            !removed_on_save(&doc, &every(&doc)),
+            "nothing left to remove"
+        );
     }
 
     /// Catches a look through the link: a file symlink at an indexed `.recovery` whose target holds the recorded text
@@ -1924,8 +1928,8 @@ mod tests {
         }
         made.unwrap();
         assert_eq!(found(&doc), None);
-        assert!(!removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(!removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert!(std::fs::symlink_metadata(&rec)
             .unwrap()
             .file_type()
@@ -1962,8 +1966,8 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         junction(&rec, &target);
         assert_eq!(found(&doc), None);
-        assert!(!removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(!removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
     }
 
