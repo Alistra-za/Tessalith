@@ -238,6 +238,8 @@ mod nif_collision;
 mod nif_convert;
 #[path = "../nif_npz.rs"]
 mod nif_npz;
+#[path = "../nif_run.rs"]
+mod nif_run;
 #[path = "../nif_sources.rs"]
 mod nif_sources;
 #[path = "../no_codes.rs"]

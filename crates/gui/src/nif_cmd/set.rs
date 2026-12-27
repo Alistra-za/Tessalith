@@ -6,7 +6,7 @@ use super::files::{collect, one as one_file, Input};
 use super::out::{kept, no_clash, real_output, usage, write};
 use super::rows::{BlockRow, Done, Finding, Row, SetRequest, SetState, Usage, WriteTo};
 use super::sources::Sources;
-use super::{guarded, nodes, read, Tally};
+use super::{guarded, means, nodes, read, Tally};
 use engine::api::CancelToken;
 use nif::edit::assign::{self, Assignment, Lacks, Step, What};
 use nif::edit::validate::{validate, Level};
@@ -234,11 +234,7 @@ fn chosen(b: &[u8], source: &NifModel, req: &SetRequest) -> Result<Vec<u32>, Str
     }
     let mut out = vec![];
     for (kind, names, all) in [("shape", &req.shapes, shapes), ("node", &req.nodes, nodes)] {
-        let all: Vec<Object> = all
-            .into_iter()
-            .filter(|x| x.1.as_deref() != Some(""))
-            .collect();
-        let has = |x: &Object, n: &String| x.1.as_ref() == Some(n);
+        let has = |x: &Object, n: &String| means(n, x.1.as_deref(), x.0);
         if let Some(n) = names.iter().find(|n| !all.iter().any(|x| has(x, n))) {
             return Err(format!("no {kind} is named {n}"));
         }

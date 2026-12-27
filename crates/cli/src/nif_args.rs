@@ -17,7 +17,7 @@ pub struct NifArgs {
 pub enum NifCmd {
     /// Show what a mesh holds: shapes, shaders, flags, textures, nodes, extra data and clips.
     ///
-    /// Every `name=value` line can be given to `sdc nif set`.
+    /// Give `sdc nif set` its `name=value` lines.
     Info {
         #[command(flatten)]
         files: Files,
@@ -35,13 +35,16 @@ pub enum NifCmd {
     },
     /// Say in which blocks and fields two meshes differ.
     Diff {
+        /// The .nif it was.
         old: PathBuf,
+        /// The .nif it is now.
         new: PathBuf,
         #[command(flatten)]
         common: Common,
     },
     /// Print every field of every block, collision and animation included.
     Dump {
+        /// A .nif file.
         file: PathBuf,
         /// Only the block of this number.
         #[arg(long)]
@@ -81,6 +84,7 @@ pub enum NifCmd {
     },
     /// Delete a block and all that only it used.
     Remove {
+        /// A .nif file. It stays as it is.
         file: PathBuf,
         /// Its number in `sdc nif info` or `dump`.
         #[arg(long)]
@@ -92,7 +96,9 @@ pub enum NifCmd {
     },
     /// Copy a block of one mesh, with all it uses, into another.
     Copy {
+        /// The .nif that has the block.
         from: PathBuf,
+        /// The .nif that gets it. It stays as it is; the new file has its name.
         into: PathBuf,
         /// Its number in `from`.
         #[arg(long)]
@@ -112,16 +118,20 @@ pub enum NifCmd {
         /// BSFadeNode for buildings and clutter, NiNode for armour and hair.
         #[arg(long, default_value = "BSFadeNode")]
         root: String,
+        /// The name of the root.
         #[arg(long)]
         name: String,
         #[command(flatten)]
-        to: To,
-        #[command(flatten)]
-        common: Common,
+        to: ToNew,
+        /// Write a JSON line for each file to stdout, and the result as the last line.
+        #[arg(long)]
+        json: bool,
     },
     /// Add a node, for example as the hinge of a door. What it holds stays where it is.
     Node {
+        /// A .nif file. It stays as it is.
         file: PathBuf,
+        /// The name of the new node.
         #[arg(long)]
         name: String,
         /// The node above it, by name or # and its number (default: the root).
@@ -143,7 +153,9 @@ pub enum NifCmd {
     },
     /// Put children of a node first, in the order given. A switch node shows them by their place.
     Order {
+        /// A .nif file. It stays as it is.
         file: PathBuf,
+        /// By name or # and their numbers.
         #[arg(required = true)]
         children: Vec<String>,
         /// The node, by name or # and its number (default: the root).
@@ -181,7 +193,7 @@ impl From<Files> for Inputs {
     }
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct Common {
     /// A folder like the game's Data folder to look in, its loose files only; may be given more than once, the first
     /// wins. For archives use --mo2.
@@ -267,12 +279,12 @@ pub struct SetArgs {
     #[arg(required = true, value_name = "FILE or NAME=VALUE")]
     pub args: Vec<String>,
     /// Take the folders below a folder too.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["npz", "clips", "block"])]
     pub recursive: bool,
-    /// Only shapes of this name; may be given more than once.
+    /// Only shapes of this name, or # and a number; may be given more than once.
     #[arg(long, value_name = "NAME")]
     pub shape: Vec<String>,
-    /// Nodes of this name; may be given more than once.
+    /// Nodes of this name, or # and a number; may be given more than once.
     #[arg(long, value_name = "NAME")]
     pub node: Vec<String>,
     /// One block of one file: the names are then those of `sdc nif dump`.
@@ -305,7 +317,7 @@ pub struct RenderArgs {
     /// three-quarter, front, back, left, right, or <name>=<yaw>,<pitch>,<zoom>; may be given more than once.
     #[arg(long, value_name = "VIEW")]
     pub view: Vec<String>,
-    /// The shape that fills the picture.
+    /// The shape that fills the picture, by name or # and its number.
     #[arg(long, value_name = "SHAPE")]
     pub look_at: Option<String>,
     /// All files are one model, for example a body and its armour.
@@ -367,6 +379,7 @@ pub struct RenderArgs {
 
 #[derive(Args)]
 pub struct CollisionArgs {
+    /// A .nif file. It stays as it is.
     pub file: PathBuf,
     /// The node, by name or # and its number (default: the root).
     #[arg(long, default_value = "", hide_default_value = true)]
@@ -377,10 +390,13 @@ pub struct CollisionArgs {
     /// A box around a shape. This and the next three may be given more than once.
     #[arg(long = "box", value_name = "SHAPE")]
     pub boxes: Vec<String>,
+    /// A sphere around a shape.
     #[arg(long, value_name = "SHAPE")]
     pub sphere: Vec<String>,
+    /// A capsule around a shape: a rod with round ends.
     #[arg(long, value_name = "SHAPE")]
     pub capsule: Vec<String>,
+    /// The convex form around a shape.
     #[arg(long, value_name = "SHAPE")]
     pub hull: Vec<String>,
     /// The triangles of a shape themselves, for what never moves by physics.
@@ -497,8 +513,15 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
             root: kind,
             name,
             to,
-            common,
-        } => (NifCommand::New { file, kind, name }, to.into(), common),
+            json,
+        } => {
+            // It reads no mesh, so it has nothing to look for.
+            let common = Common {
+                json,
+                ..Common::default()
+            };
+            (NifCommand::New { file, kind, name }, to.into(), common)
+        }
         NifCmd::Node {
             file,
             name,
@@ -580,8 +603,11 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
 
 /// Files and values stand together, as in `sdc nif set a.nif glossiness=30`.
 fn set(a: &SetArgs) -> Result<NifCommand, String> {
-    // A file may have a `=` in its name.
-    let value = |s: &&String| s.contains('=') && !Path::new(s.as_str()).exists();
+    // A file may have a `=` in its name. No field has a folder in its own.
+    let value = |s: &&String| {
+        let name = s.split_once('=').map(|v| v.0);
+        name.is_some_and(|n| !n.contains(['\\', '/'])) && !Path::new(s.as_str()).exists()
+    };
     let (values, files): (Vec<_>, Vec<_>) = a.args.iter().partition(value);
     let inputs: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
     if inputs.is_empty() {

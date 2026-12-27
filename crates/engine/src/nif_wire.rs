@@ -441,6 +441,7 @@ pub struct Named {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtraInfo {
+    pub block: u32,
     pub kind: String,
     pub name: String,
     /// None for a type whose content isn't read.

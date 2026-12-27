@@ -319,6 +319,12 @@ fn one_shape_can_fill_the_picture() {
     let near = blue(&req);
     println!("blue pixels: whole model {whole}, looked at {near}");
     assert!(whole > 0 && near > 2 * whole);
+    let b = std::fs::read(&input[0]).unwrap();
+    let shapes = nif::model::read_model(&b).unwrap().shapes;
+    let named = |s: &&nif::model::ShapeModel| s.name.as_deref() == Some("cylinder_2");
+    let block = shapes.iter().find(named).unwrap().block;
+    req.look_at = Some(format!("#{block}"));
+    assert_eq!(blue(&req), near);
     req.look_at = Some("cylinder_3".into());
     let out = tempfile::tempdir().unwrap();
     let r = run(&input, &req, out.path());
@@ -652,7 +658,8 @@ fn a_door_opens() {
 #[test]
 fn one_camera_for_all_moments() {
     let (_d, file) = doors(&["Open"], false);
-    for look_at in [None, Some("Leaf")] {
+    // The leaf is block 4 (`scenes::door`).
+    for look_at in [None, Some("Leaf"), Some("#4")] {
         let mut req = clip("Open", &[0.0, 1.0]);
         req.look_at = look_at.map(String::from);
         let (_out, rows) = pictures(&file, &req);

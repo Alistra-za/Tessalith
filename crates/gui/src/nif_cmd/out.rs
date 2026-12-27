@@ -162,6 +162,7 @@ pub(super) fn write(
     match publish(dest, bytes, &claim, Some(first)) {
         Ok(Outcome::Done { .. }) => Ok(SetState::Written),
         Ok(Outcome::NotWritten(n)) => Ok(SetState::Kept(n.reason.to_string())),
-        Err(e) => Err(e.to_string()),
+        // It begins with the path.
+        Err(e) => Err(display_path(&e.to_string()).into_owned()),
     }
 }

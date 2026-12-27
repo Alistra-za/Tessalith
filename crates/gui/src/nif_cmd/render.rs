@@ -386,6 +386,16 @@ struct Model {
     parsed: ParsedNif,
     /// Of the files that have the clip.
     moves: Vec<Moves>,
+    /// The number of each shape in its own file.
+    blocks: HashMap<ShapeId, u32>,
+}
+
+impl Model {
+    /// Whether `asked` means this shape. In a model of many files a number can mean one of each.
+    fn means(&self, asked: &str, id: ShapeId, name: &str) -> bool {
+        let block = self.blocks.get(&id);
+        block.is_some_and(|b| super::means(asked, Some(name), *b))
+    }
 }
 
 /// What moves the bodies that are drawn, and the colour of each.
@@ -424,6 +434,7 @@ fn read(
         ..ParsedNif::default()
     };
     let mut moves: Vec<Moves> = vec![];
+    let mut blocks = HashMap::new();
     let mut clips: Vec<String> = vec![];
     let mut next = 0;
     for f in files {
@@ -481,6 +492,7 @@ fn read(
         let ids = ids.chain(p.collision.iter().map(|c| c.id));
         let ids: HashMap<ShapeId, ShapeId> = ids.zip((next..).map(ShapeId)).collect();
         next += ids.len() as u32;
+        blocks.extend(ids.iter().map(|(own, id)| (*id, own.0)));
         let named = whole.as_ref().zip(clip);
         if let Some(((h, m), (s, n))) = named.and_then(|(w, c)| Some((w, find(&w.1, c)?))) {
             let rig = Rig::new(h, &bytes, &p);
@@ -572,6 +584,7 @@ fn read(
     Ok(Model {
         parsed: model,
         moves,
+        blocks,
     })
 }
 
@@ -620,7 +633,8 @@ fn sweep<'a>(
     let of = |name: Option<&'a str>| {
         let shown = all.iter().filter(|p| !p.hidden).filter_map(move |p| {
             let (own, mesh) = mesh.get(&p.id)?;
-            name.is_none_or(|n| n == &***own).then_some((*mesh, p))
+            name.is_none_or(|n| model.means(n, p.id, own))
+                .then_some((*mesh, p))
         });
         shown.flat_map(|(m, p)| points(m, &p.world, p.bones.as_ref().map(|b| &b[..])))
     };
@@ -729,17 +743,20 @@ fn load(
     })?;
     let framed = match &req.look_at {
         None => model,
-        Some(name) => stage.r.bounds_of(name).ok_or_else(|| {
-            let names: Vec<String> = stage
-                .r
-                .shapes()
-                .iter()
-                .filter(|s| s.status == ShapeStatus::Drawing)
-                .map(|s| s.name.to_string())
-                .collect();
-            let first = names[..names.len().min(10)].join(", ");
-            format!("no shape {name} to look at; there are {first}")
-        })?,
+        Some(asked) => {
+            let is = |id, name: &str| whole.means(asked, id, name);
+            stage.r.bounds_of(is).ok_or_else(|| {
+                let names: Vec<String> = stage
+                    .r
+                    .shapes()
+                    .iter()
+                    .filter(|s| s.status == ShapeStatus::Drawing)
+                    .map(|s| s.name.to_string())
+                    .collect();
+                let first = names[..names.len().min(10)].join(", ");
+                format!("no shape {asked} to look at; there are {first}")
+            })?
+        }
     };
     let [model, framed] = match whole.moves.is_empty() {
         true => [model, framed],

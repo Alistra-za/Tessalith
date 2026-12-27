@@ -7,8 +7,8 @@ use engine::api::{CancelToken, EngineError};
 use engine::command_wire::{Command, CommandResult, FromProgram, MAX_REQUEST};
 use engine::nearest::did_you_mean;
 use engine::nif_wire::{
-    BlockChange, BlockRow, Done, DumpField, ExtraInfo, Finding, InfoRow, Named, NifRequest,
-    NifResult, PictureRow, Row, SetState, ShapeInfo, Usage,
+    BlockChange, BlockRow, Done, DumpField, ExtraInfo, Finding, InfoRow, Named, NifCommand,
+    NifRequest, NifResult, PictureRow, Row, SetState, ShapeInfo, Usage,
 };
 use engine::reports::REPORT_SCHEMA;
 use serde_json::json;
@@ -28,7 +28,8 @@ pub fn run(a: NifArgs) -> Result<i32, EngineError> {
     sendable(&request).map_err(EngineError::Usage)?;
     let program = hidden::find().map_err(EngineError::Usage)?;
     let ask = |command, on: &mut dyn FnMut(FromProgram)| hidden::run(program, command, &cancel, on);
-    report(request, json, std::io::stdout(), std::io::stderr(), ask)
+    let (out, err) = (std::io::stdout(), std::io::stderr());
+    report(request, json, out, err, &cancel, ask)
 }
 
 /// Whether the program can read it, or why not.
@@ -46,18 +47,27 @@ fn sendable(r: &NifRequest) -> Result<(), String> {
 const CANCELLED: &str = "The command was cancelled before it began";
 
 /// Asks for `request` with `ask` and prints the answer: what the files hold and became on `out`, the totals on `err`. With
-/// `json` each row is a line of `out` and the result the last one; an `Err` has none, and `main` prints its object.
+/// `json` each row is a line of `out` and the result the last one; an `Err` has none, and `main` prints its object. Sets
+/// `cancel` when nobody reads `out` any more and the command does nothing else.
 fn report(
     request: NifRequest,
     json: bool,
     mut out: impl Write,
     mut err: impl Write,
+    cancel: &CancelToken,
     ask: impl FnOnce(Command, &mut dyn FnMut(FromProgram)) -> Result<CommandResult, HiddenError>,
 ) -> Result<i32, EngineError> {
+    let reads = matches!(
+        request.command,
+        NifCommand::Info(_)
+            | NifCommand::Check(_)
+            | NifCommand::Diff { .. }
+            | NifCommand::Dump { .. }
+    );
     // A reader that is gone is no failure of the command.
     let got = ask(Command::Nif(Box::new(request)), &mut |said| {
         let FromProgram::Nif(row) = said else { return };
-        let _ = match json {
+        let told = match json {
             true => match serde_json::to_string(&row) {
                 Ok(line) => writeln!(out, "{line}"),
                 Err(e) => writeln!(err, "a line can't be written as JSON: {e}"),
@@ -66,6 +76,9 @@ fn report(
                 .iter()
                 .try_for_each(|l| writeln!(out, "{}", plain(l))),
         };
+        if told.is_err() && reads {
+            cancel.cancel();
+        }
     });
     let r = match got {
         Ok(CommandResult::Nif(r)) => *r,
@@ -135,11 +148,7 @@ fn totals(d: &Done) -> String {
         let _ = write!(t, ", {} failed", d.failed);
     }
     if d.kept > 0 {
-        let _ = write!(
-            t,
-            ", {} kept because a file is there (--overwrite replaces it)",
-            d.kept
-        );
+        let _ = write!(t, ", {} kept as it was", d.kept);
     }
     if d.cancelled {
         t += ", cancelled";
@@ -156,7 +165,7 @@ fn state(path: &str, out: &str, s: &SetState) -> String {
     match s {
         SetState::Written => format!("written: {out}"),
         SetState::WouldWrite => format!("would write: {out}"),
-        SetState::Unchanged => format!("unchanged: {path}"),
+        SetState::Unchanged => format!("unchanged, so not written: {path}"),
         SetState::Kept(why) => format!("kept: {out}: {why}"),
         SetState::Refused(why) => format!("refused: {path}: {why}"),
     }
@@ -200,7 +209,9 @@ fn lines(row: &Row) -> Vec<String> {
             findings,
         } => {
             t.push(state(path, out, s));
-            t.extend(changes.iter().flat_map(block));
+            if !matches!(s, SetState::Kept(_)) {
+                t.extend(changes.iter().flat_map(block));
+            }
             t.extend(skipped.iter().map(|s| format!("  left out: {s}")));
             after(&mut t, notes, findings);
         }
@@ -270,7 +281,10 @@ fn lines(row: &Row) -> Vec<String> {
             notes,
             findings,
         } => {
-            t.push(state(path, out, s));
+            t.push(match s {
+                SetState::Unchanged => format!("for Skyrim SE already, so not written: {path}"),
+                s => state(path, out, s),
+            });
             t.extend(head_part.map(|h| {
                 let what = if h { "head parts" } else { "plain meshes" };
                 format!("  its skinned shapes are {what}")
@@ -308,6 +322,9 @@ fn block(b: &BlockRow) -> Vec<String> {
         BlockChange::Added => vec![format!("{head}: added")],
         BlockChange::Removed => vec![format!("{head}: removed")],
         BlockChange::Kind { was } => vec![format!("{head}: was a {was}")],
+        BlockChange::Bytes { was, now } if was == now => {
+            vec![format!("{head}: other content, {now} bytes as before")]
+        }
         BlockChange::Bytes { was, now } => {
             vec![format!("{head}: other content, {was} bytes and now {now}")]
         }
@@ -352,7 +369,8 @@ fn values(t: &mut Vec<String>, all: &[Named]) {
 
 fn extra(e: &ExtraInfo) -> String {
     let value = e.value.as_ref().map(|v| format!(": {v}"));
-    format!("{} \"{}\"{}", e.kind, e.name, value.unwrap_or_default())
+    let value = value.unwrap_or_default();
+    format!("#{} {} \"{}\"{value}", e.block, e.kind, e.name)
 }
 
 fn info(t: &mut Vec<String>, i: &InfoRow) {
@@ -413,7 +431,7 @@ mod tests {
     use crate::args::{Cli, Command as Verb};
     use crate::hidden::tests::{good, tell};
     use clap::Parser;
-    use engine::nif_wire::{ClipRow, ExportShape, FieldRow, NifCommand, NodeInfo};
+    use engine::nif_wire::{ClipRow, ExportShape, FieldRow, NodeInfo};
     use serde_json::Value;
 
     fn asked(rest: &[&str]) -> Result<(NifRequest, bool), String> {
@@ -457,7 +475,8 @@ mod tests {
         )))));
         let (mut out, mut err) = (vec![], vec![]);
         let request = asked(&["info", "a.nif"]).unwrap().0;
-        let got = report(request, json, &mut out, &mut err, |_, on| {
+        let go = CancelToken::default();
+        let got = report(request, json, &mut out, &mut err, &go, |_, on| {
             tell(good(says, code), || {}, on)
         });
         let text = |b| String::from_utf8(b).unwrap();
@@ -483,7 +502,7 @@ mod tests {
         let (code, out, err) = told(false, vec![failed()], ran(d));
         assert_eq!(code.unwrap(), 1);
         assert_eq!(out, "failed: a.nif: no\u{fffd}[2Jgood\n");
-        let kept = "1 kept because a file is there (--overwrite replaces it)";
+        let kept = "1 kept as it was";
         assert_eq!(err, format!("2 files, 1 failed, {kept}, cancelled\n"));
         let (_, _, err) = told(false, vec![], ran(done(0)));
         assert_eq!(err, "2 files\n");
@@ -533,7 +552,8 @@ mod tests {
         let run = |json, end: fn() -> Result<CommandResult, HiddenError>| {
             let (mut out, mut err) = (vec![], vec![]);
             let request = asked(&["info", "a.nif"]).unwrap().0;
-            let got = report(request, json, &mut out, &mut err, |_, _| end());
+            let go = CancelToken::default();
+            let got = report(request, json, &mut out, &mut err, &go, |_, _| end());
             let text = |b| String::from_utf8(b).unwrap();
             (got, text(out), text(err))
         };
@@ -563,6 +583,7 @@ mod tests {
 
     fn extra_of(value: Option<&str>) -> ExtraInfo {
         ExtraInfo {
+            block: 6,
             kind: "NiStringExtraData".into(),
             name: "Prn".into(),
             value: value.map(Into::into),
@@ -597,6 +618,7 @@ mod tests {
                 was: "NiSwitchNode".into(),
             }),
             row(BlockChange::Bytes { was: 4, now: 8 }),
+            row(BlockChange::Bytes { was: 8, now: 8 }),
             row(BlockChange::Fields(vec![
                 field(Some("1"), Some("2")),
                 field(None, Some("2")),
@@ -610,6 +632,7 @@ mod tests {
   #3 NiNode: removed
   #3 NiNode: was a NiSwitchNode
   #3 NiNode: other content, 4 bytes and now 8
+  #3 NiNode: other content, 8 bytes as before
   #3 NiNode
     scale: 1 -> 2
     scale: nothing -> 2
@@ -667,12 +690,12 @@ mod tests {
   #5 BSTriShape "Door", 4 vertices, 2 triangles, skinned, 3D index 0
     BSLightingShaderProperty
     slot1=a.dds
-    NiStringExtraData "Prn"
+    #6 NiStringExtraData "Prn"
     animated: alpha
   #5 BSTriShape without a name
   #0 NiNode "Root"
     scale=1
-  NiStringExtraData "Prn": WeaponBack
+  #6 NiStringExtraData "Prn": WeaponBack
   clips: Open, Close
   can't be read: block 7"#;
         shows(Row::Info(Box::new(row.clone())), want);
@@ -788,7 +811,7 @@ mod tests {
         for (state, want) in [
             (SetState::Written, "written: out.nif"),
             (SetState::WouldWrite, "would write: out.nif"),
-            (SetState::Unchanged, "unchanged: in.nif"),
+            (SetState::Unchanged, "unchanged, so not written: in.nif"),
             (
                 SetState::Kept("it is there".into()),
                 "kept: out.nif: it is there",
@@ -800,6 +823,11 @@ mod tests {
         shows(
             set(SetState::Written, changed()),
             &format!("written: out.nif{CHANGED}"),
+        );
+        // What would have changed is no news of a file that stays.
+        shows(
+            set(SetState::Kept("it is there".into()), changed()),
+            "kept: out.nif: it is there",
         );
         let row = Row::Set {
             path: "in.nif".into(),
@@ -838,6 +866,15 @@ mod tests {
             };
             shows(row, &format!("written: out.nif{want}{after}"));
         }
+        let row = Row::Convert {
+            path: "in.nif".into(),
+            out: "out.nif".into(),
+            state: SetState::Unchanged,
+            head_part: None,
+            notes: vec![],
+            findings: vec![],
+        };
+        shows(row, "for Skyrim SE already, so not written: in.nif");
     }
 
     #[test]
@@ -1193,6 +1230,14 @@ mod tests {
             (r.recursive, r.block, r.npz),
             (false, Some(4), Some("n.npz".into()))
         );
+        // Not on disk, but no field has a folder in its name.
+        for file in [r"Mod.bsa\meshes\a=b.nif", "x/a=c.nif"] {
+            let NifCommand::Set(r) = set(&[file, r"slot1=textures\a.dds"]).unwrap() else {
+                panic!();
+            };
+            assert_eq!(r.inputs, [std::path::PathBuf::from(file)]);
+            assert_eq!(r.assignments, [r"slot1=textures\a.dds"]);
+        }
         let clips = NifCommand::SetClips {
             file: "a".into(),
             from: "c.json".into(),
@@ -1222,6 +1267,57 @@ mod tests {
         }
         let why = asked(&["node", "a", "--name", "N", "-o", "x", "--at", "1,2"]).unwrap_err();
         assert_eq!(why, "--at is the place of the node: x,y,z");
+    }
+
+    /// An option that would do nothing is an error.
+    #[test]
+    fn what_a_command_cannot_use_is_refused() {
+        let new = ["new", "a.nif", "--name", "A", "-o", "x"];
+        assert!(asked(&new).is_ok());
+        for more in [&["--data", "d"][..], &["--mo2", "m"], &["--allow-errors"]] {
+            let why = asked(&[&new[..], more].concat()).unwrap_err();
+            assert!(why.contains("unexpected argument"), "{more:?}: {why}");
+        }
+        for more in [["--npz", "n"], ["--clips", "c"], ["--block", "1"]] {
+            let set = ["set", "a", "-o", "x", "--recursive"];
+            let why = asked(&[&set[..], &more].concat()).unwrap_err();
+            assert!(why.contains("cannot be used with"), "{more:?}: {why}");
+        }
+    }
+
+    /// `sdc nif info <folder> | select -First 1`: nobody reads the rest. What writes files goes on.
+    #[test]
+    fn a_reader_that_is_gone_ends_a_command_that_only_reads() {
+        struct Gone;
+        impl Write for Gone {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        for (args, ends) in [
+            (&["info", "a"][..], true),
+            (&["check", "a"], true),
+            (&["dump", "a"], true),
+            (&["set", "a", "scale=2", "-o", "x"], false),
+            (&["export", "a", "-o", "x"], false),
+        ] {
+            for json in [false, true] {
+                let cancel = CancelToken::default();
+                let request = asked(args).unwrap().0;
+                let says = vec![
+                    FromProgram::Nif(Box::new(failed())),
+                    FromProgram::Result(Box::new(CommandResult::Nif(Box::new(ran(done(0)))))),
+                ];
+                let got = report(request, json, Gone, vec![], &cancel, |_, on| {
+                    tell(good(says, 0), || {}, on)
+                });
+                assert_eq!(got.unwrap(), 0);
+                assert_eq!(cancel.is_cancelled(), ends, "{args:?}");
+            }
+        }
     }
 
     /// Each has a clear error here; the program could only say that it can't read the request.

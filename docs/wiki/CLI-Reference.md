@@ -1036,7 +1036,7 @@ sdc nif set meshes\clutter\bucket02a.nif glossiness=30 flag.Double_Sided=on -o C
 sdc nif render C:\Work\out\bucket02a.nif --mo2 C:\MO2 -o C:\Work\pictures
 ```
 
-Notice: every `name=value` line that `info` prints can be given to `set`.
+Notice: `info` prints `name=value` lines, and `set` takes them as they are.
 
 | Command | What it does |
 |---|---|
@@ -1068,15 +1068,16 @@ Notice: every `name=value` line that `info` prints can be given to `set`.
 - **A file that is there already is kept and listed.** Add `--overwrite` to replace it. <!-- D:KB6 -->
 - **A change that adds an error to the mesh writes nothing** and shows the error. `--allow-errors` writes it all the same. <!-- D:KB4 -->
 - **`--dry-run` writes nothing** and shows what would change.
+- **A mesh from your load order or from an archive keeps its game path:** `meshes\clutter\cup.nif` goes to `out\meshes\clutter\cup.nif`.
 
 ### Change values
 
 ```powershell
-sdc nif set meshes\armor --recursive slot6=textures\cubemaps\chrome_e.dds --shape Cuirass -o C:\Work\out
+sdc nif set meshes\armor\iron slot5=textures\cubemaps\chrome_e.dds -o C:\Work\out
 ```
 
-- **Without `--shape` and `--node` every shape is changed.** Give either one more than once to name several. <!-- D:KB2 -->
-- **Slots count from 1:** `slot1` is the diffuse, `slot2` the normal map.
+- **Without `--shape` and `--node` every shape is changed.** Give either one more than once to name several. A mesh that lacks one of them is listed as failed. <!-- D:KB2 -->
+- **Slots count from 1:** `slot1` is the diffuse, `slot2` the normal map, `slot5` the cubemap, `slot6` its mask.
 - **`name=` renames** one shape or node, also where the file's own clips and palettes name it. <!-- D:KD6 -->
 - **For a field that `info` doesn't show,** find its path with `dump` and set it on one block of one file: `sdc nif set a.nif --block 5 "Rigid Body Info.Mass=4" -o out`. <!-- D:KD7 -->
 
@@ -1093,6 +1094,8 @@ sdc nif set meshes\armor --recursive slot6=textures\cubemaps\chrome_e.dds --shap
    ```
 
 3. `sdc nif set cup.nif --npz work\cup-new.npz -o out` writes the mesh.
+
+A shape without vertex colours has no `_c`. To give it some, add an array of ones, `np.ones((len(z["Cup_v"]), 4))`, and change that.
 
 Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose vertices are unchanged. Move vertices, UVs and weights in a 3D editor. <!-- D:KR5 -->
 
@@ -1120,7 +1123,9 @@ Take the skeleton of the creature the animation was made for: an animation holds
 
 ### Make a door that opens
 
-This makes a door from a mesh that has none of the moving parts. Its shape is called `Door01:7`, and its hinge is where the mesh has its zero point:
+This makes a door from a mesh that has none of the moving parts. Its shape is called `Door01:7`, and its hinge is where the mesh has its zero point.
+
+If the mesh has collision already, delete that first, or it stays in the doorway when the door opens. `sdc nif dump door.nif` shows the number of its `bhkCollisionObject`, here 6: `sdc nif remove door.nif --block 6 -o step0`. Take `step0\door.nif` in step 1.
 
 1. Add a node as the hinge, with the door in it. `--at` is its place, and the door itself doesn't move:
 
@@ -1153,11 +1158,11 @@ To change the clips of a mesh that has some, write them out with `sdc nif clips`
 
 ### Move an activator from a script
 
-An activator usually needs a behaviour file, and the game has eight that fit any mesh. Name the clips of your mesh as the behaviour expects them and add a `BSBehaviorGraphExtraData` with its path: copy that block with `sdc nif copy` from a mesh that has it. `info` shows the path. I read these from the game's files, and none is tried in the game yet.
+An activator usually needs a behaviour file, and the game has eight that fit any mesh. Name the clips of your mesh as the behaviour expects them and add a `BSBehaviorGraphExtraData` with its path: copy that block with `sdc nif copy` from a mesh that has it. `info` shows its number and the path. I read these from the game's files, and none is tried in the game yet.
 
 | Behaviour | Clips the mesh needs | Events a script can send |
 |---|---|---|
-| `GenericBehaviors\AutoPlay.hkx` | AutoPlay, AutoLoop, AutoFadeOut | StopEffect, Reset |
+| `GenericBehaviors\AutoPlay.hkx` | AutoPlay, AutoLoop, AutoFadeOut; for the one-off AutoOneOff, AutoOneOffLoop | StopEffect, Reset, AutoOneOff |
 | `GenericBehaviors\IdleTransIdleBack.hkx` | AnimIdle01, AnimTrans01, AnimIdle02, AnimTrans02 | PlayAnim02, PlayAnim01, TransitionAnim |
 | `GenericBehaviors\StagesNoLoops\StagesNoLoops.hkx` | stage1, stage2, stage3 | stage2, stage3 |
 | `GenericBehaviors\WaitPlayIdleAway\WaitPlayIdleAway.hkx` | Wait, Play, Idle, Away | Play, Away |
@@ -1190,15 +1195,22 @@ sdc nif convert C:\Work\OldMod\meshes --recursive -o C:\Work\NewMod\meshes
 
 ### Read it from a program
 
-With `--json` each mesh or picture is one line on stdout, `"row"` says which kind, and the last line is the result:
+With `--json` each mesh or picture is one line on stdout, and the last line is the result. This is a `set` of one value:
 
 ```json
+{"row":"set","path":"cup.nif","out":"out\\cup.nif","state":"written","changes":[{"block":10,"kind":"BSLightingShaderProperty","change":{"fields":[{"name":"glossiness","was":"33","now":"5"}]}}],"skipped":[],"notes":[],"findings":[]}
 {"cancelled":false,"exit_code":0,"failed":0,"files":1,"kept":0,"kind":"result","schema":1}
 ```
 
-Without `--json` the same rows are text on stdout, and the count of files is on stderr. An error that stops the command is the [error object](#error-messages) instead.
+- **`row`** is the command that made it (`info`, `check`, `diff`, `set`, `export`, `clips`, `convert`), `block` for `dump`, `blocks` for the ones that add or remove blocks and for `set --clips`, `picture` for `render`, or `failed`, which has a `path` and a `why`.
+- **`state`** is `"written"`, `"would_write"` or `"unchanged"`. For a file that was kept or refused it is an object with the reason: `{"kept":"..."}` or `{"refused":"..."}`.
+- **Without `--json`** the same rows are text on stdout, and the count of files is on stderr.
+- **An error that stops the command** is the [error object](#error-messages) instead.
+- **PowerShell garbles letters like ä or 門** when a script reads the output. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
 
-Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled; 2 a wrong argument, and nothing was started; 3 a crash; 4 `check` found an error. <!-- D:KB8 -->
+Ctrl+C ends a command after the mesh it is at, so a command for one mesh still finishes. <!-- D:OA7 -->
+
+Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled before the last one; 2 a wrong argument, and nothing was started; 3 a crash; 4 `check` found an error. <!-- D:KB8 -->
 
 ### What it can't do
 

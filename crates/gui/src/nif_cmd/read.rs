@@ -111,6 +111,7 @@ fn behaviour(h: &Header, b: &[u8], e: &Extra) -> Option<String> {
 
 fn extra_info(h: &Header, b: &[u8], e: &Extra) -> ExtraInfo {
     ExtraInfo {
+        block: e.block,
         kind: e.kind.to_string(),
         name: lossy(e.name.as_deref().unwrap_or_default()),
         value: match &e.value {

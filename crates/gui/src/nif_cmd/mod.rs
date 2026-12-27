@@ -170,6 +170,12 @@ pub fn diff(
     Ok(tally.done())
 }
 
+/// Whether `asked` means the shape or node of this name and block: the name, or `#` and the number.
+fn means(asked: &str, name: Option<&str>, block: u32) -> bool {
+    let number = asked.strip_prefix('#').and_then(|n| n.parse().ok());
+    number == Some(block) || name.is_some_and(|n| !n.is_empty() && n == asked)
+}
+
 /// The nodes of a file.
 fn nodes(h: &nif::header::Header) -> impl Iterator<Item = u32> + '_ {
     let node = |i: &usize| nif::schema::is_a(h.kind(*i), "NiNode");

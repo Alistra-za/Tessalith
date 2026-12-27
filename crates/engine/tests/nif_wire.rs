@@ -193,6 +193,7 @@ fn rows() -> Vec<Row> {
         value: "a.dds".into(),
     };
     let extra = || ExtraInfo {
+        block: 7,
         kind: "BSXFlags".into(),
         name: "BSX".into(),
         value: Some("2".into()),
