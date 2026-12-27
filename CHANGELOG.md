@@ -240,6 +240,7 @@
 - Fixed: a TIFF with premultiplied (associated) alpha was read as straight alpha, so soft edges came out dark. Outputs of such files are written again.
 - Fixed: an alpha made by `channels.swizzle` was dropped without a word on a source with no alpha, for example `rgb0` on a normal map, which then had full specular. The new warning `LOSS-ALPHA-SWIZZLE` says so; the files are written as before.
 - Fixed: a texture under a second `textures` folder (`textures\mod\textures\a`) took the edge setting of the meshes that use `textures\a`. Where that changes the setting, the file is written again.
+- Fixed: the published schemas of the manifest and of `--json` events now describe `edge_evidence`, which the profile of a texture with a mesh edge hint has; such a line did not validate.
 
 ## 3.6.0
 
