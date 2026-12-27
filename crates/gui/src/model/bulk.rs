@@ -2833,7 +2833,8 @@ impl AppModel {
 
     /// F3a D4: a right-click on an unselected texture selects it alone; on a selected one it keeps the selection.
     pub fn right_click_item(&mut self, key: &str) {
-        if !self.is_selected(key, false) {
+        // The key can be gone: a deferred click runs a frame later.
+        if self.item(key).is_some() && !self.is_selected(key, false) {
             self.select_item(key);
         }
     }

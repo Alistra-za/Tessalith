@@ -520,7 +520,9 @@ fn tile(
     resp.dnd_set_drag_payload(crate::ui::sets_column::DragItem(key.clone()));
     // F3a D4: a right-click on an unselected tile selects it alone first.
     if resp.secondary_clicked() {
-        model.right_click_item(&key);
+        // Note FC8 (JV3): the focused field commits first, or a typed number would go to the clicked texture.
+        let key = key.clone();
+        super::after_commit(ui.ctx(), model, move |m| m.right_click_item(&key));
     }
     let mut picked = None;
     resp.context_menu(|ui| {

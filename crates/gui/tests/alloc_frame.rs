@@ -2613,3 +2613,58 @@ fn a_still_frame_copies_no_left_out_reason() {
         "{few} bytes with 2 left out, {many} with {FILES}"
     );
 }
+
+/// What one hover frame of a set drag costs over a card, beyond the same frame off the cards, with one open group of
+/// `n` sets: the group's second set is carried over its third.
+fn drag_hover_calls(n: usize) -> u64 {
+    use eframe::egui;
+    use sdc_gui::model::set_groups::GroupTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::many_sets(tmp.path(), n);
+    let ids: Vec<String> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids, GroupTarget::New("Big".into()))
+        .expect("grouped");
+    let mut h = app_harness::harness(m);
+    app_harness::quiet(&mut h);
+    let mut handles: Vec<egui::Rect> = h.query_all_by_label("≡").map(|n| n.rect()).collect();
+    handles.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let from = handles[1].center();
+    let over = handles[2].center() + egui::vec2(60.0, 4.0);
+    let off = egui::pos2(900.0, 500.0);
+    h.hover_at(from);
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Default::default(),
+    });
+    h.step();
+    let mut frame = |at: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(8);
+        five_frames(&mut h).into_iter().min().unwrap()
+    };
+    let away = frame(off);
+    let on = frame(over);
+    let line = support::shapes(&h)
+        .iter()
+        .any(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.width == 3.0));
+    assert!(line, "premise: the drag is over a card");
+    on.saturating_sub(away)
+}
+
+/// F35: hovering a dragged set over a card computes no new order: its cost does not grow with the group.
+#[test]
+fn hovering_a_dragged_set_does_not_grow_with_its_group() {
+    let (small, large) = (drag_hover_calls(10), drag_hover_calls(400));
+    eprintln!("set drag hover: {small} calls with 10 sets, {large} with 400");
+    assert!(
+        large <= small + 50,
+        "{small} calls with 10 sets, {large} with 400"
+    );
+}

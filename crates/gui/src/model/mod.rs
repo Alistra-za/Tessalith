@@ -97,6 +97,10 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// Note SH8.
+const SAVED_LATER: &str =
+    "sdc-project.toml changed on disk, so nothing was written; the change is saved with the next Save.";
+
 /// Ruling 3c-13: why "Export without review" changes nothing while a folder's open can be cancelled; the status note
 /// of `set_export_without_review` and the hover of the two controls that draw it.
 pub const EXPORT_WITHOUT_REVIEW_WAIT: &str =
@@ -1142,6 +1146,17 @@ thread_local! {
     static SOURCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static SHARED_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note SH6): how many key comparisons the shared-pack guard of a partial plan has made on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn shared_visits() -> usize {
+    SHARED_VISITS.with(std::cell::Cell::get)
+}
+
 /// Tests (Note PB7): how many files' metadata the source check has read on this thread.
 #[cfg(feature = "test-hooks")]
 pub fn source_reads() -> usize {
@@ -1221,17 +1236,12 @@ pub struct AppModel {
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
     /// editable load drops it only when its discovery read everything.
     // shortcut: the hash is kept in memory only (owner, Note NP2). Quit, fix the file by hand and relaunch, and the
-    // named recovery, now older than the document, is not offered, and the first Save deletes it unseen; persist the
-    // hash beside the document if users report lost crash edits.
+    // named recovery, now older than the document, is not offered, and the load names it as kept; persist the hash
+    // beside the document if users ask for it back.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
-    /// Note NP1: the documents whose last `apply_recovery` left recoveries unexamined: an editable one whose
-    /// discovery could not read a place one of them may be (`crash_log::Discovery::unread`), and a read-only one, which
-    /// restores nothing. Save and Overwrite leave those documents' recoveries alone, and Review lists no
-    /// removal for them, until the next `apply_recovery` (an open or `reload_documents`) looks again.
-    recovery_unread: std::collections::BTreeSet<PathBuf>,
-    /// Note RS3: a document → the hashes of its recoveries that can't be restored and are still in the index, which could
-    /// not be written. Each load tries them again, and the document stays in `recovery_unread` while one is left.
-    unreleased: std::collections::BTreeMap<PathBuf, std::collections::BTreeSet<String>>,
+    /// Note SH3: the recovery files the last load put before the user, as `(path, sha256)`: with those this process wrote, the only
+    /// ones a Save removes.
+    offered_recovery: std::collections::BTreeSet<(PathBuf, String)>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
     /// Bumped by `open_folder`: the UI then drops its Sets column modal and Slot commands (trace-debug #52).
@@ -1559,6 +1569,8 @@ pub struct AppModel {
     pub(crate) preset_close_yes: Option<presets::DraftContent>,
     /// Note RN3: the Rename or Pack form a close question covers, for the answer that keeps the window.
     displaced: Option<Dialog>,
+    /// Note RN3: **Save** in the close question failed, so `displaced` comes back once no question is left.
+    pub(crate) save_failed_at_close: bool,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
@@ -1701,6 +1713,8 @@ pub struct AppModel {
     continue_after_plan: Option<Continue>,
     /// The user chose to cancel the running export and then close or open: done when the export has ended.
     after_export: Option<AfterExport>,
+    /// A folder to open once every focused field has committed (`ui::actions::keys`); a newer one replaces it.
+    wanted_folder: Option<PathBuf>,
     /// What the running export writes afterwards (the JSON and the vanilla copies).
     pending_json: Option<pbr_export::PendingJson>,
     /// Design §5: the CS PBR files the running export writes afterwards.
@@ -1903,8 +1917,7 @@ impl AppModel {
             recovery_key: None,
             crash_restore: None,
             held_recovery: Default::default(),
-            recovery_unread: Default::default(),
-            unreleased: Default::default(),
+            offered_recovery: Default::default(),
             drawer_epoch: 0,
             folder_epoch: 0,
             user_config: None,
@@ -2083,6 +2096,7 @@ impl AppModel {
             lose_nif_edit: None,
             preset_close_yes: None,
             displaced: None,
+            save_failed_at_close: false,
             marker: Default::default(),
             marker_note: None,
             pack: Default::default(),
@@ -2117,6 +2131,7 @@ impl AppModel {
             whole_disk: std::cell::RefCell::new(None),
             continue_after_plan: None,
             after_export: None,
+            wanted_folder: None,
             pending_json: None,
             pending_cs: None,
             pending_cm: None,
@@ -2245,7 +2260,9 @@ impl AppModel {
         self.next_step_pending = true;
         self.open_cancelled = false;
         // Whatever was pending for the previous folder no longer applies (spec §8).
+        self.displaced = None;
         self.after_export = None;
+        self.wanted_folder = None;
         self.pending_json = None;
         self.pending_cs = None;
         self.pending_cm = None;
@@ -2379,6 +2396,10 @@ impl AppModel {
             self.export = export::ExportModel::default();
         }
         self.apply_recovery();
+        let cut = self.root.as_deref().filter(|_| !self.saves_nothing());
+        if let Some(said) = cut.and_then(crate::crash_log::take_cut) {
+            self.messages.notify(messages::Severity::Warning, said);
+        }
         self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
@@ -2525,7 +2546,7 @@ impl AppModel {
             self.status_line = "Export without review is set; it is saved with your other changes at the next Save."
                 .into();
         } else if let Err(e) = d.save(false) {
-            self.save_failed(DocKind::Project, &e);
+            self.auto_save_failed(&e);
         }
         if self
             .take_shown_next_step()
@@ -2918,6 +2939,10 @@ impl AppModel {
         if self.toml_unusable() {
             return self.stop_planning();
         }
+        // After Don't save nothing is planned until the window stays, which `window_kept` then does.
+        if self.plan_if_kept {
+            return;
+        }
         let mut slot_paths = BTreeMap::new();
         let (Some(session), Some(mut req), Some(root)) = (
             self.session.clone(),
@@ -3097,15 +3122,25 @@ impl AppModel {
                 let landed = |k: &String| self.sets.iter().any(|s| &s.key == k);
                 let keys: BTreeSet<&String> = view.sets.iter().map(|s| &s.key).collect();
                 // An item that stands for a job of another set too: the partial has the one of its own sets alone.
+                let new: BTreeSet<String> = view.items.iter().map(|i| i.key.clone()).collect();
+                // Sorted, as the set iterates: each pack is looked up, not scanned for.
+                let sorted: Vec<&String> = new.iter().collect();
                 let shared = self.items.iter().any(|i| {
-                    !i.other_sources.is_empty() && view.items.iter().any(|new| new.key == i.key)
+                    !i.other_sources.is_empty()
+                        && sorted
+                            .binary_search_by(|k| {
+                                #[cfg(feature = "test-hooks")]
+                                SHARED_VISITS.with(|c| c.set(c.get() + 1));
+                                (**k).cmp(&i.key)
+                            })
+                            .is_ok()
                 });
                 if scope.iter().all(|k| keys.contains(k))
                     && keys.iter().all(|k| landed(k))
                     && !shared
                 {
                     self.applied_seq = seq;
-                    self.apply_partial(view, &scope);
+                    self.apply_partial(view, &scope, &new);
                 }
             }
             _ => {}
@@ -4026,7 +4061,7 @@ impl AppModel {
                 }
                 // The answer to the dialog, Reload or Overwrite, moves the revision, so the row asks for a new export.
                 Err(_) if d.changed_on_disk() => {
-                    self.save_failed(DocKind::Project, &SaveError::ChangedOnDisk);
+                    self.auto_save_failed(&SaveError::ChangedOnDisk);
                     list.push(row);
                 }
                 Err(e) => {
@@ -5068,8 +5103,12 @@ impl AppModel {
             if let Some(p) = self.project.as_mut() {
                 p.reload();
             }
+            if let Some(path) = self.project.as_ref().map(|p| p.path().to_path_buf()) {
+                self.end_recovery_rights(&path);
+            }
             self.reset_type_follow();
             self.drop_follow_ups();
+            self.drop_covered_rename();
             self.drop_undo_note();
             self.forget_set_moves();
             match &self.project {
@@ -5078,6 +5117,8 @@ impl AppModel {
             }
             // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
             self.reset_fuzz_switch();
+            // FS-C44: the JSON a running export holds was made from the text before (Note SH5).
+            self.export.approvals.clear();
             self.refresh_banner();
         }
         // Many jobs can name one file (a set's normal): its stamp is read once.
@@ -5685,15 +5726,19 @@ impl AppModel {
         let Some(d) = self.sets_doc.as_mut() else {
             return false;
         };
-        if let Err(e) = d.save(false) {
-            self.hash_record_failed(&e);
+        match d.save(false) {
+            Ok(()) => false,
+            Err(e) => self.hash_record_failed(&e),
         }
-        false
     }
 
     /// A JSON hash record that did not save (audit item 16): the save question (Overwrite / Reload for a file
     /// changed on disk), unless a dialog is open; an open question must stay, so the error goes to the notes then.
-    fn hash_record_failed(&mut self, e: &SaveError) {
+    /// True when the record was left for the next Save (Note SH8).
+    fn hash_record_failed(&mut self, e: &SaveError) -> bool {
+        if self.waits_for_save(e) {
+            return self.auto_save_failed(e);
+        }
         if self.dialog.is_some() {
             self.export
                 .notes
@@ -5701,6 +5746,33 @@ impl AppModel {
         } else {
             self.save_failed(DocKind::Project, e);
         }
+        false
+    }
+
+    /// Note SH8: a save that comes by itself has no question for both files to ask, as nobody pressed Save.
+    fn waits_for_save(&self, e: &SaveError) -> bool {
+        matches!(e, SaveError::ChangedOnDisk) && !matches!(self.rename_unsaved(), Ok(false))
+    }
+
+    fn drop_saved_later_note(&mut self) {
+        if self.status_note.take_if(|n| *n == SAVED_LATER).is_some() {
+            self.counts_status();
+        }
+    }
+
+    /// A save that came by itself failed: the question for that one file, or, beside an unsaved rename, nothing: the
+    /// value stays an unsaved change for the next Save. True then.
+    pub(super) fn auto_save_failed(&mut self, e: &SaveError) -> bool {
+        if !self.waits_for_save(e) {
+            self.save_failed(DocKind::Project, e);
+            return false;
+        }
+        if let Some(d) = self.sets_doc.as_mut() {
+            d.keep_as_edit();
+        }
+        self.status_note = Some(SAVED_LATER.into());
+        self.status_line = SAVED_LATER.into();
+        true
     }
 
     /// The export ended: do what was asked while it ran (close, or open another folder). True when there was
@@ -5722,7 +5794,8 @@ impl AppModel {
                 true
             }
             Some(AfterExport::Open(root)) => {
-                self.request_open(root);
+                // Not opened here: text typed while the export stopped is still in a field.
+                self.wanted_folder = Some(root);
                 true
             }
         }
@@ -5957,7 +6030,13 @@ impl AppModel {
     /// It writes nothing to the project and runs none of the full plan's tail (`finish_plan`, mesh votes, checks,
     /// `last_inputs`); the full plan lands behind it and replaces everything. It keeps the sub-types before the chain
     /// (`keep_type_base`), since the partial can be the first plan after an edit.
-    fn apply_partial(&mut self, mut view: PlanView, scope: &BTreeSet<String>) {
+    /// `new`: the keys of `view`'s items.
+    fn apply_partial(
+        &mut self,
+        mut view: PlanView,
+        scope: &BTreeSet<String>,
+        new: &BTreeSet<String>,
+    ) {
         self.keep_type_base();
         self.producers.retain(|set, _| !scope.contains(set));
         view.producers.retain(|set, _| scope.contains(set));
@@ -5970,7 +6049,6 @@ impl AppModel {
             .and_then(|k| self.item(k))
             .is_some_and(in_scope);
         // A failed file has no set: the partial's own item for its key replaces it.
-        let new: BTreeSet<String> = view.items.iter().map(|i| i.key.clone()).collect();
         let mut items = view.items;
         items.extend(
             std::mem::take(&mut self.items)
@@ -7466,8 +7544,7 @@ impl AppModel {
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
     /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
-    /// themselves go only when the user saves or takes the restore back, and not on a Save of a document that was
-    /// read-only at this load or whose discovery could not read one (`recovery_unread`, Note NP1).
+    /// themselves go only when the user saves or takes the restore back, and only those (Note SH3).
     /// Export mode neither loads nor deletes one: the window still offers it (Note PX).
     pub fn apply_recovery(&mut self) {
         if self.saves_nothing() {
@@ -7478,7 +7555,15 @@ impl AppModel {
         self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
         self.messages.crash_restore_gone();
-        self.recovery_unread.clear();
+        // What an earlier load showed: a document this one opens read-only shows nothing, so its files stay.
+        self.offered_recovery.clear();
+        let paths = [
+            self.project.as_ref().map(|p| p.path().to_path_buf()),
+            self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
+        ];
+        for doc in paths.iter().flatten() {
+            crate::crash_log::forget_written(doc);
+        }
         // Each unread path and the document it was looked for; the folder is named once for both documents.
         let mut unread: std::collections::BTreeMap<PathBuf, PathBuf> = Default::default();
         let docs = [
@@ -7498,24 +7583,19 @@ impl AppModel {
                 continue;
             };
             if read_only {
-                // Note NP1: nothing is restored here, and a focus reload that makes the file editable does not look
-                // again, so Save keeps its recoveries until the next load. No warning: the banner names a waiting file.
-                // No hold is recorded here: it must come from the discovery that draws the banner, or a later crash's
-                // file at the same name would not move it (Note NP2).
-                self.recovery_unread.insert(path);
+                // Note NP1: nothing is restored here. No warning: the banner names a waiting file. No hold is recorded
+                // here: it must come from the discovery that draws the banner, or a later crash's file at the same
+                // name would not move it (Note NP2).
                 continue;
             }
             let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
-            let mut unreleased = self.unreleased.remove(&path).unwrap_or_default();
             let mut notes = vec![];
-            unreleased.retain(|sha256| !crash_log::release(&path, sha256, &mut notes));
             let mut missed = first.unread;
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
-            // runs again so the next older one is offered in this load: a Save before the next open removes every indexed
-            // recovery, unseen ones included.
+            // runs again so the next older one is offered in this load.
             while let Some(mut rec) = next.take() {
                 let sets = self.sets_doc.as_ref().filter(|_| i == 1);
                 let (kind, keys) = recovery_kind(sets, &rec, &path, &doc_text);
@@ -7532,16 +7612,15 @@ impl AppModel {
                             _ => crate::sets_doc::unrestorable(&t),
                         };
                         let Some(why) = refused else {
-                            // The toast's Undo discards all of these.
-                            rec.candidates.retain(|(_, s)| !unreleased.contains(s));
+                            // The toast's Undo discards these: the text the user is shown, not the other candidates.
+                            rec.candidates.retain(|(p, _)| *p == rec.chosen);
+                            let shown = (rec.chosen.clone(), rec.chosen_sha256().to_string());
+                            self.offered_recovery.insert(shown);
                             *slot = Some((t, rec));
                             break;
                         };
                         unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
-                        let sha256 = rec.chosen_sha256();
-                        if !crash_log::release(&path, sha256, &mut notes) {
-                            unreleased.insert(sha256.to_string());
-                        }
+                        crash_log::release(&path, rec.chosen_sha256(), &mut notes);
                     }
                     Recovery::Empty => {
                         // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
@@ -7558,25 +7637,27 @@ impl AppModel {
                 missed.extend(again.unread);
                 next = again.found;
             }
+            // Note SH3: after the loop, which restores at most one.
+            let offered = slot
+                .as_ref()
+                .map(|(_, r)| (r.chosen.as_path(), r.chosen_sha256()));
+            let doc = path.file_name().unwrap_or_default().to_string_lossy();
+            for kept in crash_log::set_aside(&path, offered, &mut notes) {
+                unrestored.push(crash_log::set_aside_note(&doc, &kept));
+            }
             for note in notes {
                 self.messages.log(messages::Severity::Warning, note);
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
-            // this session's Save keeps them all and Messages names it.
+            // it is kept and Messages names it.
             let read_all = missed.is_empty();
             for p in missed {
                 unread.entry(p).or_insert_with(|| path.clone());
             }
-            if !read_all || !unreleased.is_empty() {
-                self.recovery_unread.insert(path.clone());
-            }
-            if !unreleased.is_empty() {
-                self.unreleased.insert(path.clone(), unreleased);
-            }
             if read_all {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
-                // not offer it, and the next Save would delete it unseen.
+                // not offer it.
                 self.held_recovery.remove(&path);
             }
         }
@@ -7653,11 +7734,14 @@ impl AppModel {
         }
         self.crash_restore = None;
         self.undo();
-        for rec in &files {
-            for note in crate::crash_log::discard_recovery(rec) {
+        for mut rec in files {
+            // The toast still stands after a Save, which may have ended the right (Note SH3).
+            rec.candidates.retain(|c| self.offered_recovery.contains(c));
+            for note in crate::crash_log::discard_recovery(&rec) {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
+        self.retire_gone_recoveries();
     }
 
     /// Redo one step. A step that created a file copies it again from its source.
@@ -8322,24 +8406,19 @@ impl AppModel {
     }
 
     /// The Mode the documents give now (`engine::api::resolve_batch`): `target` is the landed plan's. Behind a plan that is
-    /// out it reads the user config and the presets, so ask on a click.
-    pub(crate) fn mode_now(&self) -> Target {
+    /// out it reads the user config and the presets, so ask on a click. `None`: they can't be read just now.
+    pub(crate) fn mode_now(&self) -> Option<Target> {
         let named = self.project.as_ref().and_then(ProjectDoc::target);
         let landed = !self.full_plan_pending() && !self.plan_failed;
         if let Some(t) = named.or(landed.then_some(self.target)) {
-            return t;
+            return Some(t);
         }
-        let Some((registry, project, user)) =
-            (self.project.as_ref()).and_then(|p| self.rdo_layers(p))
-        else {
-            return self.target;
-        };
+        let (registry, project, user) = (self.project.as_ref()).and_then(|p| self.rdo_layers(p))?;
         let preset = engine::api::usable_preset(&registry, None, Some(&project), user.as_ref());
         let chain = preset.and_then(|id| registry.chain(&id).ok());
         let of_preset = || chain?.iter().rev().find_map(|p| p.target);
-        (user.and_then(|u| u.target))
-            .or_else(of_preset)
-            .unwrap_or(Target::Cs)
+        let named = (user.and_then(|u| u.target)).or_else(of_preset);
+        Some(named.unwrap_or(Target::Cs))
     }
 
     /// Pick the project's Archive size in one undo step.
@@ -8785,11 +8864,21 @@ impl AppModel {
     /// in each frame with no close under way.
     pub(crate) fn window_kept(&mut self) {
         if self.dialog.is_none() {
-            // No question is left that could give the form back.
-            self.displaced = None;
+            // No question is left that could give the form back, and only a failed Save left without answering it.
+            let form = self.displaced.take();
+            if std::mem::take(&mut self.save_failed_at_close) {
+                self.dialog = form;
+            }
             if std::mem::take(&mut self.plan_if_kept) {
                 self.replan();
             }
+        }
+    }
+
+    /// A rename is about the documents being dropped.
+    fn drop_covered_rename(&mut self) {
+        if matches!(self.displaced, Some(Dialog::Rename(_))) {
+            self.displaced = None;
         }
     }
 
@@ -8807,10 +8896,7 @@ impl AppModel {
     fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
-        // A rename is about the documents being dropped.
-        if matches!(self.displaced, Some(Dialog::Rename(_))) {
-            self.displaced = None;
-        }
+        self.drop_covered_rename();
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
         // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
@@ -8827,8 +8913,16 @@ impl AppModel {
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
         }
+        let paths = [
+            self.project.as_ref().map(|p| p.path().to_path_buf()),
+            self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
+        ];
+        for doc in paths.iter().flatten() {
+            self.end_recovery_rights(doc);
+        }
         self.drop_follow_ups();
         self.drop_undo_note();
+        self.drop_saved_later_note();
         self.forget_set_moves();
         self.history.clear();
         // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
@@ -8966,8 +9060,13 @@ impl AppModel {
         let changed = !overwrite && (p.changed_on_disk() || s.changed_on_disk());
         let e = match changed {
             true => SaveError::ChangedOnDisk,
-            // `sdc.toml` is written first, so it stops the save itself.
-            false => s.write_off()?,
+            // `sdc.toml` is written first, so it stops the save itself. A file that broke under the question for both
+            // takes no overwrite.
+            false => s.write_off().or_else(|| {
+                let root = self.root.as_ref().filter(|_| s.changed_on_disk())?;
+                let disk = crate::sets_doc::SetsDoc::open(root);
+                disk.error().map(|why| SaveError::Io(why.into()))
+            })?,
         };
         match self.rename_unsaved() {
             Ok(unsaved) => unsaved.then_some(e),
@@ -9037,6 +9136,7 @@ impl AppModel {
             wrote = true;
         }
         if wrote {
+            self.drop_saved_later_note();
             self.saved_set_moves();
             self.refresh_banner();
             if user_save {
@@ -9061,15 +9161,35 @@ impl AppModel {
         Err(SaveError::ReadOnly)
     }
 
-    /// `crash_log::discard_on_save` for the document at `path`, with its notes logged, unless its load left its
-    /// recoveries unexamined (`recovery_unread`, Note NP1).
+    /// Test seam: as `apply_recovery` after it has put the recovery at `at` before the user.
+    #[cfg(feature = "test-hooks")]
+    pub fn offer_recovery(&mut self, at: &Path, sha256: &str) {
+        self.offered_recovery
+            .insert((at.to_path_buf(), sha256.to_string()));
+    }
+
+    /// `crash_log::discard_on_save` for the document at `path`, with its notes logged.
     fn discard_saved_recovery(&mut self, path: &Path) {
-        if self.recovery_unread.contains(path) {
-            return;
-        }
-        for note in crate::crash_log::discard_on_save(path) {
+        for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
             self.messages.log(messages::Severity::Warning, note);
         }
+        self.retire_gone_recoveries();
+    }
+
+    /// Note SH3: the right to remove a recovery ends when it is gone.
+    fn retire_gone_recoveries(&mut self) {
+        self.offered_recovery
+            .retain(|(at, sha256)| crate::crash_log::holds(at, sha256));
+    }
+
+    /// Note SH3: the document at `doc` was read again without the recovered edits, so its recoveries are no longer
+    /// this window's to remove.
+    fn end_recovery_rights(&mut self, doc: &Path) {
+        let prefix = crate::crash_log::recovery_path(doc);
+        let prefix = prefix.to_string_lossy();
+        self.offered_recovery
+            .retain(|(at, _)| !at.to_string_lossy().starts_with(&*prefix));
+        crate::crash_log::forget_written(doc);
     }
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
@@ -9099,6 +9219,10 @@ impl AppModel {
                     }
                 } else {
                     p.reload();
+                    let path = p.path().to_path_buf();
+                    self.end_recovery_rights(&path);
+                    self.drop_covered_rename();
+                    self.export.approvals.clear();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
                     self.reset_type_follow();
@@ -9130,6 +9254,10 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    let path = s.path().to_path_buf();
+                    self.end_recovery_rights(&path);
+                    self.drop_covered_rename();
+                    self.export.approvals.clear();
                     self.drop_waiting_export();
                     self.reset_cleanup();
                     self.say_dropped_pgp_keys();
@@ -9180,6 +9308,25 @@ impl AppModel {
         }
     }
 
+    /// `dropped` for a drop that the window has not committed its fields for.
+    pub(crate) fn want_dropped(&mut self, paths: &[PathBuf]) {
+        if let Some(root) = paths.iter().find_map(|p| Self::drop_folder(p)) {
+            self.wanted_folder = Some(root);
+        }
+    }
+
+    /// Whether `open_wanted` has a folder to open.
+    pub(crate) fn folder_wanted(&self) -> bool {
+        self.wanted_folder.is_some()
+    }
+
+    /// Opens the wanted folder through `request_open`. The window calls it after its fields committed.
+    pub fn open_wanted(&mut self) {
+        if let Some(root) = self.wanted_folder.take() {
+            self.request_open(root);
+        }
+    }
+
     /// The answer to `Dialog::OpenUnsaved`, once its folder has answered (`answer_open_unsaved`): save (opening only if that succeeded) or drop the edits, then open.
     pub fn resolve_open_unsaved(&mut self, root: PathBuf, save: bool) {
         self.dialog = None;
@@ -9214,6 +9361,15 @@ impl AppModel {
         self.drop_queued_overwrite(dropped::CLOSING);
     }
 
+    /// Note SH7: before the poll that takes a job's result on a lost device: nothing waiting may open a folder or
+    /// start an export in a window that is never drawn again.
+    pub(crate) fn drop_for_lost_device(&mut self) {
+        self.closing();
+        drop(self.picker.take());
+        self.drop_waiting_export();
+        self.after_export = None;
+    }
+
     pub fn request_close(&mut self) -> bool {
         self.closing();
         if self.export.running.is_some() {
@@ -9233,7 +9389,9 @@ impl AppModel {
     /// the NIF edit after that. `yes` is the answer taken at the start of this close check.
     pub(crate) fn preset_holds_close(&mut self, yes: Option<presets::DraftContent>) -> bool {
         let unsaved = self.unsaved_preset();
-        let held = unsaved.is_some() && unsaved != yes;
+        // Not `==`: a `nan` in the draft never equals itself.
+        let said = matches!((&unsaved, &yes), (Some(a), Some(b)) if a.0 == b.0 && presets::same_table(&a.1, &b.1));
+        let held = unsaved.is_some() && !said;
         if held {
             self.ask_close(Dialog::PresetUnsaved);
         }

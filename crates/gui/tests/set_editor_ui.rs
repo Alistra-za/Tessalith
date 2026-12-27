@@ -2431,3 +2431,25 @@ fn esc_in_a_fill_box_keeps_the_old_value() {
     assert_eq!(state_of(&h), before);
     assert_eq!(metallic_box(&h).value().as_deref(), Some("100"));
 }
+
+/// F47: under a pending rename the output name's Clear can do nothing, so it is off.
+#[test]
+fn clearing_the_output_name_is_off_while_a_rename_is_pending() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    seed_output_name(&mut m, "landscape/rock01", "boulder");
+    let key = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with("landscape/rock01"))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&key);
+    // Nothing polls the model here, so the rename stays pending.
+    m.rename_set("landscape/rock01", "landscape/rock02")
+        .unwrap();
+    let mut h = harness(m);
+    h.run();
+    assert!(h.get_by_label("Clear").accesskit_node().is_disabled());
+}

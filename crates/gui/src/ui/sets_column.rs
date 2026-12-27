@@ -23,7 +23,7 @@ use crate::model::sets::{
     SlotLink, SlotShown, Tails, EDIT_MATCH_OFF,
 };
 use crate::model::sets_filter::{with_part, Part};
-use crate::model::target_mod::{FileBase, MeshPath};
+use crate::model::target_mod::MeshPath;
 use crate::model::txst_map::TargetPick;
 use crate::model::{AppModel, Selection, SetTarget};
 use crate::sets_doc::TxstMap;
@@ -31,7 +31,7 @@ use eframe::egui;
 use engine::codes::Warning;
 use engine::sets::fold_id;
 use engine::shader::{Shader, ShaderOrigin};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -169,6 +169,8 @@ pub struct MapTargetState {
     seen: Option<(String, TargetStamp)>,
     used: HashMap<usize, u32>,
     sel: Option<TargetPick>,
+    /// The slots a chosen File row would store (`slots_like`), and the row and items revision they were made for.
+    like: Option<((TargetPick, u64), BTreeMap<u8, String>)>,
 }
 
 /// Item 17: files dropped from Explorer this frame, and where a slot may take them.
@@ -2623,7 +2625,13 @@ pub fn draw(
                 }
             }
         }
-        if let (Some(from), Some(to)) = (dragged_index, hovered) {
+        // No line over the set's own place or its own group. A later member over a card outside its group keeps the
+        // line, though the set stays (Note RN1).
+        let moving = dragged_index.zip(hovered).filter(|&(from, to)| {
+            let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
+            reorder_target(Some(ids[from]), Some(to), &ids, &grouped).is_some()
+        });
+        if let Some((from, to)) = moving {
             if let Some((r, y)) = rects
                 .get(&to)
                 .and_then(|r| insertion_y(from, to, *r).map(|y| (*r, y)))
@@ -2809,6 +2817,7 @@ pub fn draw(
                     seen: None,
                     used: HashMap::new(),
                     sel,
+                    like: None,
                 })));
             }
             Act::UnmapRecord(id) => {
@@ -4863,6 +4872,7 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
         seen,
         used,
         sel,
+        like,
     } = &mut **state;
     use super::dialogs::Role;
     let first = seen.is_none();
@@ -5100,10 +5110,14 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                                 };
                             }
                         }
-                        TargetPick::Mesh(MeshPath { slots, .. })
-                        | TargetPick::Files(FileBase { slots, .. }) => {
-                            for (n, path) in slots {
-                                ui.add(egui::Label::new(format!("slot{n}: {path}")).truncate());
+                        TargetPick::Mesh(MeshPath { slots, .. }) => slot_lines(ui, slots),
+                        TargetPick::Files(f) => {
+                            let rev = model.items_rev();
+                            if like.as_ref().is_none_or(|((k, r), _)| k != p || *r != rev) {
+                                *like = Some(((p.clone(), rev), model.slots_like(id, f)));
+                            }
+                            if let Some((_, slots)) = like {
+                                slot_lines(ui, slots);
                             }
                         }
                     });
@@ -5126,6 +5140,12 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                 st.pending = Some(Pending::Refused(why));
             }
         }
+    }
+}
+
+fn slot_lines(ui: &mut egui::Ui, slots: &BTreeMap<u8, String>) {
+    for (n, path) in slots {
+        ui.add(egui::Label::new(format!("slot{n}: {path}")).truncate());
     }
 }
 

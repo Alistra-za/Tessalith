@@ -1123,15 +1123,13 @@ impl AppModel {
         // Save adopts equal bytes without a write, so an unchanged file is not listed, unless Save still removes its
         // crash recovery files, which count under it (3c-48, FS-C95). Note LY: Save removes only indexed plain files,
         // and `removed_on_save` asks the same question; a link at `.recovery` is never one, so it no longer keeps the
-        // row (amends FS-C101). Save removes none of a document that was read-only at its load or whose load could not
-        // read one (`recovery_unread`, Note NP1).
+        // row (amends FS-C101). It asks about the recoveries Save would remove, not every indexed one (Note SH3).
         if let Some(p) = self.project.as_ref().filter(|p| p.needs_save()) {
             self.writes_fs_query();
             let unchanged = std::fs::read(p.path()).ok().as_deref() == Some(p.text().as_bytes())
                 && {
                     self.writes_fs_query();
-                    self.recovery_unread.contains(p.path())
-                        || !crate::crash_log::removed_on_save(p.path())
+                    !crate::crash_log::removed_on_save(p.path(), &self.offered_recovery)
                 };
             if !unchanged {
                 put(
@@ -1831,6 +1829,23 @@ impl AppModel {
         self.nif_export_due.take()
     }
 
+    /// Whether the export still owes NIF writes, which only a drawn frame does.
+    pub(crate) fn nif_writes_owed(&self) -> bool {
+        self.nif_export_due
+            .as_ref()
+            .is_some_and(|due| !due.paths.is_empty())
+            || self.nif_approvals.as_ref().is_some_and(|a| !a.is_empty())
+    }
+
+    /// Test seam: the export has a NIF write left for a drawn frame.
+    #[cfg(feature = "test-hooks")]
+    pub fn owe_nif_writes(&mut self) {
+        self.nif_export_due = Some(ReviewedNif {
+            paths: vec!["owed.nif".into()],
+            ..Default::default()
+        });
+    }
+
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn take_nif_export_due(&mut self) -> bool {
         self.take_reviewed_nif_export().is_some()
@@ -2223,6 +2238,16 @@ impl AppModel {
         }
         t.push_str(&skip_text(self.undecided(), nifs_skipped));
         t
+    }
+
+    /// Note NW8: Review's button turned off under a held press, so no press will reach `continue_review` to say so.
+    pub(crate) fn review_press_lost(&mut self) {
+        self.plan_changed_dropped();
+    }
+
+    /// A press wrote nothing because the plan changed, and no press or Close came since.
+    pub(crate) fn plan_changed_noted(&self) -> bool {
+        self.status_note.as_deref() == Some(super::PLAN_CHANGED)
     }
 
     /// Review's Export (R3): `continue_review`'s checks, then `Continue::Review`: the guards and the gate again before

@@ -614,6 +614,10 @@ fn files(
                             b.on_disabled_hover_text("Neither the output nor the source is on disk")
                         }
                     };
+                    b.widget_info(|| {
+                        let name = format!("Show in Explorer: {}", r.job_key);
+                        egui::WidgetInfo::labeled(egui::Role::Button, b.enabled(), name)
+                    });
                     if b.clicked() {
                         *reveal = target.map(std::path::Path::to_path_buf);
                     }
