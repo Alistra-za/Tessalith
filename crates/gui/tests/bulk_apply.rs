@@ -2000,3 +2000,31 @@ fn a_planned_type_change_makes_every_row_wait() {
     assert!(report.contains(PLAN_WAIT), "{report}");
     assert_eq!(file(&m, NORMAL, "alpha.exr_straight"), None);
 }
+
+/// A copy of Format and DDS header onto a packed normal with two hand-written tables reports only what the engine then
+/// applies (backlog L65).
+#[test]
+fn a_copy_onto_two_tables_reports_what_the_plan_takes() {
+    let two = "[files.\"X_n.png\"]\nheader = \"dx10\"\n[files.x_n]\nformat = \"bc7\"\n\
+        [files.\"y_n.png\"]\nsubtype = \"normal\"\nformat = \"rgba8\"\nheader = \"legacy\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hair(d.path(), two);
+    m.apply_copy_settings(
+        "y_n.png",
+        &strings(&["x_n.png"]),
+        &strings(&["format", "header"]),
+    );
+    idle_long(&mut m);
+    let report = m.bulk.report.clone().unwrap();
+    let p = &m.item("x_n.png").unwrap().job.as_ref().unwrap().profile;
+    let p = serde_json::to_value(p).unwrap();
+    for (label, field, want) in [
+        ("Format", "format", "rgba8"),
+        ("DDS header", "header", "legacy"),
+    ] {
+        let line = report.lines().find(|l| l.starts_with(label));
+        let line = line.unwrap_or_else(|| panic!("{label}: {report}"));
+        assert!(line.contains("written to 1 of 1"), "{report}");
+        assert_eq!(p[field], json!(want), "{label}: {report}\n{p}");
+    }
+}
