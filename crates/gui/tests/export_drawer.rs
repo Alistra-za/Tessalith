@@ -353,11 +353,13 @@ fn open_export_folder_is_disabled_until_the_folder_exists() {
     let out = d.path().join("export");
     let mut h = drawer_harness(model_with(d.path(), &out, ExportModel::default()));
     h.run();
+    h.state().0.folder_looks.borrow_mut().settle();
+    h.run();
     assert!(h
         .get_by_label("Files: Open export folder (not created yet: export creates it)")
         .accesskit_node()
         .is_disabled());
-    let why = h.state().0.export_folder_state().folder.unwrap_err();
+    let why = h.state().0.export_folder_state(&h.ctx).folder.unwrap_err();
     assert!(why.contains("does not exist yet"), "{why}");
     h.get_by_label("Files: Open export folder (not created yet: export creates it)")
         .click();
@@ -367,9 +369,10 @@ fn open_export_folder_is_disabled_until_the_folder_exists() {
         "a disabled button queues nothing"
     );
     // Once it exists the button opens it.
-    h.state_mut().1.stats.clear();
     std::fs::create_dir_all(&out).unwrap();
+    h.state().0.folder_looks.borrow_mut().stale();
     h.run();
+    h.state().0.folder_looks.borrow_mut().settle();
     h.run();
     assert!(!h
         .get_by_label("Files: Open export folder")

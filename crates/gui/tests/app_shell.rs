@@ -2752,6 +2752,28 @@ fn a_focus_regain_looks_at_the_old_files_again() {
     h.get_by_label("Old names (1)");
 }
 
+/// Note ST1: a return to the window reads no source file on the window's thread, and marks what changed once the
+/// look has answered.
+#[test]
+fn a_focus_regain_looks_at_the_sources_off_the_window_thread() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let source = m.item("g/a.png").unwrap().input.clone();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes.push(0);
+    std::fs::write(&source, bytes).unwrap();
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    let before = sdc_gui::model::source_reads();
+    h.input_mut().focused = true;
+    h.step();
+    assert_eq!(sdc_gui::model::source_reads(), before);
+    step_until(&mut h, "the mark", |a| a.model.changed_on_disk_count() == 1);
+}
+
 /// Note IN16: while a Choose… dialog is open a drop and the link do nothing, so its answer is not undone by them
 /// and does not undo them.
 #[test]

@@ -3,6 +3,7 @@
 //! Explorer. The command line is built by a pure function with no shell involved.
 use super::export::Row;
 use super::AppModel;
+use eframe::egui;
 use std::ffi::OsString;
 use std::fs::FileType;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -106,6 +107,9 @@ fn file_type(p: &Path) -> Option<FileType> {
     p.metadata().ok().map(|m| m.file_type())
 }
 
+/// Why the export folder's buttons are off until its first look has answered.
+pub const CHECKING_FOLDER: &str = "Checking the export folder…";
+
 impl AppModel {
     /// The requests queued since the last call; the app starts Explorer for each.
     pub fn take_shell(&mut self) -> Vec<ShellRequest> {
@@ -113,14 +117,15 @@ impl AppModel {
     }
 
     /// The export folder, or why "Open export folder" is off: Explorer would show some other folder instead.
-    pub fn export_folder_state(&self) -> ExportFolderState {
-        self.export_folder_check(file_type)
+    /// For drawing: the last answer of a look on a thread (Note ST1), never a look of its own.
+    pub fn export_folder_state(&self, ctx: &egui::Context) -> ExportFolderState {
+        self.export_folder_with(|p| self.folder_looks.borrow_mut().ask(ctx, p))
     }
 
-    /// The drawer supplies its cached stat here; the Explorer command checks the path again.
-    pub fn export_folder_check(
+    /// `look` answers `None` while the folder has not been looked at.
+    fn export_folder_with(
         &self,
-        stat: impl FnOnce(&Path) -> Option<FileType>,
+        look: impl FnOnce(&Path) -> Option<Option<FileType>>,
     ) -> ExportFolderState {
         let Some(p) = self.export_folder_chosen() else {
             return ExportFolderState {
@@ -128,7 +133,13 @@ impl AppModel {
                 folder: Err("No export folder chosen yet".into()),
             };
         };
-        match stat(&p) {
+        let Some(found) = look(&p) else {
+            return ExportFolderState {
+                label: "Open export folder",
+                folder: Err(CHECKING_FOLDER.into()),
+            };
+        };
+        match found {
             Some(kind) if kind.is_dir() => ExportFolderState {
                 label: "Open export folder",
                 folder: Ok(p),
@@ -152,7 +163,7 @@ impl AppModel {
 
     /// Open the export folder in Explorer; the reason when it cannot.
     pub fn open_export_folder(&mut self) -> Result<(), String> {
-        self.export_folder_state()
+        self.export_folder_with(|p| self.folder_looks.borrow_mut().last(p))
             .folder
             .map(|p| self.shell.push(ShellRequest::Open(p)))
     }

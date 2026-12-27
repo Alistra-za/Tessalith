@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a network share that no longer answers could freeze the window while the **Export to** menu, **Settings** or the **Files** tab looked up the export folder, and on a return to the window while it looked at the source files. **Open export folder** and **Pack…** now stay off until the folder has answered.
 - Fixed: in **Archives**, a report of old archives that had to be moved aside counted as seen while it was scrolled out of view, so the next close could end the app without showing it. The close now scrolls to it.
 - Fixed: in **Archives**, the extract details grew past their room in a short window, **Shift+Tab** flashed a focus ring on **Extract**, and a screen reader's focus on it could jump to the button beside it.
 - Fixed: **Pack** and **Create** could hold the window while an archive open in **Archives** was still being read.

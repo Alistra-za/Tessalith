@@ -426,8 +426,8 @@ impl SdcApp {
     }
 
     /// The window regained focus: the place to look for files that changed meanwhile.
-    fn focus_regained(&mut self) {
-        self.model.check_sources();
+    fn focus_regained(&mut self, ctx: &egui::Context) {
+        self.model.check_sources_on_focus(ctx);
         self.model.recheck_old_names();
         self.archives.recheck_project_export();
     }
@@ -662,7 +662,7 @@ impl eframe::App for SdcApp {
         }
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
-            self.focus_regained();
+            self.focus_regained(&ctx);
         }
         self.was_focused = focused;
 

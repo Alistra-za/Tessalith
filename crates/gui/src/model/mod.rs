@@ -34,6 +34,7 @@ mod json_finish;
 pub mod known_paths;
 pub mod labels;
 pub mod likely;
+pub mod looks;
 pub mod marker;
 pub mod meshes;
 pub mod messages;
@@ -1632,6 +1633,9 @@ pub struct AppModel {
     /// File-exists answers asked while drawing (the scan DB, Show in Explorer), re-checked at most once a second
     /// (AG128).
     pub stats: std::cell::RefCell<shell::StatCache>,
+    /// Note ST1: the export folder as drawing reads it, and the looks at the sources on a return to the window.
+    pub folder_looks: std::cell::RefCell<looks::FolderLooks>,
+    pub source_looks: looks::SourceLooks,
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::run_deferred`.
     pub after_commit: Vec<AfterCommit>,
@@ -2164,6 +2168,8 @@ impl AppModel {
             output_root_memo: Default::default(),
             shell: Vec::new(),
             stats: Default::default(),
+            folder_looks: Default::default(),
+            source_looks: Default::default(),
             after_commit: Vec::new(),
             follow: Vec::new(),
             held_pins: Vec::new(),
@@ -2313,6 +2319,7 @@ impl AppModel {
         self.sizes.clear_folder();
         // Audit item 22: the previous folder's file checks would stay for the session.
         self.stats.borrow_mut().clear();
+        self.folder_looks.get_mut().stale();
         // Note FI1: the previous folder's DDS tile images.
         self.dds_thumbs.clear();
         self.dds_thumbs_asked.clear();
@@ -3359,6 +3366,7 @@ impl AppModel {
     /// Drain worker messages. True when anything changed (the UI repaints).
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        self.sources_landed();
         // Note FC13 (CD16): a changed filter ends the "new set stays shown" record for good.
         if self
             .new_sets
@@ -3606,6 +3614,8 @@ impl AppModel {
     /// stops, the JSON/CS/CM files are written or noted, and an error is always logged.
     fn export_ended(&mut self, result: Result<engine::api::BatchSummary, String>) {
         let token = self.export.running.take();
+        // The export can have made the export folder.
+        self.folder_looks.get_mut().stale();
         // Note LY: this end's result is made final once, after its last producer.
         self.export.finished = false;
         let cancelled = token.as_ref().is_some_and(|c| c.is_cancelled());
@@ -5078,19 +5088,34 @@ impl AppModel {
     pub fn check_sources(&mut self) -> usize {
         let (n, hand_edited) = self.read_sources();
         if hand_edited {
-            self.replan();
-            // Note NW8, ruling 3c-29: the click waiting for the plan this supersedes was made for other rows, so it
-            // goes to Review, which asks again over the new plan.
-            if self.armed.take().is_some() && self.session.is_some() {
-                self.open_review();
-            }
+            self.replan_hand_edit();
         }
         n + usize::from(hand_edited)
+    }
+
+    fn replan_hand_edit(&mut self) {
+        self.replan();
+        // Note NW8, ruling 3c-29: the click waiting for the plan this supersedes was made for other rows, so it
+        // goes to Review, which asks again over the new plan.
+        if self.armed.take().is_some() && self.session.is_some() {
+            self.open_review();
+        }
     }
 
     /// `check_sources` without the replan: the number of changed items and whether a hand edit of `sdc.toml` was
     /// reloaded. The export path calls it so the one replan it makes is its own (Note NW8).
     fn read_sources(&mut self) -> (usize, bool) {
+        let hand_edited = self.take_hand_edit();
+        self.flag_changed(|path| {
+            #[cfg(feature = "test-hooks")]
+            SOURCE_READS.with(|c| c.set(c.get() + 1));
+            Some(SourceStamp::of(path))
+        });
+        (self.changed_count, hand_edited)
+    }
+
+    /// Reloads a hand edit of `sdc.toml`; true when it did.
+    fn take_hand_edit(&mut self) -> bool {
         // A hand edit of an `sdc.toml` with nothing to save is simply taken: the next plan reads it. Unsaved edits of
         // `sdc-project.toml` stay beside it (Note PV). With unsaved edits in `sdc.toml` itself the save dialog still asks
         // (audit 2026-10-14 finding 3). Automatic types alone are recorded again (Note FI4).
@@ -5121,15 +5146,17 @@ impl AppModel {
             self.export.approvals.clear();
             self.refresh_banner();
         }
+        hand_edited
+    }
+
+    /// Marks the textures whose sources differ from the plan's stamps. `look` answers what is at a path now, or
+    /// `None` when it wasn't looked at, which marks nothing.
+    fn flag_changed(&mut self, mut look: impl FnMut(&Path) -> Option<Option<SourceStamp>>) {
         // Many jobs can name one file (a set's normal): its stamp is read once.
-        let mut on_disk: HashMap<&Path, Option<SourceStamp>> = HashMap::new();
+        let mut on_disk: HashMap<&Path, Option<Option<SourceStamp>>> = HashMap::new();
         let mut differs = |path, planned: SourceStamp| {
-            let now = on_disk.entry(path).or_insert_with(|| {
-                #[cfg(feature = "test-hooks")]
-                SOURCE_READS.with(|c| c.set(c.get() + 1));
-                SourceStamp::of(path)
-            });
-            *now != Some(planned)
+            let now = on_disk.entry(path).or_insert_with(|| look(path));
+            now.is_some_and(|now| now != Some(planned))
         };
         let mut changed: HashSet<&Path> = HashSet::new();
         for (path, planned) in self.items.iter().flat_map(planned_sources) {
@@ -5150,7 +5177,6 @@ impl AppModel {
             item.changed_on_disk = *flag;
         }
         self.changed_count = flags.iter().filter(|f| **f).count();
-        (self.changed_count, hand_edited)
     }
 
     /// Plan again after sources changed on disk; the session cache reloads only the changed files.

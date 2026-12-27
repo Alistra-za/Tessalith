@@ -1170,7 +1170,10 @@ fn drawer_button_disabled_while_export_runs() {
     };
     // An export folder that is not there yet: off, with export_folder_check's reason.
     let missing = model(&d.path().join("not yet"));
-    let why = missing.export_folder_state().folder.unwrap_err();
+    let ctx = egui::Context::default();
+    missing.export_folder_state(&ctx);
+    missing.folder_looks.borrow_mut().settle();
+    let why = missing.export_folder_state(&ctx).folder.unwrap_err();
     let mut h = files_tab(missing);
     h.run();
     assert!(disabled(&h, "Pack…"), "no export folder on disk");
@@ -1190,6 +1193,8 @@ fn drawer_button_disabled_while_export_runs() {
     assert!(disabled(&h, "Pack…"), "an export is running");
     // Once it ends, the button opens the dialog.
     h.state_mut().export.running = None;
+    h.run();
+    h.state().folder_looks.borrow_mut().settle();
     h.run();
     assert!(!disabled(&h, "Pack…"));
     h.get_by_role_and_label(Role::Button, "Pack…").click();

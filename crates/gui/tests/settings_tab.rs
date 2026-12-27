@@ -409,6 +409,8 @@ fn the_export_folder_buttons_choose_and_open() {
 
     std::fs::create_dir_all(&out).unwrap();
     h.run();
+    h.state().folder_looks.borrow_mut().settle();
+    h.run();
     h.get_by_label(&format!("Export folder: {}", out.display()));
     let open = h.get_by_role_and_label(Role::Button, "Settings: Open export folder");
     assert!(!open.accesskit_node().is_disabled());

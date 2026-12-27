@@ -216,10 +216,15 @@ impl AppModel {
         out.or_else(|| self.sets_doc.as_ref().and_then(|d| d.also_location()))
     }
 
-    /// The project name the engine names the folders by: the opened folder's name (`also::project_name`).
+    /// The project name the engine names the folders by: the opened folder's name (`also::project_name`). From the
+    /// path alone (Note ST1): the frame asks for it, and the engine's own looks on the disk whether it is a file, which
+    /// an opened folder is not.
     fn also_project(&self) -> Result<String, String> {
-        let root = self.root.clone().ok_or("Open a folder first")?;
-        engine::also::project_name(&[root]).map_err(|e| e.to_string())
+        let root = self.root.as_ref().ok_or("Open a folder first")?;
+        let abs = std::path::absolute(root).unwrap_or_else(|_| root.clone());
+        abs.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| format!("{} has no folder name", abs.display()))
     }
 
     /// The PBR, Vanilla and CM folders: the location joined with `[export.names]` (default `<project> PBR`, …).
@@ -682,6 +687,18 @@ mod tests {
             .count();
         assert_eq!(n, 1);
         assert!(matches!(m.dialog, Some(super::super::Dialog::Error(_))));
+    }
+
+    /// Note ST1: the frame's read of the project name looks at no disk. A root that is a file tells the two apart: a
+    /// look would name its folder.
+    #[test]
+    fn the_project_name_comes_from_the_opened_path_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("Mod");
+        std::fs::write(&root, "").unwrap();
+        let mut m = bare_model();
+        m.root = Some(root);
+        assert_eq!(m.also_project(), Ok("Mod".to_string()));
     }
 
     /// Note FP2 (supersedes "a plain export keeps its rows"): a plain export that ends with an error sweeps too.

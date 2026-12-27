@@ -250,7 +250,15 @@ impl AppModel {
         if !matches!(self.pack.state, PackState::Editing) {
             return;
         }
-        let input = self.export_folder_state().folder.unwrap_or_default();
+        // The button waited for the folder's answer (Note ST1); only a known non-folder is left out. Pack's own job
+        // looks at the folder again.
+        let input = self
+            .export_folder_chosen()
+            .filter(|p| {
+                let known = self.folder_looks.borrow_mut().last(p);
+                known.is_none_or(|kind| kind.is_some_and(|k| k.is_dir()))
+            })
+            .unwrap_or_default();
         self.pack.draft = PackDraft {
             name: default_name(&input),
             dest: packed_beside(&input),

@@ -36,7 +36,7 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
         .min_scrolled_height(0.0)
         .show_viewport(ui, |ui, viewport| {
             let top = ui.cursor().top();
-            toolbar(ui, model, &mut state.stats);
+            toolbar(ui, model);
             ui.separator();
             ui.horizontal(|ui| {
                 let counts = state.index.counts(model, state.filter);
@@ -84,7 +84,7 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
 }
 
 /// The header line: counts, then Cancel / Open export folder / Close / Save report / Copy CLI command.
-fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
+fn toolbar(ui: &mut egui::Ui, model: &mut AppModel) {
     let (finished, total) = model.export.progress();
     let running = model.export.running.is_some();
     let (mut cancel, mut close, mut save, mut copy, mut open) = (false, false, false, false, false);
@@ -135,7 +135,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel, stats: &mut StatCache) {
                     });
             });
     }
-    let state = model.export_folder_check(|p| stats.file_type(p, Instant::now()));
+    let state = model.export_folder_state(ui.ctx());
     ui.horizontal(|ui| {
         if running {
             cancel = ui.button("Cancel").clicked();

@@ -1134,8 +1134,8 @@ fn export_to_menu(ui: &mut egui::Ui, model: &mut AppModel, text: String, full: O
         let r = ui.add_enabled(off.is_none(), egui::Button::new("Choose export folder…"));
         let r = super::off_or_tip(r, off, "Choose where converted textures are written");
         choose = r.clicked();
-        // A2: stat only while the menu is open.
-        let state = model.export_folder_state();
+        // A2: asked only while the menu is open.
+        let state = model.export_folder_state(ui.ctx());
         let r = ui.add_enabled(state.folder.is_ok(), egui::Button::new(state.label));
         open = match &state.folder {
             Ok(p) => r.on_hover_text(format!("Show {} in Explorer", p.display())),
