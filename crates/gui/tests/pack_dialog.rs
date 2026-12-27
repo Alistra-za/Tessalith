@@ -760,6 +760,7 @@ fn a_partial_publish_lists_what_was_done() {
         path: dest.join("X - Textures1.bsa"),
         kept_at: None,
         restored: false,
+        not_back: None,
         written: vec![
             ("X - Textures.bsa".into(), Op::Replaced),
             ("X.esp".into(), Op::Removed),
