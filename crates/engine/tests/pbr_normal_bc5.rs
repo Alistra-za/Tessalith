@@ -373,14 +373,23 @@ fn the_default_stays_bc7_where_bc5_would_lose_or_block_something() {
         let j = planned(&plan, "iron_n.png");
         assert_eq!(j.profile.format, Format::Bc7, "{name}");
     }
-    // No shader pick is no evidence: `inspect` and pass 1 keep BC7 (covered above by `Default`); a plain `normal` is
-    // another type and is not touched.
+    // A plain `normal` is another type and is not touched.
     let d = tempfile::tempdir().unwrap();
     source_n(d.path());
     let mut req = request(d.path(), "out", &["file:**/iron_n.png.subtype=normal"]);
     req.set_shaders.insert(IRON.into(), Shader::Pbr);
     let plan = plan_of(req);
     assert_eq!(plan.jobs[0].profile.format, Format::Bc7);
+}
+
+/// No shader is chosen here: the set is inferred PBR, so the default is BC5, as `inspect` says too.
+#[test]
+fn an_inferred_pbr_set_gives_bc5() {
+    let d = tempfile::tempdir().unwrap();
+    source_n(d.path());
+    source_rmaos(d.path());
+    let plan = plan_of(request(d.path(), "out", &[]));
+    assert_eq!(planned(&plan, "iron_n.png").profile.format, Format::Bc5);
 }
 
 /// A BC7 chosen for the type, by `--set` or in the project, is a choice as a file's own is.
