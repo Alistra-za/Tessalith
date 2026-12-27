@@ -280,6 +280,7 @@
 - Fixed: unticking a TruePBR feature that the set stored as on, while its texture also turns it on, left it on.
 - Fixed: with a project file that cannot be edited, the CS PBR cards looked enabled, and **Add EDID** threw the typed text away.
 - Fixed: unticking a cubemap box whose value the preset or a rule sets did nothing.
+- Fixed: the "Deletes shapes" warning of a delete section looked at a set's own textures, not at a typed Match path, and missed or misplaced names with a dot.
 
 ## 3.6.0
 

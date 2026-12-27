@@ -4770,4 +4770,5 @@ The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. Th
 
 ## Note SI - TruePBR delete sections and cube ticks (agent; SI1's rule asked by the owner, 2026-12-26)
 
+- **SI1 A delete section hits a set when it names a path the set's entry matches.** A section's `matchN` equals the entry's match in slot N, as both are written (`.dds` cut, no leading `textures\`, any case). While the entry's diffuse match is the set's own (no typed `match1`, no `path_contains`), the set's other textures count in their slots too, since its shapes carry them; a slot with a typed match counts that path instead. A section's `path_contains` hits when it is in the diffuse match or overlaps the entry's own `path_contains`, and a section's `match1` hits when it contains the entry's. A set that writes no PGPatcher entry counts its own textures. A dot inside a name is part of it.
 - **SI2 A clicked cube box drops the texture's own key, or with none writes the new value over the inherited one** (`mirror`, `vcross_negz_rotate`; a face array back at its default does the same). An inherited Highlight clamp cannot be unticked, as Blur (no value of it means off).

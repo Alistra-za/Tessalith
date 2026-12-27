@@ -621,3 +621,59 @@ fn an_input_name_is_refused_while_sdc_project_toml_is_read_only() {
     assert!(!m.apply_rename());
     assert_eq!(m.project.as_ref().unwrap().text(), before);
 }
+
+/// Note SI: a dot inside a texture's name is part of the name.
+#[test]
+fn a_delete_section_on_a_dotted_name_warns_on_that_set_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let x = d.path().join("textures/x");
+    std::fs::create_dir_all(&x).unwrap();
+    for name in ["rock.png", "rock.v2.png"] {
+        image::RgbImage::from_pixel(16, 16, image::Rgb([9, 9, 9]))
+            .save(x.join(name))
+            .unwrap();
+    }
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    for (path, set) in [("x\\rock.v2", "x/rock.v2"), ("x\\rock", "x/rock")] {
+        m.add_section(path);
+        let i = m.sections().len() - 1;
+        let hit: Vec<String> = delete_hits(&m)
+            .iter()
+            .filter(|h| h.section == i)
+            .map(|h| h.set_id.clone())
+            .collect();
+        assert_eq!(hit, [set], "{path}");
+    }
+}
+
+/// Note SI: a typed Match path is what the set's entry matches, so the warning follows it.
+#[test]
+fn the_delete_warning_follows_a_typed_match_path() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let hit = |m: &AppModel| delete_hits(m).iter().any(|h| h.set_id == ROCK_SET);
+    m.add_section("");
+    m.set_section_value(0, "match2", Some(json!("landscape\\rock01_n")));
+    assert!(
+        hit(&m),
+        "the set's own normal, while the diffuse match is its own"
+    );
+    let typed = "architecture\\whiterun\\wrstone";
+    m.set_json_value(ROCK_SET, "match1", Some(json!(typed)));
+    idle_long(&mut m);
+    assert!(
+        !hit(&m),
+        "shapes the entry is for no longer carry that normal"
+    );
+    m.set_section_value(0, "match2", None);
+    m.set_section_value(0, "match1", Some(json!("landscape\\rock01")));
+    assert!(
+        !hit(&m),
+        "the entry no longer matches the set's own diffuse"
+    );
+    m.set_section_value(0, "match1", Some(json!(typed)));
+    assert!(hit(&m), "{:?}", delete_hits(&m));
+    m.set_section_value(0, "match1", None);
+    m.set_section_value(0, "path_contains", Some(json!("wrstone")));
+    assert!(hit(&m));
+}
