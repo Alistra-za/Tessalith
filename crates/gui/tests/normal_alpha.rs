@@ -1753,6 +1753,12 @@ fn a_normal_added_after_a_pbr_landscape_pick_is_recorded_for_the_cli() {
     ImageBuffer::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 60u8]))
         .save(t.join("rock.png"))
         .unwrap();
+    // A chosen format: by default only the window's file, under `textures\pbr\`, is BC5 (Note SG).
+    std::fs::write(
+        root.join("sdc.toml"),
+        "schema_version = 1\n[subtypes.pbr_normal]\nformat = \"bc7\"\n",
+    )
+    .unwrap();
     let mut m = opened_as_the_app(root.clone(), d.path().join("export"));
     m.set_shader("landscape/rock", Some(Shader::PbrLandscape));
     settle(&mut m);
@@ -1763,15 +1769,14 @@ fn a_normal_added_after_a_pbr_landscape_pick_is_recorded_for_the_cli() {
     assert_eq!(gui.profile.subtype, Subtype::PbrNormal, "premise");
     assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
     let cli = cli_job(&m, &root, "rock_n.png");
-    let seen = |j: &engine::policy::ResolvedJob| (j.profile.subtype, j.profile.alpha.policy);
+    let seen = |j: &engine::policy::ResolvedJob| {
+        (
+            j.profile.subtype,
+            j.profile.alpha.policy,
+            engine::encode::route(j),
+        )
+    };
     assert_eq!(seen(&cli), seen(&gui));
-    // Note SG: the window writes a PBR set under `textures\pbr\`, `sdc convert` where the source lies, so only the
-    // window's file is BC5.
-    let format = |j: &engine::policy::ResolvedJob| j.profile.format;
-    assert_eq!(
-        (format(&cli), format(&gui)),
-        (engine::config::Format::Bc7, engine::config::Format::Bc5)
-    );
     m.set_shader("landscape/rock", None);
     settle(&mut m);
     assert_ne!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
