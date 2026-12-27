@@ -4189,3 +4189,10 @@ The owner approved the plans. The details are agent rulings. Every rule was meas
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 
 The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- **KZ4 Refused:** an additive clip, a file without a clip, a .hkx for LE or as XML (`hkxc` converts both), another Havok version, a clip of two actors (`PairedRoot`, 300 of the game's), a clip that counts more bones than the skeleton has.
+  - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.
+  - Told: a length that differs from the frames by more than one of them, in 37 clips of the owner's mods and none of the game. The motion is spread over the length; whether the game goes by the time per frame isn't known.
+  - Told: motion over the ground, which is held apart from the bones and left out. A clip that holds one but moves by at most 0.1 units and 0.001 radians in it isn't told: 6,522 of the 6,625 clips of the owner's mods that hold one.
