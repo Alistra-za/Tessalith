@@ -233,28 +233,7 @@ pub(super) fn publish(
 
     let mut written: Vec<(String, Op)> = Vec::new();
     let mut removed = Vec::new();
-    let prov = Record::new(
-        name,
-        targets
-            .iter()
-            .map(|t| {
-                let mut accepted: Vec<Tuple> = t.matched.iter().cloned().collect();
-                if !accepted.contains(&t.new) {
-                    accepted.push(t.new.clone());
-                }
-                FileEntry {
-                    file: t.name.clone(),
-                    accepted,
-                    pending_removal: false,
-                }
-            })
-            .chain(stale.iter().map(|s| FileEntry {
-                file: s.name.clone(),
-                accepted: s.keep.clone(),
-                pending_removal: true,
-            }))
-            .collect(),
-    );
+    let prov = super::create_provisional(name, &targets, &stale);
     let provisional = prov.to_bytes();
     write_record(
         dirs,

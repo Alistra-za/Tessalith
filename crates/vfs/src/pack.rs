@@ -2653,7 +2653,8 @@ fn publish_written(error: &PackError) -> &[(String, Op)] {
     }
 }
 
-// Rule 10 permits repair only from bytes that this run could have written through publish.
+// The provisional record publish writes. Rule 10 permits repair only from bytes this run could have written, so
+// recovery builds it here too.
 fn create_provisional(base: &str, targets: &[Target], stale: &[Stale]) -> Record {
     let entries = targets
         .iter()
