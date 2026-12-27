@@ -545,6 +545,8 @@ fn files_append_at_end(text: &str) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SKIPPED_IDS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Comments are placed by the text written and parsed, the reference of the comparison test.
+    static TEXT_PATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static KEYS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1521,6 +1523,8 @@ impl ProjectDoc {
         while depth > keep && node_at(doc, &path[..depth]).is_some_and(|n| n.len() == 1) {
             depth -= 1;
         }
+        #[cfg(test)]
+        let quick = quick && !TEXT_PATH.get();
         let (up, key) = (&path[..depth], path[depth]);
         if let Some(t) = inline_at(self.f.doc.as_table_mut(), up) {
             remove_key(t, key);
@@ -3571,6 +3575,194 @@ mod tests {
         };
         let (few, many) = (copied(1_000), copied(2_000));
         assert!(many <= 2 * few + 10, "{few} {many}");
+    }
+
+    /// One random small document: entries written under headers, as dotted and inline keys under `[files]`, and only as
+    /// sub-tables, with comments above, beside and behind.
+    fn some_document(pick: &mut impl FnMut(usize) -> usize) -> String {
+        let mut n = 0;
+        let mut note = |pick: &mut dyn FnMut(usize) -> usize, at: &str| {
+            n += 1;
+            match pick(3) {
+                0 => String::new(),
+                _ if at == "beside" => format!(" # c{n};"),
+                _ => format!("# c{n};\n"),
+            }
+        };
+        let values = [
+            "format = \"bc7\"",
+            "subtype = \"diffuse\"",
+            "mips.levels = 3",
+            "encoder.effort = \"fast\"",
+        ];
+        let (mut tables, mut under) = (vec![], vec![]);
+        for name in ["a.png", "b.png", "c.png", "d.png"] {
+            let form = pick(6);
+            let own: Vec<&str> = values.into_iter().filter(|_| pick(2) == 0).collect();
+            match form {
+                0 | 1 => {
+                    let mut t = format!(
+                        "{}[files.\"{name}\"]{}\n",
+                        note(pick, "above"),
+                        note(pick, "beside")
+                    );
+                    for v in own {
+                        t += &format!("{}{v}{}\n", note(pick, "above"), note(pick, "beside"));
+                    }
+                    let behind = note(pick, "behind");
+                    tables.push(t + &behind);
+                }
+                2 => {
+                    for v in own {
+                        under.push(format!(
+                            "{}\"{name}\".{v}{}\n",
+                            note(pick, "above"),
+                            note(pick, "beside")
+                        ));
+                    }
+                }
+                3 => {
+                    let own = own.join(", ");
+                    under.push(format!(
+                        "{}\"{name}\" = {{ {own} }}{}\n",
+                        note(pick, "above"),
+                        note(pick, "beside")
+                    ));
+                }
+                _ => {}
+            }
+            if form != 3 && (form == 4 || pick(3) == 0) {
+                let above = note(pick, "above");
+                let beside = note(pick, "beside");
+                tables.push(format!(
+                    "{above}[files.\"{name}\".mips]\nfilter = \"box\"{beside}\n"
+                ));
+            }
+        }
+        if !under.is_empty() {
+            tables.push(format!(
+                "{}[files]\n{}",
+                note(pick, "above"),
+                under.concat()
+            ));
+        }
+        for i in (1..tables.len()).rev() {
+            tables.swap(i, pick(i + 1));
+        }
+        let top = note(pick, "above");
+        let text = format!("{top}{}{}", tables.join("\n"), note(pick, "behind"));
+        if pick(4) == 0 {
+            text.replace('\n', "\r\n")
+        } else {
+            text
+        }
+    }
+
+    /// One thing production does to an entry.
+    fn some_edit(p: &mut ProjectDoc, step: [usize; 3]) -> String {
+        const NAMES: [&str; 5] = ["a.png", "b.png", "c.png", "d.png", "e.png"];
+        const FIELDS: [&str; 6] = [
+            "format",
+            "subtype",
+            "mips.levels",
+            "mips.filter",
+            "encoder.effort",
+            "resize",
+        ];
+        let [what, name, field] = step;
+        let (name, field) = (NAMES[name % 5], FIELDS[field % 6]);
+        let value = match field {
+            "format" => json!("bc1"),
+            "subtype" => json!("normal"),
+            "mips.levels" => json!(2),
+            "mips.filter" => json!("tent"),
+            "encoder.effort" => json!("max"),
+            _ => json!("half"),
+        };
+        match what % 7 {
+            0 => p.set_file_value(name, field, &value),
+            1 => p.set_exact_file_value(name, field, &value),
+            2 => p.clear_file_value(name, field),
+            3 => p.clear_field_in(name, field),
+            4 => p.reset_file_entry(name, if field == "format" { &["subtype"] } else { &[] }),
+            5 => {
+                if let Some(held) = p.exact_value(name, "subtype") {
+                    p.clear_exact_file_value(name, "subtype", &held);
+                }
+            }
+            _ => {
+                let to = "f.png";
+                if p.has_file_key(name) && !p.has_file_key(to) {
+                    let from = name.to_owned();
+                    let to = to.to_owned();
+                    let copy = field == "format";
+                    p.move_file_entries(&[EntryMove { from, to, copy }]);
+                }
+            }
+        }
+        format!("{} {name} {field}", what % 7)
+    }
+
+    /// The comments of a text, each `# c<n>;` as often as it stands there.
+    fn comments(text: &str) -> Vec<&str> {
+        let mut all: Vec<&str> = (text.match_indices("# c"))
+            .map(|(i, _)| &text[i..i + text[i..].find(';').unwrap_or(0)])
+            .collect();
+        all.sort_unstable();
+        all
+    }
+
+    /// Comments moved by the places of the document against the text written and parsed for them, over generated
+    /// documents and edits, one by one and in held batches. The reference takes each step from a copy of the document
+    /// that keeps its places: the text path reads it again, which would move what a later step adds.
+    #[test]
+    fn places_move_comments_as_the_text_path_does() {
+        let mut seed = 11u64;
+        let mut pick = move |n: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % n
+        };
+        let (mut ran, mut reordered) = (0, 0);
+        while ran < 2_500 {
+            let text = some_document(&mut pick);
+            let Some(mut fast) = ProjectDoc::from_snapshot(&text) else {
+                continue;
+            };
+            ran += 1;
+            let held = ran % 2 == 0;
+            if held {
+                fast.hold();
+            }
+            let mut done = vec![];
+            for _ in 0..8 {
+                let step = [pick(7), pick(5), pick(6)];
+                let before = fast.text();
+                let mut slow = ProjectDoc::from_snapshot("").unwrap();
+                slow.f.doc = fast.f.doc.clone();
+                TEXT_PATH.set(true);
+                some_edit(&mut slow, step);
+                TEXT_PATH.set(false);
+                done.push(some_edit(&mut fast, step));
+                let after = fast.text();
+                let context = format!("held {held}, {done:?} on\n{text}");
+                let slow = slow.text();
+                // The text path reads the document again, which lists a table's settings in the order their first line
+                // or header stands. Read back the same way, the two must be one text.
+                if after != slow {
+                    let read = after.parse::<DocumentMut>().unwrap().to_string();
+                    assert_eq!(read, slow, "{context}\n--- places\n{after}");
+                    reordered += 1;
+                }
+                let left = comments(&after);
+                let lost = comments(&before).into_iter().find(|c| !left.contains(c));
+                assert_eq!(lost, None, "{context}\n--- after\n{after}");
+            }
+        }
+        // Else the comparison has stopped comparing.
+        assert!(reordered < 100, "{reordered}");
+        eprintln!("REORDERED {reordered}");
     }
 
     /// A document can turn into one the engine refuses with no `check` since. Catches a Save, or an Overwrite, that trusts the
