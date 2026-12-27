@@ -631,3 +631,41 @@ fn every_associated_ratio_rounds_as_exact_arithmetic_does() {
     }
     assert_eq!(mismatches, 0);
 }
+
+/// R2: a NaN on a used texel of a cross is written as 0, as everywhere, so the swizzled alpha is not all white. One
+/// in an unused cell is never written.
+#[test]
+fn a_nan_on_a_used_cross_texel_counts_as_the_zero_it_is_written_as() {
+    let warned = |nan_at: (u32, u32)| {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("in");
+        std::fs::create_dir_all(root.join("textures/a")).unwrap();
+        let cross = image::Rgb32FImage::from_fn(64, 48, |x, y| {
+            let used = y / 16 == 1 || x / 16 == 1;
+            let red = if (x, y) == nan_at {
+                f32::NAN
+            } else if used {
+                1.0
+            } else {
+                0.0
+            };
+            image::Rgb([red, 0.0, 0.0])
+        });
+        cross.save(root.join("textures/a/sky.exr")).unwrap();
+        let plan = plan_req(cube_request(
+            &root,
+            &d.path().join("out"),
+            &[
+                "file:**/sky.exr.subtype=cubemap",
+                "file:**/sky.exr.cubemap.layout=hcross",
+                "channels.swizzle=rgbr",
+            ],
+        ));
+        let cube = plan.jobs.iter().find(|j| j.cube.is_some()).unwrap();
+        cube.warnings
+            .iter()
+            .any(|w| serde_json::to_value(w.code).unwrap() == "LOSS-ALPHA-SWIZZLE")
+    };
+    assert!(warned((20, 4)), "a used cell");
+    assert!(!warned((4, 4)), "an unused cell");
+}

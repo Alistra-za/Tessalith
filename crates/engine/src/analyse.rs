@@ -336,7 +336,13 @@ fn cross_min(img: &Rgba32F) -> Option<[f32; 3]> {
             let start = (y * img.width + col * n) as usize;
             for p in &img.px[start..start + n as usize] {
                 for c in 0..3 {
-                    min[c] = min[c].min(p[c]);
+                    // As it will be written; `min` alone would pass over a NaN.
+                    let v = if p[c].is_finite() {
+                        p[c]
+                    } else {
+                        crate::ops::replacement(p[c], false)
+                    };
+                    min[c] = min[c].min(v);
                 }
             }
         }
