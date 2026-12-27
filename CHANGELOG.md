@@ -4,8 +4,8 @@
 
 - Fixed: the set preview did not look for meshes and textures again after a mod scan.
 - Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
-- Fixed: with `packing.recipe = rfaos` from a preset or the project's settings, a pick of RMAOS on the card was written and did nothing. It now says why.
-- Fixed: **Clear recipe** and at once a change to or from Skin albedo could end in another packed output.
+- Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.
+- Fixed: a change to or from Skin albedo right after **Clear recipe**, or a Redo of it, could end in another packed output.
 - Fixed: an extra-map row could not tell a kept DDS from another file of its output name, and offered only **Change shader…**.
 - Fixed: Enter or Space on a note row of an undecided texture confirmed its alpha question.
 - Fixed: a blocker of a set with no files of its own stood under Project, and the set read as ready or empty.

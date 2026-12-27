@@ -3995,6 +3995,10 @@ ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
   - **A regular shader on a PBR set** makes the albedo a plain `diffuse`, so the set leaves `textures\pbr` and gets no PGPatcher entry until the pick is taken back. Its settings stay in `sdc-project.toml`.
   - The other members keep their rules: normals Note JS, the rest R5 and Note JQ. JQ16's and JQ59's limit to sets with a fuzz map holds for them alone.
 
+ARCHIVED (wording before the edit; superseded in part by Note SN, 2026-12-27)
+
+- **PW2 The SHADER-EXTRA-MAP row offers the type (amends JO15, JR10).** Where the shader reads exactly one type in the slot the file's own type fills, and the file has another, the first button is **Change type to {type}**, which does what the Texture type row does (`sets::expected_type`, `Fix::ChangeType`), and is off with that row's reason where the recipe can't follow. Then come **Change shader…** and **Go to set**. Where the table names no type or several (a model-space normal under Default), and for a kept DDS, a normal with a packed flow or an inner layer (`_i`), **Remove from set** stays the first button. It is always in the member's own menu. The warning names a member by its output's file name: of several with that name the row means the one the shader doesn't read, and where that leaves more than one, or one of them is a kept DDS (its type is not known there), it can have **Change shader…** alone.
+
 ## Note LW - Engine stage profile (main team, provisional, 2026-11-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
