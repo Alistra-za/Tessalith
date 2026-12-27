@@ -83,10 +83,7 @@ fn replay_matches_capture_per_mrt() {
     let cache = tempfile::tempdir().unwrap();
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(
-        &root.join("noise_Skyrim_AE_1.6.1170_frame207657_Skyrim_AE_1.6.1170_frame207658.json"),
-    )
-    .unwrap();
+    let noise = Noise::load(&root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
     let subjects = golden::subjects(root, PROFILES).unwrap();
 
     let mut table = String::from(

@@ -11,8 +11,8 @@ use std::fs;
 use std::path::Path;
 
 const SUBJECTS: &[&str] = &[
-    "Skyrim_AE_1.6.1170_frame69672/ev31535_Coffin",
-    "Skyrim_AE_1.6.1170_frame116692/ev22673_Arch_Head",
+    "A1_frame38591/ev29778_Coffin",
+    "A4_frame49609/ev22073_Arch_Head",
 ];
 
 const STANDIN: &[&str] = &["STANDIN_OPAQUE_OK", "STANDIN_FLAT", "STANDIN_REPLAY"];
@@ -712,10 +712,7 @@ fn replay_real_fixture_smoke() {
     let cache = tempfile::tempdir().unwrap();
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(
-        &root.join("noise_Skyrim_AE_1.6.1170_frame207657_Skyrim_AE_1.6.1170_frame207658.json"),
-    )
-    .unwrap();
+    let noise = Noise::load(&root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
     for (s, deferred) in SUBJECTS.iter().flat_map(|s| [(s, false), (s, true)]) {
         let dir = root.join(s);
         let r = load_fixture(&dir).unwrap();
@@ -853,6 +850,27 @@ fn cube_dds(size: u32, mips: u32, format: u32, misc: u32, array: u32, data: &[u8
     h[84..88].copy_from_slice(b"DX10");
     h.extend_from_slice(data);
     h
+}
+
+/// The game's height pyramids (t24) are one array of slices, and a draw picks its slice.
+#[test]
+fn a_captured_array_texture_loads_as_an_array() {
+    use render3d::compile::SrvKind;
+    use render3d::textures::{load_dds, load_dds_array};
+    let gpu = render3d::device::Gpu::new().unwrap();
+    // R8G8, 4x4, two slices.
+    let file = cube_dds(4, 1, 49, 0, 2, &[7u8; 2 * 32]);
+    assert_eq!(
+        load_dds_array(&gpu, &file).unwrap().kind,
+        SrvKind::Tex2DArray
+    );
+    assert_eq!(load_dds(&gpu, &file).unwrap().kind, SrvKind::Tex2D);
+    assert!(
+        load_dds_array(&gpu, &file[..file.len() - 1]).is_err(),
+        "truncated"
+    );
+    let hostile = cube_dds(4, 1, 49, 0, 4096, &vec![0u8; 4096 * 32]);
+    assert!(load_dds_array(&gpu, &hostile).is_err(), "4096 slices");
 }
 
 #[test]

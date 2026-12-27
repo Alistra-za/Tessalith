@@ -237,15 +237,19 @@ fn view_cube(format: DXGI_FORMAT, mips: u32) -> D3D11_SHADER_RESOURCE_VIEW_DESC 
 }
 
 fn view_one_slice(fmt: DXGI_FORMAT) -> D3D11_SHADER_RESOURCE_VIEW_DESC {
+    view_slices(fmt, 1, 1)
+}
+
+fn view_slices(fmt: DXGI_FORMAT, mips: u32, slices: u32) -> D3D11_SHADER_RESOURCE_VIEW_DESC {
     D3D11_SHADER_RESOURCE_VIEW_DESC {
         Format: fmt,
         ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
         Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
             Texture2DArray: D3D11_TEX2D_ARRAY_SRV {
                 MostDetailedMip: 0,
-                MipLevels: 1,
+                MipLevels: mips,
                 FirstArraySlice: 0,
-                ArraySize: 1,
+                ArraySize: slices,
             },
         },
     }
@@ -712,6 +716,16 @@ pub fn load_dds(gpu: &Gpu, bytes: &[u8]) -> Result<Texture, String> {
 /// As [`load_dds`]; `linear` uploads an `_SRGB` file as its UNORM twin (the same bytes, no sRGB decode on
 /// sampling), for data maps such as the skin RFAOS at t71.
 pub fn load_dds_as(gpu: &Gpu, bytes: &[u8], linear: bool) -> Result<Texture, String> {
+    load_layers(gpu, bytes, linear, false)
+}
+
+/// As [`load_dds`] for a shader that reads a `Texture2DArray`: every slice of a DX10 file, in a capture the game's
+/// whole set of height pyramids (t24), which a draw picks from by `HeightPyramidSlices`.
+pub fn load_dds_array(gpu: &Gpu, bytes: &[u8]) -> Result<Texture, String> {
+    load_layers(gpu, bytes, false, true)
+}
+
+fn load_layers(gpu: &Gpu, bytes: &[u8], linear: bool, array: bool) -> Result<Texture, String> {
     let f = read_dds(bytes).map_err(|e| format!("{e:?}"))?;
     let format = dxgi_format(f.format, f.dx10.map(|d| d.dxgi));
     let format = if linear { without_srgb(format) } else { format };
@@ -720,7 +734,14 @@ pub fn load_dds_as(gpu: &Gpu, bytes: &[u8], linear: bool) -> Result<Texture, Str
     }
     let mips = f.levels.len().max(1);
     let slice_bytes = f.levels.last().map_or(0, |l| l.2.end);
-    let faces = if f.is_cubemap { 6 } else { 1 };
+    let faces = match f.dx10 {
+        _ if array && f.is_cubemap => return Err("a cube map, not a 2D array".into()),
+        // 2048: the most slices Direct3D 11 takes.
+        Some(d) if array && d.array_size <= 2048 => d.array_size.max(1) as usize,
+        _ if array => return Err("not a DX10 array of at most 2048 slices".into()),
+        _ if f.is_cubemap => 6,
+        _ => 1,
+    };
     // Note FM38: 24-bit RGB and A8L8 upload as RGBA8, so each of their levels is expanded first; `levels` keeps the
     // buffers alive until the texture is created.
     let expanded = matches!(f.format, DdsPixelFormat::Rgb8 | DdsPixelFormat::La8);
@@ -763,6 +784,11 @@ pub fn load_dds_as(gpu: &Gpu, bytes: &[u8], linear: bool) -> Result<Texture, Str
     let t = create_texture(gpu, &desc, &init)?;
     let (view, kind) = if f.is_cubemap {
         (view_cube(format, mips as u32), SrvKind::Cube)
+    } else if array {
+        (
+            view_slices(format, mips as u32, faces as u32),
+            SrvKind::Tex2DArray,
+        )
     } else {
         (view_2d(format, mips as u32), SrvKind::Tex2D)
     };

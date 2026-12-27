@@ -40,15 +40,14 @@ const NIFS: &[(&str, &str)] = &[
 ];
 
 const EXTRACTION: &[&str] = &[
-    "Skyrim_AE_1.6.1170_frame69672/ev31535_Coffin",
-    "Skyrim_AE_1.6.1170_frame69672/ev31833_Object174",
+    "A1_frame38591/ev29778_Coffin",
+    "A1_frame38591/ev30537_Object174",
     // Added: the frame's other Object174, the one whose textures are the NobleTableLow02 winner's (D6c report).
-    "Skyrim_AE_1.6.1170_frame69672/ev31903_Object174",
-    "Skyrim_AE_1.6.1170_frame69672/ev32004_dibella_L.004_3",
-    "Skyrim_AE_1.6.1170_frame82089/ev35495_BlackreachCrystalL01_10",
-    "Skyrim_AE_1.6.1170_frame82089/ev35708_NorRubblePiece01_0",
-    "Skyrim_AE_1.6.1170_frame82089/ev37237_ShaderSpheres02_10",
-    "Skyrim_AE_1.6.1170_frame87144/ev35533_SOVStairsPiece01_6",
+    "A1_frame38591/ev30763_Object174",
+    "A1_frame38591/ev30890_dibella_L.004_3",
+    "A2_frame41023/ev34869_BlackreachCrystalL01_10",
+    "A2_frame41023/ev35014_NorRubblePiece01_0",
+    "A2S_frame43482/ev37950_SOVStairsPiece01_6",
 ];
 
 /// Material defines compared (VC is VS-only in sdc and the geometry is the capture's).
@@ -77,8 +76,16 @@ const M: &[&str] = &[
 /// The PS b2 (PerGeometry) fields that come from the material (Lighting.hlsl:564-582).
 const B2_MATERIAL: &[&str] = &["MaterialData", "AlphaTestRef", "EmitColor"];
 
-/// Engine textures: bound by the game whatever the material (noise, shadow mask).
-const ENGINE_REGS: &[u32] = &[11, 14];
+/// Engine textures: bound by the game whatever the material (noise, shadow mask, CS's height pyramids).
+const ENGINE_REGS: &[u32] = &[11, 14, 24];
+
+/// Lighting flags CS 2.1 passes at run time instead of compiling them in (`LightingFlags`, Permutation.hlsli).
+const RUNTIME_FLAGS: &[(u32, &str)] = &[
+    (9, "SPECULAR"),
+    (10, "SOFT_LIGHTING"),
+    (11, "RIM_LIGHTING"),
+    (12, "BACK_LIGHTING"),
+];
 
 /// The owner's game files, read-only: MO2 loose winner first, else the highest-ranked active BSA. No Store, no
 /// scan.db.
@@ -488,11 +495,7 @@ fn extraction_matches_capture() {
     let Some(env) = env() else { return };
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, env.cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(
-        &env.root
-            .join("noise_Skyrim_AE_1.6.1170_frame207657_Skyrim_AE_1.6.1170_frame207658.json"),
-    )
-    .unwrap();
+    let noise = Noise::load(&env.root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
     let mut t = String::new();
     let (mut reached, mut nonfinite, mut define_mismatch) = (0usize, Vec::new(), 0usize);
     let mut firsts: Vec<String> = Vec::new();
@@ -515,11 +518,22 @@ fn extraction_matches_capture() {
             sdc.nif_origin, sdc.rule, sdc.errors
         );
         // (3) Defines.
-        let cap: BTreeSet<&str> = r.defines[0]
+        let mut cap: BTreeSet<&str> = r.defines[0]
             .iter()
             .map(|d| key(d))
             .filter(|k| M.contains(k))
             .collect();
+        // The capture's PixelShaderDescriptor (PS b4, second word) holds what sdc compiles in.
+        if !cap.contains("TRUE_PBR") {
+            let b4 = &r.cbuffers["ps_b4"];
+            let bits = u32::from_le_bytes(b4[4..8].try_into().unwrap());
+            cap.extend(
+                RUNTIME_FLAGS
+                    .iter()
+                    .filter(|(b, _)| bits & (1 << b) != 0)
+                    .map(|(_, n)| *n),
+            );
+        }
         let Some((sdc_defs, _, sdc_srvs)) = ren.draw_diag(sdc.id) else {
             let _ = writeln!(t, "defines: ERROR no draw_diag");
             continue;

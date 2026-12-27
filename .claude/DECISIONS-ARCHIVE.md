@@ -1356,6 +1356,10 @@ ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RT1, 2026-12-26)
 - Save, header Export, Review's Export and the centre tab strip (Note HS9) blur a focused text field on press so it commits and the release clicks; when that commit starts a plan or changes the NIF edit, Review's Export writes nothing and needs a second press (NW8, IV1). A NIF edit changed after the press, while the textures export, is skipped with a message (IV2). Ctrl+S in a text field ends the edit and saves next frame. [FC8, FC14]
 
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- Golden fixtures come from the golden-capture workflow (`SDC_GOLDEN`, folder `cs-1.9.0-d2026.10.11.0`), keyed by CS version; scene WhiterunDragonsReach01 (hour 7.5, Linear Lighting on); skin and hair specular follow CS's default settings, as bundled (GT4). [CJ1, CJ2, CJ3]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -4156,6 +4160,10 @@ ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
 
 - Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.5.
 
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
