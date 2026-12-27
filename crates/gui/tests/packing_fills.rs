@@ -2177,10 +2177,13 @@ fn a_subtype_wide_rfaos_under_the_files_entry_keeps_the_fill() {
     let mut m = fixture_with(d.path(), TOML, false);
     assert_eq!(resolved(&m, DIFFUSE), Subtype::SkinAlbedo, "premise");
     assert_eq!(channel(&m, RFAOS, "pack.b"), "fill:99", "premise");
+    // A fast re-plan answers for the set from here: it must say the same.
+    m.set_pack_fill(RFAOS, RawMap::Ao, Some(98));
+    idle(&mut m);
     m.set_field(DIFFUSE, "subtype", json!(Subtype::PbrAlbedo));
     idle(&mut m);
     assert_eq!(resolved(&m, DIFFUSE), Subtype::PbrAlbedo);
-    assert_eq!(channel(&m, RFAOS, "pack.b"), "fill:99");
+    assert_eq!(channel(&m, RFAOS, "pack.b"), "fill:98");
 }
 
 /// A setting for the diffuse's type alone says nothing about the packed output, which switches back with its fill.

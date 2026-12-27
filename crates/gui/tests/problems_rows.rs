@@ -1450,6 +1450,15 @@ fn a_failed_recipe_counts_with_its_set_not_with_its_first_source() {
     m.set_group_excluded("Out", true).unwrap();
     support::idle(&mut m);
     assert!(!failed(&m), "{:?}", problems(&m));
+    // The helper's own row still goes by the helper: it is in no set.
+    let own = m
+        .items
+        .iter()
+        .position(|i| i.key == ROUGH && i.helper.is_some())
+        .expect("the helper");
+    m.items[own].status = sdc_gui::model::items::ItemStatus::Failed("boom".into());
+    m.invalidate_views();
+    assert!(problems(&m).iter().all(|p| !p.text.contains("boom")));
 }
 
 /// I4: the engine reads a kept DDS's type from its game path, which a project opened at `textures/pbr` leaves out of the
@@ -1544,5 +1553,11 @@ fn review_goes_to_a_key_less_set() {
         .with_size(egui::vec2(1400.0, 900.0))
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
     h.run_steps(5);
-    assert!(h.query_all_by_label("Go to set").next().is_some());
+    h.query_all_by_label("Go to set")
+        .next()
+        .expect("the button")
+        .click();
+    h.run_steps(5);
+    let gone = sdc_gui::model::Selection::SetId("landscape/other".into());
+    assert_eq!(h.state().selection, gone);
 }

@@ -5,7 +5,7 @@ use super::helpers::packed_flow;
 use super::items::{self, Decision};
 use super::meshes::{NifLevel, NifTab};
 use super::nav::SlotTarget;
-use super::panel_groups::problem_field;
+use super::panel_groups::{problem_field, setting_label};
 use super::{
     checks, code_text, counts_toward_badge, makes_a_row, pbr_export, sets, AppModel, ItemStatus,
 };
@@ -572,7 +572,7 @@ impl Problem {
         let shown = code_text::shown_for(self.code, &self.text);
         let code = self.code.filter(|c| *c == Code::CfgInvalid);
         match code.and_then(|c| problem_field(c.as_str(), &self.text)) {
-            Some(f) => format!("{}: {shown}", super::bulk::field_label(f)).into(),
+            Some(f) => format!("{}: {shown}", setting_label(f)).into(),
             None => shown,
         }
     }
@@ -1291,7 +1291,9 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         Some(set) if of_recipe(i) => m.in_run(set),
         _ => m.item_in_run(i),
     };
-    for i in m.items.iter().filter(counts) {
+    let failed =
+        |i: &&items::TextureItem| matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_));
+    for i in m.items.iter().filter(failed).filter(counts) {
         let (text, also) = match &i.status {
             ItemStatus::Failed(r) => (format!("Failed: {r}"), vec![]),
             ItemStatus::Error(cs0) => {

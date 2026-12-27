@@ -505,20 +505,28 @@ pub fn fix_field(code: &str) -> Option<&'static str> {
     FIX_FIELDS.iter().find(|(c, _)| *c == code).map(|(_, f)| *f)
 }
 
+/// Every setting a CFG-INVALID message can be about, with its name. Built once: a Problems row asks on every frame.
+static SETTINGS: std::sync::LazyLock<std::collections::HashMap<&str, &str>> =
+    std::sync::LazyLock::new(|| {
+        // The last two are ranged settings only a config file holds: named, with no row to mark.
+        let unlisted = ["packing.roughness_default", "mips.kaiser_width"].map(|k| (k, k));
+        let fields = all_fields().into_iter().chain(CUBE_FIELDS);
+        fields.chain(unlisted).collect()
+    });
+
+/// The name of a setting [`problem_field`] gave.
+pub(crate) fn setting_label(key: &str) -> &str {
+    SETTINGS.get(key).copied().unwrap_or(key)
+}
+
 /// [`fix_field`] of a row of `code` and engine `text`. CFG-INVALID's message starts with the setting it is about.
 // shortcut: parses the message; read `Warning::data` once the engine puts the field there.
 pub fn problem_field(code: &str, text: &str) -> Option<&'static str> {
     if code != "CFG-INVALID" {
         return fix_field(code);
     }
-    static NAMED: std::sync::LazyLock<std::collections::HashSet<&str>> =
-        std::sync::LazyLock::new(|| {
-            // The last two are ranged settings only a config file holds: named, with no row to mark.
-            let unlisted = ["packing.roughness_default", "mips.kaiser_width"];
-            let fields = all_fields().into_iter().chain(CUBE_FIELDS);
-            fields.map(|f| f.0).chain(unlisted).collect()
-        });
-    NAMED.get(text.split([' ', '=']).next()?).copied()
+    let (key, _) = SETTINGS.get_key_value(text.split([' ', '=']).next()?)?;
+    Some(key)
 }
 
 /// The groups holding a field a problem row's code points at. `rows` are already filtered by [`is_panel_problem`]. A

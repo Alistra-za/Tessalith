@@ -705,7 +705,6 @@ pub fn field_label(field: &str) -> &str {
     }
     all_fields()
         .into_iter()
-        .chain(super::fields::CUBE_FIELDS)
         .find(|(f, _)| *f == field)
         .map_or(field, |(_, l)| l)
 }

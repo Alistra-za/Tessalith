@@ -183,8 +183,11 @@ impl AppModel {
         self.recipe_off(&packed, recipe)
     }
 
-    /// Whether ``[files]`` writes a ``packing.recipe`` for the set of ``packed`` that the landed plan was not made from, on a
-    /// type change that moves to or from Skin albedo (``skin``) or where either side writes ``rfaos``.
+    /// Whether `[files]` writes a `packing.recipe` for the set of `packed` that the landed plan was not made from, on a
+    /// type change that moves to or from Skin albedo (`skin`) or where either side writes `rfaos`.
+    // shortcut: compares `[files]` `packing.recipe` on the two packed names only. An edit that renames the output
+    // without writing one, and a name taken from a map of another folder (Note PY7), are not seen; compare the planned
+    // output's name if either is hit.
     fn recipe_unplanned(&self, packed: &str, skin: bool) -> bool {
         let Some(p) = &self.project else {
             return false;
@@ -203,7 +206,7 @@ impl AppModel {
             && (skin || sides.iter().any(|(a, b)| *a == rfaos || *b == rfaos))
     }
 
-    /// The recipe of each packed name that ``[files]`` writes in the request just sent ([``RecipesSeen``]).
+    /// The recipe of each packed name that `[files]` writes in the request just sent ([`RecipesSeen`]).
     pub(super) fn recipes_asked(&mut self) {
         let Some(p) = &self.project else {
             return;
