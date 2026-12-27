@@ -861,7 +861,7 @@ fn an_edid_the_block_cannot_take_stays_in_its_box() {
         edid_box(&h).accesskit_node().value().as_deref(),
         Some("MyRock")
     );
-    h.get_by_label_contains("is not a table");
+    h.get_by_label_contains("is in the way");
     assert!(h
         .state()
         .sets_doc
@@ -869,4 +869,26 @@ fn an_edid_the_block_cannot_take_stays_in_its_box() {
         .unwrap()
         .text()
         .contains("cs_txst = \"legacy\""));
+}
+
+/// The scan's `+` is off beside an `edids` that takes no list, and the card names it.
+#[test]
+fn a_scan_suggestion_is_off_where_edids_takes_no_list() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let toml =
+        "[[sets]]\nid = \"landscape/rock01\"\n\n[sets.cs_txst]\nedids = { note = \"later\" }\n";
+    std::fs::write(d.path().join("sdc-project.toml"), toml).unwrap();
+    m.sets_doc = Some(SetsDoc::open(d.path()));
+    m.cs_pbr.facts.borrow_mut().insert(
+        set_key(&rock(&m)).unwrap(),
+        Ok(SetFacts {
+            txst_edids: vec!["ScanRock".to_string()],
+            statics: vec![],
+        }),
+    );
+    let h = edid_card(m);
+    assert!(h.get_by_label("+ ScanRock").accesskit_node().is_disabled());
+    h.get_by_label_contains("edids can't be written");
 }

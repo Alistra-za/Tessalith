@@ -487,14 +487,14 @@ fn edids(
     if scanned.is_none() {
         ui.weak(NOT_CHECKED);
     }
-    // A block the file holds as anything but a table takes no write, so the typed text must stay.
+    // A list the file can't take takes no write, so the typed text must stay.
     let list = format!("{}.edids", kind.key());
     let open = (m.sets_doc.as_ref()).is_none_or(|d| d.path_open(&v.id, &list));
     if !open {
         ui.colored_label(
             ui.visuals().warn_fg_color,
             format!(
-                "[sets.{}] in sdc-project.toml is not a table, so no EDID can be added; correct it there",
+                "edids can't be written under [sets.{}] in sdc-project.toml (something else is in the way), so no EDID can be added; correct it there",
                 kind.key()
             ),
         );
@@ -537,7 +537,8 @@ fn edids(
         ui.horizontal_wrapped(|ui| {
             ui.weak("From the scan:");
             for (e, label) in new {
-                if ui.small_button(format!("+ {label}")).clicked() {
+                let pick = egui::Button::new(format!("+ {label}")).small();
+                if ui.add_enabled(open, pick).clicked() {
                     let mut l = b.edids.clone();
                     l.push(e);
                     acts.push(Act::Edids(kind, l));
