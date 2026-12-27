@@ -2244,19 +2244,24 @@ fn hair_without_readable_records_is_a_block() {
 /// `[sets.cs_mato]` for any part of the path.
 #[test]
 fn a_folder_named_as_the_material_objects_above_changes_no_fix() {
-    let d = tempfile::tempdir().unwrap();
-    let mut m = support::pbr_ready(d.path());
-    for (set, edid) in [(ROCK, "σ"), ("landscape/leaf", "ς")] {
-        m.add_cs_block(set, Kind::Txst);
-        m.set_cs_edids(set, Kind::Txst, &[edid.into()]);
-        m.set_cs_statics(set, Statics::Always);
+    for (kind, table) in [
+        (Kind::Txst, "[sets.cs_txst]"),
+        (Kind::Mato, "[sets.cs_mato]"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_ready(d.path());
+        for (set, edid) in [(ROCK, "σ"), ("landscape/leaf", "ς")] {
+            m.add_cs_block(set, kind);
+            m.set_cs_edids(set, kind, &[edid.into()]);
+            m.set_cs_statics(set, Statics::Always);
+        }
+        let out = d.path().join("PBRMaterialObjects/out");
+        let (_, said) = look(d.path(), &saved(m), Some(&out));
+        let [one] = &said.blocks[..] else {
+            panic!("{said:#?}");
+        };
+        has(&one.fix, &[&format!("edids in {table}")]);
     }
-    let out = d.path().join("PBRMaterialObjects/out");
-    let (_, said) = look(d.path(), &saved(m), Some(&out));
-    let [one] = &said.blocks[..] else {
-        panic!("{said:#?}");
-    };
-    has(&one.fix, &["edids in [sets.cs_txst]"]);
 }
 
 /// Items gone past to say why each of `n` refused packs has no PGPatcher entry.

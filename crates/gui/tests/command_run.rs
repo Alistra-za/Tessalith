@@ -2504,7 +2504,11 @@ fn a_json_that_is_not_due_is_not_asked_about() {
     });
     let root = saved(m);
     std::fs::create_dir_all(d.path().join("out/PBRNIFPatcher/Mod.json")).unwrap();
-    assert_eq!(dry(&request(&root)).exit_code, 1, "guard: a due JSON");
+    let due = dry(&request(&root)).blocks;
+    assert!(
+        due.iter().any(|b| b.text.contains("Mod.json")),
+        "guard: {due:#?}"
+    );
     let toml = root.join("sdc-project.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     let group = format!("\n[[groups]]\nname = \"g\"\nexcluded = true\nsets = [{STEEL:?}]\n");
