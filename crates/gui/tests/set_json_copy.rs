@@ -1929,3 +1929,26 @@ fn undoing_the_copy_clears_its_result_line() {
     );
     assert_eq!(m.status_note, None);
 }
+
+/// A switch the same copy turns off makes room for the one it turns on: the source's combination is legal.
+#[test]
+fn a_switch_turned_off_by_the_same_copy_blocks_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = three_sets(d.path());
+    set(&mut m, ROCK, "glint_on", json!(true));
+    set(&mut m, ROCK, "fuzz_on", json!(false));
+    set(&mut m, LEAF, "fuzz_on", json!(true));
+    idle(&mut m);
+    let rows = pick(m.json_rows(ROCK), &["glint_on", "fuzz_on"]);
+    assert_eq!(rows.len(), 2, "premise: {rows:?}");
+    m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
+    idle(&mut m);
+    let leaf = entry(&m, LEAF).unwrap();
+    assert_eq!(leaf.settings.get("fuzz_on"), Some(&json!(false)));
+    assert_eq!(
+        leaf.settings.get("glint_on"),
+        Some(&json!(true)),
+        "{:?}",
+        report_lines(&m)
+    );
+}

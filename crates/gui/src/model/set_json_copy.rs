@@ -702,6 +702,20 @@ impl AppModel {
                 )
             })
             .collect();
+        // A switch this copy turns off must not block one it turns on, whatever the rows' order.
+        for r in rows
+            .iter()
+            .filter(|r| is_switch(r) && !feature_turned_on(r))
+        {
+            for t in targets.iter_mut().filter_map(|(_, t)| t.as_mut()) {
+                if self
+                    .json_skip_with(&t.view, t.follows, t.blocks, r)
+                    .is_none()
+                {
+                    t.view.settings.insert(r.key.clone(), r.value.clone());
+                }
+            }
+        }
         let mut plan: Vec<Vec<(String, Change)>> = vec![];
         for r in rows {
             let mut row_plan = vec![];
