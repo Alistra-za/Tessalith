@@ -1115,6 +1115,10 @@ impl MeshesModel {
             },
         };
         self.error = None;
+        // A retry says nothing about PGPatcher until it knows: the pause's banner and its Retry go.
+        if self.banner == Some(Banner::PgpRunning) {
+            self.banner = None;
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         (self.unsettled_before, self.store_unsettled) = (self.store_unsettled, true);
@@ -1223,6 +1227,15 @@ impl MeshesModel {
                     .find(|p| p.state == DerivedState::Incomplete)
                     .map(|p| p.name.clone());
                 self.report = Some(report);
+                // The open at start may have failed: the scan that just ran made the database readable.
+                if self.store.is_none() {
+                    if let Some(p) = &self.store_path {
+                        match Store::open(p) {
+                            Ok(store) => self.store = Some(store),
+                            Err(e) => self.error = Some(db_err(format!("{}: {e}", p.display()))),
+                        }
+                    }
+                }
                 self.reload();
                 let tainted = self.report.as_ref().is_some_and(|r| r.tainted);
                 self.banner = if tainted {
@@ -1255,6 +1268,15 @@ impl MeshesModel {
                 let t = t.clone();
                 self.set_tex_filter(Some(t));
             }
+        }
+        // A pause after `start` dropped a row read: the rows on screen are older than the store's, so read them again
+        // before anything is selected from them.
+        if !self.store_unsettled
+            && !self.rows_current
+            && !self.rows_loading()
+            && self.store.is_some()
+        {
+            self.read_rows();
         }
         // No new read (the scan did not complete): the NIF a reload held is looked for in the lists on screen, if the
         // store is settled again (a PGPatcher pause); else it stays held. So is a shape link, on rows still current.
@@ -1523,6 +1545,7 @@ impl MeshesModel {
         self.search.clear();
         self.filter = NifFilter::All;
         self.shapes_col &= self.edit.is_some();
+        self.project_on = false; // the This project pill would hide the users in other mods
         self.set_tex_filter(Some(tex));
     }
 
@@ -2183,7 +2206,8 @@ impl MeshesModel {
     }
 
     pub fn set_view_source(&mut self, source: bool) {
-        if self.view_source != source {
+        // Outside Edit the other side is read from the store, which a scan leaves without origins until it completes.
+        if self.view_source != source && (self.edit.is_some() || self.store_settled()) {
             self.view_source = source;
             // While editing (v2 B8): Source is the edit preview, In game is pgpsim over it (the JSON is kept, fix F2).
             if !self.show_edit_preview() {
