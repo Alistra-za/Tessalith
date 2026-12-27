@@ -1757,7 +1757,7 @@ pub const MATO_TOGGLE: &str = "Material object layer";
 pub const MATO_HOVER: &str = "Shows the snow/ash layer the game draws on statics that use this material object. The material values change PBR shapes only; skinned, parallax and eye shapes draw without the layer.";
 
 pub fn mato_missing_text(path: &str) -> String {
-    format!("{path} is not in the load order; showing a plain fallback")
+    format!("{path} could not be used; showing a plain fallback")
 }
 
 /// (plugin path, its mtime, EDID lower case): what one record read depends on.
