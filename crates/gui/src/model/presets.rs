@@ -186,8 +186,6 @@ pub struct Row {
     /// Note SG: no layer chose a format, so the engine writes BC5 where `profile` holds the built-in BC7
     /// ([`bc5_by_default`]).
     pub bc5_default: bool,
-    /// The same for `base`.
-    pub base_bc5_default: bool,
     /// The fields of `base` that the draft sets itself, in a category or its `[defaults]`, with the name of that place.
     own_below: BTreeMap<String, &'static str>,
     pub(crate) own_effort: Option<OwnEffort>,
@@ -325,9 +323,8 @@ pub struct Branch {
     /// `encoder.bc1_weights` (every other rule kept, a base's rule of the same shape included), which the BC1/BC3
     /// weighting row writes over; `None` when that rule sets neither, or when the profile does not resolve.
     pub weighting_inherited: Option<Profile>,
-    /// [`Row::bc5_default`] and [`Row::base_bc5_default`] for `profile` and `inherited`.
+    /// [`Row::bc5_default`] for `profile`.
     pub bc5_default: bool,
-    pub inherited_bc5_default: bool,
     /// A rule on alpha content, the source's own alpha or its bit depth may also apply; it is left out of `profile`.
     pub by_alpha: bool,
     /// [`Row::filter_fallback`] for `profile`.
@@ -336,6 +333,15 @@ pub struct Branch {
     pub overrides: usize,
     /// The last of the draft's own rules that gives the branch its DDS tag, by its place among those that can be used.
     tag_rule: Option<usize>,
+}
+
+/// The profile as the editor shows it: under `bc5_by_default` every row (format, tag, effort) is BC5's.
+fn shown_format(mut p: Profile, bc5: bool) -> Profile {
+    if bc5 {
+        p.format = Format::Bc5;
+        p.color.tag = ColorTag::Unorm;
+    }
+    p
 }
 
 /// Note SG: whether the editor shows BC5 for `p`: a `pbr_normal` under cs whose format no layer chose, so it holds the
@@ -1528,6 +1534,8 @@ impl PresetsModel {
                             chosen || ruled(own_rule),
                             inherited.as_ref(),
                         );
+                        let profile = profile.map(|p| shown_format(p, bc5_default));
+                        let inherited = inherited.map(|p| shown_format(p, inherited_bc5_default));
                         let tag_rule = rules.iter().rposition(|r| {
                             r.overrides.pointer("/color/tag").is_some()
                                 && facts.applies(r) == Some(true)
@@ -1546,7 +1554,6 @@ impl PresetsModel {
                             weighting_inherited,
                             by_alpha,
                             bc5_default,
-                            inherited_bc5_default,
                             filter_fallback,
                             suffix,
                             alias,
@@ -1561,15 +1568,14 @@ impl PresetsModel {
                 let patches = tables.iter().map(|t| t.patch);
                 let filter_fallback = (profile.as_ref().ok())
                     .and_then(|p| FilterFallback::of(p, patches, unless_rule));
+                let bc5_default = bc5_by_default(target, st, chosen, profile.as_ref());
+                let base_bc5_default =
+                    bc5_by_default(target, st, chosen_below, base.as_ref().ok_or(&()));
+                let profile = profile.map(|p| shown_format(p, bc5_default));
+                let base = base.map(|p| shown_format(p, base_bc5_default));
                 Row {
                     subtype: st,
-                    bc5_default: bc5_by_default(target, st, chosen, profile.as_ref()),
-                    base_bc5_default: bc5_by_default(
-                        target,
-                        st,
-                        chosen_below,
-                        base.as_ref().ok_or(&()),
-                    ),
+                    bc5_default,
                     own_effort: OwnEffort::resolve(
                         get_at(&table, &["subtypes", st.id()]).and_then(toml::Value::as_table),
                         profile.as_ref().ok(),

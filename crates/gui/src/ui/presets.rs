@@ -16,7 +16,7 @@ use crate::model::presets::{
 };
 use crate::model::AppModel;
 use eframe::egui;
-use engine::config::{ColorTag, Format, MipFilter, PresetCategory, Profile, Subtype, Target};
+use engine::config::{Format, MipFilter, PresetCategory, Profile, Subtype, Target};
 use serde_json::{json, Value};
 
 /// The view's heading and tab name.
@@ -621,7 +621,6 @@ fn category_options(pm: &PresetsModel, s: &CategorySetting) -> Options {
 fn row_header(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, ro: bool, acts: &mut Vec<Act>) {
     let st = row.subtype;
     let fmt = match &row.profile {
-        Ok(_) if row.bc5_default => format_label(Format::Bc5, ColorTag::Unorm),
         Ok(p) => format_label(p.format, p.color.tag),
         Err(_) => "does not load".into(),
     };
@@ -639,7 +638,7 @@ fn row_header(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, ro: bool, acts: &
 }
 
 /// Note SG: the Format hover of a `pbr_normal` no layer gave a format.
-const BC5_DEFAULT_HOVER: &str = "BC5 in a PBR or Advanced Skin set, for Community Shaders 2.1.0 or newer. It stays BC7 where a shader needs the blue channel, or a varying alpha is kept.";
+const BC5_DEFAULT_HOVER: &str = "BC5 in an Advanced Skin set, and in a PBR set whose file is under textures\\pbr\\, for Community Shaders 2.1.0 or newer. It stays BC7 where a shader that reads it needs the blue channel, or a varying alpha is kept.";
 
 /// Where a field edit lands (Note AP): the sub-type's own table (`None`, the "no suffix" default) or a suffix branch.
 type Scope<'a> = Option<&'a str>;
@@ -892,21 +891,15 @@ fn field_row(
     } else {
         std::borrow::Cow::Owned(field_options(field, t, p))
     };
-    // Note SG: the Format shows the BC5 the files get, so that a BC7 pick is a change and is stored.
-    let branch = scope.and_then(|s| row.branches.iter().find(|b| b.suffix == s));
-    let (bc5, base_bc5) = match branch {
-        Some(b) => (b.bc5_default, b.inherited_bc5_default),
-        None => (row.bc5_default, row.base_bc5_default),
+    let bc5 = match scope.and_then(|s| row.branches.iter().find(|b| b.suffix == s)) {
+        Some(b) => b.bc5_default,
+        None => row.bc5_default,
     };
     let value;
     let cur = if effort {
         effort_value(field, p)
     } else {
-        value = if field == "format" && bc5 {
-            json!([Format::Bc5, ColorTag::Unorm])
-        } else {
-            value_of(p, field)
-        };
+        value = value_of(p, field);
         &value
     };
     let lock = field_lock(t, p, field);
@@ -1000,7 +993,6 @@ fn field_row(
             ui,
             name,
             h.map(|base| match field {
-                "format" if base_bc5 => format_name(Format::Bc5).to_string(),
                 "format" => format_name(base.format).to_string(),
                 _ => label_of(&opts, &value_of(base, field)),
             }),
@@ -1296,7 +1288,6 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
     ui.indent(("preset-branches", st), |ui| {
         for b in &row.branches {
             let fmt = match &b.profile {
-                Ok(_) if b.bc5_default => format_label(Format::Bc5, ColorTag::Unorm),
                 Ok(p) => format_label(p.format, p.color.tag),
                 Err(_) => "does not load".into(),
             };
