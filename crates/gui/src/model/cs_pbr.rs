@@ -929,7 +929,7 @@ pub fn statics_text(s: &StaticsStatus) -> String {
             "No mesh of the latest scan uses this diffuse yet (LOD meshes do not count); the PGPatcher entry is still written".into()
         }
         StaticsStatus::NoScan(e) => {
-            format!("{e} No PGPatcher entry is written until a scan finds meshes using this diffuse.")
+            format!("{e} No PGPatcher entry is written until there is a scan that can be read.")
         }
         StaticsStatus::Always => "statics = always: PGPatcher entry written".into(),
         StaticsStatus::Never => "statics = never: no PGPatcher entry".into(),

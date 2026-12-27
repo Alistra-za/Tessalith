@@ -535,3 +535,15 @@ fn sync_keeps_the_hand_written_members_and_comments() {
     m.undo();
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
 }
+
+/// Note HL6: a scan that finds no mesh keeps the entry, so no line asks it to find one.
+#[test]
+fn neither_no_scan_line_asks_for_a_mesh_to_be_found() {
+    use sdc_gui::model::cs_pbr::{statics_text, StaticsStatus};
+    let text = statics_text(&StaticsStatus::NoScan("No scan.".into()));
+    assert!(!text.contains("finds meshes"), "{text}");
+    assert!(
+        text.contains("No PGPatcher entry is written until"),
+        "{text}"
+    );
+}
