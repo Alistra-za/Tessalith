@@ -91,6 +91,11 @@ fn the_switches_are_the_captured_ones() {
         let got = effect::descriptor(&fx(f1, f2, a, PLAIN));
         assert_eq!(got, want, "{name}: {got:x} is not {want:x}");
     }
+    // DweSpecialForgeLava03:2 (CS 2.1.5, event 19242): colours in the mesh, no SLSF2 Vertex_Colors, and VC on.
+    let mut lava = fx(TEST, 0x11, None, PLAIN);
+    Arc::make_mut(&mut lava.mesh).colors = vec![[255; 4]; 4];
+    lava.state.has_vertex_colors = true;
+    assert_eq!(effect::descriptor(&lava), 0x43, "DweSpecialForgeLava03:2");
     // Not captured, by the shader's names alone: lit by the scene, greyscale to colour.
     let d = effect::descriptor(&fx(TEST | 1 << 4, 1 << 30, OVER, PLAIN));
     assert_eq!(d, 1 << 1 | 1 << 6 | 1 << 16 | 1 << 19);

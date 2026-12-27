@@ -201,7 +201,7 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
         );
     });
     // Note PV: while the Mode needs a choice, a click on the one shown is the choice.
-    picked.filter(|t| *t != model.mode_now() || model.choice_open(ChoiceId::Target))
+    picked.filter(|t| model.mode_now() != Some(*t) || model.choice_open(ChoiceId::Target))
 }
 
 /// The project's preset: the header's Preset menu (`header::preset_entries`), without Presets…. Off while sdc.toml

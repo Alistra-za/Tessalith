@@ -1853,6 +1853,15 @@ impl SetsDoc {
     pub(crate) fn write_off(&self) -> Option<crate::project::SaveError> {
         self.f.write_off()
     }
+    /// Counts what differs from the file as the user's own change, which a close asks about. A hash record is written to
+    /// the baseline as well, so it alone would not count.
+    pub(crate) fn keep_as_edit(&mut self) {
+        let text = self.text();
+        self.f.baseline_text.clone_from(&self.f.saved_text);
+        self.f.before_switch = None;
+        self.f.update_user_dirty(&text);
+    }
+
     /// A save-if-clean site may persist a pending automatic normal listing. Other pending writes still wait for Save.
     pub fn defer_record_save(&self) -> bool {
         if !self.is_dirty() {

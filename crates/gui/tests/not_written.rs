@@ -1339,6 +1339,32 @@ fn a_reload_during_the_overwrite_revokes_its_approval() {
     assert_eq!(listed(&m), [(p, NotWrittenReason::Changed)]);
 }
 
+/// Note SH5: a hand edit of `sdc.toml` taken at the return to the window, and **Reload from disk** for either file,
+/// revoke the running export's approvals too: the JSON it holds was made from the text before.
+#[test]
+fn a_hand_edit_taken_during_the_overwrite_revokes_its_approval() {
+    use sdc_gui::model::DocKind;
+    for how in [None, Some(DocKind::SdcToml), Some(DocKind::Project)] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, p, edited) = edited_pgpatcher_json_ticked(d.path());
+        m.overwrite_not_written().unwrap();
+        assert!(m.export.running.is_some(), "guard: the overwrite runs");
+        let toml = m.project.as_ref().unwrap().path().to_path_buf();
+        let text = std::fs::read_to_string(&toml).unwrap();
+        std::fs::write(&toml, format!("# by hand\n{text}")).unwrap();
+        match how {
+            None => {
+                m.check_sources();
+            }
+            Some(which) => m.resolve_external_change(which, false),
+        }
+        idle_long(&mut m);
+        assert!(m.export.summary.is_some(), "guard: the export finished");
+        assert_eq!(read(&p), edited, "{how:?}: the edited JSON is kept");
+        assert_eq!(listed(&m), [(p, NotWrittenReason::Changed)], "{how:?}");
+    }
+}
+
 /// FS-C43 (Task 11b): a reload drops an overwrite that has not started yet, whether it waits for a plan or is held by
 /// Review, so the next export keeps the edited JSON and lists it. Catches a reload that leaves the queued intent, or
 /// Review's, for the next export.

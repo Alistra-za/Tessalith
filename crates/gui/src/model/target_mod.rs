@@ -353,7 +353,7 @@ impl AppModel {
             self.status_line =
                 "Target mod set; it is saved in sdc-project.toml with the next Save".into();
         } else if let Err(e) = d.save(false) {
-            self.save_failed(super::DocKind::Project, &e);
+            self.auto_save_failed(&e);
         }
         self.refresh_target_mod();
         Ok(())
