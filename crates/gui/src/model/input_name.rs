@@ -897,9 +897,33 @@ impl AppModel {
         let Some(d) = self.sets_doc.as_ref() else {
             return (retargets, vec![]);
         };
-        let (moving, kept) = d.split_retargets(retargets, stayed);
+        let (moving, kept) = d.split_retargets(retargets, &self.holding(stayed));
         self.warn_kept(&kept);
         (moving, kept)
+    }
+
+    /// The folded ids that settings name: an entry, the saved order, a group or an Also opt-out.
+    fn referenced(&self) -> HashSet<String> {
+        let mut out: Vec<String> = vec![];
+        if let Some(d) = self.sets_doc.as_ref() {
+            for e in d.entries().iter() {
+                out.push(e.id.clone());
+                out.extend(e.renamed_from.clone());
+            }
+            out.extend(d.order());
+            out.extend(d.groups().into_iter().flat_map(|g| g.sets));
+        }
+        if let Some(p) = self.project.as_ref() {
+            out.extend(p.export_config().skip);
+        }
+        out.iter().map(|id| fold_id(id)).collect()
+    }
+
+    /// The pairs of `stayed` whose old id settings name: it stays held. An id nothing names is free for another set.
+    fn holding(&self, stayed: &[(String, String)]) -> SetMoves {
+        let named = self.referenced();
+        let held = stayed.iter().filter(|(f, _)| named.contains(&fold_id(f)));
+        held.cloned().collect()
     }
 
     /// The sets the engine would make of the planned files with the aliases of `p` and the sets of `d`, where each set of
@@ -967,6 +991,16 @@ impl AppModel {
         for ((_, to), _) in &found {
             *takers.entry(fold_id(to)).or_default() += 1;
         }
+        // An id without files that settings still name belongs to a set that stayed there: nothing moves onto it,
+        // except the named set whose own name it is (Note SL1).
+        let named = self.referenced();
+        let filled: HashSet<String> = ids.now.values().map(|id| fold_id(id)).collect();
+        let retained = |from: &str, to: &str, leaving: &HashSet<String>| {
+            let own = index.by_auto.get(from).is_some_and(|e| same_id(&e.id, to));
+            // Where an entry holds the id, the settlement keeps the pair and says so.
+            let entry = index.by_id.contains_key(to) || index.by_auto.contains_key(to);
+            !own && !entry && named.contains(to) && !filled.contains(to) && !leaving.contains(to)
+        };
         let mut dropped = vec![];
         loop {
             let leaving: HashSet<String> = found.iter().map(|((f, _), _)| fold_id(f)).collect();
@@ -980,6 +1014,9 @@ impl AppModel {
             let before = found.len();
             found.retain(|(pair, own)| {
                 let to = fold_id(&pair.1);
+                if retained(&fold_id(&pair.0), &to, &leaving) {
+                    return false;
+                }
                 let stays = !own && (takers[&to] > 1 || held(&to));
                 if stays {
                     dropped.push(pair.clone());
@@ -1014,7 +1051,7 @@ impl AppModel {
         }
         dropped.extend(displaced);
         let follow = (!moves.is_empty()).then(|| {
-            let (moves, stayed) = (moves.clone(), dropped.clone());
+            let (moves, stayed) = (moves.clone(), self.holding(&dropped));
             move |d: &mut SetsDoc| {
                 let (moving, _) = d.split_retargets(moves, &stayed);
                 d.retarget_autos(&moving)

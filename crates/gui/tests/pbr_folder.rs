@@ -1964,7 +1964,7 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
         m.reorder_set(gate, 0);
         settle(&mut m);
         m.save().unwrap();
-        let first = (sets_text(&m), saved_order(&m), skipped(&m));
+        let first = (entries_text(&m), saved_order(&m), skipped(&m));
         assert_eq!(first.1.len(), 3, "premise: {first:?}");
         let pair = |a: &str, b: &str| (format!("{a}.png"), format!("{b}.png"));
         let files = [
@@ -1985,7 +1985,7 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
         m.reload_documents();
         settle(&mut m);
         assert_eq!(
-            (sets_text(&m), saved_order(&m), skipped(&m)),
+            (entries_text(&m), saved_order(&m), skipped(&m)),
             first,
             "named {named}"
         );
