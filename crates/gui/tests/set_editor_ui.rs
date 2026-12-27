@@ -2194,6 +2194,46 @@ fn a_fill_taken_back_behind_a_plan_is_not_lost() {
     assert_eq!(metallic(&h), Some(json!(200)));
 }
 
+/// T75: the texture's type gives the roughness, which wins over the output's own glossiness, so the plan of another
+/// texture can't change it. Catches the masked fill taken for one that is on its way.
+#[test]
+fn a_masked_inverse_fill_does_not_make_the_box_wait() {
+    use crate::packed_tables::{zinc_of, RMAOS};
+    use engine::config::RawMap;
+    let more = format!(
+        "[subtypes.rmaos.packing.fill]\nroughness = 9\n[files.\"{RMAOS}\"]\npacking.fill.glossiness = 51\n"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &["ao.png"], &more);
+    let set = m.sets.iter().find(|s| s.key.ends_with("pbr/zinc"));
+    let key = set.expect("the zinc set").key.clone();
+    m.select_set(&key);
+    let mut h = harness(m);
+    h.run();
+    let fill = |h: &Harness<'static, AppModel>| {
+        let role = eframe::egui::accesskit::Role::SpinButton;
+        let b = widget(h, role, "roughness fill");
+        (b.value(), b.accesskit_node().is_disabled())
+    };
+    let nine = (Some("9".to_string()), false);
+    assert_eq!(fill(&h), nine);
+    h.state_mut().hold_plan_results = true;
+    let m = h.state_mut();
+    m.set_pack_fill("pbr/rock_rmaos", RawMap::Metallic, Some(40));
+    h.run_steps(3);
+    assert!(h.state().plan_wait(), "premise: another texture's plan");
+    assert_eq!(fill(&h), nine);
+    // The output's own number still decides at once.
+    h.state_mut()
+        .set_pack_fill(RMAOS, RawMap::Roughness, Some(7));
+    h.run_steps(3);
+    assert_eq!(fill(&h), (Some("7".to_string()), false));
+    // Taken back before its plan landed, it leaves the type's.
+    h.state_mut().set_pack_fill(RMAOS, RawMap::Roughness, None);
+    h.run_steps(3);
+    assert_eq!(fill(&h), nine);
+}
+
 /// L22: a reason of the status line, pressed from the keyboard, waits a frame; a plan that gives the set another key
 /// meanwhile does not lose it. Catches the key read at the press.
 #[test]

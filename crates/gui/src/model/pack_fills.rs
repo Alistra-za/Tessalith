@@ -70,7 +70,7 @@ fn inverse_fill(p: &ProjectDoc, tables: &RowTables, role: RawMap) -> Option<(Str
 /// Whether a direct fill decides the channel `role` of `job`, so that an inverse one, which the engine asks last, has no
 /// effect. It can come from a preset, `[subtypes]` or `[defaults]` as well as from the output's own tables. The landed
 /// channel says which fill won: the profile can hold one of a rule that matched only after the packing.
-pub(super) fn has_direct_fill(job: &ResolvedJob, role: RawMap) -> bool {
+pub(crate) fn has_direct_fill(job: &ResolvedJob, role: RawMap) -> bool {
     let landed = job.pack.as_ref().and_then(|p| {
         let mut channels = channel_roles(p.kind).into_iter().zip(&p.channels);
         channels.find(|(r, _)| *r == Some(role)).map(|(_, c)| c)

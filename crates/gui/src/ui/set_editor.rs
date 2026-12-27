@@ -20,7 +20,9 @@ use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
 use crate::model::nav::SlotTarget;
 use crate::model::out_size::{human, SizeEst};
-use crate::model::pack_fills::{channel_helpers, channel_roles, fill_fields, fill_rows, FillRow};
+use crate::model::pack_fills::{
+    channel_helpers, channel_roles, fill_fields, fill_rows, has_direct_fill, FillRow,
+};
 use crate::model::pbr_export::{export_blocks, writes_entry};
 use crate::model::sets::{
     editor_cells, is_json_set, link_only_rows, set_outputs, shows_json_panel, slot_clash_text,
@@ -2818,7 +2820,7 @@ enum Names {
 
 /// The value the channel `role` of the packed output `key` has once the plan that is out lands, where `shown` is the
 /// landed one: what a number typed meanwhile is compared with. `None` where only that plan can tell: a value of the
-/// output's own is gone from the document, or a change for every texture is out.
+/// output's own that counted is gone from the document, or a change for every texture is out.
 fn fill_in_effect(model: &AppModel, key: &str, role: RawMap, shown: u8) -> Option<u8> {
     let Some(job) = model.item(key).and_then(|i| i.job.as_ref()) else {
         return Some(shown);
@@ -2827,8 +2829,13 @@ fn fill_in_effect(model: &AppModel, key: &str, role: RawMap, shown: u8) -> Optio
         return Some(shown);
     }
     let name = items::virtual_key(key, job);
+    let was_own = |f: &String| job.provenance.get(f) == Some(&Provenance::ProjectFile);
+    // One from the texture's type or the defaults wins over the output's own inverse, which then doesn't count.
+    let inherited =
+        has_direct_fill(job, role) && !fill_fields(role).next().is_some_and(|f| was_own(&f));
+    let counted = if inherited { 1 } else { 2 };
     // The channel's own field, which wins, then the one it takes inverted.
-    for (i, field) in fill_fields(role).enumerate() {
+    for (i, field) in fill_fields(role).take(counted).enumerate() {
         let doc = model.project.as_ref();
         let v = doc.and_then(|d| d.effective_value(&name, &field)?.as_u64());
         if let Some(v) = v.and_then(|v| u8::try_from(v).ok()) {
@@ -2839,9 +2846,8 @@ fn fill_in_effect(model: &AppModel, key: &str, role: RawMap, shown: u8) -> Optio
             };
         }
     }
-    let was_own =
-        fill_fields(role).any(|f| job.provenance.get(&f) == Some(&Provenance::ProjectFile));
-    (!was_own && !model.plan_behind(&HashSet::new(), key)).then_some(shown)
+    let gone = fill_fields(role).take(counted).any(|f| was_own(&f));
+    (!gone && !model.plan_behind(&HashSet::new(), key)).then_some(shown)
 }
 
 /// One line per channel that a fill can stand in for (`rows`, `fill_rows` of `key`): its role, the source picker (Note
