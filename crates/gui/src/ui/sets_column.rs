@@ -5112,9 +5112,9 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
                         }
                         TargetPick::Mesh(MeshPath { slots, .. }) => slot_lines(ui, slots),
                         TargetPick::Files(f) => {
-                            let key = (p.clone(), model.items_rev());
-                            if like.as_ref().is_none_or(|(k, _)| *k != key) {
-                                *like = Some((key, model.slots_like(id, f)));
+                            let rev = model.items_rev();
+                            if like.as_ref().is_none_or(|((k, r), _)| k != p || *r != rev) {
+                                *like = Some(((p.clone(), rev), model.slots_like(id, f)));
                             }
                             if let Some((_, slots)) = like {
                                 slot_lines(ui, slots);
