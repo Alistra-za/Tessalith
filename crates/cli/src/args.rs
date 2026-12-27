@@ -61,6 +61,11 @@ pub struct Cli {
 pub enum Command {
     /// Convert images or folders to DDS.
     Convert(ConvertArgs),
+    /// Export a project as the window's Export does: the DDS files, and the JSON files for PGPatcher and Community Shaders.
+    ///
+    /// It uses the project's sdc.toml and sdc-project.toml and changes neither. It needs the tessalith.exe of the same
+    /// release beside sdc.exe, and opens no window.
+    Export(ExportArgs),
     /// Summarise what convert would do, and list the DDS files with a problem; writes nothing.
     ///
     /// A DDS file named on the command line gets its header and mip statistics. --verbose prints those for every DDS file,
@@ -387,6 +392,37 @@ pub struct ConvertArgs {
 }
 
 #[derive(Args)]
+pub struct ExportArgs {
+    /// The project folder.
+    pub folder: PathBuf,
+    /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
+    /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
+    #[arg(short = 'o', long)]
+    pub output: Option<PathBuf>,
+    /// Write nothing, and say what the export would do with each file.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Export although questions are open. No setting changes: a texture without a decision is left out, and so is a
+    /// PGPatcher entry that matches nothing. Without it open questions are listed and nothing is written.
+    #[arg(long)]
+    pub accept_questions: bool,
+    /// Also replace the files in the way that are not Tessalith's (changed since written, or never recorded). Without it
+    /// they are kept and listed.
+    #[arg(long)]
+    pub overwrite_foreign: bool,
+    /// Also re-encode an output written by an older encode version (a Tessalith update that changes that type of
+    /// output). Without it such outputs are kept and counted.
+    #[arg(long, visible_alias = "encoder-version")]
+    pub ev: bool,
+    /// Print a line per file, and all details, instead of the summary.
+    #[arg(long, conflicts_with = "json")]
+    pub verbose: bool,
+    /// Write every event to stdout as JSON Lines, and the whole result as the last line.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args)]
 pub struct InspectArgs {
     #[command(flatten)]
     pub batch: BatchArgs,
@@ -422,6 +458,7 @@ pub enum SchemaArg {
     Profile,
     Preset,
     Config,
+    Project,
     Event,
     Manifest,
     DdsInfo,
@@ -435,6 +472,7 @@ impl From<SchemaArg> for SchemaKind {
             SchemaArg::Profile => SchemaKind::Profile,
             SchemaArg::Preset => SchemaKind::Preset,
             SchemaArg::Config => SchemaKind::Config,
+            SchemaArg::Project => SchemaKind::Project,
             SchemaArg::Event => SchemaKind::Event,
             SchemaArg::Manifest => SchemaKind::Manifest,
             SchemaArg::DdsInfo => SchemaKind::DdsInfo,
@@ -467,7 +505,7 @@ pub enum PresetsCmd {
         #[arg(long, value_enum)]
         target: Option<TargetArg>,
     },
-    /// Print a JSON Schema (profile, preset, config, event, manifest, dds-info, dds-validation) or write all to a folder.
+    /// Print a JSON Schema (profile, preset, config, project, event, manifest, dds-info, dds-validation) or write all to a folder.
     Schema {
         #[arg(value_enum)]
         which: SchemaArg,

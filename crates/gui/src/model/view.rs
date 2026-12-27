@@ -1,5 +1,6 @@
 //! Pure maths for the expanded preview (M3a spec §6.1): pan/zoom in uv space, the difference heatmap, readouts.
 use crate::model::preview::PreviewOut;
+use engine::config::{stores_two_channels, Format, NormalFamily, Subtype};
 use engine::image::Rgba32F;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,8 +42,10 @@ pub struct ViewState {
     pub heatmap: bool,
     /// The absolute mip index.
     pub mip: usize,
-    /// Screen pixels per texel of the shown mip: 1.0 is 1:1.
+    /// Points per texel of the shown mip ([`ViewState::one_to_one`] is one screen pixel).
     pub zoom: f32,
+    /// The zoom `set_mip` would have, where the range cut it: stepping back starts from it. None once the user zooms.
+    pub uncut_zoom: Option<f32>,
     /// The uv at the viewport centre.
     pub center: [f32; 2],
     /// Exposure in EV for HDR formats, applied as `2^EV` before the tone map; 0 on every texture change.
@@ -67,6 +70,7 @@ impl Default for ViewState {
             heatmap: false,
             mip: 0,
             zoom: 1.0,
+            uncut_zoom: None,
             center: [0.5, 0.5],
             exposure: 0.0,
             full_scale: FULL_SCALE_DEFAULT,
@@ -173,6 +177,9 @@ impl ViewState {
         for (c, cursor) in self.center.iter_mut().zip(cursor_uv) {
             *c = cursor + (*c - cursor) * f;
         }
+        if z != self.zoom {
+            self.uncut_zoom = None;
+        }
         self.zoom = z;
     }
 
@@ -193,13 +200,15 @@ impl ViewState {
         let z = (viewport[0] / (n * mip_size.0 as f32)).min(viewport[1] / (n * mip_size.1 as f32));
         if z.is_finite() && z > 0.0 {
             self.zoom = z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+            self.uncut_zoom = None;
         }
         self.center = [0.5, 0.5];
     }
 
-    /// One screen pixel per texel.
-    pub fn one_to_one(&mut self) {
-        self.zoom = 1.0;
+    /// One screen pixel per texel, on a screen with `pixels_per_point`.
+    pub fn one_to_one(&mut self, pixels_per_point: f32) {
+        self.zoom = 1.0 / pixels_per_point;
+        self.uncut_zoom = None;
     }
 
     /// Keep `mip` within the previewed mips: `first` up to, not including, `end`.
@@ -210,23 +219,68 @@ impl ViewState {
     /// Switch to another mip, keeping the same part of the picture in view (the zoom is per texel of the shown mip).
     pub fn set_mip(&mut self, mip: usize, old_size: (u32, u32), new_size: (u32, u32)) {
         self.mip = mip;
-        let z = self.zoom * old_size.0 as f32 / new_size.0.max(1) as f32;
+        let from = self.uncut_zoom.unwrap_or(self.zoom);
+        let z = from * old_size.0 as f32 / new_size.0.max(1) as f32;
         if z.is_finite() && z > 0.0 {
             self.zoom = z.clamp(ZOOM_RANGE.0, ZOOM_RANGE.1);
+            self.uncut_zoom = (z != self.zoom).then_some(z);
         }
     }
 }
 
-/// |source − decoded| of `channel` (RGB: the largest of the three), as a black → red → yellow → white ramp.
+/// What the channels of an encoded texture hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Channels {
+    /// R, G, B and A: whether the format stores it. A decode only fills in the others.
+    pub stored: [bool; 4],
+    /// Blue is not stored, and the game's shader rebuilds it from red and green.
+    pub rebuilt_blue: bool,
+}
+
+/// The one answer to what a texture's channels hold, for the heatmap, the readout and the Encoded pane. `subtype`:
+/// what it was encoded as, `None` where nothing says. Only a tangent-space normal has a blue to rebuild: a flow, a
+/// model-space or dual-vector normal and a data map show the 0 the game samples.
+pub fn channels_of(format: Format, subtype: Option<Subtype>) -> Channels {
+    let two = stores_two_channels(format);
+    Channels {
+        stored: match format {
+            Format::Bc4 | Format::R8 => [true, false, false, false],
+            _ if two => [true, true, false, false],
+            f => [true, true, true, f.has_alpha()],
+        },
+        rebuilt_blue: two
+            && matches!(
+                subtype.and_then(Subtype::normal_family),
+                Some(NormalFamily::Tangent(_))
+            ),
+    }
+}
+
+/// The channels of `format` that the texel decoded to `d` holds: a BC1 texel cut by its 1-bit alpha has no colour.
+pub fn stored_in(d: [f32; 4], format: Format) -> [bool; 4] {
+    if format == Format::Bc1 && d[3] == 0.0 {
+        return [false, false, false, true];
+    }
+    channels_of(format, None).stored
+}
+
+/// |source − decoded| of a texel over the channels it holds ([`stored_in`]), 0 for the others.
+pub fn stored_error(s: [f32; 4], d: [f32; 4], format: Format) -> [f32; 4] {
+    let stored = stored_in(d, format);
+    std::array::from_fn(|c| if stored[c] { (s[c] - d[c]).abs() } else { 0.0 })
+}
+
+/// [`stored_error`] of `channel` (RGB: the largest of the three), as a black → red → yellow → white ramp.
 pub fn heatmap(
     source: &Rgba32F,
     decoded: &[[f32; 4]],
+    format: Format,
     channel: Channel,
     full_scale: f32,
 ) -> (u32, u32, Vec<u8>) {
     let mut out = Vec::with_capacity(decoded.len() * 4);
     for (s, d) in source.px.iter().zip(decoded) {
-        let e: [f32; 4] = std::array::from_fn(|c| (s[c] - d[c]).abs());
+        let e = stored_error(*s, *d, format);
         let t = (channel_error(e, channel) / full_scale.max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
         out.extend(ramp(t));
         out.push(255);
@@ -264,7 +318,7 @@ pub fn heatmap_of(
     let i = mip.checked_sub(out.result.source.first_level)?;
     let src = out.result.source.levels.get(i)?;
     let dec = out.decoded_mip(i)?;
-    (dec.len() == src.px.len()).then(|| heatmap(src, dec, channel, full_scale))
+    (dec.len() == src.px.len()).then(|| heatmap(src, dec, out.result.format, channel, full_scale))
 }
 
 /// One line naming every mip left out because it is above the preview limit.

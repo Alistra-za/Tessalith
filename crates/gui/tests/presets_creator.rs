@@ -1501,3 +1501,336 @@ fn a_changed_value_keeps_its_comments() {
     let own = pm.category_field(Color, "mips.alpha_filter.cutout");
     assert_eq!((pm.status(), own), (&Ok(()), Some(json!("tent"))));
 }
+
+/// Revert on a Duplicate or a New preset gives back the draft as it began, still unsaved and savable, and a built-in that is
+/// only shown stays saved. Catches an empty table to go back to, and one that makes the new draft count as saved.
+#[test]
+fn revert_on_an_unsaved_preset_goes_back_to_how_it_began() {
+    let table = |pm: &PresetsModel| pm.draft.as_ref().unwrap().table.clone();
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = copy_of_quality(d.path());
+    let began = table(&pm);
+    pm.set_id("renamed");
+    pm.set_field(Subtype::Normal, "resize", json!("half"));
+    assert_ne!(table(&pm), began, "premise: the edit landed");
+    pm.revert();
+    assert_eq!(table(&pm), began);
+    assert_eq!(pm.status(), &Ok(()));
+    assert!(pm.dirty(), "not saved yet");
+    pm.save().expect("saved");
+    assert!(!pm.dirty());
+
+    pm.new_preset(Target::Cs);
+    let began = table(&pm);
+    pm.set_id("fresh");
+    pm.set_field(Subtype::Normal, "resize", json!("half"));
+    pm.revert();
+    assert_eq!(table(&pm), began);
+    assert!(pm.dirty());
+    pm.set_id("fresh");
+    assert_eq!(pm.status(), &Ok(()));
+    pm.save().expect("saved");
+
+    pm.select("cs-quality");
+    assert!(!pm.dirty(), "a built-in has nothing to save");
+
+    // A copy of a file with text that can't be used, which Save writes back.
+    let mut pm = opened(d.path(), FAULTY);
+    pm.duplicate();
+    let began = table(&pm);
+    pm.reset_all();
+    pm.revert();
+    assert_eq!(table(&pm), began);
+    assert_eq!((pm.status(), pm.left_out().is_empty()), (&Ok(()), false));
+    let copy = std::fs::read_to_string(pm.save().expect("saved")).unwrap();
+    assert!(copy.contains("shiny = 1"), "{copy}");
+}
+
+/// `text` after `edit` and Save.
+fn saved_after(text: &str, edit: impl FnOnce(&mut PresetsModel)) -> String {
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), text);
+    assert!(!pm.dirty(), "{text}");
+    edit(&mut pm);
+    assert_eq!(pm.status(), &Ok(()));
+    std::fs::read_to_string(pm.save().expect("saved")).unwrap()
+}
+
+const HEAD: &str =
+    "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+
+/// Two rules match the same files and one goes: the other keeps its own text, whichever of them the editor removes. Catches
+/// the rule that is left written into the text of the one that went.
+#[test]
+fn of_two_rules_on_one_matcher_the_one_left_keeps_its_text() {
+    let matcher = "match = { suffix = \"d\", subtypes = [\"diffuse\"] }";
+    let theirs = format!("# By hand\n[[rules]] # mine\n{matcher}\nnote = 'odd' # why\noverrides = {{ resize = 'half' }} # kept\n");
+    let branch = format!(
+        "# The branch\n[[rules]]\n{matcher}\noverrides = {{ mips = {{ levels = 3 }} }} # goes\n"
+    );
+    let unusable = format!("# Unknown\n[[rules]]\n{matcher}\noverrides = {{ bogus = 1 }} # b\n");
+    let second =
+        format!("# Another\n[[rules]]\n{matcher}\noverrides = {{ mips = {{ levels = 4 }} }} # 4\n");
+    let clear: fn(&mut PresetsModel) =
+        |pm| pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels");
+    let edit: fn(&mut PresetsModel) =
+        |pm| pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(5));
+    let text = |rules: &[&str]| format!("{HEAD}\n{}", rules.join("\n"));
+    for (rules, act, want) in [
+        (vec![&theirs, &branch], clear, vec![&theirs]),
+        (
+            vec![&theirs, &branch],
+            PresetsModel::reset_all,
+            vec![&theirs],
+        ),
+        (vec![&branch, &theirs], clear, vec![&theirs]),
+        (vec![&unusable, &branch], clear, vec![&unusable]),
+        (vec![&branch, &second], clear, vec![&second]),
+        (
+            vec![&theirs, &branch, &second],
+            clear,
+            vec![&theirs, &second],
+        ),
+    ] {
+        let rules: Vec<&str> = rules.iter().map(|r| r.as_str()).collect();
+        let want: Vec<&str> = want.iter().map(|r| r.as_str()).collect();
+        assert_eq!(saved_after(&text(&rules), act), text(&want));
+    }
+    // The first branch goes and the second is edited, in one Save.
+    let both = saved_after(&text(&[&theirs, &branch, &second]), |pm| {
+        clear(pm);
+        edit(pm);
+    });
+    let edited = second.replace("= 4 }", "= 5 }");
+    assert_eq!(both, text(&[&theirs, &edited]));
+    // The one left is then given what the one that went had, in a list too.
+    let listed = |rule: &str, note: &str| format!("  # over {note}\n  {rule}, # {note}\n");
+    let of =
+        |levels: u8| format!("{{ {matcher}, overrides = {{ mips = {{ levels = {levels} }} }} }}");
+    let list = |rules: &[String]| format!("{HEAD}rules = [\n{}]\n", rules.concat());
+    let (one, two) = (listed(&of(3), "one"), listed(&of(4), "two"));
+    let back: fn(&mut PresetsModel) = |pm| {
+        pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels");
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(3));
+    };
+    let edited = second.replace("= 4 }", "= 3 }");
+    assert_eq!(
+        saved_after(&text(&[&branch, &second]), back),
+        text(&[&edited])
+    );
+    assert_eq!(
+        saved_after(&list(&[one, two]), back),
+        list(&["  # over one\n  # one\n".into(), listed(&of(3), "two")])
+    );
+    // A branch is taken out and made anew: rules that are those of the file again leave it alone, else the new one has none
+    // of the old one's comments. Revert brings the old one back.
+    let anew = saved_after(&text(&[&theirs, &branch]), |pm| {
+        pm.reset_all();
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(3));
+        assert!(!pm.dirty());
+        assert_eq!(pm.toml_text(), text(&[&theirs, &branch]));
+        edit(pm);
+        assert!(!pm.toml_text().contains("# goes"));
+        pm.revert();
+        edit(pm);
+        let edited = branch.replace("= 3 }", "= 5 }");
+        assert_eq!(pm.toml_text(), text(&[&theirs, &edited]));
+        pm.reset_all();
+        edit(pm);
+    });
+    assert!(anew.starts_with(&text(&[&theirs])), "{anew}");
+    assert!(!anew.contains("# goes") && !anew.contains("# The branch"));
+    // An alias takes its rules along, those behind them stay.
+    let head = format!("{HEAD}\n[suffix_aliases]\nfoo = \"d\"\n\n");
+    let alias = "[[rules]]\nmatch = { glob = \"*_foo.*\", subtypes = [\"diffuse\"] }\noverrides = { mips = { levels = 4 } } # foo\n\n";
+    let left = saved_after(&format!("{head}{alias}{branch}\n{second}"), |pm| {
+        pm.remove_alias("foo");
+        back(pm);
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(4));
+    });
+    assert!(
+        left.ends_with(&second) && left.matches("[[rules]]").count() == 1,
+        "{left}"
+    );
+    // None goes: each stays in its own place, also when the edit makes them alike.
+    let alike = saved_after(&text(&[&branch, &second]), |pm| {
+        pm.set_branch_field(Subtype::Diffuse, "d", "mips.levels", json!(4))
+    });
+    let edited = branch.replace("= 3 }", "= 4 }");
+    assert_eq!(alike, text(&[&edited, &second]));
+}
+
+/// A rule goes from a list written `rules = [...]`: every comment stays with the rule it is about, and those of the rule that
+/// went are on lines of their own. Catches the comment beside it taken for the one of the rule before.
+#[test]
+fn a_rule_that_goes_from_a_list_leaves_no_comment_to_its_neighbour() {
+    let rule = |suffix: &str, st: &str| {
+        format!("{{ match = {{ suffix = \"{suffix}\", subtypes = [\"{st}\"] }}, overrides = {{ resize = \"half\" }} }}")
+    };
+    let (a, b, c) = (rule("d", "diffuse"), rule("n", "normal"), rule("g", "glow"));
+    let list = |body: String| format!("{HEAD}rules = [\n{body}]\n");
+    let clear = |st, suffix: &'static str| {
+        move |pm: &mut PresetsModel| pm.clear_branch_field(st, suffix, "resize")
+    };
+    let normal = clear(Subtype::Normal, "n");
+    for (before, want) in [
+        // In the middle, with and without comments around it.
+        (
+            format!("  {a},\n  {b}, # normals\n  {c},\n"),
+            format!("  {a},\n  # normals\n  {c},\n"),
+        ),
+        (
+            format!("  {a}, # colour\n  {b}, # normals\n  # above c\n  {c}, # glow\n"),
+            format!("  {a}, # colour\n  # normals\n  # above c\n  {c}, # glow\n"),
+        ),
+        (
+            format!("  {a}, # colour\n  # above b\n  {b}, # normals\n  {c},\n"),
+            format!("  {a}, # colour\n  # above b\n  # normals\n  {c},\n"),
+        ),
+        (
+            format!("  {a}, # colour\n  {b},\n  {c}, # glow\n"),
+            format!("  {a}, # colour\n  {c}, # glow\n"),
+        ),
+        // The first and the last.
+        (
+            format!("  {b}, # normals\n  {c},\n"),
+            format!("  # normals\n  {c},\n"),
+        ),
+        (
+            format!("  {a},\n  {b}, # normals\n"),
+            format!("  {a},\n  # normals\n"),
+        ),
+        (
+            format!("  {a},\n  {b} # normals\n"),
+            format!("  {a}\n   # normals\n"),
+        ),
+        // On the line of another one the comment is about both.
+        (
+            format!("  {a}, {b}, # these\n  {c},\n"),
+            format!("  {a}, # these\n  {c},\n"),
+        ),
+    ] {
+        assert_eq!(
+            saved_after(&list(before.clone()), normal),
+            list(want),
+            "{before}"
+        );
+    }
+}
+
+/// A reset takes its setting out of a `[table]` and leaves the comments above and beside it, each on a line of its own, and
+/// nothing else changes: with a setting after it, before another table, as the only one of its table, in a rule's own table,
+/// and an alias. Catches comments that go along, and those of a last setting that end up in the next table.
+#[test]
+fn a_reset_in_a_table_keeps_the_comments_around_the_setting() {
+    use PresetCategory::Color;
+    let text = HEAD.to_string()
+        + r#"
+[categories.color] # colour
+# Both for the rocks
+mips.edge = "clamp" # no wrap
+mips.levels = 3
+
+[subtypes.diffuse] # rocks
+# Sizes of the whole pack
+resize = "half" # small
+mips.levels = 5 # five
+
+# Normals next
+[subtypes.normal]
+resize = "half" # last
+
+# Only this one
+[subtypes.glow] # glow maps
+encoder.effort = "max" # slow
+
+[suffix_aliases]
+# From the old pack
+foo = "d" # colour
+bar = "n"
+
+[[rules]]
+match = { suffix = "d", subtypes = ["diffuse"] }
+[rules.overrides]
+# Files with a suffix
+resize = "quarter" # tiny
+mips.levels = 4 # four
+"#;
+    type Edit = fn(&mut PresetsModel);
+    let edits: [(Edit, &str, &str); 8] = [
+        (
+            |pm| pm.clear_category_field(Color, "mips.edge"),
+            "mips.edge = \"clamp\" # no wrap\n",
+            "# no wrap\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Diffuse, "resize"),
+            "resize = \"half\" # small\n",
+            "# small\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Diffuse, "mips.levels"),
+            "mips.levels = 5 # five\n",
+            "# five\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Normal, "resize"),
+            "[subtypes.normal]\nresize = \"half\" # last\n",
+            "# last\n",
+        ),
+        (
+            |pm| pm.clear_field(Subtype::Glow, "encoder.effort"),
+            "[subtypes.glow] # glow maps\nencoder.effort = \"max\" # slow\n",
+            "# glow maps\n# slow\n",
+        ),
+        (
+            |pm| pm.remove_alias("foo"),
+            "foo = \"d\" # colour\n",
+            "# colour\n",
+        ),
+        (
+            |pm| pm.clear_branch_field(Subtype::Diffuse, "d", "resize"),
+            "resize = \"quarter\" # tiny\n",
+            "# tiny\n",
+        ),
+        (
+            |pm| pm.clear_branch_field(Subtype::Diffuse, "d", "mips.levels"),
+            "mips.levels = 4 # four\n",
+            "# four\n",
+        ),
+    ];
+    for (edit, from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "premise: {from}");
+        assert_eq!(saved_after(&text, edit), text.replace(from, to));
+    }
+    // The text for the preview keeps no books of the document it is made with.
+    let d = tempfile::tempdir().unwrap();
+    let mut pm = opened(d.path(), &text);
+    edits[..6].iter().for_each(|(edit, ..)| edit(&mut pm));
+    let texts = sdc_gui::project::doc_texts();
+    assert!(!pm.toml_text().contains("mips.edge"));
+    assert_eq!(sdc_gui::project::doc_texts(), texts);
+    // All in one Save, with a new setting in the place of the old ones.
+    let all = saved_after(&text, |pm| {
+        for (edit, ..) in &edits[..6] {
+            edit(pm);
+        }
+        pm.set_field(Subtype::Diffuse, "encoder.effort", json!("max"));
+    });
+    let comments = |t: &str| -> Vec<String> {
+        let of = |l: &str| Some(l.split_once('#')?.1.to_string());
+        t.lines().filter_map(of).collect()
+    };
+    assert_eq!(comments(&all), comments(&text), "{all}");
+    let (rules, was) = (all.find("[[rules]]"), text.find("[[rules]]"));
+    assert_eq!(all[rules.unwrap()..], text[was.unwrap()..]);
+
+    // Reset preset takes the tables out, and what the user wrote around them stays. A rule goes with its own.
+    let reset = saved_after(&text, PresetsModel::reset_all);
+    assert_eq!(comments(&reset)[..11], comments(&text)[..11], "{reset}");
+    assert!(!reset.contains("[categories") && !reset.contains("[subtypes"));
+    assert!(
+        !reset.contains("rules") && !reset.contains("# four"),
+        "{reset}"
+    );
+}

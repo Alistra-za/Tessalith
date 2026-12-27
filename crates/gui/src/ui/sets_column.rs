@@ -3906,6 +3906,7 @@ fn shader_combo(
                     &format!("Shader for {}", v.id),
                     Some(&text),
                 );
+                let r = r.on_disabled_hover_text(editing.why);
                 // The cut value first, then what "(auto)" means. A read-only card's combo is disabled: only the
                 // disabled hover reaches it.
                 let cut = natural > w;

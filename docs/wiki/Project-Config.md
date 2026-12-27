@@ -5,7 +5,7 @@ For anyone writing `sdc.toml` by hand or checking what the GUI saved: every key 
 ## Where the files are
 
 - **Project config:** `sdc.toml` in the folder you open. The GUI reads and writes it. Which file the command line reads: [CLI reference](CLI-Reference.md#flags-shared-by-convert-and-inspect).
-- **GUI-only setting:** the GUI keeps `[project] target_mod` in `sdc-project.toml`: the mod folder you're working on ([Mapping to a target](GUI-Set-Editor.md#mapping-to-a-target)).
+- **Target mod:** the GUI keeps `[project] target_mod` in `sdc-project.toml`: the mod folder you're working on ([Mapping to a target](GUI-Set-Editor.md#mapping-to-a-target)). `sdc export` reads it and never exports into that folder.
 - **User config:** `%APPDATA%\sdc\config.toml`, for personal defaults such as a preferred target. Same format, but `[files]`, `[inputs]` and `[export]` belong to one project and don't work here.
 - **Errors:** a setting Tessalith doesn't know or can't use is skipped, and the rest of the file counts. <!-- D:PV1 --> The text stays in the file until you change that setting. A few settings decide what is written or where, such as `target` and `[export]`; nothing is written until you fix one of those ([which ones](CLI-Reference.md#settings-that-need-your-choice)). The GUI has a row for each in [Problems](GUI-Problems.md). `sdc convert` lists them, and exits 2 for one that needs your choice.
 - **Checking a file:** the repository has the JSON Schema as `schema/config.schema.json`, for editor completion. To check a file without the GUI: [CLI reference](CLI-Reference.md#checking-a-config-file).
@@ -81,9 +81,9 @@ A texture's final settings (its profile) are built from layers. Later layers ove
 4. The project config: `[defaults]`, then `[subtypes.<id>]`.
 5. Rules: from the preset chain, then the user config, then the project config. In each source, every rule that matches the file applies, in file order: a later rule overrides only the fields it sets, and the earlier rules' other fields stay. A field's provenance names the rule that last set it.
 6. Facts from analysing the image, such as a High-confidence alpha policy (no alpha channel means `remove`).
-7. The set shader's member settings, and alpha from scanned meshes (GUI only).
+7. The set shader's member settings, and alpha from scanned meshes (not in `sdc convert`).
 8. Facts from the file's suffix.
-9. Accepted suggestions (always in the GUI; on the command line you opt in, see [CLI reference](CLI-Reference.md#why-you-usually-want---accept-suggestions-high)). A suggestion only picks the type, never a field value. In that choice it ranks below command-line overrides, `[files]`, rules and a shader you chose for the set.
+9. Accepted suggestions (always in the GUI and in `sdc export`; in `sdc convert` and `sdc inspect` you opt in, see [CLI reference](CLI-Reference.md#why-you-usually-want---accept-suggestions-high)). A suggestion only picks the type, never a field value. In that choice it ranks below command-line overrides, `[files]`, rules and a shader you chose for the set.
 10. The file's `[files]` entry.
 11. Command-line overrides: unscoped first, then `subtype:` scoped, then `file:` scoped ([CLI reference](CLI-Reference.md#--set-syntax)).
 

@@ -892,7 +892,16 @@ fn palette_search(h: &mut app_harness::H, query: &str) {
 /// Double-clicks the first word of the Archives page's heading, which selects it as label text.
 fn select_the_heading(h: &mut app_harness::H) {
     use eframe::egui::text_selection::LabelSelectionState;
-    let r = app_harness::rect_of(h, sdc_gui::ui::archives::DROP_HEADING);
+    select_first_word(h, sdc_gui::ui::archives::DROP_HEADING);
+    assert!(
+        h.ctx.plugin::<LabelSelectionState>().lock().has_selection(),
+        "premise: the heading's first word is selected"
+    );
+}
+
+/// Double-clicks the first word of the label `text`.
+fn select_first_word(h: &mut app_harness::H, text: &str) {
+    let r = app_harness::rect_of(h, text);
     let at = egui::pos2(r.min.x + 4.0, r.center().y);
     h.hover_at(at);
     for _ in 0..2 {
@@ -908,10 +917,6 @@ fn select_the_heading(h: &mut app_harness::H) {
     h.run_steps(2);
     h.remove_cursor();
     h.run_steps(2);
-    assert!(
-        h.ctx.plugin::<LabelSelectionState>().lock().has_selection(),
-        "premise: the heading's first word is selected"
-    );
 }
 
 /// The texts the last frame put on the clipboard.
@@ -968,6 +973,223 @@ fn copying_with_a_button_focused_copies_the_selected_label() {
     h.event(egui::Event::Copy);
     h.step();
     assert_eq!(copied_texts(&h), ["Drop"]);
+}
+
+/// Note NX2: a label double-clicked while the field keeps the keyboard, as the palette's does, copies nothing: Ctrl+C is
+/// the field's. Catches a selection dropped only as the field takes the keyboard.
+#[test]
+fn copying_from_the_palette_copies_the_query_over_a_label_selected_since() {
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    palette_search(&mut h, "qzqzqz");
+    select_first_word(&mut h, "Nothing matches.");
+    assert!(h.ctx.text_edit_focused(), "premise: the field keeps it");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["qzqzqz"]);
+}
+
+/// Note NX2: the number box of a dialog that Tab reaches in the frame of the Ctrl+C copies its number, not the dialog's
+/// selected text. Catches a check made before the dialogs are drawn.
+#[test]
+fn copying_from_a_dialogs_number_box_reached_in_the_same_frame_copies_the_number() {
+    let mut h = app_harness::plain_harness(model());
+    h.state_mut().model.dialog = Some(sdc_gui::model::Dialog::MakeMarker);
+    app_harness::settle(&mut h, 3);
+    let red = h.state().model.marker.rgb[0].to_string();
+    select_first_word(&mut h, sdc_gui::ui::marker_dialog::COLOUR_HELP);
+    h.get_by_label("Marker colour").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Copy);
+    h.step();
+    assert_eq!(copied_texts(&h), ["F0"], "premise: the text is selected");
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    h.input_mut().events.extend([
+        key(Key::Tab, Modifiers::NONE),
+        key(Key::A, Modifiers::COMMAND),
+        egui::Event::Copy,
+    ]);
+    h.step();
+    assert!(h.ctx.text_edit_focused(), "premise: the number box has it");
+    assert_eq!(copied_texts(&h), [red]);
+}
+
+/// A look at a recent archive that has started: its path, and where the test says whether the file is there.
+type HeldLook = (std::path::PathBuf, std::sync::mpsc::Sender<bool>);
+
+/// The app on Archives' Browse tab with the recent archives `recent`. Each look at one waits for the test's answer.
+fn recent_archives_app(
+    recent: &[std::path::PathBuf],
+) -> (app_harness::H, std::sync::mpsc::Receiver<HeldLook>) {
+    let (tx, started) = std::sync::mpsc::channel();
+    let mut m = model();
+    m.settings.archives.recent = recent.to_vec();
+    m.recent_archives.set_look(move |p| {
+        assert_eq!(std::thread::current().name(), Some("recent folder"));
+        let (answer, wait) = std::sync::mpsc::channel();
+        let _ = tx.send((p.to_path_buf(), answer));
+        match wait.recv_timeout(Duration::from_secs(120)) {
+            Ok(true) => Ok(()),
+            _ => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    });
+    let mut h = app_harness::plain_harness(m);
+    h.run_steps(3);
+    assert_eq!(h.state().model.recent_archives.looks, 0, "not in Textures");
+    enter_archives(&mut h);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Browse);
+    h.run_steps(5);
+    (h, started)
+}
+
+/// The next look to start.
+fn look_started(started: &std::sync::mpsc::Receiver<HeldLook>) -> HeldLook {
+    let look = started.recv_timeout(Duration::from_secs(60));
+    look.expect("a look at a recent archive")
+}
+
+/// The archive the page shows or opens.
+fn archive_shown(h: &app_harness::H) -> Option<std::path::PathBuf> {
+    use sdc_gui::model::archives::Browse;
+    match &h.state().archives.browse {
+        Browse::Open(o) => Some(o.archive.path().to_path_buf()),
+        Browse::Opening(p) => Some(p.clone()),
+        _ => None,
+    }
+}
+
+/// Note IN14: a recent archive on a share that takes long to answer holds up no frame, and each is looked at once. Its
+/// link stands until the answer. Catches a look on the window's thread, and one in each frame.
+#[test]
+fn a_slow_recent_archive_holds_no_frame() {
+    let gone = ["one.bsa", "two.bsa"].map(|n| std::path::Path::new("Z:\\share").join(n));
+    let (mut h, started) = recent_archives_app(&gone);
+    let looks = [look_started(&started), look_started(&started)];
+    h.run_steps(5);
+    assert_eq!(h.state().model.recent_archives.looks, 2, "each once");
+    for name in ["one.bsa", "two.bsa"] {
+        h.get_by_label(name);
+    }
+    for (_, answer) in &looks {
+        answer.send(false).unwrap();
+    }
+    h.state().model.recent_archives.wait_for_answers(2);
+    h.run_steps(1);
+    for name in ["one.bsa", "two.bsa"] {
+        assert!(h.query_by_label(name).is_none(), "{name} is still listed");
+    }
+}
+
+/// An archive that opens while an older look at it is still out stays listed, whatever that look says. Catches an answer
+/// matched by its path alone.
+#[test]
+fn an_older_look_does_not_drop_an_archive_that_has_opened() {
+    let d = tempfile::tempdir().unwrap();
+    let bsa = small_archive(d.path());
+    let (mut h, started) = recent_archives_app(std::slice::from_ref(&bsa));
+    let (_, older) = look_started(&started);
+    h.state_mut().archives.open(bsa.clone());
+    step_until(&mut h, "the archive", |a| {
+        matches!(
+            &a.archives.browse,
+            sdc_gui::model::archives::Browse::Open(_)
+        )
+    });
+    let (_, newer) = look_started(&started);
+    older.send(false).unwrap();
+    h.state().model.recent_archives.wait_for_answers(1);
+    h.run_steps(1);
+    assert_eq!(h.state().model.recent_archives.late, 1, "it was taken");
+    assert_eq!(
+        h.state().model.settings.archives.recent,
+        std::slice::from_ref(&bsa)
+    );
+    newer.send(true).unwrap();
+    h.state().model.recent_archives.wait_for_answers(1);
+    h.run_steps(1);
+    assert_eq!(h.state().model.recent_archives.late, 1);
+    assert_eq!(h.state().model.settings.archives.recent, [bsa]);
+}
+
+/// Enter opens the recent archive that has the focus, also in the frame that drops a missing one above it. Catches a
+/// link known by its place in the list, or by its file name.
+#[test]
+fn enter_opens_the_focused_recent_archive_as_one_above_it_goes() {
+    let d = tempfile::tempdir().unwrap();
+    let [a, b] = ["a", "b"].map(|n| {
+        let dir = d.path().join(n);
+        std::fs::create_dir(&dir).unwrap();
+        small_archive(&dir)
+    });
+    assert_eq!(a.file_name(), b.file_name(), "premise: one file name");
+    let gone = d.path().join("gone.bsa");
+    let (mut h, started) = recent_archives_app(&[gone.clone(), a.clone(), b]);
+    let mut looks: Vec<HeldLook> = (0..3).map(|_| look_started(&started)).collect();
+    looks.sort_by_key(|(p, _)| *p != gone);
+    for (_, there) in &looks[1..] {
+        there.send(true).unwrap();
+    }
+    h.state().model.recent_archives.wait_for_answers(2);
+    h.run_steps(1);
+    let name = a.file_name().unwrap().to_str().unwrap();
+    h.query_all_by_label(name)
+        .min_by(|x, y| x.rect().top().total_cmp(&y.rect().top()))
+        .unwrap()
+        .focus();
+    h.run_steps(2);
+    looks[0].1.send(false).unwrap();
+    h.state().model.recent_archives.wait_for_answers(1);
+    h.key_press(Key::Enter);
+    h.run_steps(1);
+    assert!(h.query_by_label("gone.bsa").is_none(), "premise: it goes");
+    h.run_steps(2);
+    assert_eq!(archive_shown(&h), Some(a));
+}
+
+/// While a Create runs, an open compares the archive's folder with the destination on the window's thread, which an
+/// offline share would hold up. So a recent archive opens then only after the look at it has answered.
+#[test]
+fn a_recent_archive_waits_for_its_look_while_a_create_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let bsa = small_archive(d.path());
+    let (mut h, started) = recent_archives_app(std::slice::from_ref(&bsa));
+    let (_, answer) = look_started(&started);
+    let name = bsa.file_name().unwrap().to_str().unwrap();
+    let off = |h: &app_harness::H| {
+        let link = h.get_by_label(name);
+        let node = link.accesskit_node();
+        node.is_disabled()
+            .then(|| node.description().unwrap_or_default())
+    };
+    assert_eq!(off(&h), None, "with no Create the open has its own thread");
+    let release = held_create(&mut h, d.path(), false);
+    h.state_mut()
+        .archives
+        .set_tab(sdc_gui::model::archives::PageTab::Browse);
+    h.run_steps(2);
+    let why = sdc_gui::ui::archives::RECENT_WAITS;
+    assert_eq!(off(&h).as_deref(), Some(why));
+    h.get_by_label(name).click();
+    h.run_steps(3);
+    assert_eq!(archive_shown(&h), None, "a click opens nothing yet");
+    answer.send(true).unwrap();
+    h.state().model.recent_archives.wait_for_answers(1);
+    h.run_steps(1);
+    assert_eq!(off(&h), None, "in the frame that takes the answer");
+    h.get_by_label(name).click();
+    h.run_steps(3);
+    assert_eq!(archive_shown(&h), Some(bsa));
+    drop(release);
 }
 
 /// The project's edited document, as a test reads it.
@@ -2181,6 +2403,38 @@ fn drop_paths(h: &mut app_harness::H, paths: &[&std::path::Path]) {
     }
 }
 
+/// Notes FS4, JW2: a dialog owns the window in the Meshes view too: a folder dropped under it opens nothing, and the
+/// dialog stays. Catches a guard that only the other views ask.
+#[test]
+fn a_drop_under_a_dialog_opens_nothing_in_the_meshes_view() {
+    use sdc_gui::model::Dialog;
+    let d = tempfile::tempdir().unwrap();
+    let other = support::mod_folder(&d.path().join("other"));
+    let mut h = app_harness::plain_harness(support::opened(&d.path().join("project")));
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 3);
+    let root = h.state().model.root.clone();
+    assert!(!h.state().model.unsaved(), "premise: no question to ask");
+    h.state_mut().model.dialog = Some(Dialog::About);
+    app_harness::settle(&mut h, 2);
+    drop_paths(&mut h, &[&other]);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(h.state().model.root, root, "under a dialog");
+    assert_eq!(h.state().model.dialog, Some(Dialog::About));
+    h.state_mut().model.dialog = None;
+    // The palette is a modal that is no `Dialog`.
+    palette_search(&mut h, "rock");
+    drop_paths(&mut h, &[&other]);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(h.state().model.root, root, "under the palette");
+    assert!(h.state().model.nav.palette.is_some());
+    h.key_press(Key::Escape);
+    app_harness::settle(&mut h, 3);
+    drop_paths(&mut h, &[&other]);
+    app_harness::settle(&mut h, 2);
+    assert_eq!(h.state().model.root, Some(other), "with nothing open");
+}
+
 type Draft = (
     Option<std::path::PathBuf>,
     String,
@@ -3298,6 +3552,96 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
         !sent(&h, |c| matches!(c, ViewportCommand::Minimized(_))),
         "a shown window is not restored"
     );
+}
+
+/// Closes the window and answers **Don't save**; the frame that asks for the close again is the last one drawn.
+fn close_without_saving(h: &mut app_harness::H, minimized: bool) {
+    let cmds = close_pass(h, minimized);
+    assert_eq!(cancels(&cmds), 1, "premise: the unsaved edit holds it");
+    h.run_steps(2);
+    h.get_by_label("Don't save").click();
+    for _ in 0..6 {
+        h.run_steps(1);
+        if sent(h, is_close) {
+            return;
+        }
+    }
+    panic!("Don't save asks for the close again");
+}
+
+/// **Don't save** drops a correction that a plan made by itself, and the window closes. The guard takes in a landed plan
+/// first, so a plan of the files read again would make the correction again and ask again. Catches a plan started by
+/// **Don't save**.
+#[test]
+fn dont_save_drops_a_plans_own_correction_for_good() {
+    app_data();
+    for minimized in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = support::mod_folder(d.path());
+        std::fs::copy(
+            root.join("landscape/leaf.png"),
+            root.join("landscape/body_sk.png"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("sdc.toml"),
+            "[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\n",
+        )
+        .unwrap();
+        let mut m = AppModel::new(Default::default(), None, support::session());
+        m.open_folder(root);
+        support::idle(&mut m);
+        assert!(m.unsaved(), "premise: the plan corrected the format");
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        close_without_saving(&mut h, minimized);
+        support::idle(&mut h.state_mut().model);
+        let cmds = close_pass(&mut h, minimized);
+        assert_eq!(cancels(&cmds), 0, "minimized {minimized}: it asks again");
+        assert_eq!(h.state().model.dialog, None);
+    }
+}
+
+/// When the NIF question keeps the window open after **Don't save** (Note KO2), the app plans the files again, but only
+/// then: under the question a plan could correct the project and make the close ask once more. Catches the plan and the
+/// Review of the dropped edits left on screen.
+#[test]
+fn dont_save_then_keep_open_shows_the_plan_of_the_files() {
+    use sdc_gui::model::Dialog;
+    const LEAF: &str = "landscape/leaf.png";
+    let format = |m: &AppModel| m.item(LEAF).unwrap().job.as_ref().unwrap().profile.format;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    support::decide_all(&mut m);
+    m.save().unwrap();
+    let saved = format(&m);
+    m.set_field(LEAF, "format", serde_json::json!("rgba8"));
+    support::idle(&mut m);
+    assert_ne!(format(&m), saved, "premise: the edit planned");
+    m.open_review();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    assert!(h.state().model.review.is_some(), "premise: Review is open");
+    close_without_saving(&mut h, false);
+    // What the close guard raises for a NIF edit that no save can keep.
+    h.state_mut().model.dialog = Some(Dialog::NifUnsaved {
+        why: "Could not save the edits.".into(),
+        edit: 1,
+    });
+    let generation = h.state().model.generation();
+    h.run_steps(3);
+    let m = &h.state().model;
+    assert_eq!(m.generation(), generation, "no plan under the question");
+    assert!(m.review.is_none(), "Review of the dropped edits is closed");
+    h.get_by_label("Keep open").click();
+    h.run_steps(4);
+    support::idle(&mut h.state_mut().model);
+    h.run_steps(2);
+    let m = &h.state().model;
+    assert_eq!(m.dialog, None);
+    assert!(!m.unsaved(), "the edits are dropped");
+    assert_eq!(format(m), saved, "the plan is the files'");
 }
 
 /// Review r1 finding 1, ruling C11: a Pack or an export whose result is already queued when the close comes has ended

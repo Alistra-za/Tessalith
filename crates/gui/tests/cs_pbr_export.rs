@@ -3,6 +3,7 @@ use crate::support;
 use sdc_gui::model::cs_pbr::Kind;
 use sdc_gui::model::cs_pbr_export::*;
 use serde_json::{json, Map, Value as Json};
+pub(crate) use support::projects::cs_pbr::with_blocks;
 
 fn obj(v: Json) -> Map<String, Json> {
     v.as_object().unwrap().clone()
@@ -131,20 +132,6 @@ fn names(dir: &std::path::Path) -> Vec<String> {
         .collect();
     v.sort();
     v
-}
-
-pub(crate) fn with_blocks(d: &std::path::Path) -> AppModel {
-    let mut m = pbr_opened_plain(d);
-    m.add_cs_block(ROCK, Kind::Txst);
-    m.set_cs_edids(
-        ROCK,
-        Kind::Txst,
-        &["LandscapeRock01".into(), "LandscapeRock01Landscape".into()],
-    );
-    m.set_cs_value(ROCK, Kind::Txst, "specularLevel", Some(json!(0.02)));
-    m.add_cs_block(ROCK, Kind::Mato);
-    m.set_cs_edids(ROCK, Kind::Mato, &["SnowMaterialObject1P".into()]);
-    m
 }
 
 #[test]

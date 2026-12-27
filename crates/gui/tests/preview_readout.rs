@@ -29,6 +29,7 @@ fn out(
 ) -> PreviewOut {
     PreviewOut {
         note: None,
+        subtype: None,
         result: PreviewResult {
             rdo_skipped: false,
             source: SourcePreview {
@@ -56,6 +57,7 @@ fn opts() -> ReadoutOpts {
         view_linear: false,
         display: None,
         normal: None,
+        format: Some(Format::Bc7),
     }
 }
 
@@ -292,11 +294,19 @@ fn normal_line(m: &AppModel) -> bool {
     m.preview_texel(0, (0, 0)).normal.is_some()
 }
 
+/// The debounce runs out: the source is asked for again. Its answer lands with the next `wait_idle`.
+fn ask_for_the_source(m: &mut AppModel) {
+    let t0 = std::time::Instant::now();
+    m.tick(t0);
+    m.tick(t0 + sdc_gui::model::preview::DEBOUNCE + std::time::Duration::from_millis(1));
+}
+
 /// Note PQ5: the result on show decides the normal readout, so a stale one keeps the mode it was made in after a retype
 /// either way: a hair result's blue is flow X, not Z.
 #[test]
 fn a_stale_preview_keeps_the_readout_of_the_type_it_was_made_as() {
-    // Per direction (made as hair, then as a normal): the normal line fresh, then stale after the retype.
+    // Per direction (made as hair, then as a normal): the normal line fresh, stale after the retype, and stale beside
+    // the source read again under the new type.
     let read = |hair: bool| {
         let d = tempfile::tempdir().unwrap();
         let mut m = rgba_normal(d.path(), hair);
@@ -305,13 +315,24 @@ fn a_stale_preview_keeps_the_readout_of_the_type_it_was_made_as() {
         assert!(matches!(m.preview.encoded, EncodedState::Done(_)), "{hair}");
         let fresh = normal_line(&m);
         retype(&mut m, !hair);
+        let stale = normal_line(&m);
+        let old = match &m.preview.source {
+            SourceState::Ready(s) => s.clone(),
+            s => panic!("{s:?}"),
+        };
+        ask_for_the_source(&mut m);
+        assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+        assert!(
+            matches!(&m.preview.source, SourceState::Ready(s) if !Arc::ptr_eq(s, &old)),
+            "premise: the source was read again"
+        );
         assert!(
             matches!(m.preview.encoded, EncodedState::Stale(_)),
             "{hair}"
         );
-        (fresh, normal_line(&m))
+        [fresh, stale, normal_line(&m)]
     };
-    assert_eq!([read(true), read(false)], [(false, false), (true, true)]);
+    assert_eq!([read(true), read(false)], [[false; 3], [true; 3]]);
 }
 
 /// Note PQ5: before any encode, the source read on show decides: until the source is read again under the new type,
@@ -325,9 +346,9 @@ fn a_source_read_keeps_the_readout_of_the_type_it_was_read_as() {
     assert!(!normal_line(&m));
     retype(&mut m, false);
     assert!(!normal_line(&m), "the hair read is still on show");
-    let t0 = std::time::Instant::now();
-    m.tick(t0);
-    m.tick(t0 + sdc_gui::model::preview::DEBOUNCE + std::time::Duration::from_millis(1));
+    ask_for_the_source(&mut m);
+    assert!(m.preview.working(), "premise: asked, not answered");
+    assert!(!normal_line(&m), "asked for, but the hair read is on show");
     assert!(m.wait_idle(std::time::Duration::from_secs(120)));
     assert!(normal_line(&m), "read again as a normal");
 }
@@ -483,8 +504,8 @@ fn tiling_repeats_the_picture_three_by_three() {
 fn full_scale_sets_where_the_heatmap_ramp_ends() {
     let src = img(1, 1, vec![[0.5, 0.5, 0.5, 1.0]]);
     let dec = vec![[0.55, 0.5, 0.5, 1.0]];
-    let (_, _, tight) = heatmap(&src, &dec, Channel::Rgba, 0.05);
-    let (_, _, loose) = heatmap(&src, &dec, Channel::Rgba, 0.5);
+    let (_, _, tight) = heatmap(&src, &dec, Format::Bc7, Channel::Rgba, 0.05);
+    let (_, _, loose) = heatmap(&src, &dec, Format::Bc7, Channel::Rgba, 0.5);
     assert_eq!(
         &tight[..3],
         &[255, 255, 255],
@@ -518,4 +539,258 @@ fn dds_preview_refuses_when_no_mip_fits_the_limit() {
     assert!(err.contains("above the preview limit"), "{err}");
     // A chain that reaches the limit still previews from the first mip within it.
     assert!(sdc_gui::model::preview::dds_preview(&path, 64).is_ok());
+}
+
+/// AG55: |source − encoded| is over the channels the file holds. BC5 and RG8 decode blue as 0 and BC4 and R8 repeat red,
+/// so a perfect encode reads as no error, and an error in a channel the file has still shows.
+#[test]
+fn the_error_leaves_out_channels_the_format_does_not_store() {
+    let src = || img(3, 1, vec![[0.5, 0.4, 1.0, 1.0]; 3]);
+    // Texel 0 is exact in what the format stores; then 0.05 off in red, and in green.
+    let two = [
+        [0.5, 0.4, 0.0, 1.0],
+        [0.55, 0.4, 0.0, 1.0],
+        [0.5, 0.45, 0.0, 1.0],
+    ];
+    let one = [
+        [0.5, 0.5, 0.5, 1.0],
+        [0.55, 0.55, 0.55, 1.0],
+        [0.45, 0.45, 0.45, 1.0],
+    ];
+    for (format, dec) in [
+        (Format::Bc5, two),
+        (Format::Rg8, two),
+        (Format::Bc4, one),
+        (Format::R8, one),
+    ] {
+        let o = out(0, vec![(3, 1)], vec![src()], vec![dec.to_vec()], format);
+        let (_, _, px) = heatmap_of(&o, 0, Channel::Rgba, 0.1).unwrap();
+        assert_eq!(&px[..3], &[0, 0, 0], "{format:?}: an exact texel is black");
+        for t in [1, 2] {
+            let p = &px[t * 4..][..3];
+            assert!(
+                p[0] == 255 && (100..150).contains(&p[1]) && p[2] == 0,
+                "{format:?}: half of full scale is orange: {p:?}"
+            );
+        }
+        let (_, _, blue) = heatmap_of(&o, 0, Channel::B, 0.1).unwrap();
+        assert_eq!(&blue[..3], &[0, 0, 0], "{format:?}: no blue to compare");
+        let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+        m.preview.encoded = EncodedState::Done(Arc::new(o));
+        let r = m.preview_texel(0, (0, 0));
+        assert_eq!(r.max_error, Some(0.0), "{format:?}");
+        // The two sides still show what they hold; the difference has a dash for a channel that isn't there.
+        assert_eq!(r.source.unwrap()[2], 1.0);
+        let lines = r.lines();
+        let diff = lines.iter().find(|l| l.starts_with("|Δ|")).unwrap();
+        assert!(diff.contains("R 0.0000") && diff.contains("B —"), "{diff}");
+        for t in [1, 2] {
+            let r = m.preview_texel(0, (t, 0));
+            assert!((r.max_error.unwrap() - 0.05).abs() < 1e-6, "{format:?}");
+        }
+        m.view.channel = Channel::B;
+        assert_eq!(m.preview_texel(0, (0, 0)).max_error, None, "{format:?}");
+    }
+    // Control: BC7 stores blue, so the same blue difference is a real error.
+    let o = out(
+        0,
+        vec![(3, 1)],
+        vec![src()],
+        vec![two.to_vec()],
+        Format::Bc7,
+    );
+    let (_, _, px) = heatmap_of(&o, 0, Channel::Rgba, 0.1).unwrap();
+    assert_eq!(&px[..3], &[255, 255, 255]);
+}
+
+/// A BC1 texel cut by its 1-bit alpha decodes as transparent black: it holds no colour to compare.
+#[test]
+fn a_cut_bc1_texel_has_no_colour_error() {
+    let src = img(2, 1, vec![[0.8, 0.6, 0.4, 0.0], [0.8, 0.6, 0.4, 1.0]]);
+    let dec = vec![[0.0; 4], [0.0, 0.0, 0.0, 1.0]];
+    let o = out(
+        0,
+        vec![(2, 1)],
+        vec![src.clone()],
+        vec![dec.clone()],
+        Format::Bc1,
+    );
+    let (_, _, px) = heatmap_of(&o, 0, Channel::Rgba, 0.1).unwrap();
+    assert_eq!(&px[..3], &[0, 0, 0], "cut");
+    assert_eq!(&px[4..7], &[255, 255, 255], "opaque, and really wrong");
+    // Only BC1 drops the colour with the alpha: a transparent BC7 texel keeps its own.
+    let o = out(0, vec![(2, 1)], vec![src], vec![dec], Format::Bc7);
+    let (_, _, px) = heatmap_of(&o, 0, Channel::Rgba, 0.1).unwrap();
+    assert_eq!(&px[..3], &[255, 255, 255]);
+}
+
+/// The same through a real encode: a normal map in BC5.
+#[test]
+fn a_real_bc5_normal_has_no_white_heatmap() {
+    const N: &str = "landscape/rock01_normal.png";
+    let wait = std::time::Duration::from_secs(120);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    m.set_field(N, "format", serde_json::json!("bc5"));
+    assert!(m.wait_idle(wait));
+    m.expand(N);
+    m.encode_now();
+    assert!(m.wait_idle(wait));
+    let out = m.preview.encoded.shown().expect("encoded").clone();
+    assert_eq!(out.result.format, Format::Bc5);
+    let last = out.result.source.dims.len() - 1;
+    for mip in [0, last] {
+        let (_, _, px) = heatmap_of(&out, mip, Channel::Rgba, 0.5).unwrap();
+        let worst = px.iter().skip(2).step_by(4).max();
+        assert_eq!(worst, Some(&0), "mip {mip}: an error near 0.5");
+    }
+}
+
+/// A one-mip 4x4 DDS of `format` at `path`.
+fn dds_of(path: &std::path::Path, format: Format) {
+    use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let desc = DdsDesc {
+        width: 4,
+        height: 4,
+        format,
+        srgb: false,
+        // 24-bit colour has only a legacy form.
+        header: match format {
+            Format::Rgb8 => ResolvedHeader::Legacy,
+            _ => ResolvedHeader::Dx10,
+        },
+    };
+    let level = vec![128; format.pixel_format(false).level_size(4, 4)];
+    std::fs::write(path, dds_bytes(&desc, &[level]).unwrap()).unwrap();
+}
+
+/// Whether the Encoded pane rebuilds blue for the picture of `key`, opened now.
+fn rebuilds(m: &mut AppModel, key: &str) -> bool {
+    m.expand(key);
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let out = m.preview.encoded.shown();
+    out.unwrap_or_else(|| panic!("{key}: {:?}", m.preview.encoded))
+        .channels()
+        .rebuilt_blue
+}
+
+/// A kept DDS has no job, so its name says whether its two channels are a normal's; no other format has a blue to
+/// rebuild. An input name that changes what the file is read as changes an open picture.
+#[test]
+fn a_kept_dds_rebuilds_blue_only_for_a_two_channel_normal() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for f in Format::ALL {
+        dds_of(&root.join(format!("{}/x_n.dds", f.id())), f);
+    }
+    for name in ["x_flow", "x_msn", "x", "x_cnr"] {
+        dds_of(&root.join(format!("names/{name}.dds")), Format::Bc5);
+    }
+    let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
+    for f in Format::ALL {
+        let key = format!("{}/x_n.dds", f.id());
+        assert!(m.item(&key).unwrap().kept_dds(), "{key}");
+        let want = matches!(f, Format::Bc5 | Format::Rg8);
+        assert_eq!(rebuilds(&mut m, &key), want, "{key}");
+    }
+    for (name, want) in [
+        ("x_flow", false),
+        ("x_msn", false),
+        ("x_cnr", true),
+        ("x", false),
+    ] {
+        let key = format!("names/{name}.dds");
+        assert_eq!(rebuilds(&mut m, &key), want, "{key}");
+    }
+    // `x.dds` is on show; now it is read as a normal.
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[inputs]\n\"names/x.dds\" = { as = \"names/y_n.dds\" }\n",
+    )
+    .unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let out = m.preview.encoded.shown().expect("read again");
+    assert!(
+        out.channels().rebuilt_blue,
+        "read as a normal: {:?}",
+        out.subtype
+    );
+}
+
+/// A result keeps the type it was encoded as: a flow map in BC5 has no blue, a normal in BC5 has, and a stale normal
+/// still does after it was retyped.
+#[test]
+fn a_result_rebuilds_blue_for_the_type_it_was_made_as() {
+    const N: &str = "landscape/rock01_normal.png";
+    let wait = std::time::Duration::from_secs(120);
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let encoded = |m: &mut AppModel| {
+        m.encode_now();
+        assert!(m.wait_idle(wait));
+        let out = m.preview.encoded.shown().unwrap();
+        assert_eq!(out.result.format, Format::Bc5);
+        out.channels().rebuilt_blue
+    };
+    m.set_field(N, "format", serde_json::json!("bc5"));
+    assert!(m.wait_idle(wait));
+    m.expand(N);
+    assert!(m.wait_idle(wait));
+    assert!(encoded(&mut m), "a normal");
+    m.set_field(N, "subtype", serde_json::json!("flow"));
+    assert!(m.wait_idle(wait));
+    let stale = &m.preview.encoded;
+    assert!(matches!(stale, EncodedState::Stale(o) if o.channels().rebuilt_blue));
+    assert!(!encoded(&mut m), "a flow map");
+}
+
+/// Note RV2: an input name the engine refuses, here because another file has it, doesn't change what the file is read as.
+#[test]
+fn a_refused_input_name_rebuilds_no_blue() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for name in ["x_flow", "y_n"] {
+        dds_of(&root.join(format!("{name}.dds")), Format::Bc5);
+    }
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[inputs]\n\"x_flow.dds\" = { as = \"y_n.dds\" }\n",
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    assert_eq!(m.read_as_of("x_flow.dds").as_deref(), Some("y_n.dds"));
+    assert!(!rebuilds(&mut m, "x_flow.dds"), "still a flow map");
+    assert!(rebuilds(&mut m, "y_n.dds"));
+}
+
+/// The readout measures what the heatmap does: a cut BC1 texel has an alpha to compare and no colour.
+#[test]
+fn the_readout_of_a_cut_bc1_texel_has_no_colour_error() {
+    let src = img(2, 1, vec![[0.8, 0.6, 0.4, 0.25], [0.8, 0.6, 0.4, 1.0]]);
+    let dec = vec![[0.0; 4], [0.8, 0.5, 0.4, 1.0]];
+    let o = out(0, vec![(2, 1)], vec![src], vec![dec], Format::Bc1);
+    let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+    m.preview.encoded = EncodedState::Done(Arc::new(o));
+    let read = |m: &AppModel, x| {
+        let r = m.preview_texel(0, (x, 0));
+        let diff = r.lines().into_iter().find(|l| l.starts_with("|Δ|"));
+        (r.max_error, diff.unwrap())
+    };
+    assert_eq!(
+        read(&m, 0),
+        (None, "|Δ|: R —  G —  B —  A 0.2500".to_string())
+    );
+    let (max, diff) = read(&m, 1);
+    assert!((max.unwrap() - 0.1).abs() < 1e-6, "{max:?}");
+    assert_eq!(
+        diff,
+        "|Δ|: R 0.0000  G 0.1000  B 0.0000  A 0.0000  max 0.1000"
+    );
+    m.view.channel = Channel::R;
+    assert_eq!(read(&m, 0), (None, "|Δ|: R —".to_string()));
+    assert_eq!(read(&m, 1).0, Some(0.0));
+    m.view.channel = Channel::A;
+    assert_eq!(read(&m, 0).0, Some(0.25));
 }

@@ -65,6 +65,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     });
     let target = model.target;
     let pm = model.presets_model();
+    pm.follow_mode();
     let mut acts = vec![];
     top_bar(ui, pm, &mut acts);
     ui.separator();
@@ -336,7 +337,7 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 acts.push(Act::Save);
             }
             if ui
-                .add_enabled(pm.dirty(), egui::Button::new("Revert"))
+                .add_enabled(pm.edited(), egui::Button::new("Revert"))
                 .clicked()
             {
                 acts.push(Act::Revert);
@@ -1216,15 +1217,22 @@ fn fills(
             };
             ui.label(role);
             let cur = get(p, role);
-            let mut v = cur.unwrap_or(0) as u8;
+            // An unset fill stands below every fill, or a 0 is no change to egui and is lost.
+            let mut v = cur.map_or(-1, |v| v as i16);
             let label = format!("{} fill value", crate::model::labels::readable(role));
-            let r = super::name_input(ui.add(egui::DragValue::new(&mut v).range(0..=255)), &label);
+            let drag = egui::DragValue::new(&mut v)
+                .range(-1..=255)
+                .custom_formatter(|v, _| match v {
+                    0.0.. => v.to_string(),
+                    _ => "— not set".into(),
+                });
+            let r = super::name_input(ui.add(drag), &label);
             if cur.is_none() {
                 r.clone()
                     .on_hover_text("Not set: the neutral default is used");
             }
             if r.changed() {
-                acts.push(set(st, scope, field, json!(v)));
+                acts.push(set(st, scope, field, json!(v.max(0))));
             }
             let (h, name) = hint_profile(row, scope, field);
             hint(
@@ -1510,9 +1518,15 @@ mod tests {
         let mut pm = PresetsModel::new(Some(dir.path().to_path_buf()), Target::Cs);
         pm.select("cs-quality");
         pm.duplicate();
-        let h = top_bar_of(pm);
-        h.get_by_label("Save preset");
-        h.get_by_label("Revert");
+        let off = |h: &egui_kittest::Harness<'_, PresetsModel>, name: &str| {
+            h.get_by_label(name).accesskit_node().is_disabled()
+        };
+        let mut h = top_bar_of(pm);
+        assert!(!off(&h, "Save preset"), "a copy is not saved yet");
+        assert!(off(&h, "Revert"), "and has no edit to take back");
+        h.state_mut().set_id("mine");
+        h.run();
+        assert!(!off(&h, "Revert"));
         assert!(!h
             .get_by_label("Reset preset")
             .accesskit_node()

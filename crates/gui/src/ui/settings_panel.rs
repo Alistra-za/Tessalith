@@ -2176,7 +2176,13 @@ fn panel_cache(
     // One answer for all of these rows: they read the same tables.
     let tables = std::cell::LazyCell::new(|| model.row_tables(key, VARIANCE_BAKE));
     for v in views.iter_mut().filter(own) {
-        v.edited = doc.is_some_and(|p| tables.owns(p, v.field));
+        v.edited = doc.is_some_and(|p| {
+            if crate::model::resets_by_table(Some(job), v.field) {
+                tables.owns(p, v.field)
+            } else {
+                v.edited && !tables.only_shared(p, v.field)
+            }
+        });
     }
     // The Channels lines are read-only text no field carries: one per packed channel, from `pack.r` .. `pack.a`.
     let lines = ["r", "g", "b", "a"].map(|ch| {

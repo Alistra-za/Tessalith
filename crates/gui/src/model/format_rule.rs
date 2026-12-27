@@ -219,23 +219,28 @@ impl super::AppModel {
 }
 
 /// The Presets tab's write guard (Note JG2): false when writing `field` = `value` in `st`'s scope would leave a pair
-/// `st` does not allow under the preset's target. A lone tag pairs with the row's resolved format.
+/// `st` does not allow under the preset's target. A lone tag pairs with the resolved format of that scope: the type's
+/// row, or its branch for the suffix `branch`.
 pub(crate) fn preset_write_ok(
     pm: &super::presets::PresetsModel,
     st: Subtype,
+    branch: Option<&str>,
     field: &str,
     value: &serde_json::Value,
 ) -> bool {
-    let row_format = || {
-        pm.row(st)
-            .and_then(|r| r.profile.as_ref().ok())
-            .map(|p| p.format)
+    let format = || {
+        let row = pm.row(st)?;
+        let profile = match branch {
+            Some(s) => &row.branches.iter().find(|b| b.suffix == s)?.profile,
+            None => &row.profile,
+        };
+        Some(profile.as_ref().ok()?.format)
     };
     let pair = match field {
         "format" => serde_json::from_value::<(Format, ColorTag)>(value.clone()).ok(),
         "color.tag" => serde_json::from_value::<ColorTag>(value.clone())
             .ok()
-            .and_then(|t| Some((row_format()?, t))),
+            .and_then(|t| Some((format()?, t))),
         _ => return true,
     };
     pair.is_none_or(|e| allowed(st, pm.target).contains(&e))

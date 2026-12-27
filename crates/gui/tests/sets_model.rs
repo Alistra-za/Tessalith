@@ -776,6 +776,54 @@ fn duplicating_a_source_copies_it_and_undo_deletes_it_only_when_unchanged() {
     assert!(matches!(m.dialog, Some(sdc_gui::model::Dialog::Error(_))));
 }
 
+/// SC-45: a copy that can't be checked is still there, so Undo is refused, and works once the file is free.
+#[cfg(windows)]
+#[test]
+fn undo_of_a_duplicate_is_refused_while_another_program_holds_the_copy() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let odd = key_of(&m, "odd.png");
+    let id = m.drop_new_set(&odd).unwrap();
+    idle(&mut m);
+    let normal = key_of(&m, "rock01_normal.png");
+    let dir = m.root.clone().unwrap().join("landscape");
+    let state = |m: &sdc_gui::model::AppModel| {
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        files.sort();
+        let toml = m.project.as_ref().unwrap().text();
+        (files, toml, m.sets_doc.as_ref().unwrap().text())
+    };
+    let before = state(&m);
+    assert_eq!(
+        m.drop_choice(&normal, &id, DropChoice::Duplicate),
+        DropOutcome::Joined
+    );
+    idle(&mut m);
+    let after = state(&m);
+    let copy = after.0.iter().find(|f| !before.0.contains(f)).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(dir.join(copy))
+        .unwrap();
+    m.undo();
+    let Some(sdc_gui::model::Dialog::Error(why)) = m.dialog.take() else {
+        panic!("Undo says nothing about {copy:?}");
+    };
+    assert!(why.contains(&*copy.to_string_lossy()), "{why}");
+    assert!(m.can_undo() && !m.can_redo());
+    drop(held);
+    assert_eq!(state(&m), after);
+    m.undo();
+    assert_eq!(m.dialog, None);
+    assert_eq!(state(&m).0, before.0);
+    assert_eq!(state(&m).2, before.2);
+}
+
 #[test]
 fn coat_and_fuzz_cannot_share_a_set() {
     assert!(slot_conflict(&[SlotKind::Fuzz], SlotKind::Coat).is_some());
@@ -6341,4 +6389,348 @@ fn a_choice_for_a_file_already_in_the_set_is_refused() {
     }
     assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
     owns(&m, "landscape/odd", &normal);
+}
+
+/// The card, the edits and the plan take the first `[[sets]]` entry of an id, whatever case a later one spells it in and
+/// whatever the first one leaves out.
+#[test]
+fn the_plan_reads_the_same_entry_of_a_doubled_id_as_the_card() {
+    use engine::shader::Shader;
+    let entry = |id: &str, line: &str| format!("[[sets]]\nid = \"{id}\"\n{line}\n\n");
+    let mut wrong = vec![];
+    for (first, second) in [
+        ("a/iron", "a/iron"),
+        ("a/iron", "A/Iron"),
+        ("A/Iron", "a/iron"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = textures_fixture(d.path(), &["a/iron.png", "a/iron_n.png"], "");
+        let path = m.sets_doc.as_ref().unwrap().path().to_owned();
+        let mut read = |one: &str, two: &str| {
+            std::fs::write(&path, entry(first, one) + &entry(second, two)).unwrap();
+            m.reload_documents();
+            idle(&mut m);
+            let v = view(&set_views(&m), "a/iron").clone();
+            let named = m.output_name_of("a/iron");
+            let out = m.item("a/iron.png").unwrap().job.as_ref().unwrap();
+            let file = out
+                .output
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let planned = v.shader.as_ref().unwrap();
+            let chosen =
+                (planned.provenance == engine::shader::ShaderOrigin::Set).then_some(planned.shader);
+            let shown = format!("{}.dds", named.as_deref().unwrap_or("iron"));
+            if (chosen, &file) != (v.shader_choice, &shown) {
+                wrong.push(format!(
+                    "{first} {second}, {one} | {two}: {chosen:?} {file}"
+                ));
+            }
+            (v.shader_choice, named)
+        };
+        let (hair, eye) = ("shader = \"hair\"", "shader = \"eye\"");
+        assert_eq!(read(hair, eye).0, Some(Shader::Hair));
+        assert_eq!(read("", eye).0, None);
+        let (steel, brass) = ("output_name = \"steel\"", "output_name = \"brass\"");
+        assert_eq!(read(steel, brass).1.as_deref(), Some("steel"));
+        assert_eq!(read("", brass).1, None);
+    }
+    assert!(wrong.is_empty(), "the plan takes: {wrong:#?}");
+}
+
+/// Note RU5: the record a later entry of the id maps the set to doesn't count, for the paths or for the shader.
+#[test]
+fn a_record_of_a_later_entry_of_a_doubled_id_is_not_used() {
+    use engine::shader::Shader;
+    let record = |id: &str, slots: &str| {
+        format!("[[sets]]\nid = \"{id}\"\n[sets.txst]\nplugin = \"a.esp\"\nformid = \"1\"\nedid = \"E\"\n{slots}\n")
+    };
+    let slots = "slot1 = \"textures/s/e/body.dds\"\nslot2 = \"textures/s/body_n.dds\"\n";
+    let files = [
+        "s/x_normal.png",
+        "s/x_sk.png",
+        "s/x_wet.png",
+        "s/e/x.png",
+        "s/e/x_rfaos.png",
+    ];
+    for later in ["s/x", "S/X"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = textures_fixture(d.path(), &files, "");
+        let skin = record("s/e/x", "slot1 = \"textures/s/e/body.dds\"\n").replacen(
+            "\n[sets.txst]",
+            "\nshader = \"advanced_skin\"\n[sets.txst]",
+            1,
+        );
+        for (first, alone) in [("", true), ("[[sets]]\nid = \"s/x\"\n\n", false)] {
+            let text = format!("{first}{}{skin}", record(later, slots));
+            std::fs::write(m.sets_doc.as_ref().unwrap().path(), text).unwrap();
+            m.reload_documents();
+            idle(&mut m);
+            let shaders = sdc_gui::model::sets::set_shaders(&m);
+            let shader = shaders
+                .iter()
+                .find(|(id, _)| id.eq_ignore_ascii_case("s/x"));
+            assert_eq!(
+                shader.map(|(_, s)| *s),
+                alone.then_some(Shader::AdvancedSkin)
+            );
+            let (_, paths) = engine_inputs(&m);
+            let moved = paths.contains_key(&engine::sets::OutputKey::File("s/x_normal.png".into()));
+            assert_eq!(moved, alone, "{later}: {paths:?}");
+        }
+    }
+}
+
+/// The plan of the last edit fails.
+fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            exit_code: 3,
+        }),
+    });
+    m.dialog = None;
+    assert!(!m.full_plan_pending(), "premise: no plan is out");
+}
+
+/// Note JN4 (B2-12): after a failed plan the documents say which files rock01 has, not the plan before it. Its normal
+/// has gone to odd, to no set, or come back from odd: a Clear of rock01's line then passes leaf on only while rock01 has
+/// no normal of its own to lend.
+#[test]
+fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file() {
+    type Edit = fn(&mut sdc_gui::model::AppModel, &str);
+    let to_odd: Edit = |m, normal| {
+        let out = m.drop_choice(normal, "landscape/odd", DropChoice::Move);
+        assert_eq!(out, DropOutcome::Joined);
+    };
+    let to_no_set: Edit = |m, normal| m.remove_member("landscape/rock01", normal).unwrap();
+    let back: Edit = |m, _| m.undo();
+    for (n, (first, then, lender)) in [
+        (None, to_odd, "landscape/rock02"),
+        (None, to_no_set, "landscape/rock02"),
+        (Some(to_odd), back, "landscape/rock01"),
+        (Some(to_no_set), back, "landscape/rock01"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = displaced_normal_chain(d.path());
+        let normal = key_of(&m, "rock01_normal.png");
+        if let Some(first) = first {
+            first(&mut m, &normal);
+            idle(&mut m);
+        }
+        m.hold_plan_results = true;
+        then(&mut m, &normal);
+        fail_the_plan(&mut m);
+        m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear)
+            .unwrap();
+        assert_eq!(borrow_of(&m, "landscape/rock01", 2), None);
+        let leaf = borrow_of(&m, "landscape/leaf", 2);
+        assert_eq!(leaf.as_deref(), Some(lender), "case {n}");
+        m.hold_plan_results = false;
+        m.replan();
+        idle(&mut m);
+        let views = set_views(&m);
+        assert!(
+            matches!(
+                view(&views, "landscape/leaf").slots.get(&SlotKind::Normal),
+                Some(SlotFill::Borrowed { from, .. }) if from == lender
+            ),
+            "case {n}"
+        );
+    }
+}
+
+/// Note JN4 (B2-12): which files rock01 has after a failed plan goes by the names the files are read as and by the saved
+/// renames, not by the names on disk.
+#[test]
+fn a_clear_after_a_failed_plan_reads_the_files_as_the_plan_does() {
+    let odd_and_back = |m: &mut sdc_gui::model::AppModel, normal: &str| {
+        let out = m.drop_choice(normal, "a/odd", DropChoice::Move);
+        assert_eq!(out, DropOutcome::Joined);
+        idle(m);
+        m.hold_plan_results = true;
+        m.undo();
+    };
+    let alias = |file: &str, name: &str| format!("[inputs.\"a/{file}\"]\nas = \"a/{name}\"\n");
+    for (diffuse, normal, toml, back, lender) in [
+        // Another set's normal, by the name it is read as.
+        (
+            "rock01.png",
+            "rock01_n.png",
+            alias("rock01_n.png", "other_n.png"),
+            false,
+            "a/rock02",
+        ),
+        // rock01's own, by that name.
+        (
+            "rock01.png",
+            "x_n.png",
+            alias("x_n.png", "rock01_n.png"),
+            true,
+            "a/rock01",
+        ),
+        // rock01's own, by the set's old name.
+        ("stone.png", "stone_n.png", String::new(), true, "a/rock01"),
+    ] {
+        for cmd in [SlotCommand::Clear, SlotCommand::FromSet] {
+            let d = tempfile::tempdir().unwrap();
+            let (diffuse, normal) = (format!("a/{diffuse}"), format!("a/{normal}"));
+            let files = [
+                "a/leaf.png",
+                "a/odd.png",
+                "a/other.png",
+                "a/rock02.png",
+                "a/rock02_n.png",
+                &diffuse,
+                &normal,
+            ];
+            let mut m = textures_fixture(d.path(), &files, &toml);
+            m.edit_docs("chain", None, true, |_, s| {
+                if diffuse == "a/stone.png" {
+                    s.rename_set("a/stone", "a/rock01");
+                }
+                s.set_borrow("a/leaf", 2, Some("a/rock01"));
+                s.set_borrow("a/rock01", 2, Some("a/rock02"));
+            });
+            idle(&mut m);
+            if back {
+                odd_and_back(&mut m, &normal);
+            } else {
+                m.hold_plan_results = true;
+                m.replan();
+            }
+            fail_the_plan(&mut m);
+            m.set_slot_command("a/rock01", 2, cmd.clone()).unwrap();
+            assert_eq!(borrow_of(&m, "a/rock01", 2), None);
+            let leaf = borrow_of(&m, "a/leaf", 2);
+            assert_eq!(leaf.as_deref(), Some(lender), "{normal} {cmd:?}");
+            m.hold_plan_results = false;
+            m.replan();
+            idle(&mut m);
+            let views = set_views(&m);
+            let lent = view(&views, "a/leaf").slots.get(&SlotKind::Normal);
+            assert!(
+                matches!(lent, Some(SlotFill::Borrowed { from, .. }) if from == lender),
+                "{normal} {cmd:?}: {lent:?}"
+            );
+        }
+    }
+}
+
+/// Note JN4 (B2-12): the same for the wet slot, which has a command of its own.
+#[test]
+fn a_clear_of_a_wet_share_after_a_failed_plan_reads_the_files_as_the_plan_does() {
+    use crate::cs_skin_json::skin_project;
+    for (file, name, back, lender) in [
+        ("b_wet.png", "d_wet.png", false, "textures/x/a"),
+        ("d_wet.png", "b_wet.png", true, "textures/x/b"),
+    ] {
+        let (file, name) = (format!("textures/x/{file}"), format!("textures/x/{name}"));
+        let d = tempfile::tempdir().unwrap();
+        let mut m = skin_project(d.path(), "textures/x", &["a", "b", "c", "d"]);
+        std::fs::remove_file(d.path().join(&name)).unwrap();
+        m.edit_docs("t", None, true, |p, s| {
+            p.set_read_as(&file, Some(&name));
+            s.set_borrow("textures/x/b", 9, Some("textures/x/a"));
+            s.set_borrow("textures/x/c", 9, Some("textures/x/b"));
+        });
+        idle(&mut m);
+        let owner = m.set_of_item_probe(&file).unwrap().id;
+        assert_eq!(owner + "_wet.png", name, "premise");
+        if back {
+            m.edit_docs("t", None, true, |_, s| s.add_member("textures/x/d", &file));
+            idle(&mut m);
+            m.hold_plan_results = true;
+            m.undo();
+        } else {
+            m.hold_plan_results = true;
+            m.replan();
+        }
+        fail_the_plan(&mut m);
+        m.clear_slot_borrow("textures/x/b", 9).unwrap();
+        let leaf = borrow_of(&m, "textures/x/c", 9);
+        assert_eq!(leaf.as_deref(), Some(lender), "{file}");
+    }
+}
+
+/// Note NS15: a rebuild of the cards reads each lending set of a chain of shares once, so a chain twice as long takes twice the
+/// work, not four times, whichever end is shown first.
+#[test]
+fn a_long_chain_of_shares_is_walked_once() {
+    use sdc_gui::model::sets::LENT_HOPS;
+    let hops = |len: usize, from_the_top: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let id = |i: usize| format!("a/s{i:02}");
+        let owner = if from_the_top { 0 } else { len - 1 };
+        let normal = id(owner) + "_n.png";
+        let files: Vec<String> = (0..len).map(|i| id(i) + ".png").collect();
+        let mut files: Vec<&str> = files.iter().map(String::as_str).collect();
+        files.push(&normal);
+        let mut m = textures_fixture(d.path(), &files, "");
+        m.edit_docs("chain", None, true, |_, s| {
+            for i in (0..len).filter(|i| *i != owner) {
+                let from = if from_the_top { i - 1 } else { i + 1 };
+                s.set_borrow(&id(i), 2, Some(&id(from)));
+            }
+        });
+        idle(&mut m);
+        m.invalidate_views();
+        LENT_HOPS.set(0);
+        let views = set_views(&m);
+        let hops = LENT_HOPS.get();
+        for i in (0..len).filter(|i| *i != owner) {
+            let lent = SlotFill::Borrowed {
+                from: id(owner),
+                item: normal.clone(),
+            };
+            let slots = &view(&views, &id(i)).slots;
+            assert_eq!(slots.get(&SlotKind::Normal), Some(&lent), "{i}");
+        }
+        hops
+    };
+    for top in [true, false] {
+        assert_eq!((hops(20, top), hops(40, top)), (19, 39), "{top}");
+    }
+}
+
+/// Note NS15: two sets that share a slot from each other: what a third set reads depends on which of them it shares from,
+/// so neither answer stands for the other.
+#[test]
+fn a_loop_of_shares_gives_each_borrower_its_own_file() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/s1.png",
+        "a/s2.png",
+        "a/s2_n.png",
+        "a/s3.png",
+        "a/s3_n.png",
+        "a/s4.png",
+    ];
+    let mut m = textures_fixture(d.path(), &files, "");
+    m.edit_docs("loop", None, true, |_, s| {
+        for (id, from) in [("s1", "s2"), ("s2", "s3"), ("s3", "s2"), ("s4", "s3")] {
+            s.set_borrow(&format!("a/{id}"), 2, Some(&format!("a/{from}")));
+        }
+    });
+    idle(&mut m);
+    let views = set_views(&m);
+    for (id, owner) in [("s1", "s3"), ("s2", "s3"), ("s3", "s2"), ("s4", "s2")] {
+        assert_eq!(
+            view(&views, &format!("a/{id}"))
+                .slots
+                .get(&SlotKind::Normal),
+            Some(&SlotFill::Borrowed {
+                from: format!("a/{owner}"),
+                item: format!("a/{owner}_n.png"),
+            }),
+            "{id}"
+        );
+    }
 }

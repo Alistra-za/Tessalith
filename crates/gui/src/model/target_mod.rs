@@ -4,6 +4,7 @@
 use super::known_paths::{strip_dds, TxstRecord};
 use super::AppModel;
 use crate::worker::{spawn_guarded, WorkerMsg};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,9 +26,12 @@ pub struct TargetMod {
     /// The root-level `.esp`, `.esm` and `.esl` names, lower case.
     pub plugins: BTreeSet<String>,
     pub meshes: Vec<MeshPath>,
-    /// Lower-case slot path (any slot of any shape) to the number of the target's nifs that name it (NW10).
+    /// Slot path (any slot of any shape; folded as the files are, so also outside ASCII) to the number of the target's
+    /// nifs that name it (NW10).
     pub uses: BTreeMap<String, u32>,
     pub files: Vec<FileBase>,
+    /// Every texture file of the mod, also one whose suffix names no slot (`_flow`).
+    pub textures: BTreeSet<String>,
     /// One line per file that could not be read; the rest is still listed.
     pub problems: Vec<String>,
 }
@@ -47,7 +51,32 @@ pub struct MeshPath {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileBase {
     pub base: String,
+    /// One file for each slot, the one with the shortest name (`_n` before `_msn`).
     pub slots: BTreeMap<u8, String>,
+    /// The others, with their slots.
+    pub more: Vec<(u8, String)>,
+}
+
+impl FileBase {
+    /// The file for a set's own map in slot `n` that is named `name`: the one with the same ending, else one whose ending
+    /// means the same.
+    pub(super) fn like(&self, n: u8, name: &str) -> Option<&String> {
+        let more = self.more.iter().filter(|(of, _)| *of == n);
+        let of_slot = self.slots.get(&n).into_iter().chain(more.map(|(_, p)| p));
+        let find = |of: fn(&str) -> Option<String>| of_slot.clone().find(|p| of(p) == of(name));
+        find(ending).or_else(|| find(meaning))
+    }
+}
+
+/// The suffix of the texture `path`.
+fn ending(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    engine::group::split_suffix(strip_dds(name)).1
+}
+
+/// `ending`, where `_crn` is the coat normal `_cnr` under another name.
+fn meaning(path: &str) -> Option<String> {
+    ending(path).map(|s| if s == "crn" { "cnr".into() } else { s })
 }
 
 /// The 1-based lighting slot a file suffix (as `engine::group::split_suffix` returns it) belongs to.
@@ -59,7 +88,7 @@ pub fn suffix_slot(suffix: Option<&str>) -> Option<u8> {
         Some("p") => 4,
         Some("e") => 5,
         Some("m" | "em" | "envmask" | "rmaos" | "rfaos") => 6,
-        Some("cnr" | "f" | "i") => 7,
+        Some("cnr" | "crn" | "f" | "i") => 7,
         Some("s" | "b" | "bl") => 8,
         Some(_) => return None,
     })
@@ -73,7 +102,7 @@ pub fn read(root: &Path) -> TargetMod {
         ..Default::default()
     };
     let mut meshes: BTreeMap<String, MeshPath> = BTreeMap::new();
-    let mut files: BTreeMap<String, FileBase> = BTreeMap::new();
+    let mut files: BTreeMap<String, Vec<(u8, String)>> = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = match std::fs::read_dir(&dir) {
@@ -111,20 +140,26 @@ pub fn read(root: &Path) -> TargetMod {
                 let (stem, suffix) = engine::group::split_suffix(stem);
                 if let Some(slot) = suffix_slot(suffix.as_deref()) {
                     let base = format!("{dir}/{stem}");
-                    files
-                        .entry(base.clone())
-                        .or_insert_with(|| FileBase {
-                            base,
-                            slots: BTreeMap::new(),
-                        })
-                        .slots
-                        .insert(slot, rel);
+                    files.entry(base).or_default().push((slot, rel.clone()));
                 }
+                t.textures.insert(rel);
             }
         }
     }
     t.meshes = meshes.into_values().collect();
-    t.files = files.into_values().collect();
+    let base = |(base, mut all): (String, Vec<(u8, String)>)| {
+        // Of two names of one length the later one.
+        all.sort_by(|(_, a), (_, b)| a.len().cmp(&b.len()).then_with(|| b.cmp(a)));
+        let (mut slots, mut more) = (BTreeMap::new(), vec![]);
+        for (n, p) in all {
+            match slots.entry(n) {
+                Entry::Vacant(e) => drop(e.insert(p)),
+                Entry::Occupied(_) => more.push((n, p)),
+            }
+        }
+        FileBase { base, slots, more }
+    };
+    t.files = files.into_iter().map(base).collect();
     t
 }
 
@@ -183,7 +218,7 @@ pub fn named_paths(scan: &nif::scan::NifScan) -> BTreeSet<String> {
         })
         .flat_map(|slots| slots.iter())
         .filter(|s| !s.norm.is_empty())
-        .map(|s| s.norm.to_ascii_lowercase())
+        .map(|s| s.norm.to_lowercase())
         .collect()
 }
 
@@ -284,6 +319,9 @@ impl AppModel {
     /// Store (or clear) the target mod in `sdc-project.toml`, saved at once like the export folder. `Err` leaves the
     /// file as it was.
     pub fn set_target_mod(&mut self, p: Option<PathBuf>) -> Result<(), &'static str> {
+        if self.saves_nothing() {
+            return Err(super::export_mode::SAVES_NOTHING);
+        }
         if let Some(p) = &p {
             // As for the whole project, whatever Review is open.
             if self.with_whole_view(|| self.export_overlaps(p)) {
@@ -366,13 +404,19 @@ impl AppModel {
         }
     }
 
-    /// How many target nifs and target records name `path` in a slot (`textures/...dds`, ASCII case ignored). A nif
-    /// counts once however many of its shapes or slots name the path (NW10).
+    /// How many target nifs and target records name `path` in a slot (`textures/...dds`, in any case). A nif counts once
+    /// however many of its shapes or slots name the path (NW10).
     pub fn used_by(&self, path: &str) -> u32 {
-        let has = |s: &BTreeMap<u8, String>| s.values().any(|p| p.eq_ignore_ascii_case(path));
-        let meshes = self.target_mod.as_ref().map_or(0, |t| {
-            t.uses.get(&path.to_ascii_lowercase()).copied().unwrap_or(0) as usize
-        });
+        // Not ASCII alone (Note BF1): these are loose files, which Windows finds whatever the case of `\u{c4}`.
+        let path = path.to_lowercase();
+        let same = |p: &String| {
+            p.eq_ignore_ascii_case(&path) || (!p.is_ascii() && p.to_lowercase() == path)
+        };
+        let has = |s: &BTreeMap<u8, String>| s.values().any(same);
+        let meshes = self
+            .target_mod
+            .as_ref()
+            .map_or(0, |t| t.uses.get(&path).copied().unwrap_or(0) as usize);
         let records = self
             .target_records()
             .iter()
