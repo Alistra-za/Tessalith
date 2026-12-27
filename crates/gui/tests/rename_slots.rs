@@ -1330,3 +1330,42 @@ fn a_rename_is_not_saved_beside_a_sets_file_that_cannot_be_read() {
         assert_eq!(std::fs::read(&toml).unwrap(), before, "held {held}");
     }
 }
+
+/// The changed `sdc-project.toml` is read again before **Overwrite both files** writes either: one that broke under the
+/// question stops both. With nothing of this window's to write into it, the names would else be saved alone.
+#[test]
+fn overwrite_both_files_writes_neither_over_a_sets_file_that_broke_under_the_question() {
+    for json_name in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_opened(d.path());
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        let [toml, sets] = ["sdc.toml", "sdc-project.toml"].map(|f| root.join(f));
+        assert!(rename_inputs(
+            &mut m,
+            &[("landscape/rock01.png", "landscape/x.png")]
+        ));
+        if json_name {
+            m.set_json_name("mine");
+        }
+        let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+        other.set_value(SET, "specular_level", Some(json!(0.5)));
+        other.save(false).unwrap();
+        let before = std::fs::read(&toml).unwrap();
+        assert!(m.save().is_err());
+        assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{json_name}");
+        std::fs::write(&sets, "[[sets]\n").unwrap();
+        m.resolve_rename_conflict(true);
+        assert_eq!(
+            std::fs::read(&toml).unwrap(),
+            before,
+            "{json_name}: written"
+        );
+        assert_eq!(std::fs::read(&sets).unwrap(), b"[[sets]\n", "{json_name}");
+        let Some(Dialog::Error(why)) = &m.dialog else {
+            panic!("{json_name}: {:?}", m.dialog);
+        };
+        assert!(why.contains("sdc-project.toml"), "{why}");
+        assert!(m.unsaved(), "{json_name}: the rename stays");
+    }
+}

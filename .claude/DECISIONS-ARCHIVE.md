@@ -4099,6 +4099,9 @@ ARCHIVED (wording before the edit; superseded in part by Note KN, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RP, 2026-12-26)
   - A rename is unsaved while the `[inputs]` names or the ids under `[export] skip` differ from the file's, and so do the sets, the groups, their order or the intended marks (`AppModel::rename_unsaved`). Nothing is kept for it, so it holds over Undo, Redo and a crash recovery. Two such changes count too when no rename made them.
 
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+  - Such a save writes nothing either while `sdc-project.toml` can't be replaced: it is read-only, a link or held open (`TomlFile::write_off`).
+
 ## Note RL - A PBR set without a diffuse writes into textures\pbr (owner, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix L12, 2026-12-26)

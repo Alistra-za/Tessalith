@@ -8866,8 +8866,13 @@ impl AppModel {
         let changed = !overwrite && (p.changed_on_disk() || s.changed_on_disk());
         let e = match changed {
             true => SaveError::ChangedOnDisk,
-            // `sdc.toml` is written first, so it stops the save itself.
-            false => s.write_off()?,
+            // `sdc.toml` is written first, so it stops the save itself. A file that broke under the question for both
+            // takes no overwrite.
+            false => s.write_off().or_else(|| {
+                let root = self.root.as_ref().filter(|_| s.changed_on_disk())?;
+                let disk = crate::sets_doc::SetsDoc::open(root);
+                disk.error().map(|why| SaveError::Io(why.into()))
+            })?,
         };
         match self.rename_unsaved() {
             Ok(unsaved) => unsaved.then_some(e),

@@ -4262,7 +4262,7 @@ The matches of a PGPatcher entry stood in three places: a mark on two slot rows,
   - **Known limit.** A **That's intended** mark on a row of the packed file stays under the old name, so the row shows again.
 - **PZ9 While a rename is unsaved, the two project files are written together or not at all.** New input names are in `sdc.toml` and the set ids that go with them in `sdc-project.toml`. One written without the other, or read again alone, gave a set the settings of another one.
   - If one of them has changed outside, **Save** asks one question for both (`Dialog::RenameConflict`). **Overwrite both files** is a normal save over what is there: first `sdc.toml`, then `sdc-project.toml`. **Reload both files** drops the unsaved changes in both, and the dialog says so. It brings back no crash edits, because those of one file could come without the other's.
-  - Such a save writes nothing either while `sdc-project.toml` can't be replaced: it is read-only, a link or held open (`TomlFile::write_off`).
+  - Such a save writes nothing either while `sdc-project.toml` can't be replaced: it is read-only, a link or held open (`TomlFile::write_off`). **Overwrite both files** also reads a changed `sdc-project.toml` again first, and writes neither file while it can't be read (test `rename_slots::overwrite_both_files_writes_neither_over_a_sets_file_that_broke_under_the_question`).
   - A rename is unsaved while the `[inputs]` names or the ids under `[export] skip` differ from the file's, and so do the sets, the groups, their order or the intended marks (`AppModel::rename_unsaved`). Nothing is kept for it, so it holds over Undo, Redo and a crash recovery. Two such changes count too when no rename made them. A rename that changed nothing in `sdc-project.toml` counts by RP1.
   - Without one, each file has its own question. What Tessalith writes by itself (a preference, the file records after an export) goes into `sdc-project.toml` alone, and only while that has no unsaved changes. Else it waits for the next Save.
   - **Known limit.** Where the write of `sdc-project.toml` fails after that check (a full disk, say), `sdc.toml` is written already. The error shows, and the next Save writes the rest. The recovery files of crash edits that were reloaded away stay, and the next open still judges each file's alone.
@@ -4760,3 +4760,4 @@ The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. Th
 ## Note SH - Reload, close, crash and the saves that come by themselves (backlog batch FB-2, 2026-12-26)
 
 - **SH1 A failed Save at close gives the covered form back** (extends RN3; agent ruling). The rule is in RN3.
+- **SH2 Overwrite both files takes no broken sets file** (agent ruling). The rule is in PZ9.
