@@ -5865,9 +5865,11 @@ impl Engine {
             std::fs::create_dir_all(&req.output_root).map_err(|e| {
                 EngineError::Fatal(format!("output root {}: {e}", req.output_root.display()))
             })?;
-            let existing = manifest.load().map_err(|e| {
+            let unusable = |e: std::io::Error| {
                 EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
-            })?;
+            };
+            manifest.check_appendable().map_err(unusable)?;
+            let existing = manifest.load().map_err(unusable)?;
             Ok((existing, thread_pool(req.jobs)?))
         };
         let (existing, pool) = match start() {

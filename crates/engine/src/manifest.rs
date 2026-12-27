@@ -866,13 +866,13 @@ impl Manifest {
     /// [`ManifestEntry::is_newer_schema`]). A file past
     /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
-        self.check_lock()?;
         self.load_above(COMPACT_MIN_BYTES)
     }
 
-    /// `Err`: a folder stands where the lock file goes, so no record could be appended and nothing must be published
-    /// (Note SK). A look alone: a dry run creates nothing.
-    fn check_lock(&self) -> io::Result<()> {
+    /// `Err`: no record could be appended here, a folder standing where the lock file goes, so nothing must be
+    /// published into this folder (Note SK2). Asked by what is about to publish and by the list of it, never by a
+    /// reader. It creates nothing.
+    pub(crate) fn check_appendable(&self) -> io::Result<()> {
         let lock = self.dir().join("manifest.lock");
         if std::fs::metadata(&lock).is_ok_and(|m| m.is_dir()) {
             let why = format!("{} is a folder; no record can be written", lock.display());
@@ -889,7 +889,6 @@ impl Manifest {
     /// [`Manifest::load`] without the compaction rewrite: for a reader that writes nothing (a dry run, `inspect`),
     /// which must not rewrite a manifest another process may be appending to (trace-debug #22, Note BQ).
     pub fn read(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
-        self.check_lock()?;
         self.scan(None)
     }
 
@@ -1937,9 +1936,8 @@ mod tests {
         assert!(std::fs::read(m.path()).unwrap() == want);
     }
 
-    /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. The compaction is
-    /// skipped and the read goes on (`load` itself refuses a folder there, Note SK2); `append` returns the I/O error and
-    /// writes nothing.
+    /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. `load` skips the
+    /// compaction and reads normally; `append` returns the I/O error and writes nothing.
     #[cfg(windows)]
     #[test]
     fn an_unopenable_lock_skips_compaction_and_fails_an_append() {
@@ -1986,6 +1984,19 @@ mod tests {
             1,
             "copied once"
         );
+    }
+
+    /// Note SK2: a reader appends nothing, so a folder at the lock path keeps it from no record.
+    #[test]
+    fn a_folder_at_the_lock_path_keeps_no_reader_from_the_records() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        m.append(&record("a.dds")).unwrap();
+        let lock = m.path().with_file_name("manifest.lock");
+        let _ = std::fs::remove_file(&lock);
+        std::fs::create_dir(&lock).unwrap();
+        assert_eq!(m.read().unwrap().len(), 1);
+        assert_eq!(m.load().unwrap().len(), 1);
     }
 
     /// Compaction writes the latest records, then every line it does not recognise, byte for byte and in order.

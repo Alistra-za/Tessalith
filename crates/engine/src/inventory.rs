@@ -382,6 +382,12 @@ impl Listing {
             self.unreadable(phase, plan, EngineError::Fatal(text))?;
             return Ok(false);
         }
+        let manifest = Manifest::at(root);
+        if let Err(e) = manifest.check_appendable() {
+            let text = format!("manifest {}: {e}", manifest.path().display());
+            self.unreadable(phase, plan, EngineError::Fatal(text))?;
+            return Ok(false);
+        }
         let judged: Vec<Judged> = engine.judge_ready(plan, existing, cancel, |j| j)?;
         // Each look can read a whole file.
         let states: Vec<OutputState> = judged
