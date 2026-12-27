@@ -6889,3 +6889,31 @@ fn a_clear_after_a_failed_plan_reads_a_changed_input_name() {
         assert_eq!(leaf.as_deref(), Some(lender), "{after:?}");
     }
 }
+
+/// The names are compared whole: a shorter one is not the longer one it ends.
+#[test]
+fn a_clear_after_a_failed_plan_reads_a_shortened_input_name() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/leaf.png",
+        "a/rock01.png",
+        "a/rock02.png",
+        "a/rock02_n.png",
+        "rock01_n.png",
+    ];
+    let toml = "[inputs.\"rock01_n.png\"]\nas = \"a/rock01_n.png\"\n";
+    let mut m = textures_fixture(d.path(), &files, toml);
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("a/leaf", 2, Some("a/rock01"));
+        s.set_borrow("a/rock01", 2, Some("a/rock02"));
+    });
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.edit_docs("name", None, true, |p, _| {
+        p.set_read_as("rock01_n.png", None)
+    });
+    fail_the_plan(&mut m);
+    m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
+        .unwrap();
+    assert_eq!(borrow_of(&m, "a/leaf", 2).as_deref(), Some("a/rock02"));
+}

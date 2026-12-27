@@ -4448,10 +4448,21 @@ impl AppModel {
             let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
             same_id(&bare[..bare.len() - tail.len()], own_name)
         };
+        // The whole game path of the name now, against the landed one: a shorter name can end a longer one.
+        let same_name = |i: &TextureItem| {
+            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
+            let (Some(job), Some(f)) = (i.job.as_ref(), file) else {
+                return true;
+            };
+            let unaliased = f.game_path.is_empty();
+            let at = unaliased.then(|| engine::discover::game_path(&f.path, &f.rel));
+            let at = at.as_deref().unwrap_or(&f.game_path);
+            super::rename::lower(at) == super::rename::lower(&job.game_path)
+        };
         let in_set = |i: &TextureItem| {
             let said_now = said(&now, &i.key);
             let as_landed = said_now == said(&self.landed_membership, &i.key)
-                && (said_now.is_some() || i.job.is_none() || planned_as(i, &read(i)));
+                && (said_now.is_some() || same_name(i));
             match said_now {
                 _ if as_landed => v.members.contains(&i.key),
                 Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
