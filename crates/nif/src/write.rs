@@ -21,6 +21,7 @@ pub struct NifDoc<'a> {
     types: Vec<Vec<u8>>,
     type_raw: Vec<u16>,
     strings: Vec<Vec<u8>>,
+    bsver: u32,
     /// A size, block count, type list or string table changed (or a re-emit was forced).
     structural: bool,
 }
@@ -41,6 +42,7 @@ impl<'a> NifDoc<'a> {
             types: header.block_types.clone(),
             type_raw: header.type_index_raw.clone(),
             strings: header.strings.clone(),
+            bsver: header.bsver,
             header,
             structural: false,
         })
@@ -96,23 +98,48 @@ impl<'a> NifDoc<'a> {
         }
     }
 
-    /// Refuses a block or type past what `Header::parse` reads back (Note CY2): the parser masks bit 15 of a type
-    /// index and caps blocks at `MAX_BLOCKS`.
-    pub fn append(&mut self, kind: &[u8], body: Vec<u8>) -> Result<u32, WriteError> {
-        let t = self
-            .types
-            .iter()
-            .position(|k| k == kind)
-            .unwrap_or(self.types.len());
-        if t > 0x7FFF || self.blocks.len() >= MAX_BLOCKS as usize {
+    /// Turns the file into one for another game: 83 is Skyrim LE, 100 is SE.
+    pub fn set_bsver(&mut self, v: u32) {
+        self.structural |= self.bsver != v;
+        self.bsver = v;
+    }
+
+    /// The number of a type in the list, which it joins; refused past what `Header::parse` reads back.
+    fn type_of(&mut self, kind: &[u8]) -> Result<u16, WriteError> {
+        let known = self.types.iter().position(|k| k == kind);
+        let t = known.unwrap_or(self.types.len());
+        if t > 0x7FFF {
             return Err(WriteError::Refused(
                 "This NIF already lists too many block types or blocks.".into(),
             ));
         }
-        if t == self.types.len() {
+        if known.is_none() {
             self.types.push(kind.to_vec());
         }
-        self.type_raw.push(t as u16);
+        Ok(t as u16)
+    }
+
+    /// Makes `block` one of another type; its body stays. An old type stays listed, even when nothing has it.
+    pub fn set_kind(&mut self, block: u32, kind: &[u8]) -> Result<(), WriteError> {
+        if self.kind(block) == kind || block >= self.len() {
+            return Ok(());
+        }
+        let t = self.type_of(kind)?;
+        self.type_raw[block as usize] = t;
+        self.structural = true;
+        Ok(())
+    }
+
+    /// Refuses a block or type past what `Header::parse` reads back (Note CY2): the parser masks bit 15 of a type
+    /// index and caps blocks at `MAX_BLOCKS`.
+    pub fn append(&mut self, kind: &[u8], body: Vec<u8>) -> Result<u32, WriteError> {
+        if self.blocks.len() >= MAX_BLOCKS as usize {
+            return Err(WriteError::Refused(
+                "This NIF already lists too many block types or blocks.".into(),
+            ));
+        }
+        let t = self.type_of(kind)?;
+        self.type_raw.push(t);
         self.blocks.push(Cow::Owned(body));
         self.structural = true;
         Ok(self.blocks.len() as u32 - 1)
@@ -151,6 +178,7 @@ impl<'a> NifDoc<'a> {
             out.extend_from_slice(&self.src[..h.prefix_end]);
             out[h.nblocks_at..h.nblocks_at + 4]
                 .copy_from_slice(&(self.blocks.len() as u32).to_le_bytes());
+            out[h.nblocks_at + 4..h.nblocks_at + 8].copy_from_slice(&self.bsver.to_le_bytes());
             out.extend((self.types.len() as u16).to_le_bytes());
             for t in &self.types {
                 out.extend((t.len() as u32).to_le_bytes());
