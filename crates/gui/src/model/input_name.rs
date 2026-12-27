@@ -99,6 +99,8 @@ fn names_of(rows: &[RenameRow]) -> HashMap<&str, &str> {
 struct AutoIds<'a> {
     now: HashMap<&'a str, &'a str>,
     then: HashMap<&'a str, &'a str>,
+    /// The folded ids that keep a file: a set without its own diffuse takes nothing into one (Note SL1).
+    staying: HashSet<String>,
 }
 
 impl<'a> AutoIds<'a> {
@@ -112,10 +114,12 @@ impl<'a> AutoIds<'a> {
             })
             .collect()
         };
-        Self {
-            now: ids(now),
-            then: ids(then),
-        }
+        let (now, then): (HashMap<_, _>, HashMap<_, _>) = (ids(now), ids(then));
+        let kept = now
+            .iter()
+            .filter(|(file, id)| then.get(*file).is_some_and(|to| same_id(id, to)));
+        let staying = kept.map(|(_, id)| fold_id(id)).collect();
+        Self { now, then, staying }
     }
 }
 
@@ -845,8 +849,13 @@ impl AppModel {
         let (now, then) = self.regrouped_under(names)?;
         let ids = AutoIds::of(&now, &then);
         let all = views(self);
-        let moves = all
-            .iter()
+        // `split_retargets` gives a shared new id to the earlier pair: a set with its own diffuse comes first.
+        let mut order: Vec<&SetView> = all.iter().collect();
+        order.sort_by_key(|v| {
+            !matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { .. }))
+        });
+        let moves = order
+            .into_iter()
             .filter_map(|v| self.auto_retarget(v, names, &ids));
         let moves: SetMoves = moves.collect();
         let follow = (!moves.is_empty()).then(|| {
@@ -900,16 +909,17 @@ impl AppModel {
 
     /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.
     /// The set goes where its own diffuse does; with a diffuse moved in by hand, where the files that make the set go,
-    /// and nowhere while one of them stays. `None` too for a set without a diffuse of its own and a created set, whose
-    /// id is the user's.
+    /// and nowhere while one of them stays. A set without a diffuse of its own goes where its files go, but not into a
+    /// set that keeps files (Note SL1). `None` for a created set, whose id is the user's.
     fn auto_retarget(
         &self,
         v: &SetView,
         names: &HashMap<&str, &str>,
         ids: &AutoIds,
     ) -> Option<(String, String)> {
-        let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
-            return None;
+        let diffuse = match v.slots.get(&SlotKind::Diffuse) {
+            Some(SlotFill::Own { item }) => Some(item),
+            _ => None,
         };
         if v.created || !v.members.iter().any(|k| names.contains_key(k.as_str())) {
             return None;
@@ -930,13 +940,13 @@ impl AppModel {
             if now != old {
                 continue;
             }
-            if k == diffuse {
+            if Some(k) == diffuse {
                 to = Some(then);
                 break;
             }
             if then == old {
                 to = Some(then);
-            } else {
+            } else if diffuse.is_some() || !ids.staying.contains(&then) {
                 to = to.or(Some(then));
             }
         }

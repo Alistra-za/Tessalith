@@ -865,7 +865,7 @@ impl AppModel {
                 format!("Rename outputs of {n} set{}", if n == 1 { "" } else { "s" })
             }
         };
-        // AB1: each set whose own diffuse is renamed takes its sdc-project.toml entry to its new automatic id.
+        // AB1, SL1: each set whose files take new names takes its sdc-project.toml entry to its new automatic id.
         let (retargets, packed) = match d.mode {
             RenameMode::Inputs => {
                 let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
@@ -1034,8 +1034,8 @@ impl AppModel {
             .then_some("Planning: the alias was not cleared; try again once the plan has finished.")
     }
 
-    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose own diffuse loses its alias
-    /// takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2); a set whose
+    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose automatic id that changes
+    /// (Note SL1) takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2); a set whose
     /// original id already has an entry keeps its entry and references (`split_kept_entries`). False, with nothing
     /// changed, while `sdc.toml` or `sdc-project.toml` is read-only or a plan is pending.
     pub fn clear_input_alias(&mut self, keys: &[String]) -> bool {

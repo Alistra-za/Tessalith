@@ -1300,3 +1300,128 @@ fn a_stored_name_changes_the_name_alone() {
         );
     }
 }
+
+/// The names that read GATE's `tails` as `name`.
+fn read_gate_as(m: &mut AppModel, name: &str, tails: &[&str]) -> Vec<String> {
+    let names: Vec<_> = tails
+        .iter()
+        .map(|t| (format!("{GATE}{t}.png"), format!("{name}{t}.png")))
+        .collect();
+    let pairs: Vec<_> = names.iter().map(|(a, b)| (&**a, &**b)).collect();
+    assert!(
+        crate::support::rename_inputs(m, &pairs),
+        "{}",
+        m.status_line
+    );
+    settle(m);
+    names.into_iter().map(|(key, _)| key).collect()
+}
+
+#[test]
+fn a_set_without_a_diffuse_takes_its_settings_along_under_a_new_input_name() {
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "slot1 = \"black.dds\"");
+    m.set_skip_also(GATE, true);
+    settle(&mut m);
+    let at = |m: &AppModel, id: &str, when: &str| {
+        let doc = m.sets_doc.as_ref().unwrap();
+        let e = doc.entries();
+        assert_eq!(e.len(), 1, "{when}");
+        assert!(e[0].id.eq_ignore_ascii_case(id), "{when}: {}", e[0].id);
+        assert_eq!(e[0].shader, Some(Shader::Pbr), "{when}");
+        assert!(doc.text().contains("slot1 = \"black.dds\""), "{when}");
+        assert!(!view(m, id).members.is_empty(), "{when}");
+        assert_eq!(views(m).len(), 1, "{when}: no empty card stays");
+        assert!(m.also_skipped(id), "{when}");
+    };
+    at(&m, GATE, "premise");
+    let steps = m.history.undo.len();
+    let keys = read_gate_as(&mut m, PORTAL, PARTS);
+    assert_eq!(m.history.undo.len(), steps + 1);
+    at(&m, PORTAL, "renamed");
+    m.undo();
+    settle(&mut m);
+    at(&m, GATE, "undone");
+    m.redo();
+    settle(&mut m);
+    at(&m, PORTAL, "redone");
+    assert!(m.clear_input_alias(&keys), "{}", m.status_line);
+    settle(&mut m);
+    at(&m, GATE, "cleared");
+}
+
+#[test]
+fn a_set_that_borrows_its_diffuse_takes_the_borrow_along() {
+    const LENDER: &str = "textures/arch/wall";
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let borrow = format!("[sets.borrow]\nslot1 = \"{LENDER}\"");
+    let mut m = cape_project(
+        d.path(),
+        &[(LENDER, &["", "_n"], ""), (GATE, PARTS, &borrow)],
+    );
+    let lent = |m: &AppModel, id: &str| match &view(m, id).slots[&SlotKind::Diffuse] {
+        SlotFill::Borrowed { .. } => true,
+        _ => false,
+    };
+    assert!(lent(&m, GATE), "premise");
+    read_gate_as(&mut m, PORTAL, PARTS);
+    assert!(lent(&m, PORTAL));
+}
+
+/// A lone map read into a set that keeps its files leaves its own settings behind.
+#[test]
+fn a_lone_map_read_into_another_set_leaves_its_settings_behind() {
+    const WALL: &str = "textures/arch/gate/wall";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, &["_n"], "slot1 = \"black.dds\"")]);
+    paint(&d.path().join(format!("{WALL}.png")), [90, 90, 90]);
+    m.replan();
+    settle(&mut m);
+    read_gate_as(&mut m, WALL, &["_n"]);
+    let e = m.sets_doc.as_ref().unwrap().entries();
+    assert_eq!(e.len(), 1);
+    assert!(e[0].id.eq_ignore_ascii_case(GATE), "{}", e[0].id);
+    let wall = view(&m, WALL);
+    assert!(
+        wall.members.iter().any(|k| k.contains("Gate_n")),
+        "{wall:?}"
+    );
+}
+
+#[test]
+fn the_set_with_the_diffuse_wins_a_shared_new_name() {
+    const WALL: &str = "textures/arch/gate/wall";
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (GATE, &["_n"], "slot1 = \"black.dds\""),
+            (WALL, &["", "_roughness"], "slot1 = \"white.dds\""),
+        ],
+    );
+    let names: Vec<(String, String)> = [(GATE, "_n"), (WALL, ""), (WALL, "_roughness")]
+        .iter()
+        .map(|(id, t)| (format!("{id}{t}.png"), format!("{PORTAL}{t}.png")))
+        .collect();
+    let pairs: Vec<_> = names.iter().map(|(a, b)| (&**a, &**b)).collect();
+    assert!(
+        crate::support::rename_inputs(&mut m, &pairs),
+        "{}",
+        m.status_line
+    );
+    settle(&mut m);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    let e = m.sets_doc.as_ref().unwrap().entries();
+    let ids: Vec<&str> = e.iter().map(|e| e.id.as_str()).collect();
+    assert!(ids.iter().any(|i| i.eq_ignore_ascii_case(GATE)), "{text}");
+    assert!(ids.iter().any(|i| i.eq_ignore_ascii_case(PORTAL)), "{text}");
+    let portal = view(&m, PORTAL);
+    assert_eq!(
+        portal.settings.get("slot1"),
+        Some(&json!("white.dds")),
+        "{text}"
+    );
+}
