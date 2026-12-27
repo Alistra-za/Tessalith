@@ -3473,3 +3473,33 @@ fn replacing_a_flow_map_dated_before_1970_changes_the_signature() {
     assert!(job.fill.is_some(), "premise: the flow is packed in");
     assert_ne!(dated(&mut m, 8), first);
 }
+
+/// M4: a query or a mesh read of before a scan that answers after the new ones changes nothing.
+#[test]
+fn answers_from_before_a_scan_change_nothing_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(dir.path());
+    let key = rock(&m).0.key;
+    m.select_set(&key);
+    let mut s = SetPreview::new(Some(bsa_db(dir.path())), DEFAULT_CAP);
+    s.shown = true;
+    s.poll(&m);
+    m.scan_finished(true, false);
+    run(&mut s, &m);
+    let new = (s.candidates.clone(), shown_ids(&s));
+    assert!(
+        matches!(new.0, Candidates::Ready(_)),
+        "premise: {:?}",
+        new.0
+    );
+    for token in 0..32 {
+        s.inject_stale(token, "stale boom");
+    }
+    run(&mut s, &m);
+    assert_eq!((s.candidates.clone(), shown_ids(&s)), new);
+    assert!(
+        !s.notices.iter().any(|n| n.contains("stale boom")),
+        "{:?}",
+        s.notices
+    );
+}
