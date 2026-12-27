@@ -1096,7 +1096,7 @@ fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
 }
 
 /// The owner's rule: a stored output name (HJ2) changes a PBR set's file names, never takes them out of `textures\pbr\`.
-/// The folder is still the one the file has without a PBR move (RU4).
+/// The folder is the one the set has without a name.
 #[test]
 fn a_stored_output_name_stays_under_pbr() {
     let d = tempfile::tempdir().unwrap();
@@ -1110,9 +1110,9 @@ fn a_stored_output_name_stays_under_pbr() {
     let want = |stem: &str| vec![format!("textures/pbr/{stem}_rmaos.dds")];
     assert_eq!(planned(&m, "a/wall"), want("a/wall"), "premise");
     seed_output_name(&mut m, "a/wall", "maple");
-    assert_eq!(planned(&m, "a/wall"), want("b/maple"));
+    assert_eq!(planned(&m, "a/wall"), want("a/maple"));
     export(&mut m);
-    let at = want("b/maple").remove(0);
+    let at = want("a/maple").remove(0);
     assert!(m.export_root().join(&at).is_file(), "{at}");
     let doc = json_doc(&m);
     assert_eq!(slot(&doc["entries"][0], 6), at, "{doc}");
@@ -1264,4 +1264,39 @@ fn a_stored_name_below_textures_pbr_knows_its_files_again() {
         slot(&doc["entries"][0], 2).ends_with("arch/rip_n.dds"),
         "{doc}"
     );
+}
+
+/// SA2: with a stored name a set's files lie where they lie without one, whatever folders the sources are in.
+#[test]
+fn a_stored_name_changes_the_name_alone() {
+    for dir in [
+        "mod_a/textures/arch",
+        "mod_a/textures/pbr/arch",
+        "mod_a/Textures/PBR/arch",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("src");
+        let [rmaos, fuzz] = ["rmaos", "f"].map(|tail| format!("{dir}/lacq_{tail}.png"));
+        paint(&root.join(&rmaos), [90, 0, 255]);
+        paint(&root.join(&fuzz), [90, 90, 90]);
+        let mut m = opened_as_the_app(root, d.path().join("out"));
+        m.decide(&rmaos, Answer::Subtype(Subtype::Rmaos));
+        m.decide(&fuzz, Answer::Subtype(Subtype::PbrFuzz));
+        settle(&mut m);
+        let id = format!("{}/lacq", dir.to_lowercase());
+        m.set_shader(&id, Some(Shader::Pbr));
+        settle(&mut m);
+        let renamed = |s: String| s.replace("lacq_", "maple_");
+        let plain: Vec<String> = planned(&m, &id).into_iter().map(renamed).collect();
+        export(&mut m);
+        let entry_of_plain = renamed(json_doc(&m)["entries"][0].to_string());
+        seed_output_name(&mut m, &id, "maple");
+        assert_eq!(planned(&m, &id), plain, "{dir}");
+        export(&mut m);
+        assert_eq!(
+            json_doc(&m)["entries"][0].to_string(),
+            entry_of_plain,
+            "{dir}"
+        );
+    }
 }

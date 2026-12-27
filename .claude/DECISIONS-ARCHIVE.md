@@ -3850,6 +3850,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RQ2, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note SF, 2026-12-26)
 - **IK8 `sdc pack`.** `sdc pack <folder> --out <dir>` (`--name`, `--max-size`, `--keep-main-bsa-free`, `--loader-plugin`) calls `vfs::pack::pack` and prints one line per archive, one per plugin written, one `removed <name>` per removed file, `loose: <n> files` with every loose file and its reason, the saving line, and warnings on stderr as `sdc: warning: <text>`. Exit 0 written; 1 cancelled, or publishing stopped part way (`PublishStopped`, `PublishFailed`: the error's own text lists what was written, and a second Pack finishes); 2 a usage error or a refusal before publishing (`NothingToPack` also lists every loose file on stderr); 3 an I/O or compress error, and the second Ctrl-C. Pack installs its own Ctrl-C handler (no I/O in the handler, a helper thread prints the note), and prints `packing <done>/<total>` every 2 s only when stderr is a terminal. Its timer reads done and total as one pair under a `Mutex`.
 
+ARCHIVED (wording before the edit; superseded in part by Note OF, 2026-12-27)
+- **IK6 Problem files stay loose** (spec deviation 3). A `.dds` under `textures\` with a non-ASCII or control-character name, a stored path over 255 bytes, a name hash already taken in its archive, the stored path of another file, or more than 512 MiB (at the walk, or grown before its read) is listed in `loose` with the reason, like files outside `textures\` or not `.dds`. When nothing packs, the run is `NothingToPack` and publishes and removes nothing. Folders named `_sdc` are skipped silently. The texture root is the input when its name is `textures`, else `input\textures`; a destination at or inside it is refused (a fresh one is resolved through its nearest existing parent; paths compare with verbatim and ordinary prefixes made one form, ASCII case-insensitively), a destination inside the input is not walked, and a destination equal to the input skips the recorded outputs at its top and warns that the loose copies override the archives.
+
 ## Note IJ — lz4f: own binding over liblz4 1.11.1 replaces lzzzz (NIF team, 2026-11-28)
 
 ARCHIVED (wording before the edit; superseded in part by Note PO, 2026-12-20)
@@ -4025,6 +4028,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KM, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note KL, 2026-12-25)
 - **GT3 `cs_settings::defaults()` is the bundled `SettingsDefault.json` with every feature loaded.** CS 2 ships no such file: ours holds the defaults of its C++ for the seven features the preview compiles (Note KK2). It parses the embedded file once, takes `Linear Lighting`, `gameGamma` and the other values from it, and counts the 48 `Shaders/Features/*.ini` stems in `FEATURE_NAMES` as loaded, so `preview_defines` gives `CS_HAIR, CS_SKIN, DYNAMIC_CUBEMAPS, ENABLE_LL, EXTENDED_MATERIALS, EXTENDED_TRANSLUCENCY` and Linear Lighting is on. A test checks `FEATURE_NAMES` against the pinned `Features` folder when `SDC_CS_SHADERS` is set. The `coverage` drift report, `read_settings`, `SettingsPaths` and the change hash are gone (GT4).
 
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- **GT1 The pinned tree is CS 2.1.3 (Note KK; tag `v2.1.3`, commit 7b5c3123d4), 76 files (767 KiB) in `crates/render3d/shaders/cs/` plus `SettingsDefault.json`.** It holds only the include closure of `Lighting.hlsl`, `Effect.hlsl` (Note KM), `DeferredCompositeCS.hlsl`, `DynamicCubemaps/SpecularIrradianceCS.hlsl` and the two skin passes (Note KL), copied byte for byte by `tools/cs-bundle.py`, which exits non-zero on an unresolved include, from a `Shaders` folder put together from the tag's `package/Shaders` and each `features/*/Shaders`. `.gitattributes` marks it `-text`. Its licences are in `THIRD_PARTY_NOTICES.md` and `LICENSES/`, and CLAUDE.md names it as the one exception to "no game or mod assets in the repo". Updating the pin is a commit that also refreshes the goldens.
+
 ## Note JU — Tests for UI invariants and the codes page (main team, 2026-11-18)
 
 ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
@@ -4149,6 +4156,10 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
 
+ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
+
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
+
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-12-26)
@@ -4170,6 +4181,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KX, 2026-12-26)
 - **KW5 `collision` makes a box, sphere, capsule or hull** around a render shape at or below a node, or around points of an npz (`<name>_v`; without `<name>_world` in the space of the node). Two to five shapes become a list, which has the material of the first, as most of the game's; more need a search tree, which isn't made yet. The use (`static`, `clutter`, `weapon`, `animated`) sets all values of the body to those most of the game's bodies of that use have; mass is 10 unless given, inertia, centre and penetration depth follow from the shape.
 - **KW9 Export this NIF waits while `sdc-project.toml` can't be used,** as while `sdc.toml` can't (Note PV): the file may name the export folder. Asked for by the main team beside their stop of the texture exports.
 - Left out: triggers and water, ragdolls and constraints, collision for skinned bodies, automatic convex parts. Collision from a whole mesh is the next step.
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for collision making on 2026-12-25 and approved the plans. The details are agent rulings; the numbers come from the 11,077 vanilla meshes with Havok blocks. Nothing made here was tried in the game yet.
 
 ## Note RU - Replace, Duplicate and Share in a set (builder, 2026-12-26)
 
@@ -4196,14 +4211,28 @@ Agent rulings within the owner's approval of the plans. Functions like the other
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet. Functions like the other NIF commands, called by nothing yet.
 
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet.
+
 ## Note KY - NIF commands: LE meshes as SE meshes (owner, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 
 The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet. A function like the other NIF commands, called by nothing yet.
 
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet.
+
 ## Note KZ - NIF commands: a mesh in the pose of an animation file (owner, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 
 The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+## Note KX - Collision from a whole mesh, and long lists (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
+
+The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.

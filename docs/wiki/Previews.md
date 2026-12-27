@@ -36,7 +36,7 @@ The texture's settings sit in a panel on the right of the picture; in a narrow w
 
 ## See the set on a mesh (3D)
 
-The 3D view renders with Direct3D 11 and the Community Shaders shader files built into Tessalith, so you can check a material close to the game before exporting. It uses Community Shaders 2.1.3 with default settings, whatever CS you run; your own CS settings or a newer CS can look different in game. <!-- D:GT4 -->
+The 3D view renders with Direct3D 11 and the Community Shaders shader files built into Tessalith, so you can check a material close to the game before exporting. It uses Community Shaders 2.1.5 with default settings, whatever CS you run; your own CS settings or a newer CS can look different in game. <!-- D:GT4 -->
 
 - **TruePBR settings…** beside the set's name opens a window you can move and resize, with the set's settings (the coat settings, the skin card, the PBR Landscape card, CS PBR records, the complex material card, whichever the set has). An edit there shows on the mesh right away.
 - **One texture's settings:** click its picture on the set's card. They come first in that window, and the button is named after the texture, such as **eye.png settings…**, so you can close the window and come back to it. A click on the card beside its pictures goes back to the set's settings. <!-- D:RA5,RA13 -->

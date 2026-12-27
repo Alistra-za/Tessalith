@@ -13,7 +13,7 @@ fn unquote(v: &str) -> String {
         .strip_prefix("@ByteArray(")
         .and_then(|x| x.strip_suffix(')'))
     else {
-        return v.replace("\\\\", "\\");
+        return unescape_plain(v);
     };
     // Qt's reader: `\xHH` -> that byte, `\\` -> `\`, `""` is the separator Qt writes after an escape; every other
     // char is its own UTF-8. MO2 stores QString::toUtf8, so decode as UTF-8 (Latin-1 if the bytes are not).
@@ -39,6 +39,32 @@ fn unquote(v: &str) -> String {
         }
     }
     String::from_utf8(bytes.clone()).unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect())
+}
+
+/// A plain (not `@ByteArray`) value: `\\` is one backslash, and `\x` + up to four hex digits is a UTF-16 unit, as
+/// Qt 5 writes a QString's non-ASCII letters.
+fn unescape_plain(v: &str) -> String {
+    let cs: Vec<char> = v.chars().collect();
+    let (mut units, mut i) = (Vec::<u16>::new(), 0);
+    while i < cs.len() {
+        let hex: Vec<u32> = cs[i..]
+            .iter()
+            .skip(2)
+            .take(4)
+            .map_while(|c| c.to_digit(16))
+            .collect();
+        match (cs[i], cs.get(i + 1)) {
+            ('\\', Some('x')) if !hex.is_empty() => {
+                units.push(hex.iter().fold(0, |a, d| a * 16 + d) as u16);
+                i += 2 + hex.len();
+            }
+            (c, next) => {
+                units.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+                i += 1 + usize::from(c == '\\' && next == Some(&'\\'));
+            }
+        }
+    }
+    String::from_utf16_lossy(&units)
 }
 
 impl Ini {
@@ -76,6 +102,16 @@ mod tests {
         Ini::parse(&format!("[General]\ngamePath={raw}\n"))
             .get("General", "gamePath")
             .unwrap()
+    }
+
+    /// MO2 2.4 and older write a plain QString's non-ASCII letters as `\x` + its UTF-16 unit (T87).
+    #[test]
+    fn a_plain_value_decodes_qt_escapes() {
+        assert_eq!(value(r"D:/Mod\xe9s/mods"), "D:/Mod\u{e9}s/mods");
+        // Outside the BMP: two units, one letter.
+        assert_eq!(value(r"D:/\xd83d\xde00"), "D:/\u{1f600}");
+        // A doubled backslash before an `x` is a folder separator, not an escape.
+        assert_eq!(value(r"D:\\xe9\\mods"), r"D:\xe9\mods");
     }
 
     /// Fixtures follow Qt's `iniEscapedString` / reader rules (qsettings.cpp): bytes >= 0x80 inside a byte array
