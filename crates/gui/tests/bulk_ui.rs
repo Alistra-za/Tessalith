@@ -2241,3 +2241,27 @@ fn the_type_list_counts_the_textures_that_refuse_a_type() {
     h.get_by_label(&name(Subtype::Glow));
     assert_eq!(h.state().bulk_counts().3 - before, 1);
 }
+
+/// A type no selected texture can take is off in the list (backlog L48).
+#[test]
+fn a_type_that_no_texture_takes_is_off_in_the_list() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let recipes = "[files.\"pbr/iron_rmaos\"]\npacking.recipe = 5\n[files.\"pbr/rock_rmaos\"]\npacking.recipe = 5\n";
+    let mut m = crate::packed_tables::project(d.path(), recipes);
+    m.click_item("pbr/rock.png", false, false);
+    m.click_item("pbr/iron.png", true, false);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Texture type")
+        .click();
+    h.run_steps(4);
+    let name = sdc_gui::ui::settings_panel::subtype_label;
+    let none = format!("{} (0 of 2)", name(Subtype::SkinAlbedo));
+    let entry = h.get_by_label(&none);
+    assert!(entry.accesskit_node().is_disabled());
+    assert!(!h
+        .get_by_label(&name(Subtype::Glow))
+        .accesskit_node()
+        .is_disabled());
+}

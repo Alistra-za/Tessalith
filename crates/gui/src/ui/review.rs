@@ -360,6 +360,18 @@ fn nif_row_text(
     t
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static FOOTER_LINES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The lines the Review footer stored in its own list, at its last draw on this thread (tests: the JSON lines are read
+/// where they are, never listed again).
+#[cfg(feature = "test-hooks")]
+pub fn footer_lines() -> usize {
+    FOOTER_LINES.get()
+}
+
 /// Note FC14: one row of the footer's shared list (NIF edits, skipped NIF edits, what will be written).
 enum Footer<'a> {
     Heading(String),
@@ -946,6 +958,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             list.extend(nif_skipped.iter().map(|r| Footer::NifSkipped(r)));
         }
         list.push(Footer::Written(m.written_text()));
+        #[cfg(feature = "test-hooks")]
+        FOOTER_LINES.set(list.len());
         // The JSON rows follow `list` and come before E7's Also line; they are indexed in place, not copied into it
         // (a project can write hundreds).
         let also = !writes.also_updated.is_empty();

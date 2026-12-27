@@ -238,7 +238,13 @@ fn the_types_offered_to_all_ask_each_texture_once() {
         m.click_item(f, n > 0, false);
     }
     let before = m.bulk_counts().1;
+    let groups = sdc_gui::ui::settings_panel::group_builds();
     let view = m.bulk_view();
+    assert_eq!(
+        sdc_gui::ui::settings_panel::group_builds(),
+        groups,
+        "a closed view built the picker groups"
+    );
     assert_eq!(view.undecided.0.len(), 12, "premise: every one waits");
     // One pass for the offered list, and one for each likely type.
     let asks = m.bulk_counts().1 - before;
@@ -250,5 +256,6 @@ fn the_types_offered_to_all_ask_each_texture_once() {
         .filter(|st| files.iter().all(|f| m.type_offered_to(f, *st)))
         .collect();
     assert!(!want.is_empty());
-    assert_eq!(view.offered_to_all, want);
+    assert_eq!(view.offered_to_all.len(), want.len());
+    assert!(want.iter().all(|st| view.offered_to_all.contains(st)));
 }

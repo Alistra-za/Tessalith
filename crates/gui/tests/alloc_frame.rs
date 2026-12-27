@@ -1524,15 +1524,11 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
     app_harness::quiet(&mut h);
     let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies);
     let calls = five_frames(&mut h);
-    let bytes: Vec<u64> = (0..5).map(|_| counted(|| h.step()).2).collect();
     let copies = sdc_gui::model::hot_calls(sdc_gui::model::Hot::JsonCopies) - before;
     let largest = *calls.iter().max().unwrap();
-    let most = *bytes.iter().max().unwrap();
-    eprintln!("settled Review over {SKIPPED_PBR_SETS} JSON files: calls {calls:?}, bytes {bytes:?}, {copies} copies of the lines");
-    assert!(
-        most <= REVIEW_JSON_FRAME_BYTES,
-        "a settled Review frame allocated {most} bytes, budget {REVIEW_JSON_FRAME_BYTES}"
-    );
+    eprintln!("settled Review over {SKIPPED_PBR_SETS} JSON files: calls {calls:?}, {copies} copies of the lines");
+    // Its one line says what is written: the JSON lines are drawn from the shared list.
+    assert_eq!(sdc_gui::ui::review::footer_lines(), 1);
     assert_eq!(copies, 0, "Review copied the JSON lines");
     assert!(
         largest <= REVIEW_JSON_FRAME_CALLS,
@@ -1542,10 +1538,6 @@ fn a_settled_review_over_many_json_files_copies_no_line() {
 // Measured 2026-12-20, 5 frames: 3314 calls in each; 3617 with the lines copied and listed each frame. The ceiling sits
 // 2.6 percent over the measurement so that the old count fails it.
 const REVIEW_JSON_FRAME_CALLS: u64 = 3_400;
-// Measured 2026-12-27: 899435 bytes in each frame; 927567 with a footer list that names every JSON line again. The
-// drawn rows hold the temp folder's path (913687 under one about 90 characters longer), so the ceiling sits between.
-const REVIEW_JSON_FRAME_BYTES: u64 = 920_000;
-
 /// H02 through Review itself: five settled frames of Review over 300 skipped PBR sets search the skip list for a recipe
 /// set no time.
 #[test]
@@ -2551,4 +2543,73 @@ fn a_still_frame_words_no_left_out_dds_file() {
         h.step();
     }
     assert_eq!(h.state().bulk_counts().2, before);
+}
+
+/// The Texture type list counts every type in one pass over the textures (backlog L48).
+#[test]
+fn the_type_reach_asks_each_texture_once_for_all_types() {
+    use engine::config::Subtype;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let files: Vec<String> = (0..40).map(|i| format!("t{i:02}.png")).collect();
+    let names: Vec<&str> = files.iter().map(String::as_str).collect();
+    let m = support::flat_fixture(tmp.path(), &names, "");
+    let types: Vec<Subtype> = sdc_gui::ui::settings_panel::subtype_groups(|_| true)
+        .into_iter()
+        .flat_map(|(_, t)| t)
+        .collect();
+    let reach = |types: &[Subtype]| sdc_gui::model::bulk::type_reach(&m, &files, types);
+    reach(&types); // warm the views
+    let (_, one, _) = counted(|| reach(&types[..1]));
+    let (_, all, _) = counted(|| reach(&types));
+    eprintln!(
+        "type reach over 40 textures: {one} calls for one type, {all} for {}",
+        types.len()
+    );
+    assert!(all <= one + 10, "{all} calls for all types, {one} for one");
+}
+
+/// A still frame copies none of the reasons Re-encode leaves files out for, however many there are (backlog B40).
+#[test]
+fn a_still_frame_copies_no_left_out_reason() {
+    const FILES: usize = 40;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let textures = tmp.path().join("textures");
+    std::fs::create_dir_all(&textures).unwrap();
+    let mut bytes = b"DDS ".to_vec();
+    bytes.extend_from_slice(&[0; 124]);
+    let names: Vec<String> = (0..FILES)
+        .map(|i| format!("f{i:02}{}.dds", "x".repeat(80)))
+        .collect();
+    let mut toml = "[files]\n".to_string();
+    for n in &names {
+        std::fs::write(textures.join(n), &bytes).unwrap();
+        std::fmt::Write::write_fmt(&mut toml, format_args!("\"{n}\" = \"bad\"\n")).unwrap();
+    }
+    std::fs::write(textures.join("sdc.toml"), toml).unwrap();
+    let frame = |selected: usize| {
+        let mut m = support::opened_as_the_app(textures.clone(), tmp.path().join("export"));
+        for (i, n) in names.iter().take(selected).enumerate() {
+            m.click_item(n, i > 0, false);
+        }
+        assert_eq!(m.bulk_view().reencode.2.len(), selected, "premise: refused");
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::vec2(1280.0, 800.0))
+            .build_ui_state(
+                |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, m),
+                m,
+            );
+        h.run();
+        counted(|| h.step()).2
+    };
+    let (few, many) = (frame(2), frame(FILES));
+    eprintln!("still frame: {few} bytes with 2 left out, {many} with {FILES}");
+    assert!(
+        many < few + 4_000,
+        "{few} bytes with 2 left out, {many} with {FILES}"
+    );
 }

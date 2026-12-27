@@ -4,7 +4,7 @@
 
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
 - Fixed: the window could hang while the menu of many selected sets that are in no group was open.
-- Fixed: right after a **Texture type** change, bulk editing and Copy settings could write other settings judged by the old type. They now wait for the plan.
+- Fixed: right after a **Texture type** change, bulk editing, **Green** and Copy settings could write other settings judged by the old type. They now wait for the plan.
 - Fixed: the bulk **Texture type** list did not say which types some of the selected textures would refuse.
 - Fixed: the bulk **Resize** row's "no effect" note counted textures that Resize does not write.
 - Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
