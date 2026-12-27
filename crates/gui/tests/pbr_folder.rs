@@ -137,15 +137,16 @@ fn patches(m: &AppModel, doc: &Value, e: &Value, diffuse: &str, theirs: &[&str])
     );
 }
 
-/// Exports as before the update did: a stored output name of the set's own name keeps its files at the normal path.
+/// Exports as before the update did: the files at the normal path.
 fn export_at_the_old_place(m: &mut AppModel) {
-    seed_output_name(m, GATE, "Gate");
+    m.set_output_name(GATE, Some(r"arch\gate\Gate")).unwrap();
+    settle(m);
     let done = export(m);
     assert_eq!(
         (done.converted, dds_in(&m.output_root())),
         (2, OLD.map(String::from).to_vec())
     );
-    m.clear_output_name(GATE);
+    m.set_output_name(GATE, None).unwrap();
     settle(m);
 }
 
@@ -291,7 +292,8 @@ fn every_slot_of_a_coat_set_names_a_written_file() {
         let own = format!("{LID}_rmaos.png");
         if linked {
             // Stored while the set wrote to the normal place.
-            seed_output_name(&mut m, LID, "lid");
+            m.set_output_name(LID, Some(r"arch\kit\lid")).unwrap();
+            settle(&mut m);
             let link = MenuAction::SlotLink {
                 set: LID.into(),
                 n: 8,
@@ -301,7 +303,7 @@ fn every_slot_of_a_coat_set_names_a_written_file() {
             settle(&mut m);
             let at = view(&m, LID).settings["slot8"].clone();
             assert_eq!(at, r"textures\arch\kit\lid_rmaos.dds", "premise");
-            m.clear_output_name(LID);
+            m.set_output_name(LID, None).unwrap();
             settle(&mut m);
         }
         export(&mut m);
@@ -327,15 +329,15 @@ fn record(slots: &[(u8, &str)]) -> TxstMap {
     }
 }
 
-/// A mapping and a stored output name place a set's files themselves, a file they say nothing about included. So does a
-/// set with no entry, by its match or by its statics, and every set outside the cs mode.
+/// A mapping places a set's files itself, a file it says nothing about included; a stored output name names them under
+/// `textures\pbr\`. A set stays where it was with no entry, by its match or by its statics, and every set outside the cs mode.
 #[test]
 fn a_set_placed_otherwise_or_without_an_entry_stays() {
     let mapped = [OLD[1], "textures/z/a_n.dds"];
     let based = ["textures/z/b_n.dds", "textures/z/b_rmaos.dds"];
     let named = [
-        "textures/arch/gate/rip_n.dds",
-        "textures/arch/gate/rip_rmaos.dds",
+        "textures/pbr/arch/gate/rip_n.dds",
+        "textures/pbr/arch/gate/rip_rmaos.dds",
     ];
     type Edit = fn(&mut AppModel);
     let cases: [(&str, Edit, [&str; 2]); 6] = [
@@ -1091,4 +1093,55 @@ fn a_shared_normal_keeps_its_vanilla_and_cm_place() {
         assert_eq!(got_vanilla, [own("n"), "textures/b/wall.dds".into()]);
         assert_eq!(got_cm, [own("m"), "textures/b/wall_m.dds".into()]);
     }
+}
+
+/// The owner's rule: a stored output name (HJ2) changes a PBR set's file names, never takes them out of `textures\pbr\`.
+/// The folder is still the one the file has without a PBR move (RU4).
+#[test]
+fn a_stored_output_name_stays_under_pbr() {
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[files.\"b/gray_x.png\"]\nhelper.role = \"roughness\"\n";
+    let files = ["a/wall_ao.png", "b/gray.png", "b/gray_x.png"];
+    let mut m = textures_fixture(d.path(), &files, toml);
+    accept_drop(&mut m, "b/gray_x.png", "a/wall", DropChoice::Move).unwrap();
+    idle(&mut m);
+    m.set_shader("a/wall", Some(Shader::Pbr));
+    settle(&mut m);
+    let want = |stem: &str| vec![format!("textures/pbr/{stem}_rmaos.dds")];
+    assert_eq!(planned(&m, "a/wall"), want("a/wall"), "premise");
+    seed_output_name(&mut m, "a/wall", "maple");
+    assert_eq!(planned(&m, "a/wall"), want("b/maple"));
+}
+
+/// A project of 3.6 with a stored output name: its record names the files at the old place. They stay and are listed;
+/// the new ones are written under `textures\pbr\`, and the entry names them.
+#[test]
+fn an_old_output_name_writes_anew_and_keeps_the_old_files() {
+    let old = [
+        "textures/arch/gate/rip_n.dds",
+        "textures/arch/gate/rip_rmaos.dds",
+    ];
+    let new = [
+        "textures/pbr/arch/gate/rip_n.dds",
+        "textures/pbr/arch/gate/rip_rmaos.dds",
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    m.set_output_name(GATE, Some(r"arch\gate\rip")).unwrap();
+    settle(&mut m);
+    export(&mut m);
+    m.set_output_name(GATE, None).unwrap();
+    settle(&mut m);
+    seed_output_name(&mut m, GATE, "rip");
+    export(&mut m);
+    for p in old.iter().chain(&new) {
+        assert!(m.export_root().join(p).is_file(), "{p}");
+    }
+    assert_eq!(
+        m.old_names.rows.len(),
+        2,
+        "the Files tab lists the old ones"
+    );
+    let e = entry(&json_doc(&m), GATE_MATCH);
+    assert_eq!([slot(&e, 2), slot(&e, 6)], new);
 }

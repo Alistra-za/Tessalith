@@ -2404,16 +2404,35 @@ pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> 
     (!from_files || prefix_is_typed(&v.settings, v.path_match())).then_some(prefix)
 }
 
+/// Whether PBR set `v` writes under `textures\pbr\` (Note RL1, RL2): it writes an entry and no mapping places its files.
+fn takes_prefix(v: &SetView) -> bool {
+    if !v.json || v.txst.is_some() {
+        return false;
+    }
+    let derived = v.derived_match.as_deref().unwrap_or("");
+    let txst = v.cs_block(super::cs_pbr::Kind::Txst);
+    !(txst.is_some_and(|b| b.statics == super::cs_pbr::Statics::Never)
+        || crate::pgp::prefix::matches_nothing(&v.settings, derived))
+}
+
+/// `path`, under the export folder, in `textures\pbr\`.
+fn under_pbr(path: PathBuf) -> PathBuf {
+    let all = path.to_string_lossy();
+    let rest = match all.split_once('/') {
+        Some((top, rest)) if top.eq_ignore_ascii_case("textures") => rest,
+        _ => &all,
+    };
+    let there = rest.split_once('/');
+    if there.is_some_and(|(top, _)| top.eq_ignore_ascii_case("pbr")) {
+        return path;
+    }
+    PathBuf::from(format!("textures/pbr/{rest}"))
+}
+
 /// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked
 /// (Note RL2): a scan that ends must not move files.
 fn set_prefix(v: &mut SetView) {
-    let derived = v.derived_match.as_deref().unwrap_or("");
-    let no_entry = |v: &SetView| {
-        let txst = v.cs_block(super::cs_pbr::Kind::Txst);
-        txst.is_some_and(|b| b.statics == super::cs_pbr::Statics::Never)
-            || crate::pgp::prefix::matches_nothing(&v.settings, derived)
-    };
-    v.own_prefix = v.pbr || (v.json && v.txst.is_none() && v.output_name.is_none() && !no_entry(v));
+    v.own_prefix = v.pbr || (v.output_name.is_none() && takes_prefix(v));
     let prefix = prefix_of(&v.settings, v.path_match());
     v.prefix_error = prefix.as_ref().err().map(|e| e.0.clone());
     v.prefix = prefix.ok();
@@ -2851,7 +2870,8 @@ pub(super) fn plan_outputs(
         // both as IN-DUPLICATE, the sets would stop being PBR sets, the paths would vanish, and the two-pass planning
         // would flip between two plans.)
         if seen.insert(rel.to_string_lossy().replace('\\', "/").to_lowercase()) {
-            if !owner.is_empty() {
+            // An output name's file is in `textures\pbr\` too, which the game path of its source doesn't say (SA2).
+            if !owner.is_empty() || rel.starts_with("textures/pbr") {
                 if let Some(game) = game_paths.as_deref_mut() {
                     game.insert(key.clone(), rel.clone());
                 }
@@ -2905,6 +2925,9 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
         if m.renames_outputs(v) {
             continue;
         }
+        // A PBR set stays in `textures\pbr\` with its own name too; its plain diffuse stays where the mesh has it (RL9).
+        let pbr_folder = m.target == Target::Cs && takes_prefix(v);
+        let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item);
         for key in &v.members {
             let Some(item) = m.item(key) else { continue };
             if item.job.is_none() || item.job_key.is_empty() {
@@ -2922,7 +2945,11 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
                 continue;
             };
             let prefix = prefix.get_or_insert_with(|| m.plan_prefix());
-            out.push((k, super::export_rel_in(prefix, &rel)));
+            let mut at = super::export_rel_in(prefix, &rel);
+            if pbr_folder && diffuse != Some(key.as_str()) {
+                at = under_pbr(at);
+            }
+            out.push((k, at));
         }
     }
     out

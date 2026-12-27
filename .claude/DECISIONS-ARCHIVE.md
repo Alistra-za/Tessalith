@@ -2709,6 +2709,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RL, 2026-12-25)
 ARCHIVED (superseded by Note RL, 2026-12-25)
 - **HJ8 A no-albedo JSON set gets no Rename outputs (agent ruling).** A set with `json && !pbr` (Note HL5) keeps its outputs at the mesh's own paths and its slot 1 at the mapping's; a vanilla set renames through Map to target (Note HG). Cost if wrong: the owner wanted those sets renamed too; `renames_outputs` would then read `json` and the slot rows would need the HL5 paths.
 
+ARCHIVED (wording before the edit; superseded in part by Note SA2, 2026-12-26)
+- **HJ2 An `output_name` already saved keeps working and can be cleared (agent ruling).** Dropping it would silently move an old project's outputs. The set editor's Clear button stays. Cost if wrong: an old project keeps a name the user can no longer set.
+
 ## Note LH - Rust audit follow-ups (main team, 2026-11-22)
 
 ARCHIVED (wording before the edit; superseded in part by Note LK1, 2026-11-22)
@@ -4083,6 +4086,9 @@ ARCHIVED (wording before the edit; the main team's ruling on backlog T17, 2026-1
 ARCHIVED (wording before the edit; superseded in part by backlog fixes L14, L16 and L13, 2026-12-26)
 - **RL11 An answer counts for what it was asked for.** That is the plan, the exports' record, the places (scan, export folder, MO2 instance) and the paths (`slot_paths::Request`). After a change of one of them the rows show the last answer until the next one is there, but no export goes by it. An export, one queued behind a plan and an early Overwrite (RD) too, waits for the answers its own sets need and for no others, then goes on by itself. A click that has waited half a second for one says once which slot it waits for. One look runs at a time: an answer to an older request is dropped and the newest request is asked next, so a drive that hangs holds one thread.
 
+ARCHIVED (wording before the edit; superseded in part by Note SA2, 2026-12-26)
+- **RL2 `SetView::own_prefix` says which sets.** `pbr` still means "has a PBR albedo". Without one, a set stays where it was when a mapping (HG, HL3) or a stored `output_name` (HJ2) places its files, or when the project switches its entry off (a match that matches nothing, statics Never). A scan is never asked: a set on statics Auto moves with no usable scan too, or a finished scan would move files. `AppModel::record_ignored` (HG8) stays with the albedo, so such a set can still be mapped.
+
 ## Note KU - The parts of a mesh stand as in game (owner, 2026-12-26)
 
 ARCHIVED (wording before the edit, 2026-12-26)
@@ -4109,3 +4115,8 @@ ARCHIVED (wording before the edit, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note RS1, 2026-12-26)
 - **PV12 A type change is refused as a whole when a recipe or a fill it would move, drop or write over can't be used.** The same goes for a shader pick, a bulk edit and Copy settings. A shader pick that writes or takes back the diffuse's type (PW1) is also refused when that type itself can't be used, in any of the diffuse's entries: the user picked a shader, not a type to put in its place. So is one that has to store the type from before where `auto_skin` or `auto_type` holds something else than a table; of the two, only the one that gets an entry matters (`SetsDoc::record_blocked`). A pick of the recipe itself replaces an unusable recipe, and is refused by an unusable fill. A channel source is refused when another helper's list can't be used.
+
+## Note RU - Replace, Duplicate and Share in a set (builder, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SA2, 2026-12-26)
+- **RU4 A saved `output_name` (HJ2) changes a packed file's name, not its folder.** The file stays where the engine puts it without one: beside its set's diffuse (PY7), else beside its first source, also when that source came in from another folder. On Community Shaders the name still beats the `textures\pbr` prefix of a PBR set without an albedo.
