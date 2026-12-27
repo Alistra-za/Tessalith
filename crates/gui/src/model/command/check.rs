@@ -366,9 +366,6 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     out.extend(cs_pbr_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
-        out.extend(unrecordable(m, seen));
-    }
-    if out.is_empty() {
         if let Err(why) = m.review_gate() {
             let fix = match why.as_str() {
                 REVIEW_NOTHING => "Put the source textures in the project folder",
@@ -377,6 +374,10 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
             };
             out.push(general(why, fix));
         }
+    }
+    // Last, for the plan it asks needs a look that nothing blocks.
+    if out.is_empty() {
+        out.extend(unrecordable(m, seen));
     }
     out
 }
@@ -452,7 +453,7 @@ fn records(m: &AppModel, seen: &Inspected) -> Option<Issue> {
 }
 
 /// A JSON file or copy that the run writes or takes over, and whose hash it can't record, so that it would end with 1.
-/// Asked of a look nothing else blocks, which the plan needs.
+
 fn unrecordable(m: &AppModel, seen: &Inspected) -> Option<Issue> {
     let lock = m
         .sets_doc
@@ -465,6 +466,8 @@ fn unrecordable(m: &AppModel, seen: &Inspected) -> Option<Issue> {
         return None;
     }
     let (planned, _) = ready::plan(m, seen, &|| m.command_cancelled())?;
+    // shortcut: a file the run decides about (PX38, CS skin and hair JSON of a texture it writes) is not counted, so a
+    // dry run can end with 0 where the run ends with 1. Count it once the plan can tell which of them are written.
     let mut recorded = planned.iter().filter(|f| {
         use OutputState::{Current, WillWrite};
         f.kind != FileKind::Dds && matches!(f.state, WillWrite { .. } | Current)

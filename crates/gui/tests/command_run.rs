@@ -2656,27 +2656,14 @@ fn a_dry_run_ends_as_the_run_does_in_every_small_project() {
                 std::fs::write(&json, b"[]").unwrap();
             }
         }
-        let toml = root.join("sdc-project.toml");
+        // Behind the earlier export, which the link would block.
         if broken {
-            let text = std::fs::read_to_string(&toml).unwrap();
-            let mut doc: toml::Table = text.parse().unwrap();
-            let sets = doc
-                .entry("sets")
-                .or_insert_with(|| toml::Value::Array(vec![]));
-            let link = format!(
-                "id = {STEEL:?}\nslot7 = \"textures\\\\gone_f.dds\"\n[slot_links]\nslot7 = \
-                 \"textures/pbr/arm/gone_f.png\"\n"
-            );
-            let link: toml::Table = link.parse().unwrap();
-            let sets = sets.as_array_mut().unwrap();
-            let had = sets
-                .iter_mut()
-                .find(|s| s.get("id").and_then(|i| i.as_str()) == Some(STEEL));
-            match had {
-                Some(had) => had.as_table_mut().unwrap().extend(link),
-                None => sets.push(link.into()),
-            }
-            std::fs::write(&toml, doc.to_string()).unwrap();
+            let mut m = support::opened_as_the_app(root.clone(), d.path().join("out"));
+            let source = SlotSource::File("textures/pbr/arm/gone_f.png".into());
+            m.edit_docs("link", None, true, |_, s| {
+                s.set_slot(STEEL, 7, Some(r"textures\gone_f.dds"), Some(&source))
+            });
+            saved(m);
         }
         if excluded {
             exclude_steel(&root);
@@ -2688,6 +2675,15 @@ fn a_dry_run_ends_as_the_run_does_in_every_small_project() {
         }
         let said = dry(&request(&root));
         let r = run(&request(&root));
+        // Each of the four bites on its own, so that the mixes are not one project over again.
+        let why: String = said.blocks.iter().map(|b| b.text.as_str()).collect();
+        match n {
+            1 => assert!(why.contains("generated.lock"), "{said:#?}"),
+            2 => assert!(why.contains("slot 7"), "{said:#?}"),
+            5 => assert_eq!(r.exit_code, 0, "{r:#?}"),
+            16 => assert_eq!(r.exit_code, 1, "{r:#?}"),
+            _ => {}
+        }
         if said.exit_code != r.exit_code {
             let case = (earlier, excluded, broken, lock);
             wrong.push((case, said.exit_code, r.exit_code, r.message));
