@@ -1593,3 +1593,36 @@ fn an_unreadable_slot_line_survives_a_rename_and_a_borrow_edit() {
         }
     }
 }
+
+/// The block takes a setting over and gives it back: a table the user wrote at the key is never written over.
+#[test]
+fn a_cs_block_round_trip_writes_over_no_table() {
+    use sdc_gui::model::cs_pbr::Kind;
+    const KEY: &str = "glint.screen_space_scale";
+    const TABLE: &str = "glint.screen_space_scale = { calibration = 3 }";
+    for quoted in ["\"glint.screen_space_scale\" = 5\n", ""] {
+        let (d, mut s) = doc(Some(&format!("[[sets]]\nid = \"a\"\n{quoted}{TABLE}\n")));
+        s.add_cs_block("a", Kind::Txst);
+        assert!(s.text().contains("calibration = 3"), "{}", s.text());
+        s.set_value("a", KEY, Some(json!(6)));
+        assert!(s.text().contains("calibration = 3"), "{}", s.text());
+        s.remove_cs_block("a", Kind::Txst);
+        s.save(false).unwrap();
+        let mut again = SetsDoc::open(d.path());
+        assert!(again.text().contains("calibration = 3"), "{}", again.text());
+        again.set_value("a", KEY, Some(json!(7)));
+        assert!(again.text().contains("calibration = 3"), "{}", again.text());
+        assert_eq!(
+            again.entries()[0].settings[KEY],
+            json!(7),
+            "{}",
+            again.text()
+        );
+    }
+    // A table under both spellings: there is nowhere to write.
+    let text = format!("[[sets]]\nid = \"a\"\n\"{KEY}\" = {{ old = 1 }}\n{TABLE}\n");
+    let (_d, mut s) = doc(Some(&text));
+    s.set_value("a", KEY, Some(json!(7)));
+    assert!(!s.is_dirty(), "{}", s.text());
+    assert_eq!(s.text(), text);
+}

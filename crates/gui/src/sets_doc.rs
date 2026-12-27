@@ -3720,7 +3720,7 @@ impl SetsDoc {
             if let Some((cs, cv)) = cs_pbr::pgp_to_cs(key, v.as_ref()) {
                 let held = t.get(Kind::Txst.key()).and_then(|b| b.get(cs));
                 let beside = fill && held.is_some();
-                let mut hit = !beside && write_path(t, key, None);
+                let mut hit = !beside && move_out(t, key);
                 let follows = mato_follows(t, cs.split('.').next().unwrap_or(cs));
                 for kind in [Some(Kind::Txst), follows.then_some(Kind::Mato)] {
                     let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());
@@ -3912,7 +3912,7 @@ impl SetsDoc {
                 }
             }
             for (_, pgp) in cs_pbr::PGP_MAP {
-                write_path(t, pgp, None);
+                move_out(t, pgp);
             }
         }
         self.f.touch();
@@ -4071,6 +4071,13 @@ fn nested<'a>(t: &'a dyn TableLike, parts: &[&str]) -> Option<&'a Item> {
     }
 }
 
+/// `path` goes because a block takes its value over. A table the user wrote there is no value, and stays.
+fn move_out(t: &mut dyn TableLike, path: &str) -> bool {
+    let parts: Vec<&str> = path.split('.').collect();
+    let table = quoted_setting(t, path).is_none() && nested(t, &parts).is_some_and(|i| !plain(i));
+    !table && write_path(t, path, None)
+}
+
 /// Write `v` at dotted `path` under `t` (sub-tables as dotted keys), or remove it with `None` (and any sub-table it
 /// leaves empty). True when something changed.
 fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
@@ -4078,6 +4085,20 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
     let (last, dirs) = parts.split_last().expect("one part at least");
     // A quoted setting is the one written, and a value at `b` of a table `a` goes. A table under either name stays.
     let quoted = quoted_setting(t, path).is_some_and(plain);
+    // A value is never written over a table. A setting goes to its quoted key where that is free (PX16); else nothing is
+    // written.
+    if let (false, Some(json_v)) = (quoted, &v) {
+        if nested(t, &parts).is_some_and(|i| !plain(i)) {
+            let setting = path.contains('.') && crate::pgp::schema::spec(path).is_some();
+            let free = setting && !t.contains_key(path);
+            let v = json_to_toml(json_v).filter(|_| free);
+            let written = v.is_some();
+            if let Some(v) = v {
+                set_value(t, path, v);
+            }
+            return written;
+        }
+    }
     match v {
         Some(json_v) => {
             let Some(v) = json_to_toml(&json_v) else {
