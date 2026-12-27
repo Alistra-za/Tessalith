@@ -1047,8 +1047,15 @@ fn threshold_row(
     let st = row.subtype;
     ui.label("Threshold");
     let mut v = p.alpha.threshold;
-    let r = ui.add(egui::DragValue::new(&mut v).range(engine::config::ALPHA_THRESHOLD));
-    if super::name_input(r, "Alpha threshold").changed() {
+    let (r, changed) = super::number_input::add_box(
+        ui,
+        egui::DragValue::new(&mut v)
+            .range(engine::config::ALPHA_THRESHOLD)
+            .custom_parser(super::number_input::parse_number)
+            .update_while_editing(false),
+    );
+    super::name_input(r, "Alpha threshold");
+    if changed {
         acts.push(set(st, scope, "alpha.threshold", json!(v)));
     }
     let (h, name) = hint_profile(row, scope, "alpha.threshold");
@@ -1223,16 +1230,19 @@ fn fills(
             let label = format!("{} fill value", crate::model::labels::readable(role));
             let drag = egui::DragValue::new(&mut v)
                 .range(-1..=255)
+                .custom_parser(super::number_input::parse_number)
+                .update_while_editing(false)
                 .custom_formatter(|v, _| match v {
                     0.0.. => v.to_string(),
                     _ => "— not set".into(),
                 });
-            let r = super::name_input(ui.add(drag), &label);
+            let (r, changed) = super::number_input::add_box(ui, drag);
+            let r = super::name_input(r, &label);
             if cur.is_none() {
                 r.clone()
                     .on_hover_text("Not set: the neutral default is used");
             }
-            if r.changed() {
+            if changed {
                 acts.push(set(st, scope, field, json!(v.max(0))));
             }
             let (h, name) = hint_profile(row, scope, field);

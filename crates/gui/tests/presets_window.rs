@@ -1683,3 +1683,53 @@ fn save_keeps_the_line_end_of_the_file() {
         assert_eq!(crlf > 0, kept.contains('\r'), "{saved:?}");
     }
 }
+
+/// Backlog D30, D33: the preset editor's number boxes write once, when the box is left, never per digit, and `inf` is
+/// no number.
+#[test]
+fn a_preset_number_is_written_once_and_only_a_number() {
+    use eframe::egui::{accesskit::Role, Event, Key};
+    use engine::config::Subtype;
+    use serde_json::json;
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    m.presets_model().select("cs-quality");
+    m.presets_model().duplicate();
+    m.presets_model()
+        .set_field(Subtype::Diffuse, "alpha.policy", json!("cutout"));
+    let mut h = harness(m);
+    h.run();
+    for (branch, st, name, field) in [
+        (
+            "PBR RMAOS —",
+            Subtype::Rmaos,
+            "AO fill value",
+            "packing.fill.ao",
+        ),
+        (
+            "Diffuse —",
+            Subtype::Diffuse,
+            "Alpha threshold",
+            "alpha.threshold",
+        ),
+    ] {
+        if st == Subtype::Diffuse {
+            collapse_pbr(&mut h);
+        }
+        h.get_by_label_contains(branch).click();
+        h.run();
+        let value = |h: &mut Harness<'_, AppModel>| h.state_mut().presets_model().field(st, field);
+        crate::support::leave_number_box(&mut h, name, "inf");
+        assert_eq!(value(&mut h), None, "{name}: inf");
+        h.get_by_role_and_label(Role::SpinButton, name).focus();
+        h.run_steps(4);
+        for digit in ["2", "0"] {
+            h.event(Event::Text(digit.into()));
+            h.run_steps(4);
+            assert_eq!(value(&mut h), None, "{name}: while typing");
+        }
+        h.key_press(Key::Tab);
+        h.run_steps(4);
+        assert_eq!(value(&mut h), Some(json!(20)), "{name}");
+    }
+}

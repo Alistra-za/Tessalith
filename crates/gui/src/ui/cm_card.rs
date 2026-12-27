@@ -128,11 +128,19 @@ fn key_row(ui: &mut egui::Ui, k: &CmKey, cur: Option<&Json>, acts: &mut Vec<Act>
 
 /// ≥ 0 with no upper bound (D5, D8), named `name`.
 fn drag(ui: &mut egui::Ui, x: &mut f64, name: &str) -> bool {
-    let r = ui.add(
+    let was = *x;
+    // No egui range: it would clamp a stored value the box was only visited over (Note FO3).
+    let (r, typed) = super::number_input::add_box(
+        ui,
         egui::DragValue::new(x)
-            .range(0.0..=f64::INFINITY)
-            .clamp_existing_to_range(false) // shortcut: Note FO3, an AccessKit SetValue skips the range; clamp what is written if that matters
-            .speed(0.01),
+            .speed(0.01)
+            .custom_formatter(super::number_input::exact_text::<f64>)
+            .custom_parser(super::number_input::parse_number)
+            .update_while_editing(false),
     );
-    super::name_input(r, name).changed()
+    super::name_input(r, name);
+    if typed {
+        *x = x.max(0.0);
+    }
+    typed && *x != was
 }

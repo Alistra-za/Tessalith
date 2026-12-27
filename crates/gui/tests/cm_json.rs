@@ -1323,3 +1323,47 @@ fn the_views_and_the_no_json_count_follow_the_first_entry_of_a_repeated_id() {
         .collect();
     assert_eq!(shown, ["m/bolt", "m/iron"], "of {ids:?}");
 }
+
+/// Backlog D33, D30: the CM card's boxes. A visit writes nothing, neither a long value nor one below 0, and `inf` and `nan`
+/// are no numbers.
+#[test]
+fn a_cm_number_box_writes_only_a_typed_number() {
+    use sdc_gui::ui::cm_card::SECTION;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture(d.path(), engine::config::Target::Cs);
+    let v = view(&m, "m/iron");
+    m.set_cm_value(&v.id, "glossiness", Some(json!(0.123456789)));
+    m.set_cm_value(
+        &v.id,
+        "specular_color",
+        Some(json!([-0.5, 1.0, 0.123456789])),
+    );
+    idle(&mut m);
+    m.select_set(&v.key);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 2400.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run();
+    h.get_by_label(SECTION).click();
+    h.run();
+    let now = |h: &egui_kittest::Harness<'_, AppModel>| {
+        (
+            h.state().history.undo.len(),
+            h.state().sets_doc.as_ref().unwrap().rev(),
+        )
+    };
+    let before = now(&h);
+    for name in [
+        "Glossiness value",
+        "Specular color red",
+        "Specular color blue",
+    ] {
+        for text in ["", "inf", "nan"] {
+            support::leave_number_box(&mut h, name, text);
+            assert_eq!(now(&h), before, "{name} {text:?}");
+        }
+    }
+}

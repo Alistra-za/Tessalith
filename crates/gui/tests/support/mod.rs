@@ -299,6 +299,23 @@ pub fn focus_button<S>(h: &mut egui_kittest::Harness<'_, S>, label: &str) {
     );
 }
 
+/// Focus the number box `name`, type `text` over all of it ("" types nothing), and leave it with Tab.
+pub fn leave_number_box<S>(h: &mut egui_kittest::Harness<'_, S>, name: &str, text: &str) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(Role::SpinButton, name)
+        .scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::SpinButton, name).focus();
+    h.run_steps(4);
+    if !text.is_empty() {
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(4);
+    }
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+}
+
 /// Hovers over the control at `at` until `text` shows. It aims anew each time: a line that comes above moves the control.
 pub fn hover_says<S>(
     h: &mut egui_kittest::Harness<'_, S>,

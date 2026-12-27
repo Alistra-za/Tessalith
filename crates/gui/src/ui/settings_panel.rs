@@ -790,6 +790,10 @@ pub fn commit_slider(
     let mut slider = egui::Slider::new(&mut value, range)
         .update_while_editing(false)
         .custom_parser(|s| {
+            // `12 8` over "mixed" is two numbers, not 128 for every selected texture.
+            if mixed && s.trim().contains(char::is_whitespace) {
+                return None;
+            }
             let v = super::number_input::parse_number(s);
             typed.set(unset && v.is_some());
             v
