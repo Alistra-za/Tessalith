@@ -43,21 +43,30 @@ fn text<'a>(s: &'a Settings, key: &str) -> Option<&'a str> {
         .filter(|t| !t.is_empty())
 }
 
-/// Note SI: why the match `key` of a section names no path PGPatcher could find, so it is not written. The writer turns
-/// `/` into `\` first.
-fn refused(key: &str, v: &Value) -> Option<String> {
-    let path = v.as_str()?.trim().replace('/', "\\");
-    if !MATCH_KEYS.contains(&key) || path.is_empty() {
-        return None;
-    }
-    check_json_path(&path, key).err().map(|e| e.0)
+/// Note SI3: a line for each match of section `s` that looks wrong. It is written as it stands all the same: a mesh's
+/// raw slot may hold the same text.
+pub fn match_warnings(s: &Settings) -> Vec<String> {
+    MATCH_KEYS
+        .iter()
+        .filter_map(|&key| {
+            // As the writer writes it.
+            let path = text(s, key)?.replace('/', "\\");
+            let doubled = || {
+                path.contains("\\\\")
+                    .then(|| format!("{key}: a doubled separator ({path:?})"))
+            };
+            let why = check_json_path(&path, key)
+                .err()
+                .map(|e| e.0)
+                .or_else(doubled)?;
+            Some(format!("{why}; it is written as it stands"))
+        })
+        .collect()
 }
 
-/// A line for each match of section `s` that is left out.
-pub fn match_problems(s: &Settings) -> Vec<String> {
-    s.iter()
-        .filter_map(|(k, v)| Some(format!("{}; this match is not written", refused(k, v)?)))
-        .collect()
+/// Note SI3: whether a typed match names a drive, which no mesh slot does.
+pub fn names_drive(typed: &str) -> bool {
+    strip_lead(typed).as_bytes().get(1) == Some(&b':')
 }
 
 /// The texture matches of section `s`.
@@ -207,17 +216,8 @@ fn build_hits(m: &AppModel) -> Vec<DeleteHit> {
 }
 
 impl AppModel {
-    /// The delete sections as they are written, in file order: without the matches `match_problems` names.
+    /// The delete sections, in file order.
     pub fn sections(&self) -> Vec<Settings> {
-        let mut all = self.sections_as_stored();
-        for s in &mut all {
-            s.retain(|k, v| refused(k, v).is_none());
-        }
-        all
-    }
-
-    /// The delete sections as the file holds them: what the editor shows and edits.
-    pub fn sections_as_stored(&self) -> Vec<Settings> {
         self.sets_doc
             .as_ref()
             .map(|d| d.sections())

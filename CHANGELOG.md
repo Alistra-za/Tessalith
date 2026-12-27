@@ -281,7 +281,7 @@
 - Fixed: with a project file that cannot be edited, the CS PBR cards looked enabled, and **Add EDID** threw the typed text away.
 - Fixed: unticking a cubemap box whose value the preset or a rule sets did nothing.
 - Fixed: the "Deletes shapes" warning of a delete section looked at a set's own textures, not at a typed Match path, and missed or misplaced names with a dot.
-- Fixed: a delete section's match path with a leading separator or a drive was exported as it stood and matched nothing. A typed leading separator is now dropped, and a path that names nothing is left out and named in the JSON editor.
+- Fixed: a leading separator typed into a delete section’s match path was exported, so the section matched nothing. It is now dropped, a newly typed drive path is not stored, and a stored path that looks wrong is named in the JSON editor.
 
 ## 3.6.0
 

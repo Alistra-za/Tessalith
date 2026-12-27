@@ -689,33 +689,62 @@ fn the_delete_warning_follows_a_typed_match_path() {
     assert!(!hit(&m));
 }
 
-/// Note SI: a section's match drops a typed leading separator; one that names no path is left out of the file, named in
-/// the editor, and takes nothing else with it.
+/// The delete sections as the export writes them.
+fn written_sections(m: &AppModel) -> Vec<serde_json::Value> {
+    let p = sdc_gui::model::pbr_export::prepare(m).expect("a JSON to write");
+    let sections = p.entries.iter().filter(|e| e.2.section);
+    sections.map(|e| entry_node(&e.2).to_value()).collect()
+}
+
+/// Note SI3: a stored match is written as it stands, however it looks; the editor names one that looks wrong.
 #[test]
-fn a_delete_sections_dead_match_path_is_cleaned_or_named_and_left_out() {
+fn a_stored_delete_match_is_written_as_it_stands_and_named() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    m.add_section("");
-    m.set_section_value(0, "match1", Some(json!("\\textures\\clutter\\glow01")));
-    let stored = |m: &AppModel| m.sections_as_stored()[0].get("match1").cloned();
-    assert_eq!(stored(&m), Some(json!("textures\\clutter\\glow01")));
-    let drive = "C:\\Data\\textures\\clutter\\glow01";
-    m.set_section_value(0, "match1", Some(json!(drive)));
-    assert_eq!(stored(&m), Some(json!(drive)), "kept as typed");
-    let written = |m: &AppModel| {
-        let p = sdc_gui::model::pbr_export::prepare(m).expect("a JSON to write");
-        p.entries
-            .iter()
-            .find(|e| e.2.section)
-            .map(|e| entry_node(&e.2).to_value())
-    };
-    assert_eq!(written(&m), None, "its only match names no path");
-    m.set_section_value(0, "match2", Some(json!("landscape/rock01_n")));
-    let v = written(&m).expect("the other match is written");
-    assert_eq!(v.get("match1"), None);
-    assert_eq!(v["match2"], json!("landscape\\rock01_n.dds"));
+    let toml = "[[pgp_sections]]\nmatch1 = 'clutter\\old\\..\\glow01'\nmatch2 = 'C:\\x\\a_n'\n\
+                match3 = 'clutter\\\\b_g'\ndelete = true\n";
+    std::fs::write(d.path().join("sdc-project.toml"), toml).unwrap();
+    m.sets_doc = Some(SetsDoc::open(d.path()));
+    let v = &written_sections(&m)[0];
+    assert_eq!(v["match1"], json!("clutter\\old\\..\\glow01.dds"));
+    assert_eq!(v["match2"], json!("C:\\x\\a_n.dds"));
+    assert_eq!(v["match3"], json!("clutter\\\\b_g.dds"));
     m.open_json_editor();
     let mut h = harness(m, false);
     h.run();
-    h.get_by_label_contains("match1: must be relative, not name a drive");
+    h.get_by_label_contains("match1: must not contain '..'");
+    h.get_by_label_contains("match2: must be relative, not name a drive");
+    h.get_by_label_contains("match3: a doubled separator");
+}
+
+/// Note SI3, P13: a typed leading separator is dropped; a newly typed drive path is not stored and stays in the box.
+#[test]
+fn a_typed_drive_path_stays_in_the_box_and_is_not_stored() {
+    use egui_kittest::kittest::{by, NodeT as _};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.add_section("aaa_one");
+    m.set_section_value(0, "match1", Some(json!("\\textures\\aaa_two")));
+    let stored = |m: &AppModel| m.sections()[0]["match1"].clone();
+    assert_eq!(stored(&m), json!("textures\\aaa_two"));
+    m.open_json_editor();
+    let mut h = harness(m, false);
+    h.run();
+    let role = egui::accesskit::Role::TextInput;
+    h.get(by().role(role).value("textures\\aaa_two")).click();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run();
+    let drive = "C:\\Data\\textures\\glow01";
+    h.input_mut().events.push(egui::Event::Text(drive.into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    h.run();
+    assert_eq!(stored(&h.state().0), json!("textures\\aaa_two"));
+    let kept = h.query_all_by_role(role);
+    assert!(kept
+        .into_iter()
+        .any(|n| n.accesskit_node().value().as_deref() == Some(drive)));
+    h.get_by_label_contains("not stored");
 }

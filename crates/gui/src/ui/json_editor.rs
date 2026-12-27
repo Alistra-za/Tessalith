@@ -9,7 +9,9 @@ use super::pgp_fields::{
 };
 use crate::look::Combo036 as _;
 use crate::model::pbr_export::{json_issues, json_name, written_json_entries, JsonIssues};
-use crate::model::sections::{delete_hits, match_problems, not_written_reason, DeleteHit};
+use crate::model::sections::{
+    delete_hits, match_warnings, names_drive, not_written_reason, DeleteHit,
+};
 use crate::model::sets::{free_slots, SetView};
 use crate::model::{AppModel, SetTarget};
 use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match};
@@ -202,7 +204,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     }
     let built = built(ui, model);
     let (entries, issues) = (&built.entries, &built.issues);
-    let sections = model.sections_as_stored();
+    let sections = model.sections();
     let hits = delete_hits(model);
     ui.weak(format!(
         "{} set entr{} · {} delete section{}. Edits here and in a set's TruePBR settings are the same edits.",
@@ -275,6 +277,11 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                         Vec::new()
                     };
                     set_pending(ui, &Owner::Section(j), next);
+                    // A refused path left in a box belongs to the section that is going.
+                    for m in 1..=8u8 {
+                        let id = ("json-match", Owner::Section(j).salt(), Mode::Exact(m).key());
+                        ui.data_mut(|d| d.remove::<String>(egui::Id::unique(id)));
+                    }
                 }
                 model.remove_section(i);
             }
@@ -491,7 +498,22 @@ fn match_pill(
             acts.push(Act::Edits(owner.clone(), edits));
         }
         let id = egui::Id::unique(("json-match", owner.salt(), mode.key()));
-        if let Some(t) = text_box(ui, id, "Match path", path, 260.0) {
+        let section = matches!(owner, Owner::Section(_)) && mode != Mode::Contains;
+        let typed = text_box(ui, id, "Match path", path, 260.0);
+        if let Some(t) = typed.as_ref().filter(|t| section && names_drive(t)) {
+            ui.data_mut(|d| d.insert_temp(id, t.clone()));
+        }
+        if section
+            && ui
+                .data(|d| d.get_temp::<String>(id))
+                .is_some_and(|t| names_drive(&t))
+        {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "A path with a drive is not stored",
+            );
+        }
+        if let Some(t) = typed.filter(|t| !(section && names_drive(t))) {
             let (k, v) = if t.is_empty() {
                 acts.push(Act::Unpend(owner.clone(), mode.key()));
                 unstore(owner, mode)
@@ -932,7 +954,7 @@ fn section_entry(
         if let Some(why) = not_written_reason(s) {
             ui.colored_label(ui.visuals().warn_fg_color, why);
         }
-        for why in match_problems(s) {
+        for why in match_warnings(s) {
             ui.colored_label(ui.visuals().warn_fg_color, why);
         }
         for h in hits.iter().filter(|h| h.section == i) {
