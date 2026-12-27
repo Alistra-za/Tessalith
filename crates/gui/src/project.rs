@@ -308,12 +308,26 @@ fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
     put_back_lines(text, without, with).or_else(|| put_back_inside(text, without, with))
 }
 
-/// [`put_back`] for part of a line, an entry of an inline table: only where `text` reads as `without` up to its place.
+/// The place in `text` behind the longest end of `head` that it has, if it has that end once: `head`'s own place where
+/// something before it changed.
+fn behind(text: &str, head: &str) -> Option<usize> {
+    let starts: Vec<usize> = head.char_indices().map(|(i, _)| i).collect();
+    let longest = starts.partition_point(|&i| !text.contains(&head[i..]));
+    let end = &head[*starts.get(longest)?..];
+    let at = text.find(end)?;
+    (text.rfind(end) == Some(at)).then_some(at + end.len())
+}
+
+/// [`put_back`] for part of a line, an entry of an inline table.
 fn put_back_inside(text: &str, without: &str, with: &str) -> Option<String> {
     let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
     let (head, tail) = without.split_at_checked(same.count())?;
     let taken = with.strip_prefix(head)?.strip_suffix(tail)?;
-    let back = format!("{head}{taken}{}", text.strip_prefix(head)?);
+    let at = match text.starts_with(head) {
+        true => head.len(),
+        false => behind(text, head)?,
+    };
+    let back = format!("{}{taken}{}", &text[..at], &text[at..]);
     back.parse::<DocumentMut>().is_ok().then_some(back)
 }
 
