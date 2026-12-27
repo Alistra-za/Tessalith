@@ -280,6 +280,7 @@
 - Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
 - Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
 - Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
+- Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
 
 ## 3.6.0
 

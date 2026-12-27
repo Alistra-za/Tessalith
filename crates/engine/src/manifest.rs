@@ -811,11 +811,20 @@ impl Manifest {
             // On Windows the lock created the folder; elsewhere the lock is a no-op.
             #[cfg(not(windows))]
             std::fs::create_dir_all(self.dir())?;
-            let mut f = std::fs::OpenOptions::new()
-                .create(true)
-                .read(true)
-                .append(true)
-                .open(&self.path)?;
+            let open = || {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .read(true)
+                    .append(true)
+                    .open(&self.path)
+            };
+            let mut f = open()?;
+            // Note SK: a hard-linked copy of the export folder shares this file, and its records are not this folder's.
+            if crate::publish::link_count(&f)? > 1 {
+                drop(f);
+                self.unshare()?;
+                f = open()?;
+            }
             if f.metadata()?.len() > 0 {
                 let mut last = [0u8; 1];
                 f.seek(SeekFrom::End(-1))?;
@@ -832,6 +841,24 @@ impl Manifest {
                 "manifest is locked by another Tessalith",
             ))
         })
+    }
+
+    /// Puts a copy of its own at the manifest's name; the file's other names keep the old bytes. Caller holds
+    /// [`with_locks`].
+    fn unshare(&self) -> io::Result<()> {
+        let mut f = std::fs::File::open(&self.path)?;
+        let stamp = SourceStamp::of_metadata(&f.metadata()?);
+        let mut bytes = vec![];
+        f.read_to_end(&mut bytes)?;
+        drop(f);
+        match stamp {
+            Some(stamp) if crate::publish::replace_if_unchanged(&self.path, &bytes, stamp)? => {
+                Ok(())
+            }
+            _ => Err(io::Error::other(
+                "manifest.jsonl is shared with another folder, and no copy of it could be put here",
+            )),
+        }
     }
 
     /// The latest entry per output path, keyed by exact spelling for new records and lowercase for legacy records.
@@ -1928,6 +1955,36 @@ mod tests {
         );
         assert!(std::fs::read(m.path()).unwrap() == bytes, "rewritten");
         assert_eq!(mtime(&m), t, "rewritten");
+    }
+
+    /// An export folder made as a hard-linked copy shares the manifest, and an append goes to this folder alone. The
+    /// copy is put in place whole: at the swap the manifest still reads.
+    #[test]
+    fn an_append_leaves_the_other_names_of_a_hard_linked_manifest_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(&d.path().join("this"));
+        m.append(&record("a.dds")).unwrap();
+        let before = std::fs::read(m.path()).unwrap();
+        let other = d.path().join("other.jsonl");
+        std::fs::hard_link(m.path(), &other).unwrap();
+        let swaps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (n, path, whole) = (swaps.clone(), m.path().to_path_buf(), before.clone());
+        let _hook = crate::publish::on_before_swap(m.path(), move || {
+            assert!(std::fs::read(&path).unwrap() == whole);
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+        m.append(&record("b.dds")).unwrap();
+        m.append(&record("c.dds")).unwrap();
+        assert!(
+            std::fs::read(&other).unwrap() == before,
+            "the other folder's"
+        );
+        assert_eq!(m.read().unwrap().len(), 3);
+        assert_eq!(
+            swaps.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "copied once"
+        );
     }
 
     /// Compaction writes the latest records, then every line it does not recognise, byte for byte and in order.
