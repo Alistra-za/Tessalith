@@ -10518,6 +10518,57 @@ fn a_draft_replaces_its_own_record_at_every_export() {
     assert_eq!(doc_values(&nif_doc(&export_root(&d))), [7.5, 12.5, 13.5]);
 }
 
+/// A reopened draft still knows its own last export after a revert, and after a revert with another value.
+#[test]
+fn a_reopened_draft_replaces_its_own_record_after_a_revert() {
+    for again in [None, Some(12.5)] {
+        let (d, mut m) = export_session();
+        m.open_edit();
+        gloss(&mut m, 7.5);
+        assert_eq!(export(&mut m), Ok(1));
+        m.edit_with(|e| e.revert(0));
+        if let Some(v) = again {
+            gloss(&mut m, v);
+        }
+        m.close_edit();
+        m.open_edit();
+        assert_eq!(review_row(&m).blocked, None, "{again:?}");
+        assert_eq!(export(&mut m), Ok(1), "{again:?}");
+        assert_eq!(
+            doc_values(&nif_doc(&export_root(&d))),
+            Vec::from_iter(again)
+        );
+    }
+}
+
+/// The same after ops the open re-anchored, at the second reopen.
+#[test]
+fn a_reanchored_draft_replaces_its_own_record_at_the_second_reopen() {
+    let (d, mut m) = export_session();
+    m.open_edit();
+    gloss(&mut m, 12.5);
+    assert_eq!(export(&mut m), Ok(1));
+    m.close_edit();
+    let record = nif_doc(&export_root(&d));
+    for p in [autosave(&d), record] {
+        let mut doc = load(&p).unwrap().unwrap();
+        let Op::SetField { at, .. } = &mut doc.ops[0].op else {
+            panic!("{:?}", doc.ops[0].op)
+        };
+        at.block = 9999;
+        if doc.export.ops_hash.is_some() {
+            doc.export.ops_hash = Some(doc.ops_hash());
+        }
+        save(&p, &doc).unwrap();
+    }
+    m.open_edit();
+    m.close_edit();
+    m.open_edit();
+    assert_eq!(m.edit.as_ref().unwrap().export_block(), None);
+    gloss(&mut m, 13.5);
+    assert_eq!(export(&mut m), Ok(1));
+}
+
 /// Ruling E6-A: choosing a folder whose record was exported from another source makes the edit pending there, worked
 /// out in memory (the record is not rewritten).
 #[test]

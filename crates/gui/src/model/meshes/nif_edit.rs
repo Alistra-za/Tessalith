@@ -1309,6 +1309,8 @@ impl NifEdit {
         if changed {
             doc.source = id; // saved with the next change; the statuses carry the conflicts
         }
+        // The draft remembers its own record, also after a revert, Keep mine or a re-anchor made the two differ.
+        let record_fp = doc.known_record.clone();
         let mut e = NifEdit {
             legacy,
             legacy_fp,
@@ -1325,7 +1327,7 @@ impl NifEdit {
             project: project.map(Path::to_path_buf),
             record_path,
             foreign_record: None,
-            record_fp: None,
+            record_fp,
             record_meta: None,
             export_path,
             edit_mod,
@@ -1475,6 +1477,9 @@ impl NifEdit {
         let path = self.record_path.clone().unwrap_or_default();
         let ours = self.owns_record(&path, &fp, &r);
         self.record_fp = ours.then_some((path, fp));
+        if ours {
+            self.doc.known_record.clone_from(&self.record_fp);
+        }
         self.record_needs_backup = !ours && r.pending();
         self.foreign_record = (!self.record_needs_backup
             && !ours
@@ -2157,6 +2162,7 @@ impl NifEdit {
         // Ruling E6-E: the export counts once its record is saved; until then the state stays (the row pending)
         let record = EditDoc {
             export: export.clone(),
+            known_record: None,
             ..self.doc.clone()
         };
         #[cfg(feature = "test-hooks")]
@@ -2193,6 +2199,7 @@ impl NifEdit {
         self.up_to_date = true;
         self.foreign_record = None;
         self.record_fp = Some((record_path, fp));
+        self.doc.known_record.clone_from(&self.record_fp);
         self.record_meta = self.record_path.as_deref().and_then(file_meta);
         self.cleanup_note = skipped.map(|why| format!("Exported without cleanup: {why}."));
         ExportOutcome::Written {
