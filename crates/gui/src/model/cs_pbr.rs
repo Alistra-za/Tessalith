@@ -944,7 +944,7 @@ pub fn pgp_box_text(s: Option<&StaticsStatus>) -> String {
         Some(StaticsStatus::Never) => "Unticked by you: no PGPatcher entry".into(),
         // Note BM6 (owner): with no usable scan a PBR Landscape set keeps its entry.
         Some(StaticsStatus::NoScan(e)) => format!(
-            "{e} The PGPatcher entry is written until a scan finds no mesh using this diffuse (LOD meshes do not count)."
+            "{e} The PGPatcher entry is written, and stays written after a scan; untick the box to leave it out."
         ),
         Some(s) => statics_text(s),
     }

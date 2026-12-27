@@ -487,3 +487,16 @@ fn sync_drops_a_glint_number_the_texture_set_lacks() {
     settle(h.state_mut());
     assert_eq!(glint(h.state(), Kind::Mato), own, "one undo step");
 }
+
+/// Note HL6: a scan that finds no mesh keeps a PBR Landscape set's entry, and the line under the box says so.
+#[test]
+fn the_box_without_a_scan_does_not_say_the_entry_will_be_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    m.add_cs_block(ID, Kind::Txst);
+    settle(&mut m);
+    let mut h = tall(m);
+    h.run();
+    assert!(has(&h, "stays written after a scan"), "no such line");
+    assert!(!has(&h, "until a scan finds no mesh"));
+}
