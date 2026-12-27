@@ -746,6 +746,7 @@ fn a_grass_stack_on_an_opaque_albedo_keeps_its_spec_alpha() {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         finish_derived(&ctx, &c, &set, &analysis, &asm.info, 0.5)
     };

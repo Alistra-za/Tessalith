@@ -149,6 +149,7 @@ fn run_picked(
         shaders,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     plan_fills(&ctx, texture_sets, &fx.files, &mut fx.jobs, &fx.facts)
 }

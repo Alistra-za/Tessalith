@@ -43,6 +43,8 @@ mod export;
 mod files;
 mod hidden;
 mod human;
+mod nif;
+mod nif_args;
 mod not_written;
 mod pack;
 mod png;
@@ -353,6 +355,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
     match cli.cmd {
         Command::Convert(a) => convert(a),
         Command::Export(a) => export::run(&a),
+        Command::Nif(a) => nif::run(a),
         Command::Inspect(a) => verbs::inspect(a),
         Command::Validate(a) => verbs::validate_files(a),
         Command::Presets(c) => verbs::presets(c),

@@ -30,7 +30,11 @@ pub(super) fn info(path: String, b: &[u8]) -> Result<InfoRow, String> {
         blocks: h.sizes.len(),
         shapes,
         nodes: super::nodes(&h).map(|i| node(&h, b, &m, i)).collect(),
-        extra: extra.into_iter().flatten().map(extra_info).collect(),
+        extra: extra
+            .into_iter()
+            .flatten()
+            .map(|e| extra_info(&h, b, e))
+            .collect(),
         clips: m
             .sequences
             .iter()
@@ -67,7 +71,11 @@ fn shape(
         triangles: head.as_ref().and_then(|x| x.num_triangles),
         shader: s.shader.map(|x| lossy(h.kind(x as usize))),
         fields: named(h, b, m, s.block),
-        extra: m.extras_of(&s.net).into_iter().map(extra_info).collect(),
+        extra: m
+            .extras_of(&s.net)
+            .into_iter()
+            .map(|e| extra_info(h, b, e))
+            .collect(),
         controllers: ctrls
             .filter_map(|c| m.ctrls.get(c))
             .map(|c| ctrl_title(c, slsf2))
@@ -91,11 +99,25 @@ fn node(h: &Header, b: &[u8], m: &NifModel, block: u32) -> NodeInfo {
     }
 }
 
-fn extra_info(e: &Extra) -> ExtraInfo {
+/// The project file that a BSBehaviorGraphExtraData names.
+fn behaviour(h: &Header, b: &[u8], e: &Extra) -> Option<String> {
+    if &*e.kind != "BSBehaviorGraphExtraData" || e.size < 8 {
+        return None;
+    }
+    let at = h.offsets()[e.block as usize] + 4;
+    let path = i32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?);
+    h.string(path).map(lossy)
+}
+
+fn extra_info(h: &Header, b: &[u8], e: &Extra) -> ExtraInfo {
     ExtraInfo {
+        block: e.block,
         kind: e.kind.to_string(),
         name: lossy(e.name.as_deref().unwrap_or_default()),
-        value: e.value.as_ref().map(extra_text),
+        value: match &e.value {
+            Some(v) => Some(extra_text(v)),
+            None => behaviour(h, b, e),
+        },
     }
 }
 

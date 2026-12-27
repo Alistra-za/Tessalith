@@ -527,6 +527,80 @@ fn inspect_json_is_deterministic_and_relative_to_the_mapped_root() {
     );
 }
 
+/// The engine names a whole output path in the middle of its reason for a double output.
+#[test]
+fn inspect_json_and_verbose_never_show_the_temp_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("in");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["x.png", "x_rough.png", "x_ao.png", "x_ao.tga"] {
+        ImageBuffer::from_fn(8, 8, |_, _| Rgb([90u8; 3]))
+            .save(dir.join(f))
+            .unwrap();
+    }
+    let rule = "[[rules]]\nmatch = { glob = \"**/x_ao.*\" }\nsubtype = \"diffuse\"\n";
+    std::fs::write(dir.join("sdc.toml"), rule).unwrap();
+    for flag in ["--json", "--verbose"] {
+        let run = || {
+            let tmp = tempfile::tempdir().unwrap();
+            let o = sdc()
+                .env("TMP", tmp.path())
+                .env("TEMP", tmp.path())
+                .args(["inspect", flag])
+                .arg(&dir)
+                .output()
+                .unwrap();
+            let out = text(&o.stdout)
+                .lines()
+                .map(|l| match serde_json::from_str::<serde_json::Value>(l) {
+                    Ok(mut v) => {
+                        v["ts"].take();
+                        v["batch"].take();
+                        v.to_string()
+                    }
+                    Err(_) => l.to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            format!("{out}\n{}", text(&o.stderr))
+        };
+        let (a, b) = (run(), run());
+        assert!(a.contains("two outputs map to one path (x_ao.dds "), "{a}");
+        assert!(!a.contains("sdc-inspect-"), "{a}");
+        assert_eq!(a, b, "{flag}");
+    }
+}
+
+/// A folder without an image has no plan that would name what could not be read.
+#[test]
+fn inspect_verbose_without_images_names_unreadable_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let (dir, target) = (d.path().join("in"), d.path().join("target"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(dir.join("gone"))
+        .arg(&target)
+        .output();
+    std::fs::remove_dir(&target).unwrap();
+    if !made.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: a junction cannot be created here");
+        return;
+    }
+    let run = |flag: &str| {
+        let o = sdc().args(["inspect", flag]).arg(&dir).output().unwrap();
+        assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+        text(&o.stdout)
+    };
+    let verbose = run("--verbose");
+    assert_eq!(verbose.matches("IN-UNREADABLE").count(), 1, "{verbose}");
+    assert!(verbose.contains("gone"), "{verbose}");
+    // Note PT6: the events of a request without an image stay as they are.
+    let json = run("--json");
+    assert!(!json.contains("IN-UNREADABLE"), "{json}");
+}
+
 #[test]
 fn inspect_exits_1_when_an_input_cannot_be_read() {
     let d = tempfile::tempdir().unwrap();

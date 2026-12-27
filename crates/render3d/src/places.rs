@@ -92,6 +92,12 @@ impl Rig {
         }
     }
 
+    /// The nodes that skins hang on.
+    pub fn bones(&self) -> impl Iterator<Item = u32> + '_ {
+        let skins = self.parts.iter().filter_map(|p| p.skin.as_ref());
+        skins.flat_map(|s| s.bones.iter().map(|n| *n as u32))
+    }
+
     /// Where every shape and body is in `pose`, a pose of [`Rig::graph`].
     pub fn places(&self, pose: &Pose) -> Vec<Place> {
         let g = &pose.graph;

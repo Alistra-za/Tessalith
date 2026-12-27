@@ -215,7 +215,7 @@ impl BakeJob {
     /// The `_n`'s `resize` is part of it, with its `resize_floor` when that is not the default (so existing
     /// identities hold, Note FM29). The `_n`'s other resize inputs (`mips.filter`, `mips.kaiser_width`, `mips.edge`,
     /// `edge_evidence`, `resize_reference`) join it the same way, each only when not the default (Note NS17), as does
-    /// `alpha.exr_straight` (Note RM2), and
+    /// `alpha.exr_straight` (Note RM2) and `source_reread` (Note SD2), and
     /// so does its power-of-two exemption, only where nothing else tells the two sizes apart (Note PU), and the multiple
     /// of 4 its format needs then, only where that changes the size that is fitted (Note RM1). The tuple keeps a
     /// null where the removed RNM settings were (Note GW3), so no existing bake's identity moved.
@@ -240,6 +240,9 @@ impl BakeJob {
         }
         if let Some(r) = np.resize_reference {
             shaping.insert("resize_reference".into(), serde_json::json!(r));
+        }
+        if np.source_reread {
+            shaping.insert("source_reread".into(), serde_json::json!(true));
         }
         if np.alpha.exr_straight {
             shaping.insert("exr_straight".into(), serde_json::json!(true));

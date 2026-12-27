@@ -173,6 +173,43 @@ fn define_table() {
     assert!(!names(&defines(&vc, Stage::Pixel, &[], false)).contains(&"VC"));
 }
 
+/// Note OB: a shape with Tree_Anim (SLSF2.29) takes the tree variant on both stages. Its vertex alpha is the wind's
+/// strength there, not transparency.
+#[test]
+fn a_tree_takes_the_tree_variant() {
+    const TREE: u32 = 1 << 29;
+    let both = |st, slsf2| {
+        [Stage::Vertex, Stage::Pixel].map(|stage| {
+            names(&defines(&m(st, 0, slsf2, false), stage, &[], false)).contains(&"TREE_ANIM")
+        })
+    };
+    assert_eq!(both(0, TREE), [true; 2]);
+    assert_eq!(both(0, TREE | (1 << 23)), [true; 2], "PBR");
+    assert_eq!(both(0, 0), [false; 2]);
+    for st in [1, 2, 3, 5, 6, 11, 16] {
+        assert_eq!(both(st, TREE), [false; 2], "type {st} keeps its own");
+    }
+    let src = SourceSet::new(render3d::ShaderSource::Bundled)
+        .get(std::path::Path::new("Lighting.hlsl"))
+        .unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut errors = vec![];
+    for (slsf1, slsf2, skinned) in [
+        (1, 1 << 25, false),
+        (0, 1 << 23, false),
+        (1 << 23, 0, false),
+        (0, 0, true),
+    ] {
+        for (stage, target) in [(Stage::Pixel, "ps_5_0"), (Stage::Vertex, "vs_5_0")] {
+            let d = defines(&m(0, slsf1, slsf2 | TREE, skinned), stage, &[], true);
+            if let Err(e) = render3d::compile::compile(&src, &d, target, cache.path()) {
+                errors.push(format!("{target} {:?}: {e}", names(&d)));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
+
 /// RB7 / answers.md Q4.1: cb4 `PixelShaderDescriptor` = engine PS desc & ~CS compile key. Specular/Soft/Rim/Back
 /// are compile-time defines in installed CS 1.9 and never reach cb4; CharacterLight stays 0 in the preview.
 /// The Glowmap technique is still read at run time (Lighting.hlsl:2598), so type 2 keeps `2 << 24`. A shadow

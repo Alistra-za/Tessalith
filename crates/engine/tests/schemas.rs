@@ -409,3 +409,44 @@ fn the_files_entry_schema_has_no_alpha_filter() {
         defs["PartialMipSpec"]
     );
 }
+
+/// Notes NR9, SD2: the planner writes these two fields on a resolved profile, so the schemas of what Tessalith writes
+/// describe them (their profile object refuses unknown keys), and the schemas of what a user writes don't.
+#[test]
+fn planner_written_profile_fields_are_in_the_output_schemas_only() {
+    use engine::config::{Subtype, Target};
+    let mut p = engine::presets::PresetRegistry::builtin()
+        .unwrap()
+        .base_profile(Target::Cs, Subtype::Diffuse);
+    p.source_reread = true;
+    p.edge_evidence = Some(engine::edge_evidence::EdgeEvidence {
+        u_wrap: Some(true),
+        v_wrap: None,
+    });
+    let written = serde_json::to_value(&p).unwrap();
+    for kind in SchemaKind::FILES {
+        let schema: serde_json::Value = serde_json::from_str(&schema_json(kind)).unwrap();
+        let resolved = matches!(
+            kind,
+            SchemaKind::Profile | SchemaKind::Event | SchemaKind::Manifest
+        );
+        for field in ["source_reread", "edge_evidence"] {
+            let text = schema.to_string();
+            assert_eq!(
+                text.contains(&format!("\"{field}\"")),
+                resolved,
+                "{field} {kind:?}"
+            );
+        }
+        if resolved {
+            let def = if kind == SchemaKind::Profile {
+                &schema
+            } else {
+                &schema["$defs"]["Profile"]
+            };
+            for key in written.as_object().unwrap().keys() {
+                assert!(def["properties"][key].is_object(), "{key} {kind:?}");
+            }
+        }
+    }
+}

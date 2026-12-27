@@ -379,6 +379,7 @@ pub(crate) fn load(path: &Path, max_dim: u32) -> Result<(Rgba32F, SourceInfo), P
         has_alpha: alpha,
         is_float: h.depth == 32,
         stored_half: false,
+        reread: false,
     };
     Ok((
         Rgba32F {

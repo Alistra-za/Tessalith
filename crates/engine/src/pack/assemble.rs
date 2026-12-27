@@ -209,6 +209,7 @@ pub(crate) fn assemble_into(
         has_alpha: !matches!(channels[3], ChannelSource::Opaque),
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     for (c, ch) in channels.iter().enumerate() {
         if let Some(v) = constant(ch) {
@@ -240,6 +241,7 @@ pub(crate) fn assemble_into(
         let src = fit_source(src, (w, h), false, canvas, &s.path)?;
         info.bit_depth = info.bit_depth.max(si.bit_depth);
         info.is_float |= si.is_float;
+        info.reread |= si.reread;
         let mut all_grey = true;
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for (o, q) in image.px.iter_mut().zip(&src.px) {

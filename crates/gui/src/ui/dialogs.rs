@@ -16,6 +16,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
     match dialog {
         Dialog::CloseUnsaved => close_unsaved(ctx, model),
         Dialog::NifUnsaved { why, edit } => nif_unsaved(ctx, model, &why, edit),
+        Dialog::PresetUnsaved => preset_unsaved(ctx, model),
         Dialog::OpenUnsaved(root) => open_unsaved(ctx, model, root),
         Dialog::ReloadUnsaved => reload_unsaved(ctx, model),
         Dialog::ExportRunning(action) => export_running(ctx, model, action),
@@ -525,7 +526,7 @@ fn close_unsaved(ctx: &egui::Context, model: &mut AppModel) {
         model.drop_edits_to_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(2) || k.cancel || k.enter {
-        model.dialog = None;
+        model.keep_open();
     }
 }
 
@@ -551,7 +552,38 @@ fn nif_unsaved(ctx: &egui::Context, model: &mut AppModel, why: &str, edit: u64) 
         model.lose_nif_edit = Some(edit);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(1) || k.cancel || k.enter {
-        model.dialog = None;
+        model.keep_open();
+    }
+}
+
+/// Note RN3: Enter and Esc keep the window; only the button lets the close lose the draft.
+fn preset_unsaved(ctx: &egui::Context, model: &mut AppModel) {
+    let id = model.presets_model().id();
+    let name = if id.is_empty() {
+        "the new preset".to_string()
+    } else {
+        id
+    };
+    let buttons = [
+        ("Close without saving", Role::Destructive, true),
+        ("Keep open", Role::Default, true),
+    ];
+    let (k, clicked) = dialog(
+        ctx,
+        "preset-unsaved",
+        true,
+        420.0,
+        "Preset not saved",
+        &buttons,
+        |ui| {
+            ui.label(format!("Your changes to {name} are not saved."));
+        },
+    );
+    if clicked == Some(0) {
+        model.approve_preset_close();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    } else if clicked == Some(1) || k.cancel || k.enter {
+        model.keep_open();
     }
 }
 

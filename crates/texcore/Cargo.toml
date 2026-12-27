@@ -15,10 +15,12 @@ bcdec_rs.workspace = true
 rayon.workspace = true
 image = { workspace = true, optional = true }
 bytemuck = { version = "1", features = ["extern_crate_alloc"], optional = true }
+# The one tag `image` does not pass on (ExtraSamples); the version `image` decodes with.
+tiff = { version = "0.11", default-features = false, optional = true }
 
 [features]
 # Image loading, off by default so a consumer that only reads DDS files does not build the `image` crate.
-load = ["dep:image", "dep:bytemuck"]
+load = ["dep:image", "dep:bytemuck", "dep:tiff"]
 
 [lints]
 workspace = true
