@@ -1063,3 +1063,30 @@ fn an_open_dialog_is_taken_as_text() {
     let said = m.take_error().unwrap();
     assert!(said.contains("sdc.toml"), "{said}");
 }
+
+/// Note PX25 holds in the window: an Also folder named `textures` inside a project that lies under a `textures`
+/// folder is not the layout of the sources, so a second export writes where the first did, as `sdc export` does.
+#[test]
+fn the_window_reads_no_also_folder_as_layout() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod/textures/armor");
+    auto_normal(&root, "teeth_n.png");
+    let mut m = window(&root);
+    support::choose_export(&mut m, d.path().join("out"));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_settings(|e| e.names.vanilla = Some("textures".into()));
+    let build = root.join("build");
+    m.set_also_location(&build);
+    saved_again(&mut m);
+    export(&mut m);
+    let first = outputs(&build);
+    assert!(
+        first.contains_key("textures/textures/armor/teeth_n.dds"),
+        "guard: {first:?}"
+    );
+    export(&mut m);
+    assert_eq!(outputs(&build), first);
+    assert_eq!(left(&m), None);
+    export(&mut headless(&root, None));
+    assert_eq!(outputs(&build), first, "sdc export");
+}

@@ -4051,6 +4051,9 @@ Of PX27:
 ARCHIVED (wording before the edit; superseded in part by the last review of sdc export, 2026-12-26)
 - **PX53 No run writes to a DDS file it found as a source, whatever the overwrite answer** (main team, 2026-12-26). `engine::sources::Sources` holds the DDS files of a plan by the folder they really lie in, and refuses an output that leads to one through a junction, a linked folder or another spelling of its path. The plan asks, so a dry run lists the file as not made and names the source; the run asks again right before each publish: an encode (`process_file`), an Also copy (`do_copies`) and a borrowed copy (`pbr_export::copy_files`). The file counts as failed. A folder is resolved once for a plan and once for its run, and a project without DDS files costs nothing. The window's live plan does not ask, since it only looks (`plan_only`).
 
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **PX25 In export mode the project's own exports are never its sources, whatever `-o` says.** `BatchRequest::own_exports` names the saved export folder and the saved Also location (with no tick on, its three folders), and with a tick on also the location in use. The walk skips them and `discover::root_prefix` doesn't read them as layout, so `-o` gives the files of a run without it, in another place. A folder that is or holds the project counts for nothing.
+
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
