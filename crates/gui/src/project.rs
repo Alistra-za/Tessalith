@@ -554,7 +554,8 @@ pub struct ProjectDoc {
     key_index: std::cell::RefCell<Option<KeyIndex>>,
     /// The [`Places`] of `f.doc`, kept from one removal of a batch to the next. Whatever else writes drops them.
     // shortcut: a batch that writes between its removals builds them again after each write, and a removal from a list of
-    // tables reads the text; keep them across writes if a reset with a PBR follow-on is slow.
+    // tables, or beside a table added since the parse, reads the text; keep them across writes if a reset with a PBR
+    // follow-on is slow.
     places: Option<Places>,
     skips: std::cell::RefCell<Skips>,
     /// The places that can't be used in `f.saved_text`, and so in its baselines.
@@ -1522,7 +1523,7 @@ impl ProjectDoc {
         let listed = matches!(node_at(doc, up), Some(Node::Tables(_) | Node::Array(_)));
         let mut places = self.places.take().filter(|_| !listed);
         if places.is_none() && commented && quick && !listed {
-            places = Some(Places::of(self.f.doc.as_table()));
+            places = Places::of(self.f.doc.as_table());
         }
         let at = places.as_mut().and_then(|p| p.remove(&path[..=depth]));
         let next = at.filter(|_| commented && quick);
@@ -3009,10 +3010,13 @@ struct Places {
 }
 
 impl Places {
-    fn of(root: &Table) -> Places {
-        let (mut out, mut last) = (Places::default(), 0);
-        out.walk(root, &mut vec![], &mut last);
-        out
+    /// `None` where a table that shows in the text has no position: one added since the parse, or one that only its
+    /// values make visible. `toml_edit` writes it behind whatever it walks before it, which a removal can change, and it
+    /// goes with its last value.
+    fn of(root: &Table) -> Option<Places> {
+        let mut out = Places::default();
+        out.walk(root, &mut vec![])?;
+        Some(out)
     }
 
     fn add(&mut self, position: isize, path: Vec<String>, header: bool) {
@@ -3023,30 +3027,31 @@ impl Places {
         self.order.insert(at, (path, header));
     }
 
-    /// As `toml_edit` writes a document: the root first, then each table by its position, one added since the parse
-    /// behind the one walked before it.
-    fn walk(&mut self, t: &Table, path: &mut Vec<String>, last: &mut isize) {
+    /// As `toml_edit` writes a document: the root first, then each table by its position.
+    fn walk(&mut self, t: &Table, path: &mut Vec<String>) -> Option<()> {
         if !t.is_dotted() {
-            *last = t.position().unwrap_or(*last);
-            let position = if path.is_empty() { isize::MIN } else { *last };
             let values = t.get_values();
-            if !path.is_empty() && !(t.is_implicit() && values.is_empty()) {
-                self.add(position, path.clone(), true);
-            }
-            for (keys, _) in values {
-                let keys = keys.iter().map(|k| k.get().to_owned());
-                let full = path.iter().cloned().chain(keys).collect();
-                self.add(position, full, false);
+            let header = !path.is_empty() && !(t.is_implicit() && values.is_empty());
+            if header || path.is_empty() {
+                let position = if header { t.position()? } else { isize::MIN };
+                if header {
+                    self.add(position, path.clone(), true);
+                }
+                for (keys, _) in values {
+                    let keys = keys.iter().map(|k| k.get().to_owned());
+                    let full = path.iter().cloned().chain(keys).collect();
+                    self.add(position, full, false);
+                }
             }
         }
         for (key, item) in t {
             path.push(key.to_owned());
             match item {
-                Item::Table(t) => self.walk(t, path, last),
+                Item::Table(t) => self.walk(t, path)?,
                 Item::ArrayOfTables(a) => {
                     for (i, t) in a.iter().enumerate() {
                         path.push(i.to_string());
-                        self.walk(t, path, last);
+                        self.walk(t, path)?;
                         path.pop();
                     }
                 }
@@ -3054,6 +3059,7 @@ impl Places {
             }
             path.pop();
         }
+        Some(())
     }
 
     /// Takes out `path` and all below it. The position of the first of them.
@@ -3426,7 +3432,8 @@ mod tests {
                 assert_eq!(taken[0], taken[1], "{path:?} of\n{text}");
                 let doc = ProjectDoc::open(d.path()).f.doc;
                 let path: Vec<String> = path.iter().map(|k| k.to_string()).collect();
-                quick += usize::from(Places::of(doc.as_table()).paths.contains_key(&path));
+                let places = Places::of(doc.as_table());
+                quick += usize::from(places.is_some_and(|p| p.paths.contains_key(&path)));
             }
         }
 
@@ -3501,6 +3508,32 @@ mod tests {
             );
             let want = file("\"z\" = { r = 1, s = 2 }, \"n\" = 2 , \"t\" = 3");
             assert_eq!(back, Some(want));
+        }
+    }
+
+    /// A comment put on a header that only its values make visible. Catches one that goes with the last of them.
+    #[test]
+    fn a_comment_moved_to_an_implied_header_outlives_its_last_value() {
+        let d = tempfile::tempdir().unwrap();
+        let text = "[files.\"a.png\"]\nmips.levels = 2\nformat = \"bc7\" # keep this explanation\n\n[files.\"b.png\".mips]\nlevels = 3\n";
+        for held in [false, true] {
+            std::fs::write(d.path().join("sdc.toml"), text).unwrap();
+            let mut p = ProjectDoc::open(d.path());
+            if held {
+                p.hold();
+            }
+            p.set_file_value("b.png", "format", &json!("bc7"));
+            p.clear_file_value("a.png", "format");
+            p.clear_file_value("b.png", "format");
+            if held {
+                p.release();
+            }
+            p.save(false).unwrap();
+            let back = ProjectDoc::open(d.path()).text();
+            assert!(
+                back.contains("# keep this explanation"),
+                "held {held}:\n{back}"
+            );
         }
     }
 
