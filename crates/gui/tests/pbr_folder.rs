@@ -1145,3 +1145,46 @@ fn an_old_output_name_writes_anew_and_keeps_the_old_files() {
     let e = entry(&json_doc(&m), GATE_MATCH);
     assert_eq!([slot(&e, 2), slot(&e, 6)], new);
 }
+
+/// Two stored names that now meet under `textures\pbr\`, or a name that meets a file with no path of its own, are a
+/// block, whichever set comes first.
+#[test]
+fn a_stored_name_that_meets_another_output_blocks() {
+    use sdc_gui::model::pbr_export::path_collisions;
+    const GATE: &str = "textures/a/gate";
+    const OAK: &str = "textures/pbr/a/oak";
+    for oak_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = cape_project(
+            d.path(),
+            &[(GATE, &["_n", "_rmaos"], ""), (OAK, &["_n", "_rmaos"], "")],
+        );
+        seed_output_name(&mut m, GATE, "rip");
+        seed_output_name(&mut m, OAK, "rip");
+        if oak_first {
+            assert!(m.reorder_set(OAK, 0));
+            settle(&mut m);
+        }
+        let found = path_collisions(&m);
+        assert!(
+            !found.is_empty(),
+            "named against named, Oak first: {oak_first}"
+        );
+    }
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join("textures/pbr/a/rip_n.png"), [128, 128, 255]);
+    let mut m = cape_project(d.path(), &[(GATE, &["_n", "_rmaos"], "")]);
+    m.decide("textures/pbr/a/rip_n.png", Answer::Subtype(Subtype::Normal));
+    m.decide(
+        "textures/pbr/a/rip_n.png",
+        Answer::Green(GreenConvention::Directx),
+    );
+    m.set_shader("textures/pbr/a/rip", Some(Shader::Default));
+    settle(&mut m);
+    seed_output_name(&mut m, GATE, "rip");
+    let found = path_collisions(&m);
+    assert!(
+        !found.is_empty(),
+        "named against a file with no path of its own"
+    );
+}

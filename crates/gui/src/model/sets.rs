@@ -2808,23 +2808,32 @@ pub(super) fn plan_outputs(
     ENGINE_INPUT_BUILDS.with(|c| c.set(c.get() + 1));
     let edits = membership_edits(m.sets_doc.as_ref());
     let mut paths = BTreeMap::new();
-    // F3b D2: a set's `output_name` on any target; on CS a PBR set's prefix names its outputs instead.
-    let mut named = output_name_paths(m, views);
+    let cs = m.target == Target::Cs;
+    // F3b D2: a set's `output_name` on any target. On CS they are compared with the candidates (`add_stored_names`).
+    let mut named = if cs {
+        vec![]
+    } else {
+        output_name_paths(m, views)
+    };
     let record = super::txst_map::record_outputs(m, views);
-    if m.target != Target::Cs && record.is_empty() {
+    if !cs && record.is_empty() {
         paths.extend(named);
         return (edits, paths);
     }
     // Note HG (agent ruling, overrides the brief's insertion order): a record path beats every other path for its
     // key *before* the duplicate checks, so a name a record replaced reserves nothing. The checks below then run on
     // final paths, on every target, and a record path that loses one leaves its file on its default path.
-    let cs = m.target == Target::Cs;
     let rec_keys: BTreeSet<OutputKey> = record.iter().map(|(_, k, _, _)| k.clone()).collect();
     named.retain(|(k, _)| !rec_keys.contains(k));
     let mut candidates = if cs {
         output_candidates(m, views)
     } else {
         vec![]
+    };
+    let stored = if cs {
+        add_stored_names(m, views, &mut candidates)
+    } else {
+        BTreeSet::new()
     };
     candidates.retain(|(_, k, _)| !rec_keys.contains(k));
     // Mirrored outputs: textures with no explicit path, now or in the plan on screen, write their job key. An owned
@@ -2870,14 +2879,15 @@ pub(super) fn plan_outputs(
         // both as IN-DUPLICATE, the sets would stop being PBR sets, the paths would vanish, and the two-pass planning
         // would flip between two plans.)
         if seen.insert(rel.to_string_lossy().replace('\\', "/").to_lowercase()) {
-            // An output name's file is in `textures\pbr\` too, which the game path of its source doesn't say (SA2).
-            if !owner.is_empty() || rel.starts_with("textures/pbr") {
+            // A stored name's file keeps its source's game folder, except where it moves under `textures\pbr\` (SA2).
+            let as_named = stored.contains(&key);
+            if !owner.is_empty() && (!as_named || rel.starts_with("textures/pbr")) {
                 if let Some(game) = game_paths.as_deref_mut() {
                     game.insert(key.clone(), rel.clone());
                 }
                 if let Some(own) = prefixed
                     .as_deref_mut()
-                    .filter(|_| no_albedo.contains(&*owner))
+                    .filter(|_| !as_named && no_albedo.contains(&*owner))
                 {
                     own.insert(key.clone());
                 }
@@ -2902,6 +2912,31 @@ pub(super) fn plan_outputs(
 /// suffix, the new base name. A PBR albedo set on CS is left out (its prefix and `rename` name its outputs), and
 /// so is a name `check_output_name` refuses (a hand edit).
 pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, PathBuf)> {
+    let all = stored_names(m, views).into_iter();
+    all.map(|(_, key, path)| (key, path)).collect()
+}
+
+/// Add the `output_name` requests to the CS candidates, in display order, so that two outputs at one path are seen
+/// whoever asks for it. Returns their keys.
+pub(super) fn add_stored_names(
+    m: &AppModel,
+    views: &[SetView],
+    candidates: &mut Vec<(String, OutputKey, PathBuf)>,
+) -> BTreeSet<OutputKey> {
+    let named = stored_names(m, views);
+    let keys: BTreeSet<OutputKey> = named.iter().map(|(_, k, _)| k.clone()).collect();
+    if !named.is_empty() {
+        candidates.extend(named);
+        let order: HashMap<&str, usize> = (views.iter().enumerate().rev())
+            .map(|(n, v)| (v.id.as_str(), n))
+            .collect();
+        candidates.sort_by_key(|(o, _, _)| order.get(o.as_str()).copied());
+    }
+    keys
+}
+
+/// `output_name_paths`, each with the id of the set whose name it is.
+fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let mut out = vec![];
     // Once per pass: the identity the engine accepts for every file.
@@ -2949,7 +2984,7 @@ pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, Pat
             if pbr_folder && diffuse != Some(key.as_str()) {
                 at = under_pbr(at);
             }
-            out.push((k, at));
+            out.push((v.id.clone(), k, at));
         }
     }
     out
@@ -3324,9 +3359,13 @@ pub(crate) mod linear {
         let (edits, _) = super::engine_inputs(m);
         let mut paths = BTreeMap::new();
         let views = views(m);
-        let mut named = output_name_paths(m, &views);
-        let record = super::super::txst_map::record_paths(m, &views);
         let cs = m.target == Target::Cs;
+        let mut named = if cs {
+            vec![]
+        } else {
+            output_name_paths(m, &views)
+        };
+        let record = super::super::txst_map::record_paths(m, &views);
         if !cs && record.is_empty() {
             paths.extend(named);
             return (edits, paths);
@@ -3337,6 +3376,9 @@ pub(crate) mod linear {
         } else {
             vec![]
         };
+        if cs {
+            super::add_stored_names(m, &views, &mut candidates);
+        }
         candidates.retain(|(_, k, _)| !record.iter().any(|(r, _)| r == k));
         let explicit = |k: &OutputKey| {
             candidates.iter().any(|(_, c, _)| c == k)
