@@ -338,7 +338,7 @@ pub fn cube_section(
                     let f = find(views, "cubemap.vcross_negz_rotate");
                     let e = cx.row(ui, f, |ui| {
                         let (p, r) = checkbox(ui, c.vcross_negz_rotate, &name(f));
-                        (p.map(|on| toggled(f, on)), r)
+                        (p.map(|on| Some(json!(on))), r)
                     });
                     put(f.field, e);
                 }
@@ -362,7 +362,7 @@ pub fn cube_section(
                 let f = find(views, "cubemap.mirror");
                 let e = cx.row(ui, f, |ui| {
                     let (p, r) = checkbox(ui, c.mirror, &name(f));
-                    (p.map(|on| toggled(f, on)), r)
+                    (p.map(|on| Some(json!(on))), r)
                 });
                 put(f.field, e);
             });
@@ -487,17 +487,8 @@ pub fn cube_section(
     (edits, r.toggled, cx.taken.get())
 }
 
-/// A clicked box: the texture's own key goes, which shows what is inherited again; with no own key the shown value is
-/// inherited, so the new one is written over it (Note SI).
-// shortcut: an own key that equals the inherited value (hand-written) takes a second click; knowing the inherited value
-// needs a resolve without the own entry.
-fn toggled(f: &FieldView, on: bool) -> Option<Value> {
-    (!f.edited).then(|| json!(on))
-}
-
 /// One compact row per face: rotation and flip. Both fields are whole arrays, so a pick rewrites the array, and an
-/// array back at its default drops the own key, or is written over an inherited one.
-// shortcut: as `toggled`, so a default picked over an own array brings an inherited one back; a second pick writes it.
+/// (`AppModel::set_cube_field` says what it stores, Note SI2).
 fn faces(
     ui: &mut egui::Ui,
     cx: &Cx,
@@ -559,24 +550,22 @@ fn faces(
         }
     }
     let own = |field: &str| find(views, field).edited;
-    for (field, edited, is_default, value, reset) in [
+    for (field, edited, value, reset) in [
         (
             "cubemap.face_rotate",
             rot_edit,
-            rot == [0; 6],
             json!(rot),
             own("cubemap.face_rotate"),
         ),
         (
             "cubemap.face_flip",
             flip_edit,
-            flip == [FaceFlip::None; 6],
             json!(flip),
             own("cubemap.face_flip"),
         ),
     ] {
         if edited {
-            put(field, Some((!(is_default && reset)).then_some(value)));
+            put(field, Some(Some(value)));
         }
         for e in cx.errors(field) {
             ui.colored_label(ui.visuals().error_fg_color, e);

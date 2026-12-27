@@ -1346,3 +1346,106 @@ fn an_inherited_highlight_clamp_cannot_be_unticked() {
     let tick = h.get_by_role_and_label(Role::CheckBox, "Cubemap highlight clamp");
     assert!(tick.accesskit_node().is_disabled());
 }
+
+fn pick_face(h: &mut Harness<'static, AppModel>, name: &str, option: &str) {
+    use eframe::egui::accesskit::Role;
+    h.get_by_role_and_label(Role::ComboBox, name).click();
+    h.run();
+    h.query_all_by_label(option).last().unwrap().click();
+    h.run();
+    settle(h);
+}
+
+/// Note SI2: two inherited turns, and two inherited flips, can both be put back.
+#[test]
+fn two_inherited_face_picks_can_both_be_put_back() {
+    for (line, kind, option) in [
+        (
+            "cubemap.face_rotate = [90, 90, 0, 0, 0, 0]",
+            "rotation",
+            "0\u{b0}",
+        ),
+        (
+            "cubemap.face_flip = [\"h\", \"h\", \"none\", \"none\", \"none\", \"none\"]",
+            "flip",
+            "No flip",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = inheriting(d.path(), line);
+        pick_face(&mut h, &format!("Cubemap +X {kind}"), option);
+        pick_face(&mut h, &format!("Cubemap -X {kind}"), option);
+        let job = h
+            .state()
+            .item(CUBE)
+            .and_then(|i| i.job.as_ref())
+            .expect("a job");
+        let c = &job.profile.cubemap;
+        assert_eq!(c.face_rotate, [0; 6], "{line}");
+        assert_eq!(c.face_flip, [engine::config::FaceFlip::None; 6], "{line}");
+    }
+}
+
+/// Note SI2: an own value equal to the default, with nothing inherited, takes one click.
+#[test]
+fn an_own_default_is_clicked_over_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = section(d.path(), CUBE);
+    h.state_mut()
+        .set_field(CUBE, "cubemap.mirror", serde_json::json!(false));
+    settle(&mut h);
+    mirror_box(&h).click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(
+        file_value(&h, "cubemap.mirror"),
+        Some(serde_json::json!(true))
+    );
+}
+
+/// Note SI2: `vcross_negz_rotate`, whose default is on, over an inherited off; and Undo of the click.
+#[test]
+fn an_inherited_negz_turn_follows_every_click() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("textures/a");
+    std::fs::create_dir_all(&r).unwrap();
+    image::RgbImage::from_fn(192, 256, |x, y| image::Rgb([x as u8, y as u8, 9]))
+        .save(r.join("chrome.png"))
+        .unwrap();
+    std::fs::write(
+        d.path().join("textures/sdc.toml"),
+        "[subtypes.cubemap]\ncubemap.layout = \"vcross\"\ncubemap.vcross_negz_rotate = false\n",
+    )
+    .unwrap();
+    let mut m = open(d.path());
+    m.decide(CUBE, Answer::Subtype(Subtype::Cubemap));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.select_item(CUBE);
+    support::open_texture_groups(&mut m);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run();
+    let turned = |h: &Harness<'static, AppModel>| {
+        let job = h.state().item(CUBE).and_then(|i| i.job.as_ref());
+        job.expect("a job").profile.cubemap.vcross_negz_rotate
+    };
+    for want in [true, false, true] {
+        h.get_by_role_and_label(Role::CheckBox, "Cubemap turn -z upright")
+            .click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(turned(&h), want);
+        assert_eq!(
+            file_value(&h, "cubemap.vcross_negz_rotate"),
+            want.then(|| serde_json::json!(true))
+        );
+    }
+    h.state_mut().undo();
+    settle(&mut h);
+    assert!(!turned(&h), "one click, one step");
+}

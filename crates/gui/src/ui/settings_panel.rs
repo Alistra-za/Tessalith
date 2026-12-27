@@ -3186,7 +3186,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     });
     for (k, f, v) in cube_edits {
         match v {
-            Some(v) => model.set_field(&k, &f, v),
+            Some(v) => model.set_cube_field(&k, &f, v),
             None => model.clear_field(&k, &f),
         }
     }

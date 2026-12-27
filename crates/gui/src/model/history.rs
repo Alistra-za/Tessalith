@@ -61,6 +61,13 @@ pub struct Command {
 pub enum Follow {
     /// A Format reset on texture `key`: its own `encoder.bc1_weights` goes when the inherited format is not BC1 or BC3.
     FormatReset { key: String },
+    /// Note SI2: cube `key`'s own `field` was dropped for a pick of `value`, which is written where another value
+    /// is inherited.
+    CubePick {
+        key: String,
+        field: String,
+        value: serde_json::Value,
+    },
     /// Note NC5 (P1): a project preset switch's note of every colour texture's landed (key, format, tag) at the click.
     /// The settled plan writes the pair into the `[files]` entry of a texture whose new format, chosen by the preset,
     /// its source cannot take (FMT-BC6H-SOURCE). `step` names the switch's step (its id from `follow_id`), so an Undo,
@@ -83,7 +90,7 @@ impl Follow {
     /// The keys of the textures the follow-up can write to.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         let (one, pairs) = match self {
-            Follow::FormatReset { key } => (Some(key), &[][..]),
+            Follow::FormatReset { key } | Follow::CubePick { key, .. } => (Some(key), &[][..]),
             Follow::PresetPin { pairs, .. } => (None, &pairs[..]),
         };
         let all = one.into_iter().chain(pairs.iter().map(|(k, ..)| k));

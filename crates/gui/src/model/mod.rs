@@ -7045,6 +7045,28 @@ impl AppModel {
                         });
                     }
                 }
+                history::Follow::CubePick {
+                    key: k,
+                    field,
+                    value,
+                } => {
+                    let shown = profile_of(self, k).map(|p| {
+                        let c = p.cubemap;
+                        match field.as_str() {
+                            "cubemap.mirror" => json!(c.mirror),
+                            "cubemap.vcross_negz_rotate" => json!(c.vcross_negz_rotate),
+                            "cubemap.face_rotate" => json!(c.face_rotate),
+                            _ => json!(c.face_flip),
+                        }
+                    });
+                    if shown.as_ref() != Some(value) && !file_tables::spared(self)(k) {
+                        let l = label
+                            .get_or_insert_with(|| field_step_label("Change", field))
+                            .clone();
+                        let tables = self.row_tables(k, field);
+                        self.edit_docs(&l, None, false, move |p, _| tables.set(p, field, value));
+                    }
+                }
                 history::Follow::PresetPin { pairs, .. } => {
                     for (k, f, t) in pairs {
                         let Some(line) = self
@@ -7860,6 +7882,37 @@ impl AppModel {
             if field == "alpha.exact_opaque" {
                 tables.reset(p, fields::GUARD_A_ALIAS, &[]);
             }
+        });
+    }
+
+    /// A pick in the cubemap section. The own value of `mirror`, `vcross_negz_rotate` or a face array stays only
+    /// where `value` differs from what the texture inherits without it (Note SI2): the key goes, and the settled plan
+    /// writes `value` where another one shows through.
+    pub fn set_cube_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
+        const PICKS: [&str; 4] = [
+            "cubemap.mirror",
+            "cubemap.vcross_negz_rotate",
+            "cubemap.face_rotate",
+            "cubemap.face_flip",
+        ];
+        let tables = self.row_tables(item_key, field);
+        let own = PICKS.contains(&field)
+            && (self.project.as_ref().filter(|p| !p.read_only()))
+                .is_some_and(|p| tables.own_value(p, field).is_some());
+        if !own {
+            return self.set_field(item_key, field, value);
+        }
+        let id = self.follow_id("cube-pick");
+        let merge = self.follow_key(id);
+        let follow = history::Follow::CubePick {
+            key: item_key.to_string(),
+            field: field.to_string(),
+            value,
+        };
+        self.follow.push((follow, merge.clone()));
+        let label = field_step_label("Change", field);
+        self.edit_docs(&label, Some(merge), true, move |p, _| {
+            tables.reset(p, field, &[]);
         });
     }
 
