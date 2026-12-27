@@ -231,3 +231,45 @@ fn a_shape_too_far_away_leaves_the_others_drawn() {
     );
     assert_eq!(r.render(&front(0.0), 64, 64).unwrap(), alone);
 }
+
+/// NIF clamp mode: bit 0 = V wraps, bit 1 = U wraps, as for effects. The texture's quarters are red, green over
+/// blue, white, and the card shows it four times each way.
+#[test]
+fn a_lighting_shape_samples_by_its_clamp_mode() {
+    const TEXELS: [[u8; 4]; 4] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255, 255, 255, 255],
+    ];
+    let dds = common::dds_rgba8(2, 2, &TEXELS);
+    let card = |mode| {
+        let mut s = flat_card(0, [0.0; 3], 0.0);
+        s.material.params.uv_scale = [4.0, 4.0];
+        s.material.params.texture_clamp_mode = mode;
+        s.material.set_slot_raw(0, r"textures\quarters.dds");
+        s
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let frame = |mode| {
+        let (mut r, _) = loaded(cache.path(), vec![card(mode)], Some(&dds));
+        r.render(&front(0.0), 64, 64).unwrap()
+    };
+    let sums = |px: &[u8]| [0, 1, 2].map(|c| common::channel(px, c));
+    let [clamp, v_wraps, u_wraps, wrap] = [0, 1, 2, 3].map(|m| sums(&frame(m)));
+    // Clamped both ways the last texel, white, covers most of the card.
+    assert!(
+        clamp[0] > wrap[0] && clamp[2] > wrap[2],
+        "{clamp:?} {wrap:?}"
+    );
+    // V wraps: the right column, green over white. U wraps: the bottom row, blue beside white.
+    assert!(v_wraps[1] > v_wraps[2], "{v_wraps:?}");
+    assert!(u_wraps[2] > u_wraps[1], "{u_wraps:?}");
+
+    // An edit changes it too.
+    let (mut r, _) = loaded(cache.path(), vec![card(3)], Some(&dds));
+    let m = card(0).material;
+    r.set_material(render3d::ShapeId(0), m, &|_| Some(dds.clone()))
+        .unwrap();
+    assert_eq!(r.render(&front(0.0), 64, 64).unwrap(), frame(0));
+}

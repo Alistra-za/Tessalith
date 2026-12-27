@@ -315,6 +315,29 @@ struct Moving {
     drawn: Option<(f32, particles::Facing)>,
 }
 
+/// A linear sampler by a NIF's clamp mode: bit 0 = V wraps, bit 1 = U wraps.
+fn clamp_sampler(gpu: &Gpu, mode: u32) -> Result<ID3D11SamplerState, String> {
+    let address = |wraps| match wraps {
+        true => D3D11_TEXTURE_ADDRESS_WRAP,
+        false => D3D11_TEXTURE_ADDRESS_CLAMP,
+    };
+    let d = D3D11_SAMPLER_DESC {
+        Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: address(mode & 2 != 0),
+        AddressV: address(mode & 1 != 0),
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        MaxAnisotropy: 1,
+        ComparisonFunc: D3D11_COMPARISON_NEVER,
+        MaxLOD: D3D11_FLOAT32_MAX,
+        ..Default::default()
+    };
+    let mut s = None;
+    // SAFETY: descriptor and out-pointer are locals.
+    unsafe { gpu.device.CreateSamplerState(&d, Some(&mut s)) }
+        .map_err(|e| gpu.fail("CreateSamplerState", e))?;
+    s.ok_or_else(|| "no sampler".to_string())
+}
+
 /// The samplers and the decal rasterizer states of the effects, made with the first of them.
 struct EffectStates {
     /// By the shape's clamp mode: bit 0 = V wraps, bit 1 = U wraps.
@@ -325,27 +348,7 @@ struct EffectStates {
 
 impl EffectStates {
     fn new(gpu: &Gpu) -> Result<EffectStates, String> {
-        let sampler = |mode: u32| {
-            let address = |wraps| match wraps {
-                true => D3D11_TEXTURE_ADDRESS_WRAP,
-                false => D3D11_TEXTURE_ADDRESS_CLAMP,
-            };
-            let d = D3D11_SAMPLER_DESC {
-                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-                AddressU: address(mode & 2 != 0),
-                AddressV: address(mode & 1 != 0),
-                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-                MaxAnisotropy: 1,
-                ComparisonFunc: D3D11_COMPARISON_NEVER,
-                MaxLOD: D3D11_FLOAT32_MAX,
-                ..Default::default()
-            };
-            let mut s = None;
-            // SAFETY: descriptor and out-pointer are locals.
-            unsafe { gpu.device.CreateSamplerState(&d, Some(&mut s)) }
-                .map_err(|e| gpu.fail("CreateSamplerState", e))?;
-            s.ok_or_else(|| "no sampler".to_string())
-        };
+        let sampler = |mode| clamp_sampler(gpu, mode);
         let decal = |cull| {
             let d = D3D11_RASTERIZER_DESC {
                 FillMode: D3D11_FILL_SOLID,
@@ -626,6 +629,8 @@ pub struct Renderer {
     /// The shapes `scene_bounds` was taken from; `None` after a load, so the next `sort_draw_order` takes it.
     scene_shapes: Option<Vec<ShapeId>>,
     sampler: ID3D11SamplerState,
+    /// For the slot textures of a shape whose clamp mode isn't wrap both ways, by mode.
+    clamped: [ID3D11SamplerState; 3],
     raster: ID3D11RasterizerState,
     /// Same as `raster` with back-face culling (a shape without Double_Sided).
     raster_back: ID3D11RasterizerState,
@@ -865,6 +870,11 @@ impl Renderer {
         unsafe { gpu.device.CreateQuery(&qd, Some(&mut q)) }
             .map_err(|e| format!("CreateQuery: {e}"))?;
         let query = q.ok_or("no event query")?;
+        let clamped = [
+            clamp_sampler(&gpu, 0)?,
+            clamp_sampler(&gpu, 1)?,
+            clamp_sampler(&gpu, 2)?,
+        ];
         Ok(Renderer {
             query,
             last_frame: None,
@@ -946,6 +956,7 @@ impl Renderer {
             moved: false,
             scene_shapes: None,
             sampler: s.ok_or("no sampler")?,
+            clamped,
             raster: r.ok_or("no rasterizer state")?,
             raster_back: rb.ok_or("no rasterizer state")?,
             depth_states,
@@ -3968,7 +3979,7 @@ impl Renderer {
                         0
                     };
                     uploads += n;
-                    bind_shape(ctx, s, &self.sampler);
+                    bind_lighting(ctx, s, &self.sampler, &self.clamped);
                     // In the pre-pass the default stays: nothing is written but depth.
                     if let (true, Some((_, srv))) =
                         (s.reads_depth && pass.is_some(), &target.depth_copy)
@@ -4079,7 +4090,7 @@ impl Renderer {
                                     continue;
                                 }
                                 uploads += s.update(gpu, &light_inputs);
-                                bind_shape(ctx, s, &self.sampler);
+                                bind_lighting(ctx, s, &self.sampler, &self.clamped);
                                 ctx.DrawIndexed(s.mesh.index_count, 0, 0);
                             }
                         }
@@ -4223,6 +4234,27 @@ fn viewport(w: u32, h: u32) -> D3D11_VIEWPORT {
         Height: h as f32,
         MinDepth: 0.0,
         MaxDepth: 1.0,
+    }
+}
+
+/// [`bind_shape`] for a lighting shape: the slot textures it has are sampled by its clamp mode.
+///
+/// # Safety
+/// As [`bind_shape`].
+unsafe fn bind_lighting(
+    ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    s: &ShapeDraw,
+    wrap: &ID3D11SamplerState,
+    clamped: &[ID3D11SamplerState; 3],
+) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        bind_shape(ctx, s, wrap);
+        if let Some(c) = clamped.get(usize::from(s.pipe.clamp)) {
+            for slot in s.samplers.iter().filter(|r| s.bound.regs.contains(r)) {
+                ctx.PSSetSamplers(*slot, Some(&[Some(c.clone())]));
+            }
+        }
     }
 }
 

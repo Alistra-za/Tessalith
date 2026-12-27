@@ -616,6 +616,8 @@ pub struct Pipe {
     pub cull_back: bool,
     pub z_test: bool,
     pub z_write: bool,
+    /// The NIF's texture clamp mode for the slot textures: bit 0 = V wraps, bit 1 = U wraps.
+    pub clamp: u8,
 }
 
 impl Pipe {
@@ -626,6 +628,7 @@ impl Pipe {
         cull_back: false,
         z_test: true,
         z_write: true,
+        clamp: 3,
     };
 }
 
@@ -677,5 +680,6 @@ pub fn pipe(m: &MaterialState) -> Pipe {
         cull_back: m.slsf2 & (1 << 4) == 0,
         z_test: m.slsf1 & (1 << 31) != 0,
         z_write: m.slsf2 & 1 != 0,
+        clamp: (m.params.texture_clamp_mode & 3) as u8,
     }
 }
