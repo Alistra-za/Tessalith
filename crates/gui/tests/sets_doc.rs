@@ -1517,3 +1517,22 @@ fn a_quoted_key_no_reader_takes_is_left_alone() {
         assert!(again.text().contains(kept), "{}", again.text());
     }
 }
+
+/// A write of a setting replaces neither a hand-written table at its quoted key nor one at its nested name.
+#[test]
+fn a_write_replaces_no_table_under_either_spelling() {
+    const KEY: &str = "glint.screen_space_scale";
+    let quoted = "[[sets]]\nid = \"a\"\n\"glint.screen_space_scale\" = { old = 1 }\n";
+    let (_d, s) = doc(Some(quoted));
+    assert!(!s.path_open("a", KEY));
+    let both = "[[sets]]\nid = \"a\"\n\"glint.screen_space_scale\" = 5\nglint.screen_space_scale = { old = 1 }\n";
+    let (_d, mut s) = doc(Some(both));
+    assert!(s.path_open("a", KEY));
+    s.set_value("a", KEY, Some(json!(7)));
+    assert!(
+        s.text().contains("screen_space_scale = { old = 1 }"),
+        "{}",
+        s.text()
+    );
+    assert_eq!(s.entries()[0].settings[KEY], json!(7), "{}", s.text());
+}

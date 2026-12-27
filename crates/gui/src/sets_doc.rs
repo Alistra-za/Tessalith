@@ -3984,6 +3984,9 @@ impl SetsDoc {
         let Some(entry) = self.table(id) else {
             return true;
         };
+        if let Some(item) = quoted_setting(entry, path) {
+            return plain(item);
+        }
         let parts: Vec<&str> = path.split('.').collect();
         let (last, dirs) = parts.split_last().expect("one part at least");
         let mut cur: &dyn TableLike = entry;
@@ -3996,8 +3999,7 @@ impl SetsDoc {
                 },
             }
         }
-        cur.get(last)
-            .is_none_or(|item| item.is_value() && item.as_inline_table().is_none())
+        cur.get(last).is_none_or(plain)
     }
 
     /// Note NS13: whether a switch may fill companion `key` of set `id` from what the TOML holds raw: absent, or a
@@ -4036,20 +4038,35 @@ fn quoted_setting<'a>(t: &'a dyn TableLike, path: &str) -> Option<&'a Item> {
     setting.then(|| t.get(path)).flatten()
 }
 
+/// A value that is no table: what a write of a plain value may replace.
+fn plain(item: &Item) -> bool {
+    item.is_value() && item.as_inline_table().is_none()
+}
+
+/// The item at `parts` under the tables of `t`.
+fn nested<'a>(t: &'a dyn TableLike, parts: &[&str]) -> Option<&'a Item> {
+    let (first, rest) = parts.split_first()?;
+    let item = t.get(first)?;
+    match rest {
+        [] => Some(item),
+        _ => nested(item.as_table_like()?, rest),
+    }
+}
+
 /// Write `v` at dotted `path` under `t` (sub-tables as dotted keys), or remove it with `None` (and any sub-table it
 /// leaves empty). True when something changed.
 fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
     let parts: Vec<&str> = path.split('.').collect();
     let (last, dirs) = parts.split_last().expect("one part at least");
-    // A quoted setting is the one written; a table `a` that says `b` goes.
-    let quoted = quoted_setting(t, path).is_some();
+    // A quoted setting is the one written, and a value at `b` of a table `a` goes. A table under either name stays.
+    let quoted = quoted_setting(t, path).is_some_and(plain);
     match v {
         Some(json_v) => {
             let Some(v) = json_to_toml(&json_v) else {
                 return false;
             };
             if quoted {
-                let beside = remove_path(t, &parts);
+                let beside = nested(t, &parts).is_some_and(plain) && remove_path(t, &parts);
                 if t.get(path)
                     .and_then(toml_to_json)
                     .is_some_and(|now| now == json_v)
