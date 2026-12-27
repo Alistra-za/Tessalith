@@ -3793,6 +3793,9 @@ fn a_failed_save_at_close_gives_the_covered_form_back() {
         let dropped = answer == Some("Reload from disk") && *form == rename;
         let want = if dropped { None } else { before };
         assert_eq!(h.state().model.dialog, want, "{what}");
+        if *form == Dialog::Pack {
+            assert_eq!(h.state().model.pack.draft.name, "mine", "{what}");
+        }
     }
 }
 
