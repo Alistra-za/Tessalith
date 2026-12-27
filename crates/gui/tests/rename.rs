@@ -2300,3 +2300,77 @@ fn asking_for_an_alias_again_reads_no_keys() {
     m.edit_docs("alias", None, true, |p, _| p.set_read_as(ROCK, None));
     assert_eq!(m.read_as_of(ROCK), None, "an edit is seen at once");
 }
+
+/// Note HE8(a): a kept DDS writes nothing, so it shares no output with the source beside it.
+#[test]
+fn a_kept_dds_beside_its_source_does_not_block_an_input_name() {
+    let d = tempfile::tempdir().unwrap();
+    bc1_dds(&d.path().join("textures/landscape/rock01.dds"));
+    let mut m = opened(d.path());
+    let dds = "landscape/rock01.dds";
+    assert!(m.item(dds).unwrap().kept_dds(), "guard: a kept DDS");
+    let set = set_id_of(&m, ROCK);
+    assert_eq!(set_id_of(&m, dds), set, "guard: one set holds both");
+    let p = m.input_name_plan(&set, "textures/landscape/stone");
+    assert!(p.is_ok(), "{:?}", p.err());
+    m.click_item(ROCK, false, false);
+    m.click_item(dds, true, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m).recipe.prefix = "x_".into();
+    let p = plan(&m);
+    assert!(p.can_apply(), "{:?}", p.rows);
+    assert!(m.apply_rename(), "{}", m.status_line);
+    idle_long(&mut m);
+    assert!(
+        m.item(ROCK).unwrap().job.is_some(),
+        "the source still converts"
+    );
+    assert!(m.item(dds).unwrap().kept_dds(), "the DDS is still kept");
+}
+
+#[test]
+fn an_input_takes_the_name_of_a_kept_dds_left_alone() {
+    let d = tempfile::tempdir().unwrap();
+    bc1_dds(&d.path().join("textures/landscape/lone.dds"));
+    let mut m = opened(d.path());
+    m.click_item(LEAF, false, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m)
+        .typed
+        .insert(LEAF.into(), "landscape/lone.png".into());
+    let p = plan(&m);
+    assert_eq!(row(&p, LEAF).problem, None);
+    assert!(p.can_apply());
+}
+
+/// A duplicate has no job either, but the engine counts its output.
+#[test]
+fn two_duplicate_inputs_still_cannot_be_renamed_onto_one_output() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["wall.png", "wall.tga"] {
+        let p = d.path().join("textures/landscape").join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(64, 64, image::Rgb([90, 90, 90]))
+            .save(p)
+            .unwrap();
+    }
+    let mut m = opened(d.path());
+    let keys = ["landscape/wall.png", "landscape/wall.tga"];
+    for k in keys {
+        let it = m.item(k).unwrap();
+        assert!(it.job.is_none() && !it.job_key.is_empty(), "guard: {k}");
+    }
+    m.click_item(keys[0], false, false);
+    m.click_item(keys[1], true, false);
+    m.open_rename(RenameMode::Inputs);
+    dialog(&mut m).recipe.prefix = "x_".into();
+    let p = plan(&m);
+    assert!(
+        p.rows.iter().any(|r| r
+            .problem
+            .as_deref()
+            .is_some_and(|w| w.contains("is renamed to write"))),
+        "{:?}",
+        p.rows
+    );
+}

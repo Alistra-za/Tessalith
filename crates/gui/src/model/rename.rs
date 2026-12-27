@@ -1,7 +1,7 @@
 //! M6 Track F3b (spec §4, §5, §7): the rename dialog's model. Inputs mode gives files an `[inputs]` alias in
 //! `sdc.toml` (the file on disk is never touched); Outputs mode gives CS PBR sets a new output base name or path
 //! (their PGPatcher `rename`, Note HJ). One pure plan, `plan_rename`, feeds both the preview and Apply.
-use super::items::ItemKind;
+use super::items::{ItemKind, TextureItem};
 use super::sets::{
     item_output_key_in, member_tail, output_candidates, packed_owners, renamed_prefix, slot_of,
     views, SetView, Tails,
@@ -455,11 +455,14 @@ fn input_collisions(m: &AppModel, rows: &mut [RenameRow]) {
             }
         }
     }
+    // A raw twin (Note HE7) and a kept DDS write nothing. A duplicate has no job either, but the engine counts its
+    // output.
+    let writes_output = |i: &TextureItem| !i.job_key.is_empty() && !i.kept_dds();
     // #19: outputs of every file this batch leaves alone (an `output_name` can point one anywhere).
     let writes: BTreeMap<String, String> = m
         .items
         .iter()
-        .filter(|i| !i.job_key.is_empty() && !changing.contains(&i.key))
+        .filter(|i| writes_output(i) && !changing.contains(&i.key))
         .map(|i| (lower(&i.job_key.replace('\\', "/")), i.key.clone()))
         .collect();
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
@@ -472,8 +475,8 @@ fn input_collisions(m: &AppModel, rows: &mut [RenameRow]) {
             r.problem = Some(format!("{other} already writes {}", r.output));
         } else if let Some(other) = seen.get(&l) {
             r.problem = Some(format!("{other} is renamed to this name too"));
-        } else if !m.item(&r.key).is_some_and(|i| !i.job_key.is_empty()) {
-            // A raw twin writes nothing of its own (Note HE7), so it shares no output.
+        } else if !m.item(&r.key).is_some_and(writes_output) {
+            // Its name is still taken; it shares no output.
             seen.insert(l, r.key.clone());
         } else if let Some(other) = seen_out.get(&lower(&r.output)) {
             // Different names (a.png, b.tga), one output (x.dds).
