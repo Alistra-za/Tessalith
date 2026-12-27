@@ -4136,6 +4136,10 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
 
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- Known limit: some shapes without a skin aren't drawn, because Community Shaders' own code for them doesn't compile: an eye (type 16; 16 vanilla shapes, for example `clutter\quest\tgdrinkinghorn.nif`), and types 1, 6 and 11 with a model-space normal map and no TruePBR (no vanilla shape).
+
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-12-26)
