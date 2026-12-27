@@ -3,6 +3,7 @@ use crate::ScanError;
 use nif::path::{PathFlags, TexPath};
 use nif::scan::{NifScan, Shader, ShapeRow};
 use nif::NifError;
+use rusqlite::types::Value;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -853,7 +854,7 @@ pub(crate) fn tex_query(key: &TexKey, eff: &str) -> Option<TexQuery> {
 /// Exclusive `scan.lock` beside the store file, held for a whole scan (audit 17: a second scan's `delete_unseen`
 /// would wipe the first one's rows) and while `open` creates a store, moves an unreadable one aside or rebuilds the
 /// schema. Windows: the file is held open with share mode 0, so the OS frees it if the process dies. shortcut: no
-/// lock off Windows (std `File::try_lock` needs Rust 1.89, workspace is 1.88); this app ships on Windows only.
+/// lock off Windows, where this app doesn't ship; take one with std `File::try_lock` when it does.
 /// In-memory stores have no file and skip it.
 #[allow(dead_code, reason = "held only for its Drop")]
 pub(crate) struct ScanLock(#[cfg(windows)] Option<std::fs::File>);
@@ -1664,20 +1665,23 @@ impl Store {
         Ok(v)
     }
 
-    /// Game-winning texture paths that contain `filter` (ASCII case-insensitive, `\` read as `/`, no wildcards),
-    /// sorted, at most `limit`.
+    /// Game-winning texture paths that contain every word of `filter`, in any order (ASCII case-insensitive, `\` read
+    /// as `/`, no wildcards), sorted, at most `limit`.
     pub fn texture_paths(&self, filter: &str, limit: usize) -> Result<Vec<String>, ScanError> {
-        let pattern = format!(
-            "%{}%",
-            like_escape(&filter.replace('\\', "/").to_ascii_lowercase())
-        );
-        let mut st = self.conn.prepare(
+        let filter = filter.replace('\\', "/").to_ascii_lowercase();
+        let mut args: Vec<Value> = filter
+            .split_whitespace()
+            .map(|w| Value::Text(format!("%{}%", like_escape(w))))
+            .collect();
+        let words = " AND p.p LIKE ? ESCAPE '\\'".repeat(args.len());
+        args.push(Value::Integer(limit as i64));
+        let mut st = self.conn.prepare(&format!(
             "SELECT p.p FROM tex_winner w JOIN path p ON p.id = w.path_id
              JOIN origin o ON o.id = w.origin_id AND o.enabled = 1
-             WHERE p.p LIKE ?1 ESCAPE '\\' ORDER BY p.p LIMIT ?2",
-        )?;
+             WHERE 1{words} ORDER BY p.p LIMIT ?"
+        ))?;
         let v = st
-            .query_map(params![pattern, limit as i64], |r| r.get(0))?
+            .query_map(rusqlite::params_from_iter(args), |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         Ok(v)
     }
@@ -1942,7 +1946,7 @@ impl Store {
 
     /// The shapes of game-winning NIFs that use texture `norm` (canonical) in any lighting slot, or as an effect
     /// shape's source (slot 0): (copy to read, canonical NIF path, block). A derived winner is read on its source
-    /// copy, as [`Self::nifs_using_canonical_texture`] does. Read the copy's bytes with [`Self::copy_location`].
+    /// copy, as [`Self::nifs_using_texture`] does. Read the copy's bytes with [`Self::copy_location`].
     pub fn winning_shapes_of_texture(
         &self,
         norm: &str,
@@ -1960,8 +1964,8 @@ impl Store {
 
     /// Lighting shapes of game-winning NIFs whose slot matches `key` (spec §2.4), best first: non-skinned, fewest
     /// shapes in the NIF, then path and block. At most `limit` rows. A derived winner is matched on its source
-    /// copy's shapes. `Suffix`/`Contains` cannot use the path index (a scan of `path`); the caller runs this off the
-    /// UI thread.
+    /// copy's shapes. One call reads `tex_raw` once, and `path` too for `Suffix`/`Contains` (no index serves them);
+    /// the rest follows indexes from the textures found.
     pub fn nifs_using_texture(
         &self,
         key: &TexKey,
@@ -1970,46 +1974,28 @@ impl Store {
         if limit == 0 {
             return Ok(vec![]);
         }
-        let Some(q) = tex_query(key, EFF) else {
+        let Some(q) = user_query(key) else {
             return Ok(vec![]);
         };
         self.match_rows(q, limit)
     }
 
-    /// [`Self::nifs_using_texture`] for the shapes whose slot resolves to the file `path` (any spelling; canonical
-    /// form as [`nif::path::canon_texture`] gives it), whatever raw string the NIF stores: `Data\Textures\a.dds`,
-    /// `a.dds` and `textures\a.dds` all match `textures/a.dds`. Looked up through the `path.p` index, so it is
-    /// cheap on any scan size.
-    pub fn nifs_using_canonical_texture(
-        &self,
-        slot: u32,
-        path: &str,
-        limit: usize,
-    ) -> Result<Vec<MatchRow>, ScanError> {
-        let norm = nif::path::canon_texture_str(path).norm;
-        if limit == 0 || norm.is_empty() {
-            return Ok(vec![]);
-        }
-        self.match_rows(
-            (slot, CANONICAL.into(), norm, Box::new(|_: &str| true)),
-            limit,
-        )
-    }
-
-    /// `EXPLAIN QUERY PLAN` detail lines of [`Self::nifs_using_canonical_texture`]'s query (tests check the index).
+    /// `EXPLAIN QUERY PLAN` detail lines of [`Self::nifs_using_texture`]'s query for `key` (tests check the plan).
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
-    pub fn canonical_query_plan(&self) -> Result<Vec<String>, ScanError> {
-        let mut st = self
-            .conn
-            .prepare(&format!("EXPLAIN QUERY PLAN {}", match_sql(CANONICAL)))?;
+    pub fn match_query_plan(&self, key: &TexKey) -> Result<Vec<String>, ScanError> {
+        let Some((slot, cond, arg, _)) = user_query(key) else {
+            return Ok(vec![]);
+        };
+        let sql = format!("EXPLAIN QUERY PLAN {}", match_sql(&cond));
+        let mut st = self.conn.prepare(&sql)?;
         let v = st
-            .query_map(params![0i64, "textures/a.dds"], |r| r.get(3))?
+            .query_map(params![slot as i64, arg], |r| r.get(3))?
             .collect::<Result<_, _>>()?;
         Ok(v)
     }
 
-    /// The shared body of the texture-user queries: rows for `slot` where `cond` holds on `?2`, post-filtered.
+    /// Rows for `slot` where `cond` holds on `?2`, post-filtered.
     fn match_rows(
         &self,
         (slot, cond, arg, check): TexQuery,
@@ -2268,6 +2254,8 @@ impl Store {
     }
 
     /// Raw connection for tests and fixtures; product code reads through the typed queries (Note IU).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
     pub fn conn(&self) -> &Connection {
         &self.conn
     }
@@ -2295,20 +2283,42 @@ fn interned(
 
 /// The slot string PGPatcher sees: the raw one when `tex_raw` keeps it, else the canonical path; lower case, `/`.
 const EFF: &str = "lower(replace(coalesce(tr.raw, tp.p), char(92), '/'))";
-/// [`Store::nifs_using_canonical_texture`]'s condition: the canonical slot path itself (indexed).
-const CANONICAL: &str = "tp.p = ?2";
+
+/// The condition of [`Store::nifs_using_texture`]: the one on [`EFF`], behind the textures that can meet it, so the
+/// query starts from those instead of from every shape. They are the paths that meet it themselves (`path.p` is stored
+/// in `EFF`'s form) and the slot's path of every raw string that does; `EFF` then decides per shape.
+fn user_query(key: &TexKey) -> Option<TexQuery> {
+    let (slot, cond, arg, check) = tex_query(key, EFF)?;
+    let path = tex_query(key, "tp.p")?.1;
+    let raw = tex_query(key, "lower(replace(tr.raw, char(92), '/'))")?.1;
+    // A CASE, not `ts.t{slot}`: a slot past the last column is an empty answer, not an error.
+    let column: String = (0..MAX_SLOTS)
+        .map(|i| format!(" WHEN {i} THEN ts.t{i}"))
+        .collect();
+    let cond = format!(
+        "tp.id IN (SELECT tp.id FROM path tp WHERE {path}
+                   UNION
+                   SELECT CASE tr.slot{column} END FROM tex_raw tr
+                   CROSS JOIN shape s ON s.copy_id = tr.copy_id AND s.block = tr.block
+                   CROSS JOIN texset ts ON ts.id = s.texset_id
+                   WHERE tr.slot = ?1 AND {raw})
+               AND {cond}"
+    );
+    Some((slot, cond, arg, check))
+}
 
 /// The query behind [`Store::nifs_using_texture`]: lighting shapes of the latest winners (a derived winner on its
 /// source copy) whose `slot` meets `cond` (argument `?2`); column 9 is the effective slot string.
 fn match_sql(cond: &str) -> String {
     let eff = EFF;
+    // CROSS JOIN pins the order (SQLite never reorders it): textures, their sets, shapes, copies.
     format!(
             "SELECT wc.id, np.p, co.name, s.block, s.name, c.le_mesh, s.skinned, wc.is_derived, c.id, {eff},
                     (SELECT count(*) FROM shape s2 WHERE s2.copy_id = c.id) AS n_shapes
              FROM path tp
-             JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = ?1
-             JOIN shape s ON s.texset_id = tu.texset_id AND s.shader_kind = 1
-             JOIN nif_copy c ON c.id = s.copy_id
+             CROSS JOIN tex_use tu ON tu.tex_path_id = tp.id AND tu.slot = ?1
+             CROSS JOIN shape s ON s.texset_id = tu.texset_id AND s.shader_kind = 1
+             CROSS JOIN nif_copy c ON c.id = s.copy_id
              LEFT JOIN tex_raw tr ON tr.copy_id = c.id AND tr.block = s.block AND tr.slot = ?1
              JOIN origin co ON co.id = c.origin_id AND co.enabled = 1
              JOIN nif_winner w ON w.path_id = c.path_id

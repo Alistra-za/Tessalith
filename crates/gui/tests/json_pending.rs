@@ -225,3 +225,45 @@ fn plain_labels_name_the_match_the_derived_path_and_the_lock() {
         "the old term (Lock) is on hover"
     );
 }
+
+/// The write decision drops the blocker list with no other key moving, so the editor's cache must follow that drop. The
+/// target mod's read is waited for first: landing later, it would rebuild the editor on its own.
+#[test]
+fn the_editor_follows_a_blocker_list_that_is_read_again() {
+    use std::time::Duration;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    m.set_export_without_review(true);
+    let (out, target) = (d.path().join("out"), d.path().join("target mod"));
+    let inside = target.join("textures out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::create_dir_all(&inside).unwrap();
+    let link = d.path().join("export link");
+    crate::export_shell::dir_link(&link, &out);
+    choose_export(&mut m, link.clone());
+    m.set_target_mod(Some(target)).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(30);
+    while m.target().is_none() {
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(std::time::Instant::now() < end, "the target mod's read");
+        std::thread::yield_now();
+    }
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1200.0, 900.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| sdc_gui::ui::json_editor::view(ui, m),
+            m,
+        );
+    h.run();
+    h.get_by_label_contains("0 errors, 0 warnings");
+    std::fs::remove_dir(&link).unwrap();
+    crate::export_shell::dir_link(&link, &inside);
+    h.state_mut().header_export_clicked();
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    h.get_by_label_contains("1 error, 0 warnings");
+}

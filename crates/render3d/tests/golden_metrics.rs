@@ -246,7 +246,7 @@ fn real_root_smoke() {
         return;
     };
     let root = Path::new(&root);
-    let s = subjects(root, &["A_RT"]).unwrap();
+    let s = subjects(root, &["A"]).unwrap();
     assert!(!s.is_empty());
     let first = &s[0];
     let m = read_mrt_info(&first.dir).unwrap();
@@ -264,10 +264,7 @@ fn real_root_smoke() {
     );
     let d = diff(&v, &v, &mask, 0.0);
     assert_eq!(d.max_abs, 0.0);
-    let noise = Noise::load(
-        &root.join("noise_Skyrim_AE_1.6.1170_frame207657_Skyrim_AE_1.6.1170_frame207658.json"),
-    )
-    .unwrap();
+    let noise = Noise::load(&root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
     let core = noise.limit("ev31949_Core01_22", "mrt2.f32").unwrap();
     let stat = noise.limit("ev31535_Coffin", "mrt2.f32").unwrap();
     println!("Core01 mrt2 {core:?} static mrt2 {stat:?}");
