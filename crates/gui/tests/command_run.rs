@@ -2601,3 +2601,97 @@ fn no_record_is_asked_of_a_json_that_is_not_written() {
     ];
     assert_eq!(got, all.map(want));
 }
+
+/// D343: a link in the JSON's folder leads into the target mod. It counts only when the JSON is due, for the dry run and
+/// for the run alike.
+#[test]
+fn the_folder_of_a_json_that_is_not_due_is_not_guarded() {
+    let mut got = vec![];
+    for second in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = crate::also_export::project(d.path());
+        let source = SlotSource::File("textures/pbr/arm/gone_f.png".into());
+        m.edit_docs("link", None, true, |_, s| {
+            s.set_slot(STEEL, 7, Some(r"textures\gone_f.dds"), Some(&source))
+        });
+        let target = d.path().join("mods/target");
+        std::fs::create_dir_all(&target).unwrap();
+        m.set_target_mod(Some(target.clone())).unwrap();
+        let root = saved(m);
+        exclude_steel(&root);
+        if second {
+            let arm = root.join("textures/pbr/arm");
+            for tail in ["", "_n", "_rmaos"] {
+                let from = arm.join(format!("steel{tail}.png"));
+                std::fs::copy(from, arm.join(format!("brass{tail}.png"))).unwrap();
+            }
+        }
+        std::fs::create_dir_all(d.path().join("out")).unwrap();
+        dir_link(&d.path().join("out/PBRNIFPatcher"), &target);
+        let said = dry(&request(&root));
+        let r = run(&request(&root));
+        assert_eq!(
+            disk(&target).len(),
+            1,
+            "written into the target mod: {r:#?}"
+        );
+        got.push((second, said.exit_code, r.exit_code));
+    }
+    assert_eq!(got, [(false, 0, 0), (true, 2, 2)]);
+}
+
+/// The exit code a dry run promises is the run's, over each mix of: an earlier export (none, its JSON as Tessalith left
+/// it, or edited since), the one set with an entry excluded, its link broken, and a folder in the lock's place.
+#[test]
+fn a_dry_run_ends_as_the_run_does_in_every_small_project() {
+    let mut wrong = vec![];
+    for n in 0..24 {
+        let (earlier, excluded, broken, lock) = (n / 8, n & 4 != 0, n & 2 != 0, n & 1 != 0);
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let json = d.path().join("out/PBRNIFPatcher/Mod.json");
+        if earlier > 0 {
+            assert_eq!(run(&request(&root)).exit_code, 0);
+            if earlier == 2 {
+                std::fs::write(&json, b"[]").unwrap();
+            }
+        }
+        let toml = root.join("sdc-project.toml");
+        if broken {
+            let text = std::fs::read_to_string(&toml).unwrap();
+            let mut doc: toml::Table = text.parse().unwrap();
+            let sets = doc
+                .entry("sets")
+                .or_insert_with(|| toml::Value::Array(vec![]));
+            let link = format!(
+                "id = {STEEL:?}\nslot7 = \"textures\\\\gone_f.dds\"\n[slot_links]\nslot7 = \
+                 \"textures/pbr/arm/gone_f.png\"\n"
+            );
+            let link: toml::Table = link.parse().unwrap();
+            let sets = sets.as_array_mut().unwrap();
+            let had = sets
+                .iter_mut()
+                .find(|s| s.get("id").and_then(|i| i.as_str()) == Some(STEEL));
+            match had {
+                Some(had) => had.as_table_mut().unwrap().extend(link),
+                None => sets.push(link.into()),
+            }
+            std::fs::write(&toml, doc.to_string()).unwrap();
+        }
+        if excluded {
+            exclude_steel(&root);
+        }
+        if lock {
+            let lock = root.join("_sdc/generated.lock");
+            let _ = std::fs::remove_file(&lock);
+            std::fs::create_dir_all(lock).unwrap();
+        }
+        let said = dry(&request(&root));
+        let r = run(&request(&root));
+        if said.exit_code != r.exit_code {
+            let case = (earlier, excluded, broken, lock);
+            wrong.push((case, said.exit_code, r.exit_code, r.message));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

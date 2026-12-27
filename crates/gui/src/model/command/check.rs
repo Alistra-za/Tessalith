@@ -8,7 +8,7 @@ use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
 use super::super::target_mod::{overlaps_resolved, resolve_review_directory};
 use super::super::{also, cs_pbr, cs_pbr_export, history, recovery_kind, slot_paths, AppModel};
-use super::inventory::{Inspected, ObservedFile};
+use super::inventory::{pgp_due, Inspected, ObservedFile};
 use super::ready;
 use crate::crash_log::{discover, Recovery};
 use crate::pgp::prefix::NO_MATCH;
@@ -142,12 +142,15 @@ pub(crate) fn folder_guard(
     let named = m.sets_doc.as_ref()?.target_mod()?;
     let root = m.root.clone()?;
     let files = files();
+    let window = m.export_mode.is_none();
+    // The command looks at no folder for a PGPatcher file that can't be due, so its run guards none either.
+    let idle = m.pending_json.as_ref().filter(|p| !window && !pgp_due(p));
     let written: BTreeSet<PathBuf> = files
         .iter()
+        .filter(|f| idle.is_none_or(|p| **f != p.path))
         .filter_map(|f| f.parent())
         .map(Path::to_path_buf)
         .collect();
-    let window = m.export_mode.is_none();
     // Resolved at the first question, which the run asks on its worker.
     let resolved = OnceLock::new();
     let own = root.join("_sdc");
