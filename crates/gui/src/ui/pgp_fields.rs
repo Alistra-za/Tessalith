@@ -144,8 +144,6 @@ pub(crate) struct Ctx<'a> {
     pub(crate) eff: Settings,
     /// The auto keys with why: a key here that `own` leaves unset shows "(auto)".
     auto: Vec<(&'static str, &'static str)>,
-    /// Keys stored `true` that the members would switch on again if removed: unticking one stores `false` (AJ8).
-    comes_back: Vec<&'static str>,
     set: &'a str,
     /// Why every control is disabled, when the sets document is read-only.
     pub(crate) read_only: Option<String>,
@@ -190,16 +188,6 @@ pub(crate) fn context_of<'a>(model: &AppModel, set: &'a str, v: Option<&SetView>
         .as_ref()
         .map(|v| auto_flags_for(v.json, feature_slots(v), &own, &ss))
         .unwrap_or_default();
-    let comes_back = v.as_ref().map_or_else(Vec::new, |v| {
-        let on = own.iter().filter(|(_, x)| **x == Value::Bool(true));
-        on.filter_map(|(k, _)| {
-            let mut without = own.clone();
-            without.remove(k);
-            let mut auto = auto_flags_for(v.json, feature_slots(v), &without, &ss).into_iter();
-            auto.find(|(a, _)| *a == k.as_str()).map(|(a, _)| a)
-        })
-        .collect()
-    });
     let eff = v
         .as_ref()
         .map(|v| resolved_for(v.json, feature_slots(v), &own, &ss))
@@ -214,7 +202,6 @@ pub(crate) fn context_of<'a>(model: &AppModel, set: &'a str, v: Option<&SetView>
         own,
         eff,
         auto,
-        comes_back,
         set,
         read_only,
     }
@@ -723,10 +710,8 @@ pub(crate) fn control(
         KeyKind::OnlyTrue | KeyKind::Object => {
             let mut on = value.and_then(|v| v.as_bool()).unwrap_or(false);
             if ui.checkbox(&mut on, k.label).changed() {
-                // Unticking an auto-on key stores an explicit off, which beats the auto value (AJ8).
-                let auto =
-                    c.auto.iter().any(|(a, _)| *a == key) || c.comes_back.iter().any(|a| *a == key);
-                edits.push((key, (on || auto).then_some(json!(on))));
+                // `Null` is an untick: the model decides between removing the key and storing an off.
+                edits.push((key, Some(if on { json!(true) } else { Value::Null })));
             }
         }
         KeyKind::Tri => {
