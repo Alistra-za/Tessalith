@@ -281,8 +281,7 @@
 - Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
 - Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
 - Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
-- Fixed: with the export folder inside a `textures` folder of the project that only the export made (`<project>\textures\build`), the second export wrote to other paths than the first. It now writes where the first did; files an earlier second export wrote stay where they are.
-- Fixed: in the window an Also folder named `textures` inside the project was taken for the layout of the sources, so the other folders' files got other paths than from `sdc export`. The window now leaves the project's own export folders out of its sources, as `sdc export` does; files already written stay where they are.
+- Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The old files stay where they are. The window also no longer reads the project's saved export and Also folders as sources, as `sdc export` doesn't, so images you put in them are not converted.
 
 ## 3.6.0
 
