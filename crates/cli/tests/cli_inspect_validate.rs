@@ -571,6 +571,36 @@ fn inspect_json_and_verbose_never_show_the_temp_folder() {
     }
 }
 
+/// A folder without an image has no plan that would name what could not be read.
+#[test]
+fn inspect_verbose_without_images_names_unreadable_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let (dir, target) = (d.path().join("in"), d.path().join("target"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(dir.join("gone"))
+        .arg(&target)
+        .output();
+    std::fs::remove_dir(&target).unwrap();
+    if !made.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: a junction cannot be created here");
+        return;
+    }
+    let run = |flag: &str| {
+        let o = sdc().args(["inspect", flag]).arg(&dir).output().unwrap();
+        assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+        text(&o.stdout)
+    };
+    let verbose = run("--verbose");
+    assert_eq!(verbose.matches("IN-UNREADABLE").count(), 1, "{verbose}");
+    assert!(verbose.contains("gone"), "{verbose}");
+    // Note PT6: the events of a request without an image stay as they are.
+    let json = run("--json");
+    assert!(!json.contains("IN-UNREADABLE"), "{json}");
+}
+
 #[test]
 fn inspect_exits_1_when_an_input_cannot_be_read() {
     let d = tempfile::tempdir().unwrap();

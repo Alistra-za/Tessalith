@@ -610,6 +610,13 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
         for w in checked.warnings {
             rep.emit(None, None, EventKind::Warning(w));
         }
+        // The summary counts them; with `--json` they are in no event (Note PT6).
+        if b.verbose && !json {
+            for u in &unread {
+                let w = Warning::new(Code::InUnreadable, format!("skipped: {u}"));
+                rep.emit(None, None, EventKind::Warning(w));
+            }
+        }
         sink.take().iter().for_each(print_event);
         if let Some(s) = text {
             out_raw!("{}", s.without_images(any_dds, unread));
