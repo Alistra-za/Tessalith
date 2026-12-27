@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fixed: the set preview did not look for meshes and textures again after a mod scan.
+- Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
+- Fixed: with `packing.recipe = rfaos` from a preset or the project's settings, a pick of RMAOS on the card was written and did nothing. It now says why.
+- Fixed: **Clear recipe** and at once a change to or from Skin albedo could end in another packed output.
+- Fixed: an extra-map row could not tell a kept DDS from another file of its output name, and offered only **Change shader…**.
+- Fixed: Enter or Space on a note row of an undecided texture confirmed its alpha question.
+- Fixed: a blocker of a set with no files of its own stood under Project, and the set read as ready or empty.
+- Fixed: sets and files left out of an export still gave Problems rows that stopped **Export without review**.
+- Fixed: the set preview kept the old picture when a file dated before 1970 was replaced by one of the same size.
+- Fixed: an out-of-range setting was not named and opened no group.
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
 - Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
 - Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
