@@ -305,11 +305,12 @@ fn pack(
         &[],
         &mut vec![],
         &BTreeMap::new(),
-        &BTreeSet::new(),
+        &BTreeMap::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
         &FillPlan::default(),
         Path::new("out"),
+        &BTreeSet::new(),
     )
 }
 

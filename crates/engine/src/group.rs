@@ -532,15 +532,17 @@ pub fn join_helpers(
             if !is_helper(i) || split_suffix_with(&stem, aliases).suffix.is_some() {
                 continue;
             }
-            // The key's base is the lower-cased stem; cut its last `_segment`, never into the folder.
-            let Some((dir, base)) = s.key.rsplit_once('/') else {
+            // The file's own stem, not the key's base: the set can be the shorter name already (`rock_01` holding
+            // `rock_01_detail`, Note GW1). Lower-cased whole, as the keys are.
+            let Some((dir, _)) = s.key.rsplit_once('/') else {
                 continue;
             };
-            let Some((short, _)) = base.rsplit_once('_').filter(|(b, _)| !b.is_empty()) else {
+            let lower = stem.to_lowercase();
+            let Some((short, _)) = lower.rsplit_once('_').filter(|(b, _)| !b.is_empty()) else {
                 continue;
             };
             let to_key = format!("{dir}/{short}");
-            if let Some(to) = position_of(sets, &to_key, sorted) {
+            if let Some(to) = position_of(sets, &to_key, sorted).filter(|&to| to != from) {
                 moves.push((from, to, i));
             }
         }

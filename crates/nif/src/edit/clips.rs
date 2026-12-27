@@ -1,7 +1,7 @@
 //! Brings the clips of a [`ClipFile`] into a NIF (Note KV): changes keys, and makes and removes tracks, clips and what
 //! they need. What equals the file's own export is neither looked at nor written.
 use super::structural::set_bsx_animated;
-use crate::blocks::{all_links, drop_blocks, reached, Changed, Note, Refused};
+use crate::blocks::{all_links, sweep, Changed, Note, Refused};
 use crate::clipfile::{
     group, held, read, Channel, Clip, ClipFile, Deg, Key, Kind, Num, Place, Rotation, Same, Track,
     FORMAT,
@@ -1168,49 +1168,19 @@ impl Work<'_> {
     /// Without the blocks that were used before and aren't any more.
     fn sweep(self) -> Result<Changed, Refused> {
         let notes = self.notes.into_iter().map(Note::Told).collect();
-        let bytes = self.doc.bytes();
-        let (h, old) = (Header::parse(&bytes)?, self.all.len());
-        let added = |shift: &dyn Fn(u32) -> u32| {
-            let all = (old..h.sizes.len()).map(|i| (shift(i as u32), lossy(h.kind(i))));
-            all.collect::<Vec<_>>()
-        };
-        let now = all_links(&h, &bytes, false)?;
-        let roots = h.roots(&bytes)?;
-        let from = || roots.iter().filter_map(|r| usize::try_from(*r).ok());
-        let before = reached(self.all, from(), |r| r.to);
-        // What nothing reached before stays, with what it uses.
-        let orphans = (0..old).filter(|i| !before[*i]);
-        let keep = reached(&now, from().chain(orphans), |r| r.to);
-        if keep.iter().all(|k| *k) {
-            return Ok(Changed {
-                added: added(&|i| i),
-                removed: vec![],
-                notes,
-                bytes,
-            });
-        }
-        for (i, l) in now.iter().enumerate().filter(|(i, _)| keep[*i]) {
-            let gone = |to: i32| usize::try_from(to).is_ok_and(|t| t < keep.len() && !keep[t]);
-            if let Some(r) = l.refs.iter().find(|r| gone(r.to)) {
-                return Err(Refused::StillUsed {
-                    block: r.to as u32,
-                    by: i as u32,
-                    by_kind: lossy(h.kind(i)),
-                    field: r.path.clone(),
-                });
-            }
-        }
-        let refs: Vec<Vec<usize>> = now
-            .iter()
-            .map(|l| l.refs.iter().map(|r| r.at).collect())
-            .collect();
+        let old = self.all.len();
+        let (bytes, keep) = sweep(self.doc.bytes(), self.all)?;
+        let h = Header::parse(&bytes)?;
         let gone = |i: u32| keep[..i as usize].iter().filter(|k| !**k).count() as u32;
+        let new = (old..keep.len()).filter(|i| keep[*i]);
+        let added = new.map(|i| i as u32 - gone(i as u32));
+        let added = added.map(|i| (i, lossy(h.kind(i as usize))));
         let removed = (0..old).filter(|i| !keep[*i]);
         Ok(Changed {
-            added: added(&|i| i - gone(i)),
+            added: added.collect(),
             removed: removed.map(|i| (i as u32, lossy(self.h.kind(i)))).collect(),
             notes,
-            bytes: drop_blocks(&bytes, &h, &keep, &refs, &roots),
+            bytes,
         })
     }
 }

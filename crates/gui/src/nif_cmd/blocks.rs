@@ -298,7 +298,7 @@ pub(super) fn twice(name: &str) -> String {
 }
 
 /// The first block of a changed file that can't be read. There is none unless this code has a bug.
-fn unreadable(b: &[u8]) -> Result<Option<String>, String> {
+pub(super) fn unreadable(b: &[u8]) -> Result<Option<String>, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
     let bad = (0..h.sizes.len()).find_map(|i| Some((i, nif::schema::links(&h, b, i).err()?)));
     Ok(bad.map(|(i, e)| format!("block {i} of the changed file can't be read: {e}")))
@@ -306,7 +306,7 @@ fn unreadable(b: &[u8]) -> Result<Option<String>, String> {
 
 /// The errors that occur more often than in the source. Compared by text without its numbers, because blocks have other
 /// numbers now.
-fn more_errors(old: &[u8], new: &[u8]) -> Result<Vec<Finding>, String> {
+pub(super) fn more_errors(old: &[u8], new: &[u8]) -> Result<Vec<Finding>, String> {
     let errors = |b: &[u8]| {
         let m = read_model(b).map_err(|e| e.to_string())?;
         let mut f = read::findings(b, &m, &validate(&m, None));
