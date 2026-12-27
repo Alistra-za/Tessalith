@@ -165,6 +165,10 @@ pub fn scan_plugins(
         })
         .collect();
     st.cached = active.len() - work.len();
+    // The NIF winners are already the new ones: a kill during the reads must not leave the old record winners.
+    if !work.is_empty() {
+        store.unload_plugins()?;
+    }
     for (k, chunk) in work.chunks(CHUNK).enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(ScanError::Cancelled);

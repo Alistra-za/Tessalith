@@ -519,8 +519,13 @@ fn scan_body(
         }
     }
     // Commit point: only a run that got here makes its origins readable (the plugin pass below needs them enabled).
-    enable_run(store, &loose_ids, &enable_bsa_ids)?;
-    store.delete_unseen(&seen)?;
+    let committed = enable_run(store, &loose_ids, &enable_bsa_ids)
+        .and_then(|()| store.delete_unseen(&seen).map(drop));
+    if let Err(e) = committed {
+        // The NIF winners are new by now, so the old record winners go; the first error wins.
+        let _ = store.unload_plugins();
+        return Err(e);
+    }
     resolve_ms += lap(&mut t);
     report.phase_ms.push(("resolve", resolve_ms));
     report.phase_ms.push(("textures", textures_ms));
