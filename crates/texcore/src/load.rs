@@ -575,10 +575,11 @@ mod tests {
         bytes.set_position(0);
         let reader = image::ImageReader::with_format(bytes, image::ImageFormat::Tiff);
         // In a folder this run creates, so the path names nobody's file; nothing is deleted through it.
-        let dir = temp("gone-dir");
-        std::fs::create_dir(&dir.0).unwrap();
-        let got = decode(reader, &dir.0.join("gone.tif"), false, false);
-        std::fs::remove_dir(&dir.0).unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("texcore-load-{}-gone-dir", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let got = decode(reader, &dir.join("gone.tif"), false, false);
+        std::fs::remove_dir(&dir).unwrap();
         assert!(got.is_err(), "{:?}", got.map(|g| g.0.px));
     }
 }
