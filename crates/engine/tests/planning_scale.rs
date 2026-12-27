@@ -310,6 +310,7 @@ fn pack(
         &BTreeSet::new(),
         &FillPlan::default(),
         Path::new("out"),
+        &BTreeSet::new(),
     )
 }
 

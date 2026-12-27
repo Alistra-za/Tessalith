@@ -722,3 +722,24 @@ fn a_no_set_key_that_names_two_files_keeps_both_unwritten() {
     assert!(written(q.clone(), "stone/rock.tga").is_empty());
     assert!(!written(q, "stone/rock_n.png").is_empty(), "guard");
 }
+
+/// HF2: a set whose files are all out by `no_set` writes nothing, so its recipe holds no packed output's path.
+#[test]
+fn a_no_set_recipe_does_not_block_another_packed_path() {
+    let d = fixture();
+    // A kept DDS twin of the AO map: the key names both, and each gets a set of its own.
+    std::fs::write(d.path().join("in/stone/stone_ao.dds"), b"kept").unwrap();
+    let mut q = req(&d);
+    q.set_edits = vec![SetEdit::NoSet {
+        file: "stone/stone_ao".into(),
+    }];
+    let key = OutputKey::Packed {
+        set: "stone/stone".into(),
+        suffix: "rmaos".into(),
+    };
+    q.output_paths.insert(key, "stone/stone_rmaos.dds".into());
+    assert_eq!(
+        written(q, "stone/stone_roughness.png"),
+        ["stone/stone_rmaos.dds"]
+    );
+}

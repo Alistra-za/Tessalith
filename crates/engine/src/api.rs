@@ -4404,6 +4404,18 @@ impl Engine {
         // Note DY: helper alpha fills, decided before packing so a helper an alpha fill uses is not reported unused.
         let mut fills =
             crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
+        // Note HF9: a no-set file writes nothing, so it neither claims nor loses a path.
+        let no_set = crate::sets::no_set_paths(files, file_scopes.root.as_deref(), &req.set_edits);
+        // Note HH4: by set, so another set's recipe whose first source is a shared no-set helper still writes.
+        let all_no_set = |sets: &[TextureSet]| -> BTreeSet<String> {
+            (sets.iter())
+                .filter(|s| {
+                    !s.members.is_empty()
+                        && s.members.iter().all(|&i| no_set.contains(&files[i].path))
+                })
+                .map(|s| s.key.clone())
+                .collect()
+        };
         let mut packed = pack::plan::plan_packing(
             &ctx,
             &sets,
@@ -4418,6 +4430,7 @@ impl Engine {
             &flat_a,
             &fills,
             &req.output_root,
+            &all_no_set(&sets),
         );
         for (at, why) in std::mem::take(&mut packed.skipped_targets) {
             fills.skipped_targets.entry(at).or_default().extend(why);
@@ -4956,16 +4969,8 @@ impl Engine {
         let mut writers: BTreeMap<String, PathBuf> = BTreeMap::new();
         // Note FQ1: a packed or cube file refused below ends its other sources too; its first one has the refusal.
         let mut refused: Vec<ResolvedJob> = vec![];
-        // Note HF9: a no-set file writes nothing, so it neither claims nor loses a path.
-        let no_set = crate::sets::no_set_paths(files, file_scopes.root.as_deref(), &req.set_edits);
-        // Note HH4: by set, so another set's recipe whose first source is a shared no-set helper still writes.
-        let no_set_sets: BTreeSet<String> = sets
-            .iter()
-            .filter(|s| {
-                !s.members.is_empty() && s.members.iter().all(|&i| no_set.contains(&files[i].path))
-            })
-            .map(|s| s.key.clone())
-            .collect();
+        // Again: packing can take a generated map out of a set.
+        let no_set_sets = all_no_set(&sets);
         jobs.retain(|j: &ResolvedJob| {
             if scope.is_some()
                 || !matches!(j.status, JobStatus::Ready)

@@ -42,6 +42,7 @@ fn other_output(
     outputs: &[(PathBuf, PathBuf, bool)],
     me: usize,
     own: impl Fn(&Path) -> bool,
+    no_set_sets: &BTreeSet<String>,
 ) -> Option<PathBuf> {
     let fold = |p: &Path| slash(p).to_lowercase();
     let want = fold(output);
@@ -50,7 +51,7 @@ fn other_output(
             !matches!(
                 j.status,
                 JobStatus::PackingInput { .. } | JobStatus::Error { .. }
-            )
+            ) && !no_set_sets.contains(&j.set_key)
         })
         .find(|j| fold(&j.output) == want && !own(&j.input))
         .map(|j| j.input.clone())
@@ -1242,7 +1243,7 @@ pub(crate) fn has_fuzz_map(set: &TextureSet) -> bool {
 /// is flat (Note HC1). `output_root` turns set keys into the set ids a fuzz-map message names.
 #[allow(
     clippy::too_many_arguments,
-    reason = "pass 1's inputs, owned separately by the planner (context, sets, files, the jobs edited in place, failed and cancelled paths, skipped, packed_outputs, derive_heights, flat_b, flat_a, fills, output_root)"
+    reason = "pass 1's inputs, owned separately by the planner (context, sets, files, the jobs edited in place, failed and cancelled paths, skipped, packed_outputs, derive_heights, flat_b, flat_a, fills, output_root, no_set_sets)"
 )]
 pub fn plan_packing(
     ctx: &ResolveCtx,
@@ -1258,6 +1259,7 @@ pub fn plan_packing(
     flat_a: &BTreeSet<PathBuf>,
     fills: &crate::helper::plan::FillPlan,
     output_root: &Path,
+    no_set_sets: &BTreeSet<String>,
 ) -> PackPlan {
     let (pa, pinfo) = placeholder();
     let mut out = PackPlan {
@@ -1518,9 +1520,10 @@ pub fn plan_packing(
             if let Some(p) = packed_outputs.get(&key) {
                 vin.output.clone_from(p);
             }
-            let writes = !sources
-                .iter()
-                .any(|p| failed.contains(p) || cancelled.contains(p))
+            let writes = !no_set_sets.contains(&set.key)
+                && !sources
+                    .iter()
+                    .any(|p| failed.contains(p) || cancelled.contains(p))
                 && pass1_profile(ctx, set, &vin, recipe.kind, &pa, &pinfo)
                     .packing
                     .enabled
@@ -1570,11 +1573,12 @@ pub fn plan_packing(
             // step 5's duplicate check ran on the files, so it is checked against every other output now. Two
             // jobs on one path would both write it (the last rename wins) and append two manifest records.
             let pre = prepacked_member(ctx, set, files, jobs, recipe.kind);
-            if explicit {
+            if explicit && !no_set_sets.contains(&set.key) {
                 let own = |input: &Path| {
                     sources.iter().any(|s| s == input) || pre.is_some_and(|f| f.path == input)
                 };
-                if let Some(other) = other_output(&vin.output, jobs, &outputs, me, own) {
+                let none = no_set_sets;
+                if let Some(other) = other_output(&vin.output, jobs, &outputs, me, own, none) {
                     report.status = RecipeStatus::Failed;
                     report.reason = Some(format!(
                         "output path {} is also written by {}",
