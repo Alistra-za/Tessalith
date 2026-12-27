@@ -852,6 +852,16 @@ fn cube_dds(size: u32, mips: u32, format: u32, misc: u32, array: u32, data: &[u8
     h
 }
 
+/// The slices the shader sees through the view of an array texture.
+fn slices(t: &render3d::textures::Texture) -> u32 {
+    let mut d = Default::default();
+    // SAFETY: the view is live and `d` is a plain out-struct; an array view fills `Texture2DArray`.
+    unsafe {
+        t.srv.GetDesc(&mut d);
+        d.Anonymous.Texture2DArray.ArraySize
+    }
+}
+
 /// The game's height pyramids (t24) are one array of slices, and a draw picks its slice.
 #[test]
 fn a_captured_array_texture_loads_as_an_array() {
@@ -860,10 +870,13 @@ fn a_captured_array_texture_loads_as_an_array() {
     let gpu = render3d::device::Gpu::new().unwrap();
     // R8G8, 4x4, two slices.
     let file = cube_dds(4, 1, 49, 0, 2, &[7u8; 2 * 32]);
-    assert_eq!(
-        load_dds_array(&gpu, &file).unwrap().kind,
-        SrvKind::Tex2DArray
-    );
+    let array = load_dds_array(&gpu, &file).unwrap();
+    assert_eq!(array.kind, SrvKind::Tex2DArray);
+    assert_eq!(slices(&array), 2, "a draw can pick slice 1");
+    // 6 slices are an array too, not a cube, also when they are not square (the game's are 192x128).
+    let mut six = cube_dds(4, 1, 49, 0, 6, &[7u8; 6 * 16]);
+    six[12..16].copy_from_slice(&2u32.to_le_bytes());
+    assert_eq!(slices(&load_dds_array(&gpu, &six).unwrap()), 6);
     assert_eq!(load_dds(&gpu, &file).unwrap().kind, SrvKind::Tex2D);
     assert!(
         load_dds_array(&gpu, &file[..file.len() - 1]).is_err(),

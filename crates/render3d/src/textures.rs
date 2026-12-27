@@ -780,7 +780,11 @@ fn load_layers(gpu: &Gpu, bytes: &[u8], linear: bool, array: bool) -> Result<Tex
             },
         })
         .collect();
-    let desc = tex_desc(f.width, f.height, mips as u32, faces as u32, format);
+    let mut desc = tex_desc(f.width, f.height, mips as u32, faces as u32, format);
+    if array {
+        // `tex_desc` takes 6 layers for a cube map.
+        desc.MiscFlags = 0;
+    }
     let t = create_texture(gpu, &desc, &init)?;
     let (view, kind) = if f.is_cubemap {
         (view_cube(format, mips as u32), SrvKind::Cube)

@@ -623,7 +623,7 @@ fn extraction_matches_capture() {
         let sdc_regs: BTreeSet<u32> = sdc.slots.iter().map(|s| s.0).collect();
         let _ = writeln!(
             t,
-            "textures: capture-only {:?} sdc-only {:?} (engine t11/t14 not compared)",
+            "textures: capture-only {:?} sdc-only {:?} (engine t11/t14/t24 not compared)",
             cap_regs.difference(&sdc_regs).collect::<Vec<_>>(),
             sdc_regs.difference(&cap_regs).collect::<Vec<_>>()
         );
