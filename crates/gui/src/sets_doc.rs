@@ -4029,13 +4029,20 @@ impl SetsDoc {
     }
 }
 
+/// The quoted key `"a.b"` of `t` where a reader takes it: PX16 reads that spelling for a PGPatcher setting only, so a
+/// `skin` or CS block field written so is some other key.
+fn quoted_setting<'a>(t: &'a dyn TableLike, path: &str) -> Option<&'a Item> {
+    let setting = path.contains('.') && crate::pgp::schema::spec(path).is_some();
+    setting.then(|| t.get(path)).flatten()
+}
+
 /// Write `v` at dotted `path` under `t` (sub-tables as dotted keys), or remove it with `None` (and any sub-table it
 /// leaves empty). True when something changed.
 fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
     let parts: Vec<&str> = path.split('.').collect();
     let (last, dirs) = parts.split_last().expect("one part at least");
-    // PX16 reads a quoted `"a.b"` as the setting, so that key is the one written; a table `a` that says `b` goes.
-    let quoted = !dirs.is_empty() && t.contains_key(path);
+    // A quoted setting is the one written; a table `a` that says `b` goes.
+    let quoted = quoted_setting(t, path).is_some();
     match v {
         Some(json_v) => {
             let Some(v) = json_to_toml(&json_v) else {

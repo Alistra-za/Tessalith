@@ -1489,3 +1489,31 @@ fn a_quoted_dotted_key_is_reset_and_edited() {
     assert!(!settings.contains_key(KEY), "{}", s.text());
     assert_eq!(settings["glint.density_randomization"], json!(2));
 }
+
+/// PX16 reads a quoted dotted key only for a PGPatcher setting: skin and CS block fields are read nested.
+#[test]
+fn a_quoted_key_no_reader_takes_is_left_alone() {
+    use sdc_gui::model::cs_pbr::Kind;
+    let text = "[[sets]]\nid = \"a\"\n\"skin.Roughness\" = 0.2\nskin.Roughness = 0.5\n\n\
+                [sets.cs_txst]\n\"glintParameters.enabled\" = false # mine\nglintParameters = { enabled = false }\n";
+    let (d, mut s) = doc(Some(text));
+    s.set_value("a", "skin.Roughness", Some(json!(0.7)));
+    s.set_cs_value(
+        "a",
+        Kind::Txst,
+        "glintParameters.enabled",
+        Some(json!(true)),
+    );
+    s.save(false).unwrap();
+    let again = SetsDoc::open(d.path());
+    let e = again.entries()[0].clone();
+    assert_eq!(e.skin["Roughness"], json!(0.7), "{}", again.text());
+    let glint = &e.cs_txst.unwrap().values["glintParameters.enabled"];
+    assert_eq!(*glint, json!(true), "{}", again.text());
+    for kept in [
+        "\"skin.Roughness\" = 0.2",
+        "\"glintParameters.enabled\" = false # mine",
+    ] {
+        assert!(again.text().contains(kept), "{}", again.text());
+    }
+}
