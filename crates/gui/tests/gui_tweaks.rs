@@ -676,6 +676,17 @@ fn the_delete_warning_follows_a_typed_match_path() {
     m.set_section_value(0, "match1", None);
     m.set_section_value(0, "path_contains", Some(json!("wrstone")));
     assert!(hit(&m));
+    // The entry's own `path_contains`, against each kind of section match.
+    m.set_json_value(ROCK_SET, "match1", None);
+    m.set_json_value(ROCK_SET, "path_contains", Some(json!("wrstone")));
+    idle_long(&mut m);
+    m.set_section_value(0, "path_contains", Some(json!("architecture\\wrstone")));
+    assert!(hit(&m), "the section's text holds the entry's");
+    m.set_section_value(0, "path_contains", None);
+    m.set_section_value(0, "match1", Some(json!("architecture\\wrstone01")));
+    assert!(hit(&m), "the section's path holds the entry's text");
+    m.set_section_value(0, "match1", Some(json!("architecture\\other")));
+    assert!(!hit(&m));
 }
 
 /// Note SI: a section's match drops a typed leading separator; one that names no path is left out of the file, named in

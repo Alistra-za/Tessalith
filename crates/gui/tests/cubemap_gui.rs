@@ -1310,3 +1310,39 @@ fn unticking_an_own_mirror_drops_the_key() {
         assert_eq!(file_value(&h, "cubemap.mirror"), want);
     }
 }
+
+/// A cube whose `[subtypes.cubemap]` sets `line`.
+fn inheriting(d: &std::path::Path, line: &str) -> Harness<'static, AppModel> {
+    std::fs::create_dir_all(d.join("textures")).unwrap();
+    let toml = format!("[subtypes.cubemap]\n{line}\n");
+    std::fs::write(d.join("textures/sdc.toml"), toml).unwrap();
+    section(d, CUBE)
+}
+
+/// Note SI2: a face put back to 0 over an inherited turn writes the array.
+#[test]
+fn an_inherited_face_turn_can_be_undone_in_the_section() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = inheriting(d.path(), "cubemap.face_rotate = [90, 0, 0, 0, 0, 0]");
+    h.get_by_role_and_label(Role::ComboBox, "Cubemap +X rotation")
+        .click();
+    h.run();
+    h.query_all_by_label("0\u{b0}").last().unwrap().click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(
+        file_value(&h, "cubemap.face_rotate"),
+        Some(serde_json::json!([0, 0, 0, 0, 0, 0]))
+    );
+}
+
+/// Note SI2: no value of the clamp means off, so an inherited one is not offered to be unticked.
+#[test]
+fn an_inherited_highlight_clamp_cannot_be_unticked() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let h = inheriting(d.path(), "cubemap.highlight_clamp = 4.0");
+    let tick = h.get_by_role_and_label(Role::CheckBox, "Cubemap highlight clamp");
+    assert!(tick.accesskit_node().is_disabled());
+}

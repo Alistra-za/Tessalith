@@ -497,6 +497,7 @@ fn toggled(f: &FieldView, on: bool) -> Option<Value> {
 
 /// One compact row per face: rotation and flip. Both fields are whole arrays, so a pick rewrites the array, and an
 /// array back at its default drops the own key, or is written over an inherited one.
+// shortcut: as `toggled`, so a default picked over an own array brings an inherited one back; a second pick writes it.
 fn faces(
     ui: &mut egui::Ui,
     cx: &Cx,
