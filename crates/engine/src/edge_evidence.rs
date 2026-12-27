@@ -26,15 +26,26 @@ pub fn qualifies(job: &ResolvedJob) -> bool {
         && job.cube.is_none()
 }
 
-/// The scan key of an output (N2): the game path of its final output path, from the last `textures` folder in it (as
-/// `discover::game_path` reads a path with no root below it), with the `.dds` extension, folded per Note BF. Read from
-/// the output alone, so an output path the GUI chose under the export folder, or one outside the plan's output root,
-/// keys the same in the engine and in the GUI's request filter.
-// shortcut: a `textures` folder nested inside the game path keys from the inner one; read the export root if that
-// layout shows up.
+/// The scan key of an output (N2): the game path of its final output path, with the `.dds` extension, folded per Note
+/// BF. Read from the output's path and the job's game path, so an output path the GUI chose under the export folder, or
+/// one outside the plan's output root, keys the same in the engine and in the GUI's request filter. Of several
+/// `textures` folders it starts at the one the job's game path starts at (Note SD5), counted from the file up, so a
+/// `textures` folder above the export folder is never counted; a path with fewer of them keys from its last.
 pub fn edge_key(job: &ResolvedJob) -> Option<String> {
-    let name = Path::new(job.output.file_name()?);
-    let mut key = crate::discover::game_path(&job.output, name);
+    let textures = |c: &str| c.eq_ignore_ascii_case("textures");
+    let nested = job.game_path.split('/').filter(|c| textures(c)).count();
+    let start = (job.output.components().rev())
+        .enumerate()
+        .filter(|(_, c)| c.as_os_str().to_str().is_some_and(textures))
+        .nth(nested.saturating_sub(1));
+    let mut key = match start {
+        Some((from_end, _)) => {
+            let skip = job.output.components().count() - from_end - 1;
+            let tail: std::path::PathBuf = job.output.components().skip(skip).collect();
+            tail.to_str()?.replace('\\', "/").to_ascii_lowercase()
+        }
+        None => crate::discover::game_path(&job.output, Path::new(job.output.file_name()?)),
+    };
     if !key.ends_with(".dds") {
         key = Path::new(&key).with_extension("dds").to_str()?.to_string();
     }
@@ -68,6 +79,34 @@ mod tests {
             }),
             ..ResolvedJob::ready_job(game, out, game, "", profile)
         }
+    }
+
+    /// L222: with two `textures` folders, the key starts at the one the path in the game starts at.
+    #[test]
+    fn a_nested_textures_folder_keys_as_the_path_in_the_game_does() {
+        let key = |game: &str, out: &str| {
+            edge_key(&job(game, out, Subtype::Diffuse, MipEdge::Auto, false)).unwrap()
+        };
+        assert_eq!(
+            key(
+                "textures/mod/textures/a/wall.png",
+                "out/Textures/mod/Textures/a/wall.dds"
+            ),
+            "textures/mod/textures/a/wall.dds"
+        );
+        // A `textures` folder above the export folder is not counted.
+        assert_eq!(
+            key("textures/a/wall.png", "x/textures/out/textures/a/wall.dds"),
+            "textures/a/wall.dds"
+        );
+        // An output path the user chose with fewer of them keys from its last.
+        assert_eq!(
+            key(
+                "textures/mod/textures/a/wall.png",
+                "out/textures/b/wall.dds"
+            ),
+            "textures/b/wall.dds"
+        );
     }
 
     #[test]
