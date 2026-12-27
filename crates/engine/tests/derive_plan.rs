@@ -2464,9 +2464,9 @@ fn a_shared_landscape_height_is_looked_up_not_walked() {
             .collect();
     };
     visits::reset();
-    let mut cs = request(&inputs, &d.path().join("plain"), Target::Vanilla);
-    lend(&mut cs, None);
-    plan(cs);
+    let mut plain = request(&inputs, &d.path().join("plain"), Target::Vanilla);
+    lend(&mut plain, None);
+    plan(plain);
     assert_eq!(visits::get(Row::HeightLookups), 0, "no derive");
     visits::reset();
     let (p, _) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), lend);

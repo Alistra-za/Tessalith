@@ -838,7 +838,13 @@ fn a_refused_packed_or_cube_file_ends_every_source() {
     for n in packed.into_iter().chain(faces.iter().map(String::as_str)) {
         assert_eq!(ends(&ev, n).len(), 1, "{n}: {:#?}\n{s:#?}", ends(&ev, n));
     }
-    assert_eq!(s.failed, 2, "{s:#?}");
+    // Two DDS inputs, one more packed source and five more faces, all intentional beside the two failures.
+    assert_eq!(
+        (s.failed, s.skipped, s.skipped_intentional),
+        (2, 8, 8),
+        "{s:#?}"
+    );
+    assert_eq!(s.exit_code(), 1, "{s:#?}");
 }
 
 /// HC1: a finished `_rmaos` joined with a loose specular is kept whatever `packing.prefer` says (the default is
