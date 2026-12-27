@@ -944,6 +944,9 @@ fn format_of(m: &AppModel, k: &str) -> Format {
 fn a_picked_bc7_is_stored_and_kept_wherever_it_is_picked() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_normals(d.path(), Shader::Pbr, false);
+    // BC5 by default wherever the fixture's files lie.
+    m.set_shader(LENDER, Some(Shader::AdvancedSkin));
+    idle_long(&mut m);
     let reopen = |m: &mut AppModel| {
         m.save().unwrap();
         m.reload_documents();
@@ -1001,4 +1004,161 @@ fn a_picked_bc7_is_stored_and_kept_wherever_it_is_picked() {
     assert!(std::fs::read_to_string(&toml)
         .unwrap()
         .contains("[subtypes.pbr_normal]\nformat = \"bc7\""));
+}
+
+/// An Advanced Skin lender, whose normals are BC5 by default at any path.
+fn skin_normals(dir: &Path) -> AppModel {
+    let mut m = two_normals(dir, Shader::AdvancedSkin, false);
+    m.set_shader(LENDER, Some(Shader::AdvancedSkin));
+    idle_long(&mut m);
+    // `two_normals` chose BC5; the default is what is under test.
+    for k in [N, SECOND] {
+        m.clear_field(k, "format");
+        idle_long(&mut m);
+    }
+    assert_eq!(format_of(&m, N), Format::Bc5);
+    assert_eq!(file(&m, N, "format"), None);
+    m
+}
+
+/// Note SG (review I1): clicking the BC5 a Format list already shows, automatic here, stores it, so a later reader that
+/// takes blue as stored does not turn it back to BC7; undo and "Use the default" drop it.
+#[test]
+fn clicking_the_shown_format_stores_it() {
+    let shown = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        let short = format_option("BC5", Format::Bc5);
+        let long = bc5_label();
+        match h.query_by_label(&long) {
+            Some(n) => n.click(),
+            None => h.get_by_label(&short).click(),
+        }
+        h.run();
+        idle_long(h.state_mut());
+    };
+
+    // The texture panel.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_normals(d.path());
+    m.select_item(N);
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    crate::bc6h_colour_gui::open_format(&mut h);
+    shown(&mut h);
+    let m = h.state_mut();
+    assert_eq!(file(m, N, "format"), Some(json!("bc5")), "panel");
+    m.undo();
+    idle_long(m);
+    assert_eq!(file(m, N, "format"), None, "undone");
+    m.redo();
+    idle_long(m);
+    m.set_shader(LENDER, Some(Shader::Default));
+    idle_long(m);
+    m.save().unwrap();
+    m.reload_documents();
+    idle_long(m);
+    assert_eq!(format_of(m, N), Format::Bc5, "kept after a later change");
+    m.use_default(&["files".into(), N.into(), "format".into()]);
+    idle_long(m);
+    assert_eq!(file(m, N, "format"), None);
+    assert_eq!(format_of(m, N), Format::Bc7);
+
+    // The set card.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_normals(d.path());
+    let set = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with(LENDER))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&set);
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    h.query_all_by_role(Role::ComboBox)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.ends_with(" format") && l.contains("ormal"))
+        })
+        .expect("the card's Format combo")
+        .click();
+    h.run();
+    shown(&mut h);
+    assert_eq!(file(h.state(), N, "format"), Some(json!("bc5")), "card");
+
+    // Bulk.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_normals(d.path());
+    m.click_item(N, false, false);
+    m.click_item(SECOND, true, false);
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    crate::bc6h_colour_gui::open_format(&mut h);
+    // A bulk option also says how many textures it reaches.
+    h.get_all_by_label_contains("of 2)")
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("BC5"))
+        })
+        .expect("the bulk BC5 entry")
+        .click();
+    h.run();
+    idle_long(h.state_mut());
+    for k in [N, SECOND] {
+        assert_eq!(file(h.state(), k, "format"), Some(json!("bc5")), "bulk {k}");
+    }
+
+    // The Presets editor, over an inherited value.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = preset_editor(d.path());
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    h.get_by_label(&format_option("BC5", Format::Bc5)).click();
+    h.run();
+    let pm = h.state_mut().presets_model();
+    assert_eq!(pm.field(Subtype::PbrNormal, "format"), Some(json!("bc5")));
+}
+
+/// The Presets editor on a copy of `cs-quality`, with the PBR normal type open.
+fn preset_editor(dir: &Path) -> egui_kittest::Harness<'static, AppModel> {
+    std::fs::write(
+        dir.join("mine.toml"),
+        "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(Default::default());
+    m.user_presets = Some(dir.to_owned());
+    m.open_presets();
+    m.presets_model().select("mine");
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    h.run();
+    let header = format!(
+        "PBR normal — {}",
+        format_label(Format::Bc5, ColorTag::Unorm)
+    );
+    h.get_by_label(&header).click();
+    h.run();
+    h
+}
+
+/// Note SG (review I2): under the BC5 the Presets editor shows, its Effort row is BC5's: it writes the BC4/BC5 search
+/// radius, and its reset removes it.
+#[test]
+fn the_presets_editor_effort_row_follows_the_shown_bc5() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = preset_editor(d.path());
+    let stored = |h: &mut egui_kittest::Harness<'static, AppModel>, f: &str| {
+        h.state_mut().presets_model().field(Subtype::PbrNormal, f)
+    };
+    h.get_by_role_and_label(Role::ComboBox, "Effort").click();
+    h.run();
+    h.get_by_label("Max").click();
+    h.run();
+    assert_eq!(
+        stored(&mut h, "encoder.bc45_search_radius"),
+        Some(json!("max"))
+    );
+    assert_eq!(stored(&mut h, "encoder.effort"), None);
+    h.get_by_label("Reset Effort, PBR normal").click();
+    h.run();
+    assert_eq!(stored(&mut h, "encoder.bc45_search_radius"), None);
 }
