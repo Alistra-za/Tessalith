@@ -1213,15 +1213,33 @@ pub(crate) fn slot_no(name: &str) -> Option<u8> {
     name.strip_prefix("slot")?.parse().ok()
 }
 
-/// The keys of `t` that name slot `n` (`slot_no`), in the order they are read, so the last one counts.
-fn slot_keys(t: &dyn TableLike, n: u8) -> Vec<String> {
-    let of_n = t.iter().filter(|(k, _)| slot_no(k) == Some(n));
+/// The keys of `t` under which `read` takes a value for slot `n` (`slot_no`), in reading order: the last one counts. A
+/// line it can't read is the user's, and no write of a slot changes it.
+fn slot_keys(t: &dyn TableLike, n: u8, read: fn(&Item) -> bool) -> Vec<String> {
+    let of_n = (t.iter()).filter(|(k, v)| slot_no(k) == Some(n) && read(v));
     of_n.map(|(k, _)| k.to_string()).collect()
 }
 
-/// The key to write slot `n` under: the user's own spelling of it where there is one.
-fn slot_key(t: &dyn TableLike, n: u8) -> String {
-    slot_keys(t, n).pop().unwrap_or_else(|| format!("slot{n}"))
+/// The key to write slot `n` under: the last spelling `read` takes, else one no line holds (`slot2`, `slot02`, ...).
+fn slot_key(t: &dyn TableLike, n: u8, read: fn(&Item) -> bool) -> String {
+    let mut name = n.to_string();
+    slot_keys(t, n, read).pop().unwrap_or_else(|| loop {
+        let key = format!("slot{name}");
+        if !t.contains_key(&key) {
+            break key;
+        }
+        name.insert(0, '0');
+    })
+}
+
+/// What the reader of `borrow` takes.
+fn borrow_line(v: &Item) -> bool {
+    v.as_str().is_some()
+}
+
+/// What the reader of `slot_links` takes.
+fn link_of(v: &Item) -> bool {
+    SlotRef::of_item(v).is_some()
 }
 
 /// The entries an export reads: the first of each id, as ids compare.
@@ -3101,16 +3119,16 @@ impl SetsDoc {
         // Each table by itself, never found again by its id: two entries can have one id (`HELM` and `helm`).
         for t in tables.into_iter().flat_map(ArrayOfTables::iter_mut) {
             let Some(e) = entry_of(t) else { continue };
-            let mut write = |sub: &str, slot: u8, v: Value| {
+            let mut write = |sub: &str, slot: u8, v: Value, read: fn(&Item) -> bool| {
                 if let Some(b) = t.get_mut(sub).and_then(Item::as_table_like_mut) {
-                    let key = slot_key(b, slot);
+                    let key = slot_key(b, slot, read);
                     set_value(b, &key, v);
                     changed = true;
                 }
             };
             for (slot, src) in &e.borrow {
                 if let Some(to) = map.get(&fold_id(src)) {
-                    write("borrow", *slot, Value::from(*to));
+                    write("borrow", *slot, Value::from(*to), borrow_line);
                 }
             }
             for (slot, link) in &e.slot_links {
@@ -3122,7 +3140,7 @@ impl SetsDoc {
                         set: to.to_string(),
                         family: *family,
                     };
-                    write("slot_links", *slot, link_line(&source, &link.path));
+                    write("slot_links", *slot, link_line(&source, &link.path), link_of);
                 }
             }
         }
@@ -3493,11 +3511,11 @@ impl SetsDoc {
         };
         match from {
             Some(f) => {
-                let key = slot_key(b, slot);
+                let key = slot_key(b, slot, borrow_line);
                 set_value(b, &key, Value::from(f));
             }
             None => {
-                for key in slot_keys(b, slot) {
+                for key in slot_keys(b, slot, borrow_line) {
                     b.remove(&key);
                 }
             }
@@ -3543,14 +3561,14 @@ impl SetsDoc {
                 let Some(b) = sub_table(t, "slot_links", || Item::Table(Table::new())) else {
                     return;
                 };
-                let key = slot_key(b, slot);
+                let key = slot_key(b, slot, link_of);
                 set_value(b, &key, link_line(source, path));
             }
             None => {
                 let Some(b) = t.get_mut("slot_links").and_then(Item::as_table_like_mut) else {
                     return;
                 };
-                let keys = slot_keys(b, slot);
+                let keys = slot_keys(b, slot, link_of);
                 if keys.is_empty() {
                     return;
                 }

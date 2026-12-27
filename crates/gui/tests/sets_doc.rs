@@ -1536,3 +1536,54 @@ fn a_write_replaces_no_table_under_either_spelling() {
     );
     assert_eq!(s.entries()[0].settings[KEY], json!(7), "{}", s.text());
 }
+
+/// A borrow or link line that can't be read is the user's: a rename and a borrow edit go by the last one that can.
+#[test]
+fn an_unreadable_slot_line_survives_a_rename_and_a_borrow_edit() {
+    let line = "{ set = \"a/iron\", pack = \"rmaos\", path = \"p\" }";
+    for (good, bad) in [("slot2", "slot02"), ("slot02", "slot2")] {
+        for swap in [false, true] {
+            let pair = |value: &str| {
+                let (g, b) = (
+                    format!("{good} = {value}"),
+                    format!("{bad} = {{ draft = \"keep\" }}"),
+                );
+                if swap {
+                    format!("{{ {b}, {g} }}")
+                } else {
+                    format!("{{ {g}, {b} }}")
+                }
+            };
+            let text = format!(
+                "[[sets]]\nid = \"x\"\nborrow = {}\nslot_links = {}\n",
+                pair("\"a/iron\""),
+                pair(line)
+            );
+            let (_d, mut s) = doc(Some(&text));
+            s.rename_set("a/iron", "a/steel");
+            let e = s.entries()[0].clone();
+            assert_eq!(e.borrow[&2], "a/steel", "{}", s.text());
+            assert!(
+                format!("{:?}", e.slot_links[&2].source).contains("a/steel"),
+                "{}",
+                s.text()
+            );
+            s.set_borrow("x", 2, None);
+            assert!(s.entries()[0].borrow.is_empty(), "{}", s.text());
+            assert_eq!(
+                s.text().matches("draft = \"keep\"").count(),
+                2,
+                "{}",
+                s.text()
+            );
+            s.set_borrow("x", 2, Some("a/tin"));
+            assert_eq!(s.entries()[0].borrow[&2], "a/tin", "{}", s.text());
+            assert_eq!(
+                s.text().matches("draft = \"keep\"").count(),
+                2,
+                "{}",
+                s.text()
+            );
+        }
+    }
+}
