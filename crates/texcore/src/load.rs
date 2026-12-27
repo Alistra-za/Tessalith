@@ -297,18 +297,20 @@ fn unassociate(px: &mut [[f32; 4]], max: Option<f32>) -> bool {
     soft
 }
 
-/// `c / a` of two sample codes, at most 1: the smallest `f32` not below the exact ratio, so that a value that lands
-/// exactly half way between two output codes still rounds up.
-fn code_ratio(c: f32, a: f32) -> f32 {
+/// `c / a` of two sample codes (whole numbers up to 65535): the nearest `f32`, moved by one where its 8-bit code
+/// would not be the exact ratio's, halves up. At most 1: a straight integer sample has nothing above white.
+#[doc(hidden)]
+pub fn code_ratio(c: f32, a: f32) -> f32 {
     if c >= a {
         return 1.0;
     }
-    let exact = f64::from(c) / f64::from(a);
-    let near = exact as f32;
-    if f64::from(near) < exact {
-        near.next_up()
-    } else {
-        near
+    let near = c / a;
+    let exact = (510 * c as u32 + a as u32) / (2 * a as u32);
+    // `engine::analyse::code8`, which the quantiser writes with.
+    match ((near * 255.0).round() as u32).cmp(&exact) {
+        std::cmp::Ordering::Less => near.next_up(),
+        std::cmp::Ordering::Equal => near,
+        std::cmp::Ordering::Greater => near.next_down(),
     }
 }
 

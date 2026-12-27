@@ -449,12 +449,21 @@ fn a_half_code_of_an_associated_tiff_rounds_up() {
     let root = d.path().join("in");
     std::fs::create_dir_all(root.join("textures/a")).unwrap();
     let eight = [5u8, 5, 5, 34].repeat(16);
-    let sixteen: Vec<u8> = [89u16, 89, 89, 534]
-        .repeat(16)
-        .into_iter()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    for (name, bits, px) in [("eight.tif", 8, &eight), ("sixteen.tif", 16, &sixteen)] {
+    let codes = |texel: [u16; 4]| -> Vec<u8> {
+        texel
+            .repeat(16)
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    let sixteen = codes([89, 89, 89, 534]);
+    // 251.49998 of 255: below the half, and close enough that one `f32` too high writes 252.
+    let below = codes([22060, 22060, 22060, 22367]);
+    for (name, bits, px) in [
+        ("eight.tif", 8, &eight),
+        ("sixteen.tif", 16, &sixteen),
+        ("below.tif", 16, &below),
+    ] {
         std::fs::write(
             root.join("textures/a").join(name),
             tiff_bits(4, 4, 4, bits, Some(1), None, px),
@@ -473,8 +482,12 @@ fn a_half_code_of_an_associated_tiff_rounds_up() {
     .to_vec();
     let plan = plan_req(req);
     let outputs: Vec<_> = plan.jobs.iter().map(|j| j.output.clone()).collect();
-    assert_eq!(export(plan).converted, 2);
-    for (name, want) in [("eight.dds", 38.0), ("sixteen.dds", 43.0)] {
+    assert_eq!(export(plan).converted, 3);
+    for (name, want) in [
+        ("eight.dds", 38.0),
+        ("sixteen.dds", 43.0),
+        ("below.dds", 251.0),
+    ] {
         let out = outputs.iter().find(|o| o.ends_with(name)).unwrap();
         let (img, _) = engine::load::load_image(out).unwrap();
         assert_eq!((img.px[0][0] * 255.0).round(), want, "{name}");
@@ -581,4 +594,40 @@ fn a_cube_warns_for_the_face_pixels_it_uses() {
         let files: Vec<_> = owned.iter().map(|(n, i)| (n.as_str(), i.clone())).collect();
         assert_eq!(warned(&files, "rgbg"), want, "{varying:?}");
     }
+}
+
+/// R1: the 8-bit code of every ratio is the exact one, halves up, on both sides of every rounding boundary of every
+/// 16-bit alpha, and for every pair of 8-bit codes. Colour above alpha is white.
+#[test]
+fn every_associated_ratio_rounds_as_exact_arithmetic_does() {
+    let wrong = |c: u32, a: u32| {
+        let got = engine::analyse::code8(engine::load::code_ratio(c as f32, a as f32));
+        u64::from(u32::from(got) != ((510 * c + a) / (2 * a)).min(255))
+    };
+    let sweep = |first: u32| {
+        let mut n = 0;
+        for a in (first..=65535).step_by(8) {
+            let mut next = 0;
+            // The boundary above code `k` lies at `(2k + 1) a / 510`.
+            for k in 0..255 {
+                let at = (2 * k + 1) * a;
+                let below = at / 510 - u32::from(at % 510 == 0 && at >= 510);
+                for c in below.max(next)..=(at / 510 + 1).min(a) {
+                    n += wrong(c, a);
+                }
+                next = at / 510 + 2;
+            }
+        }
+        n
+    };
+    let mut mismatches: u64 = std::thread::scope(|s| {
+        let threads: Vec<_> = (1..=8).map(|first| s.spawn(move || sweep(first))).collect();
+        threads.into_iter().map(|t| t.join().unwrap()).sum()
+    });
+    for a in 1..=255 {
+        for c in 0..=255 {
+            mismatches += wrong(c, a);
+        }
+    }
+    assert_eq!(mismatches, 0);
 }
