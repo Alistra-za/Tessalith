@@ -546,6 +546,7 @@ fn files_append_at_end(text: &str) -> bool {
 thread_local! {
     pub(crate) static SKIPPED_IDS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Comments are placed by the text written and parsed, the reference of the comparison test.
+    static INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TEXT_PATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static KEYS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1561,6 +1562,8 @@ impl ProjectDoc {
             n.remove(key);
         }
         if let Some((places, next)) = places.as_ref().zip(next) {
+            #[cfg(test)]
+            INDEXED.set(INDEXED.get() + 1);
             if places.put(&mut self.f.doc, next, &comments).is_none() {
                 comments.push_str(self.f.doc.trailing().as_str().unwrap_or_default());
                 self.f.doc.set_trailing(comments);
@@ -3724,12 +3727,14 @@ mod tests {
                 .wrapping_add(1_442_695_040_888_963_407);
             (seed >> 33) as usize % n
         };
-        let (mut ran, mut reordered) = (0, 0);
+        let (mut ran, mut reordered, mut indexed) = (0, 0, 0);
         while ran < 2_500 {
             let text = some_document(&mut pick);
             let Some(mut fast) = ProjectDoc::from_snapshot(&text) else {
                 continue;
             };
+            // A file as read is placed by its positions; else no hand-written one would be.
+            assert!(Places::of(fast.f.doc.as_table()).is_some(), "{text}");
             ran += 1;
             let held = ran % 2 == 0;
             if held {
@@ -3744,7 +3749,9 @@ mod tests {
                 TEXT_PATH.set(true);
                 some_edit(&mut slow, step);
                 TEXT_PATH.set(false);
+                let placed = INDEXED.get();
                 done.push(some_edit(&mut fast, step));
+                indexed += INDEXED.get() - placed;
                 let after = fast.text();
                 let context = format!("held {held}, {done:?} on\n{text}");
                 let slow = slow.text();
@@ -3761,8 +3768,8 @@ mod tests {
             }
         }
         // Else the comparison has stopped comparing.
-        assert!(reordered < 100, "{reordered}");
-        eprintln!("REORDERED {reordered}");
+        assert!(reordered < 100 && indexed > 500, "{reordered} {indexed}");
+        eprintln!("REORDERED {reordered} INDEXED {indexed}");
     }
 
     /// A document can turn into one the engine refuses with no `check` since. Catches a Save, or an Overwrite, that trusts the

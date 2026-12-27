@@ -885,7 +885,7 @@ fn a_reset_of_interleaved_tables_reads_the_file_no_more_often() {
 /// built again for each listed or dotted `mips` setting.
 #[test]
 fn a_reset_beside_unusable_text_walks_the_document_no_more_often() {
-    let visits = |n: usize| {
+    let reads = |n: usize| {
         let d = tempfile::tempdir().unwrap();
         let names: Vec<String> = (0..n).map(|i| format!("t{i}.png")).collect();
         let entry = |f: &String| {
@@ -894,15 +894,17 @@ fn a_reset_beside_unusable_text_walks_the_document_no_more_often() {
         let text: String = names.iter().map(entry).collect();
         let files: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut m = flat_fixture(d.path(), &files, &text);
-        let before = place_visits();
+        let before = (config_parses(), place_visits());
         m.reset_all_settings(&names);
-        let visits = place_visits() - before;
+        let reads = (config_parses() - before.0, place_visits() - before.1);
         let left = m.project.as_ref().unwrap().text();
         assert!(!left.contains("levels"), "{left}");
         assert_eq!(left.matches("bc9").count(), n, "{left}");
         assert_eq!(left.matches('#').count(), n, "{left}");
-        visits
+        reads
     };
-    let (few, many) = (visits(100), visits(200));
-    assert!(many <= 2 * few + 10, "{few} {many}");
+    let (few, many) = (reads(100), reads(200));
+    eprintln!("READS {few:?} {many:?}");
+    assert_eq!(few.0, many.0, "parses");
+    assert!(many.1 <= 2 * few.1 + 10, "{few:?} {many:?}");
 }
