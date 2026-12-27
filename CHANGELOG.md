@@ -12,12 +12,16 @@
 - Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
 - Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
 - Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: the mod scan missed a mod or plugin whose name has a curly quote, a dash or the euro sign when Mod Organizer's text file is not UTF-8.
 - Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
+- Fixed: after a mod scan in one Tessalith window, the PBR cards of a second one, and its notes about files at a linked path, could keep the answers from before.
+- Fixed: the **Browse** filter of a texture slot and of the skin card found no scanned texture for two words such as `body rfaos`. It now matches each word, in any order.
 - Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
 - Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
 - Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
 - Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
 - Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the window could freeze for a second or more for each PBR set while it looked up which meshes use its textures.
 - Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
 - Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
@@ -310,6 +314,15 @@
 - Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
 - Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
 - Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
+- Fixed: **Sync Glint parameters** left a glint number that only the material object had, so nothing seemed to happen and the old value kept being exported.
+- Fixed: without a scan, the PBR Landscape card said the PGPatcher entry would be dropped once a scan found no mesh. It is kept, and the card now says so.
+- Fixed: with a mode other than cs, **+ Add a delete section** in the JSON editor did nothing. The button is now not shown there.
+- Fixed: **Copy JSON settings** and **Paste** could skip a feature because of another that the same copy turns off, which left the set with neither.
+- Fixed: unticking a TruePBR feature that the set stored as on, while its texture also turns it on, left it on.
+- Fixed: with a project file that cannot be edited, the CS PBR cards looked enabled, and **Add EDID** threw the typed text away.
+- Fixed: unticking a cubemap box whose value the preset or a rule sets did nothing.
+- Fixed: the "Deletes shapes" warning of a delete section looked at a set's own textures, not at a typed Match path, and missed or misplaced names with a dot.
+- Fixed: a leading separator typed into a delete section’s match path was exported, so the section matched nothing. It is now dropped, a newly typed drive path is not stored, and a stored path that looks wrong is named in the JSON editor.
 - Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
 - Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
 - Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The same holds for a `textures` folder you had in the project that is its saved export or Also folder: with `armor\textures` as the export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The old files stay where they are.

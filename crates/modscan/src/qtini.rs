@@ -16,7 +16,7 @@ fn unquote(v: &str) -> String {
         return unescape_plain(v);
     };
     // Qt's reader: `\xHH` -> that byte, `\\` -> `\`, `""` is the separator Qt writes after an escape; every other
-    // char is its own UTF-8. MO2 stores QString::toUtf8, so decode as UTF-8 (Latin-1 if the bytes are not).
+    // char is its own UTF-8. MO2 stores QString::toUtf8, so decode as UTF-8 (Windows-1252 if the bytes are not).
     let (mut bytes, cs, mut i) = (
         Vec::new(),
         v.replace("\"\"", "").chars().collect::<Vec<_>>(),
@@ -38,7 +38,7 @@ fn unquote(v: &str) -> String {
             i += 1;
         }
     }
-    String::from_utf8(bytes.clone()).unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect())
+    String::from_utf8(bytes).unwrap_or_else(|e| nif::text::lossy(e.as_bytes()))
 }
 
 /// A plain (not `@ByteArray`) value: `\\` is one backslash, and `\x` + up to four hex digits is a UTF-16 unit, as
@@ -128,7 +128,8 @@ mod tests {
             value(r#""@ByteArray(C:\\Mods\\Caf\xc3\xa9""a)""#),
             r"C:\Mods\Caféa"
         );
-        // bytes that are not UTF-8 fall back to Latin-1
+        // bytes that are not UTF-8 fall back to Windows-1252
         assert_eq!(value(r"@ByteArray(C:\\Caf\xe9)"), r"C:\Café");
+        assert_eq!(value(r"@ByteArray(C:\\it\x92s)"), "C:\\it\u{2019}s");
     }
 }

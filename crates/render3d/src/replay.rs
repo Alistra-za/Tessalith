@@ -8,7 +8,7 @@ use crate::device::{Gpu, Target, MRT_FORMATS};
 use crate::draw::create_program;
 use crate::golden;
 use crate::mesh::buffer;
-use crate::textures::{cube_bpp, cube_srv, load_dds, read_cube_dds};
+use crate::textures::{cube_bpp, cube_srv, load_dds, load_dds_array, read_cube_dds};
 use crate::Renderer;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -1210,7 +1210,11 @@ impl Renderer {
                 warnings.push(format!("t{reg} ({name}): not in the fixture, left unbound"));
                 continue;
             };
-            match load_dds(gpu, bytes) {
+            let loaded = match kind {
+                crate::compile::SrvKind::Tex2DArray => load_dds_array(gpu, bytes),
+                _ => load_dds(gpu, bytes),
+            };
+            match loaded {
                 Ok(t) if t.kind == *kind => srvs.push((*reg, t.srv)),
                 Ok(t) => warnings.push(format!(
                     "t{reg} ({name}): fixture texture is {:?}, the shader reads {kind:?}; left unbound",

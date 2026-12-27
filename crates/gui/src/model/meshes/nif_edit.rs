@@ -4552,7 +4552,7 @@ impl MeshesModel {
         self.edit_checks();
     }
 
-    /// The Browse list: scanned winning texture paths that contain `filter` (at most `limit`).
+    /// The Browse list: scanned winning texture paths that contain every word of `filter` (at most `limit`).
     pub fn texture_paths(&self, filter: &str, limit: usize) -> Vec<String> {
         self.store
             .as_ref()
