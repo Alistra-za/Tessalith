@@ -1969,8 +1969,14 @@ fn said(m: &AppModel) -> String {
 /// the export before anything is written. The same link to a folder beside the target mod changes nothing.
 #[test]
 fn a_link_into_the_target_mod_below_a_written_folder_refuses_the_export() {
-    for at in ["export/textures", "export/PBRNIFPatcher", "textures/_sdc"] {
-        for into_target in [true, false] {
+    for at in [
+        "export",
+        "export/textures",
+        "export/PBRNIFPatcher",
+        "textures/_sdc",
+    ] {
+        // An export folder that leads into the target mod is Blocks already (`exporting_into_the_target_mod_is_blocked`).
+        for into_target in [true, false].into_iter().skip(usize::from(at == "export")) {
             let d = tempfile::tempdir().unwrap();
             let (mut m, target) = with_a_target(d.path());
             let behind = match into_target {
@@ -2006,6 +2012,58 @@ fn a_link_into_the_target_mod_below_a_written_folder_refuses_the_export() {
             }
         }
     }
+}
+
+/// A pin: the engine takes no manifest folder that is a link, wherever it leads, so the guard doesn't ask about it.
+#[test]
+fn a_linked_records_folder_of_the_export_is_refused_by_the_engine() {
+    for into_target in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, target) = with_a_target(d.path());
+        let behind = match into_target {
+            true => target.join("inside"),
+            false => d.path().join("mods/sibling"),
+        };
+        link_at(d.path(), "export/textures/_sdc", &behind);
+        let before = crate::command_check::disk(&target);
+        export_through(&mut m);
+        idle(&mut m);
+        assert_eq!(crate::command_check::disk(&target), before, "{}", said(&m));
+        let why = said(&m);
+        assert!(why.contains("_sdc must be a regular directory"), "{why}");
+    }
+}
+
+/// Note SJ3: the project's own records lie in the target mod without any link, so they are written.
+#[test]
+fn a_project_in_its_own_target_mod_still_exports_and_records() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skyrim_shaped(d.path());
+    let root = m.root.clone().unwrap();
+    m.set_target_mod(Some(root.clone())).unwrap();
+    idle(&mut m);
+    export_through(&mut m);
+    idle(&mut m);
+    assert!(m.export.error.is_none(), "{}", said(&m));
+    assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
+    assert!(root.join("_sdc/generated.json").is_file(), "{}", said(&m));
+    assert!(!said(&m).contains("hash not recorded"), "{}", said(&m));
+}
+
+/// A pin: a target mod whose folder was deleted is a path that resolves, with nothing to write into.
+#[test]
+fn a_deleted_target_mod_folder_does_not_stop_the_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, target) = with_a_target(d.path());
+    std::fs::remove_dir_all(&target).unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert!(m.export.error.is_none(), "{}", said(&m));
+    assert!(
+        pgp_json_path(&m).is_file() && !target.exists(),
+        "{}",
+        said(&m)
+    );
 }
 
 /// Note SJ: a link made while the textures were encoded is seen by the writers that come after them.

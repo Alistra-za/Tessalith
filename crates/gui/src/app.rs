@@ -710,6 +710,8 @@ impl eframe::App for SdcApp {
             self.meshes.load_closed_now(false);
             let answered = !self.meshes.approved_nifs(Some(&approvals)).is_empty();
             self.model.nif_overwrite_started(answered);
+            // No project, so no target mod: the last project's guard must not stay.
+            self.meshes.export_guard = None;
             if answered {
                 written.push((self.meshes).export_reviewed_nif_edits(None, Some(&approvals)));
             }

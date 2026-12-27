@@ -138,16 +138,20 @@ pub(crate) fn folder_guard(m: &AppModel, files: Vec<PathBuf>) -> Option<FolderGu
     let named = m.sets_doc.as_ref()?.target_mod()?;
     let root = m.root.clone()?;
     let window = m.export_mode.is_none();
-    let target = resolve_review_directory(&named).ok_or_else(|| {
-        format!(
-            "the target mod {} can't be resolved: a link on the way leads nowhere, or a folder can't be read. Repair \
-             it, or correct target_mod in [project] of sdc-project.toml",
-            named.display()
-        )
-    });
+    // Resolved at the first question, which the run asks on its worker.
+    let resolved = OnceLock::new();
     let own = root.join("_sdc");
     let records = [own.join("nif-edits"), own.clone()];
     let ask = move |folder: &Path| {
+        let target = resolved.get_or_init(|| {
+            resolve_review_directory(&named).ok_or_else(|| {
+                format!(
+                    "the target mod {} can't be resolved: a link on the way leads nowhere, or a folder can't be \
+                     read. Repair it, or correct target_mod in [project] of sdc-project.toml",
+                    named.display()
+                )
+            })
+        });
         let may = target.clone().and_then(|t| {
             let real = resolve(folder)?;
             // The project may lie in the target mod; a link in place of its records that leads there may not.

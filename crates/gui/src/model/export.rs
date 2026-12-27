@@ -534,6 +534,8 @@ pub struct Finishing {
 
 impl Finishing {
     /// Why the export may not write `path`.
+    // shortcut: resolves the folder on the caller's thread, the window's for the finishers and the NIF export, as their
+    // writes run there; move both to a worker when a network export folder stalls the window.
     pub(super) fn refuses(&self, path: &Path) -> Option<String> {
         self.guard.as_ref()?.ask(path.parent()?).err()
     }
