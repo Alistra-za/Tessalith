@@ -309,8 +309,15 @@ impl Listing {
     }
 
     /// The Vanilla `job`, whose PBR file `twin` this run writes and copies when it can. A missing file is written either
-    /// way, as a copy or an encode, and what stops the one stops the other.
-    pub(crate) fn await_twin(&mut self, req: &BatchRequest, job: &ResolvedJob, twin: &Path) {
+    /// way, as a copy or an encode, and what stops the one stops the other. `stands`: the copy's record would still fit
+    /// the PBR file written again, so the run would keep the copy without opening it.
+    pub(crate) fn await_twin(
+        &mut self,
+        req: &BatchRequest,
+        job: &ResolvedJob,
+        twin: &Path,
+        stands: impl FnOnce() -> bool,
+    ) {
         let output = &job.output;
         let state = match (req.on_existing, to_write(req, output)) {
             (OnExisting::Skip, _) if std::fs::metadata(output).is_ok() => {
@@ -322,6 +329,14 @@ impl Listing {
                 OutputState::DecidedByRun(why.into())
             }
             (_, state) => state,
+        };
+        let state = match state {
+            OutputState::Failed(_) if stands() => {
+                let why =
+                    "its PBR file is written first; the copy stays if that gives the old bytes";
+                OutputState::DecidedByRun(why.into())
+            }
+            state => state,
         };
         self.job(Phase::Vanilla, req, job, Some(twin), state);
     }
@@ -364,6 +379,12 @@ impl Listing {
         if let Some(file) = file_on_the_way(root) {
             let (root, file) = (root.display(), file.display());
             let text = format!("output root {root}: {file} is not a folder");
+            self.unreadable(phase, plan, EngineError::Fatal(text))?;
+            return Ok(false);
+        }
+        let manifest = Manifest::at(root);
+        if let Err(e) = manifest.check_appendable() {
+            let text = format!("manifest {}: {e}", manifest.path().display());
             self.unreadable(phase, plan, EngineError::Fatal(text))?;
             return Ok(false);
         }
@@ -480,30 +501,43 @@ pub(crate) fn cancelled() -> EngineError {
 fn ready_state(req: &BatchRequest, j: &Judged) -> OutputState {
     let output = &j.job.output;
     if j.verdict == PreviewVerdict::Current && due_check(req, j.record).is_some() {
-        if let Err(e) = std::fs::File::open(output) {
-            return kept(NotWrittenReason::Unreadable(e.to_string()));
+        if let Observation::Unreadable(e) = observe(output) {
+            return kept(NotWrittenReason::Unreadable(e));
         }
     }
-    let state = state_of(req, output, j.verdict, j.ownership.as_ref());
+    let state = state_of(req, output, j.verdict, j.ownership.as_ref(), None);
+    // The run reads every destination it writes over, whatever the scope allows. One neither classification nor
+    // `state_of` read is read here.
+    let unread = j.ownership.is_none()
+        && j.verdict != PreviewVerdict::WillWriteIfUnchanged
+        && state == OutputState::WillWrite { exists: true };
+    if !unread {
+        return state;
+    }
+    let (stamp, seen) = (SourceStamp::of(output), observe(output));
+    if let Observation::Unreadable(e) = &seen {
+        return kept(NotWrittenReason::Unreadable(e.clone()));
+    }
     let any = req.on_existing == OnExisting::Overwrite || scoped(req, output).foreign;
-    let unread = j.ownership.is_none() && state == OutputState::WillWrite { exists: true };
-    match j.record {
-        Some(e) if unread && !any => {
-            let (stamp, seen) = (SourceStamp::of(output), observe(output));
-            let (verdict, ownership) = read_verdict(req, output, Some(e), stamp, seen);
-            state_of(req, output, verdict, ownership.as_ref())
+    match j.record.filter(|_| !any) {
+        Some(e) => {
+            let (verdict, ownership) = read_verdict(req, output, Some(e), stamp, seen.clone());
+            state_of(req, output, verdict, ownership.as_ref(), Some(seen))
         }
-        _ => state,
+        None => state,
     }
 }
 
-/// What the run makes of a ready output with this verdict.
+/// What the run makes of a ready output with this verdict. `seen`: what the caller read there, so that it is not read
+/// again.
 pub(crate) fn state_of(
     req: &BatchRequest,
     output: &Path,
     verdict: PreviewVerdict,
     ownership: Option<&Ownership>,
+    seen: Option<Observation>,
 ) -> OutputState {
+    let seen = || seen.unwrap_or_else(|| observe(output));
     match verdict {
         PreviewVerdict::Current | PreviewVerdict::Kept { .. } => OutputState::Current,
         PreviewVerdict::OnExistingSkip => OutputState::Kept(SKIPPED_EXISTING.into()),
@@ -513,17 +547,18 @@ pub(crate) fn state_of(
             _ => kept(NotWrittenReason::Changed),
         },
         // The run reads it, through a link too, and writes a file that is gone.
-        PreviewVerdict::UnknownExisting => match std::fs::File::open(output) {
-            Ok(_) => kept(NotWrittenReason::Unrecorded),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => to_write(req, output),
-            Err(e) => kept(NotWrittenReason::Unreadable(e.to_string())),
+        PreviewVerdict::UnknownExisting => match seen() {
+            Observation::Present { .. } => kept(NotWrittenReason::Unrecorded),
+            Observation::Absent => to_write(req, output),
+            Observation::Unreadable(e) => kept(NotWrittenReason::Unreadable(e)),
         },
-        PreviewVerdict::WillWriteIfUnchanged => match observe(output) {
+        PreviewVerdict::WillWriteIfUnchanged => match seen() {
             Observation::Present { sha256 }
                 if scoped(req, output).approved != Some(sha256.as_str()) =>
             {
                 kept(NotWrittenReason::ChangedSinceApproved)
             }
+            Observation::Unreadable(e) => kept(NotWrittenReason::Unreadable(e)),
             _ => to_write(req, output),
         },
         PreviewVerdict::WillWrite => to_write(req, output),
@@ -553,7 +588,7 @@ pub(crate) fn to_write(req: &BatchRequest, output: &Path) -> OutputState {
     match std::fs::symlink_metadata(output) {
         Ok(m) if m.is_symlink() => kept(NotWrittenReason::Link),
         Ok(m) if m.is_dir() => OutputState::Failed("a folder has this name".into()),
-        Ok(_) => match std::fs::File::open(output) {
+        Ok(_) => match open(output) {
             Ok(_) => OutputState::WillWrite { exists: true },
             Err(e) => unreadable(e),
         },
@@ -566,6 +601,12 @@ pub(crate) fn to_write(req: &BatchRequest, output: &Path) -> OutputState {
             None => OutputState::WillWrite { exists: false },
         },
     }
+}
+
+/// An open alone, seen by `publish::on_read` as a read is.
+fn open(output: &Path) -> std::io::Result<std::fs::File> {
+    crate::publish::reading(output);
+    std::fs::File::open(output)
 }
 
 /// The nearest thing that exists at or above `folder`, when it is no folder.

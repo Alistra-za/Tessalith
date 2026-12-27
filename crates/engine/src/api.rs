@@ -239,6 +239,8 @@ pub struct BatchRequest {
     /// Folders that hold exports of this project, wherever this run writes to: neither the files nor the layout below one
     /// is source (Note PX25). One that is or holds an input folder counts for nothing. Set it before `set_export`.
     pub own_exports: Vec<PathBuf>,
+    /// The window: `own_exports` settles the layout alone, and the files in those folders stay sources.
+    pub own_layout_only: bool,
     /// Note HQ1: the export folder when `output_root` lies below it (`set_export`); `output_paths` are relative to it,
     /// so an explicit path such as a PGPatcher `textures\pbr\...` prefix can leave the output root. `None`: relative
     /// to `output_root`.
@@ -345,6 +347,7 @@ impl BatchRequest {
             derive: None,
             skip_root: None,
             own_exports: vec![],
+            own_layout_only: false,
             export_root: None,
             write_only: None,
             overwrite: OverwriteScope::None,
@@ -450,6 +453,7 @@ impl BatchRequest {
             derive,
             skip_root,
             own_exports,
+            own_layout_only,
             export_root,
             // Note HF9: the run's filter, not a planning input (the export plan does not use the skeleton).
             write_only: _,
@@ -498,6 +502,7 @@ impl BatchRequest {
             derive,
             skip_root,
             own_exports,
+            own_layout_only,
             export_root,
         ];
         for f in fields {
@@ -3437,7 +3442,11 @@ impl Engine {
     pub fn find_inputs(&self, req: &BatchRequest) -> Result<Found, EngineError> {
         let _span = profile::span(Timing::PlanDiscover);
         let skip = req.skip_root.as_deref();
-        let own = &req.own_exports;
+        let own: &[PathBuf] = if req.own_layout_only {
+            &[]
+        } else {
+            &req.own_exports
+        };
         find(&req.inputs, &req.output_root, req.recursive, skip, own)
             .map_err(|e| EngineError::Usage(format!("discover: {e}")))
     }
@@ -5883,9 +5892,11 @@ impl Engine {
             std::fs::create_dir_all(&req.output_root).map_err(|e| {
                 EngineError::Fatal(format!("output root {}: {e}", req.output_root.display()))
             })?;
-            let existing = manifest.load().map_err(|e| {
+            let unusable = |e: std::io::Error| {
                 EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
-            })?;
+            };
+            manifest.check_appendable().map_err(unusable)?;
+            let existing = manifest.load().map_err(unusable)?;
             Ok((existing, thread_pool(req.jobs)?))
         };
         let (existing, pool) = match start() {

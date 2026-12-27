@@ -174,3 +174,21 @@ fn an_export_folder_inside_the_root_does_not_flip_the_output_root() {
     std::fs::create_dir_all(&out2).unwrap();
     assert_eq!(request(&tex, &out2).output_root, out2.join("textures"));
 }
+
+/// `-o <root>/textures/build`: the `textures` folder above the export is there for it alone, so the second export
+/// writes where the first did. With anything else in it, it is source layout.
+#[test]
+fn a_textures_folder_that_holds_only_the_export_is_not_source_layout() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod/textures/armor");
+    png(&root.join("x.png"));
+    let out = root.join("textures/build");
+    let want = vec![out.join("textures/armor/x.dds")];
+    assert_eq!(outputs(request(&root, &out)), want);
+    std::fs::create_dir_all(want[0].parent().unwrap()).unwrap();
+    std::fs::write(&want[0], b"DDS ").unwrap();
+    assert_eq!(outputs(request(&root, &out)), want);
+
+    std::fs::write(root.join("textures/readme.txt"), b"mine").unwrap();
+    assert_eq!(request(&root, &out).output_root, out);
+}

@@ -2556,12 +2556,12 @@ impl AppModel {
     ) -> Option<BatchRequest> {
         let root = self.root.clone()?;
         let project = self.project.as_ref()?;
-        let mut req = BatchRequest::new(vec![root], self.output_root(), Target::Cs);
-        let own = self.own_exports();
-        if !own.is_empty() {
-            req.own_exports = own;
-            req.set_export(self.output_root());
-        }
+        // The inputs come after `new`, so the output root is worked out once.
+        let mut req = BatchRequest::new(vec![], PathBuf::new(), Target::Cs);
+        req.inputs = vec![root];
+        req.own_exports = self.own_exports();
+        req.own_layout_only = self.export_mode.is_none();
+        req.set_export(self.output_root());
         // TA10, P15: while a tick is on the plan is the PBR phase's (its folder, the whole location skipped).
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
