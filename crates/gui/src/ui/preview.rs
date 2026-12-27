@@ -24,7 +24,7 @@ pub const PREVIEW_MIN: f32 = 480.0;
 pub const WIDE_WINDOW: f32 = 1280.0;
 /// Why Heatmap, Lens and Tile 3×3 are off for a cube (the cross is 4×3 faces, with no source image of that shape).
 const NOT_FOR_CUBES: &str = "Not for cubes";
-/// Why Tile 3×3 is off while `AppModel::kept_dds_unread`.
+/// Why Lens and Tile 3×3 are off while `AppModel::kept_dds_unread`.
 const NO_PICTURE: &str = "No picture yet";
 const GAP: f32 = 6.0;
 /// The narrowest Source and Encoded stand side by side; under it Encoded is below Source. The default columns leave
@@ -390,26 +390,27 @@ fn view_cluster(
         model.view.heatmap = !model.view.heatmap;
     }
     let lens = egui::Button::selectable(model.view.lens, "Lens");
+    let unread = model.kept_dds_unread();
+    let off = if unread { NO_PICTURE } else { NOT_FOR_CUBES };
     if ui
-        .add_enabled(!info.cube_item, lens)
+        .add_enabled(!info.cube_item && !unread, lens)
         .on_hover_text(format!(
             "A magnifier circle at 8x that follows the cursor ({})",
             super::actions::keys_text("lens")
         ))
-        .on_disabled_hover_text(NOT_FOR_CUBES)
+        .on_disabled_hover_text(off)
         .clicked()
     {
         model.view.lens = !model.view.lens;
     }
     let tile = egui::Button::selectable(model.view.tile, "Tile 3×3");
-    let unread = model.kept_dds_unread();
     if ui
         .add_enabled(!info.cube_item && !unread, tile)
         .on_hover_text(format!(
             "Repeat the picture 3×3 to check the seams ({})",
             super::actions::keys_text("tile")
         ))
-        .on_disabled_hover_text(if unread { NO_PICTURE } else { NOT_FOR_CUBES })
+        .on_disabled_hover_text(off)
         .clicked()
     {
         model.view.tile = !model.view.tile;

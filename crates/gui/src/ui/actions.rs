@@ -446,7 +446,7 @@ pub static ACTIONS: &[Action] = &[
             &[key(Key::L)],
             |m, _| m.view.lens = !m.view.lens,
         ),
-        |m| !m.shows_cube(),
+        |m| !m.shows_cube() && !m.kept_dds_unread(),
     ),
     when(
         a(
@@ -1034,7 +1034,7 @@ fn why_off(id: &str, model: &AppModel) -> String {
         "open-preview" if model.expanded.is_some() => "it is on".into(),
         "open-preview" => "select a texture first".into(),
         "open" => model.picker.off().unwrap_or_default().into(),
-        "tile" if model.kept_dds_unread() => "no picture yet".into(),
+        "lens" | "tile" if model.kept_dds_unread() => "no picture yet".into(),
         "lens" | "tile" => "not for cubes".into(),
         "json-editor" => super::header::shows_json_editor(model)
             .err()

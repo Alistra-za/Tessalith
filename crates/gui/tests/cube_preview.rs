@@ -367,7 +367,22 @@ fn tile_is_off_while_a_kept_cube_loads() {
         "guard: loading"
     );
     h.key_press(Key::T);
+    h.key_press(Key::L);
     h.run_steps(4);
     assert!(!h.state().view.tile, "T on a loading cube");
-    assert!(h.get_by_label("Tile 3×3").accesskit_node().is_disabled());
+    assert!(!h.state().view.lens, "L on a loading cube");
+    for name in ["Tile 3×3", "Lens"] {
+        assert!(
+            h.get_by_label(name).accesskit_node().is_disabled(),
+            "{name}"
+        );
+    }
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, Key::K);
+    h.run_steps(4);
+    h.state_mut().nav.palette.as_mut().unwrap().query = "magnifier lens".into();
+    h.run_steps(4);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().view.lens, "the palette on a loading cube");
+    h.get_by_label_contains("no picture yet");
 }

@@ -4827,5 +4827,5 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 
 ## Note SO - What the window's preview and Review offer (agent, 2026-12-27)
 
-- **SO1 Lens is off for a cube, as Heatmap and Tile 3×3 are** (DT17; amends AG57's lens in both panes there): the button says "Not for cubes", and **L** and the palette leave the setting. **Tile 3×3** is also off while a kept DDS is not read yet, since only the read says whether it is a cube.
+- **SO1 Lens is off for a cube, as Heatmap and Tile 3×3 are** (DT17; amends AG57's lens in both panes there): the button says "Not for cubes", and **L** and the palette leave the setting. **Lens** and **Tile 3×3** are also off while a kept DDS is not read yet, since only the read says whether it is a cube.
 - **SO2 A held press of Review's Export that a plan turns off says so** (adds to NW8): the status line and Messages get NW8's notice, and a line beside Export asks for another press. The line goes when the notice does; it stands beside the button so that neither the button nor a column moves.
