@@ -1247,7 +1247,8 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     let told = m.sets_doc.as_ref().is_some_and(|d| d.read_only());
     let blocks = pbr_export::export_blocks(m);
     for b in blocks.iter().filter(|_| !told).cloned() {
-        let at = if b.set_key.is_empty() {
+        // A set with no files has an id and no key: the block is still its own.
+        let at = if b.set_key.is_empty() && b.set_id.is_empty() {
             At::Project
         } else {
             set_at(&b.set_key, &b.set_id)

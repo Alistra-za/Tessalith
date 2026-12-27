@@ -477,7 +477,13 @@ fn fix_path_on_a_key_less_set_opens_that_set_and_its_field() {
     let rows = problems(&m);
     let row = rows
         .iter()
-        .find(|p| p.at == At::Project && p.text == issue.text)
+        .find(|p| {
+            let set = At::Set {
+                key: String::new(),
+                id: id.into(),
+            };
+            p.at == set && p.text == issue.text
+        })
         .expect("the target's issue in unfiltered Problems");
     assert_eq!(
         row.fix,
