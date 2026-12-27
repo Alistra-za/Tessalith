@@ -993,11 +993,7 @@ type CardParts<'a, 'b> = (
 impl<'a> CardCtx<'a> {
     /// `SetView::tails`, which walks every member: once for the card, when a tile first asks.
     fn tails(&self) -> Tails {
-        *self.tails.get_or_init(|| {
-            #[cfg(feature = "test-hooks")]
-            super::paint_counts::Work::TailWalks.built();
-            self.v.tails()
-        })
+        *self.tails.get_or_init(|| self.v.tails())
     }
 
     fn parts(&mut self) -> CardParts<'a, '_> {

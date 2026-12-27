@@ -435,11 +435,13 @@ pub enum Hot {
     SlotOffAsks,
     /// The files a look for a slot's path asks the disk for.
     SlotFileStats,
+    /// `SetView::tails`, which can walk every member.
+    TailWalks,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 24] = const { [const { std::cell::Cell::new(0) }; 24] };
+    static HOT: [std::cell::Cell<u64>; 25] = const { [const { std::cell::Cell::new(0) }; 25] };
 }
 
 #[cfg(feature = "test-hooks")]

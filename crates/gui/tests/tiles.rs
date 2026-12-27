@@ -269,7 +269,7 @@ fn clear_filter_scrolls_to_the_open_set_or_the_top() {
 /// member for its own letters.
 #[test]
 fn a_card_walks_its_members_as_often_for_200_as_for_100() {
-    use sdc_gui::ui::paint_counts::Work;
+    use sdc_gui::model::{hot_calls, Hot};
     let walks = |n: usize| {
         let d = tempfile::tempdir().unwrap();
         let mut m = folder(d.path(), &["wall.png", "wall_n.png"], &[]);
@@ -288,9 +288,9 @@ fn a_card_walks_its_members_as_often_for_200_as_for_100() {
         m.invalidate_views();
         let mut h = harness(m);
         assert!(h.query_all_by_label_contains("wall_x99.png").count() > 0);
-        let before = Work::TailWalks.count();
+        let before = hot_calls(Hot::TailWalks);
         h.step();
-        Work::TailWalks.count() - before
+        hot_calls(Hot::TailWalks) - before
     };
     let (small, large) = (walks(100), walks(200));
     assert!((1..=4).contains(&small), "{small} walks a frame");

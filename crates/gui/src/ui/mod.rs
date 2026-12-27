@@ -95,11 +95,9 @@ pub mod paint_counts {
         FoldedItemLookups,
         DropPosition,
         PanelSize,
-        /// A set's members read for the letters of its tiles (`SetView::tails`).
-        TailWalks,
     }
 
-    thread_local! { static BUILDS: Cell<[usize; 13]> = const { Cell::new([0; 13]) }; }
+    thread_local! { static BUILDS: Cell<[usize; 12]> = const { Cell::new([0; 12]) }; }
 
     impl Work {
         pub(super) fn built(self) {
