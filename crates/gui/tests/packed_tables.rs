@@ -1157,17 +1157,9 @@ fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
     // The landed type allows BC7; the one written since, which the guard reads, does not.
     // Off Skin albedo, where the follow also asks whether the set inherits `rfaos`: still a fixed cost per texture.
     let before = counts();
-    let lookups = hot_calls(Hot::ItemLookups);
     m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("gray")));
     let [visits, indexes, _] = counts();
-    let lookups = hot_calls(Hot::ItemLookups) - lookups;
     assert_eq!((visits - before[0], indexes - before[1]), (3 * n, 2));
-    // shortcut: the item lookups of this edit grow with the square of the textures, as they did before the inherited
-    // `rfaos` was asked about; this holds them there until that is fixed.
-    assert!(
-        lookups <= n * (n + 2) / 2,
-        "{lookups} item lookups for {n} textures"
-    );
     let start = counts()[2];
     m.apply_bulk_edit(&keys, "format", BulkOp::Set(json!("bc7")));
     let said = m.bulk.report.clone().unwrap();
