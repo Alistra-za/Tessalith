@@ -957,4 +957,21 @@ mod tests {
         std::fs::write(&file, b"x").unwrap();
         assert!(matches!(check_held(&file, &[]), Ok(Check::Mismatch)));
     }
+
+    /// Q184: a network path takes `\\?\UNC\`, and a verbatim one stays as it is.
+    #[test]
+    #[cfg(windows)]
+    fn the_long_form_of_a_network_path() {
+        for (from, long) in [
+            (r"\\server\share\x", r"\\?\UNC\server\share\x"),
+            (r"\\?\UNC\server\share\x", r"\\?\UNC\server\share\x"),
+            (r"C:\x", r"\\?\C:\x"),
+        ] {
+            assert_eq!(
+                long_form(Path::new(from)).unwrap().as_os_str(),
+                long,
+                "{from}"
+            );
+        }
+    }
 }

@@ -3887,4 +3887,23 @@ mod tests {
             }]
         );
     }
+
+    /// Q184: the network-share forms, which no run on a local disk reaches.
+    #[test]
+    #[cfg(windows)]
+    fn network_share_paths_are_shown_and_compared_in_one_form() {
+        for (from, shown) in [
+            (r"\\?\UNC\server\share\x", r"\\server\share\x"),
+            (r"\\?\C:\x", r"C:\x"),
+            (r"\\server\share\x", r"\\server\share\x"),
+            // A part the plain form would change keeps the verbatim one.
+            (r"\\?\UNC\server\share\x.", r"\\?\UNC\server\share\x."),
+        ] {
+            assert_eq!(plain(from.into()).as_os_str(), shown, "{from}");
+        }
+        let key = |p| path_key(Path::new(p));
+        assert_eq!(key(r"\\?\UNC\Server\Share\X"), key(r"\\server\share\x"));
+        assert_eq!(key(r"\\server\share\x")[0], r"\\server\share");
+        assert_ne!(key(r"\\server\share\x"), key(r"\\server\other\x"));
+    }
 }
