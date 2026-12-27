@@ -1222,6 +1222,124 @@ fn a_read_only_reopen_keeps_the_recovery_an_earlier_load_showed() {
     );
 }
 
+/// Note SH3: the right to remove a recovery ends with it. Here the shown one goes, by the toast's Undo, by a Save or
+/// is dropped by a Reload, and another window then writes the same text. Catches a path and hash kept after that.
+#[test]
+fn a_recovery_written_after_the_shown_one_is_not_removed() {
+    for how in ["Undo", "Save", "Reload"] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+        match how {
+            "Undo" => m.undo_crash_restore(),
+            "Save" => m.save().unwrap(),
+            _ => m.resolve_external_change(DocKind::SdcToml, false),
+        }
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(rec.exists(), how == "Reload", "{how}: premise");
+        if how != "Reload" {
+            crash(&file, CRASHED);
+        }
+        m.set_target(engine::config::Target::Vanilla);
+        m.set_target(engine::config::Target::Cs);
+        m.set_field("landscape/rock01.png", "format", serde_json::json!("rgba8"));
+        m.save().unwrap();
+        assert_eq!(
+            std::fs::read(&rec).ok().as_deref(),
+            Some(CRASHED.as_bytes()),
+            "{how}"
+        );
+    }
+}
+
+/// Note SH3: random orders of what a window does and of crashes, its own and another one's. After each step every
+/// recovery another window wrote that this one has not shown since is still in a file.
+#[test]
+fn no_order_of_steps_deletes_a_recovery_that_was_not_shown() {
+    const TEXTS: [&str; 3] = [
+        CRASHED,
+        "target = \"cs\"\n# two\n",
+        "target = \"vanilla\"\n# three\n",
+    ];
+    let other = tempfile::tempdir().unwrap();
+    let elsewhere = mod_folder(other.path());
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut pick = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    for run in 0..80 {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let file = root.join("sdc.toml");
+        std::fs::write(&file, ORIGINAL).unwrap();
+        age(&file, 86_400);
+        let mut m = open(root.clone());
+        let mut unseen: std::collections::BTreeSet<&str> = Default::default();
+        let mut steps = vec![];
+        for _ in 0..14 {
+            let step = pick(7);
+            steps.push(match step {
+                0 => {
+                    m.reload_documents();
+                    "load".to_string()
+                }
+                1 => {
+                    m.undo_crash_restore();
+                    "toast Undo".to_string()
+                }
+                2 => {
+                    let cs = m.project.as_ref().unwrap().text().contains("\"cs\"");
+                    m.set_target(if cs {
+                        engine::config::Target::Vanilla
+                    } else {
+                        engine::config::Target::Cs
+                    });
+                    if m.save().is_err() {
+                        m.resolve_external_change(DocKind::SdcToml, true);
+                    }
+                    "Save".to_string()
+                }
+                3 => {
+                    m.resolve_external_change(DocKind::SdcToml, false);
+                    "Reload".to_string()
+                }
+                4 => {
+                    sdc_gui::crash_log::write_recovery(&m.recovery_snapshot());
+                    "own crash".to_string()
+                }
+                5 => {
+                    let t = pick(3) as usize;
+                    sdc_gui::crash_log::write_recovery_one(&file, TEXTS[t]).unwrap();
+                    unseen.insert(TEXTS[t]);
+                    format!("other crash {t}")
+                }
+                _ => {
+                    m.open_folder(elsewhere.clone());
+                    assert!(m.wait_idle(Duration::from_secs(60)));
+                    m.open_folder(root.clone());
+                    "other folder and back".to_string()
+                }
+            });
+            assert!(m.wait_idle(Duration::from_secs(60)));
+            let shown = m.project.as_ref().unwrap().text();
+            let disk = std::fs::read_to_string(&file).unwrap();
+            unseen.retain(|t| shown != *t && disk != *t);
+            let held: Vec<String> = std::fs::read_dir(&root)
+                .unwrap()
+                .filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok())
+                .collect();
+            for t in &unseen {
+                assert!(
+                    held.iter().any(|h| h == t),
+                    "run {run} lost {t:?}: {steps:?}"
+                );
+            }
+        }
+    }
+}
+
 /// Note SH3: a recovery with the document's own text goes silently, so a crash, a restore and a Save leave nothing.
 #[test]
 fn a_crash_restore_and_save_leave_no_recovery_file() {

@@ -5077,6 +5077,9 @@ impl AppModel {
             if let Some(p) = self.project.as_mut() {
                 p.reload();
             }
+            if let Some(path) = self.project.as_ref().map(|p| p.path().to_path_buf()) {
+                self.end_recovery_rights(&path);
+            }
             self.reset_type_follow();
             self.drop_follow_ups();
             self.drop_covered_rename();
@@ -7465,6 +7468,13 @@ impl AppModel {
         self.messages.crash_restore_gone();
         // What an earlier load showed: a document this one opens read-only shows nothing, so its files stay.
         self.offered_recovery.clear();
+        let paths = [
+            self.project.as_ref().map(|p| p.path().to_path_buf()),
+            self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
+        ];
+        for doc in paths.iter().flatten() {
+            crate::crash_log::forget_written(doc);
+        }
         // Each unread path and the document it was looked for; the folder is named once for both documents.
         let mut unread: std::collections::BTreeMap<PathBuf, PathBuf> = Default::default();
         let docs = [
@@ -7640,6 +7650,7 @@ impl AppModel {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
+        self.retire_gone_recoveries();
     }
 
     /// Redo one step. A step that created a file copies it again from its source.
@@ -8787,6 +8798,13 @@ impl AppModel {
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
         }
+        let paths = [
+            self.project.as_ref().map(|p| p.path().to_path_buf()),
+            self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
+        ];
+        for doc in paths.iter().flatten() {
+            self.end_recovery_rights(doc);
+        }
         self.drop_follow_ups();
         self.drop_undo_note();
         self.drop_saved_later_note();
@@ -9039,6 +9057,23 @@ impl AppModel {
         for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
             self.messages.log(messages::Severity::Warning, note);
         }
+        self.retire_gone_recoveries();
+    }
+
+    /// Note SH3: the right to remove a recovery ends when it is gone.
+    fn retire_gone_recoveries(&mut self) {
+        self.offered_recovery
+            .retain(|(at, sha256)| crate::crash_log::holds(at, sha256));
+    }
+
+    /// Note SH3: the document at `doc` was read again without the recovered edits, so its recoveries are no longer
+    /// this window's to remove.
+    fn end_recovery_rights(&mut self, doc: &Path) {
+        let prefix = crate::crash_log::recovery_path(doc);
+        let prefix = prefix.to_string_lossy();
+        self.offered_recovery
+            .retain(|(at, _)| !at.to_string_lossy().starts_with(&*prefix));
+        crate::crash_log::forget_written(doc);
     }
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
@@ -9068,6 +9103,8 @@ impl AppModel {
                     }
                 } else {
                     p.reload();
+                    let path = p.path().to_path_buf();
+                    self.end_recovery_rights(&path);
                     self.drop_covered_rename();
                     self.export.approvals.clear();
                     // K5: the click was for the edits being dropped.
@@ -9098,6 +9135,8 @@ impl AppModel {
                     }
                 } else {
                     s.reload();
+                    let path = s.path().to_path_buf();
+                    self.end_recovery_rights(&path);
                     self.drop_covered_rename();
                     self.export.approvals.clear();
                     self.drop_waiting_export();

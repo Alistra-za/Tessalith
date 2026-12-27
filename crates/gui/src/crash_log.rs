@@ -393,9 +393,9 @@ fn write_all(files: &[(PathBuf, String)]) -> Vec<String> {
         notes.extend(more);
         match kept {
             // `try_lock`: the panic hook calls this.
-            Some((_, sha256)) => {
+            Some((at, sha256)) => {
                 if let Ok(mut written) = WRITTEN.try_lock() {
-                    written.push((path.clone(), sha256));
+                    written.push((path.clone(), at, sha256));
                 }
             }
             None => notes.push(unwritten(path)),
@@ -923,7 +923,7 @@ pub fn set_aside(
         .map(|b| engine::publish::sha256_hex(&b));
     let mut kept = vec![];
     for c in candidates(file, &index.index).0 {
-        if offered.is_some_and(|(p, _)| *p == c.path) || written_here(file, &c.sha256) {
+        if offered.is_some_and(|(p, _)| *p == c.path) || written_here(file, &c.path, &c.sha256) {
             continue;
         }
         // The record is the text's, so one the offered file shares stays.
@@ -946,13 +946,29 @@ pub fn set_aside(
     notes.extend(index.save(file));
     kept
 }
-/// The recoveries this process wrote and may live on after (the panic hook's), as `(document, sha256)`.
-static WRITTEN: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+/// The recoveries this process wrote and may live on after (the panic hook's), as `(document, path, sha256)`.
+static WRITTEN: std::sync::Mutex<Vec<(PathBuf, PathBuf, String)>> =
+    std::sync::Mutex::new(Vec::new());
 
-fn written_here(file: &Path, sha256: &str) -> bool {
-    WRITTEN
-        .lock()
-        .is_ok_and(|w| w.iter().any(|(f, s)| f == file && s == sha256))
+fn written_here(file: &Path, at: &Path, sha256: &str) -> bool {
+    WRITTEN.lock().is_ok_and(|w| {
+        w.iter()
+            .any(|(f, p, s)| f == file && p == at && s == sha256)
+    })
+}
+
+/// Ends the right to remove what this process wrote for `file`: its window has read the document again.
+pub fn forget_written(file: &Path) {
+    if let Ok(mut written) = WRITTEN.lock() {
+        written.retain(|(f, _, _)| f != file);
+    }
+}
+
+/// Whether `at` still holds the recovery text of this hash. The right to remove it ends when it does not: a file
+/// there later is another recovery, also with the same text.
+pub fn holds(at: &Path, sha256: &str) -> bool {
+    std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file())
+        && std::fs::read(at).is_ok_and(|b| engine::publish::sha256_hex(&b) == sha256)
 }
 
 /// What [`discard_on_save`] removes (Note SH3): the recoveries `offered` to the user, each by its path and hash, and
@@ -963,7 +979,7 @@ fn saved_candidates(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<(
             .0
             .into_iter()
             .map(|c| (c.path, c.sha256))
-            .filter(|c| offered.contains(c) || written_here(file, &c.1))
+            .filter(|c| offered.contains(c) || written_here(file, &c.0, &c.1))
             .collect()
     })
 }
@@ -1014,6 +1030,9 @@ fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
         }
     }
     notes.extend(index.save(file));
+    if let Ok(mut written) = WRITTEN.lock() {
+        written.retain(|(_, at, sha256)| holds(at, sha256));
+    }
     notes
 }
 
