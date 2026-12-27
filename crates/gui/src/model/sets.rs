@@ -5319,7 +5319,7 @@ impl AppModel {
         // `steel_b.png` reads as the backlight map of `steel`: a diffuse then keeps its own name (RU1).
         if tail.is_empty()
             && !member_tail(&set_base, Tails::Skin, &self.suffix_aliases).is_empty()
-            && mirrored_stem(&set_base) == set_base
+            && !split_vocab(&set_base).is_some_and(|(_, v)| v.role == VocabRole::Colour)
         {
             set_base = stem.to_string();
         }

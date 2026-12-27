@@ -6917,3 +6917,26 @@ fn a_clear_after_a_failed_plan_reads_a_shortened_input_name() {
         .unwrap();
     assert_eq!(borrow_of(&m, "a/leaf", 2).as_deref(), Some("a/rock02"));
 }
+
+/// A dot in the set's name is no extension: `steel.v2_b.png` is read as a backlight map too.
+#[test]
+fn a_duplicate_into_a_dotted_set_named_like_a_map_stays_a_diffuse() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["armor/wall.png", "other/iron.png"];
+    let mut m = textures_fixture(d.path(), &files, "");
+    m.rename_set("armor/wall", "armor/steel.v2_b").unwrap();
+    idle(&mut m);
+    accept_drop(
+        &mut m,
+        "other/iron.png",
+        "armor/steel.v2_b",
+        DropChoice::Duplicate,
+    )
+    .unwrap();
+    idle(&mut m);
+    let views = set_views(&m);
+    let got = view(&views, "armor/steel.v2_b")
+        .slots
+        .get(&SlotKind::Diffuse);
+    assert_eq!(got.cloned(), own_fill("other/iron-2.png"));
+}
