@@ -805,6 +805,7 @@ fn each_pill_counts_the_rows_it_lists() {
         key: "s0".into(),
         members: vec!["t/t00000".into()],
         recipes: vec![],
+        rfaos_inherited: false,
         pbr: false,
         shader: None,
         warnings: vec![],
