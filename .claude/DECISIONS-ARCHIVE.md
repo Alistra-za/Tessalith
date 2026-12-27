@@ -3962,6 +3962,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RU, 2026-12-26)
 ARCHIVED (wording before the edit; superseded in part by Note PX25, 2026-12-25)
 - **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again. A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **HS4 The export folder is not source layout (agent ruling).** (I6) When the export folder lies strictly inside the input root, `discover::root_prefix` ignores it and every folder in it, so its own `textures` folder no longer flips the output root on the second run (HQ8 reads the source tree only). Only the current export folder is ours: an old export folder left inside the root is source layout again (not in the export mode of `sdc export`: PX25). A project that already flipped flips back; the flat copy and its manifest stay behind. `shortcut:` paths are compared as written, so an export folder reached through a junction or `..` is not recognised. Test `export_layout::an_export_folder_inside_the_root_does_not_flip_the_output_root`.
+
 ## Note GV — v3 generate from normal removed (owner, 2026-11-06)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
@@ -4058,6 +4061,10 @@ Of PX27:
 ARCHIVED (wording before the edit; superseded in part by the last review of sdc export, 2026-12-26)
 - **PX53 No run writes to a DDS file it found as a source, whatever the overwrite answer** (main team, 2026-12-26). `engine::sources::Sources` holds the DDS files of a plan by the folder they really lie in, and refuses an output that leads to one through a junction, a linked folder or another spelling of its path. The plan asks, so a dry run lists the file as not made and names the source; the run asks again right before each publish: an encode (`process_file`), an Also copy (`do_copies`) and a borrowed copy (`pbr_export::copy_files`). The file counts as failed. A folder is resolved once for a plan and once for its run, and a project without DDS files costs nothing. The window's live plan does not ask, since it only looks (`plan_only`).
 
+ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
+- **PX25 In export mode the project's own exports are never its sources, whatever `-o` says.** `BatchRequest::own_exports` names the saved export folder and the saved Also location (with no tick on, its three folders), and with a tick on also the location in use. The walk skips them and `discover::root_prefix` doesn't read them as layout, so `-o` gives the files of a run without it, in another place. A folder that is or holds the project counts for nothing.
+  - The window and `sdc convert` leave the list empty. So the window still reads a saved export folder in the project as source while another Also location is in use, and the saved Also folders in the project while no tick is on. An Also folder named `textures` in the project can still change the paths of the others there.
+
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
@@ -4149,6 +4156,10 @@ ARCHIVED (wording before the edit; superseded in part by backlog fixes L101 and 
 ARCHIVED (wording before the edit, 2026-12-26)
 - Known limit: an eye (16) without a skin isn't drawn: Community Shaders' own code for it doesn't compile.
 
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- Known limit: some shapes without a skin aren't drawn, because Community Shaders' own code for them doesn't compile: an eye (type 16; 16 vanilla shapes, for example `clutter\quest\tgdrinkinghorn.nif`), and types 1, 6 and 11 with a model-space normal map and no TruePBR (no vanilla shape).
+
 ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026-12-27)
 
 - Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
@@ -4223,6 +4234,13 @@ The owner approved the plans. The details are agent rulings. Every rule was meas
 ARCHIVED (wording before the edit; superseded in part by Note OA, 2026-12-26)
 
 The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+
+ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
+
+- **KZ4 Refused:** an additive clip, a file without a clip, a .hkx for LE or as XML (`hkxc` converts both), another Havok version, a clip of two actors (`PairedRoot`, 300 of the game's), a clip that counts more bones than the skeleton has.
+  - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.
+  - Told: a length that differs from the frames by more than one of them, in 37 clips of the owner's mods and none of the game. The motion is spread over the length; whether the game goes by the time per frame isn't known.
+  - Told: motion over the ground, which is held apart from the bones and left out. A clip that holds one but moves by at most 0.1 units and 0.001 radians in it isn't told: 6,522 of the 6,625 clips of the owner's mods that hold one.
 
 ## Note KX - Collision from a whole mesh, and long lists (owner, 2026-12-26)
 

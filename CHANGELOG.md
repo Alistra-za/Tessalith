@@ -26,6 +26,16 @@
 - The 3D view no longer shows shapes that the mesh file hides (the *Hidden* flag), as in game. A note names them.
 - Fixed: the 3D view showed nothing of a few skinned meshes from mods, which keep an empty copy of their vertices beside the real ones.
 - Fixed: the 3D view left out heads and eyes with the TruePBR flag, and skinned meshes with the *Projected UV* flag.
+- Fixed: the 3D view ignored a mesh's vertex colours and vertex alpha when the *Vertex Colors* flag was off. The game sets that flag itself.
+- Fixed: the 3D view left out eye shapes without a skeleton, and env map, multilayer and hair shapes without a skeleton that have model-space normals.
+- Fixed: in the skin card, a picked map that the mesh also uses as a texture could be drawn with the wrong colour space, in either place.
+- Fixed: one shape with an enormous position or scale left the whole 3D view empty. It is now left out, with a note.
+- Fixed: the 3D view repeated every texture past its edge, whatever the shape's *Texture wrap* said.
+- Fixed: in the 3D view a decal, such as dirt or moss, could flicker or vanish against the surface under it.
+- Fixed: a small broken mesh file could keep a scan or the opening of a mesh busy for many minutes.
+- Fixed: a texture path with letters outside ASCII, such as `ä`, could be taken for another, so the file was not found: in the preview of a set, on the skin card and for PBR patching.
+- Fixed: editing the keys or the value of a controller in the mesh editor also changed the animation of an effect shader or a child node that shared them (particle controllers are not looked at yet).
+- Fixed: after a passing failure to build a shader, the 3D view could leave shapes out until the next edit or, in one case, until Tessalith was closed.
 - Fixed: the 3D view left out most leaves of trees and bushes that sway in the wind (the *Tree Anim* flag).
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
@@ -302,6 +312,9 @@
 - Fixed: unticking a cubemap box whose value the preset or a rule sets did nothing.
 - Fixed: the "Deletes shapes" warning of a delete section looked at a set's own textures, not at a typed Match path, and missed or misplaced names with a dot.
 - Fixed: a leading separator typed into a delete section’s match path was exported, so the section matched nothing. It is now dropped, a newly typed drive path is not stored, and a stored path that looks wrong is named in the JSON editor.
+- Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
+- Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
+- Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The same holds for a `textures` folder you had in the project that is its saved export or Also folder: with `armor\textures` as the export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The old files stay where they are.
 
 ## 3.6.0
 
