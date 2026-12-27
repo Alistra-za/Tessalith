@@ -2492,3 +2492,26 @@ fn a_dry_run_says_when_a_json_hash_cant_be_recorded() {
     assert_eq!(got, ["lock", "lock over an export", "U+FFFD"].map(want));
 }
 
+/// D349: an Also folder `v` beside a source folder `v`, so that a failed `v/textures/...` of the PBR phase and a failed
+/// `textures/...` of the Vanilla phase have one job key. Each row names its own set.
+#[test]
+fn a_failed_file_has_the_set_of_its_own_phase() {
+    let d = tempfile::tempdir().unwrap();
+    let root = also(d.path());
+    let toml = root.join("sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[export.names]\nvanilla = \"v\"\n")).unwrap();
+    for folder in ["textures/clutter", "v/textures/clutter"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("cup.png"), b"").unwrap();
+    }
+    let r = run(&request(&root));
+    let failed = r.files.iter().filter(|f| f.state == FileState::Failed);
+    assert!(failed.clone().count() >= 4, "{r:#?}");
+    for f in failed {
+        let below = |folder: &str| f.path.strip_prefix(d.path().join("out").join(folder)).ok();
+        let own = below("v").or_else(|| below("Mod PBR"));
+        let own = own.map(|p| p.with_extension("").to_string_lossy().replace('\\', "/"));
+        assert_eq!(f.set, own, "{f:?}");
+    }
+}
