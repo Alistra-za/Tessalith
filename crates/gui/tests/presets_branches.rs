@@ -698,3 +698,27 @@ fn a_format_pick_a_later_rule_would_override_is_refused() {
         }
     }
 }
+
+/// Note PV: a setting that couldn't be used when the preset was opened never disables Save, also once ↺ has left it
+/// alone in its rule, which then goes whole. Catches the fault told by the place that was left out.
+#[test]
+fn reset_beside_an_unknown_setting_leaves_save_on() {
+    let text = two_entries(
+        "format = \"bc7\", resize = \"half\"",
+        "color = { tag = \"srgb\" }, bogus = 1",
+        "",
+    );
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("two.toml"), &text).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("two");
+    assert_eq!(pm.status(), &Ok(()));
+    pm.clear_branch_field(Subtype::PbrAlbedo, "d", "format");
+    assert_eq!(pm.status(), &Ok(()));
+    pm.save().unwrap();
+    let saved = std::fs::read_to_string(d.path().join("two.toml")).unwrap();
+    assert!(
+        saved.contains("bogus = 1") && !saved.contains("color"),
+        "{saved}"
+    );
+}

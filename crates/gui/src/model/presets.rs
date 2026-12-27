@@ -1847,11 +1847,12 @@ fn table_of(text: &str, id: &str) -> Option<toml::Table> {
 /// Whether `now` is the fault `opened`, wherever the edits have moved its rule.
 fn same_fault(opened: &Skipped, now: &Skipped) -> bool {
     let place = |s: &Skipped| {
-        let mut path = s.path.clone();
-        if let ["rules", _, ..] = path.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            path[1].clear();
+        // Its cause, not what was left out: a rule that ↺ leaves with the fault alone goes whole.
+        let mut cause = s.cause.clone();
+        if let ["rules", _, ..] = cause.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+            cause[1].clear();
         }
-        path
+        cause
     };
     (place(opened), &opened.written, &opened.reason) == (place(now), &now.written, &now.reason)
 }
