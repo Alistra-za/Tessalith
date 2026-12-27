@@ -848,7 +848,7 @@ pub const DISMISS_REPORT_NAME: &str = "Dismiss the recovery report";
 
 /// A recovery report that a later job took the result band from (ruling C12): its first line with a failed mark and
 /// its x, then the whole report, which names where the old archives were kept.
-fn kept_report(ui: &mut egui::Ui, text: &str, act: &mut Option<Act>) {
+fn kept_report(ui: &mut egui::Ui, text: &str, scroll: bool, act: &mut Option<Act>) {
     egui::Sides::new().shrink_left().truncate().show(
         ui,
         |ui| {
@@ -866,7 +866,8 @@ fn kept_report(ui: &mut egui::Ui, text: &str, act: &mut Option<Act>) {
             }
         },
     );
-    ui.label(text);
+    let r = ui.label(text);
+    recovery_report_drawn(ui, &r, scroll);
 }
 
 /// Where the result's files went.
@@ -1099,10 +1100,7 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
                     band(ui, m, act);
                 }
                 if let Some(text) = m.kept_report_apart() {
-                    kept_report(ui, text, act);
-                }
-                if m.recovery_report_up() {
-                    m.report_drawn();
+                    kept_report(ui, text, m.scroll_to_report, act);
                 }
                 let wide = is_wide(ui.available_width());
                 // Edited out of the model, which keeps the check of the draft as it was at the frame's start.
@@ -1112,8 +1110,31 @@ fn create_page(ui: &mut egui::Ui, m: &mut ArchivesModel, act: &mut Option<Act>) 
                 if !wide {
                     created(ui, m, act, viewport, false);
                 }
+                m.scroll_to_report = false;
             });
     });
+    if ui
+        .data_mut(|d| d.remove_temp::<bool>(report_seen_slot()))
+        .is_some()
+    {
+        m.report_drawn();
+    }
+}
+
+/// Where `recovery_report_drawn` leaves that the report was on screen.
+fn report_seen_slot() -> egui::Id {
+    egui::Id::unique("archives-report-seen")
+}
+
+/// Called with the recovery report's text as drawn: scrolls to it when a close asks, and notes whether it is on screen.
+fn recovery_report_drawn(ui: &egui::Ui, r: &egui::Response, scroll: bool) {
+    if scroll {
+        r.scroll_to_me_animation(Some(egui::Align::Min), egui::style::ScrollAnimation::none());
+    }
+    let shown = ui.clip_rect().intersect(r.rect).height();
+    if shown >= r.rect.height().min(ui.spacing().interact_size.y) {
+        ui.data_mut(|d| d.insert_temp(report_seen_slot(), true));
+    }
 }
 
 /// The one way to decline the replace question; Escape does the same.
@@ -2002,7 +2023,8 @@ fn created(
         Err(CreateFailure::Cancelled) => {}
         // The headline holds the first line; the whole text is here.
         Err(CreateFailure::Moved(message)) => {
-            ui.colored_label(error, message.as_str());
+            let r = ui.colored_label(error, message.as_str());
+            recovery_report_drawn(ui, &r, m.scroll_to_report);
         }
         Err(CreateFailure::NothingToPack {
             message, loose: l, ..

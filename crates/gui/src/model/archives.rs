@@ -1912,6 +1912,8 @@ pub struct ArchivesModel {
     pub create_request: bool,
     /// What the last Leave out a file… answer could not add, shown under the picked files.
     pub exclude_note: Option<String>,
+    /// A close brought the recovery report up: the Create tab scrolls to it on its next frame.
+    pub(crate) scroll_to_report: bool,
     /// The draft's text fields checked, for the frames (`refresh_check`).
     check: DraftCheck,
     /// The Options summary and the output line, made with `check`.
@@ -3667,8 +3669,17 @@ impl ArchivesModel {
     pub fn blocks_close(&mut self) -> bool {
         if !self.job_running() {
             if self.report_unseen() {
-                self.set_tab(PageTab::Create);
-                self.show_create = true;
+                if let (
+                    Job::Created {
+                        result: Err(CreateFailure::Moved(_)),
+                        ..
+                    },
+                    Some(band),
+                ) = (&self.job, &mut self.band)
+                {
+                    band.open = true;
+                }
+                self.bring_report();
                 return true;
             }
             return false;
@@ -3681,6 +3692,13 @@ impl ArchivesModel {
             self.close_question = true;
         }
         true
+    }
+
+    /// Selects Create for the recovery report and asks the page to scroll to it (Note IQ5).
+    fn bring_report(&mut self) {
+        self.set_tab(PageTab::Create);
+        self.show_create = true;
+        self.scroll_to_report = true;
     }
 
     /// The close question's answer. Stop: cancel, and close once the job has ended. Keep going: the window stays.
@@ -3717,8 +3735,8 @@ impl ArchivesModel {
         self.report_unseen && self.kept_report.is_some()
     }
 
-    /// The Create tab drew the kept recovery report this frame, in the result band or apart from it, so it has been
-    /// seen (ruling C11: only where it is drawn, never from the tab value alone).
+    /// The kept recovery report's text was on screen this frame, in the result's details or apart from them, so it has
+    /// been seen (ruling C11: only where it is drawn, never from the tab value alone).
     pub fn report_drawn(&mut self) {
         self.report_unseen = false;
     }
@@ -3983,8 +4001,7 @@ impl ArchivesModel {
         {
             self.close_after = false;
             self.close_question = false;
-            self.set_tab(PageTab::Create);
-            self.show_create = true;
+            self.bring_report();
         }
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
             self.land_create(options, result);

@@ -10248,6 +10248,44 @@ fn extract_with_rows(
     (h, dest)
 }
 
+/// L209: a recovery report below the scrolled view has not been seen: the close holds and scrolls to it.
+#[test]
+fn a_recovery_report_out_of_view_is_not_seen_until_a_close_scrolls_to_it() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    h.state_mut().create_result_override = Some(vfs::archive::CreateError::Moved {
+        cause: Box::new(vfs::archive::CreateError::Pack(vfs::pack::PackError::Io {
+            path: dest.join("MyMod.bsa"),
+            source: std::io::Error::other("archive move failed"),
+        })),
+        old: Vec::new(),
+        unrepaired: Vec::new(),
+        record_name: "pack-mymod.json".into(),
+    });
+    run_create(&mut h);
+    let report = |h: &H| {
+        h.query_all_by_label_contains("Run the same create again to finish.")
+            .map(|n| n.rect())
+            .max_by(|a, b| a.height().total_cmp(&b.height()))
+            .expect("the report")
+    };
+    assert!(
+        report(&h).top() >= 300.0,
+        "premise: out of view, {:?}",
+        report(&h)
+    );
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    assert!(
+        report(&h).top() < 300.0 && report(&h).bottom() > 0.0,
+        "the close shows it: {:?}",
+        report(&h)
+    );
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
 /// B17: every Not written row starts with the archive's stored name, whatever folder it would have gone to, and a
 /// clash says what happened to the file.
 #[test]
