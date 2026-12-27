@@ -2145,3 +2145,31 @@ fn a_refused_green_is_not_reported_as_written() {
     let report = m.bulk.report.clone().unwrap();
     assert!(report.starts_with("Green: written to 0 of 1; "), "{report}");
 }
+
+/// A pending type change between types that take no green brings up no Green row (backlog L56).
+#[test]
+fn a_pending_colour_type_change_shows_no_green_row() {
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let toml =
+        "[files.\"a.png\"]\nsubtype = \"diffuse\"\n[files.\"b.png\"]\nsubtype = \"diffuse\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["a.png", "b.png"], toml);
+    let (partial, _full) = held_edit(&mut m, |m| {
+        m.set_field("b.png", "subtype", json!("glow"));
+    });
+    let both = strings(&["a.png", "b.png"]);
+    let running = |m: &AppModel| sdc_gui::model::bulk::green_reach(m, &both).label;
+    assert_eq!(running(&m), "", "running");
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            exit_code: 2,
+            message: "the input folder is gone".into(),
+        }),
+    });
+    m.handle_held(partial);
+    let plan = plan_bulk_edit(&m, &both, "mips.levels", &BulkOp::Set(json!("none")));
+    let again = Change::Skip("The plan must run again first.".to_string());
+    assert_eq!(plan[1].1, again, "premise: b.png waits");
+    assert_eq!(running(&m), "", "failed");
+}

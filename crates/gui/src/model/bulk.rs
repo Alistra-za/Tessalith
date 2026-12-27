@@ -245,7 +245,13 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
     let locked = locked_items(m);
     let dirty = m.dirty_folded();
     for k in keys {
-        r.wait = r.wait.or_else(|| m.type_wait(&dirty, k));
+        // Only a texture that has a green to write, before or after the change, keeps the row up.
+        let takes = |t: Option<Subtype>| t.is_some_and(engine::policy::takes_green);
+        let landed = || m.item(k)?.job.as_ref().map(|j| j.profile.subtype);
+        r.wait = r.wait.or_else(|| {
+            let waits = m.type_wait(&dirty, k).filter(|_| !locked.contains_key(k));
+            waits.filter(|_| takes(landed()) || takes(m.own_type(k)))
+        });
         let reason = match green_verdict(m, &locked, &dirty, k, None) {
             Ok(g) => {
                 r.takes.push(k.clone());
