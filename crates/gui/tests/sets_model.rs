@@ -6783,3 +6783,22 @@ fn a_duplicate_takes_no_name_a_remove_line_covers() {
     let saved = std::fs::read_to_string(&doc).unwrap();
     assert!(saved.contains("remove = [\"a/gold_n\"]"), "{saved}");
 }
+
+/// Note RU2: two files that the plan leaves out for one output still have it.
+#[test]
+fn a_duplicate_takes_no_output_two_left_out_files_share() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "a/iron.png",
+        "a/iron_n.png",
+        "a/gold_n.tga",
+        "a/gold_normal.png",
+        "b/gold.png",
+    ];
+    let mut m = textures_fixture(d.path(), &files, "");
+    assert!(m.item("a/gold_n.tga").unwrap().job.is_none(), "premise");
+    accept_drop(&mut m, "a/iron_n.png", "b/gold", DropChoice::Duplicate).unwrap();
+    idle(&mut m);
+    assert!(m.item("a/gold-2_n.png").is_some_and(|i| i.job.is_some()));
+    assert!(m.item("a/gold_n.png").is_none());
+}
