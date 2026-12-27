@@ -6765,3 +6765,21 @@ fn a_duplicate_takes_no_input_name_however_it_is_spelled() {
         assert_eq!(got, own_fill(copy), "{name}");
     }
 }
+
+/// Note RU2: a hand-written `remove` line speaks for its name, so the copy takes another and the line stays.
+#[test]
+fn a_duplicate_takes_no_name_a_remove_line_covers() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/iron.png", "a/iron_n.tga", "b/gold.png"];
+    let mut m = textures_fixture(d.path(), &files, "");
+    let doc = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let own = "[[sets]]\nid = \"b/gold\"\nremove = [\"a/gold_n\"]\n";
+    std::fs::write(&doc, own).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let got = duplicate_normal(&mut m, "a/iron_n.tga", "b/gold");
+    assert_eq!(got, own_fill("a/gold-2_n.tga"));
+    m.save().unwrap();
+    let saved = std::fs::read_to_string(&doc).unwrap();
+    assert!(saved.contains("remove = [\"a/gold_n\"]"), "{saved}");
+}

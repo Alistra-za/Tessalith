@@ -11,7 +11,7 @@ use crate::pgp::prefix::{
     prefix_is_typed, prefix_of, slot_match_path, slot_suffixes, strip_lead, MATCH_KEYS,
 };
 use crate::pgp::settings::Settings;
-use crate::sets_doc::{DiffuseRecord, SetEntry, SetsDoc, SlotRef, SlotSource, TxstMap};
+use crate::sets_doc::{names_file, DiffuseRecord, SetEntry, SetsDoc, SlotRef, SlotSource, TxstMap};
 use engine::codes::{Code, Warning};
 use engine::config::{Subtype, Target};
 use engine::group::{base_of, split_vocab, VocabRole};
@@ -5133,12 +5133,14 @@ impl AppModel {
         let renamed_to = |e: &SetEntry| {
             e.renamed_from.is_some() && id.as_ref().is_some_and(|id| same_id(id, &e.id))
         };
+        // `add_member` would rewrite the line instead of adding the file to the set.
+        let removed = |e: &SetEntry| e.remove.iter().any(|f| names_file(f, key));
         let doc = self.sets_doc.as_ref();
         !root.join(key).exists()
             && !self.mirror_key(key).is_some_and(|o| taken.contains(&o))
             && !spoken_for
             && !self.is_no_set(key)
-            && !doc.is_some_and(|d| d.entries().iter().any(renamed_to))
+            && !doc.is_some_and(|d| d.entries().iter().any(|e| renamed_to(e) || removed(e)))
     }
 
     /// Note RU2: the outputs a new file must not write: each file's own, in the last plan and by its name, also when the
