@@ -132,7 +132,11 @@ fn json(
     if let Some(p) = pbr_export::prepare_for(m, true) {
         refused.extend(foreseen.pgpatcher(&p));
         // Delete sections alone make no file.
-        if p.entries.iter().any(|(_, _, e)| !e.section) {
+        // Nor does an entry of a set outside the run that a broken link leaves out.
+        let due = p.entries.iter().any(|(id, deps, e)| {
+            !e.section && !(p.outside.contains(id) && deps.iter().any(|d| d.broken.is_some()))
+        });
+        if due {
             let files = vec![(None, p.path)];
             look.files(FileKind::PgPatcher, &d.pgp_json_shas(), files)?;
         }

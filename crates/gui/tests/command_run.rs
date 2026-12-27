@@ -2492,6 +2492,33 @@ fn a_dry_run_says_when_a_json_hash_cant_be_recorded() {
     assert_eq!(got, ["lock", "lock over an export", "U+FFFD"].map(want));
 }
 
+/// D343: the excluded set is the only one with an entry, and a broken link leaves it out, so no PGPatcher JSON is due.
+#[test]
+fn a_json_that_is_not_due_is_not_asked_about() {
+    const STEEL: &str = "textures/pbr/arm/steel";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::also_export::project(d.path());
+    let source = SlotSource::File("textures/pbr/arm/gone_f.png".into());
+    m.edit_docs("link", None, true, |_, s| {
+        s.set_slot(STEEL, 7, Some(r"textures\gone_f.dds"), Some(&source))
+    });
+    let root = saved(m);
+    std::fs::create_dir_all(d.path().join("out/PBRNIFPatcher/Mod.json")).unwrap();
+    assert_eq!(dry(&request(&root)).exit_code, 1, "guard: a due JSON");
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let group = format!("\n[[groups]]\nname = \"g\"\nexcluded = true\nsets = [{STEEL:?}]\n");
+    std::fs::write(&toml, text + &group).unwrap();
+    let said = dry(&request(&root));
+    assert_eq!(
+        (said.exit_code, &said.blocks[..]),
+        (0, &[][..]),
+        "{said:#?}"
+    );
+    let r = run(&request(&root));
+    assert_eq!(r.exit_code, 0, "{r:#?}");
+}
+
 /// D349: an Also folder `v` beside a source folder `v`, so that a failed `v/textures/...` of the PBR phase and a failed
 /// `textures/...` of the Vanilla phase have one job key. Each row names its own set.
 #[test]
