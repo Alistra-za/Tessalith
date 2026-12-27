@@ -1162,3 +1162,39 @@ fn the_presets_editor_effort_row_follows_the_shown_bc5() {
     h.run();
     assert_eq!(stored(&mut h, "encoder.bc45_search_radius"), None);
 }
+
+/// Note SG (review N1): the BC5 shown has no alpha, but the preset's base does, so the Alpha rows stay, and a policy
+/// set there reaches the plan.
+#[test]
+fn the_presets_editor_keeps_the_alpha_rows_under_the_shown_bc5() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let mut h = preset_editor(&presets);
+    let stored = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        h.state_mut()
+            .presets_model()
+            .field(Subtype::PbrNormal, "alpha.policy")
+    };
+    let pick_data = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        h.get_by_role_and_label(Role::ComboBox, "Policy").click();
+        h.run();
+        // The entry is the button; "Data" also labels text in the editor.
+        h.get_by_role_and_label(Role::Button, "Data").click();
+        h.run();
+    };
+    pick_data(&mut h);
+    assert_eq!(stored(&mut h), Some(json!("data")));
+    h.get_by_label("Reset Policy, PBR normal").click();
+    h.run();
+    assert_eq!(stored(&mut h), None);
+    pick_data(&mut h);
+    h.state_mut().presets_model().save().unwrap();
+
+    let mut m = pbr_opened_plain(&d.path().join("project"));
+    m.user_presets = Some(presets);
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    let j = m.item(N).unwrap().job.as_ref().unwrap();
+    assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
+}

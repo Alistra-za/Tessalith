@@ -183,6 +183,8 @@ pub struct Row {
     pub profile: Result<Profile, String>,
     /// `profile` without the draft's own table for the type: what its fields' hints show.
     pub base: Option<Profile>,
+    /// Whether the Alpha rows show: the underlying base format, not a shown BC5, has alpha.
+    pub alpha: bool,
     /// Note SG: no layer chose a format, so the engine writes BC5 where `profile` holds the built-in BC7
     /// ([`bc5_by_default`]).
     pub bc5_default: bool,
@@ -1671,10 +1673,14 @@ impl PresetsModel {
                 let bc5_default = bc5_by_default(target, st, chosen, profile.as_ref());
                 let base_bc5_default =
                     bc5_by_default(target, st, chosen_below, base.as_ref().ok_or(&()));
+                // Before the BC5 is shown: the Alpha rows follow the format the layers give.
+                let alpha =
+                    (base.as_ref().or(profile.as_ref().ok())).is_some_and(|p| p.format.has_alpha());
                 let profile = profile.map(|p| shown_format(p, bc5_default));
                 let base = base.map(|p| shown_format(p, base_bc5_default));
                 Row {
                     subtype: st,
+                    alpha,
                     bc5_default,
                     own_effort: OwnEffort::resolve(
                         get_at(&table, &["subtypes", st.id()]).and_then(toml::Value::as_table),

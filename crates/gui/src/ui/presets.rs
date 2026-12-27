@@ -710,7 +710,7 @@ fn tree(
             }
         });
     });
-    if uses_alpha(row) {
+    if row.alpha {
         sub(ui, st, scope, "Alpha", |ui| {
             grid(ui, st, scope, "a", |ui| {
                 field_row(ui, pm, row, p, scope, "alpha.policy", "Policy", acts);
@@ -735,13 +735,6 @@ fn tree(
 }
 
 /// AM5: the Alpha subheader shows where the base's format keeps an alpha channel.
-fn uses_alpha(row: &Row) -> bool {
-    row.base
-        .as_ref()
-        .or(row.profile.as_ref().ok())
-        .is_some_and(|b| b.format.has_alpha())
-}
-
 fn grid(
     ui: &mut egui::Ui,
     st: Subtype,
