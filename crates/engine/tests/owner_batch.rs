@@ -362,6 +362,12 @@ fn a_dropped_swizzled_alpha_is_warned_about() {
     );
     assert!(!warned(&["channels.swizzle=rgb0", "alpha.policy=remove"]));
     assert!(!warned(&["channels.swizzle=rgb0", "alpha.policy=data"]));
+    // M1: a grayscale map that picks A writes the swizzled lane as its data.
+    assert!(!warned(&[
+        "subtype=gray",
+        "channels.grayscale_source=a",
+        "channels.swizzle=rgbg"
+    ]));
 }
 
 /// T53: a packed output carries the mark of any source it packs; its neighbour from upright files does not.

@@ -3226,7 +3226,8 @@ fn check_profile_with(
         }
     }
     // Note SD4: `written` above reads the source's alpha under `remove`, so the one a swizzle makes is asked about here.
-    if !explicit_remove && st != Subtype::PbrNormal && drops_swizzled_alpha(p, a) {
+    if !explicit_remove && !alpha_is_data && st != Subtype::PbrNormal && drops_swizzled_alpha(p, a)
+    {
         add(
             LossAlphaSwizzle,
             "the alpha made by channels.swizzle is not written (alpha is removed)".into(),
