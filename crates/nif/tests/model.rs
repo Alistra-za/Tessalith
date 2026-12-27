@@ -71,6 +71,56 @@ fn every_scene_reads() {
     assert!(read_model(&[0u8; 8]).is_err());
 }
 
+/// Edit runs these on a mod's file on the window's thread: any one garbled byte gives a result or an error, never a
+/// panic. A few hundred bytes a scene, three values a byte.
+#[test]
+fn garbled_bytes_never_panic() {
+    use nif::anim::{clip_tracks, free_tracks};
+    // The free and the clip tracks that were read.
+    let run = |b: &[u8]| {
+        let _ = nif::scan::scan(b);
+        // These need only the header, so they also run on files `read_model` refuses.
+        if let Ok(h) = nif::header::Header::parse(b) {
+            for i in 0..h.sizes.len() {
+                let _ = nif::schema::links(&h, b, i);
+            }
+        }
+        let Ok(m) = read_model(b) else { return (0, 0) };
+        let _ = nif::edit::validate::validate(&m, None);
+        let (mut free, mut clip) = (0, 0);
+        for &p in m.lighting.keys().chain(m.alphas.keys()) {
+            free += free_tracks(&m, b, p).len();
+            for s in &m.sequences {
+                clip += clip_tracks(&m, b, s.block, p).len();
+            }
+        }
+        (free, clip)
+    };
+    // The clean scenes reach the track readers.
+    assert!(run(&scenes::free_chain()).0 > 0);
+    assert!(run(&scenes::alpha_testref()).0 > 0);
+    assert!(run(&scenes::idle_clip("Clip")).1 > 0);
+    assert!(run(&scenes::managed_pair()).1 > 0);
+    for b in [
+        scenes::free_chain(),
+        scenes::alpha_testref(),
+        scenes::idle_clip("Clip"),
+        scenes::managed_pair(),
+        scenes::root_extras(),
+        scenes::shared_alpha_and_set(),
+        scenes::keyed_with_glow("BSProceduralLightningController", false),
+    ] {
+        assert!(read_model(&b).is_ok());
+        for at in 0..b.len() {
+            for v in [0x00, 0x7F, 0xFF] {
+                let mut g = b.clone();
+                g[at] = v;
+                run(&g);
+            }
+        }
+    }
+}
+
 /// v2 C2 (F2): a sequence no manager lists never plays, so the model drops it; with no manager, all stay.
 #[test]
 fn unlisted_sequence_is_not_live() {
