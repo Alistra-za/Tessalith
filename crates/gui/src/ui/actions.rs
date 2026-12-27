@@ -796,6 +796,11 @@ pub fn keys(
         modal,
     };
     ctx.data_mut(|d| d.insert_temp(at_start_id(), now));
+    // Here, once a frame in every view and before any field draws: a focused one commits this frame and the folder
+    // opens in the next (Note FC8).
+    if model.folder_wanted() {
+        super::after_commit(ctx, model, AppModel::open_wanted);
+    }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
     let text = focused || before.focused && esc;
     let in_field = field || before.field && esc;

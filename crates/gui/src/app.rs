@@ -636,7 +636,7 @@ impl eframe::App for SdcApp {
                     None => self.archives.drop_folders(&dropped),
                 }
             } else if crate::ui::header::meshes_view_active(&ctx) && !blocked {
-                self.model.dropped(&dropped);
+                self.model.want_dropped(&dropped);
             }
         }
         let focused = ctx.input(|i| i.focused);

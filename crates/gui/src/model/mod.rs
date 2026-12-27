@@ -1701,6 +1701,8 @@ pub struct AppModel {
     continue_after_plan: Option<Continue>,
     /// The user chose to cancel the running export and then close or open: done when the export has ended.
     after_export: Option<AfterExport>,
+    /// A folder to open once every focused field has committed (`ui::actions::keys`); a newer one replaces it.
+    wanted_folder: Option<PathBuf>,
     /// What the running export writes afterwards (the JSON and the vanilla copies).
     pending_json: Option<pbr_export::PendingJson>,
     /// Design §5: the CS PBR files the running export writes afterwards.
@@ -2117,6 +2119,7 @@ impl AppModel {
             whole_disk: std::cell::RefCell::new(None),
             continue_after_plan: None,
             after_export: None,
+            wanted_folder: None,
             pending_json: None,
             pending_cs: None,
             pending_cm: None,
@@ -2246,6 +2249,7 @@ impl AppModel {
         self.open_cancelled = false;
         // Whatever was pending for the previous folder no longer applies (spec §8).
         self.after_export = None;
+        self.wanted_folder = None;
         self.pending_json = None;
         self.pending_cs = None;
         self.pending_cm = None;
@@ -5722,7 +5726,8 @@ impl AppModel {
                 true
             }
             Some(AfterExport::Open(root)) => {
-                self.request_open(root);
+                // Not opened here: text typed while the export stopped is still in a field.
+                self.wanted_folder = Some(root);
                 true
             }
         }
@@ -9157,6 +9162,25 @@ impl AppModel {
         match paths.iter().find_map(|p| Self::drop_folder(p)) {
             Some(root) => self.request_open(root),
             None => false,
+        }
+    }
+
+    /// `dropped` for a drop that the window has not committed its fields for.
+    pub(crate) fn want_dropped(&mut self, paths: &[PathBuf]) {
+        if let Some(root) = paths.iter().find_map(|p| Self::drop_folder(p)) {
+            self.wanted_folder = Some(root);
+        }
+    }
+
+    /// Whether `open_wanted` has a folder to open.
+    pub(crate) fn folder_wanted(&self) -> bool {
+        self.wanted_folder.is_some()
+    }
+
+    /// Opens the wanted folder through `request_open`. The window calls it after its fields committed.
+    pub fn open_wanted(&mut self) {
+        if let Some(root) = self.wanted_folder.take() {
+            self.request_open(root);
         }
     }
 

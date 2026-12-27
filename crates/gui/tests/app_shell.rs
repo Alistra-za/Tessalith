@@ -5794,3 +5794,38 @@ fn a_refusal_left_in_textures_blocks_no_keys_in_archives() {
 fn a_refusal_left_in_textures_blocks_no_keys_in_meshes() {
     refusal_left_in_textures(false);
 }
+
+/// F26: a folder dropped on the Meshes view waits for the field being typed in, then asks about that edit.
+#[test]
+fn a_folder_dropped_on_the_meshes_view_waits_for_the_typed_field() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::Dialog;
+    app_data();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let other = support::opened(b.path()).root.unwrap();
+    let mut m = support::opened(a.path());
+    m.save().unwrap();
+    let root = m.root.clone();
+    let mut h = app_harness::plain_harness(m);
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 3);
+    h.state_mut().model.open_json_editor();
+    app_harness::settle(&mut h, 3);
+    assert!(header::meshes_view_active(&h.ctx), "premise: over Meshes");
+    h.get_by_role_and_label(Role::TextInput, "JSON file name")
+        .click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "JSON file name")
+        .type_text("My Pack");
+    h.run_steps(3);
+    drop_paths(&mut h, &[&other]);
+    h.run_steps(8);
+    let m = &h.state().model;
+    assert_eq!(m.root, root, "A asks first");
+    assert!(matches!(m.dialog, Some(Dialog::OpenUnsaved(_))));
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().json_name().as_deref(),
+        Some("My Pack")
+    );
+}
