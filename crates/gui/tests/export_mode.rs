@@ -1095,3 +1095,29 @@ fn the_window_reads_no_also_folder_as_layout() {
     let note = left(&m).expect("a note");
     assert!(note.starts_with("armor PBR/teeth_n.dds: "), "{note}");
 }
+
+/// The window reads as source what it always read: the saved export folder while an Also export writes elsewhere, and
+/// the folders of a saved Also location while no tick is on (Note PX25).
+#[test]
+fn the_window_loses_no_source_to_an_export_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod");
+    auto_normal(&root, "textures/armor/iron_n.png");
+    let mut m = window(&root);
+    support::choose_export(&mut m, root.join("textures"));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_location(&d.path().join("build"));
+    saved_again(&mut m);
+    let read = |key: &str| {
+        let m = window(&root);
+        assert!(m.item(key).is_some_and(|i| i.job.is_some()), "{key}");
+    };
+    read("textures/armor/iron_n.png");
+    m.set_also_location(&root.join("kept"));
+    m.set_also_tick(AlsoTarget::Vanilla, false);
+    support::choose_export(&mut m, d.path().join("out"));
+    saved_again(&mut m);
+    auto_normal(&root, "kept/Mod PBR/x_n.png");
+    read("textures/armor/iron_n.png");
+    read("kept/Mod PBR/x_n.png");
+}
