@@ -254,10 +254,13 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
 
     let own = root.join("_sdc");
     let folder = |p: &Path| {
-        let Some(file) = file_on_the_way(p) else {
-            return resolve(p);
-        };
         // The project's own stays where it is, whatever folder is chosen.
+        let Some(file) = file_on_the_way(p) else {
+            return resolve(p).map_err(|why| match p == own {
+                true => why.replace(&format!(", or choose another folder: {WHERE}"), ""),
+                false => why,
+            });
+        };
         let other = match p == own {
             true => String::new(),
             false => format!(", or choose another folder: {WHERE}"),

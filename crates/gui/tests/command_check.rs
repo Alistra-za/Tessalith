@@ -501,6 +501,8 @@ fn a_folder_that_cant_be_resolved_stops_it() {
     dir_link(&root.join("_sdc"), &d.path().join("nowhere"));
     let text = stop(d.path(), &root, Some(&d.path().join("out")));
     has(&text, &["_sdc can't be resolved"]);
+    // Only the project's own stays where it is (D346).
+    assert!(!text.contains("choose another folder"), "{text}");
 }
 
 /// Exit 2: a file stands where the export needs a folder, so the run would fail after its first file. Only the project's
