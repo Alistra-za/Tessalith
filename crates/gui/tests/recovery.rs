@@ -1149,7 +1149,12 @@ fn an_index_that_cannot_be_written_keeps_the_recovery_and_warns_again() {
         drop(held);
         drop(m);
         let m = open(root);
-        assert!(warnings(&m).iter().any(|w| w.contains(&name)), "again");
+        if undo {
+            // The file is still newer than the document and recorded: it is the one restored now.
+            assert_eq!(text(&m), FIRST);
+        } else {
+            assert!(warnings(&m).iter().any(|w| w.contains(&name)), "again");
+        }
         assert_eq!(
             std::fs::read(&first).ok().as_deref(),
             Some(FIRST.as_bytes())

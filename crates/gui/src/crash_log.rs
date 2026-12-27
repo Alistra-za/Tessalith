@@ -387,8 +387,14 @@ fn write_all(files: &[(PathBuf, String)]) -> Vec<String> {
     for (path, text) in files {
         let (kept, more) = write_recovery_at(path, text, now_secs());
         notes.extend(more);
-        if kept.is_none() {
-            notes.push(unwritten(path));
+        match kept {
+            // `try_lock`: the panic hook calls this.
+            Some((_, sha256)) => {
+                if let Ok(mut written) = WRITTEN.try_lock() {
+                    written.push((path.clone(), sha256));
+                }
+            }
+            None => notes.push(unwritten(path)),
         }
     }
     notes
@@ -913,7 +919,7 @@ pub fn set_aside(
         .map(|b| engine::publish::sha256_hex(&b));
     let mut kept = vec![];
     for c in candidates(file, &index.index).0 {
-        if offered.is_some_and(|(p, _)| *p == c.path) {
+        if offered.is_some_and(|(p, _)| *p == c.path) || written_here(file, &c.sha256) {
             continue;
         }
         // The record is the text's, so one the offered file shares stays.
@@ -936,15 +942,24 @@ pub fn set_aside(
     notes.extend(index.save(file));
     kept
 }
-/// What [`discard_on_save`] removes (Note SH3): the recoveries `offered` to the user, each by its path and hash.
-/// Never by age, and never because the index lists it. A recovery this process writes is written as it ends.
+/// The recoveries this process wrote and may live on after (the panic hook's), as `(document, sha256)`.
+static WRITTEN: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+
+fn written_here(file: &Path, sha256: &str) -> bool {
+    WRITTEN
+        .lock()
+        .is_ok_and(|w| w.iter().any(|(f, s)| f == file && s == sha256))
+}
+
+/// What [`discard_on_save`] removes (Note SH3): the recoveries `offered` to the user, each by its path and hash, and
+/// those this process wrote. Never by age, and never because the index lists it.
 fn saved_candidates(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     Indexed::load(file).map_or_else(Vec::new, |i| {
         candidates(file, &i.index)
             .0
             .into_iter()
             .map(|c| (c.path, c.sha256))
-            .filter(|c| offered.contains(c))
+            .filter(|c| offered.contains(c) || written_here(file, &c.1))
             .collect()
     })
 }
