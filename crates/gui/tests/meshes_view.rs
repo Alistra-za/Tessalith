@@ -2731,6 +2731,83 @@ fn scan_model(db: PathBuf) -> MeshesModel {
     m
 }
 
+/// The database could not be opened at start and can now: the next scan's result is listed without a restart.
+#[test]
+fn a_scan_after_a_failed_database_open_fills_the_list() {
+    let d = instance("+A\n");
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    let wal = d.path().join("scan.db-wal");
+    std::fs::write(&wal, vec![1u8; 4096]).unwrap();
+    let mut m = scan_model(d.path().join("scan.db"));
+    m.activate_with(None);
+    assert!(m.error.is_some(), "premise: the open fails");
+    std::fs::remove_file(&wal).unwrap();
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    start_scan(&mut m);
+    wait(&mut m);
+    assert_eq!(m.error, None);
+    assert!(!m.mods.is_empty(), "{}", m.status);
+}
+
+/// "Show in Meshes" lists every mesh that uses the texture, so the This project pill goes off.
+#[test]
+fn show_texture_turns_the_project_pill_off() {
+    let mut m = model_with(None);
+    m.project_on = true;
+    m.show_texture("textures/white.dds".into());
+    assert!(!m.project_on);
+}
+
+/// A retried scan takes the pause's banner away at once; it comes back only if PGPatcher still runs.
+#[test]
+fn a_retried_scan_shows_no_paused_banner() {
+    let (_d, mut m) = scanned();
+    m.procs = || vec!["pgpatcher.exe".to_string()];
+    start_scan(&mut m);
+    wait(&mut m);
+    assert_eq!(m.banner, Some(Banner::PgpRunning));
+    m.procs = Vec::new;
+    start_scan(&mut m);
+    assert_eq!(m.banner, None, "while it runs");
+    m.cancel_scan();
+    wait(&mut m);
+}
+
+/// In game / Source outside Edit reads the store, which a running scan leaves without origins: the side waits.
+#[test]
+fn the_side_toggle_waits_for_a_settled_store() {
+    let mut m = model_with(None);
+    m.set_scanning_for_test(true);
+    m.set_view_source(true);
+    assert!(!m.view_source);
+    m.set_scanning_for_test(false);
+    m.set_view_source(true);
+    assert!(m.view_source);
+}
+
+/// A scan PGPatcher pauses while a row read is out reads the rows again before it selects the held NIF.
+#[test]
+fn a_paused_scan_selects_the_held_nif_from_new_rows() {
+    let (_d, mut m) = scanned();
+    let copy = m.nif_at(0).0.copy_id;
+    m.select_nif(copy);
+    m.reload(); // the NIF is held until the rows land
+    let _held = m.hold_rows_read();
+    assert_eq!(m.selected_nif, None, "premise: held");
+    m.procs = || vec!["pgpatcher.exe".to_string()];
+    start_scan(&mut m);
+    let t = Instant::now();
+    while m.scanning() {
+        assert!(t.elapsed() < Duration::from_secs(60), "scan did not end");
+        std::thread::sleep(Duration::from_millis(10));
+        m.poll();
+    }
+    assert!(m.rows_loading(), "the rows are read again");
+    assert_eq!(m.selected_nif, None, "not selected from the old rows");
+    wait(&mut m);
+    assert_eq!(m.selected_nif, Some(copy));
+}
+
 #[test]
 fn a_running_pgpatcher_pauses_the_scan() {
     let d = instance("+A\n");

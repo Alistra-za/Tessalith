@@ -310,6 +310,20 @@
 - Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
 - Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
 - Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The same holds for a `textures` folder you had in the project that is its saved export or Also folder: with `armor\textures` as the export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The old files stay where they are.
+- Fixed: in the NIF editor a texture path typed without Enter was lost when you clicked another shape or **Root**, or closed the window.
+- Fixed: clicking into a number box of the NIF editor and leaving it rewrote the value with its rounded text. The boxes now show the exact number, apply what you type once, when you leave them (**Esc** keeps the old value), and refuse `inf` and `nan`. A NaN in the file is no longer turned into infinity by a look.
+- Fixed: on the **Extra data** tab of the NIF editor, **Animated** showed as ticked and locked on an animated NIF whose BSXFlags lacked it. It now shows what the file has, and you can tick it.
+- Fixed: a character a NIF string can't hold, typed in an extra data box, wiped what you had typed.
+- Fixed: **Fix** on a texture slot of a shared texture set changed another shape than the one you were editing.
+- Fixed: a click on a curve could move the preview to the wrong time, for a controller that starts late, has a phase or plays backwards.
+- Fixed: a warning's button opened the Shader tab without selecting the shape, and the shader type note stayed under another shape.
+- Fixed: the Meshes list stayed empty until a restart after the scan database could not be opened at start.
+- Fixed: **Show in Meshes** could hide meshes of other mods behind the **This project** filter.
+- Fixed: the paused-scan banner stayed during a retried scan, **Source** / **In game** clicked during a scan showed every texture missing, and a paused scan could select a mesh from old rows.
+- Fixed: the Advanced Skin preview showed the old picture after a file was exported again or the export folder changed.
+- Fixed: the NIF editor's load order line now says which mod the edit loses to, and no longer asks you to drag a mod below **Overwrite**.
+- Fixed: after reopening an exported NIF edit, a revert could block the next export with "holds other edits".
+- Fixed: a NIF that was exported but whose edit record could not be saved stayed in the not-written list.
 
 ## 3.6.0
 
