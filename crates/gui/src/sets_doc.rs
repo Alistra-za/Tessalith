@@ -1593,6 +1593,15 @@ impl SetsDoc {
     /// FC14: the error is returned, since a read-only document has no such copy.
     pub fn record_changes(&mut self, changes: &SideChanges) -> std::io::Result<SideWrite> {
         let written = self.merge_into_sidecar(changes);
+        self.record_beside(changes, written)
+    }
+
+    /// `record_changes` once the sidecar's part is over, `written` saying how it went: the document takes its copy.
+    pub(crate) fn record_beside(
+        &mut self,
+        changes: &SideChanges,
+        written: std::io::Result<SideWrite>,
+    ) -> std::io::Result<SideWrite> {
         if matches!(written, Ok(SideWrite::Locked)) {
             return written;
         }
@@ -3833,17 +3842,56 @@ impl SetsDoc {
         }
         // A new block takes over the set's mapped flat keys (and marks the document dirty), as `add_cs_block` does.
         self.add_cs_block(id, kind);
+        if v.is_none() {
+            return self.drop_cs_value(id, kind, key);
+        }
         let t = self.table_mut(id);
         let Some(b) = sub_table(t, kind.key(), || Item::Table(Table::new())) else {
             return;
         };
-        let hit = match &v {
-            Some(v) => write_json(b, key, v),
-            None => write_path(b, key, None),
-        };
-        if hit {
+        if v.is_some_and(|v| write_json(b, key, &v)) {
             self.f.touch();
         }
+    }
+
+    /// Note RS6: a field or glint member goes from block `kind`; the user's comments and foreign members stay.
+    fn drop_cs_value(&mut self, id: &str, kind: Kind, key: &str) {
+        let before = self.f.doc.clone();
+        let mark = free_mark(&before);
+        let (name, member) = key
+            .split_once('.')
+            .map_or((key, None), |(n, m)| (n, Some(m)));
+        let Some(block) = self.table_mut(id).get_mut(kind.key()) else {
+            return;
+        };
+        let at = block.as_table_like().and_then(|t| t.get(name));
+        let there = match member {
+            None => at.is_some(),
+            // An empty table has no member to drop, but goes below.
+            Some(m) => at
+                .and_then(Item::as_table_like)
+                .is_some_and(|t| t.is_empty() || t.contains_key(m)),
+        };
+        if !there {
+            return;
+        }
+        match member {
+            None => put_field(block, name, None, &mark),
+            Some(m) => drop_key(&mut block[name], m, &mark),
+        }
+        self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or_else(|| before.clone());
+        // A glint table left empty goes, as `write_path` prunes it.
+        if let Some(block) = self.table_mut(id).get_mut(kind.key()) {
+            let left = block.as_table_like().and_then(|t| t.get(name));
+            let empty = left
+                .and_then(Item::as_table_like)
+                .is_some_and(|t| t.is_empty());
+            if member.is_some() && empty {
+                drop_key(block, name, &mark);
+                self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or(before);
+            }
+        }
+        self.f.touch();
     }
 
     /// Complex material design §3: set (or with `None` remove) key `key` of set `id`'s `[sets.cm]`, creating the block
@@ -3991,6 +4039,23 @@ impl SetsDoc {
             }
             self.f.touch();
         }
+    }
+
+    /// Note BM16: the material object's `name` takes the texture set's `v`. Of a glint table only the members
+    /// Community Shaders reads change; the others and the comments stay (Note RS6).
+    pub fn sync_mato_field(&mut self, id: &str, name: &str, v: Option<&Json>) {
+        if self.read_only() || self.table(id).is_none() {
+            return;
+        }
+        let before = self.f.doc.clone();
+        let mark = free_mark(&before);
+        let block = self.table_mut(id).get_mut(Kind::Mato.key());
+        let Some(block) = block.filter(|b| b.is_table_like()) else {
+            return;
+        };
+        put_field(block, name, v, &mark);
+        self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or(before);
+        self.f.touch();
     }
 
     /// Design §4: the template's values replace the block's known fields (unknown keys stay) and it is recorded as
@@ -4242,7 +4307,7 @@ fn drop_key(item: &mut Item, key: &str, mark: &str) {
 /// `block` takes the template's value `v` of its known field `name`, or loses the field with `None`. Of a glint table only
 /// the members CS reads change; the others and the comments are the user's (Note RS6). `mark`: as for `drop_key`.
 fn put_field(block: &mut Item, name: &str, v: Option<&Json>, mark: &str) {
-    let known = |k: &str| k == "enabled" || cs_pbr::GLINT_FIELDS.iter().any(|g| g.name == k);
+    let known = cs_pbr::glint_known;
     let glint = field(Kind::Txst, name).is_some_and(|f| f.kind == cs_pbr::FieldKind::Glint);
     let stored = block.get(name).and_then(Item::as_table_like);
     let stored = stored.filter(|_| glint).into_iter().flat_map(|t| t.iter());

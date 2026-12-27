@@ -739,7 +739,7 @@ fn landscape_diffuse_alpha_is_data() {
 }
 
 #[test]
-fn normal_maps_are_bc7_under_cs_and_bc5_only_for_flow() {
+fn normal_maps_are_bc7_under_cs_and_bc5_only_for_pbr_and_flow() {
     let d = tempfile::tempdir().unwrap();
     // A plain `_n` (non-PBR set) and a PBR-set `_n` (alpha-less), both normal maps under CS.
     put(d.path(), "textures/a/wall_n.png", rgb(64));
@@ -757,20 +757,18 @@ fn normal_maps_are_bc7_under_cs_and_bc5_only_for_flow() {
         "{:?}",
         warnings(&o)
     );
-    assert_profile(&o, "iron_n.png", "pbr_normal", "remove", false, "bc7");
+    assert_profile(&o, "iron_n.png", "pbr_normal", "remove", false, "bc5");
     assert_eq!(planned(&o, "wall_n.png")["profile"]["subtype"], "normal");
     assert_eq!(
         planned(&o, "wall_n.png")["profile"]["alpha"]["exact_opaque"],
         false
     );
     assert_eq!(planned(&o, "h_flow.png")["profile"]["subtype"], "flow");
-    for rel in ["textures/a/wall_n.dds", "textures/pbr/iron_n.dds"] {
-        assert_dds(
-            &dds(d.path(), rel),
-            DdsPixelFormat::Bc7 { srgb: false },
-            HeaderKind::Dx10,
-            7,
-        );
+    for (rel, format) in [
+        ("textures/a/wall_n.dds", DdsPixelFormat::Bc7 { srgb: false }),
+        ("textures/pbr/iron_n.dds", DdsPixelFormat::Bc5),
+    ] {
+        assert_dds(&dds(d.path(), rel), format, HeaderKind::Dx10, 7);
     }
     assert_dds(
         &dds(d.path(), "textures/hair/h_flow.dds"),
@@ -1153,13 +1151,13 @@ fn rfaos_is_bc7_unorm_with_data_alpha() {
         planned(&o, "skin_rfaos.png")["profile"]["color"]["tag"],
         "unorm"
     );
-    assert_profile(&o, "skin_n.png", "pbr_normal", "remove", false, "bc7");
+    assert_profile(&o, "skin_n.png", "pbr_normal", "remove", false, "bc5");
     let f = dds(d.path(), "textures/pbr/skin_rfaos.dds");
     assert_dds(&f, DdsPixelFormat::Bc7 { srgb: false }, HeaderKind::Dx10, 7);
     assert_alpha_kept(&f, spec, 8);
     assert_dds(
         &dds(d.path(), "textures/pbr/skin_n.dds"),
-        DdsPixelFormat::Bc7 { srgb: false },
+        DdsPixelFormat::Bc5,
         HeaderKind::Dx10,
         7,
     );
@@ -1217,12 +1215,12 @@ fn two_to_one_sets_keep_their_own_chains() {
     ] {
         let f = dds(d.path(), n);
         assert_eq!((f.width, f.height), (128, 128));
-        assert_dds(&f, DdsPixelFormat::Bc7 { srgb: false }, HeaderKind::Dx10, 8);
+        assert_dds(&f, DdsPixelFormat::Bc5, HeaderKind::Dx10, 8);
         let m = dds(d.path(), member);
         assert_eq!((m.width, m.height), (64, 64), "{st}");
         assert_dds(&m, DdsPixelFormat::Bc7 { srgb: false }, HeaderKind::Dx10, 7);
     }
-    assert_profile(&o, "iron_n.png", "pbr_normal", "remove", false, "bc7");
+    assert_profile(&o, "iron_n.png", "pbr_normal", "remove", false, "bc5");
     assert_profile(&o, "iron_rmaos.png", "rmaos", "data", false, "bc7");
     assert_profile(&o, "skin_rfaos.png", "skin_rfaos", "data", false, "bc7");
 }
@@ -1441,7 +1439,6 @@ fn srgb_matrix_under_cs() {
         ("textures/pbr/silk_f.dds", true),
         ("textures/pbr/silk_s.dds", true),
         ("textures/pbr/lamp_g.dds", true),
-        ("textures/pbr/silk_n.dds", false),
         ("textures/rock/rock_d.dds", false),
         ("textures/a/wall_n.dds", false),
         ("textures/landscape/dirt02.dds", false),
@@ -1453,6 +1450,12 @@ fn srgb_matrix_under_cs() {
             7,
         );
     }
+    assert_dds(
+        &dds(d.path(), "textures/pbr/silk_n.dds"),
+        DdsPixelFormat::Bc5,
+        HeaderKind::Dx10,
+        7,
+    );
 }
 
 /// Spec §4.2: `_SRGB` under a `lod/` path raises TAG-SRGB-LOD (blocking) in every target.
@@ -1783,11 +1786,11 @@ fn near_opaque_normal_alpha_is_removed_silently() {
         "{:?}",
         warnings(&o)
     );
-    assert_profile(&o, "iron_n.png", "pbr_normal", "remove", false, "bc7");
+    assert_profile(&o, "iron_n.png", "pbr_normal", "remove", false, "bc5");
     assert_eq!(warnings(&o), vec![Code::SetMissingCompanion]);
     assert_dds(
         &dds(d.path(), "textures/pbr/iron_n.dds"),
-        DdsPixelFormat::Bc7 { srgb: false },
+        DdsPixelFormat::Bc5,
         HeaderKind::Dx10,
         7,
     );

@@ -1,11 +1,12 @@
 //! The edit panel's Extra data tab (spec §7, plan A18): the selected shape's extra data and the root's. Editable
 //! types are changed in place, added and removed; every other type is a read-only row.
-use super::edit_fields::{row_label, set_name, warnings, Act};
+use super::edit_fields::{exact_box, number_box, row_label, set_name, stored_box, warnings, Act};
 use crate::look::Combo036 as _;
 use crate::model::meshes::nif_edit::{heel_z_of, sdta_npc_z, sdta_with_npc_z, NifEdit, Selection};
+use crate::ui::number_input::{add_box, left_by_esc};
 use eframe::egui;
 use nif::edit::validate::{Target, HEEL_EARLIER_WINS, HEEL_NOT_ON_SHAPE};
-use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Role};
+use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Outcome, Role};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES, EDITABLE, INV_DEFAULT};
 use nif::model::NifModel;
 
@@ -76,10 +77,25 @@ fn list(
         ui.weak("No extra data.");
     }
     for (i, x) in extras.iter().enumerate() {
-        let name = nif::text::lossy(x.name.as_deref().unwrap_or(&[]));
         let at = extra_anchor(&extras, i, shape.clone(), root);
+        // A string the NIF can't take stays in its box to be corrected, as a texture path does (KE2).
+        let last = e
+            .doc
+            .ops
+            .iter()
+            .rposition(|d| matches!(&d.op, Op::EditExtra { at: a, .. } if *a == at));
+        let refused = last.and_then(|k| match (&e.doc.ops[k].op, e.outcomes.get(k)) {
+            (
+                Op::EditExtra {
+                    value: ExtraValue::Str(s),
+                    ..
+                },
+                Some(Outcome::Refused(why)),
+            ) => Some((&**s, why.as_str())),
+            _ => None,
+        });
         ui.push_id((x.block, root), |ui| {
-            row(ui, act, x, &name, &at, root, animated);
+            row(ui, act, x, &at, root, animated, refused);
             // Meshes UI T5 (bug 3): the row's own warnings, such as "BSXFlags must be named BSX".
             warnings(ui, e, &Target::Extra { block: x.block }, act);
         });
@@ -121,11 +137,12 @@ fn row(
     ui: &mut egui::Ui,
     act: &mut Act,
     x: &Extra,
-    name: &str,
     at: &Anchor,
     root: bool,
     animated: bool,
+    refused: Option<(&str, &str)>,
 ) {
+    let name = &*nif::text::lossy(x.name.as_deref().unwrap_or(&[]));
     let editable = x.value.is_some();
     egui::Sides::new().shrink_left().truncate().show(
         ui,
@@ -171,7 +188,8 @@ fn row(
             edit(a, n, false)
         }),
         ExtraValue::Str(s) => {
-            let mut buf = s.to_string();
+            let shown: &str = refused.map_or(s, |r| r.0);
+            let mut buf = shown.to_string();
             let r = ui.add(
                 egui::TextEdit::multiline(&mut buf)
                     .margin(crate::look::TEXT_EDIT_MARGIN)
@@ -179,16 +197,20 @@ fn row(
                     .desired_width(ui.available_width()),
             );
             set_name(&r, egui::Role::TextInput, &vname, None, Some(buf.clone()));
-            if r.changed() && buf != **s {
+            if r.changed() && buf != shown {
                 edit(act, ExtraValue::Str(buf.into()), true);
             }
             act.flush |= r.lost_focus();
+            if let Some((_, why)) = refused {
+                let why = egui::RichText::new(format!("Not applied: {why}")).small();
+                ui.add(egui::Label::new(why.color(ui.visuals().error_fg_color)).wrap());
+            }
         }
         ExtraValue::Int(n) => {
             let mut x = *n;
-            let r = ui.add(egui::DragValue::new(&mut x));
+            let (r, typed) = add_box(ui, number_box(&mut x));
             set_name(&r, egui::Role::SpinButton, &vname, Some(x as f64), None);
-            if r.changed() && x != *n {
+            if typed && x != *n {
                 edit(act, ExtraValue::Int(x), true);
             }
             act.flush |= r.drag_stopped() || r.lost_focus();
@@ -206,9 +228,9 @@ fn row(
         }
         ExtraValue::Float(bits) => {
             let mut f = f32::from_bits(*bits);
-            let r = ui.add(egui::DragValue::new(&mut f).speed(0.01));
+            let (r, typed) = add_box(ui, exact_box(&mut f).speed(0.01));
             set_name(&r, egui::Role::SpinButton, &vname, Some(f as f64), None);
-            if r.changed() && f.to_bits() != *bits {
+            if typed && f.to_bits() != *bits {
                 edit(act, ExtraValue::Float(f.to_bits()), true);
             }
             act.flush |= r.drag_stopped() || r.lost_focus();
@@ -217,7 +239,8 @@ fn row(
     }
 }
 
-/// The named BSXFlags bits. Bit 0 stays ticked and locked while a free controller animates the model (D9).
+/// The named BSXFlags bits. A set bit 0 is locked while a free controller animates the model (D9); a clear one can be
+/// ticked.
 fn bsx(
     ui: &mut egui::Ui,
     act: &mut Act,
@@ -233,8 +256,8 @@ fn bsx(
         .show(ui, |ui| {
             for (i, name) in BSX_NAMES.iter().enumerate() {
                 let mask = 1u32 << i;
-                let locked = i == 0 && animated;
-                let mut on = locked || bits & mask != 0;
+                let mut on = bits & mask != 0;
+                let locked = i == 0 && animated && on;
                 let r = ui.add_enabled(!locked, egui::Checkbox::new(&mut on, *name));
                 let (n, enabled, sel) = (scoped(root, name), r.enabled(), on);
                 r.widget_info(move || {
@@ -265,10 +288,10 @@ fn inv(
         ui.horizontal(|ui| {
             row_label(ui, &format!("Rotation {axis}"));
             let mut deg = rot[i] as f64 / 1000.0 * 180.0 / std::f64::consts::PI;
-            let r = ui.add(egui::DragValue::new(&mut deg).speed(1.0).suffix("°"));
+            let (r, typed) = add_box(ui, number_box(&mut deg).speed(1.0).suffix("°"));
             let n = scoped(root, &format!("Rotation {axis}"));
             set_name(&r, egui::Role::SpinButton, &n, Some(deg), None);
-            if r.changed() {
+            if typed {
                 // shortcut: saturates outside 0-65535 (about 3754 degrees); no wrap-around.
                 new[i] = (deg.to_radians() * 1000.0).round().clamp(0.0, 65535.0) as u16;
             }
@@ -277,7 +300,7 @@ fn inv(
     }
     ui.horizontal(|ui| {
         row_label(ui, "Zoom");
-        let r = ui.add(egui::DragValue::new(&mut z).speed(0.01));
+        let (r, typed) = add_box(ui, exact_box(&mut z).speed(0.01));
         set_name(
             &r,
             egui::Role::SpinButton,
@@ -285,7 +308,7 @@ fn inv(
             Some(z as f64),
             None,
         );
-        zoom_moved = r.changed() && z.to_bits() != zoom;
+        zoom_moved = typed && z.to_bits() != zoom;
         done |= r.drag_stopped() || r.lost_focus();
     });
     // Only a real change pushes: a drag that rounds back to the same u16 is not an edit.
@@ -712,7 +735,27 @@ fn heel_row(
     let mut z = st.z.unwrap_or(stored.unwrap_or(0.0));
     ui.horizontal(|ui| {
         ui.label("Heel height").on_hover_text(HEEL_TIP);
-        let r = ui.add(egui::DragValue::new(&mut z).speed(0.1).max_decimals(2));
+        // Writes only on Set, so typed text goes into the draft at once (Set reads it in the same frame); Esc puts back
+        // what the box held when it was entered.
+        let r = ui.add(
+            stored_box(&mut z, |v| {
+                egui::emath::format_with_decimals_in_range(v, 0..=2)
+            })
+            .speed(0.1)
+            .max_decimals(2)
+            .update_while_editing(true),
+        );
+        let held = r.id.with("held");
+        if r.gained_focus() {
+            ui.data_mut(|d| d.insert_temp(held, st.z));
+        }
+        let esc = left_by_esc(ui, r.id, &r);
+        if esc {
+            if let Some(was) = ui.data(|d| d.get_temp::<Option<f32>>(held)) {
+                st.z = was;
+                z = was.unwrap_or(stored.unwrap_or(0.0));
+            }
+        }
         set_name(
             &r,
             egui::Role::SpinButton,
@@ -720,7 +763,7 @@ fn heel_row(
             Some(z as f64),
             None,
         );
-        if r.changed() {
+        if r.changed() && !esc {
             st.z = Some(z);
         }
         let calc = ui.button("Calculate").on_hover_text(HEEL_TIP);

@@ -2,7 +2,7 @@
 //! and the per-NIF badges read from the edit documents. No egui types. The export routine is Review's
 //! `MeshesModel::export_nif_edits`.
 use super::edit_doc::{self, EditDoc};
-use modscan::store::{ModRow, PathCopy, KIND_BSA, KIND_MOD};
+use modscan::store::{ModRow, PathCopy, KIND_BSA, KIND_MOD, KIND_OVERWRITE};
 use std::path::{Path, PathBuf};
 
 /// Where the edit mod sits in MO2's priority order, relative to the NIF's other copies (spec §8.2).
@@ -13,6 +13,8 @@ pub enum Placement {
     NotScanned,
     /// A source mod with higher priority than the edit mod.
     Below(String),
+    /// The winning copy is in MO2's Overwrite, which no mod can be placed below.
+    InOverwrite,
     /// PGPatcher output with lower priority than the edit mod.
     AbovePg(String),
     /// The export folder is not a folder directly in the instance's `mods` (Note CI29).
@@ -29,12 +31,14 @@ impl Placement {
             }
             Placement::NotScanned => format!("Rescan to check where '{edit_mod}' sits."),
             Placement::Below(x) => format!(
-                "The edit mod is below {x}: your edit loses. Drag '{edit_mod}' below {x} in MO2."
+                "The edit mod loses to {x}. Drag '{edit_mod}' below {x} in MO2."
             ),
             Placement::AbovePg(x) => format!(
-                "The edit mod is above {x}: PGPatcher output will not include your edit until you drag \
+                "The edit mod wins over {x}: PGPatcher output will not include your edit until you drag \
                  '{edit_mod}' above {x} in MO2."
             ),
+            Placement::InOverwrite => "The edit mod loses to Overwrite: in MO2, move this NIF out of Overwrite or delete \
+                 it there.".into(),
             Placement::NotInMo2 => {
                 "The export folder is not an MO2 mod here: load order not checked.".into()
             }
@@ -62,7 +66,10 @@ pub fn placement(copies: &[PathCopy], mods: &[ModRow], edit_mod_name: &str) -> P
         .filter(|c| !c.derived && c.priority > edit.priority)
         .max_by_key(|c| c.priority)
     {
-        return Placement::Below(c.origin.clone());
+        return match c.kind {
+            KIND_OVERWRITE => Placement::InOverwrite,
+            _ => Placement::Below(c.origin.clone()),
+        };
     }
     if let Some(c) = others()
         .filter(|c| c.derived && c.priority < edit.priority)

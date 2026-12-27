@@ -1990,10 +1990,8 @@ fn load(r: &mut Renderer, c: &Content, edits: &BTreeMap<ShapeId, MaterialState>)
                     if let Some(t) = spec.txst.get(&s.id) {
                         // shortcut: only the slots change, not the TXST's DNAM flags or decal data; apply those if a
                         // preview mismatch is traced to them.
-                        s.material.slots = t
-                            .iter()
-                            .map(|t| nif::path::canon_texture(t.as_bytes()))
-                            .collect();
+                        s.material.slots =
+                            t.iter().map(|t| nif::path::canon_texture_str(t)).collect();
                     }
                 }
                 r.load_parsed_sync(&p, &textures)
@@ -2384,6 +2382,7 @@ fn render_loop(
                 // counters when it replaced the content). Results already applied or still in flight for the old
                 // content are keyed by program, not by shape: they only warm the memo.
                 last = Some(c);
+                view = None; // the camera was for the old content: no refresh frame until a Render for this one
                 edits.clear();
                 placed.clear();
                 moved = None;

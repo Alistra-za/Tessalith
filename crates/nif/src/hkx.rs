@@ -398,8 +398,6 @@ pub struct Clip {
     pub tracks: usize,
     /// The name of the skeleton it was made for; empty when it has none.
     pub skeleton: String,
-    /// How many seconds its frames last by the time that the file gives for one. [`Clip::locals`] goes by `duration`.
-    pub held: Option<f32>,
     /// It moves over the ground, which is held apart from the bones and left out of [`Clip::locals`].
     pub ground: bool,
     /// The bone of each track; empty when they are the skeleton's in order.
@@ -448,7 +446,6 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
             });
         }
     }
-    let mut held = None;
     let (frames, of) = match plain.contains(&at) {
         true => {
             let all = p.locals(at + 56)?;
@@ -461,19 +458,13 @@ pub fn clip(b: &[u8]) -> Result<Clip, HkxError> {
             }
             (frames, Frames::Plain(all))
         }
-        false => {
-            let all = spline_frames(&p, at, tracks)?;
-            let long = p.f32(at + 80)? * (all.0 - 1) as f32;
-            held = Some(long).filter(|s| s.is_finite() && *s > 0.0);
-            all
-        }
+        false => spline_frames(&p, at, tracks)?,
     };
     Ok(Clip {
         duration,
         frames,
         tracks,
         skeleton,
-        held,
         ground: moves(&p, at),
         bones,
         of,

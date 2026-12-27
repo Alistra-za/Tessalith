@@ -74,11 +74,12 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_INV_DEST_COLOR, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_COLOR,
     D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC_ALPHA_SAT,
     D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL,
-    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_CULL_BACK, D3D11_CULL_NONE,
-    D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO,
-    D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_QUERY_DESC,
-    D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
+    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_CULL_BACK, D3D11_CULL_MODE,
+    D3D11_CULL_NONE, D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL,
+    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+    D3D11_FLOAT32_MAX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC,
+    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
@@ -315,57 +316,58 @@ struct Moving {
     drawn: Option<(f32, particles::Facing)>,
 }
 
-/// The samplers and the decal rasterizer states of the effects, made with the first of them.
+/// The game draws a decal a little nearer, so it does not fight with the surface it lies on. As captured.
+fn decal_state(gpu: &Gpu, cull: D3D11_CULL_MODE) -> Result<ID3D11RasterizerState, String> {
+    let d = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: cull,
+        FrontCounterClockwise: true.into(),
+        DepthClipEnable: true.into(),
+        DepthBias: -1,
+        SlopeScaledDepthBias: -0.65,
+        ..Default::default()
+    };
+    let mut r = None;
+    // SAFETY: descriptor and out-pointer are locals.
+    unsafe { gpu.device.CreateRasterizerState(&d, Some(&mut r)) }
+        .map_err(|e| gpu.fail("CreateRasterizerState", e))?;
+    r.ok_or_else(|| "no rasterizer state".to_string())
+}
+
+/// A linear sampler by a NIF's clamp mode: bit 0 = V wraps, bit 1 = U wraps.
+fn clamp_sampler(gpu: &Gpu, mode: u32) -> Result<ID3D11SamplerState, String> {
+    let address = |wraps| match wraps {
+        true => D3D11_TEXTURE_ADDRESS_WRAP,
+        false => D3D11_TEXTURE_ADDRESS_CLAMP,
+    };
+    let d = D3D11_SAMPLER_DESC {
+        Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+        AddressU: address(mode & 2 != 0),
+        AddressV: address(mode & 1 != 0),
+        AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
+        MaxAnisotropy: 1,
+        ComparisonFunc: D3D11_COMPARISON_NEVER,
+        MaxLOD: D3D11_FLOAT32_MAX,
+        ..Default::default()
+    };
+    let mut s = None;
+    // SAFETY: descriptor and out-pointer are locals.
+    unsafe { gpu.device.CreateSamplerState(&d, Some(&mut s)) }
+        .map_err(|e| gpu.fail("CreateSamplerState", e))?;
+    s.ok_or_else(|| "no sampler".to_string())
+}
+
+/// The samplers of the effects, made with the first of them.
 struct EffectStates {
     /// By the shape's clamp mode: bit 0 = V wraps, bit 1 = U wraps.
     samplers: [ID3D11SamplerState; 4],
-    /// No culling, then back faces culled.
-    decal: [ID3D11RasterizerState; 2],
 }
 
 impl EffectStates {
     fn new(gpu: &Gpu) -> Result<EffectStates, String> {
-        let sampler = |mode: u32| {
-            let address = |wraps| match wraps {
-                true => D3D11_TEXTURE_ADDRESS_WRAP,
-                false => D3D11_TEXTURE_ADDRESS_CLAMP,
-            };
-            let d = D3D11_SAMPLER_DESC {
-                Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-                AddressU: address(mode & 2 != 0),
-                AddressV: address(mode & 1 != 0),
-                AddressW: D3D11_TEXTURE_ADDRESS_CLAMP,
-                MaxAnisotropy: 1,
-                ComparisonFunc: D3D11_COMPARISON_NEVER,
-                MaxLOD: D3D11_FLOAT32_MAX,
-                ..Default::default()
-            };
-            let mut s = None;
-            // SAFETY: descriptor and out-pointer are locals.
-            unsafe { gpu.device.CreateSamplerState(&d, Some(&mut s)) }
-                .map_err(|e| gpu.fail("CreateSamplerState", e))?;
-            s.ok_or_else(|| "no sampler".to_string())
-        };
-        let decal = |cull| {
-            let d = D3D11_RASTERIZER_DESC {
-                FillMode: D3D11_FILL_SOLID,
-                CullMode: cull,
-                FrontCounterClockwise: true.into(),
-                DepthClipEnable: true.into(),
-                // As captured.
-                DepthBias: -1,
-                SlopeScaledDepthBias: -0.65,
-                ..Default::default()
-            };
-            let mut r = None;
-            // SAFETY: descriptor and out-pointer are locals.
-            unsafe { gpu.device.CreateRasterizerState(&d, Some(&mut r)) }
-                .map_err(|e| gpu.fail("CreateRasterizerState", e))?;
-            r.ok_or_else(|| "no rasterizer state".to_string())
-        };
+        let sampler = |mode| clamp_sampler(gpu, mode);
         Ok(EffectStates {
             samplers: [sampler(0)?, sampler(1)?, sampler(2)?, sampler(3)?],
-            decal: [decal(D3D11_CULL_NONE)?, decal(D3D11_CULL_BACK)?],
         })
     }
 }
@@ -473,6 +475,17 @@ impl TexEntry {
 /// case: a `Texture` holds a D3D11 view.
 fn reuse(e: &TexEntry, report_missing: bool) -> bool {
     !(report_missing && e.absent && !e.missing && !e.any())
+}
+
+/// The `tex_cache` key of `norm` read as data: a file a slot reads as colour too needs a second view. No swap
+/// reaches it, as no swap rebinds the registers that read it.
+fn data_key(norm: &str) -> String {
+    format!("{norm}\0data")
+}
+
+/// A failure that is not a property of the program: a worker panic, or no compiler message.
+fn passing(error: &str) -> bool {
+    error.starts_with(pool::PANIC_PREFIX) || error.contains(compile::TRANSIENT)
 }
 
 /// [`Renderer::draw_diag`]: PS defines, PS reflection, (register, DXGI format) of every bound SRV.
@@ -615,9 +628,13 @@ pub struct Renderer {
     /// The shapes `scene_bounds` was taken from; `None` after a load, so the next `sort_draw_order` takes it.
     scene_shapes: Option<Vec<ShapeId>>,
     sampler: ID3D11SamplerState,
+    /// For the slot textures of a shape whose clamp mode isn't wrap both ways, by mode.
+    clamped: [ID3D11SamplerState; 3],
     raster: ID3D11RasterizerState,
     /// Same as `raster` with back-face culling (a shape without Double_Sided).
     raster_back: ID3D11RasterizerState,
+    /// No culling, then back faces culled.
+    decals: [ID3D11RasterizerState; 2],
     /// Depth-stencil states indexed `z_test | z_write << 1`.
     depth_states: [ID3D11DepthStencilState; 4],
     /// Blend states by (src, dst) AlphaFunction, made on first use.
@@ -854,6 +871,15 @@ impl Renderer {
         unsafe { gpu.device.CreateQuery(&qd, Some(&mut q)) }
             .map_err(|e| format!("CreateQuery: {e}"))?;
         let query = q.ok_or("no event query")?;
+        let decals = [
+            decal_state(&gpu, D3D11_CULL_NONE)?,
+            decal_state(&gpu, D3D11_CULL_BACK)?,
+        ];
+        let clamped = [
+            clamp_sampler(&gpu, 0)?,
+            clamp_sampler(&gpu, 1)?,
+            clamp_sampler(&gpu, 2)?,
+        ];
         Ok(Renderer {
             query,
             last_frame: None,
@@ -935,6 +961,8 @@ impl Renderer {
             moved: false,
             scene_shapes: None,
             sampler: s.ok_or("no sampler")?,
+            clamped,
+            decals,
             raster: r.ok_or("no rasterizer state")?,
             raster_back: rb.ok_or("no rasterizer state")?,
             depth_states,
@@ -1655,15 +1683,20 @@ impl Renderer {
         textures: &dyn Fn(&str) -> Option<Vec<u8>>,
         rep: &mut LoadReport,
     ) -> TexSlot {
+        let key = if linear {
+            data_key(norm)
+        } else {
+            norm.to_string()
+        };
         if let Some(e) = self
             .tex_cache
-            .get(norm)
+            .get(&key)
             .filter(|e| reuse(e, report_missing))
         {
             return e.current().map(|t| (t.srv.clone(), t.kind));
         }
         let v = self.load_variant;
-        self.evicted_missing.remove(norm);
+        self.evicted_missing.remove(&key);
         let mut entry = TexEntry {
             active: v,
             ..TexEntry::default()
@@ -1682,7 +1715,7 @@ impl Renderer {
             },
         }
         let slot = entry.current().map(|t| (t.srv.clone(), t.kind));
-        self.tex_cache.insert(norm.to_string(), entry);
+        self.tex_cache.insert(key, entry);
         slot
     }
 
@@ -1742,7 +1775,7 @@ impl Renderer {
             };
             let found = candidates
                 .iter()
-                .find_map(|c| self.tex_cache.get(c).and_then(TexEntry::current))
+                .find_map(|c| self.tex_cache.get(&data_key(c)).and_then(TexEntry::current))
                 .filter(|t| t.kind == kind)
                 .map(|t| t.srv.clone());
             if let Some(srv) = found {
@@ -1969,7 +2002,10 @@ impl Renderer {
             Some(Err(e)) => Lookup::Failed(e.clone()),
             Some(Ok(pair)) => {
                 let built = create_program(&self.gpu, pair.vs.clone(), pair.ps.clone());
-                self.programs.insert(w.key.clone(), built.clone());
+                // A refused object is asked for again: the program itself compiled.
+                if built.is_ok() {
+                    self.programs.insert(w.key.clone(), built.clone());
+                }
                 ready(&built)
             }
         }
@@ -2224,9 +2260,7 @@ impl Renderer {
     /// so the next edit retries (Note IW). Called after the waiting shapes have read it; `pair` prefixes `vs: `,
     /// hence `contains`.
     fn forget_transient(&mut self, key: &ProgramKey) {
-        if matches!(self.compiled.get(key),
-            Some(Err(e)) if e.starts_with(pool::PANIC_PREFIX) || e.contains(compile::TRANSIENT))
-        {
+        if matches!(self.compiled.get(key), Some(Err(e)) if passing(e)) {
             self.compiled.remove(key);
         }
     }
@@ -2236,7 +2270,12 @@ impl Renderer {
     /// result for a shape that moved on only warms the memo). True when a shape's draw or status changed (the
     /// host re-renders and refreshes its shape list).
     pub fn apply_compiled(&mut self, done: CompileDone) -> bool {
-        let CompileDone { key, result } = done;
+        let stale = !done.is_current();
+        let CompileDone { key, result, .. } = done;
+        // A replaced load's passing failure says nothing about the job this load queued for itself.
+        if stale && matches!(&result, Err(e) if passing(e)) {
+            return false;
+        }
         self.inflight.remove(&key);
         self.compiled.insert(key.clone(), result);
         let waiting: Vec<ShapeId> = self
@@ -2437,7 +2476,18 @@ impl Renderer {
         if parsed.le_mesh {
             return rep;
         }
+        let too_far = |name: &str| {
+            format!(
+                "{}: not drawn, its transform puts it too far away",
+                nif::text::label(name)
+            )
+        };
         for s in &parsed.shapes {
+            // One such shape would leave the camera no place to stand, and so draw none.
+            if !s.mesh.positions.is_empty() && effect::sphere(&s.mesh, &s.world, None).is_none() {
+                rep.warnings.push(too_far(&s.name));
+                continue;
+            }
             let hidden = !s.material.drawn();
             self.shapes.insert(
                 s.id,
@@ -2464,10 +2514,7 @@ impl Renderer {
         }
         for e in &parsed.effects {
             let Some(sphere) = effect::sphere(&e.mesh, &e.world, None) else {
-                rep.warnings.push(format!(
-                    "{}: not drawn, its transform puts it too far away",
-                    nif::text::label(&e.name)
-                ));
+                rep.warnings.push(too_far(&e.name));
                 continue;
             };
             for path in [&e.effect.source, &e.effect.greyscale] {
@@ -3867,7 +3914,7 @@ impl Renderer {
                                 );
                             }
                             ctx.RSSetState(match (effect::is_decal(&e.parsed), s.pipe.cull_back) {
-                                (true, back) => &states.decal[usize::from(back)],
+                                (true, back) => &self.decals[usize::from(back)],
                                 (false, true) => &self.raster_back,
                                 (false, false) => &self.raster,
                             });
@@ -3939,7 +3986,7 @@ impl Renderer {
                         0
                     };
                     uploads += n;
-                    bind_shape(ctx, s, &self.sampler);
+                    bind_lighting(ctx, s, &self.sampler, &self.clamped);
                     // In the pre-pass the default stays: nothing is written but depth.
                     if let (true, Some((_, srv))) =
                         (s.reads_depth && pass.is_some(), &target.depth_copy)
@@ -3964,10 +4011,10 @@ impl Renderer {
                             );
                         }
                     }
-                    ctx.RSSetState(if s.pipe.cull_back {
-                        &self.raster_back
-                    } else {
-                        &self.raster
+                    ctx.RSSetState(match (s.pipe.decal, s.pipe.cull_back) {
+                        (true, back) => &self.decals[usize::from(back)],
+                        (false, true) => &self.raster_back,
+                        (false, false) => &self.raster,
                     });
                     ctx.OMSetDepthStencilState(
                         &self.depth_states[s.pipe.z_test as usize | (s.pipe.z_write as usize) << 1],
@@ -4050,7 +4097,7 @@ impl Renderer {
                                     continue;
                                 }
                                 uploads += s.update(gpu, &light_inputs);
-                                bind_shape(ctx, s, &self.sampler);
+                                bind_lighting(ctx, s, &self.sampler, &self.clamped);
                                 ctx.DrawIndexed(s.mesh.index_count, 0, 0);
                             }
                         }
@@ -4194,6 +4241,27 @@ fn viewport(w: u32, h: u32) -> D3D11_VIEWPORT {
         Height: h as f32,
         MinDepth: 0.0,
         MaxDepth: 1.0,
+    }
+}
+
+/// [`bind_shape`] for a lighting shape: the slot textures it has are sampled by its clamp mode.
+///
+/// # Safety
+/// As [`bind_shape`].
+unsafe fn bind_lighting(
+    ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    s: &ShapeDraw,
+    wrap: &ID3D11SamplerState,
+    clamped: &[ID3D11SamplerState; 3],
+) {
+    // SAFETY: the caller's contract.
+    unsafe {
+        bind_shape(ctx, s, wrap);
+        if let Some(c) = clamped.get(usize::from(s.pipe.clamp)) {
+            for slot in s.samplers.iter().filter(|r| s.bound.regs.contains(r)) {
+                ctx.PSSetSamplers(*slot, Some(&[Some(c.clone())]));
+            }
+        }
     }
 }
 

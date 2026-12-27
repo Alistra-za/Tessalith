@@ -773,6 +773,10 @@ fn a_shader_pick_leaves_the_a1_route_and_the_member() {
     };
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
+    // Only BC7 takes the weights, and BC5 is the PBR default (Note SG).
+    let item = normal(&m).item;
+    m.set_field(&item, "format", serde_json::json!("bc7"));
+    idle_long(&mut m);
     let before = job(&m);
     assert_eq!(
         route(&before),

@@ -4,7 +4,9 @@
 //! `Layout::TEXTURES` (0x107, file flags 0x2, every file LZ4). `Tally` collects the names and sizes and knows the
 //! archive's exact length before any byte is written; `write_archive` then lays the file out with folders and files
 //! in name-hash order, which is how the game looks them up. Hashes: `bsa_hash`.
-use crate::bsa::MAX_ENTRY;
+use crate::bsa::{
+    COMPRESSED_DEFAULT, EMBED_NAMES, INCLUDE_DIR_NAMES, INCLUDE_FILE_NAMES, MAX_ENTRY,
+};
 use crate::bsa_hash::{file_hash, folder_hash};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -39,12 +41,12 @@ impl Layout {
 
     /// 0x3, plus 0x4 when `compressed_default`, plus 0x100 when `embed_names`.
     pub fn archive_flags(&self) -> u32 {
-        let mut flags = 0x3;
+        let mut flags = INCLUDE_DIR_NAMES | INCLUDE_FILE_NAMES;
         if self.compressed_default {
-            flags |= 0x4;
+            flags |= COMPRESSED_DEFAULT;
         }
         if self.embed_names {
-            flags |= 0x100;
+            flags |= EMBED_NAMES;
         }
         flags
     }
@@ -247,7 +249,7 @@ fn data_len(layout: Layout, e: &Entry) -> u64 {
 }
 
 /// Bit 30 of a size field: this file is stored the other way from the archive's default.
-const TOGGLE: u64 = 1 << 30;
+pub(crate) const TOGGLE: u64 = 1 << 30;
 
 /// The size field of `e`'s record: its data length, with `TOGGLE` when its body differs from the layout's default.
 fn size_field(layout: Layout, e: &Entry) -> u64 {

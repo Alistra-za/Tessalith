@@ -801,6 +801,9 @@ fn a_pbr_normal_lent_to_a_default_set_offers_no_bc5() {
             let mut m = model(d.path(), None, false);
             lend_to(&mut m, shader, true);
             assert_eq!(borrowed(&m).as_deref(), Some(N), "{shader:?}");
+            // BC7 is chosen: a current BC5 stays listed, and BC5 is the default where Z is rebuilt (Note SG).
+            m.set_format(N, Format::Bc7, ColorTag::Unorm);
+            idle_long(&mut m);
             let j = m.item(N).unwrap().job.as_ref().unwrap();
             assert_eq!(j.profile.format, Format::Bc7, "{shader:?}");
             (d, m)
@@ -812,7 +815,8 @@ fn a_pbr_normal_lent_to_a_default_set_offers_no_bc5() {
         let (_d, mut m) = lent();
         m.set_format(N, Format::Bc5, ColorTag::Unorm);
         idle_long(&mut m);
-        assert_eq!(file(&m, N, "format").is_some(), offers, "write, {shader:?}");
+        let wrote_bc5 = file(&m, N, "format") == Some(json!("bc5"));
+        assert_eq!(wrote_bc5, offers, "write, {shader:?}");
     }
 }
 
@@ -869,4 +873,328 @@ fn a_change_of_the_lent_file_settles_on_the_new_one() {
     assert!(has_bc5_code(&m, now), "{now}");
     assert!(!has_bc5_code(&m, &lent), "{lent}");
     assert!(m.inputs_settled());
+}
+
+/// Note SG: the Presets editor shows the BC5 a PBR normal gets when no layer chose a format, so a BC7 pick there is a
+/// change: it is stored, survives a save and a reopen, and the plan uses it; ↺ shows BC5 again.
+#[test]
+fn the_presets_editor_shows_bc5_for_a_pbr_normal_and_stores_a_picked_bc7() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    std::fs::write(
+        presets.join("mine.toml"),
+        "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n",
+    )
+    .unwrap();
+    let header = |f: Format| format!("PBR normal — {}", format_label(f, ColorTag::Unorm));
+    let editor = || {
+        let mut m = AppModel::placeholder(Default::default());
+        m.user_presets = Some(presets.clone());
+        m.open_presets();
+        m.presets_model().select("mine");
+        let mut h = crate::bc6h_colour_gui::harness(m);
+        h.run();
+        h
+    };
+    let stored = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        let pm = h.state_mut().presets_model();
+        pm.field(Subtype::PbrNormal, "format")
+    };
+    let mut h = editor();
+    h.get_by_label(&header(Format::Bc5)).click();
+    h.run();
+    let format = h.get_by_role_and_label(Role::ComboBox, "Format");
+    format.hover();
+    h.run();
+    assert!(
+        h.query_all_by_label_contains("blue channel").count() > 0,
+        "hover"
+    );
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    h.get_by_label(&format_option("BC7", Format::Bc7)).click();
+    h.run();
+    assert_eq!(stored(&mut h), Some(json!("bc7")));
+    h.get_by_label(&header(Format::Bc7));
+    h.state_mut().presets_model().save().unwrap();
+    let mut h = editor();
+    h.get_by_label(&header(Format::Bc7)).click();
+    h.run();
+    assert_eq!(stored(&mut h), Some(json!("bc7")));
+
+    let mut m = pbr_opened_plain(&d.path().join("project"));
+    m.user_presets = Some(presets.clone());
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    assert_eq!(format_of(&m, N), Format::Bc7, "a user preset");
+
+    h.get_by_label("Reset Format, PBR normal").click();
+    h.run();
+    h.get_by_label(&header(Format::Bc5));
+}
+
+fn format_of(m: &AppModel, k: &str) -> Format {
+    m.item(k).unwrap().job.as_ref().unwrap().profile.format
+}
+
+/// Note SG: a picked BC7 is written wherever it is picked, though it is what the built-in base holds, and no cleanup of
+/// a later plan drops it; the reset, and "Use the default", bring BC5 back.
+#[test]
+fn a_picked_bc7_is_stored_and_kept_wherever_it_is_picked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_normals(d.path(), Shader::Pbr, false);
+    // BC5 by default wherever the fixture's files lie.
+    m.set_shader(LENDER, Some(Shader::AdvancedSkin));
+    idle_long(&mut m);
+    let reopen = |m: &mut AppModel| {
+        m.save().unwrap();
+        m.reload_documents();
+        idle_long(m);
+    };
+    let check = |m: &AppModel, k: &str, what: &str| {
+        assert_eq!(file(m, k, "format"), Some(json!("bc7")), "{what}");
+        assert_eq!(format_of(m, k), Format::Bc7, "{what}");
+    };
+    let back = |m: &mut AppModel, k: &str, what: &str| {
+        idle_long(m);
+        assert_eq!(file(m, k, "format"), None, "{what}");
+        assert_eq!(format_of(m, k), Format::Bc5, "{what}");
+    };
+
+    m.set_format(N, Format::Bc7, ColorTag::Unorm);
+    idle_long(&mut m);
+    reopen(&mut m);
+    check(&m, N, "the texture's own Format");
+    m.apply_copy_settings(N, &[SECOND.to_string()], &["format".to_string()]);
+    idle_long(&mut m);
+    reopen(&mut m);
+    check(&m, SECOND, "Copy settings");
+    m.clear_field(N, "format");
+    back(&mut m, N, "reset");
+    m.use_default(&["files".into(), SECOND.into(), "format".into()]);
+    back(&mut m, SECOND, "Use the default");
+
+    m.apply_bulk_edit(
+        &[N.to_string(), SECOND.to_string()],
+        "format",
+        BulkOp::Set(json!("bc7")),
+    );
+    idle_long(&mut m);
+    reopen(&mut m);
+    check(&m, N, "bulk");
+    check(&m, SECOND, "bulk");
+    for k in [N, SECOND] {
+        m.clear_field(k, "format");
+        back(&mut m, k, "reset after bulk");
+    }
+
+    m.save().unwrap();
+    let toml = d.path().join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(
+        &toml,
+        format!("{text}\n[subtypes.pbr_normal]\nformat = \"bc7\"\n"),
+    )
+    .unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    assert_eq!(format_of(&m, N), Format::Bc7, "the type in the project");
+    reopen(&mut m);
+    assert!(std::fs::read_to_string(&toml)
+        .unwrap()
+        .contains("[subtypes.pbr_normal]\nformat = \"bc7\""));
+}
+
+/// An Advanced Skin lender, whose normals are BC5 by default at any path.
+fn skin_normals(dir: &Path) -> AppModel {
+    let mut m = two_normals(dir, Shader::AdvancedSkin, false);
+    m.set_shader(LENDER, Some(Shader::AdvancedSkin));
+    idle_long(&mut m);
+    // `two_normals` chose BC5; the default is what is under test.
+    for k in [N, SECOND] {
+        m.clear_field(k, "format");
+        idle_long(&mut m);
+    }
+    assert_eq!(format_of(&m, N), Format::Bc5);
+    assert_eq!(file(&m, N, "format"), None);
+    m
+}
+
+/// Note SG (review I1): clicking the BC5 a Format list already shows, automatic here, stores it, so a later reader that
+/// takes blue as stored does not turn it back to BC7; undo and "Use the default" drop it.
+#[test]
+fn clicking_the_shown_format_stores_it() {
+    let shown = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        let short = format_option("BC5", Format::Bc5);
+        let long = bc5_label();
+        match h.query_by_label(&long) {
+            Some(n) => n.click(),
+            None => h.get_by_label(&short).click(),
+        }
+        h.run();
+        idle_long(h.state_mut());
+    };
+
+    // The texture panel.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_normals(d.path());
+    m.select_item(N);
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    crate::bc6h_colour_gui::open_format(&mut h);
+    shown(&mut h);
+    let m = h.state_mut();
+    assert_eq!(file(m, N, "format"), Some(json!("bc5")), "panel");
+    m.undo();
+    idle_long(m);
+    assert_eq!(file(m, N, "format"), None, "undone");
+    m.redo();
+    idle_long(m);
+    m.set_shader(LENDER, Some(Shader::Default));
+    idle_long(m);
+    m.save().unwrap();
+    m.reload_documents();
+    idle_long(m);
+    assert_eq!(format_of(m, N), Format::Bc5, "kept after a later change");
+    m.use_default(&["files".into(), N.into(), "format".into()]);
+    idle_long(m);
+    assert_eq!(file(m, N, "format"), None);
+    assert_eq!(format_of(m, N), Format::Bc7);
+
+    // The set card.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_normals(d.path());
+    let set = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with(LENDER))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&set);
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    h.query_all_by_role(Role::ComboBox)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.ends_with(" format") && l.contains("ormal"))
+        })
+        .expect("the card's Format combo")
+        .click();
+    h.run();
+    shown(&mut h);
+    assert_eq!(file(h.state(), N, "format"), Some(json!("bc5")), "card");
+
+    // Bulk.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_normals(d.path());
+    m.click_item(N, false, false);
+    m.click_item(SECOND, true, false);
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    crate::bc6h_colour_gui::open_format(&mut h);
+    // A bulk option also says how many textures it reaches.
+    h.get_all_by_label_contains("of 2)")
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("BC5"))
+        })
+        .expect("the bulk BC5 entry")
+        .click();
+    h.run();
+    idle_long(h.state_mut());
+    for k in [N, SECOND] {
+        assert_eq!(file(h.state(), k, "format"), Some(json!("bc5")), "bulk {k}");
+    }
+
+    // The Presets editor, over an inherited value.
+    let d = tempfile::tempdir().unwrap();
+    let mut h = preset_editor(d.path());
+    h.get_by_role_and_label(Role::ComboBox, "Format").click();
+    h.run();
+    h.get_by_label(&format_option("BC5", Format::Bc5)).click();
+    h.run();
+    let pm = h.state_mut().presets_model();
+    assert_eq!(pm.field(Subtype::PbrNormal, "format"), Some(json!("bc5")));
+}
+
+/// The Presets editor on a copy of `cs-quality`, with the PBR normal type open.
+fn preset_editor(dir: &Path) -> egui_kittest::Harness<'static, AppModel> {
+    std::fs::write(
+        dir.join("mine.toml"),
+        "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\ntarget = \"cs\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::placeholder(Default::default());
+    m.user_presets = Some(dir.to_owned());
+    m.open_presets();
+    m.presets_model().select("mine");
+    let mut h = crate::bc6h_colour_gui::harness(m);
+    h.run();
+    let header = format!(
+        "PBR normal — {}",
+        format_label(Format::Bc5, ColorTag::Unorm)
+    );
+    h.get_by_label(&header).click();
+    h.run();
+    h
+}
+
+/// Note SG (review I2): under the BC5 the Presets editor shows, its Effort row is BC5's: it writes the BC4/BC5 search
+/// radius, and its reset removes it.
+#[test]
+fn the_presets_editor_effort_row_follows_the_shown_bc5() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = preset_editor(d.path());
+    let stored = |h: &mut egui_kittest::Harness<'static, AppModel>, f: &str| {
+        h.state_mut().presets_model().field(Subtype::PbrNormal, f)
+    };
+    h.get_by_role_and_label(Role::ComboBox, "Effort").click();
+    h.run();
+    h.get_by_label("Max").click();
+    h.run();
+    assert_eq!(
+        stored(&mut h, "encoder.bc45_search_radius"),
+        Some(json!("max"))
+    );
+    assert_eq!(stored(&mut h, "encoder.effort"), None);
+    h.get_by_label("Reset Effort, PBR normal").click();
+    h.run();
+    assert_eq!(stored(&mut h, "encoder.bc45_search_radius"), None);
+}
+
+/// Note SG (review N1): the BC5 shown has no alpha, but the preset's base does, so the Alpha rows stay, and a policy
+/// set there reaches the plan.
+#[test]
+fn the_presets_editor_keeps_the_alpha_rows_under_the_shown_bc5() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let mut h = preset_editor(&presets);
+    let stored = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        h.state_mut()
+            .presets_model()
+            .field(Subtype::PbrNormal, "alpha.policy")
+    };
+    let pick_data = |h: &mut egui_kittest::Harness<'static, AppModel>| {
+        h.get_by_role_and_label(Role::ComboBox, "Policy").click();
+        h.run();
+        // The entry is the button; "Data" also labels text in the editor.
+        h.get_by_role_and_label(Role::Button, "Data").click();
+        h.run();
+    };
+    pick_data(&mut h);
+    assert_eq!(stored(&mut h), Some(json!("data")));
+    h.get_by_label("Reset Policy, PBR normal").click();
+    h.run();
+    assert_eq!(stored(&mut h), None);
+    pick_data(&mut h);
+    h.state_mut().presets_model().save().unwrap();
+
+    let mut m = pbr_opened_plain(&d.path().join("project"));
+    m.user_presets = Some(presets);
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    let j = m.item(N).unwrap().job.as_ref().unwrap();
+    assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
 }

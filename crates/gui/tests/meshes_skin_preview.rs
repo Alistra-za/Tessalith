@@ -97,6 +97,38 @@ fn the_card_is_under_face_tint_and_skin_tint_shapes_only() {
     assert!(h.query_by_label("RFAOS of block 5: back to Auto").is_none());
 }
 
+/// The renderer caches by key, so a file written again or the same path in another export folder is a new key; the
+/// card still names the path alone.
+#[test]
+fn a_project_pick_of_a_changed_file_is_a_new_texture() {
+    let dir = tempfile::tempdir().unwrap();
+    let rel = "textures/a/body_wet.dds";
+    let folder = |name: &str| {
+        let tex = dir.path().join(name).join("textures").join("a");
+        std::fs::create_dir_all(&tex).unwrap();
+        std::fs::write(tex.join("body_wet.dds"), b"dds").unwrap();
+        dir.path().join(name)
+    };
+    let (a, b) = (folder("a"), folder("b"));
+    let mut m = model();
+    let pick = |m: &mut MeshesModel, root: &std::path::Path| {
+        m.nif_export_root = Some(root.to_path_buf());
+        m.set_skin_map(5, SkinMap::Wetness, Some(SkinPick::Project(rel.into())))
+            .unwrap();
+        m.skin_entry(5).unwrap().preview.wet_map.clone().unwrap()
+    };
+    let first = pick(&mut m, &a);
+    assert_eq!(pick(&mut m, &a), first, "the same file");
+    std::fs::write(a.join(rel), b"dds, exported again").unwrap();
+    let second = pick(&mut m, &a);
+    assert_ne!(second, first, "written again");
+    let other = pick(&mut m, &b);
+    assert!(other != second && other != first, "another folder: {other}");
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label(&format!("Wetness map of block 5: {rel}"));
+}
+
 #[test]
 fn a_project_pick_shows_and_x_goes_back_to_auto() {
     let dir = tempfile::tempdir().unwrap();
@@ -484,4 +516,21 @@ fn the_wet_amount_is_kept_per_shape_and_another_mesh_resets_every_pick() {
         txst: Default::default(),
     }));
     assert!(m.skin_entry(5).is_none(), "picks reset with another mesh");
+}
+
+/// The scan holds the path as text, so a pick under a folder with a letter outside ASCII is found.
+#[test]
+fn a_mod_pick_outside_ascii_is_found_in_the_scan() {
+    let (d, mut m) = scanned_model();
+    let dir = d.path().join("mods/A/textures/häuser");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wall.dds"), b"dds").unwrap();
+    rescan(&mut m);
+    m.shapes = vec![shape(5, "Body", 5)];
+    let pick = SkinPick::Mod("textures/häuser/wall.dds".into());
+    m.set_skin_map(5, SkinMap::Rfaos, Some(pick)).unwrap();
+    assert_eq!(
+        m.skin_entry(5).unwrap().preview.rfaos.as_deref(),
+        Some("textures/häuser/wall.dds")
+    );
 }

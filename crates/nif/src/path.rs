@@ -59,8 +59,13 @@ fn rebase(s: &str, root: &str) -> (bool, String) {
     }
 }
 
+/// A texture path as a NIF or plugin holds it, in bytes. Text that is already decoded goes to [`canon_texture_str`].
 pub fn canon_texture(raw: &[u8]) -> TexPath {
-    let raw_s = lossy(raw);
+    canon_texture_str(&lossy(raw))
+}
+
+pub fn canon_texture_str(raw: &str) -> TexPath {
+    let raw_s = raw.to_string();
     let mut flags = PathFlags::default();
     let mut s = slashes_lower(&raw_s);
     if s.is_empty() {
@@ -92,7 +97,12 @@ pub fn canon_mesh(rel: &str) -> String {
 /// A plugin model path (`MODL`…, relative to `meshes\`) in canonical form: lower case, `/`, starting `meshes/`. An
 /// absolute or `data\`-prefixed path is cut back to its last `meshes` component (esp scanner spec §2.1).
 pub fn canon_model(raw: &[u8]) -> String {
-    let s = slashes_lower(&lossy(raw));
+    canon_model_str(&lossy(raw))
+}
+
+/// [`canon_model`] for a path that is text already.
+pub fn canon_model_str(path: &str) -> String {
+    let s = slashes_lower(path);
     if s.is_empty() || s.starts_with("meshes/") {
         return s;
     }

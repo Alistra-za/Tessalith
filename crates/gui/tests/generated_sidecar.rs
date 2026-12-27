@@ -1052,3 +1052,36 @@ fn a_hash_no_file_could_take_waits_on_a_row() {
     let waits = |r: &&sdc_gui::model::export::NotWrittenRow| matches!(&r.kind, RowKind::Sidecar { pending } if pending.tables.contains_key("pgp_json_sha256"));
     assert_eq!(m.export.not_written.iter().filter(waits).count(), 1);
 }
+
+/// Note SJ: the row's Overwrite looks at the folders as they are now, not at what an earlier export's guard found.
+#[test]
+fn an_overwrite_after_a_refused_export_and_a_repair_writes_the_row() {
+    use sdc_gui::model::export::RowKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    idle_long(&mut m);
+    let side = m.sets_doc.as_ref().unwrap().sidecar_path();
+    std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+    std::fs::write(&side, b"{not json").unwrap();
+    export_through(&mut m);
+    idle_long(&mut m);
+
+    let target = d.path().join("elsewhere/target");
+    std::fs::create_dir_all(target.join("inside")).unwrap();
+    m.set_target_mod(Some(target.clone())).unwrap();
+    idle_long(&mut m);
+    let link = pgp_json_path(&m).parent().unwrap().to_path_buf();
+    std::fs::remove_dir_all(&link).unwrap();
+    crate::command_check::dir_link(&link, &target.join("inside"));
+    export_through(&mut m);
+    idle_long(&mut m);
+    assert!(m.export.error.is_some(), "guard: refused");
+    std::fs::remove_dir(&link).unwrap();
+
+    for r in &mut m.export.not_written {
+        r.selected = matches!(r.kind, RowKind::Sidecar { .. });
+    }
+    m.overwrite_not_written().unwrap();
+    serde_json::from_slice::<serde_json::Value>(&std::fs::read(&side).unwrap())
+        .expect("the overwrite writes valid JSON");
+}

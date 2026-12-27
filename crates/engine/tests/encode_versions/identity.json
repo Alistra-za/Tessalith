@@ -665,9 +665,9 @@
     "width": 16
   },
   "textures/pbr/rock_n.dds": {
-    "format": "Bc7 { srgb: false }",
+    "format": "Bc5",
     "height": 16,
-    "payload_sha256@avx2": "139ccf4f0ed70ba4371c1f48b8dc65ba57f9a7a146eaf0b64a796519264dab47",
+    "payload_sha256": "4ad6b3c0f0872d08e31b5ee56f5aac31b8da0106b1c9f144ec1eb66f6485ca4e",
     "subtype": "pbr_normal",
     "width": 16
   },

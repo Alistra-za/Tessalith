@@ -372,7 +372,6 @@ fn swap_rebuilds_input_layout() {
     let off = material(&r, CYL1);
     let mut on = off.clone();
     on.has_vertex_colors = true;
-    on.slsf2 |= 1 << 5; // Vertex_Colors → VC (VS)
     assert_eq!(r.set_material(CYL1, on, &none), Ok(EditKind::Permutation));
     assert_eq!(
         status(&r, CYL1),
@@ -523,6 +522,7 @@ fn a_panicked_job_is_not_memoised() {
     let done = render3d::CompileDone {
         key: job.key,
         result: Err("internal error: the shader compiler panicked".into()),
+        live: None,
     };
     assert!(r.apply_compiled(done));
     assert!(matches!(status(&r, CYL1), ShapeStatus::Failed { .. }));
@@ -556,6 +556,7 @@ fn a_compile_with_no_compiler_message_is_not_memoised() {
         let done = render3d::CompileDone {
             key: job.key,
             result: Err(text.clone()),
+            live: None,
         };
         assert!(r.apply_compiled(done));
         // The waiting shape reads the compiler's text, not "the program is missing" (eviction comes after lookup).
@@ -622,4 +623,57 @@ fn a_replaced_loads_jobs_are_dropped_not_queued_behind_the_new_load() {
     r.load_parsed(&nif, &none);
     r.load_parsed(&nif, &none);
     assert_eq!(r.take_jobs().len(), sent.len(), "no pile-up of unsent jobs");
+}
+
+/// A transient failure of a compile that a newer load replaced says nothing about the newer load's own job.
+#[test]
+fn a_replaced_loads_transient_failure_does_not_fail_the_new_load() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = renderer(cache.path(), FLAT);
+    r.set_async_compile(true);
+    let nif = parse(&fixture("TestNifFile_Furniture_Col_SE.nif"));
+    r.load_parsed(&nif, &none);
+    let mut old = r.take_jobs().into_iter().next().unwrap();
+    // Its own cache, so the second load finds nothing on disk and queues the program again.
+    let other = tempfile::tempdir().unwrap();
+    old.cache_dir = other.path().into();
+    let key = old.key.clone();
+    // It ends before the next load starts, and its result is applied after.
+    let mut late = run_job(old);
+    r.load_parsed(&nif, &none);
+    let new = r.take_jobs().into_iter().next().unwrap();
+    assert_eq!(key, new.key);
+    late.result = Err(format!(
+        "vs: {}: out of memory",
+        render3d::compile::TRANSIENT
+    ));
+    assert!(!r.apply_compiled(late));
+    assert_eq!(
+        status(&r, CYL1),
+        ShapeStatus::Pending {
+            showing_previous: false
+        }
+    );
+    assert!(r.apply_compiled(run_job(new)));
+    assert_eq!(status(&r, CYL1), ShapeStatus::Drawing);
+}
+
+/// A device that refuses a shader object once is asked again, not remembered for the program.
+#[test]
+fn a_failed_shader_object_is_not_memoised() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = renderer(cache.path(), FLAT);
+    r.set_async_compile(true);
+    r.load_parsed(&parse(&fixture("TestNifFile_Furniture_Col_SE.nif")), &none);
+    let good = run_job(r.take_jobs().into_iter().next().unwrap());
+    let mut bad = good.clone();
+    let mut pair = (**good.result.as_ref().unwrap()).clone();
+    pair.vs.bytecode = vec![0; 16];
+    bad.result = Ok(std::sync::Arc::new(pair));
+    r.apply_compiled(bad);
+    assert!(matches!(status(&r, CYL1), ShapeStatus::Failed { .. }));
+    r.apply_compiled(good);
+    let m = material(&r, CYL1);
+    r.set_material(CYL1, m, &none).unwrap();
+    assert_eq!(status(&r, CYL1), ShapeStatus::Drawing);
 }

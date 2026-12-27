@@ -737,8 +737,9 @@ pub(super) fn combo_locked(
         }),
         None => r,
     };
-    // Note RJ18: a green direction that is only assumed can be picked as the user's own answer.
-    let picked = picked.filter(|v| v != current || field == GREEN_FIELD.0);
+    // Note RJ18: a green direction that is only assumed can be picked as the user's own answer. Note SG: a shown format
+    // may be automatic or inherited, and picking it stores it (an equal write is no edit).
+    let picked = picked.filter(|v| v != current || field == GREEN_FIELD.0 || field == "format");
     (picked, r)
 }
 
@@ -1033,13 +1034,14 @@ pub(super) fn reach_combo(
                     return;
                 }
                 // An entry that reaches nothing stays off after the plan too, so waiting is no reason for it.
+                // Note SG: a shown format may be automatic, so picking it stores it.
                 let r = match (on, hover) {
                     (false, _) if *k == 0 => r.on_disabled_hover_text(NO_REACH_HOVER),
                     (false, _) => r.on_disabled_hover_text("Wait for the plan to finish"),
                     (true, Some(h)) => r.on_hover_text(h),
                     (true, None) => r,
                 };
-                if on && r.clicked() && v != current {
+                if on && r.clicked() && (v != current || field == "format") {
                     picked = Some(v.clone());
                 }
             };
@@ -3186,7 +3188,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
     });
     for (k, f, v) in cube_edits {
         match v {
-            Some(v) => model.set_field(&k, &f, v),
+            Some(v) => model.set_cube_field(&k, &f, v),
             None => model.clear_field(&k, &f),
         }
     }
