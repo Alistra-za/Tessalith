@@ -215,6 +215,13 @@ pub(crate) fn glint_known(k: &str) -> bool {
     k == "enabled" || GLINT_FIELDS.iter().any(|g| g.name == k)
 }
 
+/// Whether the card shows `v` as set. A glint table of the user's own members only is not (Note RS6); the export still
+/// says it left it out.
+pub(crate) fn shown_set(v: &Json) -> bool {
+    v.as_object()
+        .is_none_or(|o| o.is_empty() || o.keys().any(|k| glint_known(k)))
+}
+
 /// A field's value as Community Shaders reads it: of a glint table only the members it knows, `None` when none is
 /// left. The others are the user's text (Note RS6).
 fn read_value(v: Option<&Json>) -> Option<Json> {
@@ -373,9 +380,6 @@ pub(crate) fn block_of(t: &dyn TableLike, kind: Kind) -> CsBlock {
             _ => {
                 if let Some(f) = field(kind, k) {
                     match item_json(item).filter(|v| valid_value(f.kind, v)) {
-                        // Note RS6: a glint table of the user's own members only reads as unset.
-                        Some(Json::Object(o))
-                            if !o.is_empty() && !o.keys().any(|k| glint_known(k)) => {}
                         Some(v) => {
                             b.values.insert(k.to_string(), v);
                         }

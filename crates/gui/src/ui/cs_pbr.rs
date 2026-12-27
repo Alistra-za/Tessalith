@@ -10,7 +10,7 @@ use crate::model::cs_pbr::{
     PGP_BOX_UNAVAILABLE,
 };
 use crate::model::cs_pbr::{
-    field_note, mato_synced, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
+    field_note, mato_synced, shown_set, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
 };
 use crate::model::cs_pbr_export::{refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
@@ -355,7 +355,7 @@ fn field_row(
     link: Link,
     acts: &mut Vec<Act>,
 ) {
-    let cur = b.values.get(f.name);
+    let cur = b.values.get(f.name).filter(|v| shown_set(v));
     // Note NA2: a value of the wrong type is the user's: its row reads as set, and a click only clears it.
     let bad = b.bad.iter().any(|k| k == f.name);
     ui.horizontal_wrapped(|ui| {

@@ -1,5 +1,7 @@
 //! Note BM: the PBR Landscape shader in the GUI: the card, the PGPatcher box, the badge, the Advanced records panel
 //! and an old project's export.
+use std::fmt::Write as _;
+
 use crate::support;
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
@@ -633,7 +635,6 @@ fn removing_a_glint_field_keeps_the_users_text() {
         if i != 1 {
             for k in [Kind::Txst, Kind::Mato] {
                 let b = m.cs_block(ID, k).unwrap();
-                assert!(!b.values.contains_key("glintParameters"), "{i}: {b:?}");
                 assert!(b.bad.is_empty(), "{i}: {b:?}");
             }
             let files = sdc_gui::model::cs_pbr_export::prepare(&m);
@@ -682,9 +683,9 @@ fn random_block(dice: &mut Dice, k: &str, kept: &mut Vec<String>) -> String {
         _ => String::new(),
     };
     let mut lines = above(dice, kept);
-    lines += &format!("[sets.{k}]\n");
+    _ = writeln!(lines, "[sets.{k}]");
     lines += &above(dice, kept);
-    lines += &format!("edids = [\"Edid_{k}\"]\n");
+    _ = writeln!(lines, "edids = [\"Edid_{k}\"]");
     if k == "cs_mato" && dice.roll(2) == 0 {
         lines += &above(dice, kept);
         lines += match dice.roll(3) {
@@ -693,7 +694,7 @@ fn random_block(dice: &mut Dice, k: &str, kept: &mut Vec<String>) -> String {
             _ => "unsynced = [\n    \"glintParameters\",\n]",
         };
         if dice.roll(2) == 0 {
-            lines += &format!(" {}", tag_of(kept));
+            _ = write!(lines, " {}", tag_of(kept));
         }
         lines += "\n";
     }
@@ -733,25 +734,26 @@ fn random_block(dice: &mut Dice, k: &str, kept: &mut Vec<String>) -> String {
     };
     if shape == 0 {
         lines += &comment_above(dice, kept);
-        lines += &format!(
-            "{glint} = {{ {} }}{}\n",
+        _ = writeln!(
+            lines,
+            "{glint} = {{ {} }}{}",
             members.join(", "),
             beside(dice, kept)
         );
     } else if shape == 1 {
         for m in &members {
             lines += &comment_above(dice, kept);
-            lines += &format!("{glint}.{m}{}\n", beside(dice, kept));
+            _ = writeln!(lines, "{glint}.{m}{}", beside(dice, kept));
         }
     }
     lines += &comment_above(dice, kept);
-    lines += &format!("roughnessScale = 1.5{}\n", beside(dice, kept));
+    _ = writeln!(lines, "roughnessScale = 1.5{}", beside(dice, kept));
     if shape == 2 {
         lines += &comment_above(dice, kept);
-        lines += &format!("[sets.{k}.{glint}]{}\n", beside(dice, kept));
+        _ = writeln!(lines, "[sets.{k}.{glint}]{}", beside(dice, kept));
         for m in &members {
             lines += &comment_above(dice, kept);
-            lines += &format!("{m}{}\n", beside(dice, kept));
+            _ = writeln!(lines, "{m}{}", beside(dice, kept));
         }
     }
     lines
@@ -839,4 +841,33 @@ fn no_click_takes_a_comment_or_a_foreign_key() {
         }
     }
     saved_text(&mut m, d.path());
+}
+
+/// Note RS6: a Glint box unticked over the user's own members reads unticked, and ticks again beside them.
+#[test]
+fn an_unticked_glint_with_own_members_reads_off() {
+    use eframe::egui::accesskit::{Role, Toggled};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let toml = format!(
+        "[[sets]]\nid = \"{ID}\"\n\n[sets.cs_txst.glintParameters]\nenabled = true\nmyNote = \"keep\"\n"
+    );
+    project_with(&mut m, d.path(), &toml);
+    settle(&mut m);
+    let mut h = tall(m);
+    h.run();
+    let ticked = |h: &Harness<'static, AppModel>| {
+        let tick = h.get_by_role_and_label(Role::CheckBox, "Glint parameters");
+        tick.accesskit_node().toggled() == Some(Toggled::True)
+    };
+    for want in [false, true, false] {
+        h.get_by_role_and_label(Role::CheckBox, "Glint parameters")
+            .click();
+        h.run();
+        settle(h.state_mut());
+        h.run();
+        assert_eq!(ticked(&h), want);
+        let text = h.state().sets_doc.as_ref().unwrap().text();
+        assert!(text.contains("myNote = \"keep\""), "{text}");
+    }
 }
