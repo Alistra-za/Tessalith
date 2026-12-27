@@ -162,3 +162,21 @@ fn a_heatmap_off_or_without_a_result_starts_nothing() {
     assert!(!m.heatmap_pending());
     assert!(m.heatmap_image().is_none());
 }
+
+/// F12: with Heatmap off, the result it was made from is not kept beyond the preview's own.
+#[test]
+fn switching_the_heatmap_off_lets_its_result_go() {
+    let mut m = model_with_result();
+    m.heatmap_frame();
+    settle(&mut m);
+    let old = Arc::downgrade(m.preview.encoded.shown().unwrap());
+    m.view.heatmap = false;
+    m.heatmap_frame();
+    m.preview.encoded = model_with_result().preview.encoded;
+    // The finished job's thread lets its own clone go a moment after it has sent the image.
+    let end = Instant::now() + Duration::from_secs(30);
+    while old.upgrade().is_some() {
+        assert!(Instant::now() < end, "the heatmap still holds the result");
+        std::thread::yield_now();
+    }
+}
