@@ -17,6 +17,8 @@ use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+const TYPE_WAITS: &str = "The set's packed output is still being planned after your last change. Set the type again in a moment.";
+
 /// The PBR counterpart of an inferred member sub-type; `None` leaves the member alone (`height` stays `height`, and
 /// `msn` stays `msn`: a model-space normal is not a tangent-space one, Note IA3); `landscape_normal` too (Note JS6,
 /// N-19).
@@ -115,6 +117,17 @@ impl AppModel {
                 return Some(why);
             }
         }
+        // The follow reads the planned packed output, which a recipe edit still being planned may rename: the plan can say
+        // Skin albedo of a diffuse that is no longer one.
+        let skin = |st: Subtype| st == Subtype::SkinAlbedo;
+        let was =
+            (self.item(key).and_then(|i| i.job.as_ref())).is_some_and(|j| skin(j.profile.subtype));
+        if new.is_some_and(|n| skin(n) || was)
+            && self.applied_seq < self.recipe_edit
+            && self.lead_packed(key, index).is_some()
+        {
+            return Some(TYPE_WAITS.into());
+        }
         let (packed, recipe) = self.packed_recipe_follow(key, new, index)?;
         self.recipe_off(&packed, recipe)
     }
@@ -134,6 +147,15 @@ impl AppModel {
             (true, false) => ("_rfaos", PackRecipe::Rmaos),
             _ => return None,
         };
+        let item = self.lead_packed(key, index)?;
+        // An inherited `rfaos` is read before anything written on `_rmaos`: there is nothing to switch.
+        let inherited = || from == "_rfaos" && self.inherits_rfaos(&item);
+        (item.ends_with(from) && !inherited()).then_some((item, recipe))
+    }
+
+    /// The RMAOS-slot output of the set whose own Diffuse-slot member `key` is, unless a pre-packed image is among its
+    /// sources: that keeps its own layout, and the engine reads no recipe then (CO109).
+    fn lead_packed(&self, key: &str, index: &dyn Fn() -> Arc<ViewIndex>) -> Option<String> {
         let index = index();
         let leads = |v: &&SetView| {
             #[cfg(feature = "test-hooks")]
@@ -145,15 +167,12 @@ impl AppModel {
         let Some(SlotFill::Own { item }) = v.slots.get(&SlotKind::Rmaos) else {
             return None;
         };
-        // A pre-packed image among the sources keeps its own layout: the engine reads no recipe then (CO109).
         let sources = (self.packed_job(item).and_then(|j| j.pack.as_ref())).map(|p| &p.sources);
         let pre_packed = sources
             .into_iter()
             .flatten()
             .any(|s| s.role == RawMap::Rmaos);
-        // An inherited `rfaos` is read before anything written on `_rmaos`: there is nothing to switch.
-        let inherited = || from == "_rfaos" && self.inherits_rfaos(item);
-        (item.ends_with(from) && !pre_packed && !inherited()).then(|| (item.clone(), recipe))
+        (!pre_packed).then(|| item.clone())
     }
 
     fn edit_subtype_alone(&mut self, label: &str, key: &str, new: Option<Subtype>) {

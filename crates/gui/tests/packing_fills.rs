@@ -2143,3 +2143,27 @@ fn a_pick_of_rmaos_under_a_project_wide_rfaos_is_refused_with_the_reason() {
         assert_eq!(p.file_value(RMAOS, "packing.recipe"), None, "{own}");
     }
 }
+
+/// The recipe follow reads the planned packed output, so a type change waits for the plan of Clear recipe: both orders
+/// end with the same recipe and fills.
+#[test]
+fn a_type_change_waits_for_the_plan_of_a_cleared_recipe() {
+    const TOML: &str =
+        "[files.\"m/rock01_rfaos\"]\npacking = { recipe = \"rfaos\", fill = { ao = 99 } }\n";
+    let end = |at_once: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = fixture_with(d.path(), TOML, false);
+        assert!(m.item(RFAOS).is_some(), "premise");
+        m.clear_packing_recipe(RFAOS);
+        if at_once {
+            let before = texts(&m);
+            m.set_field(DIFFUSE, "subtype", json!(Subtype::SkinAlbedo));
+            assert_eq!(texts(&m), before, "nothing on a plan from before the clear");
+        }
+        idle(&mut m);
+        m.set_field(DIFFUSE, "subtype", json!(Subtype::SkinAlbedo));
+        idle(&mut m);
+        (texts(&m).0, m.item(RFAOS).is_some())
+    };
+    assert_eq!(end(true), end(false));
+}

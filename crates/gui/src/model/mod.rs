@@ -1545,6 +1545,10 @@ pub struct AppModel {
     /// Note FC3: `history.pushes` when `dropped_fills` and `encoding_note` were written: their rows offer Undo
     /// while it still is.
     pub(crate) dropped_fills_step: u64,
+    /// `edit_seq` of the latest recipe pick or clear: until that lands, the planned packed output may carry the old
+    /// name. Undo forgets it.
+    // shortcut: Redo of a pick does not set it again; record it in the undo step if that window is ever hit.
+    pub(crate) recipe_edit: u64,
     pub(crate) encoding_note_step: u64,
     /// Note NC5 (P1): the textures a preset switch kept on their format, as (key, "{name} stays on {format}: {reason}",
     /// pinned (format, tag)) lines, and `history.pushes` when they were written (their Problems rows offer Undo while it
@@ -2069,6 +2073,7 @@ impl AppModel {
             undo_note_at: None,
             dropped_fills: Default::default(),
             dropped_fills_step: 0,
+            recipe_edit: 0,
             encoding_note_step: 0,
             pin_note: None,
             kept_banner: None,
@@ -7343,6 +7348,7 @@ impl AppModel {
         let Some(c) = self.history.undo_step() else {
             return;
         };
+        self.recipe_edit = 0;
         if let Some(cf) = &c.created_file {
             if let Some(why) = sets::discard_copy(&cf.path, &cf.sha256) {
                 self.history.refuse_undo();

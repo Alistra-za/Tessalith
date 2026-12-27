@@ -617,6 +617,7 @@ impl AppModel {
             }
         });
         self.dropped_fills.clear();
+        self.recipe_edit = self.edit_seq;
     }
 
     /// Whether a preset, the user config or the project's own values give the set of `packed_key` the recipe `rfaos`,
@@ -691,6 +692,7 @@ impl AppModel {
                 dropped.insert(note_key, notes.join("; "));
             }
         });
+        self.recipe_edit = self.edit_seq;
         None
     }
 }
