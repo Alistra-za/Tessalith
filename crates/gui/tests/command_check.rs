@@ -2239,6 +2239,26 @@ fn hair_without_readable_records_is_a_block() {
     has(&one.text, &["manifest.jsonl"]);
     has(&one.fix, &["-o, or export_folder"]);
 }
+
+/// The editor IDs of `[sets.cs_txst]` below a folder named as the material objects' own (D345). Catches a fix that names
+/// `[sets.cs_mato]` for any part of the path.
+#[test]
+fn a_folder_named_as_the_material_objects_above_changes_no_fix() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_ready(d.path());
+    for (set, edid) in [(ROCK, "σ"), ("landscape/leaf", "ς")] {
+        m.add_cs_block(set, Kind::Txst);
+        m.set_cs_edids(set, Kind::Txst, &[edid.into()]);
+        m.set_cs_statics(set, Statics::Always);
+    }
+    let out = d.path().join("PBRMaterialObjects/out");
+    let (_, said) = look(d.path(), &saved(m), Some(&out));
+    let [one] = &said.blocks[..] else {
+        panic!("{said:#?}");
+    };
+    has(&one.fix, &["edids in [sets.cs_txst]"]);
+}
+
 /// Items gone past to say why each of `n` refused packs has no PGPatcher entry.
 fn refused_looks(n: usize) -> u64 {
     let d = tempfile::tempdir().unwrap();

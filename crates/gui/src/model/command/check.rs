@@ -623,7 +623,8 @@ fn apart(path: &Path, all: &[Writer]) -> String {
          its remove"
             .into()
     } else if has(Some(FileKind::CsPbr)) {
-        let mato = path.iter().any(|p| p == cs_pbr::Kind::Mato.folder());
+        let folder = path.parent().and_then(Path::file_name);
+        let mato = folder.is_some_and(|f| f == cs_pbr::Kind::Mato.folder());
         let kind = if mato {
             cs_pbr::Kind::Mato
         } else {
