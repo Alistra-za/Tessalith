@@ -17,7 +17,7 @@
 - Fixed: in the skin card, a picked map that the mesh also uses as a texture could be drawn with the wrong colour space, in either place.
 - Fixed: one shape with an enormous position or scale left the whole 3D view empty. It is now left out, with a note.
 - Fixed: the 3D view repeated every texture past its edge, whatever the shape's *Texture wrap* said.
-- Fixed: in the 3D view a see-through decal, such as dirt or moss, could flicker or vanish against the surface under it.
+- Fixed: in the 3D view a decal, such as dirt or moss, could flicker or vanish against the surface under it.
 - Fixed: a small broken mesh file could keep a scan or the opening of a mesh busy for many minutes.
 - Fixed: a texture path with letters outside ASCII, such as `ä`, could be taken for another, so the file was not found: in the preview of a set, on the skin card and for PBR patching.
 - Fixed: editing the keys or the value of a controller in the mesh editor also changed the animation of an effect shader or a child node that shared them.
