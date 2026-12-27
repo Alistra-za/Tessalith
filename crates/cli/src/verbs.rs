@@ -358,13 +358,15 @@ fn strip_root(s: &str, root: &str) -> Option<String> {
     Some(rest.trim_start_matches('/').to_string())
 }
 
-/// The two ways `root` begins a path inside an engine message, which holds it as spelled.
-fn inside(root: &Path) -> [String; 2] {
+/// The ways `root` begins a path inside an engine message: as spelled, with either separator, and lower-cased as a
+/// set key holds it.
+fn inside(root: &Path) -> [String; 3] {
     let root = root.to_string_lossy();
-    [root.replace('\\', "/") + "/", format!("{root}\\")]
+    let slashed = root.replace('\\', "/") + "/";
+    [slashed.to_lowercase(), slashed, format!("{root}\\")]
 }
 
-fn relativise(v: &mut Value, root: &str, inside: &[String; 2]) {
+fn relativise(v: &mut Value, root: &str, inside: &[String; 3]) {
     match v {
         Value::String(s) => {
             if let Some(r) = strip_root(s, root) {
@@ -386,7 +388,7 @@ fn relativise(v: &mut Value, root: &str, inside: &[String; 2]) {
 /// output of `inspect` does not depend on the temp folder it happened to use.
 struct RelativeRoot {
     root: String,
-    inside: [String; 2],
+    inside: [String; 3],
     inner: Arc<dyn EventSink>,
 }
 
@@ -1433,6 +1435,23 @@ mod tests {
         );
         assert_eq!(s("in/rock_n.png"), None);
         assert_eq!(s("c:/users/x/temp/sdc-inspect-abc/a"), None);
+    }
+
+    /// A message holds the root as a path spells it, or lower-cased as a set key does.
+    #[test]
+    fn the_root_is_cut_from_the_middle_of_a_message() {
+        let spelled = r"C:\Temp\sdc-inspect-Ab";
+        let mut v = serde_json::json!({ "reason": [
+            r"a (C:\Temp\sdc-inspect-Ab\x.dds)",
+            "a (C:/Temp/sdc-inspect-Ab/x.dds)",
+            "a (c:/temp/sdc-inspect-ab/x.dds)",
+        ]});
+        let root = spelled.replace('\\', "/").to_lowercase();
+        relativise(&mut v, &root, &inside(Path::new(spelled)));
+        assert_eq!(
+            v["reason"],
+            serde_json::json!(["a (x.dds)", "a (x.dds)", "a (x.dds)"])
+        );
     }
 
     /// With `--subtype` and `--alpha-policy` both given nothing infers, so the mip-0 level is not decoded; with either
