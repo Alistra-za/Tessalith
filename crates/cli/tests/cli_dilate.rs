@@ -587,7 +587,16 @@ fn a_folder_that_cannot_be_listed_is_named() {
         let lines: Vec<_> = err.lines().map(|l| l.starts_with(&line)).collect();
         assert_eq!(lines, vec![true; usize::from(named)], "{name}: {err}");
         assert_eq!(code, i32::from(named), "{name} {recursive}: {err}");
-        assert!(out.join("foo_p.png").is_file(), "{name}");
+        let written = out.join("foo_p.png");
+        assert!(written.is_file(), "{name}");
+        // RX3: once a folder counts as unread, nothing that is there is replaced.
+        std::fs::write(&written, b"old").unwrap();
+        args.push("--overwrite");
+        let (code, _, err) = run(&args);
+        assert_eq!(code, i32::from(named), "{name} {recursive}: {err}");
+        let advice = format!("fix the access to {} and run again", closed.0.display());
+        assert_eq!(err.contains(&advice), named, "{name}: {err}");
+        assert_eq!(std::fs::read(&written).unwrap() == b"old", named, "{name}");
     }
 }
 

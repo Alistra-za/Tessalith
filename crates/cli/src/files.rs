@@ -2,53 +2,11 @@
 //! `--out`, and the PNG bytes.
 use crate::uv::glob;
 use engine::dds::absolute_or_same;
-use engine::publish::path_key;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-/// A folder a walk could not list to its end, or an entry it could not look at, which may be a folder.
-pub struct Unlisted {
-    pub dir: PathBuf,
-    pub error: std::io::Error,
-    /// Whether the walk wanted what lies in the folders below it too.
-    deep: bool,
-}
-
-pub type Unread = Vec<Unlisted>;
-
-/// The folder of `unread` that would have given the walk `dest`, a file that is there, so `dest` may be an input it did
-/// not see. `counts` is asked for the file and that folder, both resolved.
-pub fn unseen_in<'a>(
-    unread: &'a Unread,
-    dest: &Path,
-    counts: &dyn Fn(&Path, &Path) -> bool,
-) -> Option<&'a Path> {
-    // The nearest folder that is there, resolved, and the rest: a share can be gone for a moment.
-    let real = |p: &Path| {
-        let full = absolute_or_same(p);
-        let found = full.ancestors().find_map(|a| {
-            let rest = full.strip_prefix(a).ok()?;
-            Some(std::fs::canonicalize(a).ok()?.join(rest))
-        });
-        PathBuf::from(path_key(&found.unwrap_or(full)))
-    };
-    // One that can't be looked up counts as there.
-    if unread.is_empty() || matches!(dest.try_exists(), Ok(false)) {
-        return None;
-    }
-    let at = real(dest);
-    unread
-        .iter()
-        .map(|u| (real(&u.dir), u))
-        .find_map(|(dir, u)| {
-            let below = if u.deep {
-                at.starts_with(&dir)
-            } else {
-                at == dir || at.parent() == Some(&*dir)
-            };
-            (below && counts(&at, &dir)).then_some(&*u.dir)
-        })
-}
+/// The folders a walk could not list to their end and the entries it could not look at, which may be folders.
+pub type Unread = Vec<(PathBuf, std::io::Error)>;
 
 /// What a walk finds at a path.
 enum At {
@@ -79,7 +37,7 @@ struct Walk<'a> {
 impl Walk<'_> {
     /// What `dir` holds, as far as its listing goes. One that fails puts the folder into `unread`. Nothing for a folder
     /// listed before with as many parts `left`.
-    fn entries(&mut self, dir: &Path, left: usize, deep: bool) -> Vec<std::fs::DirEntry> {
+    fn entries(&mut self, dir: &Path, left: usize) -> Vec<std::fs::DirEntry> {
         // Asked first: a folder not entered by this path may be entered by another.
         if !(self.enter)(dir, &self.root) {
             return vec![];
@@ -103,27 +61,19 @@ impl Walk<'_> {
             Ok(())
         });
         if let Err(error) = listed {
-            self.unread.push(Unlisted {
-                dir: dir.to_path_buf(),
-                error,
-                deep,
-            });
+            self.unread.push((dir.to_path_buf(), error));
         }
         got
     }
 
-    fn look(&mut self, p: &Path, deep: bool) -> At {
+    fn look(&mut self, p: &Path) -> At {
         use std::io::ErrorKind::{InvalidFilename, NotADirectory, NotFound};
         match std::fs::metadata(p) {
             Ok(m) if m.is_dir() => At::Folder,
             Ok(_) => At::File,
             Err(e) if matches!(e.kind(), NotFound | NotADirectory | InvalidFilename) => At::Missing,
             Err(error) => {
-                self.unread.push(Unlisted {
-                    dir: p.to_path_buf(),
-                    error,
-                    deep,
-                });
+                self.unread.push((p.to_path_buf(), error));
                 At::Unread
             }
         }
@@ -131,13 +81,13 @@ impl Walk<'_> {
 
     /// Takes the wanted files in `dir` (and below it with `recursive`).
     fn files_in(&mut self, dir: &Path) {
-        for e in self.entries(dir, 0, self.recursive) {
+        for e in self.entries(dir, 0) {
             let p = e.path();
             let wanted = (self.wanted)(&p);
             if !wanted && !self.recursive {
                 continue;
             }
-            match self.look(&p, self.recursive) {
+            match self.look(&p) {
                 At::Folder if self.recursive => self.files_in(&p),
                 // A link to nothing with a wanted name is named by the read that fails.
                 At::File | At::Missing if wanted => {
@@ -151,7 +101,7 @@ impl Walk<'_> {
     /// Follows `rest` (path components, some with `*` or `?`) below `base`, and takes the wanted files it names and those
     /// in the folders it names.
     fn follow(&mut self, base: PathBuf, rest: &[std::ffi::OsString]) {
-        let at = self.look(&base, true);
+        let at = self.look(&base);
         let Some((first, tail)) = rest.split_first() else {
             match at {
                 At::Folder => self.files_in(&base),
@@ -175,7 +125,7 @@ impl Walk<'_> {
             }
             return;
         }
-        for e in self.entries(&base, rest.len(), true) {
+        for e in self.entries(&base, rest.len()) {
             if glob(&name, &e.file_name().to_string_lossy().to_ascii_lowercase()) {
                 self.follow(e.path(), tail);
             }

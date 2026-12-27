@@ -1,7 +1,7 @@
 //! `sdc png`: the picture in a DDS as a PNG, or as an EXR for a float format, to check a DDS by eye (Note RK).
 use crate::args::{ChannelsArg, PngArgs};
 use crate::dilate::{encode_start, folder_at, kept_at, write_output};
-use crate::files::{below, climbs, encode_png, expand, stem_of, unseen_in, Unread};
+use crate::files::{below, climbs, encode_png, expand, stem_of};
 use crate::not_written::{Claims, OVERWRITE_HINT};
 use crate::verbs::format_name;
 use engine::api::EngineError;
@@ -236,10 +236,9 @@ fn write(
     channel: Option<char>,
     overwrite: bool,
     inputs: &HashSet<PathBuf>,
-    unread: &Unread,
+    unread: Option<&Path>,
 ) -> Result<Option<NotWritten>, (i32, String)> {
-    let unseen = unseen_in(unread, dest, &|_, _| true);
-    if let Some(nw) = kept_at(src, dest, overwrite, inputs, unseen)? {
+    if let Some(nw) = kept_at(src, dest, overwrite, inputs, unread)? {
         return Ok(Some(nw));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4).
@@ -266,7 +265,7 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
     let mut inputs: HashSet<PathBuf> = HashSet::new();
     let (mut code, mut refused) = (0, false);
-    let mut unread: Unread = vec![];
+    let mut unread = None;
     for p in &a.patterns {
         if climbs(p) {
             err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
@@ -275,10 +274,10 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             continue;
         }
         let (root, files, unlisted) = expand(p, a.recursive, &|_, _| true, &is_dds);
-        for u in unlisted {
-            err!("{}: {}", u.dir.display(), u.error);
+        for (dir, error) in unlisted {
+            err!("{}: {error}", dir.display());
             code = 1;
-            unread.push(u);
+            unread.get_or_insert(dir);
         }
         if files.is_empty() {
             err!("{p}: no DDS file matches");
@@ -361,7 +360,15 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                 code = code.max(1);
                 continue;
             }
-            match write(src, &dest, &pic, channel, a.overwrite, &inputs, &unread) {
+            match write(
+                src,
+                &dest,
+                &pic,
+                channel,
+                a.overwrite,
+                &inputs,
+                unread.as_deref(),
+            ) {
                 Ok(None) => {
                     claims.wrote(&dest, src);
                     out!(

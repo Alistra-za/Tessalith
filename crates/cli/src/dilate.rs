@@ -63,7 +63,7 @@ fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, fil
     let enter = |dir: &Path, root: &Path| !is_skipped(&dir.join("_"), root);
     let (root, mut found, mut unread) = files::expand(pat, recursive, &enter, &is_image);
     found.retain(|p| !is_skipped(p, &root));
-    unread.retain(|u| enter(&u.dir, &root));
+    unread.retain(|(dir, _)| enter(dir, &root));
     let any = !found.is_empty();
     out.extend(found);
     (any, unread)
@@ -187,13 +187,14 @@ pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
 
 /// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
 /// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized;
-/// `unseen` is the folder `dest` may be an input in that the walk did not see (`files::unseen_in`).
+/// `unread` is the first folder the run could not read: any file that is there may then be an input it did not see
+/// (Note RX3).
 pub fn kept_at(
     src: &Path,
     dest: &Path,
     overwrite: bool,
     inputs: &HashSet<PathBuf>,
-    unseen: Option<&Path>,
+    unread: Option<&Path>,
 ) -> Result<Option<NotWritten>, (i32, String)> {
     folder_at(dest)?;
     // Note HS10: no output replaces any input of the run (or the explicit mask), `--overwrite` or not. Before the
@@ -208,15 +209,16 @@ pub fn kept_at(
             ),
         ));
     }
-    if let Some(dir) = unseen {
+    // One that can't be looked up counts as there.
+    if let Some(dir) = unread.filter(|_| !matches!(dest.try_exists(), Ok(false))) {
         return Err((
             1,
             format!(
-                "{}: the output {} is there already, and {} could not be read to its end, so it may be an input of \
-                 this run",
+                "{}: the output {} is there already and may be an input of this run, since {dir} could not be read: \
+                 fix the access to {dir} and run again",
                 src.display(),
                 dest.display(),
-                dir.display()
+                dir = dir.display()
             ),
         ));
     }
@@ -300,7 +302,7 @@ fn process(
     a: &DilateArgs,
     reg: &PresetRegistry,
     inputs: &HashSet<PathBuf>,
-    unread: &files::Unread,
+    unread: Option<&Path>,
 ) -> Result<Done, (i32, String)> {
     let skip = |m: String| (1, format!("{}: {m}", src.display()));
     let (img, info) = engine::load::load_image(src).map_err(|e| (1, e.to_string()))?;
@@ -341,8 +343,7 @@ fn process(
     });
     let valid = valid_of(&mask, uv);
     let dest = dest_of(src, stem, a);
-    let unseen = files::unseen_in(unread, &dest, &|at, dir| !is_skipped(at, dir));
-    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs, unseen)? {
+    if let Some(nw) = kept_at(src, &dest, a.overwrite, inputs, unread)? {
         return Ok(Done::Kept(nw));
     }
     // Looked at once, before the encode: what `write_output` judges the file against (spec C4, review r2 I2).
@@ -450,13 +451,13 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut found = BTreeSet::new();
     let mut missed = false;
-    let mut unread = vec![];
+    let mut unread = None;
     for p in &a.patterns {
         let (any, unlisted) = expand(p, a.recursive, &mut found);
-        for u in unlisted {
-            err!("{}: {}", u.dir.display(), u.error);
+        for (dir, error) in unlisted {
+            err!("{}: {error}", dir.display());
             missed = true;
-            unread.push(u);
+            unread.get_or_insert(dir);
         }
         if !any {
             err!("{p}: no image matches");
@@ -500,7 +501,7 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             code = code.max(1);
             continue;
         }
-        match process(&src, stem, &a, &reg, &inputs, &unread) {
+        match process(&src, stem, &a, &reg, &inputs, unread.as_deref()) {
             Ok(Done::Wrote(line)) => {
                 claims.wrote(&dest, &src);
                 out!("{line}");
@@ -1080,81 +1081,61 @@ mod tests {
         assert_eq!(rows, [theirs]);
     }
 
-    /// HS10: `out` is an input folder whose listing fails after `got` entries, so `out\rock.png` may be an input whether
-    /// or not it was seen. Catches a guard that knows only the inputs found, and one that keeps new files out too.
+    /// HS10: the folder that can't be listed could be the way to any file that is there: `out` itself, a folder it holds a
+    /// junction to, or an unrelated one. Catches a guard that compares paths, and one that keeps new files out too.
     #[test]
-    fn a_file_in_an_input_folder_listed_in_part_is_never_replaced() {
-        for (got, folder, recursive) in [(1, "out", false), (0, "out", false), (0, "out/sub", true)]
-        {
+    fn nothing_there_is_replaced_once_a_folder_cannot_be_read() {
+        for (unread, out) in [("out", "out"), ("tex", "tex/maps"), ("tex", "out")] {
             let d = tempfile::tempdir().unwrap();
             let rock = [("src", "rock", "tga"), ("src", "new", "tga")];
             inputs(d.path(), &rock);
-            inputs(d.path(), &[(folder, "rock", "png")]);
-            let out = d.path().join(folder);
-            image::GrayImage::from_fn(4, 4, |_, _| image::Luma([200]))
-                .save(out.join("rock.png"))
-                .unwrap();
-            let theirs = std::fs::read(out.join("rock.png")).unwrap();
-            let named = [
-                d.path().join("src/rock.tga"),
-                d.path().join("src/new.tga"),
-                d.path().join("out"),
-            ];
-            files::hook::CUT.with_borrow_mut(|c| *c = Some((named[2].clone(), got)));
+            let [unread, out] =
+                [unread, out].map(|p| d.path().join(p).components().collect::<PathBuf>());
+            std::fs::create_dir_all(d.path().join("tex")).unwrap();
+            std::fs::create_dir_all(d.path().join("library")).unwrap();
+            if out.ends_with("maps") && !junction(&out, &d.path().join("library")) {
+                eprintln!("skipped: a junction cannot be created here");
+                continue;
+            }
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(out.join("rock.png"), b"theirs").unwrap();
+            files::hook::CUT.with_borrow_mut(|c| *c = Some((unread.clone(), 0)));
+            let named = [d.path().join("src"), unread];
             let (code, kept) = collect(DilateArgs {
                 patterns: named.map(|p| p.to_string_lossy().into_owned()).into(),
-                recursive,
+                recursive: true,
                 mask: None,
                 out: Some(out.clone()),
                 overwrite: true,
                 kind: None,
             })
             .unwrap();
-            assert_eq!((code, kept.len()), (1, 0), "{got} {folder}: {kept:?}");
-            let now = std::fs::read(out.join("rock.png")).unwrap();
-            assert!(now == theirs, "{got} {folder}: rock.png was replaced");
-            assert!(out.join("new.png").is_file(), "{got} {folder}");
-        }
-    }
-
-    /// A file that could not have been an input is replaced as ever: one in the `dilated` folder of the folder listed in
-    /// part, and one below it without `--recursive`.
-    #[test]
-    fn a_folder_listed_in_part_guards_only_what_it_could_have_given() {
-        for (folder, recursive) in [("dilated", false), ("dilated", true), ("sub", false)] {
-            let d = tempfile::tempdir().unwrap();
-            inputs(d.path(), &[("tex", "rock", "png")]);
-            let tex = d.path().join("tex");
-            let out = tex.join(folder);
-            std::fs::create_dir_all(&out).unwrap();
-            std::fs::write(out.join("rock.png"), b"old").unwrap();
-            files::hook::CUT.with_borrow_mut(|c| *c = Some((tex.clone(), 3)));
-            let patterns = [tex.join("rock.png"), tex].map(|p| p.to_string_lossy().into_owned());
-            let (code, _) = collect(DilateArgs {
-                patterns: patterns.into(),
-                recursive,
-                mask: None,
-                out: Some(out.clone()),
-                overwrite: true,
-                kind: None,
-            })
-            .unwrap();
-            assert_eq!(code, 1, "{folder}: the folder is named");
-            let now = std::fs::read(out.join("rock.png")).unwrap();
-            assert!(now.starts_with(b"\x89PNG"), "{folder} {recursive}");
+            assert_eq!((code, kept.len()), (1, 0), "{out:?}: {kept:?}");
+            assert_eq!(
+                std::fs::read(out.join("rock.png")).unwrap(),
+                b"theirs",
+                "{out:?}"
+            );
+            assert!(out.join("new.png").is_file(), "{out:?}");
         }
     }
 
     /// Only a file that is surely not there is new. A name this long can't be looked up, which is an error of its own.
     #[test]
-    fn a_file_that_cannot_be_looked_up_counts_as_there_in_a_folder_listed_in_part() {
+    fn a_file_that_cannot_be_looked_up_counts_as_there_once_a_folder_cannot_be_read() {
         let d = tempfile::tempdir().unwrap();
-        inputs(d.path(), &[("tex", "rock", "png")]);
-        let tex = d.path().join("tex");
-        files::hook::CUT.with_borrow_mut(|c| *c = Some((tex.clone(), 0)));
-        let (_, unread) = expand(&tex.to_string_lossy(), false, &mut BTreeSet::new());
-        let guards =
-            |name: &str| files::unseen_in(&unread, &tex.join(name), &|_, _| true).is_some();
+        std::fs::write(d.path().join("rock.png"), b"theirs").unwrap();
+        let guards = |name: &str| {
+            let dest = d.path().join(name);
+            kept_at(
+                Path::new("a.png"),
+                &dest,
+                true,
+                &HashSet::new(),
+                Some(d.path()),
+            )
+            .is_err()
+        };
         assert!(guards("rock.png"));
         assert!(!guards("new.png"));
         assert!(guards(&"a".repeat(300)));

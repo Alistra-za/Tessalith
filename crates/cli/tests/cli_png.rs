@@ -733,7 +733,19 @@ fn a_folder_that_cannot_be_listed_is_named() {
         let lines: Vec<_> = err.lines().map(|l| l.starts_with(&line)).collect();
         assert_eq!(lines, vec![true; usize::from(named)], "{args:?}: {err}");
         assert_eq!(code, i32::from(named), "{args:?}: {err}");
-        assert!(out.join(written).is_file(), "{args:?}");
+        let written = out.join(written);
+        assert!(written.is_file(), "{args:?}");
+        // RX3: once a folder counts as unread, nothing that is there is replaced.
+        std::fs::write(&written, b"old").unwrap();
+        let (code, _, err) = run(&[args, &["--out", &out_arg, "--overwrite"]].concat());
+        assert_eq!(code, i32::from(named), "{args:?}: {err}");
+        let advice = format!("fix the access to {} and run again", closed.0.display());
+        assert_eq!(err.contains(&advice), named, "{args:?}: {err}");
+        assert_eq!(
+            std::fs::read(&written).unwrap() == b"old",
+            named,
+            "{args:?}"
+        );
     }
     // Nothing found is a usage error, said after the folder.
     let (code, _, err) = run(&[&s(&closed.0)]);
