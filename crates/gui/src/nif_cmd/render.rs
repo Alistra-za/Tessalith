@@ -1,10 +1,10 @@
 //! `render`: pictures of NIFs by the app's own renderer, lit so that a material shows how it reflects (Note KJ).
 use super::files::{collect, Input};
-use super::out::{kept, no_clash, real_output, usage, write, Looked, WriteTo};
+use super::out::{kept, no_clash, real_output, usage, write, Looked};
 use super::pose::Posed;
-use super::rows::{Done, PictureRow, Row, SetState, Usage};
+use super::rows::{Done, PictureRow, RenderRequest, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
-use super::{guarded, Lookup, Tally};
+use super::{guarded, Tally};
 use crate::model::code_text::counted;
 use crate::model::viewport3d::{BgMode, Look};
 use engine::api::CancelToken;
@@ -27,44 +27,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-
-/// Words are checked before anything is drawn.
-#[derive(Debug, Clone, Default)]
-pub struct RenderRequest {
-    /// Names of [`VIEWS`], or `<name>=<yaw>,<pitch>,<zoom>`; none for the first of them.
-    pub views: Vec<String>,
-    /// The shapes of this name fill the picture.
-    pub look_at: Option<String>,
-    /// The mesh as this clip of its own has it: an opening door.
-    pub clip: Option<String>,
-    /// The mesh as this animation file has the bones of `skeleton`, both .hkx. On disk, in an archive, or by game path.
-    pub pose: Option<PathBuf>,
-    pub skeleton: Option<PathBuf>,
-    /// The times in the clip or the pose, seconds; none for its start.
-    pub at: Vec<f32>,
-    /// All files are one model.
-    pub together: bool,
-    /// Where textures, and meshes named by their game path, are looked for. None: textures beside each mesh.
-    pub lookup: Lookup,
-    /// A `.hdr` file in place of the built-in studio.
-    pub hdri: Option<PathBuf>,
-    /// Turns the light further than the camera, degrees.
-    pub turn: f32,
-    /// `rrggbb`, with or without `#`.
-    pub background: Option<String>,
-    /// One of [`SHOWS`] in place of the lit picture.
-    pub show: Option<String>,
-    /// `<width>x<height>`.
-    pub size: Option<String>,
-    /// Leaves out smoke, haze and other shapes with an effect shader.
-    pub no_effects: bool,
-    /// "over": what Havok has is drawn over the model; "only": in place of it.
-    pub collision: Option<String>,
-    /// A missing texture is told, but is no failure.
-    pub allow_missing: bool,
-    /// The folder of the compiled shaders.
-    pub cache: PathBuf,
-}
 
 /// Name, yaw from the front (to the model's own left), pitch and zoom.
 const VIEWS: [(&str, f32, f32, f32); 5] = [

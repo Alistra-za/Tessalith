@@ -1,23 +1,12 @@
 //! Where the commands that change a NIF write it: never over an input, never through a link, and a file that is there
 //! already stays unless it may be replaced (Notes KB5, KB6).
 use super::files::{linked_below, record_of, resolved, Input};
-use super::rows::{SetState, Usage};
+use super::rows::{SetState, Usage, WriteTo};
 use super::sources::Sources;
 use crate::ui::header::display_path;
 use engine::publish::{link_at, observe, path_key, publish, Claim, Observation, Outcome};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Default)]
-pub struct WriteTo {
-    /// The output folder.
-    pub out: PathBuf,
-    pub dry_run: bool,
-    /// Replace files that are at the output already.
-    pub overwrite: bool,
-    /// Write a file although the change adds an error.
-    pub allow_errors: bool,
-}
 
 pub(super) fn usage<T>(text: String) -> Result<T, Usage> {
     Err(Usage {

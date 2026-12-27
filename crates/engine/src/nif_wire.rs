@@ -1,6 +1,212 @@
-//! What the NIF commands answer with. Plain data that uses serde alone, so that `sdc`, which prints it, needs neither
-//! the `nif` crate nor this one (Note KB).
+//! What `sdc nif` asks for and what it is answered with (Notes KB, OA). Plain data, so that `sdc` needs neither the `nif`
+//! crate nor the window's.
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+/// One command. Paths are as they were written: one that is no file can be a game path below `meshes`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NifRequest {
+    /// The folder they count from.
+    pub cwd: PathBuf,
+    pub command: NifCommand,
+    pub lookup: Lookup,
+    /// Where a command that writes puts its files.
+    pub to: WriteTo,
+}
+
+/// The files or folders of a command that takes many.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Inputs {
+    pub paths: Vec<PathBuf>,
+    /// The folders below a folder too.
+    pub recursive: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NifCommand {
+    Info(Inputs),
+    Check(Inputs),
+    Diff {
+        old: PathBuf,
+        new: PathBuf,
+    },
+    Dump {
+        file: PathBuf,
+        block: Option<u32>,
+        full: bool,
+    },
+    Set(SetRequest),
+    SetClips {
+        file: PathBuf,
+        from: PathBuf,
+    },
+    Clips(Inputs),
+    Export(Inputs),
+    Render(Inputs, Box<RenderRequest>),
+    Convert {
+        inputs: Inputs,
+        head_part: Option<bool>,
+    },
+    Remove {
+        file: PathBuf,
+        block: u32,
+    },
+    Copy {
+        from: PathBuf,
+        block: u32,
+        into: PathBuf,
+        under: String,
+    },
+    New {
+        file: PathBuf,
+        kind: String,
+        name: String,
+    },
+    Node {
+        file: PathBuf,
+        node: NodeRequest,
+    },
+    Order {
+        file: PathBuf,
+        node: String,
+        children: Vec<String>,
+    },
+    Collision {
+        file: PathBuf,
+        collision: CollisionRequest,
+    },
+}
+
+/// The last word of a command. Its rows came before it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NifResult {
+    pub exit_code: i32,
+    /// None when it did not start.
+    pub done: Option<Done>,
+    /// Why it did not start (exit 2), or how it failed (exit 3).
+    pub error: Option<Usage>,
+}
+
+/// The load order that a command looks in; the default is none.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Lookup {
+    /// Folders laid out like the game's Data folder, the one that wins first.
+    pub data: Vec<PathBuf>,
+    /// An MO2 instance, looked in after `data`.
+    pub mo2: Option<PathBuf>,
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WriteTo {
+    /// The output folder.
+    pub out: PathBuf,
+    pub dry_run: bool,
+    /// Replace files that are at the output already.
+    pub overwrite: bool,
+    /// Write a file although the change adds an error.
+    pub allow_errors: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SetRequest {
+    pub inputs: Vec<PathBuf>,
+    pub recursive: bool,
+    pub lookup: Lookup,
+    pub out: PathBuf,
+    /// Exact names. Without these and `nodes` every shape is meant.
+    pub shapes: Vec<String>,
+    /// Exact names.
+    pub nodes: Vec<String>,
+    /// One block of one file; the assignments are `path=value` then, by the paths `dump` shows.
+    pub block: Option<u32>,
+    /// `name=value`, run in this order.
+    pub assignments: Vec<String>,
+    /// An npz with vertex colours or eye data for one file, in place of assignments (Note KR).
+    pub npz: Option<PathBuf>,
+    pub dry_run: bool,
+    /// Replace files that are at the output already.
+    pub overwrite: bool,
+    /// Write a file although the change adds an error.
+    pub allow_errors: bool,
+}
+
+/// Shapes and nodes by name, or `#` and a block number.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NodeRequest {
+    /// `NiNode`, `NiBillboardNode` or `NiSwitchNode`.
+    pub kind: String,
+    pub name: String,
+    /// The parent; empty for the root.
+    pub under: String,
+    /// The new node's place from its parent.
+    pub at: [f32; 3],
+    /// Children of the parent that go into the new node. Nothing in the world moves.
+    pub holds: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CollisionRequest {
+    /// By name, or `#` and a block number; empty for the root.
+    pub node: String,
+    /// `static`, `clutter`, `weapon` or `animated`.
+    pub for_use: String,
+    /// `box`, `sphere`, `capsule` or `hull`, and what it goes around: a render shape at or below the node by its name
+    /// in an export or `#` and its block number, or `all` for one around each. Or `mesh` for the triangles themselves,
+    /// all in one body with no other shape (Note KX). Without any the collision that is there gets the values of
+    /// `for_use`.
+    pub shapes: Vec<(String, String)>,
+    /// Of a hull, at most; 32 when it isn't given.
+    pub corners: Option<usize>,
+    /// `WOOD`, or `<shape>=WOOD` for one of them.
+    pub materials: Vec<String>,
+    /// Of what physics moves; 10 when it isn't given.
+    pub mass: Option<f32>,
+    /// An npz whose `<name>_v` are the shapes instead, each at its `<name>_world` or in the space of the node.
+    pub from: Option<PathBuf>,
+    /// Take the collision away that the node has.
+    pub replace: bool,
+}
+
+/// Words are checked before anything is drawn.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RenderRequest {
+    /// Names of [`VIEWS`], or `<name>=<yaw>,<pitch>,<zoom>`; none for the first of them.
+    pub views: Vec<String>,
+    /// The shapes of this name fill the picture.
+    pub look_at: Option<String>,
+    /// The mesh as this clip of its own has it: an opening door.
+    pub clip: Option<String>,
+    /// The mesh as this animation file has the bones of `skeleton`, both .hkx. On disk, in an archive, or by game path.
+    pub pose: Option<PathBuf>,
+    pub skeleton: Option<PathBuf>,
+    /// The times in the clip or the pose, seconds; none for its start.
+    pub at: Vec<f32>,
+    /// All files are one model.
+    pub together: bool,
+    /// Where textures, and meshes named by their game path, are looked for. None: textures beside each mesh.
+    pub lookup: Lookup,
+    /// A `.hdr` file in place of the built-in studio.
+    pub hdri: Option<PathBuf>,
+    /// Turns the light further than the camera, degrees.
+    pub turn: f32,
+    /// `rrggbb`, with or without `#`.
+    pub background: Option<String>,
+    /// One of [`SHOWS`] in place of the lit picture.
+    pub show: Option<String>,
+    /// `<width>x<height>`.
+    pub size: Option<String>,
+    /// Leaves out smoke, haze and other shapes with an effect shader.
+    pub no_effects: bool,
+    /// "over": what Havok has is drawn over the model; "only": in place of it.
+    pub collision: Option<String>,
+    /// A missing texture is told, but is no failure.
+    pub allow_missing: bool,
+    /// The folder of the compiled shaders. The program knows it.
+    #[serde(skip)]
+    pub cache: PathBuf,
+}
 
 /// The command can't start; nothing was written. `word` may be a misspelling of one of `known`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

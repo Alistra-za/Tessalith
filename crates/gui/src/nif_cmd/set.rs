@@ -3,10 +3,10 @@
 use super::blocks::{in_range, twice};
 use super::export::import;
 use super::files::{collect, one as one_file, Input};
-use super::out::{kept, no_clash, real_output, usage, write, WriteTo};
-use super::rows::{BlockRow, Done, Finding, Row, SetState, Usage};
+use super::out::{kept, no_clash, real_output, usage, write};
+use super::rows::{BlockRow, Done, Finding, Row, SetRequest, SetState, Usage, WriteTo};
 use super::sources::Sources;
-use super::{guarded, nodes, read, Lookup, Tally};
+use super::{guarded, nodes, read, Tally};
 use engine::api::CancelToken;
 use nif::edit::assign::{self, Assignment, Lacks, Step, What};
 use nif::edit::validate::{validate, Level};
@@ -20,30 +20,7 @@ use nif::schema::{self, SetError};
 use nif::text::lossy;
 use nif::write::NifDoc;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Default)]
-pub struct SetRequest {
-    pub inputs: Vec<PathBuf>,
-    pub recursive: bool,
-    pub lookup: Lookup,
-    pub out: PathBuf,
-    /// Exact names. Without these and `nodes` every shape is meant.
-    pub shapes: Vec<String>,
-    /// Exact names.
-    pub nodes: Vec<String>,
-    /// One block of one file; the assignments are `path=value` then, by the paths `dump` shows.
-    pub block: Option<u32>,
-    /// `name=value`, run in this order.
-    pub assignments: Vec<String>,
-    /// An npz with vertex colours or eye data for one file, in place of assignments (Note KR).
-    pub npz: Option<PathBuf>,
-    pub dry_run: bool,
-    /// Replace files that are at the output already.
-    pub overwrite: bool,
-    /// Write a file although the change adds an error.
-    pub allow_errors: bool,
-}
+use std::path::Path;
 
 /// One [`Row::Set`] per file. Everything that can be refused for the whole command is refused before the first write.
 pub fn set(
