@@ -2911,7 +2911,8 @@ impl AppModel {
             p.check();
         }
         self.refresh_banner();
-        if self.toml_unusable() {
+        // `plan_if_kept`: after Don't save nothing is planned until the window stays, which `window_kept` then does.
+        if self.toml_unusable() || self.plan_if_kept {
             return self.stop_planning();
         }
         let mut slot_paths = BTreeMap::new();

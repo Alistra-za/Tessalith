@@ -3854,6 +3854,46 @@ fn the_preset_question_comes_after_the_projects() {
     assert_ne!(m.generation(), generation, "planned once the window stays");
 }
 
+/// Note KO2: a mesh scan that ends under the NIF question after **Don't save** plans nothing either: its plan's own
+/// correction would bring the project's question back.
+#[test]
+fn a_scan_that_ends_under_the_nif_question_plans_nothing() {
+    use sdc_gui::model::Dialog;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    std::fs::copy(
+        root.join("landscape/leaf.png"),
+        root.join("landscape/body_sk.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.open_folder(root);
+    support::idle(&mut m);
+    assert!(m.unsaved(), "premise: the plan corrected the format");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    close_without_saving(&mut h, false);
+    h.state_mut().model.dialog = Some(Dialog::NifUnsaved {
+        why: "Could not save the edits.".into(),
+        edit: 1,
+    });
+    h.run_steps(3);
+    // What a finished scan with new evidence does.
+    h.state_mut().model.replan();
+    support::idle(&mut h.state_mut().model);
+    assert!(!h.state().model.unsaved(), "the edits stay dropped");
+    h.get_by_label("Keep open").click();
+    h.run_steps(4);
+    support::idle(&mut h.state_mut().model);
+    assert!(h.state().model.unsaved(), "planned once the window stays");
+}
+
 /// Closes the window and answers **Don't save**; the frame that asks for the close again is the last one drawn.
 fn close_without_saving(h: &mut app_harness::H, minimized: bool) {
     let cmds = close_pass(h, minimized);
