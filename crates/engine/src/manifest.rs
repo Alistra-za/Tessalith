@@ -1937,8 +1937,9 @@ mod tests {
         assert!(std::fs::read(m.path()).unwrap() == want);
     }
 
-    /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. `load` skips the
-    /// compaction and reads normally; `append` returns the I/O error and writes nothing.
+    /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. The compaction is
+    /// skipped and the read goes on (`load` itself refuses a folder there, Note SK2); `append` returns the I/O error and
+    /// writes nothing.
     #[cfg(windows)]
     #[test]
     fn an_unopenable_lock_skips_compaction_and_fails_an_append() {

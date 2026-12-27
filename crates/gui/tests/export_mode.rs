@@ -1089,4 +1089,9 @@ fn the_window_reads_no_also_folder_as_layout() {
     assert_eq!(left(&m), None);
     export(&mut headless(&root, None));
     assert_eq!(outputs(&build), first, "sdc export");
+    // A file at the path the second export wrote before is named, and kept.
+    std::fs::write(build.join("armor PBR/teeth_n.dds"), b"old").unwrap();
+    export(&mut m);
+    let note = left(&m).expect("a note");
+    assert!(note.starts_with("armor PBR/teeth_n.dds: "), "{note}");
 }
