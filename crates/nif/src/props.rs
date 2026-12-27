@@ -166,13 +166,12 @@ impl Alpha {
     }
 }
 
+/// Reads stop at the block's end: a length that lies would otherwise be decoded to the end of the file, once per
+/// block that carries it.
 fn block_cursor<'a>(h: &Header, b: &'a [u8], block: usize) -> (Cursor<'a>, usize, usize) {
     let start = h.offsets()[block];
-    (
-        Cursor::new(b, start),
-        start,
-        start + h.sizes[block] as usize,
-    )
+    let end = start + h.sizes[block] as usize;
+    (Cursor::new(b.get(..end).unwrap_or(b), start), start, end)
 }
 
 fn finish(h: &Header, block: usize, c: &Cursor, start: usize, end: usize) -> Result<(), NifError> {

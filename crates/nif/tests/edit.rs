@@ -1366,6 +1366,40 @@ fn shared_data_key_edit_copies() {
     assert_eq!(block_bytes_of(&r.bytes, 9), encode_data(&keys2));
 }
 
+/// The glow of an effect shader scrolls with the lit shape: editing one leaves the other.
+#[test]
+fn keys_an_unshown_controller_shares_are_copied() {
+    let keys = lin(&[(0.0, 0.0), (0.5, 2.0), (1.0, 1.0)]);
+    let glow = "BSEffectShaderPropertyFloatController";
+    // The second is a class whose layout `ctrl::read_ctrl` doesn't know.
+    for (class, same_interp) in [
+        (glow, false),
+        (glow, true),
+        ("NiFloatExtraDataController", false),
+    ] {
+        let b = scenes::keyed_with_glow(class, same_interp);
+        let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");
+        let r = apply(&b, &[set_keys(&at, keys.clone(), data_of(&b, 6))]).unwrap();
+        assert_eq!(r.outcomes, vec![Outcome::Applied]);
+        assert_eq!(
+            data_of(&r.bytes, 6),
+            data_of(&b, 6),
+            "{class} {same_interp}"
+        );
+        same_blocks(&b, &r.bytes, [8, 9]);
+    }
+    let b = scenes::keyed_with_glow(glow, true);
+    let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");
+    let r = apply(&b, &[interp_op(&at, 0.75, 0.5)]).unwrap();
+    assert_eq!(
+        r.outcomes,
+        vec![Outcome::Conflict(
+            "This interpolator is shared by 2 controllers: editing it would change all of them."
+                .into()
+        )]
+    );
+}
+
 #[test]
 fn tbc_curve_is_preserved_when_untouched() {
     // ctrl 2's data 6 is TBC

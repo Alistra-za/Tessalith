@@ -217,10 +217,10 @@ fn render_a_card_toward_the_light_shadows_the_hair() {
     }
 }
 
-/// Every Lighting.hlsl pixel program the preview builds (the only shape shader it compiles), for every NIF shader
+/// Every Lighting.hlsl program the preview builds (the only shape shader it compiles), for every NIF shader
 /// type, forward and DEFERRED, plain and with the flag-driven defines on, under the default CS features: only CS
 /// hair without TRUE_PBR (Hair.hlsli:289, `CS_HAIR_SHADING`) reflects the scene depth at t17 (Note GX1). Compiled
-/// with fxc only, no device.
+/// with fxc only, no device. Every one of them must compile, vertex programs too.
 #[test]
 fn only_vanilla_hair_reads_the_scene_depth() {
     use render3d::permutation::{defines, Material, Stage};
@@ -270,49 +270,77 @@ fn only_vanilla_hair_reads_the_scene_depth() {
             projected_glint: true,
             ..projected
         };
-        [
+        let msn_static = Material {
+            skinned: false,
+            ..msn
+        };
+        // The NIF's own Projected_UV flag, without the layer.
+        let own = Material {
+            slsf1: 1 << 23,
+            ..plain(st)
+        };
+        let own_skinned = Material {
+            skinned: true,
+            ..own
+        };
+        let own_msn_static = Material {
+            slsf1: (1 << 12) | (1 << 23),
+            ..plain(st)
+        };
+        // `material::projected_eligible`: the renderer never sets `projected` on these.
+        let layer_reaches =
+            |pbr: bool| !matches!(st, 4 | 5 | 14 | 16) && (pbr || !matches!(st, 3 | 11));
+        let mut out = vec![
             ("plain", plain(st), false),
             ("flags", all, false),
             ("msn", msn, false),
-            ("projected", projected, false),
+            ("msn static", msn_static, false),
+            ("own projected", own, false),
+            ("own projected skinned", own_skinned, false),
+            ("msn static own projected", own_msn_static, false),
             ("pbr", pbr, true),
-            ("pbr projected", pbr_projected, true),
-        ]
+        ];
+        if layer_reaches(false) {
+            out.push(("projected", projected, false));
+        }
+        if layer_reaches(true) {
+            out.push(("pbr projected", pbr_projected, true));
+        }
+        out
     };
     let mut jobs = std::collections::BTreeMap::new();
     for st in 0..20 {
         for (name, m, pbr) in variants(st) {
             for deferred in [false, true] {
-                let d = defines(&m, Stage::Pixel, &features, deferred);
-                jobs.entry(format!("{:?}", d.0))
-                    .or_insert((d, Vec::new()))
-                    .1
-                    .push((st, name, pbr, deferred));
+                for (stage, target) in [(Stage::Pixel, "ps_5_0"), (Stage::Vertex, "vs_5_0")] {
+                    let d = defines(&m, stage, &features, deferred);
+                    jobs.entry((target, format!("{:?}", d.0)))
+                        .or_insert((d, Vec::new()))
+                        .1
+                        .push((st, name, pbr, deferred));
+                }
             }
         }
     }
-    let jobs: Vec<_> = jobs.into_values().collect();
+    let jobs: Vec<_> = jobs.into_iter().map(|((t, _), v)| (t, v)).collect();
     let src = render3d::source::SourceSet::new(render3d::ShaderSource::Bundled)
         .get(std::path::Path::new("Lighting.hlsl"))
         .unwrap();
     let cache = tempfile::tempdir().unwrap();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    // None: fxc refuses the permutation (the preview reports a compile error and draws nothing for it).
-    let reads: Vec<(usize, Option<bool>)> = std::thread::scope(|sc| {
+    // Err: fxc refuses the permutation (the preview reports a compile error and draws nothing for it).
+    let reads: Vec<(usize, Result<bool, String>)> = std::thread::scope(|sc| {
         let workers: Vec<_> = (0..4)
             .map(|_| {
                 sc.spawn(|| {
                     let mut out = vec![];
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((d, _)) = jobs.get(i) else {
+                        let Some((target, (d, _))) = jobs.get(i) else {
                             return out;
                         };
-                        let c = render3d::compile::compile(&src, d, "ps_5_0", cache.path());
-                        out.push((
-                            i,
-                            c.ok().map(|c| render3d::draw::reads_depth(&c.reflection)),
-                        ));
+                        let c = render3d::compile::compile(&src, d, target, cache.path());
+                        out.push((i, c.map(|c| render3d::draw::reads_depth(&c.reflection))));
                     }
                 })
             })
@@ -325,24 +353,31 @@ fn only_vanilla_hair_reads_the_scene_depth() {
     assert_eq!(reads.len(), jobs.len());
     let (mut readers, mut refused) = (vec![], vec![]);
     for (i, r) in reads {
-        for &(st, name, pbr, deferred) in &jobs[i].1 {
+        let (target, (_, shapes)) = &jobs[i];
+        for &(st, name, pbr, deferred) in shapes {
             let at = format!("type {st} {name} deferred {deferred}");
-            match r {
-                Some(true) => readers.push(at.clone()),
-                Some(false) => {}
-                None => refused.push(at.clone()),
+            let r = match &r {
+                Ok(r) => *r,
+                Err(e) => {
+                    refused.push(format!("{at} {target}: {e}"));
+                    continue;
+                }
+            };
+            if *target == "vs_5_0" {
+                continue;
             }
-            if let Some(r) = r {
-                assert_eq!(r, st == 6 && !pbr, "{at}: reads t17 {r}");
+            if r {
+                readers.push(at.clone());
             }
+            // A static model-space hair shape keeps the game's own hair shading (Note OD1).
+            let cs_hair = st == 6 && !pbr && !name.starts_with("msn static");
+            assert_eq!(r, cs_hair, "{at}: reads t17 {r}");
         }
     }
     readers.sort();
     refused.sort();
-    println!(
-        "{} programs; t17 readers: {readers:#?}\nrefused by fxc: {refused:#?}",
-        jobs.len()
-    );
+    println!("{} programs; t17 readers: {readers:#?}", jobs.len());
+    assert!(refused.is_empty(), "refused by fxc: {refused:#?}");
     // The hair rows must have compiled, or the assert above proved nothing for them.
     assert!(readers.iter().any(|r| r.starts_with("type 6 plain")) && readers.len() >= 6);
 }
