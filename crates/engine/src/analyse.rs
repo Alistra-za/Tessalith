@@ -331,6 +331,7 @@ mod tests {
         has_alpha: true,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
 
     /// PBR grass design R1: `corner_err` reads texel `(0, h - 1)` of any shape, ignores alpha, and is infinite for an

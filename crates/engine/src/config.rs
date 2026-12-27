@@ -1319,6 +1319,12 @@ pub struct Profile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub edge_evidence: Option<crate::edge_evidence::EdgeEvidence>,
+    /// Written by the planner, not a setting (left out of the schemas; a config value is refused): a source loads with
+    /// other pixels than in 3.6 ([`SourceInfo::reread`]). It moves this output's profile hash and no other, so
+    /// `if-changed` writes it again without an `encode_version` arm (Note SD2).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schemars(skip)]
+    pub source_reread: bool,
     pub encoder: EncoderSpec,
     #[serde(default)]
     pub validation: ValidationSpec,

@@ -27,6 +27,7 @@ const RGBA8: SourceInfo = SourceInfo {
     has_alpha: true,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 const RGB8: SourceInfo = SourceInfo {
     bit_depth: 8,
@@ -34,6 +35,7 @@ const RGB8: SourceInfo = SourceInfo {
     has_alpha: false,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 
 #[test]
@@ -286,6 +288,7 @@ const RGB32F: SourceInfo = SourceInfo {
     has_alpha: false,
     is_float: true,
     stored_half: false,
+    reread: false,
 };
 
 /// Resolves `game` as `st` under cs / cs-quality and returns the profile's `color.content` with its provenance.

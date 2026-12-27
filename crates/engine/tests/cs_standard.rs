@@ -406,6 +406,7 @@ overrides = { encoder = { effort = "fast" } }
         has_alpha: false,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     let analysis = engine::analyse::analyse(&Rgba32F::new(8, 8, [0.5, 0.4, 0.3, 1.0]), &info);
     let input = InputFile {

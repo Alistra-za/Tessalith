@@ -1838,7 +1838,7 @@ pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) ->
 
 /// The profile fields a defaults table can't set, and why (backlog T10/T11): `finish_profile` overwrites `subtype`,
 /// `target` and `category`, and the planner sets the others in memory.
-pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
+pub(crate) const PLANNER_KEYS: [(&str, &str); 7] = [
     ("subtype", "it has no effect there"),
     ("target", "it has no effect there"),
     ("category", "it has no effect there"),
@@ -1850,6 +1850,7 @@ pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
         "edge_evidence",
         "Tessalith sets it from the scan; write mips.edge to decide an edge yourself",
     ),
+    ("source_reread", "Tessalith sets it from the source file"),
     (
         "format_requested",
         "the planner records it from the resolved format request",

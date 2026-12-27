@@ -21,6 +21,7 @@ fn put_rgb(root: &Path, rel: &str) {
 fn plan_in(root: &Path, out: &Path) -> Plan {
     let mut req = BatchRequest::new(vec![root.to_path_buf()], out.to_path_buf(), Target::Cs);
     req.recursive = true;
+    req.accept = engine::policy::AcceptSuggestions::High;
     plan_req(req)
 }
 
@@ -68,5 +69,188 @@ fn builtin_ui_and_sky_rules_ignore_folders_above_textures() {
     assert!(
         no_mips(job(&plan, "a_n.png")),
         "the project's own rule matches as before"
+    );
+}
+
+/// A little-endian strip TIFF, 8 bits a sample: `spp` 1 is gray, 3 RGB, 4 RGB with one extra sample of kind `extra`.
+fn tiff(
+    w: u32,
+    h: u32,
+    spp: u16,
+    extra: Option<u16>,
+    orientation: Option<u16>,
+    px: &[u8],
+) -> Vec<u8> {
+    let mut tags: Vec<(u16, u16, u32, u32)> = vec![
+        (256, 3, 1, w),
+        (257, 3, 1, h),
+        (258, 3, u32::from(spp), 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, if spp == 1 { 1 } else { 2 }),
+        (273, 4, 1, 8),
+        (277, 3, 1, u32::from(spp)),
+        (278, 3, 1, h),
+        (279, 4, 1, px.len() as u32),
+    ];
+    if let Some(o) = orientation {
+        tags.push((274, 3, 1, o.into()));
+    }
+    if let Some(e) = extra {
+        tags.push((338, 3, 1, e.into()));
+    }
+    tags.sort();
+    let mut data = px.to_vec();
+    data.resize(data.len().next_multiple_of(2), 0);
+    let bits_at = 8 + data.len() as u32;
+    // More than two SHORTs do not fit the value field.
+    if spp > 2 {
+        data.extend((0..spp).flat_map(|_| 8u16.to_le_bytes()));
+        tags.iter_mut().find(|t| t.0 == 258).unwrap().3 = bits_at;
+    }
+    let mut out = b"II*\0".to_vec();
+    out.extend((8 + data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out.extend((tags.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in tags {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        out.extend(value.to_le_bytes());
+    }
+    out.extend(0u32.to_le_bytes());
+    out
+}
+
+/// A 3 x 2 grid of 8 x 8 flat gray blocks, so a JPEG keeps them, with an EXIF orientation.
+fn jpeg(grid: [u8; 6], orientation: u16) -> Vec<u8> {
+    let img = image::GrayImage::from_fn(24, 16, |x, y| {
+        image::Luma([grid[(y / 8 * 3 + x / 8) as usize]])
+    });
+    let mut plain = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut plain, 100)
+        .encode_image(&img)
+        .unwrap();
+    let mut exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+    exif.extend(orientation.to_le_bytes());
+    exif.extend([0; 6]);
+    let mut out = plain[..2].to_vec();
+    out.extend([0xff, 0xe1]);
+    out.extend((exif.len() as u16 + 2).to_be_bytes());
+    out.extend(exif);
+    out.extend(&plain[2..]);
+    out
+}
+
+/// The EXIF table on a stored grid `A B C / D E F`, as the picture's rows.
+const TURNED: [&[&str]; 8] = [
+    &["ABC", "DEF"],
+    &["CBA", "FED"],
+    &["FED", "CBA"],
+    &["DEF", "ABC"],
+    &["AD", "BE", "CF"],
+    &["DA", "EB", "FC"],
+    &["FC", "EB", "DA"],
+    &["CF", "BE", "AD"],
+];
+const GRID: [u8; 6] = [0, 40, 80, 120, 160, 200];
+
+/// T53: all eight orientation values of a TIFF and a JPEG, in the pixels and in both header sizes.
+#[test]
+fn every_orientation_of_a_tiff_and_a_jpeg_is_applied_at_load() {
+    let d = tempfile::tempdir().unwrap();
+    for (o, rows) in (1u16..).zip(TURNED) {
+        for (name, bytes, block) in [
+            ("t.tif", tiff(3, 2, 1, None, Some(o), &GRID), 1u32),
+            ("j.jpg", jpeg(GRID, o), 8),
+        ] {
+            let p = d.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            let (w, h) = (rows[0].len() as u32 * block, rows.len() as u32 * block);
+            let (img, _) = engine::load::load_image(&p).unwrap();
+            assert_eq!((img.width, img.height), (w, h), "{name} {o}");
+            assert_eq!(engine::load::image_size(&p).unwrap(), (w, h), "{name} {o}");
+            let head = engine::load::decoded_header(&p).unwrap();
+            assert_eq!((head.0, head.1), (w, h), "{name} {o}");
+            for (y, row) in rows.iter().enumerate() {
+                for (x, c) in row.bytes().enumerate() {
+                    let at = img.at(x as u32 * block, y as u32 * block)[0];
+                    let want = GRID[usize::from(c - b'A')];
+                    assert!(
+                        (at * 255.0 - f32::from(want)).abs() < 2.0,
+                        "{name} {o} ({x}, {y}): {} for {want}",
+                        at * 255.0
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// An RGB TIFF of one colour ramp, 16 x 16.
+fn ramp_tiff(orientation: Option<u16>) -> Vec<u8> {
+    let px: Vec<u8> = (0..256u32)
+        .flat_map(|i| [(i % 16) as u8 * 9 + 40, (i / 16) as u8 * 7 + 40, 230])
+        .collect();
+    tiff(16, 16, 3, None, orientation, &px)
+}
+
+/// The records as 3.6 wrote them: no `source_reread` in the profile, and the hash of that profile.
+fn as_3_6_wrote(root: &Path, plan: &Plan) {
+    let path = root.join("_sdc").join("manifest.jsonl");
+    let lines: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
+            if v["profile"]
+                .as_object_mut()
+                .is_some_and(|p| p.remove("source_reread").is_some())
+            {
+                let out = v["output"].as_str().unwrap().to_owned();
+                let job = plan.jobs.iter().find(|j| j.output.ends_with(&out)).unwrap();
+                let mut p = job.profile.clone();
+                p.source_reread = false;
+                v["profile_sha256"] = engine::manifest::profile_sha256(&p).unwrap().into();
+            }
+            format!("{v}\n")
+        })
+        .collect();
+    std::fs::write(path, lines).unwrap();
+}
+
+fn export(plan: Plan) -> BatchSummary {
+    let rep =
+        engine::events::Reporter::new(std::sync::Arc::new(engine::events::NullSink), "owner-batch");
+    Engine::new()
+        .unwrap()
+        .run(plan, &rep, &Default::default())
+        .unwrap()
+}
+
+/// A 3.6 project's `affected` file is written again under `if-changed`, and its `plain` one is not.
+fn only_the_affected_file_is_written_again(affected: (&str, Vec<u8>), plain: (&str, Vec<u8>)) {
+    let d = tempfile::tempdir().unwrap();
+    let (root, out) = (d.path().join("in"), d.path().join("out"));
+    std::fs::create_dir_all(root.join("textures/a")).unwrap();
+    for (name, bytes) in [&affected, &plain] {
+        std::fs::write(root.join("textures/a").join(name), bytes).unwrap();
+    }
+    let plan = plan_in(&root, &out);
+    assert!(job(&plan, affected.0).profile.source_reread);
+    assert!(!job(&plan, plain.0).profile.source_reread);
+    let first = export(plan);
+    assert_eq!((first.converted, first.failed), (2, 0));
+    let plan = plan_in(&root, &out);
+    as_3_6_wrote(&plan.request.output_root, &plan);
+    let second = export(plan);
+    assert_eq!((second.converted, second.up_to_date), (1, 1));
+}
+
+/// T53: a half turn keeps the size, so only the profile can tell the record is of the unturned pixels.
+#[test]
+fn a_rotated_source_is_written_again_and_no_other() {
+    only_the_affected_file_is_written_again(
+        ("turned_n.tif", ramp_tiff(Some(3))),
+        ("upright_n.tif", ramp_tiff(Some(1))),
     );
 }

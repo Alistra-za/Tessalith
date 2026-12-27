@@ -4,6 +4,7 @@
 //! no colour-space conversion happens here, the sRGB decode is done later in preprocess.
 //! Embedded ICC profiles are detected and ignored (DECISIONS S8).
 use crate::image::{Rgba32F, SourceInfo};
+use image::metadata::Orientation;
 use image::ImageDecoder;
 use std::path::{Path, PathBuf};
 
@@ -132,10 +133,34 @@ pub fn decoded_header(path: &Path) -> Option<(u32, u32, u8)> {
         .with_guessed_format()
         .ok()?;
     lift_limits(&mut reader);
-    let decoder = reader.into_decoder().ok()?;
-    let (w, h) = decoder.dimensions();
+    let format = reader.format();
+    let mut decoder = reader.into_decoder().ok()?;
+    let (_, (w, h)) = oriented(format, &mut decoder);
     // A hostile header must not overflow a caller's size product; the load refuses a file this large anyway (review M1).
     (w.max(h) <= MAX_DIM).then(|| (w, h, decoder.color_type().bytes_per_pixel()))
+}
+
+/// The orientation tag of a JPEG or TIFF, all eight values, and the size the picture has once turned by it (Note SD2).
+/// Every size and pixel read goes by the turned picture. Other formats are read as stored.
+fn oriented(
+    format: Option<image::ImageFormat>,
+    decoder: &mut impl ImageDecoder,
+) -> (Orientation, (u32, u32)) {
+    use image::ImageFormat::{Jpeg, Tiff};
+    let o = match format {
+        // A tag that can't be read is none: the pixels still load.
+        Some(Jpeg | Tiff) => decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        _ => Orientation::NoTransforms,
+    };
+    let (w, h) = decoder.dimensions();
+    let quarter = matches!(
+        o,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    (o, if quarter { (h, w) } else { (w, h) })
 }
 
 /// Decode with the `image` decoder `reader` picked, MAX_DIM-checked from its header first.
@@ -152,9 +177,10 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         path: path.to_path_buf(),
         msg: e.to_string(),
     };
-    let exr = reader.format() == Some(image::ImageFormat::OpenExr);
+    let format = reader.format();
+    let exr = format == Some(image::ImageFormat::OpenExr);
     lift_limits(&mut reader);
-    let decoder = reader.into_decoder().map_err(err)?;
+    let mut decoder = reader.into_decoder().map_err(err)?;
     // Checked on the decoder chosen by content (the one that allocates), not one chosen by extension.
     let (w, h) = decoder.dimensions();
     if w.max(h) > MAX_DIM {
@@ -163,7 +189,9 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
             dim: w.max(h),
         });
     }
-    let img = image::DynamicImage::from_decoder(decoder).map_err(err)?;
+    let (orientation, _) = oriented(format, &mut decoder);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(err)?;
+    img.apply_orientation(orientation);
     let ct = img.color();
     let channels = ct.channel_count();
     let info = SourceInfo {
@@ -172,6 +200,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         has_alpha: ct.has_alpha(),
         is_float: matches!(ct, image::ColorType::Rgb32F | image::ColorType::Rgba32F),
         stored_half: false,
+        reread: orientation != Orientation::NoTransforms,
     };
     let (width, height) = (img.width(), img.height());
     // `into_rgba32f` drops the decoded image; the f32 buffer becomes the `[f32; 4]` Vec without a second copy (same
@@ -250,7 +279,9 @@ pub fn image_size(path: &Path) -> Result<(u32, u32), LoadError> {
             .and_then(image::ImageReader::with_guessed_format)
             .map_err(|e| bad(e.to_string()))?;
         lift_limits(&mut reader);
-        reader.into_dimensions().map_err(|e| bad(e.to_string()))?
+        let format = reader.format();
+        let mut decoder = reader.into_decoder().map_err(|e| bad(e.to_string()))?;
+        oriented(format, &mut decoder).1
     };
     if w.max(h) > MAX_DIM {
         return Err(LoadError::TooLarge {
@@ -325,6 +356,7 @@ fn dds_source_info(f: crate::dds::DdsPixelFormat) -> SourceInfo {
         is_float,
         // P4 (Note NC3): half floats a texture stored. RGBA32F is taken as linear light, as a float image is.
         stored_half: matches!(f, Bc6hUf16 | Bc6hSf16 | Rgba16f),
+        reread: false,
     }
 }
 

@@ -383,6 +383,7 @@ pub(crate) mod tests {
             has_alpha: false,
             is_float: true,
             stored_half: false,
+            reread: false,
         };
         assert_eq!(SourceTransfer::of(&info), SourceTransfer::Linear);
     }

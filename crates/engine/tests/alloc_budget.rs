@@ -693,6 +693,7 @@ fn facts_parts() -> (
         has_alpha: false,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     let set = engine::group::TextureSet {
         key: "x".into(),

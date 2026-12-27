@@ -3957,6 +3957,7 @@ fn resolve_unhinted(
     } else {
         JobStatus::Ready
     };
+    profile.source_reread = f.info.reread;
     let hdr_source = converts_above_one(&profile, f);
     let opaque_alpha = alpha_surely_opaque(&profile, f.analysis);
     let data_alpha = alpha_is_data(&profile, f.analysis);
@@ -4101,6 +4102,7 @@ mod tests {
                 channels: if has_alpha { 4 } else { 3 },
                 has_alpha,
                 stored_half: false,
+                reread: false,
             };
             let a = analyse(
                 &Rgba32F {
@@ -4177,6 +4179,7 @@ mod tests {
                 channels: 4,
                 has_alpha: true,
                 stored_half: false,
+                reread: false,
             };
             let mut a = analyse(&Rgba32F { width, height, px }, &info);
             let mut p = base.clone();
@@ -4284,6 +4287,7 @@ mod tests {
             has_alpha: true,
             is_float: false,
             stored_half: false,
+            reread: false,
         };
         let a = crate::analyse::analyse(&crate::image::Rgba32F::new(4, 4, [0.5; 4]), &info);
         let facts = FileFacts {
@@ -4417,6 +4421,7 @@ mod tests {
             has_alpha: true,
             is_float: false,
             stored_half: false,
+            reread: false,
         };
         // Opaque mid-grey: grayscale, and a zero vector, so its length error is 1.
         let a = crate::analyse::analyse(
@@ -4590,6 +4595,7 @@ mod tests {
             has_alpha: true,
             is_float: false,
             stored_half: false,
+            reread: false,
         };
         let a = crate::analyse::analyse(
             &crate::image::Rgba32F::new(4, 4, [0.2, 0.5, 0.8, 1.0]),

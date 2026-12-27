@@ -16,6 +16,7 @@ const RGBA8: SourceInfo = SourceInfo {
     has_alpha: true,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 
 fn run(
@@ -2951,6 +2952,7 @@ const FLOAT_RGBA: SourceInfo = SourceInfo {
     has_alpha: true,
     is_float: true,
     stored_half: false,
+    reread: false,
 };
 
 /// A float source's facts with R, G, B maxima `rgb` and alpha maximum `a` (every minimum 0); no image exists, so the
@@ -3749,6 +3751,7 @@ fn hdr_cube_source_without_clamp_warns() {
         has_alpha: true,
         is_float: true,
         stored_half: false,
+        reread: false,
     };
     let hot = |a: &mut engine::analyse::Analysis| a.peak_luminance = 40.0;
     let j = cube_src((1024, 768), float, hot, &[]);

@@ -44,6 +44,7 @@ fn channels_image(
                 has_alpha: false,
                 is_float: false,
                 stored_half: false,
+                reread: false,
             },
             non_gray: vec![],
         });
@@ -204,6 +205,7 @@ pub fn assemble_derived_rough(job: &DeriveJob) -> Result<(Assembled, f64), PackE
             .is_some_and(|c| c.1.is_float),
         // Never inherited: a derived map's values are the recipe's, not a half-float DDS's stored ones (Note NC3).
         stored_half: false,
+        reread: infos.clone().any(|i| i.reread),
     };
     let mean_rough = scalars
         .image

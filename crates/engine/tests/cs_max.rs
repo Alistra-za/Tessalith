@@ -254,6 +254,7 @@ overrides = { encoder = { bc1_search = "fast" } }
         has_alpha: true,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     let analysis = engine::analyse::analyse(&Rgba32F::new(4, 4, [0.5; 4]), &info);
     let input = InputFile {
