@@ -1237,7 +1237,7 @@ pub struct AppModel {
     // named recovery, now older than the document, is not offered, and the load names it as kept; persist the hash
     // beside the document if users ask for it back.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
-    /// Note SH3: the recovery files put before the user, as `(path, sha256)`: with those this process wrote, the only
+    /// Note SH3: the recovery files the last load put before the user, as `(path, sha256)`: with those this process wrote, the only
     /// ones a Save removes.
     offered_recovery: std::collections::BTreeSet<(PathBuf, String)>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
@@ -7463,6 +7463,8 @@ impl AppModel {
         self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
         self.messages.crash_restore_gone();
+        // What an earlier load showed: a document this one opens read-only shows nothing, so its files stay.
+        self.offered_recovery.clear();
         // Each unread path and the document it was looked for; the folder is named once for both documents.
         let mut unread: std::collections::BTreeMap<PathBuf, PathBuf> = Default::default();
         let docs = [

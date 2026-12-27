@@ -1195,6 +1195,33 @@ fn only_the_recovery_that_was_shown_is_removed() {
     }
 }
 
+/// Note SH3: what a load showed counts until the next load. Here that one is read-only, so it showed nothing and its
+/// banner says the edits come back. Catches a list of shown recoveries that outlives its load.
+#[test]
+fn a_read_only_reopen_keeps_the_recovery_an_earlier_load_showed() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+    assert_eq!(text(&m), CRASHED, "premise: restored");
+    let root = file.parent().unwrap().to_path_buf();
+    let other = tempfile::tempdir().unwrap();
+    m.open_folder(mod_folder(other.path()));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    std::fs::write(&file, "target = = broken\n").unwrap();
+    age(&file, 86_400);
+    m.open_folder(root);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(m.project.as_ref().unwrap().read_only(), "premise");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    m.check_sources();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_target(engine::config::Target::Cs);
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read(&rec).ok().as_deref(),
+        Some(CRASHED.as_bytes())
+    );
+}
+
 /// Note SH3: a recovery with the document's own text goes silently, so a crash, a restore and a Save leave nothing.
 #[test]
 fn a_crash_restore_and_save_leave_no_recovery_file() {
