@@ -1213,6 +1213,17 @@ pub(crate) fn slot_no(name: &str) -> Option<u8> {
     name.strip_prefix("slot")?.parse().ok()
 }
 
+/// The keys of `t` that name slot `n` (`slot_no`), in the order they are read, so the last one counts.
+fn slot_keys(t: &dyn TableLike, n: u8) -> Vec<String> {
+    let of_n = t.iter().filter(|(k, _)| slot_no(k) == Some(n));
+    of_n.map(|(k, _)| k.to_string()).collect()
+}
+
+/// The key to write slot `n` under: the user's own spelling of it where there is one.
+fn slot_key(t: &dyn TableLike, n: u8) -> String {
+    slot_keys(t, n).pop().unwrap_or_else(|| format!("slot{n}"))
+}
+
 /// The entries an export reads: the first of each id, as ids compare.
 pub(crate) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
     let mut seen = std::collections::HashSet::new();
@@ -3092,7 +3103,8 @@ impl SetsDoc {
             let Some(e) = entry_of(t) else { continue };
             let mut write = |sub: &str, slot: u8, v: Value| {
                 if let Some(b) = t.get_mut(sub).and_then(Item::as_table_like_mut) {
-                    set_value(b, &format!("slot{slot}"), v);
+                    let key = slot_key(b, slot);
+                    set_value(b, &key, v);
                     changed = true;
                 }
             };
@@ -3289,7 +3301,11 @@ impl SetsDoc {
             return;
         }
         let mut items = strings(self.table_mut(id).get(key));
-        items.retain(|f| !self.names_only(f, file));
+        let slot = slot_no(file);
+        items.retain(|f| match slot {
+            Some(n) => slot_no(f) != Some(n),
+            None => !self.names_only(f, file),
+        });
         if add {
             items.push(file.to_string());
         }
@@ -3475,11 +3491,15 @@ impl SetsDoc {
         }) else {
             return;
         };
-        let key = format!("slot{slot}");
         match from {
-            Some(f) => set_value(b, &key, Value::from(f)),
+            Some(f) => {
+                let key = slot_key(b, slot);
+                set_value(b, &key, Value::from(f));
+            }
             None => {
-                b.remove(&key);
+                for key in slot_keys(b, slot) {
+                    b.remove(&key);
+                }
             }
         }
         if t.get("borrow")
@@ -3517,21 +3537,25 @@ impl SetsDoc {
         if self.read_only() || (link.is_none() && self.table(id).is_none()) {
             return;
         }
-        let key = format!("slot{slot}");
         let t = self.table_mut(id);
         match link {
             Some((source, path)) => {
                 let Some(b) = sub_table(t, "slot_links", || Item::Table(Table::new())) else {
                     return;
                 };
+                let key = slot_key(b, slot);
                 set_value(b, &key, link_line(source, path));
             }
             None => {
                 let Some(b) = t.get_mut("slot_links").and_then(Item::as_table_like_mut) else {
                     return;
                 };
-                if b.remove(&key).is_none() {
+                let keys = slot_keys(b, slot);
+                if keys.is_empty() {
                     return;
+                }
+                for key in keys {
+                    b.remove(&key);
                 }
                 if b.is_empty() {
                     t.remove("slot_links");

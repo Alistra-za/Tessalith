@@ -1450,3 +1450,23 @@ fn a_table_without_a_name_keeps_what_it_holds() {
     s.save(false).unwrap();
     assert!(!SetsDoc::open(&file).read_only());
 }
+
+/// PX16 reads `slot02` as slot 2, so what clears or moves slot 2 finds that spelling too.
+#[test]
+fn a_zero_padded_slot_name_is_written_as_the_slot_it_reads_as() {
+    let text = "[[sets]]\nid = \"a\"\nlock = [\"slot02\"]\nno_fill = [\"slot02\"]\nborrow = { slot02 = \"b\" }\n";
+    let (_d, mut s) = doc(Some(text));
+    s.set_lock("a", 2, false);
+    s.set_no_fill("a", 2, false);
+    s.retarget_slot_borrows("b", 2, "c");
+    let e = s.entries()[0].clone();
+    assert!(e.lock.is_empty() && e.no_fill.is_empty(), "{}", s.text());
+    assert_eq!(
+        e.borrow.get(&2).map(String::as_str),
+        Some("c"),
+        "{}",
+        s.text()
+    );
+    s.set_borrow("a", 2, None);
+    assert!(s.entries()[0].borrow.is_empty(), "{}", s.text());
+}
