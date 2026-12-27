@@ -3967,6 +3967,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
 ARCHIVED (wording before the edit; superseded in part by Note RC, 2026-12-24)
 - **FQ4 `subtype`, `target`, `category` and `resize_reference` in a defaults table are load errors (T10, T11).** `check_chain` refuses them in `[defaults]` and `[subtypes.X]` of every preset and config, naming the table and the key and saying why (it has no effect there; for `resize_reference`, that the planner sets it and a hand-written value skews the size checks). Before, the first three were overwritten by `finish_profile` and a hand-written `resize_reference` skewed the DIM-* checks. The planner's own in-memory `resize_reference` (FM44) is not a parsed table and is not refused. The built-in presets keep their top-level `target`. CHANGELOG has the line; Project-Config-Fields no longer says `subtype` is accepted there.
 
+ARCHIVED (wording before the edit, 2026-12-26)
+- **FQ1 A failed or cancelled packing recipe ends every source (T17).** Only the source that carries the `file_failed` ended before; each other source of the recipe now gets a `DERIVE-NOT-CONVERTED` skip ("<file> is not converted: its <recipe> recipe failed"). `plan_packing` (a source failed to load or was cancelled) and the pass-2 loop (`api.rs`) only list the sources (`PackPlan::lost`); `end_lost_sources` runs once after pass 2 and skips any source a job packs, a failure or cancel ends, or a skip already ends, so each source ends once whatever the recipe order. The skip counts as intentional, so it does not make the batch partial beyond the failure that caused it, and it puts the source's `[files]` key among the planned files.
+
 ## Note RJ - Main window: faults of the UI break run (owner list, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note KH, 2026-12-25)

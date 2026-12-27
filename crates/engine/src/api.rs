@@ -4954,6 +4954,8 @@ impl Engine {
             false
         });
         let mut writers: BTreeMap<String, PathBuf> = BTreeMap::new();
+        // Note FQ1: a packed or cube file refused below ends its other sources too; its first one has the refusal.
+        let mut refused: Vec<ResolvedJob> = vec![];
         // Note HF9: a no-set file writes nothing, so it neither claims nor loses a path.
         let no_set = crate::sets::no_set_paths(files, file_scopes.root.as_deref(), &req.set_edits);
         // Note HH4: by set, so another set's recipe whose first source is a shared no-set helper still writes.
@@ -4986,6 +4988,9 @@ impl Engine {
                     slash(first)
                 ),
             });
+            if j.pack.is_some() || j.cube.is_some() {
+                refused.push(j.clone());
+            }
             false
         });
         // Note PX53.
@@ -5016,14 +5021,59 @@ impl Engine {
                 error,
                 set: Some(j.set_key.clone()),
             });
+            if j.pack.is_some() || j.cube.is_some() {
+                refused.push(j.clone());
+            }
             false
         });
+        let mut lost: Vec<(String, crate::pack::RecipeKind, PathBuf)> = vec![];
         // Not run on a partial, as above.
         if scope.is_none() {
             let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
             for (i, other) in pack::plan::key_clashes(req, &jobs, writes) {
                 let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
+                if let Some(r) = &r {
+                    let others = r.sources.iter().filter(|p| **p != jobs[i].input);
+                    lost.extend(others.map(|p| (r.set_key.clone(), r.kind, p.clone())));
+                }
                 packed.failed_recipes.extend(r);
+            }
+        }
+        for j in &refused {
+            if let Some(p) = &j.pack {
+                let sources = p.sources.iter();
+                lost.extend(sources.map(|s| (j.set_key.clone(), p.kind, s.path.clone())));
+            }
+        }
+        if !lost.is_empty() || refused.iter().any(|j| j.cube.is_some()) {
+            // Once for them all: a link at the export folder refuses every packed file of a project.
+            let outputs: HashMap<&Path, &PathBuf> = files
+                .iter()
+                .map(|f| (f.path.as_path(), &f.output))
+                .collect();
+            let lost: Vec<_> = lost
+                .into_iter()
+                .filter_map(|(s, k, p)| {
+                    let output = (*outputs.get(p.as_path())?).clone();
+                    Some((s, k, p, output))
+                })
+                .collect();
+            pack::plan::end_lost_sources(&lost, &jobs, &failed, &cancelled, &mut skipped);
+            for j in &refused {
+                let Some(cube) = &j.cube else { continue };
+                for face in cube.sources.iter().filter(|s| s.path != j.input) {
+                    let Some(&output) = outputs.get(face.path.as_path()) else {
+                        continue;
+                    };
+                    let name = face.path.file_name().unwrap_or_default().to_string_lossy();
+                    skipped.push(SkippedFile {
+                        path: face.path.clone(),
+                        output: output.clone(),
+                        set: Some(j.set_key.clone()),
+                        code: Some(Code::DeriveNotConverted),
+                        reason: format!("{name} is not converted: its cube was not written"),
+                    });
+                }
             }
         }
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a

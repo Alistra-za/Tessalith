@@ -753,3 +753,90 @@ fn lost_sources_end_once_and_never_when_something_else_ends_them() {
     assert_eq!(paths, vec![&lone], "{skipped:?}");
     assert_eq!(skipped[0].code, Some(Code::DeriveNotConverted));
 }
+
+/// Note FQ1: every source of a packed or cube file that is refused after pass 2 ends once, and only the file's first
+/// source counts in the totals' `failed` or partial `skipped`.
+fn ends(ev: &[EngineEvent], name: &str) -> Vec<EventKind> {
+    ev.iter()
+        .filter(|e| {
+            e.path
+                .as_deref()
+                .is_some_and(|p| p.ends_with(&format!("/{name}")))
+        })
+        .map(|e| e.kind.clone())
+        .filter(|k| {
+            matches!(
+                k,
+                EventKind::FileSkipped { .. }
+                    | EventKind::FileFailed { .. }
+                    | EventKind::FileDone { .. }
+            )
+        })
+        .collect()
+}
+
+/// Plans and runs `req`, with the events of both.
+fn exported(req: BatchRequest) -> (BatchSummary, Vec<EngineEvent>) {
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let s = engine.run(plan, &rep, &cancel).unwrap();
+    (s, sink.take())
+}
+
+#[test]
+fn a_packed_file_that_loses_its_path_ends_every_source() {
+    let d = tempfile::tempdir().unwrap();
+    for n in ["aaa.png", "iron_roughness.png", "iron_ao.png"] {
+        put(d.path(), n, 64, |x, _| x as u8 * 4);
+    }
+    let mut req = request(d.path(), Target::Cs, &[]);
+    let at = "textures/a/iron_rmaos.dds".into();
+    let key = engine::sets::OutputKey::File("textures/a/aaa.png".into());
+    req.output_paths.insert(key, at);
+    req.accept = AcceptSuggestions::High;
+    let (s, ev) = exported(req);
+    for n in ["aaa.png", "iron_roughness.png", "iron_ao.png"] {
+        assert_eq!(ends(&ev, n).len(), 1, "{n}: {:#?}", ends(&ev, n));
+    }
+    assert_eq!((s.converted, s.skipped, s.failed), (1, 2, 0), "{s:#?}");
+    assert_eq!(s.skipped_intentional, 1, "{s:#?}");
+}
+
+/// PX53: a packed file or cube refused because it would overwrite a source.
+#[cfg(windows)]
+#[test]
+fn a_refused_packed_or_cube_file_ends_every_source() {
+    let d = tempfile::tempdir().unwrap();
+    let packed = ["iron_roughness.png", "iron_ao.png"];
+    let faces = ["px", "nx", "py", "ny", "pz", "nz"].map(|f| format!("sky_{f}.png"));
+    for n in packed {
+        put(d.path(), n, 64, |x, _| x as u8 * 4);
+    }
+    for n in &faces {
+        put(d.path(), n, 64, |x, _| x as u8 * 4);
+    }
+    for kept in ["iron_rmaos.dds", "sky.dds"] {
+        std::fs::write(d.path().join("in/textures/a").join(kept), b"theirs").unwrap();
+    }
+    let (input, out) = (d.path().join("in"), d.path().join("out"));
+    let mut cmd = std::process::Command::new("cmd");
+    let made = cmd
+        .args(["/C", "mklink", "/J"])
+        .arg(&out)
+        .arg(&input)
+        .output();
+    if !made.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: no junction here");
+        return;
+    }
+    let mut req = request(d.path(), Target::Cs, &["packing.prefer=raw"]);
+    req.overrides
+        .push(parse_set("file:**/sky_*.png.subtype=cubemap").unwrap());
+    let (s, ev) = exported(req);
+    for n in packed.into_iter().chain(faces.iter().map(String::as_str)) {
+        assert_eq!(ends(&ev, n).len(), 1, "{n}: {:#?}\n{s:#?}", ends(&ev, n));
+    }
+    assert_eq!(s.failed, 2, "{s:#?}");
+}
