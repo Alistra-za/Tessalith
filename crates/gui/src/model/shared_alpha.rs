@@ -383,27 +383,11 @@ fn keep_table(key: &str, spelled: impl Fn(&str) -> Vec<String>) -> Result<String
     }
 }
 
-/// Which files the recorder may write a type for. It also uses these tables to read the held subtype and alpha of each
+/// Which files the recorder may write a value for. It also uses these tables to read the held subtype and alpha of each
 /// normal.
 pub(super) fn subtype_write_guard<'a>(
     m: &'a AppModel,
     tables: impl std::borrow::Borrow<Tables> + 'a,
-) -> impl Fn(&str) -> bool + 'a {
-    write_guard(m, tables, true)
-}
-
-/// [`subtype_write_guard`] for an edge or mesh-alpha verdict: none for a file that a shared table names too (Note RO1).
-pub(super) fn verdict_write_guard<'a>(
-    m: &'a AppModel,
-    tables: impl std::borrow::Borrow<Tables> + 'a,
-) -> impl Fn(&str) -> bool + 'a {
-    write_guard(m, tables, false)
-}
-
-fn write_guard<'a>(
-    m: &'a AppModel,
-    tables: impl std::borrow::Borrow<Tables> + 'a,
-    beside_shared: bool,
 ) -> impl Fn(&str) -> bool + 'a {
     let spared = super::file_tables::spared(m);
     let cubes = m.cube_face_keys();
@@ -414,14 +398,12 @@ fn write_guard<'a>(
         .filter(|(_, faces)| {
             faces
                 .iter()
-                .any(|k| !tables.borrow().recordable(k, &inputs, beside_shared))
+                .any(|k| !tables.borrow().recordable(k, &inputs))
         })
         .map(|(key, _)| key)
         .collect();
     move |key| {
-        !spared(key)
-            && !unsafe_cubes.contains(key)
-            && tables.borrow().recordable(key, &inputs, beside_shared)
+        !spared(key) && !unsafe_cubes.contains(key) && tables.borrow().recordable(key, &inputs)
     }
 }
 
@@ -778,22 +760,16 @@ impl Tables {
         })
     }
 
-    /// Whether file `key` gets an automatic value: it goes to a table of its own, and without `beside_shared` the file
-    /// has no shared one (Note RO1).
-    fn recordable(
-        &self,
-        key: &str,
-        inputs: &HashMap<String, InputMatch>,
-        beside_shared: bool,
-    ) -> bool {
+    /// Whether file `key` gets an automatic value: it goes to a table of its own, and the file has no shared one, which would
+    /// be all it has again after an Undo (Note RO1).
+    fn recordable(&self, key: &str, inputs: &HashMap<String, InputMatch>) -> bool {
         let shared = |(table, ..): &&Row| {
             matches!(
                 inputs.get(&table.to_lowercase()),
                 Some(InputMatch::Multiple)
             )
         };
-        (beside_shared || !self.matching(key).iter().any(shared))
-            && self.single_input_table(key, inputs).is_ok()
+        !self.matching(key).iter().any(shared) && self.single_input_table(key, inputs).is_ok()
     }
 
     fn single_input_table(
