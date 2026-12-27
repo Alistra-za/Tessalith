@@ -1588,6 +1588,34 @@ fn a_locked_copy_of_a_changed_source_is_a_failure() {
     );
 }
 
+/// An unrecorded copy's destination is read once, and what that read said counts, under an overwrite scope too.
+#[test]
+fn an_unrecorded_copy_destination_is_read_once() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    let van = loc.join("Mod Vanilla").join(CUP);
+    std::fs::create_dir_all(van.parent().unwrap()).unwrap();
+    std::fs::write(&van, b"theirs").unwrap();
+    export(&req, Some(&sp));
+    let files = [van.clone()];
+    let (rows, _, read) = reads(&[], &files, || look(&req, Some(&sp)).unwrap());
+    assert_eq!(read, [2], "opened, then read");
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(matches!(got, Kept(_)), "{got:?}");
+
+    #[cfg(windows)]
+    {
+        req.overwrite = OverwriteScope::Foreign;
+        let _held = byte_lock(&van);
+        let got = state(&listed_then_run(&req, Some(&sp)), &format!("Vanilla {CUP}"));
+        assert!(
+            matches!(&got, Failed(why) if why.contains("could not be read")),
+            "{got:?}"
+        );
+    }
+}
+
 /// An approval of a file no verdict reads (it has no record) is asked of the file itself.
 #[test]
 fn an_approval_of_an_unread_file_is_checked() {

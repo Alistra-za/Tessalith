@@ -499,26 +499,29 @@ fn ready_state(req: &BatchRequest, j: &Judged) -> OutputState {
             return kept(NotWrittenReason::Unreadable(e));
         }
     }
-    let state = state_of(req, output, j.verdict, j.ownership.as_ref());
+    let state = state_of(req, output, j.verdict, j.ownership.as_ref(), None);
     let any = req.on_existing == OnExisting::Overwrite || scoped(req, output).foreign;
     let unread = j.ownership.is_none() && state == OutputState::WillWrite { exists: true };
     match j.record {
         Some(e) if unread && !any => {
             let (stamp, seen) = (SourceStamp::of(output), observe(output));
             let (verdict, ownership) = read_verdict(req, output, Some(e), stamp, seen);
-            state_of(req, output, verdict, ownership.as_ref())
+            state_of(req, output, verdict, ownership.as_ref(), None)
         }
         _ => state,
     }
 }
 
-/// What the run makes of a ready output with this verdict.
+/// What the run makes of a ready output with this verdict. `seen`: what the caller read there, so that it is not read
+/// again.
 pub(crate) fn state_of(
     req: &BatchRequest,
     output: &Path,
     verdict: PreviewVerdict,
     ownership: Option<&Ownership>,
+    seen: Option<Observation>,
 ) -> OutputState {
+    let seen = || seen.unwrap_or_else(|| observe(output));
     match verdict {
         PreviewVerdict::Current | PreviewVerdict::Kept { .. } => OutputState::Current,
         PreviewVerdict::OnExistingSkip => OutputState::Kept(SKIPPED_EXISTING.into()),
@@ -528,17 +531,18 @@ pub(crate) fn state_of(
             _ => kept(NotWrittenReason::Changed),
         },
         // The run reads it, through a link too, and writes a file that is gone.
-        PreviewVerdict::UnknownExisting => match observe(output) {
+        PreviewVerdict::UnknownExisting => match seen() {
             Observation::Present { .. } => kept(NotWrittenReason::Unrecorded),
             Observation::Absent => to_write(req, output),
             Observation::Unreadable(e) => kept(NotWrittenReason::Unreadable(e)),
         },
-        PreviewVerdict::WillWriteIfUnchanged => match observe(output) {
+        PreviewVerdict::WillWriteIfUnchanged => match seen() {
             Observation::Present { sha256 }
                 if scoped(req, output).approved != Some(sha256.as_str()) =>
             {
                 kept(NotWrittenReason::ChangedSinceApproved)
             }
+            Observation::Unreadable(e) => kept(NotWrittenReason::Unreadable(e)),
             _ => to_write(req, output),
         },
         PreviewVerdict::WillWrite => to_write(req, output),

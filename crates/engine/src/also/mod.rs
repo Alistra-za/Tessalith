@@ -17,7 +17,7 @@ use crate::events::{
     new_batch_id, EngineEvent, EventKind, EventSink, NullSink, PrefixSink, Reporter, SkipKind,
     Stage,
 };
-use crate::inventory::{cancelled, state_of, to_write, Listing, OutputState};
+use crate::inventory::{cancelled, kept, state_of, to_write, Listing, OutputState};
 use crate::manifest::{
     output_key, planned_record, record_path, recorded_route, slash, EncoderVersions, Manifest,
     ManifestEntry, ManifestRecord, ManifestSpelling, RecordedRoute,
@@ -1017,11 +1017,15 @@ fn copy_state(
         Presence::Absent => Observation::Absent,
         _ => observe(output),
     };
+    if let Observation::Unreadable(e) = &observed {
+        return Ok(kept(NotWrittenReason::Unreadable(e.clone())));
+    }
     if matches!(&observed, Observation::Present { sha256 } if *sha256 == twin) {
         return Ok(if refresh { OutputState::Current } else { at });
     }
-    let (verdict, ownership) = read_verdict(req, output, mine, stamp, observed);
-    Ok(state_of(req, output, verdict, ownership.as_ref()))
+    let (verdict, ownership) = read_verdict(req, output, mine, stamp, observed.clone());
+    let seen = Some(observed);
+    Ok(state_of(req, output, verdict, ownership.as_ref(), seen))
 }
 
 /// The copy rule (O4, TA25): publish each copy into the Vanilla folder through `publish::publish` and append its
