@@ -940,16 +940,16 @@ impl PresetsModel {
                 (self.rule_of(st, suffix, keys), key, v)
             })
             .collect();
-        let tag = writes.iter().find(|w| w.1 == "color.tag");
-        if let Some(i) = (field == "color.tag")
-            .then(|| self.tag_behind(st, suffix, tag.and_then(|w| w.0)))
-            .flatten()
-        {
-            // A later entry of this branch can't be the one: `rule_of` would have named it.
-            let key = self.branch_key(&self.rules()[i]);
-            if key.is_none_or(|(s, x, _)| s != st || x != suffix) {
-                self.error = Some(format!("DDS tag not changed: a later rule of the preset sets it for _{suffix} files. Change it there, in the preset's file."));
-                return;
+        // A later rule that gives the branch another tag would override the one written here, so nothing is written.
+        if let Some((at, _, tag)) = writes.iter().find(|w| w.1 == "color.tag") {
+            if let Some(i) = self.tag_behind(st, suffix, *at) {
+                let rules = self.rules();
+                let o = rules[i].get("overrides").and_then(toml::Value::as_table);
+                let there = o.and_then(|o| get_at(o, &["color", "tag"]));
+                if there.and_then(toml::Value::as_str) != tag.as_str() {
+                    self.error = Some(format!("DDS tag not changed: a later rule of the preset sets it for _{suffix} files. Change it there, in the preset's file."));
+                    return;
+                }
             }
         }
         let at = writes.iter().map(|w| w.0).collect();

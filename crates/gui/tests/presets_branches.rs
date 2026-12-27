@@ -670,3 +670,31 @@ fn reset_takes_a_setting_out_of_every_entry_of_the_branch() {
     );
     plan_agrees(&mut m);
 }
+
+/// A later rule that isn't of the branch and gives another DDS tag would override the tag a Format pick writes, so the
+/// whole pick is refused. One that gives the picked tag stops nothing.
+#[test]
+fn a_format_pick_a_later_rule_would_override_is_refused() {
+    let later = "\n[[rules]]\nmatch = { subtypes = [\"pbr_albedo\"] }\noverrides = { color = { tag = \"srgb\" } }\n";
+    for (own, pick, taken) in [
+        (
+            "format = \"bc7\", color = { tag = \"srgb\" }",
+            json!(["bc6h_uf16", "n/a"]),
+            false,
+        ),
+        (HDR, json!(["bc7", "srgb"]), true),
+    ] {
+        let text = two_entries("resize = \"half\"", own, later);
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("two.toml"), &text).unwrap();
+        let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+        pm.select("two");
+        pm.set_branch_field(Subtype::PbrAlbedo, "d", "format", pick.clone());
+        assert_eq!(pm.dirty(), taken, "{pick}");
+        if !taken {
+            assert_eq!(pm.toml_text(), text);
+            let said = pm.error.as_deref().unwrap_or_default();
+            assert!(said.contains("a later rule"), "{said}");
+        }
+    }
+}
