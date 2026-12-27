@@ -771,16 +771,17 @@ pub fn commit_slider(
     let mut value = pending.map_or(current, |p| p.value);
     // Typing `current` over "mixed" is no change to egui, and still a value for every row.
     let typed = std::cell::Cell::new(false);
-    let mut slider = egui::Slider::new(&mut value, range).update_while_editing(false);
     // A mixed value shows as text until the user gives one.
-    if mixed && pending.is_none() {
-        slider = slider
-            .custom_formatter(|_, _| "— mixed".to_string())
-            .custom_parser(|s| {
-                let v = s.trim().parse().ok();
-                typed.set(v.is_some());
-                v
-            });
+    let unset = mixed && pending.is_none();
+    let mut slider = egui::Slider::new(&mut value, range)
+        .update_while_editing(false)
+        .custom_parser(|s| {
+            let v = super::number_input::parse_number(s);
+            typed.set(unset && v.is_some());
+            v
+        });
+    if unset {
+        slider = slider.custom_formatter(|_, _| "— mixed".to_string());
     }
     let r = ui.add(slider);
     r.widget_info(|| egui::WidgetInfo::slider(r.enabled(), f64::from(value), name));
@@ -3350,14 +3351,14 @@ mod tests {
     }
 
     /// T20: over a mixed value every typed number is one edit, the one the slider stands on too; text that is no number
-    /// is none.
+    /// is none, and neither is `inf` or `nan`, over a mixed value or a single one.
     #[test]
     fn a_number_typed_over_mixed_is_one_edit() {
         use egui_kittest::kittest::Queryable as _;
-        let typed = |text: &str, end: egui::Key| {
-            let draw = |ui: &mut egui::Ui, out: &mut Vec<u32>| {
+        let typed_over = |mixed: bool, text: &str, end: egui::Key| {
+            let draw = move |ui: &mut egui::Ui, out: &mut Vec<u32>| {
                 let id = egui::Id::unique("t");
-                out.extend(commit_slider(ui, false, id, 128, 0..=255, "t", true).0);
+                out.extend(commit_slider(ui, false, id, 128, 0..=255, "t", mixed).0);
             };
             let mut h = egui_kittest::Harness::builder()
                 .with_context_setup(|ctx| {
@@ -3374,6 +3375,14 @@ mod tests {
             h.run();
             h.state().clone()
         };
+        for text in ["nan", "inf", "-inf", "1e999"] {
+            for mixed in [true, false] {
+                let out = typed_over(mixed, text, egui::Key::Enter);
+                assert!(out.is_empty(), "{text}, mixed {mixed}: {out:?}");
+            }
+        }
+        assert_eq!(typed_over(false, "200", egui::Key::Enter), [200]);
+        let typed = |text: &str, end: egui::Key| typed_over(true, text, end);
         assert_eq!(typed("200", egui::Key::Enter), [200]);
         assert_eq!(typed("128", egui::Key::Enter), [128]);
         assert!(typed("x", egui::Key::Enter).is_empty());

@@ -443,6 +443,14 @@ fn app_settings_save_to_gui_toml_at_once() {
     h.run();
     h.run();
     assert_eq!(h.state().settings.analysis_cache_mb, Some(7));
+    spin(&h).focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("inf".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(h.state().settings.analysis_cache_mb, Some(7), "inf");
     assert!(!toml.exists(), "drawing and leaving the box save nothing");
 
     // Each edit is on disk before the next one: no later save carries an earlier value.

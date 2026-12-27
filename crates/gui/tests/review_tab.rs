@@ -1174,7 +1174,7 @@ fn go_to_set_follows_a_key_that_changes_meanwhile() {
 }
 
 /// T20's neighbour: a number typed into the box of **Keep metal brightness**'s strength is one edit, written when the box
-/// is left. Catches a write per digit.
+/// is left. Catches a write per digit, and `-inf` taken for the least.
 #[test]
 fn typing_the_metal_strength_is_one_edit() {
     let d = tempfile::tempdir().unwrap();
@@ -1200,13 +1200,24 @@ fn typing_the_metal_strength_is_one_edit() {
     };
     let (steps, text) = now(&h);
     let rail = support::widget(&h, Role::Slider, "Keep metal brightness strength").rect();
-    let boxes: Vec<_> = h
-        .query_all_by_role(Role::SpinButton)
-        .filter(|n| (n.rect().center().y - rail.center().y).abs() < 4.0)
-        .filter(|n| n.rect().min.x >= rail.min.x)
-        .collect();
-    assert_eq!(boxes.len(), 1, "the slider's own box");
-    boxes[0].focus();
+    let focus = |h: &H| {
+        let boxes: Vec<_> = h
+            .query_all_by_role(Role::SpinButton)
+            .filter(|n| (n.rect().center().y - rail.center().y).abs() < 4.0)
+            .filter(|n| n.rect().min.x >= rail.min.x)
+            .collect();
+        assert_eq!(boxes.len(), 1, "the slider's own box");
+        boxes[0].focus();
+    };
+    focus(&h);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("-inf".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(now(&h), (steps, text.clone()), "-inf is no number");
+    focus(&h);
     h.run();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run();

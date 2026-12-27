@@ -201,6 +201,7 @@
 - Fixed: in the set editor, a pick of **Format**, of a channel's **Source** or of **Enable parallax** made right after another change could be ignored, so a change back was lost. They now wait until that change is planned. A fill number typed at such a moment is kept.
 - Fixed: a number typed into the **Threshold** slider's box, or into the box of **Strength** under **Keep metal brightness**, was saved digit by digit, each digit with its own Undo step. It is now one change, made when you leave the box.
 - Fixed: Esc in a number box, such as a fill or **Bake limit**, saved the typed number. It now keeps the old one.
+- Fixed: `inf` or `nan` typed into a number box, such as a fill, set the largest value the box takes. It now keeps the old one.
 - Fixed: a ticked **Helper** box without a role was also ticked for a file of the same name in the next project you opened.
 - Fixed: **Go to set** in Review could lead to an empty editor when the set's files had just got another path.
 - Fixed: the red line under a set's slots, such as "slot 7 is locked; unlock it first", stayed after the file had been removed.

@@ -199,6 +199,7 @@ fn recipe(ui: &mut egui::Ui, model: &AppModel, acts: &mut Vec<Act>) {
                                 .range(lo..=hi)
                                 .clamp_existing_to_range(false)
                                 .max_decimals(3)
+                                .custom_parser(super::number_input::parse_number)
                                 .update_while_editing(false),
                         )
                     });

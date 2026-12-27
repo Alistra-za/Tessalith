@@ -66,6 +66,7 @@ fn num(
                 .clamp_existing_to_range(false)
                 .speed(speed)
                 .max_decimals(3)
+                .custom_parser(super::number_input::parse_number)
                 .suffix(suffix),
         );
         let x = *v;
@@ -598,6 +599,7 @@ mod tests {
     #[test]
     fn num_commits_a_typed_value_and_an_arrow_key_once() {
         assert_eq!(typed(cube_num, Role::SpinButton, "5"), vec![5.0]);
+        assert!(typed(cube_num, Role::SpinButton, "inf").is_empty());
         assert_eq!(arrow(cube_num, Role::SpinButton, egui::Key::ArrowUp), [0.1]);
     }
 }

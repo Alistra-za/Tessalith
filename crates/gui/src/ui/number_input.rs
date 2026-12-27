@@ -3,6 +3,18 @@
 //! drawer, whose module they lived in.
 use eframe::egui;
 
+/// egui's own number parsing (whitespace ignored, U+2212 read as a minus) without `inf` and `nan`, which egui would bring
+/// into the box's range: they would write its largest number.
+pub(super) fn parse_number(s: &str) -> Option<f64> {
+    s.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| if c == '\u{2212}' { '-' } else { c })
+        .collect::<String>()
+        .parse()
+        .ok()
+        .filter(|v: &f64| v.is_finite())
+}
+
 /// A number box named `name`; true once its value is settled and differs from what came in: a drag ended, or typed
 /// text was accepted by leaving the box (Enter, Tab or a click away; Esc keeps the old value). Typing "200" is one
 /// edit, not three (Note FN2): the text is applied only when the box loses focus (`update_while_editing(false)`).
@@ -28,6 +40,7 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
             egui::DragValue::new(v)
                 .speed(speed)
                 .range(range)
+                .custom_parser(parse_number)
                 .update_while_editing(false),
         );
         let x = v.to_f64();
@@ -231,6 +244,9 @@ mod tests {
     #[test]
     fn settled_drag_commits_a_typed_value_and_an_arrow_key_once() {
         assert_eq!(typed(settled, Role::SpinButton, "25"), vec![25.0]);
+        for text in ["nan", "inf", "-inf"] {
+            assert!(typed(settled, Role::SpinButton, text).is_empty(), "{text}");
+        }
         assert_eq!(arrow(settled, Role::SpinButton, egui::Key::ArrowUp), [1.0]);
     }
 
