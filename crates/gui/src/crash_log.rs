@@ -838,6 +838,66 @@ pub fn release(file: &Path, sha256: &str, notes: &mut Vec<String>) -> bool {
     index.saved == index.ops.len()
 }
 
+/// `sdc.toml` → `sdc.toml.recovery.unread`: some load could not read every recovery of the document (Note SH3).
+fn unread_mark(file: &Path) -> PathBuf {
+    suffixed(&recovery_path(file), ".unread")
+}
+
+const UNREAD_MARK: &[u8] = b"Tessalith could not read every crash recovery of this file.\n";
+
+/// Leaves the mark, for [`keep_missed`] in a later session. A file of its own: the index may be what can't be read.
+pub fn mark_unread(file: &Path) {
+    if let Err(e) = engine::publish::publish_new(&unread_mark(file), UNREAD_MARK) {
+        log_line(&e.to_string());
+    }
+}
+
+/// For a load that read everything. Under a mark, each recorded recovery this load can't offer (not newer than the
+/// document, and not `held`) may be the one nobody saw: its record is dropped, so no Save removes it, and the mark
+/// goes. Returns those files, or `None` when that could not be done and the mark stays.
+pub fn keep_missed(
+    file: &Path,
+    held: Option<&str>,
+    notes: &mut Vec<String>,
+) -> Option<Vec<PathBuf>> {
+    let mark = unread_mark(file);
+    if std::fs::symlink_metadata(&mark).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Some(vec![]);
+    }
+    let mut index = Indexed::load(file)?;
+    let doc_time = modified(file);
+    let (all, unread) = candidates(file, &index.index);
+    if !unread.is_empty() {
+        return None;
+    }
+    let (offered, missed): (Vec<_>, Vec<_>) =
+        all.into_iter().partition(|c| offers(c, held, doc_time));
+    let mut kept = vec![];
+    // The record is the text's: one that a file still offered shares stays.
+    for c in missed {
+        if !offered.iter().any(|o| o.sha256 == c.sha256) {
+            index.record(Op::Drop(c.sha256));
+            kept.push(c.path);
+        }
+    }
+    notes.extend(index.save(file));
+    if index.saved != index.ops.len() {
+        return None;
+    }
+    // A file of another program at this name is left, and keeps the older recoveries for good.
+    let _ = engine::publish::remove_if(&mark, &engine::publish::sha256_hex(UNREAD_MARK));
+    Some(kept)
+}
+
+fn modified(file: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+/// Whether discovery offers `c`: newer than the document (or the document is gone), or the one a banner named.
+fn offers(c: &Candidate, held: Option<&str>, doc_time: Option<std::time::SystemTime>) -> bool {
+    held == Some(c.sha256.as_str()) || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d))
+}
+
 /// What [`discard_on_save`] removes: every candidate of `file`, whatever its age.
 fn saved_candidates(file: &Path) -> Vec<(PathBuf, String)> {
     Indexed::load(file).map_or_else(Vec::new, |i| {
@@ -990,15 +1050,12 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
             unread: vec![],
         };
     }
-    let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let doc_time = modified(file);
     let (all, unread) = candidates(file, &index.index);
     let mut found: Vec<Candidate> = all
         .into_iter()
         .filter(|c| !skip.contains(&c.path))
-        .filter(|c| {
-            held == Some(c.sha256.as_str())
-                || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d))
-        })
+        .filter(|c| offers(c, held, doc_time))
         .collect();
     found.sort_by_key(|c| std::cmp::Reverse((c.modified, c.order)));
     // The text is the bytes hashed and matched, read once.

@@ -3342,6 +3342,9 @@ ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
   - The hold is in memory only (owner 2026-12-09, "Known limit"; `shortcut:` on `held_recovery`). Quit, fix the file by hand and relaunch, and the named recovery is older than the document: it is not offered, and the first Save that writes the document deletes it unseen.
   - FB5's "a plain Ctrl+Z keeps the file, so the next open restores it again" does not hold for a held document. Once the reload after the fix restores the named file, the hold is gone, so after a Ctrl+Z a reopen does not offer it (it is older than the document), and the next Save that writes the document deletes it.
 
+ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
+    - Once a Save has written the document, the kept file is older than it, so a later load does not offer it, and a Save in a session that reads it removes it.
+
 ## Note HT — audit 2026-11-10: one guarded write, per-crate test runs (main team, 2026-11-10)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-12)

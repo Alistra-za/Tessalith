@@ -1030,6 +1030,45 @@ fn a_recovery_held_during_the_load_is_named_in_messages() {
     assert!(said.contains(&want), "{want}: {said:?}");
 }
 
+/// Note SH3: the list is held for a whole session, whose Save makes the sets file newer than the recovery, so no later
+/// load offers it. A later session's Save must still leave it. Catches a "not read" kept in memory alone.
+#[cfg(windows)]
+#[test]
+fn a_recovery_a_session_could_not_load_survives_a_later_sessions_save() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let (file, _, backup, edit, held) = held_sets_recovery(&root);
+    drop(held);
+    let index = PathBuf::from(format!("{}.recovery.index.json", file.display()));
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&index)
+        .unwrap();
+    let mut m = open(root.clone());
+    edit_sets(&mut m);
+    m.save().unwrap();
+    drop(held);
+    drop(m);
+    for session in 2..4 {
+        let mut m = open(root.clone());
+        let said = warnings(&m);
+        // A change of each session's own, so its Save writes.
+        m.set_json_name(&format!("name{session}"));
+        m.save().unwrap();
+        assert_eq!(
+            std::fs::read(&backup).ok().as_deref(),
+            Some(edit.as_bytes()),
+            "session {session}: Save removed a recovery that was never loaded"
+        );
+        let name = backup.file_name().unwrap().to_str().unwrap();
+        let told = said.iter().any(|w| w.contains(name));
+        assert_eq!(told, session == 2, "{said:?}");
+    }
+    let mark = PathBuf::from(format!("{}.recovery.unread", file.display()));
+    assert!(!mark.exists(), "the mark goes once the file is the user's");
+}
 /// Catches an index the load could not read being named as a recovery file, or not at all: the sets index is held
 /// during the load, Messages names it with the index wording, and a Save keeps the recovery it records.
 #[cfg(windows)]

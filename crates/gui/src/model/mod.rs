@@ -7477,6 +7477,21 @@ impl AppModel {
                 missed.extend(again.unread);
                 next = again.found;
             }
+            // Note SH3: what this load could not read must outlive the session, whose Save makes the file newer.
+            if !missed.is_empty() || !unreleased.is_empty() {
+                crash_log::mark_unread(&path);
+            } else if let Some(kept) = crash_log::keep_missed(&path, held.as_deref(), &mut notes) {
+                let doc = path.file_name().unwrap_or_default().to_string_lossy();
+                let why = format!(
+                    "An earlier session could not read every recovery of {doc}, and this one is older than the file"
+                );
+                unrestored.extend(
+                    kept.iter()
+                        .map(|k| crash_log::unrestored_note(&path, k, &why)),
+                );
+            } else {
+                self.recovery_unread.insert(path.clone());
+            }
             for note in notes {
                 self.messages.log(messages::Severity::Warning, note);
             }
