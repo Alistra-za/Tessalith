@@ -8547,7 +8547,8 @@ impl AppModel {
         };
         // shortcut: FS-T1 R1 - a write to the preset after publish's re-check and before its move is replaced (spec
         // §3.7 R1); Windows has no replace-if-unchanged.
-        match engine::publish::publish(file, doc.to_string().as_bytes(), &claim, Some(read)) {
+        let out = presets::written_like(&text, &doc.to_string());
+        match engine::publish::publish(file, out.as_bytes(), &claim, Some(read)) {
             Ok(engine::publish::Outcome::Done { .. }) => {}
             Ok(engine::publish::Outcome::NotWritten(nw)) => {
                 return Err(crate::project::refusal_text(

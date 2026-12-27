@@ -899,6 +899,21 @@ fn alias_removal_keeps_a_concurrent_edit() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), theirs);
 }
 
+/// Note SE2: the other writer of a preset file keeps its line end too.
+#[test]
+fn alias_removal_keeps_the_line_end_of_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let file = presets.join("b.toml");
+    let text = |rest: &str| format!("{HAND}{rest}").replace('\n', "\r\n");
+    std::fs::write(&file, text("\n[suffix_aliases]\nzz9 = \"n\"\n")).unwrap();
+    let mut m = sdc_gui::model::AppModel::placeholder(sdc_gui::settings::GuiSettings::default());
+    m.user_presets = Some(presets);
+    m.remove_preset_aliases(&file).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text(""));
+}
+
 /// A preset with a fault of every kind the editor meets: at the top, in the defaults, beside a type's own setting, an
 /// alias, a rule that goes whole between two branches, and a branch with nothing left.
 const FAULTY: &str = r#"# mine
