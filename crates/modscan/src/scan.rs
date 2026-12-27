@@ -199,6 +199,13 @@ fn scan_body(
             report.notes = notes;
             (l, b)
         }
+        // An unplugged drive must not read as an empty folder, which would drop its cached rows.
+        Source::Folder(p) if !p.is_dir() => {
+            return Err(ScanError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{} is not there", p.display()),
+            )));
+        }
         Source::Folder(p) => (
             vec![LooseOrigin {
                 kind: OriginKind::Mod,

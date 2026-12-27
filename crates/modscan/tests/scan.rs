@@ -854,3 +854,30 @@ fn an_unreadable_diff_in_overwrite_is_noted() {
     let said = |n: &String| n.contains("overwrite") && n.contains("ParallaxGen_Diff.json");
     assert!(r.notes.iter().any(said), "{:?}", r.notes);
 }
+
+/// F30: a scanned folder that is not there (an unplugged drive) is an error, not an empty folder.
+#[test]
+fn a_missing_scan_folder_is_an_error_and_keeps_the_cache() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("Loose");
+    put(&dir, "meshes/x.nif", None);
+    let mut store = Store::open(&d.path().join("scan.db")).unwrap();
+    folder_run(&mut store, &dir);
+    let copies = |s: &Store| -> i64 {
+        s.conn()
+            .query_row("SELECT count(*) FROM nif_copy", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(copies(&store), 1);
+    std::fs::rename(&dir, d.path().join("away")).unwrap();
+    let r = run(
+        &Source::Folder(dir),
+        &mut store,
+        &AtomicBool::new(false),
+        &|_| {},
+        &|| vec![],
+    );
+    let e = r.expect_err("refused").to_string();
+    assert!(e.contains("Loose"), "{e}");
+    assert_eq!(copies(&store), 1);
+}
