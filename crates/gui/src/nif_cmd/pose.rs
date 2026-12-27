@@ -147,8 +147,7 @@ impl Posed {
             ));
         }
         if p.clip.ground {
-            let way =
-                "a way over the ground is held apart from the bones and left out, if there is one";
+            let way = "the clip moves over the ground, apart from its bones: that is left out";
             p.notes.push(way.into());
         }
         if !nowhere.is_empty() {

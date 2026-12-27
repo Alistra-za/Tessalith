@@ -249,10 +249,9 @@ fn the_animation_of_the_binding_is_read() {
     let mut p = Pack::default();
     p.plain(1.0, 1, &[REST]);
     let at = p.plain(1.0, 2, &[REST; 2]);
-    p.binding(at, &[], 0);
-    assert_eq!(clip(&p.bytes()).unwrap().tracks, 2);
-    // One that is said to be at the end of all numbers.
+    // One that is said to be at the end of all numbers, before the good one.
     p.lost("hkaAnimationBinding", 0x66ea_c971, 0xFFFF_FFF0);
+    p.binding(at, &[], 0);
     assert_eq!(clip(&p.bytes()).unwrap().tracks, 2);
 }
 
@@ -272,30 +271,57 @@ fn a_clip_names_its_skeleton() {
     assert_eq!(with(Some("PairedRoot")).unwrap_err(), HkxError::Paired);
 }
 
-/// What the file says beside its frames: how long one is, and that the way over the ground is held apart.
+/// What the file says beside its frames: how long one is.
 #[test]
 fn what_a_clip_says_beside_its_frames() {
-    let with = |frame: f32, moves: bool| {
+    let with = |frame: f32| {
         let mut b = Block::default();
         b.track([0, 0, 0, 0], &[]);
         let mut p = Pack::default();
         let at = p.spline(1.0, 1, 5, 256, &[b.bytes()]);
         p.put(at + 80, &frame.to_le_bytes());
-        if moves {
-            p.string(at + 32, "motion");
-        }
-        let c = clip(&p.bytes()).unwrap();
-        (c.held, c.ground)
+        clip(&p.bytes()).unwrap().held
     };
-    assert_eq!(with(0.25, false), (Some(1.0), false));
-    assert_eq!(with(0.5, true), (Some(2.0), true));
+    assert_eq!(with(0.25), Some(1.0));
+    assert_eq!(with(0.5), Some(2.0));
     for none in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-        assert_eq!(with(none, false), (None, false), "{none}");
+        assert_eq!(with(none), None, "{none}");
     }
     let mut p = Pack::default();
     p.plain(1.0, 1, &[REST]);
-    let c = clip(&p.bytes()).unwrap();
-    assert_eq!((c.held, c.ground), (None, false));
+    assert_eq!(clip(&p.bytes()).unwrap().held, None);
+}
+
+/// Most clips of mods have a way over the ground that goes nowhere.
+#[test]
+fn a_way_over_the_ground_counts_when_it_moves() {
+    let clip_of = |make: &dyn Fn(&mut Pack, usize)| {
+        let mut p = Pack::default();
+        let at = p.plain(1.0, 1, &[REST]);
+        make(&mut p, at);
+        clip(&p.bytes()).unwrap().ground
+    };
+    let with = |way: &[[f32; 4]]| {
+        clip_of(&|p, at| {
+            p.way(at, way);
+        })
+    };
+    assert!(!clip_of(&|_, _| ()));
+    let start = [5.0, 0.0, 1.0, 0.5];
+    assert!(!with(&[]));
+    assert!(!with(&[start; 3]));
+    assert!(!with(&[start, [5.05, 0.05, 1.0, 0.5005]]), "noise");
+    for axis in 0..4 {
+        let mut end = start;
+        end[axis] -= if axis == 3 { 0.01 } else { 1.0 };
+        assert!(with(&[start, start, end]), "{axis}");
+    }
+    // One that can't be read may move.
+    assert!(with(&[start, [f32::NAN; 4]]));
+    assert!(clip_of(&|p, at| {
+        let way = p.way(at, &[]);
+        p.put(way + 64, &[9]);
+    }));
 }
 
 /// Two bytes a number in a scale too, and four numbers that lie at a multiple of four behind the head of their curve.

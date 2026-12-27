@@ -1295,12 +1295,12 @@ fn nodes_in_a_ring_have_an_end() {
     assert!(notes.iter().any(|n| n.contains("at rest")), "{notes:?}");
 }
 
-/// One track for the root of [`posed`]'s skeleton, by `make`.
-fn one_track(make: impl FnOnce(&mut hkx::Pack) -> usize) -> Vec<u8> {
+/// One track for the root of [`posed`]'s skeleton, by `make`, made for the skeleton `of`.
+fn one_track(of: &str, make: impl FnOnce(&mut hkx::Pack) -> usize) -> Vec<u8> {
     let mut p = hkx::Pack::default();
     let clip = make(&mut p);
     let b = p.binding(clip, &[], 0);
-    p.string(b + 16, "TailExport01");
+    p.string(b + 16, of);
     p.bytes()
 }
 
@@ -1321,27 +1321,36 @@ fn a_pose_tells_what_may_be_wrong() {
     for words in [&other[..], &long, &ground, &["no place"], &["was made for"]] {
         assert_eq!(has(&quiet, words), 0, "{quiet:?}");
     }
-    let spline = |held: f32, moves: bool| {
-        one_track(move |p| {
+    let spline = |of: &str, held: f32, moves: bool| {
+        one_track(of, move |p| {
             let mut b = hkx::Block::default();
             b.track([0, 0, 0, 0], &[]);
             let at = p.spline(4.0, 1, 251, 256, &[b.bytes()]);
             p.put(at + 80, &(held / 250.0).to_le_bytes());
             if moves {
-                p.string(at + 32, "motion");
+                p.way(at, &[[0.0; 4], [0.0, 90.0, 0.0, 0.0]]);
             }
             at
         })
     };
-    put(d.path(), "open.hkx", &spline(250.0 / 30.0, true));
+    put(
+        d.path(),
+        "open.hkx",
+        &spline("TailExport01", 250.0 / 30.0, true),
+    );
     let all = notes();
     for words in [&other[..], &long, &ground] {
         assert_eq!(has(&all, words), 1, "{all:?}");
     }
     // Less than a frame is rounding.
-    put(d.path(), "open.hkx", &spline(4.01, false));
+    put(
+        d.path(),
+        "open.hkx",
+        &spline("npc root [ROOT]", 4.01, false),
+    );
     let all = notes();
     assert_eq!((has(&all, &["4.0"]), has(&all, &ground)), (1, 0), "{all:?}");
+    assert_eq!(has(&all, &["was made for"]), 0, "{all:?}");
 
     let mut nowhere = at_x(10.0);
     nowhere[0] = f32::NAN;
