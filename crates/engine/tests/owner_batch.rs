@@ -214,7 +214,12 @@ fn ramp_tiff(orientation: Option<u16>) -> Vec<u8> {
     tiff(16, 16, 3, None, orientation, &px)
 }
 
-/// The records as 3.6 wrote them: no `source_reread` in the profile, and the hash of that profile.
+/// The profile and hash that Tessalith 3.6.0 recorded for `upright_n.tif` of [`ramp_tiff`], copied from its manifest.
+const PROFILE_3_6: &str = r#"{"target":"cs","category":"normal","subtype":"normal","color":{"content":"linear","tag":"unorm"},"alpha":{"policy":"remove","threshold":127,"compare":"gt","exact_opaque":false},"channels":{"swizzle":null,"flip_green":false,"reconstruct_z":false,"grayscale_source":"r"},"mips":{"levels":"full","filter":"box","normal":"renormalize","normal_base":"renormalize","bake_clamp":0.25,"coverage":"auto"},"format":"bc7","header":"auto","encoder":{"effort":"default","perceptual":false,"bc7_flat_tolerance":"data","bc45_search_radius":"default"},"validation":{},"packing":{"enabled":true,"roughness_default":0.5,"prefer":"prepacked","fill":{}}}"#;
+const PROFILE_3_6_SHA256: &str = "63e95772e083f3fd9334aa054fa5bf0f2f7bdf5e11e4eda4d46a2cbcd6433877";
+
+/// The records as 3.6 wrote them. The plain control's is 3.6's own, so a change to every profile's hash shows; a
+/// marked record loses `source_reread`, with the hash of that profile.
 fn as_3_6_wrote(root: &Path, plan: &Plan) {
     let path = root.join("_sdc").join("manifest.jsonl");
     let lines: String = std::fs::read_to_string(&path)
@@ -222,7 +227,17 @@ fn as_3_6_wrote(root: &Path, plan: &Plan) {
         .lines()
         .map(|line| {
             let mut v: serde_json::Value = serde_json::from_str(line).unwrap();
-            if v["profile"]
+            if v["output"] == "textures/a/upright_n.dds" {
+                let job = job(plan, "upright_n.tif");
+                assert_eq!(
+                    engine::manifest::profile_sha256(&job.profile).unwrap(),
+                    PROFILE_3_6_SHA256,
+                    "a plain file's profile is the one 3.6 wrote"
+                );
+                v["profile"] = serde_json::from_str(PROFILE_3_6).unwrap();
+                v["profile_sha256"] = PROFILE_3_6_SHA256.into();
+                v["engine_version"] = "3.6.0".into();
+            } else if v["profile"]
                 .as_object_mut()
                 .is_some_and(|p| p.remove("source_reread").is_some())
             {
@@ -262,8 +277,22 @@ fn only_the_affected_file_is_written_again(affected: (&str, Vec<u8>), plain: (&s
     assert_eq!((first.converted, first.failed), (2, 0));
     let plan = plan_in(&root, &out);
     as_3_6_wrote(&plan.request.output_root, &plan);
+    let records = |name: &str| {
+        let output = Path::new(name).with_extension("dds");
+        std::fs::read_to_string(out.join("_sdc/manifest.jsonl"))
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains(&format!("textures/a/{}\"", output.display())))
+            .count()
+    };
+    let before = (records(affected.0), records(plain.0));
     let second = export(plan);
     assert_eq!((second.converted, second.up_to_date), (1, 1));
+    // Which of the two was written.
+    assert_eq!(
+        (records(affected.0), records(plain.0)),
+        (before.0 + 1, before.1)
+    );
 }
 
 /// T53: a half turn keeps the size, so only the profile can tell the record is of the unturned pixels.
