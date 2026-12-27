@@ -2,7 +2,7 @@
 //! file before an archive, the higher mod before the lower one, the later archive before the earlier one (Notes KJ, KS).
 use super::files::{is_nif, resolved, Input, Pick};
 use super::out::usage;
-use super::rows::{Row, Usage};
+use super::rows::{Lookup, Row, Usage};
 use engine::publish::{is_reparse_point, path_key};
 use modscan::archives::active_bsas;
 use modscan::mo2::{loose_origins, Instance};
@@ -14,16 +14,6 @@ use std::rc::Rc;
 
 /// Its files by [`canon_mesh`] of the stored name; the last of two with one name.
 type Index = (Rc<vfs::archive::Archive>, HashMap<String, usize>);
-
-/// The load order that a command looks in; the default is none.
-#[derive(Debug, Clone, Default)]
-pub struct Lookup {
-    /// Folders laid out like the game's Data folder, the one that wins first.
-    pub data: Vec<PathBuf>,
-    /// An MO2 instance, looked in after `data`.
-    pub mo2: Option<PathBuf>,
-    pub profile: Option<String>,
-}
 
 /// An archive and the place of each of its files, read when the first file isn't loose.
 struct Archive {

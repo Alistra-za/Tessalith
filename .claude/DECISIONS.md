@@ -22,7 +22,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, PX, RB, RC, RG, RS, SE
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE, RL, RM, RU, RS
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG, RL, RY, RS
-- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, RX, KX, SF, KY, KZ
+- CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, RX, KX, SF, KY, KZ, OA
 - GUI Files and Inspector: N, P, S, U, Z, AA, AE, AF, AG, AM, AN, AO, AV, AY, BH, BI, BN, BO, BR, BS, BV, BY, CA, CC, CD, CE, CF, CG, CV, DN, DO, DP, DU, DZ, FA, FB, FC, FD, FI, FK, FL, FM, FN, FO, FP, FT, FS, FW, FU, FY, HB, HC, HE, HG, GV, HM, HN, GW, GY, HP, IA, HL, HF, HH, IB, HJ, HR, HV, HS, JE, JD, JF, JG, JH, JI, JJ, JK, JL, JM, JN, JO, JP, JQ, JR, JT, JU, JS, JV, JW, JX, JY, LB, LC, LD, LM, LE, LF, LG, LI, LJ, LQ, NC, LY, NH, LP, NK, NP, NR, NS, NU, NW, NX, NZ, PA, PB, PJ, PM, PN, PP, PQ, PR, PT, PU, PX, PW, RD, PY, RC, PZ, RE, RJ, RH, RI, RF, RG, KI, RL, RA, RU, RT, RO, RS, RZ, RN
 - GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG, RT, RO, RS, RZ
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO, KU
@@ -33,7 +33,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
-- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ
+- nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU, KW, KZ, OB
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
@@ -2273,6 +2273,7 @@ This note was written as LG on the branch (its commits Note LG1 to LG3 say so) b
 - **LM19 Whose words.** The owner settled five Table A descriptions on 2026-11-16: Subsurface tint, Complex grass, Skin subsurface mask, Complex material and Skin RFAOS (`labels::type_info`), and the automatic row's sentence in LM7 (`auto_record::HIGH_CONFIDENCE`). The controller ruled the technical content on 2026-11-21: the type facts (LM1, LM2), empty slots (LM5), bulk scope and new sets (LM6, LM8), mesh links (LM13, LM14) and packed outputs (LM16); and on 2026-11-16 the Sets pills (LM12) and "type" in prose with the CLI output (LM3). Every other new string in LM1 to LM17 is the controller's proposed text, shipped pending the owner's reading at the next report. The strings live at their source: `labels.rs` (`type_info`, `type_hover`, `OWN_SET_HOVER`, `slot_type_label`, `LEGEND`, `effort_label`, the UNORM and bake consts), `sets_column.rs`, `ui/messages.rs`, `new_set_note.rs`, `auto_record.rs`, `bulk_panel.rs`, `likely.rs`, `settings_panel.rs` (`NO_REACH_HOVER`, the used-by reasons), `used_by.rs`, `model/meshes.rs` (`SHAPE_GONE` and the link lines), `columns.rs` and `model/mod.rs` (`PlanCause`). Wording `docs/wiki/Texture-Types.md` already shipped keeps that source.
 - **LM20 Supersedes.** In part: FC9 (the "Sub-type labels from one table" bullet: labels as ids with spaces and the id on hover, LM1); FB9 (the texture panel's Sub-type field name, LM3, and the bulk panel's "a selection has no one suggestion", LM8); AG17 (the Textures status pills leave the saved list, LM12); AG50 (the Sort digest line's saved "Filters", LM12); CD11 (the saved Sets pills, LM12); AG96 (the header words, the placement and one row per (NIF, mod), LM13); CD17 (its reason, pills restored from `gui.toml`; the guard stays, LM12); U4 (the "Sub-type row" wording, LM3); S-mips-2 (only the spec cite in the filter reason, LM4); the quoted words of BC11, AG46/AG53, FM10, GU2, IB9 and HI4 (LM3); the link name in the Meshes list digest line (GC) and in JL8 (LM13). The digest lines of U4, BC11, AG46/AG53, FB9, AG17, AG96, the Sort line (AG50) and the Meshes list, and the items FM10, GU2, IB9, HI4 and JL8, are edited, with their old wording in the archive. FC9, CD11, CD17 and S-mips-2 have no live wording that changed, so nothing of theirs is edited or archived; the frozen 1.x record keeps every original text. JR, JS, JV, JW, JX, JY, LA, LB, LC and LD stand.
 - **LM21 A tile's AccessKit node carries its hover's base text (controller rulings 3d-F-9, 3d-F-9b).** The tile's hover is built only while hovered (`on_hover_ui`), so egui copies nothing of it into the tile's node. `columns.rs` makes that copy by hand inside `accesskit_node_builder`, with egui's own guards from `describe_for_accessibility`: an existing node only, the description only when none is set, no name on a `Label` or `labelled_by` node. The copy is `tile_access_text`: the key, the status (with the plain "Packed into {j}" line) and the warnings, as the hover read before LM16. LM16's pack lines never go there; they stay on the hover and on the helper row, and building them scans every output, which would run for each visible tile while a screen reader reads the tree. `widget_info` is not used: it would give the tile a role and a short name, which the accessible-names audit and the tests that find a tile by its file name do not expect. Tests `problems_rows::one_line_replaces_the_three_alpha_lines`, `bulk_ui::a_packed_tile_says_what_it_is_made_from`.
+
 ## Note LO - BC6H kernel fixes (main team, 2026-11-22)
 
 An audit of the vendored BC6H kernel (the plan's survey, `2026-11-22-bc6h-kernel-fixes-survey.md`) found defects in `ispctc/kernel.ispc`; the fixes are ISPC TC patch 0004. Finding #4 is out of scope: `quantize.rs` `clamp_half` clamps every input first.
@@ -3949,7 +3950,7 @@ Groundwork for a command-line export. The window shows none of the new data (PX8
 
 ## Note KB - NIF commands: info, check, diff, set (owner, 2026-12-23)
 
-The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. Built so far: the functions in `gui::nif_cmd`. Nothing calls them yet; they are connected once `sdc export` runs through the hidden program.
+The owner asked for the NIF work the GUI can do as commands, run by the hidden `tessalith.exe` that `sdc.exe` starts. The functions are in `gui::nif_cmd`; Note OA connects them.
 
 - **KB1 One set of names.** What `info` prints as name and value is what `set` takes as `name=value` (`nif::edit::assign`).
   - Slots count from 1 (`slot1` to `slot9`). Names, flag names, type names and on/off are read in any case.
@@ -4369,7 +4370,7 @@ Follow-up to IK9, whose Pack button already did this. How is an agent ruling.
 
 ## Note KJ - NIF command: render (owner, 2026-12-25)
 
-The owner asked for pictures of meshes from the command line, because agents kept writing their own render programs, and one of them drew metal without reflections. A function like the other NIF commands (Notes KB to KD), called by nothing yet. The details are agent rulings; the studio made in code is the owner's choice over an HDRI in the exe.
+The owner asked for pictures of meshes from the command line, because agents kept writing their own render programs, and one of them drew metal without reflections. A function like the other NIF commands (Notes KB to KD). The details are agent rulings; the studio made in code is the owner's choice over an HDRI in the exe.
 
 - **KJ1 The default light is a studio made in code.** `hdri::studio()` is a dim room with five soft boxes. `Background::Lit(colour, environment)` lights and reflects as `Hdri` does and shows only the colour. The app's 3D view uses neither.
   - Without it a Solid frame reflects a smooth blend of six greys, and polished metal comes out as flat grey.
@@ -4565,7 +4566,7 @@ A key in `[files]` names each file whose name, or name without its last extensio
 
 ## Note KR - NIF commands: export to npz, and colours back from one (owner, 2026-12-26)
 
-The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye data; positions, normals, UVs and weights are work for a 3D editor. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye data; positions, normals, UVs and weights are work for a 3D editor. The details are agent rulings.
 
 - **KR1 `export` writes one `.npz` per NIF** at the same place below the output folder, which `numpy.load` opens without pickle. Equal input gives equal bytes. The reader and writer are our own on `flate2` (`nif_cmd::npz`), byte for byte what numpy writes for an array.
 - **KR2 The arrays** have the names the owner's scripts use. `<s>` is a shape's entry in `names`: its name with `\` as `/`, and `#` and the block number behind it when it has none or isn't the only one.
@@ -4584,7 +4585,7 @@ The owner ruled what goes back in (2026-12-25): vertex colours, alpha and eye da
 
 ## Note KT - NIF commands: a new file, a new node, the order of children (2026-12-26)
 
-Agent rulings within the owner's approval of the plans. Functions like the other NIF commands, called by nothing yet.
+Agent rulings within the owner's approval of the plans.
 
 - **KT1 `new` writes an SE file with one node,** `BSFadeNode` (buildings, clutter) or `NiNode` (armour, hair); `copy` fills it. Header as in the game's files, with empty export texts.
 - **KT2 `node` adds an `NiNode`, `NiBillboardNode` or `NiSwitchNode`** at a place, without rotation, scale 1. Flags 0x8000E, 14 for a switch; billboard mode 1; switch flags 3, index 0: what most of the game's have. SE files only.
@@ -4650,7 +4651,7 @@ The owner asked for collision making on 2026-12-25 and approved the plans. The d
 
 ## Note KV - NIF commands: clips as text, and back (owner, 2026-12-26)
 
-The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet. Functions like the other NIF commands, called by nothing yet.
+The owner asked for clips that open and close doors, by commands and not in the app, and approved the plans. The details are agent rulings; the numbers come from the 1,274 vanilla meshes with clips. Nothing made here was tried in the game yet.
 
 - **KV1 `clips` writes each NIF's clips to `<name>.clips.json`** (`nif::clipfile`, format `tessalith-clips-1`): seconds, NIF units, and a rotation in the form the file has. Three axes are in degrees, because quaternions would lose turns of more than 180°; quaternions are `w x y z`. A number that no text has is written as its bits, `"0xffc00000"`. A file without clips gets no text.
 
@@ -4725,7 +4726,7 @@ The owner asked for collision making and approved the plans. The details are age
 
 ## Note KY - NIF commands: LE meshes as SE meshes (owner, 2026-12-26)
 
-The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet. A function like the other NIF commands, called by nothing yet.
+The owner approved the plans. The details are agent rulings. Every rule was measured on shapes that exist in both forms and on all of vanilla SE; nothing converted here was tried in the game yet.
 
 - **KY1 `convert` writes LE meshes as SE meshes, by the rules of the game's own files** (`nif::convert::to_se`). Only shapes, their data, skin partitions and particle systems change; every other block keeps its bytes but for block numbers. (In two real files a shape uses `NiAdditionalGeometryData`, which no SE mesh of the game has: the shape's goes, told.) Flags, texture paths, white colours and parallax stay. nifly's way differs: it calculates tangents anew, renames shapes of one name, and leaves out what a particle emitter needs of its mesh.
 - **KY2 Normals, tangents and colours are cut off to a byte, not rounded,** as the game's are; UVs take the nearest half. Colours outside of 0 to 1 are clamped and told. A shape with a normal map in model space loses its normals and tangents, told. Missing tangents are calculated, and told, for a lit shape with normals and UVs only. `BSLODTriShape` loses its three sizes, told. Told too: UVs that move by 1/256 or more (halves are coarse from 16 on), values and weights that are no numbers, a lit shape without normals whose map isn't in model space.
@@ -4737,16 +4738,15 @@ The owner approved the plans. The details are agent rulings. Every rule was meas
 - Left out: SE to LE, other games, repairing broken LE files.
 - Tests: `nif` test `convert`; `nif_convert::*`. Ignored, with `SDC_MESHES`: all 2,065 loose LE meshes of the owner's mods convert, plain and as head parts, and keep every position, weight, bone and all triangles of their partitions; of 4,444 in archives one is refused, which has a block that can't be read. With `SDC_VANILLA` too: of 482 shapes at a path the game has, with the same name, positions and number of triangles, 60 have all numbers of the game's own; mods edited the rest. A second reader, written for the review, finds the same values in 21,858 shapes, but for numbers that are none. PyNifly reads twelve meshes with the same vertices, UVs, triangles, weights and bones.
 
-<<<<<<< HEAD
 ## Note SE — preset entries of one branch, and a preset file's line ends (main team, 2026-12-26)
 
 - **SE1 A branch may have several `[[rules]]` entries, written by hand, and they layer in file order (AP10).** So a setting of the branch lives in the last entry that holds it and can be used: the preset editor reads it there and writes a pick there (to the first entry when none holds it), ↺ takes it out of every entry that holds it (an emptied entry goes, AP), and the row shows what the entries give together. A Format pick writes the format and its tag together into the last entry that holds either, since NC9 takes them for a pair only in one rule; the entries before it stay. A pick that a later rule of the preset would override, in the format or the tag, is refused.
 - **SE2 Save writes a preset file with the line end that most of its lines have, and its byte order mark.** A file of one kind keeps its line ends, a mixed one gets one kind. `toml_edit` writes LF, which the editor's preview shows.
 - **SE3 A rule the preset editor lists as read-only is never changed or removed by a button (amends AP6, AM13).** Removing an alias, and Duplicate for the aliases it drops, take the rules that are that alias's branches and its remap in AM10's exact shape, and no other rule that names its glob.
-=======
+
 ## Note KZ - NIF commands: a mesh in the pose of an animation file (owner, 2026-12-26)
 
-The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings. Functions like the other NIF commands, called by nothing yet.
+The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. The details are agent rulings.
 
 - **KZ1 `render --pose <clip.hkx> --skeleton <skeleton.hkx>` draws a skinned mesh as an animation has it,** at the times of `--at`: clipping and bad weights show in a pose alone. Without a time it is the start, and past the end the end. One camera holds the clip at 17 moments and at the asked times (KU8). Pictures are named `<mesh>_<view>_<clip's file name>_<time>.png`. `--clip` and `--pose` exclude each other. Both files can be on disk, in an archive or named by their game path.
 - **KZ2 The skeleton is asked for,** because 5,819 of the game's 6,126 clips have no bone names: a clip counts its bones. A `.nif` of the skeleton's name beside it, or at its game path in the load order, adds the bones that it alone has (mods add them there); one that both have stands where the .hkx says.
@@ -4761,9 +4761,23 @@ The owner approved the plans, and one run of `hkxc` and `hkxcmd` on 20 clips. Th
 - Left out: paired animations, root motion apart from the bones, ragdolls, annotations, blending, cloth, face morphs; writing or converting .hkx.
 - Tests: `nif` test `hkx`; `render_nif::*pose*`, `render_nif::a_bone_the_skeleton_lacks_is_named`, `render_nif::a_nif_skeleton_beside_it_is_used`, `nif_cmd::info_shows_the_behaviour_file`. Ignored, with `SDC_HKX`: 5,805 of the 6,126 vanilla clips are read (300 paired and 21 additive ones are refused), and 15,404 of mods. With `SDC_HAVOK`: at 66,498 keys that Havok's own code gave for 20 clips, 5 of them longer than a block, places differ by at most 0.00003 units and turns by 0.000005. A man, a cow and a dragon of the game were looked at in five clips.
 
+## Note OA - `sdc nif` (owner, 2026-12-26)
+
+The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD and later, typed at `sdc`, run by the hidden `tessalith.exe` as a step towards 4.0. The details are agent rulings.
+
+- **OA1 `sdc` knows no NIF.** `engine::nif_wire` holds the request and the rows as plain data. `sdc` turns arguments into the one and prints the other; `gui::nif_cmd::run` does the work. A new command is a variant there, an arm in `run`, and its arguments.
+- **OA2 The request goes the way of an export's (Note PX):** `Command::Nif`, one `FromProgram::Nif` for each row as it is ready, `CommandResult::Nif` last. The protocol number stays 1, because no release has had it.
+- **OA3 Paths are sent as they were written,** with the folder `sdc` runs in, where the program then works. Made absolute, `meshes\a.nif` would no longer be a path of the load order (KS2).
+- **OA4 It reads no project and no settings,** and writes nothing beside the output but the compiled shaders of `render`, in the folder of the 3D view's.
+- **OA5 Told by `sdc`, because the program could only say that it can't read the request:** a number that is none, a name that is not valid Unicode (for `set` the argument parser says it), a command of more than 64 KB.
+- **OA6 Rows go to stdout as they come, the totals to stderr.** With `--json` each row is a line and the result the last one, `"kind": "result"`; an error that stops the command is `sdc`'s one error object. Control characters of names are replaced in the text and in an error, not in the JSON of a row. The exit code is that of KB8, or 3 when the program fails.
+- **OA7 Ctrl+C ends it after the file it is at.** What is written stays whole. A command that changes one file finishes it and ends with 0; `dump` and `render` stop between two blocks or pictures. When nobody reads stdout any more, `info`, `check`, `diff` and `dump` stop; what writes files goes on.
+- **OA8 `copy` without `--under` takes the root,** as `node`, `order` and `collision` do. `set --shape`, `set --node` and `render --look-at` take `#` and a block number too, as the others do: names repeat within a mesh. `set` refuses one for several files, where it would mean another shape in each.
+- Left out: `set` through the window's own edits, a list of files from stdin, a progress line.
+- Tests: `engine` test `nif_wire`; `sdc` tests `nif::tests` and `cli_nif`; `nif_run` gives each request to its command; `nif_cli::*` runs both programs.
+
 ## Note OB - 3D view: a shape with Tree_Anim is a tree (agent, 2026-12-26)
 
 - **OB1 A shape of the default type with `Tree_Anim` (SLSF2 bit 29) compiles `TREE_ANIM` on both stages,** as Community Shaders takes the technique TreeAnim for it, TruePBR or not. Its vertex alpha is the strength of the wind, not transparency: taken as transparency, the alpha test dropped nearly every leaf. All 290 shapes with the flag in the vanilla landscape and plant meshes and Mesh Improvement Compilation have the default type; another type keeps its own technique.
 - **OB2 Trees stand still.** `TreeParams` stays zero, so the wind shifts nothing.
 - Tests: `render3d` `compile::a_tree_takes_the_tree_variant`, `draw::render_a_leaf_that_the_wind_leaves_alone`. A converted `florajuniper01.nif` was looked at before and after.
->>>>>>> 7beb8eac7

@@ -5,9 +5,12 @@ use engine::command_wire::{
     read_frame, write_frame, Command, CommandResult, ExportRequest, ExportResult, FromProgram,
     ToProgram, MAX_REQUEST, PROTOCOL,
 };
+use engine::nif_wire::{NifRequest, NifResult, Usage};
 use engine::session::Session;
 use sdc_gui::model::command::{cancelled_dry_run, export, nothing_yet};
+use sdc_gui::model::viewport3d::default_cache_dir;
 use sdc_gui::model::AppModel;
+use sdc_gui::nif_cmd;
 use sdc_gui::settings::{settings_path, GuiSettings};
 use sdc_gui::worker::panic_text;
 use std::io::Write;
@@ -87,6 +90,44 @@ fn send(out: &Sender<Vec<u8>>, message: &FromProgram) -> bool {
 fn answer(out: &Sender<Vec<u8>>, command: Command) -> CommandResult {
     match command {
         Command::Export(req) => CommandResult::Export(Box::new(run_export(out, &req))),
+        Command::Nif(req) => CommandResult::Nif(Box::new(run_nif(out, *req))),
+    }
+}
+
+/// No project and no settings: it reads what the command names, and the shader cache of the 3D view.
+fn run_nif(out: &Sender<Vec<u8>>, req: NifRequest) -> NifResult {
+    let failed = |exit_code: i32, error: Usage| NifResult {
+        exit_code,
+        done: None,
+        error: Some(error),
+    };
+    let say = |text: String| Usage {
+        text,
+        ..Usage::default()
+    };
+    let cancel = CancelToken::default();
+    let done = catch_unwind(AssertUnwindSafe(|| {
+        listen(cancel.clone()).map_err(|why| (3, say(why)))?;
+        std::env::set_current_dir(&req.cwd).map_err(|e| {
+            let why = format!("The folder {} can't be used: {e}", req.cwd.display());
+            (2, say(why))
+        })?;
+        // Without a profile folder: the shaders are compiled again after the next clean-up of the temp folder.
+        let cache =
+            default_cache_dir().unwrap_or_else(|| std::env::temp_dir().join("sdc-shader-cache"));
+        nif_cmd::run(req, cache, &cancel, &mut |row| {
+            send(out, &FromProgram::Nif(Box::new(row)));
+        })
+        .map_err(|why| (2, why))
+    }));
+    match done {
+        Ok(Ok(done)) => NifResult {
+            exit_code: done.exit_code,
+            done: Some(done),
+            error: None,
+        },
+        Ok(Err((code, why))) => failed(code, why),
+        Err(panic) => failed(3, say(format!("Tessalith failed: {}", panic_text(&*panic)))),
     }
 }
 
