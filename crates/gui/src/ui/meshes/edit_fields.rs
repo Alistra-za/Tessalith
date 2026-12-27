@@ -7,6 +7,7 @@ use crate::model::meshes::nif_edit::{
 use crate::model::meshes::pg_entries::pg_ignore;
 use crate::model::meshes::{shader_type_name, MeshesModel, SHADER_TYPES};
 use crate::pgp::alpha::{AlphaFlags, BLEND_MODES, DEFAULT_FLAGS, DEFAULT_THRESH, TEST_FUNCS};
+use crate::ui::number_input::add_box;
 use eframe::egui;
 use nif::edit::validate::{
     type_flag_errors, type_flag_lock, type_slsf2_fix, Level, Target, Warning,
@@ -139,7 +140,36 @@ pub(super) fn number_box<N: egui::emath::Numeric>(x: &mut N) -> egui::DragValue<
 /// [`number_box`] for a stored f32. It shows the shortest text that reads back as the same bits: egui parses the box's
 /// own text again on blur, so a rounded text would rewrite the value by a click in and out (as PS4).
 pub(super) fn exact_box(x: &mut f32) -> egui::DragValue<'_> {
-    number_box(x).custom_formatter(|v, _| (v as f32).to_string())
+    stored_box(x, |v| (v as f32).to_string())
+}
+
+/// A box over a stored f32, shown by `text`. A NaN reads "NaN" and stays until a number is typed: egui would clamp it
+/// to infinity, and drops the typed text of a value that is not equal to itself, so the box holds infinity for it.
+pub(super) fn stored_box(x: &mut f32, text: fn(f64) -> String) -> egui::DragValue<'_> {
+    let nan = x.is_nan();
+    egui::DragValue::from_get_set(move |new| {
+        if let Some(v) = new {
+            *x = v as f32;
+        }
+        match x.is_nan() {
+            true => f64::INFINITY,
+            false => f64::from(*x),
+        }
+    })
+    .custom_formatter(move |v, _| match nan && v == f64::INFINITY {
+        true => "NaN".to_string(),
+        false => text(v),
+    })
+    .custom_parser(crate::ui::number_input::parse_number)
+    .update_while_editing(false)
+}
+
+/// A drag step of 1 % of the value, at least `min`; `min` for a value that is no finite number.
+pub(super) fn drag_speed(v: f32, min: f64) -> f64 {
+    match v.is_finite() {
+        true => (f64::from(v.abs()) * 0.01).max(min),
+        false => min,
+    }
 }
 
 /// [`float`] with a row label that differs from the accessible name (rows of several controllers share labels).
@@ -160,11 +190,11 @@ pub(super) fn float_named(
     ui.horizontal(|ui| {
         row_label(ui, label);
         let mut x = v;
-        let speed = (v.abs() as f64 * 0.01).max(0.01);
-        let r = ui.add(exact_box(&mut x).speed(speed));
+        let speed = drag_speed(v, 0.01);
+        let (r, typed) = add_box(ui, exact_box(&mut x).speed(speed));
         set_name(&r, egui::Role::SpinButton, name, Some(x as f64), None);
         take_focus(ui, &r, field);
-        if r.changed() && x.to_bits() != v.to_bits() {
+        if typed && x.to_bits() != v.to_bits() {
             let op = Op::SetField {
                 at: at.clone(),
                 field,
@@ -297,11 +327,11 @@ fn color(
         }
         for (i, c) in ["R", "G", "B"].into_iter().enumerate() {
             let mut f = x[i];
-            let r = ui.add(exact_box(&mut f).speed(0.005));
+            let (r, typed) = add_box(ui, exact_box(&mut f).speed(0.005));
             let n = format!("{name} {c}");
             set_name(&r, egui::Role::SpinButton, &n, Some(f as f64), None);
             take_focus(ui, &r, field(i as u8));
-            if r.changed() {
+            if typed {
                 x[i] = f;
                 changed = true;
             }
@@ -1151,14 +1181,16 @@ pub(super) fn alpha_tab(ui: &mut egui::Ui, e: &NifEdit, act: &mut Act) {
     ui.horizontal(|ui| {
         row_label(ui, "Threshold");
         let mut t = a.alpha.threshold;
-        let r = ui.add(
+        let (r, typed) = add_box(
+            ui,
             egui::Slider::new(&mut t, 0..=255)
                 .custom_parser(crate::ui::number_input::parse_number)
                 .update_while_editing(false),
         );
         set_name(&r, egui::Role::Slider, "Threshold", Some(t as f64), None);
         take_focus(ui, &r, Field::AlphaThreshold);
-        if t != a.alpha.threshold {
+        // A drag or an arrow key says `changed` too; the text Esc left doesn't.
+        if typed && t != a.alpha.threshold {
             let op = Op::SetField {
                 at: at(),
                 field: Field::AlphaThreshold,

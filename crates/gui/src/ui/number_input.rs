@@ -70,6 +70,14 @@ pub(super) fn left_by_esc(ui: &egui::Ui, id: egui::Id, r: &egui::Response) -> bo
     now || before
 }
 
+/// Adds a number box; the bool is whether its change counts (Note RZ3: not the text Esc left).
+pub(super) fn add_box(ui: &mut egui::Ui, w: impl egui::Widget) -> (egui::Response, bool) {
+    let r = ui.add(w);
+    let esc = left_by_esc(ui, r.id, &r);
+    let changed = r.changed() && !esc;
+    (r, changed)
+}
+
 /// The text of the box `id` is dealt with: `left_by_esc` says so to the next pass, where egui reads it once more.
 pub(super) fn text_done(ui: &egui::Ui, id: egui::Id) {
     ui.data_mut(|d| d.insert_temp(id.with("left"), ()));

@@ -102,25 +102,35 @@ pub fn clock_controls(ui: &mut egui::Ui, v: &mut Viewport3d) {
         ui.checkbox(&mut c.looping, "Loop")
             .on_hover_text("Start again at the end");
         let speed = ui.label("Speed");
-        ui.add(
-            egui::DragValue::new(&mut c.rate)
+        let mut rate = c.rate;
+        let (r, typed) = super::number_input::add_box(
+            ui,
+            egui::DragValue::new(&mut rate)
                 .range(Clock::RATE_RANGE.0..=Clock::RATE_RANGE.1)
                 .speed(0.01)
-                .suffix("×"),
-        )
-        .labelled_by(speed.id)
-        .on_hover_text("Playback speed; 1× is game speed");
+                .suffix("×")
+                .custom_parser(super::number_input::parse_number)
+                .update_while_editing(false),
+        );
+        r.labelled_by(speed.id)
+            .on_hover_text("Playback speed; 1× is game speed");
+        if typed {
+            c.rate = rate;
+        }
     });
     ui.horizontal(|ui| {
         let mut t = c.t;
         // 110: room for the value box and the "Time" text.
         ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(24.0);
-        let r = ui.add(
+        let (_, typed) = super::number_input::add_box(
+            ui,
             egui::Slider::new(&mut t, c.range.0..=c.range.1)
                 .suffix(" s")
-                .text("Time"),
+                .text("Time")
+                .custom_parser(super::number_input::parse_number)
+                .update_while_editing(false),
         );
-        if r.changed() {
+        if typed {
             c.scrub(t);
         }
     });

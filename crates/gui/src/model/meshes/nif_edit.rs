@@ -6,7 +6,7 @@ use super::pg_entries::{
     candidates, crash_lines, pg_ignore, pg_stock, simulate_shape, PgFile, PGP_ENV_SCALE,
     PG_IGNORED, PG_STOCK_REVERT,
 };
-use super::worklist::{NifProblem, NifTab};
+use super::worklist::{target_tab, NifProblem, NifTab};
 use super::{db_err, texture_sources, MeshesModel, ScanTarget};
 use crate::model::review::ReviewedNif;
 use crate::model::sets::{slot_name, SlotNames};
@@ -1803,30 +1803,32 @@ impl NifEdit {
         same
     }
 
-    /// The shape to select so that a warning on `field` has its widget on screen; None when the selected one has the
-    /// warning already, or no shape does.
-    fn shape_to_show(&self, field: Field) -> Option<u32> {
-        let warned: Vec<u32> = (self.warnings.iter())
+    /// The shape to select so that the warning of a worklist row (its tab and field) is on screen; None when the
+    /// selected one has it already, or no shape does.
+    // shortcut: a row carries no block, so two shapes warned alike lead to the selected or the first one; put the
+    // target in `NifProblem` (main-team callers) if users cannot tell the rows apart.
+    fn shape_to_show(&self, tab: NifTab, field: Option<Field>) -> Option<u32> {
+        let warned: Vec<&Target> = (self.warnings.iter())
             .chain(&self.op_warnings)
             .chain(&self.pg_warnings)
-            .filter_map(|w| match w.target {
-                Target::Field { block, field: f } if f == field => Some(block),
-                _ => None,
-            })
+            .map(|w| &w.target)
+            .filter(|t| target_tab(t) == (tab, field))
             .collect();
         let shows = |s: &nif::model::ShapeModel| {
-            let props = [s.shader, s.alpha];
-            let ctrls = [
-                s.shader
-                    .and_then(|b| self.model.lighting.get(&b))
-                    .map(|l| &l.prop.ctrls),
-                s.alpha
-                    .and_then(|b| self.model.alphas.get(&b))
-                    .map(|a| &a.prop.ctrls),
-            ];
-            warned
-                .iter()
-                .any(|b| props.contains(&Some(*b)) || ctrls.iter().flatten().any(|c| c.contains(b)))
+            let lit = s.shader.and_then(|b| self.model.lighting.get(&b));
+            let alpha = s.alpha.and_then(|b| self.model.alphas.get(&b));
+            let ctrls = [lit.map(|l| &l.prop.ctrls), alpha.map(|a| &a.prop.ctrls)];
+            let has = |block: u32| {
+                [s.shader, s.alpha].contains(&Some(block))
+                    || ctrls.iter().flatten().any(|c| c.contains(&block))
+            };
+            warned.iter().any(|t| match t {
+                Target::Slot { set, .. } => lit.and_then(|l| l.texture_set) == Some(*set),
+                Target::Extra { block } => (self.model.extras_of(&s.net))
+                    .iter()
+                    .any(|x| x.block == *block),
+                Target::Field { block, .. } | Target::Block { block } => has(*block),
+            })
         };
         if let Selection::Shape(b) = self.selection {
             if self.model.shape(b).is_some_and(shows) {
@@ -3121,6 +3123,7 @@ impl NifEdit {
                 d.export = std::mem::take(&mut self.doc.export);
                 d.source = self.doc.source.clone();
                 d.id.clone_from(&self.doc.id);
+                d.known_record = self.doc.known_record.take();
                 self.doc = d;
             }
             Err(e) => {
@@ -5258,7 +5261,7 @@ impl MeshesModel {
     pub fn show_nif_tab(&mut self, path: &str, tab: NifTab, field: Option<Field>) {
         if self.open_nif(path) {
             self.nif_tab = Some((tab, field));
-            if let Some(b) = field.and_then(|f| self.edit.as_ref()?.shape_to_show(f)) {
+            if let Some(b) = self.edit.as_ref().and_then(|e| e.shape_to_show(tab, field)) {
                 self.select_edit(Selection::Shape(b));
             }
         }

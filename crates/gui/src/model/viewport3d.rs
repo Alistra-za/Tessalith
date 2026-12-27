@@ -2384,6 +2384,7 @@ fn render_loop(
                 // counters when it replaced the content). Results already applied or still in flight for the old
                 // content are keyed by program, not by shape: they only warm the memo.
                 last = Some(c);
+                view = None; // the camera was for the old content: no refresh frame until a Render for this one
                 edits.clear();
                 placed.clear();
                 moved = None;

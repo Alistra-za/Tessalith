@@ -24048,3 +24048,274 @@ fn the_nif_editor_fits_the_smallest_window() {
     assert!(frame3d.width() >= 239.0, "{frame3d:?}");
     assert!(frame3d.height() >= 120.0, "{frame3d:?}");
 }
+
+// ---- NB-2 review 1 ----
+
+/// Undo and Redo change the ops, not which record is the draft's own: a reopen after them exports.
+#[test]
+fn a_reopened_draft_replaces_its_own_record_after_undo_and_redo() {
+    for redo in [false, true] {
+        let (d, mut m) = export_session();
+        m.open_edit();
+        gloss(&mut m, 7.5);
+        assert_eq!(export(&mut m), Ok(1));
+        assert!(m.undo_edit());
+        if redo {
+            gloss(&mut m, 12.5);
+            assert_eq!(export(&mut m), Ok(1));
+            assert!(m.undo_edit() && m.redo_edit());
+            assert!(m.undo_edit());
+        }
+        m.close_edit();
+        m.open_edit();
+        assert_eq!(review_row(&m).blocked, None, "redo: {redo}");
+        assert_eq!(export(&mut m), Ok(1), "redo: {redo}");
+        assert_eq!(doc_values(&nif_doc(&export_root(&d))), Vec::<f32>::new());
+    }
+}
+
+/// The box named `label`: the number box where a slider or a label shares the name.
+fn number<'a>(h: &'a Harness<'static, MeshesModel>, label: &'a str) -> egui_kittest::Node<'a> {
+    h.query_all_by_label(label)
+        .find(|n| n.accesskit_node().role() == AkRole::SpinButton)
+        .unwrap_or_else(|| panic!("no number box {label}"))
+}
+
+/// Focuses the box `label`, types `text` over it and presses `end`.
+fn type_over(h: &mut Harness<'static, MeshesModel>, label: &str, text: &str, end: egui::Key) {
+    number(h, label).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    number(h, label).type_text(text);
+    h.run_steps(1);
+    h.key_press(end);
+    h.run_steps(4);
+}
+
+/// Note RZ3: Esc leaves a number box with the old value, in every number box of the editor.
+#[test]
+fn esc_leaves_a_number_box_without_applying() {
+    let mut applied = vec![];
+    for (tab_name, label) in [
+        (None, "UV scale U"),
+        (None, "Specular colour R"),
+        (Some("Alpha"), "Threshold"),
+        (Some("Controllers"), "Emissive multiple frequency"),
+        (Some("Extra data"), "Count value"),
+        (Some("Extra data"), "Scale value"),
+        (Some("Extra data"), "Zoom"),
+        (Some("Extra data"), "Rotation X"),
+        (Some("Extra data"), "Heel height (shape)"),
+    ] {
+        let mut m = direct(ctrl_scene(0x82));
+        select(&mut m, "S");
+        let mut h = view(m);
+        h.run_steps(2);
+        if let Some(t) = tab_name {
+            tab(&mut h, t);
+        }
+        if tab_name == Some("Alpha") {
+            h.get_by_label("Add alpha").click();
+            h.run_steps(3);
+        }
+        number(&h, label).scroll_to_me();
+        h.run_steps(3);
+        let before = format!("{:?}", ops(h.state()));
+        let value = number(&h, label).accesskit_node().numeric_value();
+        type_over(&mut h, label, "2", egui::Key::Escape);
+        if format!("{:?}", ops(h.state())) != before
+            || number(&h, label).accesskit_node().numeric_value() != value
+        {
+            applied.push(label);
+        }
+    }
+    assert!(applied.is_empty(), "Esc applied the text of {applied:?}");
+}
+
+/// [`ctrl_scene`] with a NaN Glossiness, specular red and float extra data, and an infinite emissive multiple.
+fn odd_numbers() -> Vec<u8> {
+    let mut b = ctrl_scene(0x82);
+    let hd = nif::header::Header::parse(&b).unwrap();
+    for (field, v) in [
+        (Field::Glossiness, f32::NAN),
+        (Field::SpecularColor(0), f32::NAN),
+        (Field::EmissiveMultiple, f32::INFINITY),
+    ] {
+        let (rel, _) = nif::fields::locate(&hd, &b, 1, field).unwrap();
+        let at = hd.offsets()[1] + rel;
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let at = hd.offsets()[11] + 4;
+    b[at..at + 4].copy_from_slice(&f32::NAN.to_le_bytes());
+    b
+}
+
+/// A look writes nothing whatever number the file holds; NaN reads as "NaN" and a typed number replaces it.
+#[test]
+fn a_nan_or_infinity_in_the_file_is_shown_and_stays_until_typed() {
+    let mut m = direct(odd_numbers());
+    select(&mut m, "S");
+    let mut h = view(m);
+    h.run_steps(3);
+    for label in ["Glossiness", "Specular colour R", "Emissive multiple"] {
+        number(&h, label).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    }
+    let texts = |h: &Harness<'static, MeshesModel>| {
+        h.output()
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    number(&h, "Glossiness").scroll_to_me();
+    h.run_steps(3);
+    assert!(texts(&h).iter().any(|t| t == "NaN"), "{:?}", texts(&h));
+    tab(&mut h, "Extra data");
+    number(&h, "Scale value").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(ops(h.state()), [], "a look");
+    tab(&mut h, "Shader");
+    type_over(&mut h, "Glossiness", "1.5", egui::Key::Enter);
+    assert!(
+        matches!(
+            &ops(h.state())[..],
+            [Op::SetField { field: Field::Glossiness, value: Value::F32(v), .. }] if *v == 1.5f32.to_bits()
+        ),
+        "{:?}",
+        ops(h.state())
+    );
+}
+
+/// L29: a project edit that is asked about at the close doesn't take the path being typed with it.
+#[test]
+fn a_path_typed_without_enter_survives_the_unsaved_question() {
+    let mut lost = vec![];
+    for answer in ["Save", "Don't save"] {
+        let (_t, _d, mut h) = review_app();
+        let m = &mut h.state_mut().model;
+        m.set_field(
+            "landscape/rock01.png",
+            "subtype",
+            serde_json::json!("diffuse"),
+        );
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(m.unsaved(), "premise");
+        let at = draft(h.state().model.root.as_deref().unwrap());
+        let (shape, _) = lit_shape(h.state().meshes.edit.as_ref().unwrap());
+        h.state_mut().meshes.select_edit(Selection::Shape(shape));
+        h.run_steps(3);
+        let field = "Diffuse path (slot 1)";
+        h.get_by_role_and_label(AkRole::TextInput, field).focus();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get_by_role_and_label(AkRole::TextInput, field)
+            .type_text("textures\\typed.dds");
+        h.run_steps(1);
+        // The first close takes the text, the one it sends again asks.
+        assert!(!closes(&mut h));
+        h.run_steps(3);
+        assert!(!closes(&mut h), "the project is unsaved");
+        h.run_steps(2);
+        h.get_by_label(answer).click();
+        h.run_steps(4);
+        assert!(closes(&mut h), "{answer}");
+        let saved = load(&at).unwrap().unwrap().ops();
+        if !saved
+            .iter()
+            .any(|o| matches!(o, Op::SetTexturePath { path, .. } if path == "textures\\typed.dds"))
+        {
+            lost.push(answer);
+        }
+    }
+    assert!(lost.is_empty(), "path lost after {lost:?}");
+}
+
+/// L29: a minimised window draws no field, so its close waits for the window to be back before it takes the text.
+#[test]
+fn a_minimized_close_leaves_the_typed_path_until_the_window_is_back() {
+    use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
+    let (_t, _d, mut h) = review_app();
+    let (shape, _) = lit_shape(h.state().meshes.edit.as_ref().unwrap());
+    h.state_mut().meshes.select_edit(Selection::Shape(shape));
+    h.run_steps(3);
+    let field = "Diffuse path (slot 1)";
+    h.get_by_role_and_label(AkRole::TextInput, field).focus();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(AkRole::TextInput, field)
+        .type_text("textures\\typed.dds");
+    h.run_steps(1);
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        ViewportId::ROOT,
+        ViewportInfo {
+            minimized: Some(true),
+            events: vec![ViewportEvent::Close],
+            ..Default::default()
+        },
+    );
+    let (ctx, mut frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
+    // Two passes of eframe's minimised window: `App::logic` alone.
+    for _ in 0..2 {
+        let out = ctx.run_logic(&raw, |ctx| {
+            eframe::App::logic(h.state_mut(), ctx, &mut frame)
+        });
+        let sent = &out.viewport_commands[&ViewportId::ROOT];
+        assert!(sent.contains(&ViewportCommand::CancelClose), "{sent:?}");
+        assert!(
+            sent.contains(&ViewportCommand::Minimized(false)),
+            "{sent:?}"
+        );
+    }
+    h.run_steps(3);
+    assert!(!closes(&mut h), "restored: the text is taken now");
+    h.run_steps(3);
+    assert!(has_path(&h.state().meshes, "textures\\typed.dds"));
+}
+
+/// A worklist row without a field (a texture slot) selects the shape it is about too.
+#[test]
+fn a_worklist_row_of_a_texture_slot_selects_its_shape() {
+    use sdc_gui::model::meshes::NifTab;
+    let mut m = direct(scenes::reversed_owners("Data\\textures\\a.dds"));
+    m.select_edit(Selection::Root);
+    let row = m.nif_problems()[0].clone();
+    assert_eq!(
+        (row.tab, row.field),
+        (NifTab::Shader, None),
+        "premise: {row:?}"
+    );
+    m.show_nif_tab("meshes/x.nif", row.tab, row.field);
+    assert!(
+        matches!(m.edit.as_ref().unwrap().selection, Selection::Shape(_)),
+        "{:?}",
+        m.edit.as_ref().unwrap().selection
+    );
+}
+
+/// Outside Edit, In game / Source is greyed while a scan runs, not silently dead.
+#[test]
+fn the_side_toggle_is_greyed_while_a_scan_runs() {
+    let (_d, mut m) = export_session();
+    assert!(m.pair.is_some(), "premise: a patched mesh");
+    m.set_scanning_for_test(true);
+    let mut h = view(m);
+    h.run_steps(3);
+    for side in ["In game", "Source"] {
+        assert!(
+            h.get_by_label(side).accesskit_node().is_disabled(),
+            "{side}"
+        );
+    }
+}

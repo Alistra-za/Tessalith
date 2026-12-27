@@ -3,14 +3,15 @@
 //! Interpolation, Remove controller, and an Add controller row per property.
 use super::curve::{self, Part};
 use super::edit_fields::{
-    exact_box, fit_width, float_named, from_picker, row_label, selected, set_name, take_focus,
-    warnings, Act, OUT_OF_RANGE,
+    drag_speed, exact_box, fit_width, float_named, from_picker, row_label, selected, set_name,
+    take_focus, warnings, Act, OUT_OF_RANGE,
 };
 use crate::look::Combo036 as _;
 use crate::model::code_text::counted;
 use crate::model::meshes::nif_edit::{NifEdit, Playing};
 use crate::model::meshes::MeshesModel;
 use crate::model::viewport3d::Clock;
+use crate::ui::number_input::add_box;
 use eframe::egui;
 use nif::ctrl::{Sequence, TimeCtrl};
 use nif::edit::validate::{ctrl_title, var_label, Target, ENV_SCALE_PBR};
@@ -592,10 +593,10 @@ fn scrub_time(kt: f32, freq: f32, phase: f32, start: f32, stop: f32, flags: u16)
 /// when its bits changed, and whether the edit ended (the next change is a new undo step).
 fn cell(ui: &mut egui::Ui, v: f32, name: &str) -> (Option<f32>, bool) {
     let mut x = v;
-    let speed = (x.abs() as f64 * 0.01).max(0.001);
-    let r = ui.add(exact_box(&mut x).speed(speed));
+    let speed = drag_speed(v, 0.001);
+    let (r, typed) = add_box(ui, exact_box(&mut x).speed(speed));
     set_name(&r, egui::Role::SpinButton, name, Some(x as f64), None);
-    let changed = (r.changed() && x.to_bits() != v.to_bits()).then_some(x);
+    let changed = (typed && x.to_bits() != v.to_bits()).then_some(x);
     (changed, r.drag_stopped() || r.lost_focus())
 }
 

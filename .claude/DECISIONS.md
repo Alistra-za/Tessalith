@@ -4775,5 +4775,6 @@ The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD 
 
 ## Note OE - Meshes view: faults of the backlog batch NB-2 (agent, 2026-12-27)
 
-- **OE1 A number box of the NIF editor** shows the shortest text that reads back as the stored float, so leaving it without typing writes nothing (amends KF4). Typed text is applied once, when the box is left, and `inf` and `nan` are refused. The heel height box, which writes only on **Set**, keeps its two decimals.
-- **OE2 A value typed without Enter** is also committed by a click on a shape card or on Root and by the window's close (amends HS15). A minimized window draws no field, so its close does not take the text.
+- **OE1 A number box of the NIF editor** shows the shortest text that reads back as the stored float, so leaving it without typing writes nothing (amends KF4). Typed text is applied once, when the box is left, and not when **Esc** left it (as RZ3); `inf` and `nan` are refused. A NaN in the file reads `NaN`, and it and an infinity stay until a number is typed. The heel height box, which writes only on **Set**, keeps its two decimals.
+- **OE2 A value typed without Enter** is also committed by a click on a shape card or on Root and by the window's close (amends HS15). This is asked before the question about unsaved project edits. A minimized window draws no field, so its close waits until the window is back.
+- **OE3 A draft keeps which export record is its own** (its path and the SHA-256 of its bytes; adds to LD2 and LD12), so after a reopen it replaces that record also when its ops have changed since. A record with other bytes is judged as before.

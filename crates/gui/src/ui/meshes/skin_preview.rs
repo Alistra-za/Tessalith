@@ -44,7 +44,13 @@ pub fn body(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<SkinAct
         }
     }
     let mut wet = p.map_or(0.0, |p| p.wet);
-    let r = ui.add(egui::Slider::new(&mut wet, 0.0..=1.0).text("Wet amount"));
+    let (r, typed) = crate::ui::number_input::add_box(
+        ui,
+        egui::Slider::new(&mut wet, 0.0..=1.0)
+            .text("Wet amount")
+            .custom_parser(crate::ui::number_input::parse_number)
+            .update_while_editing(false),
+    );
     r.widget_info(|| {
         egui::WidgetInfo::slider(
             true,
@@ -55,7 +61,7 @@ pub fn body(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<SkinAct
     let r = r.on_hover_text(
         "Community Shaders' skin wetness: 0 dry, 1 soaked. It stands in for rain or sweat in game.",
     );
-    if r.changed() {
+    if typed {
         act = Some(SkinAct::Wet(wet));
     }
     act
