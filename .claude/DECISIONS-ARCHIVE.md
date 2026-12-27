@@ -1372,6 +1372,14 @@ ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 - Test-only hooks sit behind each crate's `test-hooks` feature (off by default, on through the crate's own dev-dependency, never in release); `sdc-gui`'s also forwards render3d, modscan, pgpsim and encoders-sys `test-hooks`; `engine`'s forwards encoders-sys's, which caps the ISPC path at AVX2; render3d's hooks are `#[doc(hidden)]`. [K, FM27, GJ2, HZ3]
 
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- Golden fixtures come from the golden-capture workflow (`SDC_GOLDEN`, folder `cs-1.9.0-d2026.10.11.0`), keyed by CS version; scene WhiterunDragonsReach01 (hour 7.5, Linear Lighting on); skin and hair specular follow CS's default settings, as bundled (GT4). [CJ1, CJ2, CJ3]
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- `extraction_matches_capture` prints, never asserts; `trace_values_match_unit_functions` counts a trace only where replay depth is within 2 D24 steps of SV_POSITION.z. The perf gate uses fresh frames; the GUI cannot see which permutation was drawn. [CJ13, CJ14, CJ20]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -4204,6 +4212,10 @@ ARCHIVED (wording before the edit; superseded in part by Note KK, item KK8, 2026
 
 - Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.3.
 
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- Known limits: the extra data 2.x reads from a NIF (`PBRFuzz`, `PBRThinSurface`, `CSHairNormalFlow`, and `AnisotropicAlphaMaterial`, which 1.9 read too) is not read. The goldens are captures of 1.9.0 and no longer match: they need new ones from the game with 2.1.5.
+
 ## Note PJ - GUI per-frame costs: caches and settled-frame budgets (main team, 2026-12-20)
 
 ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-12-26)
@@ -4298,3 +4310,10 @@ ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 
 - **IU2 `Store::conn()` is for tests and fixtures.** Its doc says product code reads through the typed queries; `git grep -n "conn()" crates/gui/src crates/cli/src crates/engine/src` lists no production read. No GUI read carries a raw-SQL `shortcut:`; `scan_root`'s own `shortcut:` (an MO2 overwrite outside the instance, the file time) is about something else. `rusqlite` is a dev-dependency of `sdc-gui` (test fixtures).
+
+## Note OD - 3D view: shapes the CS shaders cannot build (agent, 2026-12-27)
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- **OD1 A static shape (no skeleton) is drawn without what Lighting.hlsl cannot compile for it** (`permutation::defines`), so that it shows at all: an eye loses its eye technique; with model-space normals an env map or multilayer shape loses Extended Materials, multilayer also its inner layer, and hair loses Community Shaders' hair shading for the game's own. No capture says what the game draws. Tests `compile::a_static_eye_compiles`, `compile::a_static_shape_with_model_space_normals_compiles`.
+- **OD2 Vertex colours in the 3D view follow the mesh, not SLSF2 Vertex_Colors,** on lighting shapes (`permutation::defines`), as KQ5 says the engine does. Effect shaders there still need the flag: the engine evidence covers lighting shapes alone.
