@@ -1626,3 +1626,32 @@ fn a_cs_block_round_trip_writes_over_no_table() {
     assert!(!s.is_dirty(), "{}", s.text());
     assert_eq!(s.text(), text);
 }
+
+/// A rename changes the lender a slot link names and nothing else of the line.
+#[test]
+fn a_rename_keeps_the_rest_of_a_slot_link() {
+    let line = "{ set = \"a/iron\", pack = \"rmaos\", path = \"p\", draft = \"own\" }";
+    for (good, bad) in [("slot2", "slot02"), ("slot02", "slot2")] {
+        let text = format!(
+            "[[sets]]\nid = \"x\"\nslot_links = {{ {good} = {line}, {bad} = {{ draft = \"keep\" }} }}\n"
+        );
+        let (_d, mut s) = doc(Some(&text));
+        s.rename_set("a/iron", "a/steel");
+        let want = text.replace("a/iron", "a/steel");
+        assert!(
+            s.text().contains(want.lines().nth(2).unwrap()),
+            "{}",
+            s.text()
+        );
+    }
+    let text =
+        "[[sets]]\nid = \"x\"\n\n[sets.slot_links.slot3]\n# mine\nset = \"a/iron\" # lender\n\
+                pack = 'rmaos'\npath = \"p\"\nnote = \"x\"\n";
+    let (_d, mut s) = doc(Some(text));
+    s.rename_set("a/iron", "a/steel");
+    assert!(
+        s.text().contains(&text.replace("a/iron", "a/steel")),
+        "{}",
+        s.text()
+    );
+}

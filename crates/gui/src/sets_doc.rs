@@ -3119,28 +3119,30 @@ impl SetsDoc {
         // Each table by itself, never found again by its id: two entries can have one id (`HELM` and `helm`).
         for t in tables.into_iter().flat_map(ArrayOfTables::iter_mut) {
             let Some(e) = entry_of(t) else { continue };
-            let mut write = |sub: &str, slot: u8, v: Value, read: fn(&Item) -> bool| {
-                if let Some(b) = t.get_mut(sub).and_then(Item::as_table_like_mut) {
-                    let key = slot_key(b, slot, read);
-                    set_value(b, &key, v);
-                    changed = true;
-                }
-            };
             for (slot, src) in &e.borrow {
-                if let Some(to) = map.get(&fold_id(src)) {
-                    write("borrow", *slot, Value::from(*to), borrow_line);
+                let Some(to) = map.get(&fold_id(src)) else {
+                    continue;
+                };
+                if let Some(b) = t.get_mut("borrow").and_then(Item::as_table_like_mut) {
+                    let key = slot_key(b, *slot, borrow_line);
+                    set_value(b, &key, Value::from(*to));
+                    changed = true;
                 }
             }
             for (slot, link) in &e.slot_links {
-                let SlotSource::Pack { set, family } = &link.source else {
+                let SlotSource::Pack { set, .. } = &link.source else {
                     continue;
                 };
-                if let Some(to) = map.get(&fold_id(set)) {
-                    let source = SlotSource::Pack {
-                        set: to.to_string(),
-                        family: *family,
-                    };
-                    write("slot_links", *slot, link_line(&source, &link.path), link_of);
+                let Some(to) = map.get(&fold_id(set)) else {
+                    continue;
+                };
+                // Only `set` changes: what else the line holds is the user's.
+                if let Some(b) = t.get_mut("slot_links").and_then(Item::as_table_like_mut) {
+                    let key = slot_key(b, *slot, link_of);
+                    if let Some(line) = b.get_mut(&key).and_then(Item::as_table_like_mut) {
+                        set_value(line, "set", Value::from(*to));
+                        changed = true;
+                    }
                 }
             }
         }
