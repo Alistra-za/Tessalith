@@ -238,11 +238,15 @@ fn scan_body(
             derived_state: state,
         })?;
         loose_ids.push(id);
-        diffs.push(if sig_any[i] {
-            pgp::read_diff(&o.root)
-        } else {
-            None
-        });
+        let diff = sig_any[i].then(|| pgp::read_diff(&o.root)).flatten();
+        // Where the whole origin is not derived, only the Diff tells PGPatcher's meshes from the others.
+        if diff.is_none() && !whole_derived[i] && o.root.join("ParallaxGen_Diff.json").exists() {
+            report.notes.push(format!(
+                "{}: ParallaxGen_Diff.json cannot be read, so the meshes PGPatcher wrote there count as ordinary ones",
+                o.name
+            ));
+        }
+        diffs.push(diff);
         if let Some(state) = state {
             report.pgp.push(PgpOrigin {
                 origin_id: id,
@@ -279,7 +283,16 @@ fn scan_body(
 
     // 3. Walk.
     let mut failed_bsas = HashSet::new();
-    let (copies, locs, opened, tex) = walk(&loose, &bsas, &mut report, &mut failed_bsas, progress);
+    let mut unwalked = vec![];
+    let (copies, locs, opened, tex) = walk(
+        &loose,
+        &bsas,
+        &mut report,
+        &mut failed_bsas,
+        &mut unwalked,
+        cancel,
+        progress,
+    )?;
     report.phase_ms.push(("walk", lap(&mut t)));
     // A BSA that failed to open (locked, being redeployed) is not enabled, so delete_unseen keeps its cached rows.
     let enable_bsa_ids: Vec<i64> = bsa_ids
@@ -495,7 +508,16 @@ fn scan_body(
     store.set_derived(&rows)?;
 
     // 7. Drop copies not seen in this walk.
-    let seen: HashSet<i64> = ids.iter().copied().collect();
+    let mut seen: HashSet<i64> = ids.iter().copied().collect();
+    // A loose folder that could not be walked keeps its cached rows, as a BSA that could not be opened does.
+    for (i, under) in &unwalked {
+        for (id, path) in store.copy_paths(loose_ids[*i])? {
+            let below = path.strip_prefix(under.as_str());
+            if under.is_empty() || below.is_some_and(|r| r.is_empty() || r.starts_with('/')) {
+                seen.insert(id);
+            }
+        }
+    }
     // Commit point: only a run that got here makes its origins readable (the plugin pass below needs them enabled).
     enable_run(store, &loose_ids, &enable_bsa_ids)?;
     store.delete_unseen(&seen)?;
@@ -544,14 +566,22 @@ fn walk(
     bsas: &[ActiveBsa],
     report: &mut Report,
     failed_bsas: &mut HashSet<usize>,
+    // (loose origin, lowercase `/` path below its root) that the mesh walk could not read; empty: the whole root.
+    unwalked: &mut Vec<(usize, String)>,
+    cancel: &AtomicBool,
     progress: &dyn Fn(Progress),
-) -> (Vec<Copy>, Vec<Loc>, Vec<Bsa>, Vec<Copy>) {
+) -> Result<(Vec<Copy>, Vec<Loc>, Vec<Bsa>, Vec<Copy>), ScanError> {
+    let go_on = || match cancel.load(Ordering::Relaxed) {
+        true => Err(ScanError::Cancelled),
+        false => Ok(()),
+    };
     let total = loose.len() + bsas.len();
     let mut copies = vec![];
     let mut locs = vec![];
     let mut tex: Vec<Copy> = vec![];
     let mut seen: HashSet<(String, OriginRef)> = HashSet::new();
     for (i, o) in loose.iter().enumerate() {
+        go_on()?;
         progress(Progress {
             phase: "walk",
             done: i,
@@ -559,6 +589,10 @@ fn walk(
         });
         let (files, errs) = vfs::loose::walk(&o.root, &["meshes"], &["nif"]);
         for e in errs {
+            if let Ok(rel) = std::path::Path::new(&e.0).strip_prefix(&o.root) {
+                let rel = rel.to_string_lossy().to_ascii_lowercase();
+                unwalked.push((i, rel.replace('\\', "/")));
+            }
             // the mesh and texture walks of one root report the same root failure
             if !report.problems.contains(&e) {
                 report.problems.push(e);
@@ -596,6 +630,7 @@ fn walk(
     }
     let mut opened = vec![];
     for (i, b) in bsas.iter().enumerate() {
+        go_on()?;
         progress(Progress {
             phase: "walk",
             done: loose.len() + i,
@@ -645,12 +680,13 @@ fn walk(
         }
         opened.push(bsa);
     }
+    go_on()?;
     progress(Progress {
         phase: "walk",
         done: total,
         total,
     });
-    (copies, locs, opened, tex)
+    Ok((copies, locs, opened, tex))
 }
 
 #[cfg(test)]
