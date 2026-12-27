@@ -3900,6 +3900,23 @@ impl SetsDoc {
         }
     }
 
+    /// Note BM16: the material object's `name` takes the texture set's `v`. Of a glint table only the members
+    /// Community Shaders reads change; the others and the comments stay (Note RS6).
+    pub fn sync_mato_field(&mut self, id: &str, name: &str, v: Option<&Json>) {
+        if self.read_only() || self.table(id).is_none() {
+            return;
+        }
+        let before = self.f.doc.clone();
+        let mark = free_mark(&before);
+        let block = self.table_mut(id).get_mut(Kind::Mato.key());
+        let Some(block) = block.filter(|b| b.is_table_like()) else {
+            return;
+        };
+        put_field(block, name, v, &mark);
+        self.f.doc = cut_marked(&self.f.doc, &mark).unwrap_or(before);
+        self.f.touch();
+    }
+
     /// Design §4: the template's values replace the block's known fields (unknown keys stay) and it is recorded as
     /// `template`; a block with no EDIDs takes the template's (plan ruling R8). A material object that follows the texture
     /// set takes the shared fields too (Note BM16).

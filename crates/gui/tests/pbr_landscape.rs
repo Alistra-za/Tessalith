@@ -500,3 +500,38 @@ fn the_box_without_a_scan_does_not_say_the_entry_will_be_dropped() {
     assert!(has(&h, "stays written after a scan"), "no such line");
     assert!(!has(&h, "until a scan finds no mesh"));
 }
+
+/// Note RS6, BM16: Sync changes the glint members Community Shaders reads; the user's own text stays.
+#[test]
+fn sync_keeps_the_hand_written_members_and_comments() {
+    use sdc_gui::model::cs_pbr::mato_synced;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let toml = format!(
+        "[[sets]]\nid = \"{ID}\"\n\n[sets.cs_txst]\nedids = []\n\n[sets.cs_txst.glintParameters]\nenabled = true\n\n\
+         [sets.cs_mato]\nedids = [\"MyMato\"]\nunsynced = [\"glintParameters\"]\n\n[sets.cs_mato.glintParameters]\n\
+         enabled = true\nscreenSpaceScale = 2.5 # measured for this material\nmyNote = \"keep this\"\n"
+    );
+    std::fs::write(d.path().join("sdc-project.toml"), toml).unwrap();
+    m.sets_doc = Some(sdc_gui::sets_doc::SetsDoc::open(d.path()));
+    let before = m.sets_doc.as_ref().unwrap().text();
+    m.set_mato_synced(ID, "glintParameters", true);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    assert!(text.contains("myNote = \"keep this\""), "{text}");
+    assert!(text.contains("# measured for this material"), "{text}");
+    assert!(!text.contains("screenSpaceScale = 2.5"), "{text}");
+    let txst = m.cs_block(ID, Kind::Txst);
+    let mato = m.cs_block(ID, Kind::Mato).unwrap();
+    assert!(
+        mato_synced(txst.as_ref(), &mato, "glintParameters"),
+        "{mato:?}"
+    );
+    let files = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap().files;
+    let (_, out) = files.iter().find(|(p, _)| p.contains("MyMato")).unwrap();
+    assert!(
+        out.contains("enabled") && !out.contains("screenSpaceScale"),
+        "{out}"
+    );
+    m.undo();
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+}

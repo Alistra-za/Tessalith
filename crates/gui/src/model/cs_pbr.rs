@@ -188,7 +188,22 @@ pub fn field_note(kind: Kind, name: &str) -> Option<&'static str> {
 /// holding the same value (differing blocks, as in an older project, show as unsynced and are never overwritten).
 pub fn mato_synced(txst: Option<&CsBlock>, mato: &CsBlock, field: &str) -> bool {
     !mato.unsynced.iter().any(|f| f == field)
-        && txst.and_then(|b| b.values.get(field)) == mato.values.get(field)
+        && read_value(txst.and_then(|b| b.values.get(field))) == read_value(mato.values.get(field))
+}
+
+/// A field's value as Community Shaders reads it: of a glint table only the members it knows, `None` when none is
+/// left. The others are the user's text (Note RS6).
+fn read_value(v: Option<&Json>) -> Option<Json> {
+    let Some(Json::Object(o)) = v else {
+        return v.cloned();
+    };
+    let known = |k: &str| k == "enabled" || GLINT_FIELDS.iter().any(|g| g.name == k);
+    let read: Map<String, Json> = o
+        .iter()
+        .filter(|(k, _)| known(k))
+        .map(|(k, x)| (k.clone(), x.clone()))
+        .collect();
+    (!read.is_empty()).then_some(Json::Object(read))
 }
 
 pub fn fields(kind: Kind) -> &'static [Field] {
@@ -541,20 +556,9 @@ impl AppModel {
         let list = (!list.is_empty()).then(|| json!(list));
         let f = field.to_string();
         let label = if synced { "Sync" } else { "Unsync" };
-        // An object is written key by key, so a sub-key only the material object holds has to be removed by name.
-        let gone: Vec<String> = match (mato.values.get(field), &shared) {
-            (Some(Json::Object(own)), Some(Json::Object(new))) => (own.keys())
-                .filter(|k| !new.contains_key(*k))
-                .map(|k| format!("{field}.{k}"))
-                .collect(),
-            _ => vec![],
-        };
         self.cs_edit(set, &format!("{label} {field}"), None, move |d, s| {
             if synced {
-                for k in &gone {
-                    d.set_cs_value(s, Kind::Mato, k, None);
-                }
-                d.set_cs_value(s, Kind::Mato, &f, shared);
+                d.sync_mato_field(s, &f, read_value(shared.as_ref()).as_ref());
             }
             d.set_cs_value(s, Kind::Mato, UNSYNCED, list);
         });
