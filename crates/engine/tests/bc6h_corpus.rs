@@ -782,19 +782,27 @@ fn refine_parity(
         });
         let key = format!("{}/{}", s.set, s.image);
         assert_eq!(kernel.route, rust.route, "{key}: the two refines' routes");
+        let blocks = (s.w.div_ceil(4) * s.h.div_ceil(4)) as usize;
         for o in [&kernel, &rust] {
             // Every base block that unpacks is refined and observed; one of a reserved mode is neither.
             let bases = o.base.as_deref().unwrap_or_default().as_chunks::<16>().0;
-            let blocks = o.blocks.as_deref().unwrap_or_default();
-            let fits = |(base, seen): (&[u8; 16], &Option<Bc6hBlockObservation>)| match seen {
-                None => !rrefine::bc6h::unpacks(base),
-                Some(Bc6hBlockObservation::Value(_)) => o.route == Bc6hRoute::MaxValue,
-                Some(Bc6hBlockObservation::Peak(_)) => o.route == Bc6hRoute::MaxPeak,
+            let seen = o.blocks.as_deref().unwrap_or_default();
+            let fits = |(base, seen): (&[u8; 16], &Option<Bc6hBlockObservation>)| {
+                let of_route = match seen {
+                    None => false,
+                    Some(Bc6hBlockObservation::Value(_)) => o.route == Bc6hRoute::MaxValue,
+                    Some(Bc6hBlockObservation::Peak(_)) => o.route == Bc6hRoute::MaxPeak,
+                };
+                match rrefine::bc6h::unpacks(base) {
+                    true => of_route,
+                    false => seen.is_none(),
+                }
             };
             assert!(
-                blocks.len() == o.payload.len() / 16
-                    && blocks.len() == bases.len()
-                    && bases.iter().zip(blocks).all(fits),
+                o.payload.len() == blocks * 16
+                    && o.base.as_ref().is_some_and(|b| b.len() == blocks * 16)
+                    && seen.len() == blocks
+                    && bases.iter().zip(seen).all(fits),
                 "{key}: the observations don't fit the base blocks"
             );
         }
@@ -1258,23 +1266,28 @@ fn refine_parity_passes_the_repick_arm_to_both_refines() {
 }
 
 /// Two arms that captured no block, or only some, are equal and prove nothing. `vec![None; 4]` is what the probe starts
-/// from, and all-zero bases unpack.
+/// from, and all-zero bases unpack. The last two: a run that encoded nothing, and a block of a reserved mode (0x13), which
+/// no arm refines, with an observation.
 #[test]
 fn refine_parity_fails_without_an_observation_per_block() {
-    for blocks in [
-        Some(vec![None; 4]),
-        None,
-        Some(vec![]),
-        Some(vec![None; 3]),
-        Some(vec![Some(Bc6hBlockObservation::Peak(0)); 4]),
+    let value = Some(Bc6hBlockObservation::Value(ValueAccumulator::Grid));
+    let peak = Some(Bc6hBlockObservation::Peak(0));
+    for (base, blocks) in [
+        (vec![0; 64], Some(vec![None; 4])),
+        (vec![0; 64], None),
+        (vec![0; 64], Some(vec![])),
+        (vec![0; 64], Some(vec![None; 3])),
+        (vec![0; 64], Some(vec![peak; 4])),
+        (vec![], None),
+        (vec![0x13; 64], Some(vec![value; 4])),
     ] {
         let scratch = tempfile::tempdir().unwrap();
         let c = fixture_cfg(scratch.path(), "refine-parity");
         std::fs::write(&c.images, "gen odd-8x8\n").unwrap();
         let encode = |_: &Source, _: Effort, _: Bc6hProbeOptions| Bc6hProbeOutput {
             route: Bc6hRoute::MaxValue,
-            payload: vec![1; 4 * 16],
-            base: Some(vec![0; 4 * 16]),
+            payload: vec![1; base.len()],
+            base: Some(base.clone()),
             blocks: blocks.clone(),
             phases: None,
         };
