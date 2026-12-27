@@ -839,7 +839,19 @@ impl Manifest {
     /// [`ManifestEntry::is_newer_schema`]). A file past
     /// [`COMPACT_MIN_BYTES`] may be compacted first (`Manifest::compact`).
     pub fn load(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
+        self.check_lock()?;
         self.load_above(COMPACT_MIN_BYTES)
+    }
+
+    /// `Err`: a folder stands where the lock file goes, so no record could be appended and nothing must be published
+    /// (Note SK). A look alone: a dry run creates nothing.
+    fn check_lock(&self) -> io::Result<()> {
+        let lock = self.dir().join("manifest.lock");
+        if std::fs::metadata(&lock).is_ok_and(|m| m.is_dir()) {
+            let why = format!("{} is a folder; no record can be written", lock.display());
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+        }
+        Ok(())
     }
 
     /// [`Manifest::load`] with the compaction threshold as an argument, so a test needs no 32 MiB file.
@@ -850,6 +862,7 @@ impl Manifest {
     /// [`Manifest::load`] without the compaction rewrite: for a reader that writes nothing (a dry run, `inspect`),
     /// which must not rewrite a manifest another process may be appending to (trace-debug #22, Note BQ).
     pub fn read(&self) -> io::Result<BTreeMap<String, ManifestEntry>> {
+        self.check_lock()?;
         self.scan(None)
     }
 

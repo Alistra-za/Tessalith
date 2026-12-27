@@ -1544,6 +1544,32 @@ fn the_lists_opens_of_a_destination_are_counted() {
     assert_eq!(read, [1]);
 }
 
+/// A folder where the manifest's lock goes keeps every record from being written, so nothing is replaced.
+#[test]
+fn a_folder_in_the_manifest_locks_place_stops_the_export_before_it_writes() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let req = request(&m, &out);
+    export(&req, None);
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let lock = out.join("_sdc/manifest.lock");
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir(&lock).unwrap();
+    let before = tree(&out);
+
+    let got = state(&look(&req, None).unwrap(), &format!("Pbr {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let stopped = engine.run(plan, &rep, &cancel);
+    assert!(tree(&out) == before, "written: {stopped:?}");
+    assert!(stopped.is_err(), "{stopped:?}");
+}
+
 /// An approval of a file no verdict reads (it has no record) is asked of the file itself.
 #[test]
 fn an_approval_of_an_unread_file_is_checked() {
