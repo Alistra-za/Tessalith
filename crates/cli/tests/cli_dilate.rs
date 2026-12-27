@@ -935,6 +935,52 @@ fn an_output_that_would_replace_the_mask_file_is_refused() {
     assert_eq!(std::fs::read(b.join("m.png")).unwrap(), before);
 }
 
+/// RK5's rule for `sdc dilate`: an input is one path after links are followed, the first spelling of it.
+#[test]
+fn an_image_named_under_two_spellings_is_one_input() {
+    let d = dir();
+    write_png(&d.path().join("rock_d.png"), 4, 4, 3, 8, &[90; 48]);
+    write_mask(&d.path().join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    let o = common::sdc()
+        .current_dir(d.path())
+        .args(["dilate", "rock_d.png", r".\rock_d.png"])
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!((o.status.code(), err.as_str()), (Some(0), ""), "{out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.starts_with(r"wrote dilated\rock_d.png:"), "{out}");
+}
+
+/// Two junctions to one folder, a `..` behind each, lead a glob to one image twice (RX2).
+#[test]
+fn an_image_found_over_two_junctions_is_one_input() {
+    let d = dir();
+    let tex = d.path().join("tex");
+    let real = tex.join("real");
+    write_png(&real.join("rock.png"), 4, 4, 3, 8, &[90; 48]);
+    write_mask(&real.join("rock_matid.png"), 4, 4, |x, _| x < 2);
+    std::fs::create_dir_all(real.join("leaf")).unwrap();
+    for way in ["a", "b"] {
+        std::fs::create_dir_all(tex.join(way)).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(tex.join(way).join("shared"))
+            .arg(tex.join("real"))
+            .output();
+        if !made.is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: a junction cannot be created here");
+            return;
+        }
+    }
+    // Windows takes the `..` from the spelling: each junction is its own parent.
+    let pattern = format!(r"{}\*\shared\*\..\rock.png", s(&tex));
+    let (code, out, err) = run(&[&pattern]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(out.lines().count(), 1, "{out}");
+}
+
 /// `way` is a junction to `a`, so `a/rock.png` and `way/rock.tga` have one output. Catches claims by the path's text:
 /// the second input would replace what the first wrote.
 #[test]

@@ -56,17 +56,14 @@ fn is_image(p: &Path) -> bool {
 }
 
 /// The input images a PATTERN names: a file, a folder, or a glob on disk; skipped names removed.
-/// Returns whether the pattern matched any image, and the folders that could not be listed to their end and may hold an
-/// input.
-fn expand(pat: &str, recursive: bool, out: &mut BTreeSet<PathBuf>) -> (bool, files::Unread) {
+/// Returns them and the folders that could not be listed to their end and may hold an input.
+fn expand(pat: &str, recursive: bool) -> (BTreeSet<PathBuf>, files::Unread) {
     // Asked for a file in the folder: `is_skipped` looks at the folders above what it is given.
     let enter = |dir: &Path, root: &Path| !is_skipped(&dir.join("_"), root);
     let (root, mut found, mut unread) = files::expand(pat, recursive, &enter, &is_image);
     found.retain(|p| !is_skipped(p, &root));
     unread.retain(|(dir, _)| enter(dir, &root));
-    let any = !found.is_empty();
-    out.extend(found);
-    (any, unread)
+    (found, unread)
 }
 
 /// The mask beside `src`: `<base>_matid.(png|tga|tif|tiff)`, then `<base>_uvmask.png`, for the stem minus its texture
@@ -466,19 +463,39 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
 }
 
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
+    // Each real file once, by the spelling of the first pattern that names it (as RK5).
     let mut found = BTreeSet::new();
+    let mut inputs = HashSet::new();
     let mut missed = false;
     let mut unread = None;
     for p in &a.patterns {
-        let (any, unlisted) = expand(p, a.recursive, &mut found);
+        let (files, unlisted) = expand(p, a.recursive);
         for (dir, error) in unlisted {
             err!("{}: {error}", dir.display());
             missed = true;
             unread.get_or_insert(dir);
         }
-        if !any {
+        if files.is_empty() {
             err!("{p}: no image matches");
             missed = true;
+        }
+        for f in files {
+            if found.contains(&f) {
+                continue;
+            }
+            match files::resolve(&f) {
+                Ok(real) => {
+                    if inputs.insert(real) {
+                        found.insert(f);
+                    }
+                }
+                Err(e) => {
+                    err!("{}: {e}", f.display());
+                    missed = true;
+                    unread.get_or_insert(f.clone());
+                    found.insert(f);
+                }
+            }
         }
     }
     if found.is_empty() {
@@ -489,16 +506,15 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
         )));
     }
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
-    let mut inputs = HashSet::new();
-    for p in found.iter().chain(a.mask.as_ref()) {
-        match files::resolve(p) {
+    if let Some(m) = &a.mask {
+        match files::resolve(m) {
             Ok(real) => {
                 inputs.insert(real);
             }
             Err(e) => {
-                err!("{}: {e}", p.display());
+                err!("{}: {e}", m.display());
                 missed = true;
-                unread.get_or_insert(p.clone());
+                unread.get_or_insert(m.clone());
             }
         }
     }
@@ -1259,8 +1275,7 @@ mod tests {
     /// What `pattern` finds below `root`, and the number of folder listings it took.
     fn found_by(root: &Path, pattern: &str, recursive: bool) -> (BTreeSet<PathBuf>, usize) {
         files::hook::LISTED.with_borrow_mut(Vec::clear);
-        let mut found = BTreeSet::new();
-        expand(&root.join(pattern).to_string_lossy(), recursive, &mut found);
+        let (found, _) = expand(&root.join(pattern).to_string_lossy(), recursive);
         (found, files::hook::LISTED.with_borrow(Vec::len))
     }
 
