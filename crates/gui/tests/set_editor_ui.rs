@@ -2055,3 +2055,379 @@ fn the_bulk_panel_opens_at_its_top_after_a_scrolled_set() {
     );
     walk_scrolled_edit(h.state_mut());
 }
+
+const PACKED: &str = "landscape/rock01_rmaos";
+
+fn metallic(h: &Harness<'static, AppModel>) -> Option<serde_json::Value> {
+    let doc = h.state().project.as_ref().unwrap();
+    doc.file_value(PACKED, "packing.fill.metallic")
+}
+
+/// The project's text, and the depths of Undo and Redo.
+fn state_of(h: &Harness<'static, AppModel>) -> (String, usize, usize) {
+    let m = h.state();
+    let text = m.project.as_ref().unwrap().text();
+    (text, m.history.undo.len(), m.history.redo.len())
+}
+
+fn metallic_box<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+    widget(
+        h,
+        eframe::egui::accesskit::Role::SpinButton,
+        "metallic fill",
+    )
+}
+
+/// Types `n` into the metallic fill's box, over what it shows, and leaves it with Enter.
+fn type_metallic(h: &mut Harness<'static, AppModel>, n: u8) {
+    use eframe::egui::{Event, Key, Modifiers};
+    metallic_box(h).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    h.event(Event::Text(n.to_string()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+}
+
+/// rock01's editor with the metallic fill `landed` (None: the default, 0), the plan of what follows held back.
+fn metallic_harness(d: &std::path::Path, landed: Option<u8>) -> Harness<'static, AppModel> {
+    let mut m = pbr_opened_plain(d);
+    if landed.is_some() {
+        m.set_pack_fill(PACKED, engine::config::RawMap::Metallic, landed);
+        idle(&mut m);
+    }
+    rock_selected(&mut m);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1200.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run();
+    h.state_mut().hold_plan_results = true;
+    h
+}
+
+/// T75: while a fill's plan is out, a number typed next is compared with what the project says now, not with the landed
+/// one. Catches a compare with the shown plan (100, 200, 100 left 200), and one with the number sent last (after an Undo
+/// the old number was then an edit of its own and ended Redo).
+#[test]
+fn a_fill_typed_behind_a_plan_is_compared_with_the_project() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), Some(100));
+    let steps = state_of(&h).1;
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+    assert!(h.state().plan_wait(), "premise: the landed fill is 100");
+    let sent = state_of(&h);
+    type_metallic(&mut h, 200);
+    assert_eq!(state_of(&h), sent, "the same number is no edit");
+    type_metallic(&mut h, 100);
+    assert_eq!(metallic(&h), Some(json!(100)));
+    assert_eq!(state_of(&h).1, steps + 2);
+
+    // Undo: 200 again, though neither the landed plan nor the box sent it last.
+    h.state_mut().undo();
+    h.run_steps(3);
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("200"));
+    let undone = state_of(&h);
+    assert_eq!((undone.1, undone.2), (steps + 1, 1));
+    type_metallic(&mut h, 200);
+    assert_eq!(state_of(&h), undone);
+    // Redo: 100 again.
+    h.state_mut().redo();
+    h.run_steps(3);
+    let redone = state_of(&h);
+    type_metallic(&mut h, 100);
+    assert_eq!(state_of(&h), redone);
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+    h.state_mut().hold_plan_results = false;
+    idle(h.state_mut());
+    h.run();
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("200"));
+}
+
+/// T75: with no number of the texture's own left in the project. Taken back before its plan landed, the inherited one
+/// still stands in the landed plan; one that has landed hides it, so the box waits (Note FS1).
+#[test]
+fn a_fill_taken_back_behind_a_plan_is_not_lost() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), None);
+    type_metallic(&mut h, 200);
+    h.state_mut().undo();
+    h.run_steps(3);
+    let undone = state_of(&h);
+    assert_eq!((metallic(&h), undone.2), (None, 1));
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("0"));
+    type_metallic(&mut h, 0);
+    assert_eq!(state_of(&h), undone);
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), Some(200));
+    instant_tips(&h.ctx);
+    h.get_by_label("Reset metallic fill").click();
+    h.run_steps(4);
+    let reset = state_of(&h);
+    assert_eq!(metallic(&h), None);
+    assert!(metallic_box(&h).accesskit_node().is_disabled());
+    let at = |h: &Harness<'_, AppModel>| {
+        let role = eframe::egui::accesskit::Role::SpinButton;
+        widget(h, role, "metallic fill").rect()
+    };
+    assert!(hover_says(&mut h, at, "Wait for the plan to finish"));
+    metallic_box(&h).click();
+    h.run_steps(2);
+    assert!(!metallic_box(&h).is_focused());
+    assert_eq!(state_of(&h), reset);
+    h.state_mut().hold_plan_results = false;
+    idle(h.state_mut());
+    h.run();
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("0"));
+    type_metallic(&mut h, 200);
+    assert_eq!(metallic(&h), Some(json!(200)));
+}
+
+/// T75: the texture's type gives the roughness, which wins over the output's own glossiness, so the plan of another
+/// texture can't change it. Catches the masked fill taken for one that is on its way.
+#[test]
+fn a_masked_inverse_fill_does_not_make_the_box_wait() {
+    use crate::packed_tables::{zinc_of, RMAOS};
+    use engine::config::RawMap;
+    let more = format!(
+        "[subtypes.rmaos.packing.fill]\nroughness = 9\n[files.\"{RMAOS}\"]\npacking.fill.glossiness = 51\n"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &["ao.png"], &more);
+    let set = m.sets.iter().find(|s| s.key.ends_with("pbr/zinc"));
+    let key = set.expect("the zinc set").key.clone();
+    m.select_set(&key);
+    let mut h = harness(m);
+    h.run();
+    let fill = |h: &Harness<'static, AppModel>| {
+        let role = eframe::egui::accesskit::Role::SpinButton;
+        let b = widget(h, role, "roughness fill");
+        (b.value(), b.accesskit_node().is_disabled())
+    };
+    let nine = (Some("9".to_string()), false);
+    assert_eq!(fill(&h), nine);
+    h.state_mut().hold_plan_results = true;
+    let m = h.state_mut();
+    m.set_pack_fill("pbr/rock_rmaos", RawMap::Metallic, Some(40));
+    h.run_steps(3);
+    assert!(h.state().plan_wait(), "premise: another texture's plan");
+    assert_eq!(fill(&h), nine);
+    // The output's own number still decides at once.
+    h.state_mut()
+        .set_pack_fill(RMAOS, RawMap::Roughness, Some(7));
+    h.run_steps(3);
+    assert_eq!(fill(&h), (Some("7".to_string()), false));
+    // Taken back before its plan landed, it leaves the type's.
+    h.state_mut().set_pack_fill(RMAOS, RawMap::Roughness, None);
+    h.run_steps(3);
+    assert_eq!(fill(&h), nine);
+}
+
+/// L22: a reason of the status line, pressed from the keyboard, waits a frame; a plan that gives the set another key
+/// meanwhile does not lose it. Catches the key read at the press, and a press that leads nowhere: the plan keeps the set
+/// selected on its own, but only the reason gives the slot's **Assign…** the focus.
+#[test]
+fn a_reason_follows_a_key_that_changes_meanwhile() {
+    use engine::codes::{Code, Warning};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    choose_export(&mut m, d.path().join("one"));
+    m.remove_member("landscape/rock01", "landscape/rock01_normal.png")
+        .unwrap();
+    idle(&mut m);
+    let rock = |m: &AppModel| {
+        let s = m
+            .sets
+            .iter()
+            .position(|s| s.key.ends_with("landscape/rock01"));
+        s.expect("the rock set")
+    };
+    let i = rock(&m);
+    m.sets[i].warnings = vec![Warning::new(Code::ShaderMissingMap, "no _n")
+        .with_data(serde_json::json!({"map": "_n", "shader": "pbr"}))];
+    m.invalidate_views();
+    let old = m.sets[i].key.clone();
+    m.select_set(&old);
+    let mut h = harness(m);
+    h.run();
+    let reason = h.get_by_label_contains("(Assign…) — go to the fix");
+    let name = reason.accesskit_node().label().unwrap();
+    support::focus_button(&mut h, &name);
+    support::press_in_one_frame(&mut h, eframe::egui::Key::Enter);
+    choose_export(h.state_mut(), d.path().join("two"));
+    assert_ne!(h.state().sets[rock(h.state())].key, old, "premise");
+    h.run_steps(4);
+    let now = h.state().resolved_selection();
+    assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
+    let focused: Vec<f32> = h
+        .query_all_by_label("Assign…")
+        .filter(|n| n.is_focused())
+        .map(|n| n.rect().top())
+        .collect();
+    let slot = h.get_by_label("Normal (slot 2) thumbnail").rect();
+    assert_eq!(focused.len(), 1, "the slot's Assign…");
+    assert!(
+        (focused[0] - slot.top()).abs() < 4.0,
+        "{focused:?}, {slot:?}"
+    );
+}
+
+/// T76: the red answer to a refused ✕ goes once an act on the set's slots goes through. Catches a line that stays until
+/// the next file is dropped.
+#[test]
+fn a_refusal_goes_when_the_act_goes_through() {
+    use eframe::egui::accesskit::Role;
+    const SET: &str = "landscape/zed";
+    const LOCKED: &str = "is locked; unlock it first";
+    let d = tempfile::tempdir().unwrap();
+    for map in ["", "_cnr", "_f"] {
+        support::colour(
+            &d.path().join(format!("textures/landscape/zed{map}.png")),
+            9,
+        );
+    }
+    let mut m = pbr_ready(d.path());
+    m.set_slot_lock(SET, 7, true).unwrap();
+    idle(&mut m);
+    let v = sdc_gui::model::sets::views(&m);
+    let key = v.iter().find(|v| v.id == SET).unwrap().key.clone();
+    m.select_set(&key);
+    let mut h = harness(m);
+    h.run();
+    let remove = |h: &mut Harness<'static, AppModel>| {
+        h.get_by_role_and_label(Role::Button, "Remove zed_f.png")
+            .click();
+        settle_editor(h);
+    };
+    remove(&mut h);
+    assert_eq!(h.query_all_by_label_contains(LOCKED).count(), 1);
+    h.state_mut().set_slot_lock(SET, 7, false).unwrap();
+    settle_editor(&mut h);
+    remove(&mut h);
+    let gone = h.state().item("landscape/zed_f.png").is_none_or(|_| {
+        let views = sdc_gui::model::sets::views(h.state());
+        let v = views.iter().find(|v| v.id == SET).unwrap();
+        !v.members.iter().any(|m| m == "landscape/zed_f.png")
+    });
+    assert!(gone, "premise: it went through");
+    assert_eq!(h.query_all_by_label_contains(LOCKED).count(), 0);
+}
+
+/// T76: a slot command that changed the set takes the red line away, picked in the editor or on the card; one that
+/// changed nothing, or was refused, leaves it. Catches a line cleared by **Show in Explorer**, and a card that clears none.
+#[test]
+fn a_slot_command_clears_the_refusal_only_when_it_changed_the_slot() {
+    use eframe::egui::accesskit::Role;
+    use sdc_gui::model::bulk::MenuAction;
+    use sdc_gui::model::sets::SlotCommand;
+    use sdc_gui::ui::sets_column::{DropState, SlotNote};
+    use sdc_gui::ui::slot_commands;
+    const SET: &str = "landscape/zed";
+    const LOCKED: &str = "is locked; unlock it first";
+    let locked = |d: &std::path::Path| {
+        for map in ["", "_cnr", "_f"] {
+            support::colour(&d.join(format!("textures/landscape/zed{map}.png")), 9);
+        }
+        let mut m = pbr_ready(d);
+        m.set_slot_lock(SET, 7, true).unwrap();
+        idle(&mut m);
+        m
+    };
+    let says = |h: &Harness<'static, AppModel>| h.query_all_by_label_contains(LOCKED).count();
+    for slot in ["Coat normal / Fuzz thumbnail", "CNR"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = locked(d.path());
+        let v = sdc_gui::model::sets::views(&m);
+        let key = v.iter().find(|v| v.id == SET).unwrap().key.clone();
+        m.select_set(&key);
+        let mut h = harness(m);
+        h.run();
+        h.get_by_role_and_label(Role::Button, "Remove zed_f.png")
+            .click();
+        settle_editor(&mut h);
+        assert_eq!(says(&h), 1, "premise");
+        for (entry, left) in [("Show in Explorer", 1), ("Unpin this slot", 0)] {
+            h.get_by_label(slot).click_secondary();
+            h.run();
+            h.get_by_label(entry).click();
+            settle_editor(&mut h);
+            assert_eq!(says(&h), left, "{slot}: {entry}");
+        }
+        assert_eq!(h.state_mut().take_shell().len(), 1, "premise: it showed");
+    }
+
+    // The entries a menu can still hold when they no longer apply, and those of another set.
+    let d = tempfile::tempdir().unwrap();
+    let mut m = locked(d.path());
+    let set = |s: &str| s.to_string();
+    let clear = |s: &str, n| MenuAction::Slot {
+        set: set(s),
+        n,
+        cmd: SlotCommand::Clear,
+    };
+    let pgp = MenuAction::PgpLock {
+        set: set(SET),
+        n: 7,
+        on: true,
+    };
+    for (a, stays) in [
+        (clear(SET, 7), true),
+        (clear("landscape/rock01", 2), true),
+        (
+            MenuAction::SlotPath {
+                set: set(SET),
+                n: 2,
+            },
+            true,
+        ),
+        (clear(SET, 2), false),
+        (pgp, false),
+    ] {
+        let mut drops = DropState::default();
+        drops.slot_note = Some(SlotNote {
+            set: set(SET),
+            text: set(LOCKED),
+            error: true,
+        });
+        slot_commands::run(&mut m, &mut Default::default(), &mut drops, a.clone());
+        assert_eq!(drops.slot_note.is_some(), stays, "{a:?}");
+        idle(&mut m);
+    }
+}
+
+fn settle_editor(h: &mut Harness<'static, AppModel>) {
+    h.run_steps(3);
+    idle(h.state_mut());
+    h.run();
+}
+
+/// Note FN2: Esc leaves a fill box with the old value, also where the text in it had changed. egui 0.37 says twice that
+/// the box lost the focus and applies the text the second time. Catches a check of Esc in that frame alone.
+#[test]
+fn esc_in_a_fill_box_keeps_the_old_value() {
+    use eframe::egui::{Event, Key, Modifiers};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = metallic_harness(d.path(), Some(100));
+    h.state_mut().hold_plan_results = false;
+    let before = state_of(&h);
+    metallic_box(&h).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("50".into()));
+    h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(6);
+    assert_eq!(state_of(&h), before);
+    assert_eq!(metallic_box(&h).value().as_deref(), Some("100"));
+}

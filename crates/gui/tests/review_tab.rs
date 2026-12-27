@@ -991,3 +991,248 @@ fn reviews_opt_out_tick_is_off_while_the_open_can_be_cancelled() {
     h.run();
     assert!(!h.state().export_without_review());
 }
+
+/// Review over `n` undecided textures `mystery_<i>.png`, every third one with a sentence on a second line, at `width`.
+/// With `settings`, each also has fills in `sdc.toml` that can't be used, which is a blocker row.
+fn long_review(dir: &std::path::Path, n: usize, settings: bool, width: f32) -> H {
+    support::write_undecided_pngs(dir, n);
+    for i in (0..n).step_by(3) {
+        support::flat_png(
+            &dir.join("textures"),
+            &format!("mystery_{i}.png"),
+            [9, 9, 9],
+        );
+        image::RgbImage::from_pixel(3, 3, image::Rgb([9u8, 9, 9]))
+            .save(dir.join(format!("textures/mystery_{i}.png")))
+            .unwrap();
+    }
+    if settings {
+        let entry = |i| format!("[files.\"mystery_{i}.png\"]\nhelper.fills = 5\n\n");
+        let text: String = (0..n).map(entry).collect();
+        std::fs::write(dir.join("textures/sdc.toml"), text).unwrap();
+    }
+    let mut m = support::opened_as_the_app(dir.join("textures"), dir.join("export"));
+    m.open_review();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(width, 864.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run_steps(8);
+    h
+}
+
+type H = Harness<'static, AppModel>;
+
+/// The textures whose name links are laid out, from the top down.
+fn linked(h: &H) -> Vec<(String, egui::Rect)> {
+    let mut on: Vec<_> = h
+        .query_all_by_role(Role::Link)
+        .filter_map(|n| Some((n.accesskit_node().label()?, n.rect())))
+        .filter(|(l, _)| l.starts_with("mystery_"))
+        .collect();
+    on.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    on
+}
+
+/// Turns the wheel over the Undecided column until `done`.
+fn wheel(h: &mut H, by: f32, done: impl Fn(&H) -> bool) {
+    let at = h
+        .get_by_label_contains("Undecided (")
+        .rect()
+        .center_bottom();
+    h.hover_at(at + egui::vec2(0.0, 40.0));
+    for _ in 0..400 {
+        if done(h) {
+            return;
+        }
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(3);
+    }
+    panic!("the wheel never got there");
+}
+
+/// L44, Q146: Review lays out the rows near the view, not every blocker and every undecided texture, side by side and
+/// stacked; the headings still count them all. Catches one column of the two left out, and a count of the rows drawn.
+#[test]
+fn review_draws_only_the_rows_near_the_view() {
+    const N: usize = 1_000;
+    let d = tempfile::tempdir().unwrap();
+    for width in [1400.0, 1100.0] {
+        let h = long_review(d.path(), N, true, width);
+        let m = h.state();
+        let settings = sdc_gui::model::bottom::choice_rows(m).len();
+        assert_eq!((settings, m.undecided()), (N, N), "premise");
+        h.get_by_label(&format!("Blockers ({N})"));
+        if width > 1200.0 {
+            h.get_by_label(&format!("Undecided ({N})"));
+        }
+        let drawn = linked(&h).len();
+        assert!((1..100).contains(&drawn), "{width}: {drawn} rows");
+    }
+}
+
+/// Q146: the wheel reaches the last undecided row and the button under it, and the rows on the way are whole, in list
+/// order and apart. Catches an estimated height for a row in view, and a list that ends before its last row.
+#[test]
+fn the_wheel_reaches_the_last_undecided_row() {
+    let d = tempfile::tempdir().unwrap();
+    for width in [1400.0, 1100.0] {
+        let mut h = long_review(d.path(), 120, false, width);
+        let keys = h.state().undecided_keys();
+        let last = keys.last().unwrap().clone();
+        let room = support::panel(&h.ctx, "review-footer").top();
+        let in_order = |h: &H| {
+            let on = linked(h);
+            let at: Vec<usize> = on
+                .iter()
+                .map(|(l, _)| keys.iter().position(|k| k == l).unwrap())
+                .collect();
+            assert!(at.windows(2).all(|w| w[1] == w[0] + 1), "{at:?}");
+            let apart = |w: &[(String, egui::Rect)]| w[1].1.top() >= w[0].1.bottom();
+            assert!(on.windows(2).all(apart), "{on:?}");
+        };
+        in_order(&h);
+        wheel(&mut h, -300.0, |h| {
+            in_order(h);
+            h.query_by_label("Accept all suggestions")
+                .is_some_and(|n| n.rect().bottom() <= room)
+        });
+        h.run_steps(20);
+        let accept = h.get_by_label("Accept all suggestions").rect();
+        let (label, rect) = linked(&h).pop().unwrap();
+        assert_eq!(label, last);
+        assert!(rect.bottom() <= accept.top());
+        h.get_by_role_and_label(Role::Link, &last).click();
+        h.run_steps(3);
+        assert_eq!(h.state().selection, Selection::Item(last));
+        if width > 1200.0 {
+            wheel(&mut h, 300.0, |h| {
+                in_order(h);
+                linked(h)[0].0 == keys[0]
+            });
+        }
+    }
+}
+
+/// Q146: Tab goes on into the rows that were not laid out yet, and brings each into view.
+#[test]
+fn tab_goes_on_through_the_undecided_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = long_review(d.path(), 120, false, 1400.0);
+    let keys = h.state().undecided_keys();
+    h.get_by_role_and_label(Role::Link, &keys[0]).focus();
+    h.run_steps(2);
+    let (top, bottom) = (
+        h.get_by_label_contains("Undecided (").rect().bottom(),
+        support::panel(&h.ctx, "review-footer").top(),
+    );
+    let mut next = 1;
+    for _ in 0..200 {
+        h.key_press(Key::Tab);
+        h.run_steps(12);
+        let on = linked(&h).into_iter().find(|(l, _)| {
+            let n = h.get_by_role_and_label(Role::Link, l);
+            n.is_focused()
+        });
+        if let Some((l, r)) = on {
+            assert_eq!(l, keys[next], "each row in turn");
+            assert!(r.top() >= top - 1.0 && r.bottom() <= bottom + 1.0, "{r:?}");
+            next += 1;
+        }
+        if next > 40 {
+            break;
+        }
+    }
+    assert_eq!(next, 41, "Tab got as far as the row before this one");
+}
+
+/// L22's neighbour: a blocker's **Go to set**, pressed from the keyboard, waits a frame; a plan that gives the set
+/// another key meanwhile does not lose it.
+#[test]
+fn go_to_set_follows_a_key_that_changes_meanwhile() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = reviewing(d.path(), &[("emissive", json!(true))]);
+    h.state_mut().selection = Selection::None;
+    support::focus_button(&mut h, "Go to set");
+    support::press_in_one_frame(&mut h, Key::Enter);
+    assert!(
+        !matches!(h.state().selection, Selection::Set(_)),
+        "premise: it waits"
+    );
+    choose_export(h.state_mut(), d.path().join("elsewhere"));
+    h.run_steps(4);
+    let now = h.state().resolved_selection();
+    assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
+}
+
+/// T20's neighbour: a number typed into the box of **Keep metal brightness**'s strength is one edit, written when the box
+/// is left. Catches a write per digit, and `-inf` taken for the least.
+#[test]
+fn typing_the_metal_strength_is_one_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_chosen_decided(d.path());
+    m.set_also_tick(engine::presets::AlsoTarget::Cm, true);
+    m.set_also_settings(|c| c.legacy.keep_metal_brightness = true);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.open_review();
+    m.review.as_mut().unwrap().options_open = true;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 1000.0);
+    h.run();
+    let now = |h: &H| {
+        (
+            h.state().history.undo.len(),
+            h.state().project.as_ref().unwrap().text(),
+        )
+    };
+    let (steps, text) = now(&h);
+    let rail = support::widget(&h, Role::Slider, "Keep metal brightness strength").rect();
+    let focus = |h: &H| {
+        let boxes: Vec<_> = h
+            .query_all_by_role(Role::SpinButton)
+            .filter(|n| (n.rect().center().y - rail.center().y).abs() < 4.0)
+            .filter(|n| n.rect().min.x >= rail.min.x)
+            .collect();
+        assert_eq!(boxes.len(), 1, "the slider's own box");
+        boxes[0].focus();
+    };
+    focus(&h);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text("-inf".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    assert_eq!(now(&h), (steps, text.clone()), "-inf is no number");
+    focus(&h);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    for c in ["0", ".", "2", "5"] {
+        h.event(egui::Event::Text(c.into()));
+        h.step();
+        assert_eq!(
+            now(&h),
+            (steps, text.clone()),
+            "nothing is written while typing"
+        );
+    }
+    h.key_press(Key::Enter);
+    settle(&mut h);
+    let (after, text) = now(&h);
+    assert_eq!(after, steps + 1);
+    assert!(text.contains("keep_metal_strength = 0.25"), "{text}");
+}

@@ -9,7 +9,7 @@ use crate::events::{NullSink, Reporter};
 use crate::image::Rgba32F;
 use crate::manifest::{dispatched_isa, output_key, output_record, Manifest};
 use crate::ops::Domain;
-use crate::pipeline::{prepare, FileError, FileTracker, Keep, Prepared};
+use crate::pipeline::{encode_levels, prepare, FileError, FileTracker, Keep, Prepared};
 use crate::policy::{AcceptSuggestions, ResolvedJob};
 use crate::quantize::{stored_rgb, unorm8, EncoderInput};
 use serde_json::{json, Value};
@@ -736,8 +736,21 @@ fn score_prepared(
         let route = crate::encode::route(job);
         crate::pipeline::check_opaque(prep, route, job.data_alpha)
             .map_err(|e| ("encode failed", e.to_string()))?;
+        // RDO and the BC1 Strong pre-filter are steps of the export's own loop, which encodes every level.
+        let with_rdo = crate::rdo::lambda(p)
+            .map(|_| {
+                let (cancel, rep) = (CancelToken::default(), reporter());
+                let data = job.data_alpha;
+                encode_levels(prep, p, route, data, true, &cancel, &rep, "", None, None)
+            })
+            .transpose()
+            .map_err(|e| ("encode failed", e.to_string()))?;
         for i in std::iter::once(first).chain((last != first).then_some(last)) {
-            if encoded(prep, i, p, route)? != dds.data[dds.levels[i].2.clone()] {
+            let rebuilt = match &with_rdo {
+                Some(levels) => levels[i].clone(),
+                None => encoded(prep, i, p, route)?,
+            };
+            if rebuilt != dds.data[dds.levels[i].2.clone()] {
                 mismatches.push(i);
             }
         }
@@ -1632,6 +1645,59 @@ fn the_rebuild_of_a_data_job_with_varying_alpha_takes_the_signed_route() {
         );
     }
 }
+/// The rebuild runs RDO and the BC1 Strong pre-filter as the export does, so a texture they changed is scored, and a
+/// changed byte is still found.
+#[test]
+fn a_texture_that_rdo_changed_is_scored() {
+    for set in [
+        "format=bc1;encoder.rdo=strong",
+        "format=bc7;encoder.rdo=balanced",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in/textures/a/x.png");
+        fs::create_dir_all(input.parent().unwrap()).unwrap();
+        image::RgbImage::from_fn(64, 64, |x, y| {
+            let block = ((x / 4) ^ (y / 4)) % 11;
+            let tile = (x % 4) * 4 + y % 4;
+            let drift = (x / 16 + y / 16) % 5;
+            image::Rgb([
+                (32 + tile * 8 + block * 3 + drift) as u8,
+                (56 + tile * 5 + block * 4 + drift) as u8,
+                (88 + tile * 3 + block * 6 + drift) as u8,
+            ])
+        })
+        .save(&input)
+        .unwrap();
+        let out = dir.path().join("out");
+        let sets = format!("subtype=diffuse;encoder.perceptual=false;{set}");
+        let plan = plan(&dir.path().join("in"), &out, &sets);
+        let mut job = plan.jobs[0].clone();
+        Engine::new()
+            .unwrap()
+            .run(plan, &reporter(), &CancelToken::default())
+            .unwrap();
+        let mut bytes = fs::read(&job.output).unwrap();
+        let dds = read_dds(&bytes).unwrap();
+        let plain = encoded(&prepared(&job), 1, &job.profile, crate::encode::route(&job)).unwrap();
+        assert!(
+            plain != dds.data[dds.levels[1].2.clone()],
+            "{set}: RDO changes a level the rebuild compares"
+        );
+        let row = score_job(&job, &out).row;
+        assert!(row.get("why").is_none(), "{set}: {row}");
+        assert_eq!(row["per_level"].as_array().map(Vec::len), Some(7), "{row}");
+
+        let at = bytes.len() - dds.data.len() + dds.levels[1].2.start;
+        bytes[at] ^= 1;
+        job.output = dir.path().join("changed.dds");
+        fs::write(&job.output, bytes).unwrap();
+        let record = json!({"isa": dispatched_isa(), "validation": {"levels": dds.mip_count}});
+        let row = score_record(&job, "changed.dds", &record, prepare_job).row;
+        assert_eq!(row["why"], "rebuild mismatch", "{set}");
+        assert_eq!(row["mismatched_levels"], json!([1]), "{set}");
+    }
+}
+
 #[test]
 fn the_self_check_catches_a_wrong_middle_level() {
     let (dir, jobs) = fixture(true);

@@ -682,6 +682,11 @@ pub fn settings_window(ctx: &egui::Context, m: &mut AppModel, three_d: bool) {
     let leaving = egui::Id::unique("settings-window-leaving");
     let left = ctx.data_mut(|d| d.remove_temp::<()>(leaving)).is_some();
     if !three_d || !m.settings.set_settings_open {
+        // A close that waited for a field ends here too: the window would be back with the mesh.
+        if left && m.settings.set_settings_open {
+            m.settings.set_settings_open = false;
+            m.save_settings();
+        }
         return;
     }
     let active = m.resolved_selection();

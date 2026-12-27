@@ -4499,7 +4499,7 @@ fn the_green_direction_fits_every_surface() {
     assert_eq!(green.x_range(), format.x_range(), "strip");
     assert!(strip.contains_rect(green), "{green:?} in {strip:?}");
     let mut resets: Vec<egui::Rect> = h
-        .query_all_by_label("↺")
+        .query_all_by_label("Reset Format")
         .map(|n| n.rect())
         .filter(|r| strip.contains(r.center()))
         .collect();

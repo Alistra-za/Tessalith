@@ -730,7 +730,6 @@ fn every_input_has_a_name_in_the_open_texture_groups() {
             sdc_gui::model::Answer::Subtype(engine::config::Subtype::Normal),
         );
     }
-    // Its ↺ stands beside the one of the Texture type row, which has no name of its own (`reset_name`).
     m.decide(
         "g/a_n.png",
         sdc_gui::model::Answer::Green(engine::config::GreenConvention::Opengl),
@@ -742,7 +741,7 @@ fn every_input_has_a_name_in_the_open_texture_groups() {
     h.run();
     h.get_by_role_and_label(Role::ComboBox, "Green direction");
     h.get_by_label("Reset Green direction");
-    h.get_by_label("↺");
+    h.get_by_label("Reset Texture type");
     audit_names(&h, "one normal's groups open");
     h.state_mut().click_item("g/b_n.png", true, false);
     assert!(h.state().in_bulk(), "premise: two normals selected");
@@ -1078,4 +1077,32 @@ fn the_meshes_search_is_named() {
     let mut h = meshes_harness(m);
     h.run();
     h.get_by_role_and_label(Role::TextInput, "Search paths and mods");
+}
+
+/// L27: the resets of Format and Texture type say what they reset, on one texture and over several.
+#[test]
+fn the_resets_of_format_and_type_name_their_row() {
+    use engine::config::{ColorTag, Format, Subtype};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let keys = ["landscape/rock01.png", "landscape/leaf.png"];
+    for k in keys {
+        m.decide(k, sdc_gui::model::Answer::Subtype(Subtype::PbrAlbedo));
+        m.set_format(k, Format::Rgba8, ColorTag::Srgb);
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.select_item(keys[0]);
+    open_texture_groups(&mut m);
+    let mut h = tall_harness(m);
+    for several in [false, true] {
+        if several {
+            h.state_mut().click_item(keys[1], true, false);
+            assert!(h.state().in_bulk(), "premise");
+        }
+        h.run();
+        for name in ["Reset Format", "Reset Texture type"] {
+            let n = h.query_all_by_role_and_label(Role::Button, name).count();
+            assert_eq!(n, 1, "{name}, several {several}");
+        }
+    }
 }

@@ -781,7 +781,7 @@ pub(crate) fn control(
                 // by drawing it (F1 Review Focus 3). The writer clamps it on export.
                 .clamp_existing_to_range(false)
                 .custom_parser(|s| {
-                    let n = parse_number(s)?;
+                    let n = super::number_input::parse_number(s)?;
                     typed_outside.set(!(lo..=hi).contains(&n));
                     Some(n)
                 })
@@ -948,16 +948,6 @@ pub const MESH_HOVER: &str = "The JSON leaves this key out, so PGPatcher keeps t
 /// Note NA4: the hover of every unset number with no default.
 pub const UNSET_HOVER: &str =
     "Not set: the JSON leaves this key out, so PGPatcher keeps the value the mesh already has.";
-
-/// egui's own number parsing (whitespace ignored, U+2212 read as a minus), so the box accepts what it always did.
-fn parse_number(s: &str) -> Option<f64> {
-    s.chars()
-        .filter(|c| !c.is_whitespace())
-        .map(|c| if c == '\u{2212}' { '-' } else { c })
-        .collect::<String>()
-        .parse()
-        .ok()
-}
 
 /// What an `alphaprop_*` number starts from when the key is unset or first switched on (DECISIONS AG28).
 pub(crate) fn alpha_default(key: &str) -> i64 {
