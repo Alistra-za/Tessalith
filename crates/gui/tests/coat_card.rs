@@ -272,6 +272,24 @@ fn fuzz_starts_from_its_default_colour_and_weight() {
     assert_eq!(stored(&h, "fuzz.color"), None);
 }
 
+/// Note SS1: a colour typed as whole numbers reads as written and is saved back as typed.
+#[test]
+fn a_whole_number_colour_saves_back_as_typed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(
+        d.path(),
+        &[("fuzz_on", json!(true)), ("fuzz.color", json!([1, 1, 1]))],
+    );
+    m.save().unwrap();
+    let root = m.root.clone().unwrap();
+    let mut again = AppModel::new(sdc_gui::settings::GuiSettings::default(), None, session());
+    again.open_folder(root);
+    assert!(again.wait_idle(std::time::Duration::from_secs(60)));
+    let h = panel(again);
+    assert_eq!(stored(&h, "fuzz.color"), Some(json!([1, 1, 1])));
+    assert!(hex_box(&h, "#FFFFFF"));
+}
+
 /// AG133: a float colour is saved as floats and reads back the same.
 #[test]
 fn a_float_colour_round_trips_through_save_and_reopen() {

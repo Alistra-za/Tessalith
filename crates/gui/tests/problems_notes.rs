@@ -5690,7 +5690,7 @@ fn check_more_unhides_own_kind(mut m: AppModel, id: &str, other_id: &str) {
         !is_hidden(own, &hidden) && is_hidden(other, &hidden),
         "only the selected card's kind should be shown, hidden: {hidden:?}"
     );
-    // The link opens an ordinary filter. Clear it to see both cards' row visibility together.
+    // The link opens the set's filter. Clear it to see both cards' row visibility together.
     h.state_mut().open_problems(None);
     h.run();
     h.get_by_label(own.shown().as_ref());
