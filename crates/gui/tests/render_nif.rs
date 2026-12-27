@@ -1008,7 +1008,10 @@ fn a_pose_moves_the_bones_of_a_mesh() {
     let names: Vec<String> = rows.iter().map(name).collect();
     let want = ["0", "1", "2", "9"].map(|t| format!("door_front_open_{t}.png"));
     assert_eq!(names, want);
-    assert!(noted(&rows[0], &["2 s", "2 frames", "2 tracks", "2 bones"]));
+    assert!(noted(
+        &rows[0],
+        &["2.000 s", "2 frames", "2 tracks", "2 bones"]
+    ));
     // The place at rest, drawn by the camera of the whole clip: its size alone differs.
     let green = [&still[0], &rows[0]].map(|p| share(&p.out, GREEN));
     assert!(green[0] > 100 && green[1] > 100, "{green:?}");

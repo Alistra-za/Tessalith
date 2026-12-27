@@ -410,3 +410,100 @@ fn real_files_are_read() {
     }
     println!("{} files in {:?}", all.len(), start.elapsed());
 }
+
+/// Havok's own code read the same clips: `SDC_HAVOK` has a folder for each with `clip.hkx`, `skel.hkx` and `clip.kf`,
+/// which `hkxc convert -v win32` and `hkxcmd exportkf` made of them.
+#[test]
+#[ignore = "needs SDC_HAVOK"]
+fn real_clips_are_as_havok_has_them() {
+    use nif::keys::{read_transform, read_transform_interp, Rotation};
+    let dir = std::env::var_os("SDC_HAVOK").unwrap();
+    for d in std::fs::read_dir(dir).unwrap() {
+        let d = d.unwrap().path();
+        let read = |n: &str| std::fs::read(d.join(n)).unwrap();
+        let (c, s) = (
+            clip(&read("clip.hkx")).unwrap(),
+            skeleton(&read("skel.hkx")).unwrap(),
+        );
+        let mut kf = read("clip.kf");
+        // It says user version 11, which only the number tells from Skyrim's 12.
+        let user = kf.iter().position(|b| *b == b'\n').unwrap() + 6;
+        assert_eq!(kf[user], 11);
+        kf[user] = 12;
+        let h = nif::header::Header::parse(&kf).unwrap();
+        let seq = nif::ctrl::read_sequence(&h, &kf, 0).unwrap();
+        // Translation, turn, scale.
+        let mut worst = [
+            (0.0f32, String::new()),
+            (0.0, String::new()),
+            (0.0, String::new()),
+        ];
+        let (mut keys, mut bones) = (0, 0);
+        for block in &seq.blocks {
+            let name = std::str::from_utf8(block.node.as_deref().unwrap()).unwrap();
+            let track = (0..c.tracks).find(|t| s.bones[c.bone_of(*t)].name == name);
+            let track = track.unwrap_or_else(|| panic!("{name}"));
+            let own = |t: f32| c.locals(t)[track];
+            let i = read_transform_interp(&h, &kf, block.interp as usize).unwrap();
+            let mut tell = |k: usize, off: f32, t: f32| {
+                keys += 1;
+                if !(off <= worst[k].0) {
+                    worst[k] = (off, format!("{name} at {t}"));
+                }
+            };
+            let far = |a: [f32; 3], b: [f32; 3]| {
+                a.iter()
+                    .zip(b)
+                    .map(|(a, b)| (a - b).powi(2))
+                    .sum::<f32>()
+                    .sqrt()
+            };
+            // How far the numbers are apart, or those of the same turn the other way round: half the angle between them.
+            let turned = |[w, x, y, z]: [f32; 4], l: Local| {
+                let long = l.rotation.iter().map(|v| v * v).sum::<f32>().sqrt();
+                let off = |sign: f32| {
+                    let q = [x, y, z, w].into_iter().zip(l.rotation);
+                    q.map(|(a, b)| (a - sign * b / long).powi(2))
+                        .sum::<f32>()
+                        .sqrt()
+                };
+                off(1.0).min(off(-1.0))
+            };
+            bones += 1;
+            let k = usize::try_from(i.data).ok();
+            let k = k.map(|data| read_transform(&h, &kf, data).unwrap());
+            let turns = match k.as_ref().map(|k| &k.rotation) {
+                Some(Rotation::Quat(g)) => &g.keys[..],
+                None | Some(Rotation::None) => &[],
+                r => panic!("{r:?}"),
+            };
+            // The interpolator has the rest pose; it counts where there are no keys.
+            let still = own(0.0);
+            let moves = k.as_ref().is_some_and(|k| !k.translation.keys.is_empty());
+            if !moves && i.translation[0] > -1e30 {
+                tell(0, far(i.translation, still.translation), -1.0);
+            }
+            if turns.is_empty() && i.rotation[0] > -1e30 {
+                tell(1, turned(i.rotation, still), -1.0);
+            }
+            for k in turns {
+                tell(1, turned(k.value, own(k.time)), k.time);
+            }
+            let Some(k) = k else { continue };
+            for k in &k.translation.keys {
+                tell(0, far(k.value, own(k.time).translation), k.time);
+            }
+            // A .kf has one number for the three.
+            for k in &k.scale.keys {
+                let own = own(k.time).scale;
+                tell(2, (k.value - own.iter().sum::<f32>() / 3.0).abs(), k.time);
+            }
+        }
+        let from = String::from_utf8(read("from.txt")).unwrap();
+        println!(
+            "{from}: {} frames, {bones} bones, {keys} keys: {worst:?}",
+            c.frames
+        );
+        assert!(keys > 400 && worst.iter().all(|w| w.0 < 1e-4), "{from}");
+    }
+}

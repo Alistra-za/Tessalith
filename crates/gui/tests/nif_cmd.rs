@@ -247,6 +247,31 @@ fn info_shows_extra_data_animations_and_clips() {
     assert!(shaders.iter().any(|s| !s.controllers.is_empty()));
 }
 
+/// Note KZ: the project file that moves a thing. No field to set: `set` and the editor don't know it.
+#[test]
+fn info_shows_the_behaviour_file() {
+    let d = tempfile::tempdir().unwrap();
+    let with = |path: Option<&str>, size: usize| {
+        let mut n = Nif::new(100);
+        let (root, name) = (n.string("Lever"), n.string("BGED"));
+        let path = path.map_or(-1, |p| n.string(p));
+        n.block("NiNode", scenes::node(root, &[1], &[]));
+        let mut w = W::default().i32(name).i32(path).u8(0).0;
+        w.truncate(size);
+        n.block("BSBehaviorGraphExtraData", w);
+        n.roots = vec![0];
+        let file = put(d.path(), "lever.nif", &n.bytes());
+        match run(info, &[&file], false).1.remove(0) {
+            Row::Info(i) => i.extra[0].value.clone(),
+            r => panic!("{r:?}"),
+        }
+    };
+    let path = "GenericBehaviors\\Lever.hkx";
+    assert_eq!(with(Some(path), 9).as_deref(), Some(path));
+    assert_eq!(with(None, 9), None);
+    assert_eq!(with(Some(path), 6), None);
+}
+
 #[test]
 fn check_exits_4_on_an_error_and_0_on_a_warning() {
     let d = tempfile::tempdir().unwrap();

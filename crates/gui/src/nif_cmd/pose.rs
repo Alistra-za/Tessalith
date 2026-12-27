@@ -104,7 +104,7 @@ impl Posed {
             ));
         }
         let mut told = format!(
-            "posed by {}: {} s, {} frames, {tracks} tracks for the {bones} bones of {}",
+            "posed by {}: {:.3} s, {} frames, {tracks} tracks for the {bones} bones of {}",
             file_name(&own),
             p.clip.duration,
             p.clip.frames,
