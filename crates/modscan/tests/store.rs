@@ -921,6 +921,45 @@ fn matching_reads_the_raw_slot_string() {
 }
 
 #[test]
+fn matching_reads_the_raw_slot_1_string() {
+    // The different slot 0 makes a wrong-column bug visible.
+    let other = r"textures\other.dds";
+    let (_d, s) = small_store(&[
+        (
+            "a_reb",
+            vec![(1, false, vec![other, r"Data\Textures\Rock_n.DDS"])],
+        ),
+        (
+            "b_plain",
+            vec![(1, false, vec![other, r"textures\rock_n.dds"])],
+        ),
+    ]);
+    let contains = |slot| {
+        q(
+            &s,
+            TexKey::Contains {
+                slot,
+                frag: "data/textures/rock".into(),
+            },
+        )
+    };
+    // Only the raw string holds `data/`.
+    assert_eq!(contains(1), [hit("a_reb", 1)]);
+    assert!(contains(0).is_empty());
+    let suffix = TexKey::Suffix {
+        slot: 1,
+        stem: "rock".into(),
+    };
+    assert_eq!(q(&s, suffix), [hit("a_reb", 1), hit("b_plain", 1)]);
+    // Exact compares the raw string, so the canonical path alone is not enough.
+    let exact = TexKey::Exact {
+        slot: 1,
+        path: r"textures\rock_n.dds".into(),
+    };
+    assert_eq!(q(&s, exact), [hit("b_plain", 1)]);
+}
+
+#[test]
 fn limit_zero_is_empty() {
     let (_d, s, _) = query_store();
     let key = TexKey::Suffix {
