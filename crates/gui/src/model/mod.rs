@@ -2724,7 +2724,7 @@ impl AppModel {
         let mut sent = self.mesh_alpha.clone();
         // Notes PV, RO: nor a verdict on a file whose entry the recorder leaves alone, or one it shares with another file.
         if let Some(p) = self.project.as_ref().filter(|_| !sent.is_empty()) {
-            let safe = shared_alpha::subtype_write_guard(self, shared_alpha::Tables::of(p));
+            let safe = shared_alpha::verdict_write_guard(self, shared_alpha::Tables::of(p));
             for i in self.items.iter().filter(|i| !safe(&i.key)) {
                 // As a diffuse, whatever its type is now: the key must not come and go with what it decides.
                 let key = i.job.as_ref().and_then(|j| {

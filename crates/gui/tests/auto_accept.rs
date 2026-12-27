@@ -670,18 +670,27 @@ fn a_mesh_alpha_verdict_is_not_written_for_two_textures() {
     both_alphas(&m);
 }
 
-/// An edit gives one of the two an entry of its own. Catches an alpha, or a type, that is recorded there and put into the
-/// shared entry of the state that Undo brings back.
+/// An edit gives one of the two an entry of its own, where a type that nobody else gives it is recorded, and no alpha.
+/// Catches a record put into the shared entry of a state that Undo brings back, a verdict that the edit turns on, and a
+/// Redo that gives another text.
 #[test]
 fn undo_of_a_private_edit_leaves_the_entry_of_two_textures_alone() {
     let mut failed = vec![];
-    for shared in ["subtype = \"diffuse\"", "mips.levels = 2"] {
+    for (shared, typed) in [
+        ("subtype = \"diffuse\"", ""),
+        ("mips.levels = 2", "subtype = \"diffuse\"\n"),
+    ] {
         let d = tempfile::tempdir().unwrap();
         let (mut m, toml) = one_entry_for_two(d.path(), shared);
         let first = both_alphas(&m);
         m.set_field("a/wall.png", "mips.levels", json!(3));
         assert!(m.wait_idle(WAIT));
-        let edited = format!("{toml}\n[files.\"a/wall.png\"]\nmips.levels = 3\n");
+        let table = "[files.\"a/wall.png\"]\n";
+        let own = match typed {
+            "" => toml.clone(),
+            _ => format!("{toml}\n{table}{typed}"),
+        };
+        let edited = format!("{toml}\n{table}mips.levels = 3\n{typed}");
         let mut check = |m: &AppModel, what: &str, want: &str| {
             if text(m) != want || both_alphas(m) != first {
                 failed.push(format!("{shared}, {what}: {}", text(m)));
@@ -689,7 +698,7 @@ fn undo_of_a_private_edit_leaves_the_entry_of_two_textures_alone() {
         };
         check(&m, "the edit", &edited);
         undo_redo_undo_reload(&mut m, |m, what| {
-            check(m, what, if what == "Redo" { &edited } else { &toml })
+            check(m, what, if what == "Redo" { &edited } else { &own })
         });
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

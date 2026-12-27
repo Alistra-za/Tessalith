@@ -376,7 +376,7 @@ impl AppModel {
         // Built only once an output qualifies: a project with no `auto` edge pays nothing per plan.
         let tables = std::cell::LazyCell::new(|| super::shared_alpha::Tables::of(doc));
         let safe =
-            std::cell::LazyCell::new(|| super::shared_alpha::subtype_write_guard(self, &*tables));
+            std::cell::LazyCell::new(|| super::shared_alpha::verdict_write_guard(self, &*tables));
         self.items
             .iter()
             .filter(|i| {
@@ -417,6 +417,8 @@ impl AppModel {
         let tables = std::cell::LazyCell::new(|| super::shared_alpha::Tables::of(doc));
         let safe =
             std::cell::LazyCell::new(|| super::shared_alpha::subtype_write_guard(self, &*tables));
+        let verdict =
+            std::cell::LazyCell::new(|| super::shared_alpha::verdict_write_guard(self, &*tables));
 
         if !retype.is_empty() {
             let shaders = self.shaders_by_member();
@@ -533,10 +535,16 @@ impl AppModel {
                 // Note NR9: `auto` written into `[files]` is the user's re-arm, so the verdict replaces it.
                 let rearm = f == EDGE_FIELD && held.is_some();
                 if f == EDGE_FIELD {
-                    if !edge_write_allowed(held.as_ref(), || safe(&i.key)) {
+                    if !edge_write_allowed(held.as_ref(), || verdict(&i.key)) {
                         continue;
                     }
-                } else if held.is_some() || !safe(&i.key) {
+                } else if held.is_some()
+                    || !(if f == "subtype" {
+                        safe(&i.key)
+                    } else {
+                        verdict(&i.key)
+                    })
+                {
                     continue;
                 }
                 if f == "subtype" {
@@ -562,7 +570,7 @@ impl AppModel {
                 writes.push(doc.auto_write(&i.key, f, v, held.filter(|_| rearm)));
             }
         }
-        drop((safe, spared));
+        drop((safe, verdict, spared));
         // Note FI3: after a re-encode step still on top, the recording joins it (`set_reencode`).
         let mut join = self
             .reencode_follow

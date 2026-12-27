@@ -2509,3 +2509,19 @@ fn a_shader_pick_keeps_a_fixed_roughness_at_each_step() {
     let list = (m.project.as_ref().unwrap()).file_value(&rough, "helper.fills");
     assert_eq!(list, Some(json!(["rmaos.r"])));
 }
+
+/// Note RO1: a file with a table of its own beside a shared one gets its type recorded there, or `sdc convert` doesn't
+/// know a type that the app alone decides. Catches a recorder that writes nothing for it, and one that writes the shared
+/// table.
+#[test]
+fn a_type_is_recorded_in_a_textures_own_table_beside_a_shared_one() {
+    let d = tempfile::tempdir().unwrap();
+    let shared = "[files.\"pbr/stone\"]\nmips.levels = 3\n";
+    let own = "[files.\"pbr/stone.png\"]\nmips.filter = \"box\"\n";
+    let m = stones(d.path(), &format!("{shared}{own}"));
+    let doc = m.project.as_ref().unwrap();
+    let fields = doc.entry_fields("pbr/stone.png");
+    assert!(fields.contains_key("subtype"), "{}", text(&m));
+    let next = format!("{shared}[files.\"pbr/stone.png\"]");
+    assert!(text(&m).contains(&next), "{}", text(&m));
+}
