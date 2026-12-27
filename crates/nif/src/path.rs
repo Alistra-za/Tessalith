@@ -97,7 +97,12 @@ pub fn canon_mesh(rel: &str) -> String {
 /// A plugin model path (`MODL`…, relative to `meshes\`) in canonical form: lower case, `/`, starting `meshes/`. An
 /// absolute or `data\`-prefixed path is cut back to its last `meshes` component (esp scanner spec §2.1).
 pub fn canon_model(raw: &[u8]) -> String {
-    let s = slashes_lower(&lossy(raw));
+    canon_model_str(&lossy(raw))
+}
+
+/// [`canon_model`] for a path that is text already.
+pub fn canon_model_str(path: &str) -> String {
+    let s = slashes_lower(path);
     if s.is_empty() || s.starts_with("meshes/") {
         return s;
     }
