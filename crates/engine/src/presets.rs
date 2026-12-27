@@ -159,6 +159,10 @@ pub struct RuleMatch {
     /// profile is layered, so a rule that names sub-types here never decides a sub-type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtypes: Vec<Subtype>,
+    /// `glob` reads the path in the game only, never the input-relative one. Set for the built-in base's rules, so a
+    /// mod folder named `Sky` above `textures` takes no mips away (Note SD1).
+    #[serde(skip)]
+    pub game_path_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1159,7 +1163,12 @@ impl PresetRegistry {
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
         let id = raw.get("id").and_then(toml::Value::as_str);
         let is_root = source == Source::Builtin && id == Some(BASE_ID);
-        let p = PresetFile::checked(raw.clone(), source.label(), is_root)?;
+        let mut p = PresetFile::checked(raw.clone(), source.label(), is_root)?;
+        if is_root {
+            for r in &mut p.rules {
+                r.matcher.game_path_only = true;
+            }
+        }
         self.insert(p, raw, source)
     }
 

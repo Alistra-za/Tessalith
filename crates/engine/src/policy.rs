@@ -155,6 +155,11 @@ pub fn takes_green(st: Subtype) -> bool {
 /// input-relative path. A glob without '/' also matches the file name alone, so `file:*.png` and
 /// `file:wood01.png` work in any folder.
 pub(crate) fn glob_match_input(glob: &str, input: &InputFile) -> bool {
+    glob_match_paths(glob, input, false)
+}
+
+/// [`glob_match_input`]; `game_path_only` matches the path in the game alone (Note SD1).
+fn glob_match_paths(glob: &str, input: &InputFile, game_path_only: bool) -> bool {
     // The cache's hasher counts its hashes under test-hooks (`visits::CountingHasher`): one per map operation.
     #[cfg(feature = "test-hooks")]
     type GlobHasher = std::hash::BuildHasherDefault<crate::visits::CountingHasher>;
@@ -205,7 +210,9 @@ pub(crate) fn glob_match_input(glob: &str, input: &InputFile) -> bool {
         let name = rel.rsplit('/').next().unwrap_or_default();
         let test = |m: &Option<globset::GlobMatcher>| {
             m.as_ref().is_some_and(|m| {
-                m.is_match(game) || m.is_match(rel) || (!glob.contains('/') && m.is_match(name))
+                m.is_match(game)
+                    || !game_path_only
+                        && (m.is_match(rel) || (!glob.contains('/') && m.is_match(name)))
             })
         };
         GLOBS.with_borrow_mut(|c| {
@@ -246,7 +253,9 @@ pub fn rule_matches(
     st: Option<Subtype>,
     alpha: Option<AlphaContent>,
 ) -> bool {
-    m.glob.as_deref().is_none_or(|g| glob_match(g, f))
+    m.glob
+        .as_deref()
+        .is_none_or(|g| glob_match_paths(g, f.input, m.game_path_only))
         && m.suffix
             .as_deref()
             .is_none_or(|s| f.suffix.unwrap_or("").eq_ignore_ascii_case(s))
