@@ -604,6 +604,8 @@ pub enum Dialog {
     /// [`Self::ExternalChange`] of either project file while an unsaved rename is in both (Note PZ9).
     RenameConflict,
     CloseUnsaved,
+    /// Note RN3: a close would drop the preset draft.
+    PresetUnsaved,
     /// Closing would lose the open NIF edit, which could not be saved (Note KO). `edit` is its `rev`.
     NifUnsaved {
         why: String,
@@ -1551,6 +1553,10 @@ pub struct AppModel {
     pub dialog: Option<Dialog>,
     /// The answer to [`Dialog::NifUnsaved`]: a close may lose this edit, as long as it is not changed.
     pub lose_nif_edit: Option<u64>,
+    /// Note RN3: the draft **Close without saving** was said for, until the next close check takes it.
+    pub(crate) preset_close_yes: Option<presets::DraftContent>,
+    /// Note RN3: the Rename or Pack form a close question covers, for the answer that keeps the window.
+    displaced: Option<Dialog>,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
@@ -2071,6 +2077,8 @@ impl AppModel {
             encoding_note: None,
             dialog: None,
             lose_nif_edit: None,
+            preset_close_yes: None,
+            displaced: None,
             marker: Default::default(),
             marker_note: None,
             pack: Default::default(),
@@ -5657,6 +5665,7 @@ impl AppModel {
     pub fn resolve_export_running(&mut self, action: AfterExport, cancel_and_continue: bool) {
         self.dialog = None;
         if !cancel_and_continue {
+            self.keep_open();
             // "Keep running" withdraws any earlier "cancel and …": the user now wants the export to finish and
             // nothing to happen after it (spec §8).
             self.after_export = None;
@@ -8670,8 +8679,12 @@ impl AppModel {
     /// Plans what `drop_edits_to_close` read once the window stays open after all (the NIF question, Note KO2). Called
     /// in each frame with no close under way.
     pub(crate) fn window_kept(&mut self) {
-        if self.dialog.is_none() && std::mem::take(&mut self.plan_if_kept) {
-            self.replan();
+        if self.dialog.is_none() {
+            // No question is left that could give the form back.
+            self.displaced = None;
+            if std::mem::take(&mut self.plan_if_kept) {
+                self.replan();
+            }
         }
     }
 
@@ -8685,6 +8698,10 @@ impl AppModel {
     fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
+        // A rename is about the documents being dropped.
+        if matches!(self.displaced, Some(Dialog::Rename(_))) {
+            self.displaced = None;
+        }
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
         // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
@@ -9087,16 +9104,50 @@ impl AppModel {
     pub fn request_close(&mut self) -> bool {
         self.closing();
         if self.export.running.is_some() {
-            self.dialog = Some(Dialog::ExportRunning(AfterExport::Close));
+            self.ask_close(Dialog::ExportRunning(AfterExport::Close));
             false
         } else if self.pack_blocks_close() {
             false
         } else if self.unsaved() {
-            self.dialog = Some(Dialog::CloseUnsaved);
+            self.ask_close(Dialog::CloseUnsaved);
             false
         } else {
             true
         }
+    }
+
+    /// Note RN3: the last close question, true when it holds the close. Not part of `request_close`: the app asks about
+    /// the NIF edit after that. `yes` is the answer taken at the start of this close check.
+    pub(crate) fn preset_holds_close(&mut self, yes: Option<presets::DraftContent>) -> bool {
+        let unsaved = self.unsaved_preset();
+        let held = unsaved.is_some() && unsaved != yes;
+        if held {
+            self.ask_close(Dialog::PresetUnsaved);
+        }
+        held
+    }
+
+    /// Raises a close question; a Rename or Pack form it covers waits for [`Self::keep_open`].
+    pub(crate) fn ask_close(&mut self, question: Dialog) {
+        if matches!(self.dialog, Some(Dialog::Rename(_) | Dialog::Pack)) {
+            self.displaced = self.dialog.take();
+        }
+        self.dialog = Some(question);
+    }
+
+    /// The answer to a close question that keeps the window.
+    pub(crate) fn keep_open(&mut self) {
+        self.dialog = self.displaced.take();
+    }
+
+    /// The answer **Close without saving** to `Dialog::PresetUnsaved`. The draft stays until the window is gone.
+    pub(crate) fn approve_preset_close(&mut self) {
+        self.dialog = None;
+        self.preset_close_yes = self.unsaved_preset();
+    }
+
+    fn unsaved_preset(&self) -> Option<presets::DraftContent> {
+        self.presets.as_ref()?.unsaved_content()
     }
 }
 

@@ -9,6 +9,9 @@ How it is kept:
 
 | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|
+| 2026-12-26 | Backlog batch FB-1 (2026-12-26) | report | Closing the window over an open dialog other than **Rename** or **Pack** loses what was typed there after **Keep open**; **Don't save** also drops an open **Rename**. | Minor, edge case | gui/src/model/mod.rs `request_close` | open |
+| 2026-12-26 | Backlog batch FB-1 (2026-12-26) | r1-last A | Closing the window over an open **Rename** or **Pack**, then **Save**, and the save fails (the file changed on disk): after **Cancel** what was typed in the form is gone. | Important, edge case | gui/src/model/mod.rs `window_kept`, ui/dialogs.rs 647 | open |
+| 2026-12-26 | Backlog batch FB-1 (2026-12-26) | r1-last B | A preset whose file holds a `nan` asks again and again after **Close without saving**: compare the draft with `same_table`. | Important, edge case | gui/src/model/mod.rs 9119, model/presets.rs `same_table` | open |
 | 2026-12-26 | Backlog batch FB-7 (2026-12-26) | r1-last 1 | **Also export** into a relative folder: when a file taken out of all sets and an explicit output share one event key, the written file is listed as a leftover (API only). Use the output that `FileDone` carries. | Important, edge case | engine/src/also/mod.rs 704 | open |
 | 2026-12-26 | Backlog batch FB-7 (2026-12-26) | r1-last 2 to 4 | `--json`, sources of a refused packed file: a shared map that can't be loaded gets no end when only the borrower is exported; a shared first source ends twice; an AO whose fill failed ends as a skip with another reason. | Minor, edge case | engine/src/api.rs 5047 to 5056 | open |
 | 2026-12-26 | Backlog batch 14 (2026-12-26) | Q146 step 3 | Review builds its Undecided list and looks up two flags for each undecided texture every frame: keep them per plan (needs `model/mod.rs`). | Minor, normal use | gui/src/ui/review.rs | open |

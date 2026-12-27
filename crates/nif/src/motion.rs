@@ -186,7 +186,7 @@ fn euler(x: f32, y: f32, z: f32) -> Turn {
 }
 
 /// Of `w x y z`; None without a length.
-fn matrix(q: [f32; 4]) -> Option<Turn> {
+pub(crate) fn matrix(q: [f32; 4]) -> Option<Turn> {
     let long = q.iter().map(|v| v * v).sum::<f32>().sqrt();
     let [w, x, y, z] = q.map(|v| v / long);
     (long > 1e-6 && long.is_finite()).then_some([
