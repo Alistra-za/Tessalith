@@ -528,9 +528,18 @@ pub struct Finishing {
     pub refused: Vec<NotWrittenRow>,
     pub files: Vec<FileOutcome>,
     pub omissions: Vec<Omission>,
+    /// Note SJ: the export's folder guard, which every writer that takes this asks first.
+    pub guard: Option<engine::api::FolderGuard>,
 }
 
 impl Finishing {
+    /// Why the export may not write `path`.
+    // shortcut: resolves the folder on the caller's thread, the window's for the finishers and the NIF export, as their
+    // writes run there; move both to a worker when a network export folder stalls the window.
+    pub(super) fn refuses(&self, path: &Path) -> Option<String> {
+        self.guard.as_ref()?.ask(path.parent()?).err()
+    }
+
     /// Whether the file holds this export's bytes now; `done` gets its path then (FS-C61).
     pub(super) fn add(&mut self, file: FileOutcome, done: &mut Vec<PathBuf>) -> bool {
         let ok = !file.state.is_failure();
@@ -550,6 +559,8 @@ fn one_file(a: &Path, b: &Path) -> bool {
 #[derive(Default)]
 pub struct ExportModel {
     pub running: Option<CancelToken>,
+    /// Note SJ: the guard of this export's request, for the files written after its run.
+    pub(super) guard: Option<engine::api::FolderGuard>,
     /// In first-seen order, one per job key.
     pub rows: Vec<Row>,
     /// The stream without its per-mip `Progress` events, for JSON Lines export.

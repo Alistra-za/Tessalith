@@ -226,7 +226,10 @@ fn draw(ui: &mut egui::Ui, m: &mut MeshesModel) {
         .min(TREE_MAX_SHARE * avail)
         .max(TREE_MIN);
     let panel = super::panel_ids::left(ui, "meshes-tree").size_range(TREE_MIN..=max);
-    super::chosen_width_panel(ui, "meshes-tree", TREE_DEFAULT, panel, |ui| tree(ui, m));
+    let mut pick = None;
+    super::chosen_width_panel(ui, "meshes-tree", TREE_DEFAULT, panel, |ui| {
+        pick = tree(ui, m)
+    });
     if m.edit.is_some() {
         // The 3D view keeps at least EDIT_CENTRE_MIN; when the window is too small the panel's minimum wins.
         let max = (ui.available_width() - EDIT_CENTRE_MIN - PANEL_MARGIN_X).max(EDIT_MIN);
@@ -237,6 +240,10 @@ fn draw(ui: &mut egui::Ui, m: &mut MeshesModel) {
     } else {
         ui.skip_ahead_auto_ids(1);
     }
+    // Note HS15: after the edit panel, so a field the click ended the typing in commits to the shape it belongs to.
+    if let Some(s) = pick {
+        m.select_edit(s);
+    }
     egui::CentralPanel::default().show(ui, |ui| detail(ui, m));
     scan_dialogs(ui.ctx(), m);
 }
@@ -245,6 +252,10 @@ fn chip(ui: &mut egui::Ui, color: egui::Color32, text: &str) -> egui::Response {
     ui.label(egui::RichText::new(text).small().color(color))
 }
 
+/// The hover of In game / Source while the scan's result is not there.
+pub const SIDE_WAITS: &str = "The scan has not finished. Scan again to switch sides.";
+/// The same hover while the scan runs.
+pub const SIDE_SCANNING: &str = "The scan is running. The sides can be switched when it ends.";
 /// The disabled Scan row's name when no source is chosen.
 pub const SCAN_NEEDS_SOURCE: &str = "Scan: choose an instance first";
 /// The disabled Scan row's name when the instance's profile is empty or not listed.
@@ -656,7 +667,7 @@ fn cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) 
 
 /// Note GC (owner, supersedes GUI tweaks G9's mods tree): one flat list of meshes, Path | Mod | status chips, with
 /// one search box and the filter chips over it.
-fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
+fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) -> Option<Selection> {
     // Meshes UI T7 (rule 3.2): thin bars that stay visible without hover, for every list in this column.
     ui.spacing_mut().scroll = crate::look::thin_scroll();
     // Rule 3.6: long paths and mod names are cut, not let widen the column.
@@ -695,8 +706,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
         }
     });
     if m.shapes_col {
-        shapes_column(ui, m);
-        return;
+        return shapes_column(ui, m);
     }
     if m.poll_rows() {
         ui.ctx()
@@ -706,7 +716,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
         // A panel shrinks to what it holds.
         ui.take_available_width();
         ui.label("No scan yet.");
-        return;
+        return None;
     }
     let r = ui.add(
         egui::TextEdit::singleline(&mut m.search)
@@ -777,7 +787,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
     if m.selected_mod.is_none() && m.rows_loading() {
         ui.weak("Reading the scan…");
-        return;
+        return None;
     }
     let visible = m.visible_nifs();
     // Rule 6.2: the filters hide rows and never deselect, so say when the selected NIF is one of the hidden.
@@ -803,7 +813,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
             m.project_on &= project.is_none();
             m.set_tex_filter(None);
         }
-        return;
+        return None;
     }
     let row_h = ui.spacing().interact_size.y;
     // Rule 3.7: a few pixels short of the column, so a full row never flips the scroll bar.
@@ -888,6 +898,7 @@ fn tree(ui: &mut egui::Ui, m: &mut MeshesModel) {
     if let Some(c) = picked.filter(|_| m.store_settled()) {
         m.select_nif(c);
     }
+    None
 }
 
 /// The mod picker (Note GC): "Any mod" lists every path's winner; a mod lists its own copies. Greyed while a scan
@@ -1255,8 +1266,20 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
     let editing = m.edit.as_ref().is_some_and(|e| !e.le_mesh);
     if m.pair.is_some() || editing {
         // Note GH1: one label pair; in Edit the hovers say In game is simulated and Source is edited.
+        // Outside Edit the other side is read from the store (`set_view_source`).
+        let can = m.edit.is_some() || m.store_settled();
+        let why = if m.scanning() {
+            SIDE_SCANNING
+        } else {
+            SIDE_WAITS
+        };
         ui.horizontal_wrapped(|ui| {
-            let r = ui.selectable_label(!m.view_source, IN_GAME);
+            if !can {
+                ui.disable();
+            }
+            let r = ui
+                .selectable_label(!m.view_source, IN_GAME)
+                .on_disabled_hover_text(why);
             // Note GD7: the simulated side says what it simulates.
             let r = match editing {
                 true => r.on_hover_text(pgpsim::SIMULATED_AS),
@@ -1265,7 +1288,9 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
             if r.clicked() {
                 m.set_view_source(false);
             }
-            let r = ui.selectable_label(m.view_source, SOURCE);
+            let r = ui
+                .selectable_label(m.view_source, SOURCE)
+                .on_disabled_hover_text(why);
             let r = match editing {
                 true => r.on_hover_text(EDITED_SOURCE),
                 false => r,
@@ -1369,7 +1394,7 @@ fn quick_export_menu(ui: &mut egui::Ui, m: &mut MeshesModel) {
 
 /// The shape cards of the selected NIF, in the left column (owner, 2026-10-14). A click on a texture asks who else
 /// uses it.
-fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) {
+fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) -> Option<Selection> {
     // Meshes UI T8: the Controllers lines outside Edit come from a worker; look for its answer while one runs.
     if m.poll_card_ctrls() {
         ui.ctx()
@@ -1521,9 +1546,10 @@ fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) {
     if let Some(p) = clicked.filter(|_| m.store_settled()) {
         m.show_users(&p);
     }
+    let mut select = None;
     match (pick, m.edit.is_some()) {
         (Some((block, name)), true) => {
-            m.select_edit(Selection::Shape(block));
+            select = Some(Selection::Shape(block));
             // T2 review Minor 2: the outline and the next Edit follow this pick. T4 review Minor 5: kept in the shown
             // copy's numbering (it may be PGPatcher's): the same block and name, else the only card with that name.
             let same = m
@@ -1544,13 +1570,31 @@ fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) {
         (None, _) => {}
     }
     if let Some(s) = pick_root {
-        m.select_edit(s);
+        select = Some(s);
         // Final review Minor 2: the next Edit opens on Root too (no card picked).
         m.card_sel = None;
     }
     if open.is_some() {
         m.open_in_textures = open;
     }
+    select
+}
+
+/// L29: a close while a field of the edit is typed in. The focus goes, so this frame's field commits the text, and the
+/// close is asked for again: true holds it for now. A minimized window draws no field: the focus stays until it is back.
+pub fn ends_typing(ctx: &egui::Context, m: &MeshesModel) -> bool {
+    // Under a modal (the palette) the focused field is not the edit's, and it takes the focus back every frame.
+    let typing = m.edit.is_some()
+        && ctx.text_edit_focused()
+        && ctx.memory(|x| x.top_modal_layer().is_none());
+    if let Some(id) = ctx.memory(|x| x.focused()).filter(|_| typing) {
+        if ctx.input(|i| i.viewport().minimized) != Some(true) {
+            ctx.memory_mut(|x| x.surrender_focus(id));
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        return true;
+    }
+    false
 }
 
 /// One card to draw: (block, its scanned card, name, the block type of a title-only card).

@@ -3299,3 +3299,33 @@ fn the_3d_views_lines_are_readable_in_both_themes() {
         crate::support::readable::assert_readable(&h, 5, &format!("{theme:?}, missing"));
     }
 }
+
+/// F40: a features change after a new load draws nothing until a Render for that content arrives.
+#[test]
+fn a_new_model_is_never_drawn_with_the_old_camera() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut v = real_viewport(cache.path(), MaterialState::builtin_default());
+    run_idle(&mut v);
+    assert!(v.frame.is_some(), "premise: a camera was drawn with");
+    v.set_content(
+        Some(v3::Content::Builtin {
+            key: 2,
+            shape: Builtin::Sphere,
+            material: MaterialState::builtin_default(),
+            textures: Arc::new(HashMap::new()),
+        }),
+        false,
+    );
+    v.request_frame(64, 64); // sends the load
+    v.set_features(false);
+    let t = std::time::Instant::now();
+    while t.elapsed().as_secs() < 5 && v.frame.is_none() {
+        v.poll(); // no Render is asked for
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(v.loaded_for_test().is_some(), "premise: loaded");
+    assert!(
+        v.frame.is_none(),
+        "drawn with a camera nobody sent for this model"
+    );
+}

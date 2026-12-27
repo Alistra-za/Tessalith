@@ -159,6 +159,9 @@ pub mod xpmf {
     pub fn set_block(m: &mut AppModel, b: Option<Json>) {
         let b = b.map(|v| v.as_object().unwrap().clone());
         m.sets_doc.as_mut().unwrap().set_xpmf(ID, b);
+        // As the card's edit does: a profile changes who reads a normal (Note SG).
+        m.replan();
+        idle_long(m);
     }
 
     /// As `opened`, but the set lives under `textures/pbr/landscape/`, so the Vanilla folder's paths differ from the PBR

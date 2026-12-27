@@ -233,28 +233,7 @@ pub(super) fn publish(
 
     let mut written: Vec<(String, Op)> = Vec::new();
     let mut removed = Vec::new();
-    let prov = Record::new(
-        name,
-        targets
-            .iter()
-            .map(|t| {
-                let mut accepted: Vec<Tuple> = t.matched.iter().cloned().collect();
-                if !accepted.contains(&t.new) {
-                    accepted.push(t.new.clone());
-                }
-                FileEntry {
-                    file: t.name.clone(),
-                    accepted,
-                    pending_removal: false,
-                }
-            })
-            .chain(stale.iter().map(|s| FileEntry {
-                file: s.name.clone(),
-                accepted: s.keep.clone(),
-                pending_removal: true,
-            }))
-            .collect(),
-    );
+    let prov = super::create_provisional(name, &targets, &stale);
     let provisional = prov.to_bytes();
     write_record(
         dirs,
@@ -307,7 +286,7 @@ pub(super) fn publish(
                     }
                     // Something is at the move's destination: nothing was moved.
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        return Err(stopped(path, None, false, &written))
+                        return Err(stopped(path, None, None, &written))
                     }
                     Err(e) => return Err(failed(&path, None, &written, e)),
                 }
@@ -328,13 +307,12 @@ pub(super) fn publish(
                     (Some(aside), Some(back))
                 }
             };
-            let restored = matches!(back, Some(Ok(())));
             if collided || back.as_ref().is_some_and(is_taken) {
                 w.entry(&t.name, &written)?;
             }
             return Err(match cause {
-                None => stopped(path, kept_at, restored, &written),
-                Some(source) => failed(&path, kept_at, &written, source),
+                None => stopped(path, kept_at, back.as_ref(), &written),
+                Some(source) => failed(&path, kept_at, &written, with_back(source, back.as_ref())),
             });
         }
         hooks.at(Step::AfterInstallTarget(n), &dirs.sdc);
@@ -362,7 +340,7 @@ pub(super) fn publish(
             && match displace(&path, &aside) {
                 Ok(moved) => moved,
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    return Err(stopped(path, None, false, &written))
+                    return Err(stopped(path, None, None, &written))
                 }
                 Err(e) => return Err(failed(&path, None, &written, e)),
             };
@@ -390,16 +368,18 @@ pub(super) fn publish(
     Ok(removed)
 }
 
+/// `back` is how putting the moved-aside file back went; `None` when nothing was moved.
 fn stopped(
     path: PathBuf,
     kept_at: Option<PathBuf>,
-    restored: bool,
+    back: Option<&io::Result<()>>,
     written: &[(String, Op)],
 ) -> PackError {
     PackError::PublishStopped {
         path,
         kept_at,
-        restored,
+        restored: matches!(back, Some(Ok(()))),
+        not_back: back.and_then(|b| b.as_ref().err()).map(why_not_back),
         written: written.to_vec(),
     }
 }
@@ -415,6 +395,28 @@ fn failed(
         kept_at,
         written: written.to_vec(),
         source,
+    }
+}
+
+fn why_not_back(e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::AlreadyExists {
+        "the name is already taken".into()
+    } else {
+        e.to_string()
+    }
+}
+
+/// `cause` with why the moved-aside file did not go back, which `PublishFailed` has no place for.
+fn with_back(cause: io::Error, back: Option<&io::Result<()>>) -> io::Error {
+    match back {
+        Some(Err(e)) => io::Error::new(
+            cause.kind(),
+            format!(
+                "{cause}; the old file was not put back: {}",
+                why_not_back(e)
+            ),
+        ),
+        _ => cause,
     }
 }
 
@@ -437,8 +439,8 @@ fn undo(
     }
     let kept_at = Some(aside.to_path_buf());
     match cause {
-        None => stopped(path, kept_at, back.is_ok(), written),
-        Some(source) => failed(&path, kept_at, written, source),
+        None => stopped(path, kept_at, Some(&back), written),
+        Some(source) => failed(&path, kept_at, written, with_back(source, Some(&back))),
     }
 }
 
@@ -686,14 +688,14 @@ pub(super) fn write_record(
             // The entry itself must still be a file: a link is never read through or replaced.
             match std::fs::symlink_metadata(path) {
                 Ok(m) if super::is_link(&m) => {
-                    return Err(stopped(path.to_path_buf(), None, false, written))
+                    return Err(stopped(path.to_path_buf(), None, None, written))
                 }
                 _ => {}
             }
             match std::fs::read(path) {
                 Ok(b) if b == want => {}
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(fail(e)),
-                _ => return Err(stopped(path.to_path_buf(), None, false, written)),
+                _ => return Err(stopped(path.to_path_buf(), None, None, written)),
             }
             temp.persist(&to).map(|_| ())
         }
@@ -701,7 +703,7 @@ pub(super) fn write_record(
     match result {
         Ok(()) => Ok(()),
         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-            Err(stopped(path.to_path_buf(), None, false, written))
+            Err(stopped(path.to_path_buf(), None, None, written))
         }
         Err(e) => Err(fail(e.error)),
     }
@@ -778,14 +780,13 @@ pub(super) enum Hold {
     File {
         held: Held,
         seen: crate::archive::Seen,
-        tuple: Tuple,
     },
     InUse,
     NotAFile,
     Missing,
 }
 
-/// Opens the entry itself. The observation and hash both describe the open file.
+/// Opens the entry itself, unread. The observation describes the open file.
 pub(super) fn hold(path: &Path) -> io::Result<Hold> {
     #[cfg(not(windows))]
     match std::fs::symlink_metadata(path) {
@@ -808,14 +809,12 @@ pub(super) fn hold(path: &Path) -> io::Result<Hold> {
         len: meta.len(),
         modified: meta.modified().ok(),
     };
-    let tuple = hash_read(&file)?;
     Ok(Hold::File {
         held: Held {
             file,
             path: path.to_path_buf(),
         },
         seen,
-        tuple,
     })
 }
 
@@ -957,5 +956,42 @@ mod tests {
         let file = dir.path().join("f.bin");
         std::fs::write(&file, b"x").unwrap();
         assert!(matches!(check_held(&file, &[]), Ok(Check::Mismatch)));
+    }
+
+    /// Q184: a network path takes `\\?\UNC\`, and a verbatim one stays as it is.
+    #[test]
+    #[cfg(windows)]
+    fn the_long_form_of_a_network_path() {
+        for (from, long) in [
+            (r"\\server\share\x", r"\\?\UNC\server\share\x"),
+            (r"\\?\UNC\server\share\x", r"\\?\UNC\server\share\x"),
+            (r"C:\x", r"\\?\C:\x"),
+        ] {
+            assert_eq!(
+                long_form(Path::new(from)).unwrap().as_os_str(),
+                long,
+                "{from}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_failed_put_back_is_added_to_the_cause() {
+        let told = |back: Option<io::Result<()>>| {
+            let cause = io::Error::new(io::ErrorKind::NotFound, "cause");
+            let e = with_back(cause, back.as_ref());
+            assert_eq!(e.kind(), io::ErrorKind::NotFound);
+            e.to_string()
+        };
+        assert_eq!(told(None), "cause");
+        assert_eq!(told(Some(Ok(()))), "cause");
+        assert_eq!(
+            told(Some(Err(io::Error::other("held")))),
+            "cause; the old file was not put back: held"
+        );
+        assert_eq!(
+            told(Some(Err(io::ErrorKind::AlreadyExists.into()))),
+            "cause; the old file was not put back: the name is already taken"
+        );
     }
 }

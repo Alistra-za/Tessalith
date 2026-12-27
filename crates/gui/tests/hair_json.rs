@@ -255,6 +255,57 @@ fn a_packed_normal_added_after_review_gets_its_json() {
     check(&m, "textures/hair/y_n.dds", true, Some(PACKED));
 }
 
+/// Note SJ: a normal that another export records while this one runs, in a folder no check before the run saw. No JSON
+/// goes through a link into the target mod; through a link that leads elsewhere it is written.
+#[test]
+fn a_normal_recorded_during_the_run_gets_no_json_through_a_link_into_the_target_mod() {
+    for into_target in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), true);
+        let target = d.path().join("mods/target");
+        std::fs::create_dir_all(&target).unwrap();
+        m.set_target_mod(Some(target.clone())).unwrap();
+        m.save().unwrap();
+        let (root, to) = (m.root.clone().unwrap(), m.export_root());
+        drop(m);
+        let mut m = crate::command_check::headless(&root, Some(&to));
+        let behind = match into_target {
+            true => target.join("other"),
+            false => d.path().join("mods/sibling"),
+        };
+        std::fs::create_dir_all(&behind).unwrap();
+        let linked = behind.clone();
+        m.before_finishers = Some(Box::new(move |m| {
+            let textures = out(m, "textures");
+            let normal = std::fs::read(textures.join("hair/x_n.dds")).unwrap();
+            std::fs::write(linked.join("x_n.dds"), normal).unwrap();
+            crate::command_check::dir_link(&textures.join("other"), &linked);
+            let manifest = textures.join("_sdc/manifest.jsonl");
+            let mut lines = std::fs::read_to_string(&manifest).unwrap();
+            let theirs = lines
+                .lines()
+                .find(|l| l.contains("hair/x_n.dds"))
+                .unwrap_or_else(|| panic!("no record of the normal: {lines}"))
+                .replace("hair/x_n.dds", "other/x_n.dds");
+            lines.push_str(&theirs);
+            lines.push('\n');
+            std::fs::write(&manifest, lines).unwrap();
+        }));
+        export(&mut m);
+        let json = std::fs::read_to_string(behind.join("x_n.json")).ok();
+        match into_target {
+            true => {
+                assert_eq!(json, None, "written into the target mod: {}", notes(&m));
+                let said = m.export.notes.iter().any(|n| {
+                    n.contains("x_n.json") && n.contains("target mod") && n.contains("other")
+                });
+                assert!(said, "{}", notes(&m));
+            }
+            false => assert_eq!(json.as_deref(), Some(PACKED), "{}", notes(&m)),
+        }
+    }
+}
+
 /// The manifest append fails after the normal was replaced: what is on disk is no longer the recorded file.
 #[test]
 fn an_unrecorded_normal_changes_nothing() {
