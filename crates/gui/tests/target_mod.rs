@@ -2152,3 +2152,17 @@ fn an_output_root_in_the_target_mod_refuses_though_its_dds_folders_lead_out() {
     assert_eq!(crate::command_check::disk(&target), before, "{}", said(&m));
     assert!(said(&m).contains("target mod"), "{}", said(&m));
 }
+
+/// Note SJ: the drafts of NIF edits are no business of a texture export.
+#[test]
+fn a_dead_draft_folder_does_not_stop_a_texture_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    let old = d.path().join("old");
+    link_at(d.path(), "textures/_sdc/nif-edits", &old);
+    std::fs::remove_dir(&old).unwrap();
+    export_through(&mut m);
+    idle(&mut m);
+    assert!(m.export.error.is_none(), "{}", said(&m));
+    assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
+}

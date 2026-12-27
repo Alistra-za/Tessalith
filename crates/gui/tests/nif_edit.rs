@@ -23663,3 +23663,55 @@ fn a_meshes_link_into_the_target_mod_refuses_the_nif_export() {
         }
     }
 }
+
+/// Note SJ: the draft a NIF export saves first is asked about where it lies, however deep the link.
+#[test]
+fn a_draft_link_into_the_target_mod_refuses_the_nif_export() {
+    for review in [false, true] {
+        let (t, _d, mut h) = review_app();
+        let root = h.state().model.root.clone().unwrap();
+        let target = t.path().join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        h.state_mut()
+            .model
+            .set_target_mod(Some(target.clone()))
+            .unwrap();
+        h.run_steps(4);
+        h.state_mut().meshes.close_edit();
+        let path = draft(&root);
+        let mut old = load(&path).unwrap().unwrap();
+        old.id = None;
+        save(&path, &old).unwrap();
+        let meshes = root.join(r"_sdc\nif-edits\meshes");
+        let behind = target.join("drafts");
+        std::fs::rename(&meshes, &behind).unwrap();
+        junction(&meshes, &behind);
+        h.state_mut().meshes.open_edit();
+        h.run_steps(4);
+        let before = support::tree_hashes(&[&target]);
+        if review {
+            export_from_review(&mut h);
+        } else {
+            right_click_3d(&mut h);
+            h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)
+                .click();
+            h.run_steps(6);
+        }
+        let said: Vec<String> = h
+            .state()
+            .model
+            .messages
+            .entries()
+            .map(|e| e.text.clone())
+            .collect();
+        assert_eq!(
+            support::tree_hashes(&[&target]),
+            before,
+            "{review}: {said:?}"
+        );
+        assert!(
+            said.iter().any(|s| s.contains("target mod")),
+            "{review}: {said:?}"
+        );
+    }
+}

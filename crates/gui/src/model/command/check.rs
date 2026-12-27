@@ -141,7 +141,7 @@ pub(crate) fn folder_guard(m: &AppModel, files: Vec<PathBuf>) -> Option<FolderGu
     // Resolved at the first question, which the run asks on its worker.
     let resolved = OnceLock::new();
     let own = root.join("_sdc");
-    let records = [own.join("nif-edits"), own.clone()];
+    let records = own.clone();
     let ask = move |folder: &Path| {
         let target = resolved.get_or_init(|| {
             resolve_review_directory(&named).ok_or_else(|| {
@@ -175,9 +175,8 @@ pub(crate) fn folder_guard(m: &AppModel, files: Vec<PathBuf>) -> Option<FolderGu
     Some(FolderGuard::new(move |folder| {
         let before = first.get_or_init(|| {
             let after = files.iter().filter_map(|f| f.parent());
-            records
-                .iter()
-                .map(PathBuf::as_path)
+            [records.as_path()]
+                .into_iter()
                 .chain(after)
                 .try_for_each(&ask)
         });
