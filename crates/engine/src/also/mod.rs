@@ -690,46 +690,36 @@ fn unread_entry(u: &Unmade) -> String {
     entry.to_owned()
 }
 
-/// P4: the job keys (relative to the phase's folder, lower-cased) a phase wrote, found up to date or kept under
-/// `--on-existing skip`, copies included.
-/// It is the first sink under the phase's `Reporter`, so the keys are not yet prefixed.
+/// P4: the files (keys relative to the phase's folder, as the walk makes them) a phase wrote, found up to date or
+/// kept under `--on-existing skip`, copies included. It is the first sink under the phase's `Reporter`.
 struct Recorder {
     inner: Arc<dyn EventSink>,
     keys: Arc<Mutex<BTreeSet<String>>>,
-    /// The output root below the folder (Note HQ1), as an output key; empty for none.
-    prefix: String,
-    /// The folder as an output key: an output outside the output root has a key with its whole path.
-    folder: String,
+    folder: PathBuf,
+    /// The key of each planned job's output, by job key: only the output says where a job writes, as a relative
+    /// folder's spelling can start a job key too. An up-to-date or skip event names the job alone.
+    planned: Mutex<HashMap<String, String>>,
 }
 
 impl EventSink for Recorder {
     fn emit(&self, ev: &EngineEvent) {
-        let done = matches!(
-            ev.kind,
-            EventKind::FileDone { .. }
+        if let Some(k) = &ev.job {
+            match &ev.kind {
+                EventKind::FilePlanned { job } => {
+                    let output = output_key(&self.folder, &job.output);
+                    crate::api::lock(&self.planned).insert(k.clone(), output);
+                }
+                EventKind::FileDone { .. }
                 | EventKind::FileSkipped {
                     kind: SkipKind::UpToDate | SkipKind::OnExistingSkip,
                     ..
+                } => {
+                    if let Some(output) = crate::api::lock(&self.planned).get(k) {
+                        crate::api::lock(&self.keys).insert(output.clone());
+                    }
                 }
-        );
-        if let (true, Some(k)) = (done, &ev.job) {
-            // With a relative folder, a key relative to the output root can start with the folder's spelling. A whole
-            // path is of an output outside the output root: none when that is the folder, and never below its prefix.
-            // shortcut: a `<folder>` folder inside an output root below the folder still reads as a whole path; take
-            // the key from the event's output if that shows up.
-            let whole = (!self.prefix.is_empty())
-                .then(|| k.strip_prefix(&self.folder)?.strip_prefix('/'))
-                .flatten()
-                .filter(|rest| {
-                    let below = rest.strip_prefix(&*self.prefix);
-                    !below.is_some_and(|b| b.starts_with('/'))
-                });
-            let k = match (whole, &*self.prefix) {
-                (Some(k), _) => k.to_owned(),
-                (None, "") => k.clone(),
-                (None, p) => format!("{p}/{k}"),
-            };
-            crate::api::lock(&self.keys).insert(k);
+                _ => {}
+            }
         }
         self.inner.emit(ev);
     }
@@ -1303,24 +1293,13 @@ pub fn start_also_listed(
     refuse_plan_only(req)?;
     let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
     let dry_run = req.dry_run;
-    // Note HQ1: job keys are under each phase's output root, the walk's under the folder; this is the part between.
     let folders = folders(spec, &project_name(&req.inputs)?);
-    let key = |p: &Path| output_key(Path::new(""), p);
-    let prefix = match req.inputs.first().filter(|p| p.is_dir()) {
-        // The PBR folder's, which the other two share (they sit beside it).
-        Some(root) => key(&crate::discover::root_prefix(
-            root,
-            &folders[0],
-            &req.own_exports,
-        )),
-        None => String::new(),
-    };
     let recorder = |i: usize, inner: Arc<dyn EventSink>| -> Arc<dyn EventSink> {
         Arc::new(Recorder {
             inner,
             keys: keys[i].clone(),
-            prefix: prefix.clone(),
-            folder: key(&folders[i]),
+            folder: folders[i].clone(),
+            planned: Mutex::default(),
         })
     };
     // The PBR phase's reporter; the later phases' batch-level warnings go out under its batch.
@@ -1943,42 +1922,6 @@ mod tests {
             Ok(o) if o.status.success() => Ok(()),
             other => Err(format!("{other:?}")),
         }
-    }
-
-    /// A relative Also location: a key relative to the output root can start with the folder's own spelling. Only a
-    /// whole path, of an output outside the output root, is cut.
-    #[test]
-    fn a_relative_folder_is_cut_from_whole_paths_only() {
-        use super::*;
-        let keys = Arc::new(Mutex::new(BTreeSet::new()));
-        for (prefix, job) in [
-            ("", "textures/armor/a.dds"),
-            ("arch", "textures/armor/pbr/b.dds"),
-            ("arch", "textures/armor/arch/c.dds"),
-        ] {
-            let rec = Recorder {
-                inner: Arc::new(NullSink),
-                keys: keys.clone(),
-                prefix: prefix.into(),
-                folder: "textures/armor".into(),
-            };
-            let up_to_date = EventKind::FileSkipped {
-                kind: SkipKind::UpToDate,
-                code: None,
-                reason: String::new(),
-                not_written: None,
-            };
-            Reporter::new(Arc::new(rec), "b").emit_job(Some(job), None, None, up_to_date);
-        }
-        let got: Vec<_> = crate::api::lock(&keys).iter().cloned().collect();
-        assert_eq!(
-            got,
-            [
-                "arch/textures/armor/arch/c.dds",
-                "pbr/b.dds",
-                "textures/armor/a.dds"
-            ]
-        );
     }
 
     fn walked(folder: &Path) -> Vec<String> {
