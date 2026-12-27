@@ -1598,10 +1598,10 @@ impl Renderer {
         all.reduce(collision::both)
     }
 
-    /// [`Renderer::bounds`] of the shapes named `name` alone, or `None` when none of that name draws.
-    pub fn bounds_of(&self, name: &str) -> Option<([f32; 3], f32)> {
-        self.compute_bounds(true, |s| {
-            s.status != ShapeStatus::Hidden && &*s.name == name
+    /// [`Renderer::bounds`] of the shapes that `is` picks by number and name, or `None` when none of them draws.
+    pub fn bounds_of(&self, is: impl Fn(ShapeId, &str) -> bool) -> Option<([f32; 3], f32)> {
+        self.compute_bounds(true, |id, s| {
+            s.status != ShapeStatus::Hidden && is(id, &s.name)
         })
         .map(|b| b.0)
     }
@@ -2516,13 +2516,13 @@ impl Renderer {
         }
         // Effects don't count for the framing: a wide haze would make the model small. Alone, they are the model.
         // Hidden shapes come last: an edit can show one, and the camera needs a place for it.
-        let shown = self.compute_bounds(true, |s| s.status != ShapeStatus::Hidden);
+        let shown = self.compute_bounds(true, |_, s| s.status != ShapeStatus::Hidden);
         let effects = || {
             let all = self.effects.iter().map(|e| e.sphere);
             all.max_by(|a, b| a.1.total_cmp(&b.1))
         };
         let shown = shown.map(|b| b.0).or_else(effects);
-        self.bounds = (shown.or_else(|| self.compute_bounds(true, |_| true).map(|b| b.0)))
+        self.bounds = (shown.or_else(|| self.compute_bounds(true, |_, _| true).map(|b| b.0)))
             .or_else(|| self.collision_bounds());
         // The check needs every shape's program: with some still pending, the last landing runs it (`apply_compiled`).
         if self.any_pending() {
@@ -3232,17 +3232,17 @@ impl Renderer {
     fn compute_bounds(
         &self,
         rest: bool,
-        keep: impl Fn(&ShapeState) -> bool,
+        keep: impl Fn(ShapeId, &ShapeState) -> bool,
     ) -> Option<(([f32; 3], f32), f32)> {
         let points = self
             .shapes
-            .values()
-            .filter(|s| {
+            .iter()
+            .filter(|(_, s)| {
                 let waits = matches!(s.status, ShapeStatus::Pending { .. } | ShapeStatus::Hidden);
                 s.draw.is_some() || waits
             })
-            .filter(|s| keep(s))
-            .flat_map(|s| {
+            .filter(|(id, s)| keep(**id, s))
+            .flat_map(|(_, s)| {
                 let (world, bones) = match rest {
                     true => (&s.stand.rest, None),
                     false => (&s.stand.world, s.stand.bones()),
@@ -3254,7 +3254,7 @@ impl Renderer {
 
     /// The bounds of the shapes that draw, where they are now.
     fn moved_bounds(&self) -> Option<(([f32; 3], f32), f32)> {
-        self.compute_bounds(false, |s| {
+        self.compute_bounds(false, |_, s| {
             s.status != ShapeStatus::Hidden && !s.stand.hidden
         })
     }
@@ -3343,7 +3343,7 @@ impl Renderer {
                     .map(|(id, _)| *id)
                     .collect(),
             );
-            self.rest_bounds = self.compute_bounds(true, |s| s.status != ShapeStatus::Hidden);
+            self.rest_bounds = self.compute_bounds(true, |_, s| s.status != ShapeStatus::Hidden);
             self.scene_bounds = match self.moved {
                 true => self.moved_bounds(),
                 false => self.rest_bounds,

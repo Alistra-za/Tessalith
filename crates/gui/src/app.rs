@@ -442,8 +442,11 @@ impl SdcApp {
     }
 
     /// The close guard's checks (IL4's archive job first, then `AppModel::request_close`, then the open NIF edit, Note
-    /// KO): true when something holds the close, after raising its question or showing its report.
+    /// KO, then an unsaved preset, Note RN3): true when something holds the close, after raising its question or showing
+    /// its report.
     fn close_held(&mut self, ctx: &egui::Context) -> bool {
+        // Note RN3: taken by every check, so another guard that holds the close voids it.
+        let preset_yes = self.model.preset_close_yes.take();
         if self.archives.blocks_close() {
             crate::ui::header::set_archives_view(ctx, true);
             return true;
@@ -452,9 +455,10 @@ impl SdcApp {
             return true;
         }
         match self.meshes.may_close(self.model.lose_nif_edit) {
-            Ok(()) => false,
+            Ok(()) => self.model.preset_holds_close(preset_yes),
             Err((why, edit)) => {
-                self.model.dialog = Some(crate::model::Dialog::NifUnsaved { why, edit });
+                self.model
+                    .ask_close(crate::model::Dialog::NifUnsaved { why, edit });
                 true
             }
         }
@@ -484,6 +488,7 @@ impl SdcApp {
             Some(
                 Dialog::CloseUnsaved
                     | Dialog::NifUnsaved { .. }
+                    | Dialog::PresetUnsaved
                     | Dialog::ReloadUnsaved
                     | Dialog::OpenUnsaved(_)
                     | Dialog::ExportRunning(_)

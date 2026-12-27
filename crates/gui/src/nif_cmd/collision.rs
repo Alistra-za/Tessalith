@@ -3,8 +3,8 @@
 use super::blocks::change;
 use super::export::{is_mesh, keys};
 use super::npz::{Data, Npz, MOST};
-use super::out::{usage, WriteTo};
-use super::rows::{Done, Row, Usage};
+use super::out::usage;
+use super::rows::{CollisionRequest, Done, Row, Usage, WriteTo};
 use super::Lookup;
 use nif::blocks::{Changed, Note, Refused};
 use nif::collision::build::{
@@ -17,30 +17,7 @@ use nif::model::read_model;
 use nif::schema::material;
 use nif::text::label;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, Default)]
-pub struct CollisionRequest {
-    /// By name, or `#` and a block number; empty for the root.
-    pub node: String,
-    /// `static`, `clutter`, `weapon` or `animated`.
-    pub for_use: String,
-    /// `box`, `sphere`, `capsule` or `hull`, and what it goes around: a render shape at or below the node by its name
-    /// in an export or `#` and its block number, or `all` for one around each. Or `mesh` for the triangles themselves,
-    /// all in one body with no other shape (Note KX). Without any the collision that is there gets the values of
-    /// `for_use`.
-    pub shapes: Vec<(String, String)>,
-    /// Of a hull, at most; 32 when it isn't given.
-    pub corners: Option<usize>,
-    /// `WOOD`, or `<shape>=WOOD` for one of them.
-    pub materials: Vec<String>,
-    /// Of what physics moves; 10 when it isn't given.
-    pub mass: Option<f32>,
-    /// An npz whose `<name>_v` are the shapes instead, each at its `<name>_world` or in the space of the node.
-    pub from: Option<PathBuf>,
-    /// Take the collision away that the node has.
-    pub replace: bool,
-}
+use std::path::Path;
 
 /// What the request says, without the file.
 struct Asked<'a> {

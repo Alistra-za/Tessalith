@@ -677,6 +677,7 @@ fn policy_ctx<'a>(
         shaders: &engine::policy::NO_SHADERS,
         mesh_alpha: &engine::policy::NO_MESH_ALPHA,
         edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     }
 }
 
@@ -693,6 +694,7 @@ fn facts_parts() -> (
         has_alpha: false,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     let set = engine::group::TextureSet {
         key: "x".into(),

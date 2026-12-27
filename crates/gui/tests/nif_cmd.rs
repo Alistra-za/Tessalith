@@ -249,6 +249,32 @@ fn info_shows_extra_data_animations_and_clips() {
     assert!(shaders.iter().any(|s| !s.controllers.is_empty()));
 }
 
+/// Note KZ: the project file that moves a thing. No field to set: `set` and the editor don't know it.
+#[test]
+fn info_shows_the_behaviour_file() {
+    let d = tempfile::tempdir().unwrap();
+    let with = |path: Option<&str>, size: usize| {
+        let mut n = Nif::new(100);
+        let (root, name) = (n.string("Lever"), n.string("BGED"));
+        let path = path.map_or(-1, |p| n.string(p));
+        n.block("NiNode", scenes::node(root, &[1], &[]));
+        let mut w = W::default().i32(name).i32(path).u8(0).0;
+        w.truncate(size);
+        n.block("BSBehaviorGraphExtraData", w);
+        n.roots = vec![0];
+        let file = put(d.path(), "lever.nif", &n.bytes());
+        match run(info, &[&file], false).1.remove(0) {
+            Row::Info(i) => i.extra[0].value.clone(),
+            r => panic!("{r:?}"),
+        }
+    };
+    let path = "GenericBehaviors\\Lever.hkx";
+    assert_eq!(with(Some(path), 9).as_deref(), Some(path));
+    assert_eq!(with(None, 9), None);
+    // What follows the block is not its path.
+    assert_eq!(with(Some(path), 4), None);
+}
+
 #[test]
 fn check_exits_4_on_an_error_and_0_on_a_warning() {
     let d = tempfile::tempdir().unwrap();
@@ -584,11 +610,51 @@ fn both_shapes_of_one_name_change_and_no_other() {
     let b = std::fs::read(out.join("a.nif")).unwrap();
     let gloss = [0, 1, 2].map(|s| value(&b, s, "glossiness").unwrap());
     assert_eq!(gloss, ["5", "80", "5"]);
+    // A number means one of them, and what has no name.
+    req.overwrite = true;
+    req.shapes = vec!["#2".into()];
+    assert_eq!(run_set(&req).0.exit_code, 0);
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    let gloss = [0, 1, 2].map(|s| value(&b, s, "glossiness").unwrap());
+    assert_eq!(gloss, ["80", "80", "5"]);
+    // Block 3 is a shader.
+    for none in ["#3", "#", "2", ""] {
+        req.shapes = vec![none.into()];
+        assert_eq!(run_set(&req).0.exit_code, 1, "{none}");
+    }
+    // The numbers of another file mean other shapes.
+    put(d.path(), "in\\b.nif", &n.bytes());
+    for (shapes, nodes) in [(vec!["#2".into()], vec![]), (vec![], vec!["#0".into()])] {
+        let two = SetRequest {
+            inputs: vec![d.path().join("in")],
+            shapes,
+            nodes,
+            ..req.clone()
+        };
+        let why = set(&two, &CancelToken::default(), &mut |r| panic!("{r:?}")).unwrap_err();
+        assert!(why.text.contains("is for one file"), "{}", why.text);
+    }
     // The name is exact.
     req.shapes = vec!["a".into()];
     let (done, rows) = run_set(&req);
     assert_eq!((done.exit_code, done.failed), (1, 1));
     assert!(matches!(&rows[0], Row::Failed { why, .. } if why.contains("a")));
+}
+
+#[test]
+fn a_node_without_a_name_has_a_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = builder::Nif::new(100);
+    n.block("NiNode", scenes::node(-1, &[], &[1]));
+    n.block("NiNode", scenes::node(-1, &[], &[]));
+    let p = put(d.path(), "in\\a.nif", &n.bytes());
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["scale=2"]);
+    req.nodes = vec!["#1".into()];
+    assert_eq!(run_set(&req).0.exit_code, 0);
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    let scale = [0, 1].map(|s| value(&b, s, "scale").unwrap());
+    assert_eq!(scale, ["1", "2"]);
 }
 
 #[test]

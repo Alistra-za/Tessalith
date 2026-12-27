@@ -27,6 +27,7 @@ const RGBA8: SourceInfo = SourceInfo {
     has_alpha: true,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 const RGB8: SourceInfo = SourceInfo {
     bit_depth: 8,
@@ -34,6 +35,7 @@ const RGB8: SourceInfo = SourceInfo {
     has_alpha: false,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 
 #[test]
@@ -57,6 +59,7 @@ fn explicit_set_decides_subtype_and_beats_presets() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let img = Rgba32F::new(4, 4, [0.5, 0.5, 1.0, 0.5]);
     let a = analyse(&img, &RGBA8);
@@ -126,6 +129,7 @@ fn suggestions_decide_only_when_high_and_accepted() {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         let d = decide_subtype(&ctx, &facts);
         assert_eq!((d.subtype, d.decided), (Subtype::Rmaos, decided));
@@ -144,6 +148,7 @@ fn suggestions_decide_only_when_high_and_accepted() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let (p, prov) = layered_profile(&ctx, &facts, Subtype::Rmaos).unwrap();
     assert_eq!(
@@ -173,6 +178,7 @@ fn rules_and_project_config_layer_in_order() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let img = Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
     let a = analyse(&img, &RGB8);
@@ -253,6 +259,7 @@ fn set_scopes_rank_above_command_line_order() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let d = decide_subtype(&ctx, &facts);
     assert_eq!((d.subtype, d.decided), (Subtype::Normal, true));
@@ -286,6 +293,7 @@ const RGB32F: SourceInfo = SourceInfo {
     has_alpha: false,
     is_float: true,
     stored_half: false,
+    reread: false,
 };
 
 /// Resolves `game` as `st` under cs / cs-quality and returns the profile's `color.content` with its provenance.
@@ -312,6 +320,7 @@ fn content_of(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let img = Rgba32F::new(4, 4, [4.0, 2.0, 0.5, 1.0]);
     let a = analyse(&img, info);
@@ -420,6 +429,7 @@ fn every_matching_rule_of_a_source_layers_in_file_order() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let img = Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
     let a = analyse(&img, &RGB8);
@@ -469,6 +479,7 @@ fn two_channel_dds_normal_turns_on_reconstruct_z() {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         let mut a = analyse(&Rgba32F::new(4, 4, [0.5, 0.5, 0.0, 1.0]), &RGB8);
         a.dds_dxgi = dxgi;
@@ -537,6 +548,7 @@ fn helper_selectors_read_the_highest_ranked_override_of_each_field() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let sel = |game: &str| helper_requested(&ctx, &input(game));
     let fills = |s| FillTarget::parse(s).unwrap();
@@ -592,6 +604,7 @@ fn config_layers_apply_defaults_then_subtype_table_per_source() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let img = Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
     let a = analyse(&img, &RGB8);
@@ -677,6 +690,7 @@ fn a_file_glob_matches_the_game_path_the_relative_path_or_the_name() {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         }
     }
     let file = |rel: &str, game: &str| InputFile {
@@ -747,6 +761,7 @@ fn a_rule_with_an_uncompilable_glob_matches_nothing() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let img = Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
     let a = analyse(&img, &RGB8);
@@ -815,6 +830,7 @@ fn helper_selectors_take_the_files_entry_below_the_command_line() {
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let at = |name: &str| {
         let mut f = input(&format!("textures/a/{name}"));
@@ -866,6 +882,7 @@ fn an_inherited_default_and_the_tag_of_a_kept_format_are_not_dropped() {
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         let source = input("textures/pbr/arm/steel.png");
         let set = TextureSet {

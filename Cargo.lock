@@ -3611,6 +3611,7 @@ dependencies = [
  "schemars",
  "serde",
  "thiserror 2.0.21",
+ "tiff",
 ]
 
 [[package]]

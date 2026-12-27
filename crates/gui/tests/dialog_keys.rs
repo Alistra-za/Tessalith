@@ -314,6 +314,7 @@ fn esc_closes_the_dialogs_that_use_the_shared_modal() {
             why: "why".into(),
             edit: 1,
         },
+        Dialog::PresetUnsaved,
         Dialog::ReloadUnsaved,
         Dialog::RenameConflict,
         Dialog::ConfirmResetAll(vec![]),
@@ -959,6 +960,18 @@ fn every_other_dialogs_enter() {
     );
     assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(120)));
     // (OverwriteJson is gone: Review asks before the export, Note FC5.)
+    // PresetUnsaved: Enter keeps the window and the draft.
+    let mut m = opened(d.path());
+    m.presets_model()
+        .new_preset(engine::config::Target::Vanilla);
+    m.dialog = Some(Dialog::PresetUnsaved);
+    let mut h = harness(m);
+    press_enter(&mut h);
+    assert!(h.state().dialog.is_none(), "PresetUnsaved: closed");
+    assert!(
+        h.state_mut().presets_model().dirty(),
+        "PresetUnsaved: Enter kept the draft"
+    );
     // Error: Enter is OK.
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());

@@ -904,6 +904,60 @@ fn a_press_dragged_off_a_live_row_commits_nothing() {
     assert!(h.state().0.input_name_of("landscape/rocks/small").is_none());
 }
 
+/// Note RN2: egui counts no click for a press that moved more than 6 pt, so a row released that way is not picked.
+#[test]
+fn a_moved_press_released_on_a_live_row_commits_nothing() {
+    let mut wrong = vec![];
+    for last in [Key::Enter, Key::Escape] {
+        let (_d, mut h) = harness();
+        let steps = h.state().0.history.undo.len();
+        let old = free(&h);
+        focus(&mut h);
+        clear_and_type(&mut h, "rocks");
+        let p = h.get_by_label(SMALL).rect().center();
+        for (at, pressed) in [(p, true), (p + egui::vec2(10.0, 0.0), false)] {
+            h.input_mut().events.push(egui::Event::PointerMoved(at));
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.run();
+        }
+        h.run();
+        assert_eq!(h.state().0.history.undo.len(), steps, "nothing committed");
+        assert_eq!(free(&h), format!("{DIR}rocks"));
+        key(&mut h, last, Modifiers::NONE);
+        if last == Key::Escape {
+            // The first Esc closes the list, the second reverts (AO4).
+            key(&mut h, last, Modifiers::NONE);
+        }
+        settle(&mut h);
+        // Enter commits the typed name in one step; Esc keeps the old one.
+        let made = h.state().0.history.undo.len() - steps;
+        let named = h.state().0.input_name_of("landscape/rocks");
+        let right = match last {
+            Key::Enter => made == 1 && named == Some(format!("{DIR}rocks")),
+            _ => made == 0 && named.is_none() && free(&h) == old,
+        };
+        if !right {
+            wrong.push(format!(
+                "{last:?}: {made} steps, {named:?}, box {}",
+                free(&h)
+            ));
+        }
+        // The key reached the box: it let go.
+        let by_box = by()
+            .role(Role::TextInput)
+            .label(sdc_gui::ui::input_name::HINT);
+        if h.get(by_box).accesskit_node().is_focused() {
+            wrong.push(format!("{last:?}: the box kept its focus"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Note BH1: the set's name shows once, as the input name box; no heading repeats it beside the box.
 #[test]
 fn the_set_header_shows_the_name_only_in_the_box() {

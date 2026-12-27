@@ -72,8 +72,9 @@ pub(super) fn pull_groups(views: &mut Vec<SetView>, groups: &[SetGroup]) {
 
 /// The on-screen order after set `id` moves to position `to` (counted in the list without it), or `None` when
 /// nothing would visibly move. The first member of a group takes its block along (`block`, in view order); any other
-/// set moves alone. A set put inside another group's block lands before the block when it came from below (`to` is
-/// above its place) and after it when it came from above.
+/// set moves alone, and a group's later member only inside its block (Note RN): a target outside it is `None`. A set
+/// put inside another group's block lands before the block when it came from below (`to` is above its place) and after
+/// it when it came from above.
 pub(super) fn moved_order(
     before: &[String],
     groups: &[SetGroup],
@@ -94,6 +95,26 @@ pub(super) fn moved_order(
     ids.retain(|i| !block.iter().any(|b| same_id(b, i)));
     let mut at = to.min(ids.len());
     let (own, up) = (group_of(&block[0]), to < from);
+    // Outside its own block, pulling the group together again would move the whole group or put the set back. `groups`
+    // is in view order and a block stands together, so it starts as many places up as members come before the set.
+    if let Some(g) = own.filter(|_| block.len() == 1) {
+        let claimed: HashSet<String> = groups[..g]
+            .iter()
+            .flat_map(|g| &g.sets)
+            .map(|s| fold_id(s))
+            .collect();
+        let mine: Vec<&String> = groups[g]
+            .sets
+            .iter()
+            .filter(|s| !claimed.contains(&fold_id(s)))
+            .collect();
+        if let Some(k) = mine.iter().position(|s| same_id(s, id)) {
+            let top = from.saturating_sub(k);
+            if mine.len() > 1 && !(top..top + mine.len()).contains(&at) {
+                return None;
+            }
+        }
+    }
     if let (Some(l), Some(r)) = (ids.get(at.wrapping_sub(1)), ids.get(at)) {
         let (gl, gr) = (group_of(l), group_of(r));
         if gl.is_some() && gl == gr && gl != own {
@@ -370,5 +391,29 @@ impl AppModel {
                 )
             },
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A move inside or outside a block compares no member with no outsider.
+    #[test]
+    fn finding_a_later_members_block_folds_no_id_per_outsider_and_member() {
+        let before: Vec<String> = (0..200).map(|i| format!("s{i:03}")).collect();
+        let group = |sets: &[String]| SetGroup {
+            sets: sets.to_vec(),
+            ..SetGroup::default()
+        };
+        let groups = [group(&before[100..])];
+        let folds = engine::sets::id_folds();
+        assert_eq!(moved_order(&before, &groups, "s101", 0), None);
+        let folds = engine::sets::id_folds() - folds;
+        assert!(folds < 2000, "{folds} folds for 200 sets");
+        // A set two groups name belongs to the first, so it is no part of the second group's block.
+        let shared = [before[0].clone(), before[5].clone(), before[6].clone()];
+        let groups = [group(&before[..2]), group(&shared)];
+        assert_eq!(moved_order(&before, &groups, "s006", 4), None);
     }
 }

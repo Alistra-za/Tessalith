@@ -4,6 +4,7 @@
 //! no colour-space conversion happens here, the sRGB decode is done later in preprocess.
 //! Embedded ICC profiles are detected and ignored (DECISIONS S8).
 use crate::image::{Rgba32F, SourceInfo};
+use image::metadata::Orientation;
 use image::ImageDecoder;
 use std::path::{Path, PathBuf};
 
@@ -132,10 +133,34 @@ pub fn decoded_header(path: &Path) -> Option<(u32, u32, u8)> {
         .with_guessed_format()
         .ok()?;
     lift_limits(&mut reader);
-    let decoder = reader.into_decoder().ok()?;
-    let (w, h) = decoder.dimensions();
+    let format = reader.format();
+    let mut decoder = reader.into_decoder().ok()?;
+    let (_, (w, h)) = oriented(format, &mut decoder);
     // A hostile header must not overflow a caller's size product; the load refuses a file this large anyway (review M1).
     (w.max(h) <= MAX_DIM).then(|| (w, h, decoder.color_type().bytes_per_pixel()))
+}
+
+/// The orientation tag of a JPEG or TIFF, all eight values, and the size the picture has once turned by it (Note SD2).
+/// Every size and pixel read goes by the turned picture. Other formats are read as stored.
+fn oriented(
+    format: Option<image::ImageFormat>,
+    decoder: &mut impl ImageDecoder,
+) -> (Orientation, (u32, u32)) {
+    use image::ImageFormat::{Jpeg, Tiff};
+    let o = match format {
+        // A tag that can't be read is none: the pixels still load.
+        Some(Jpeg | Tiff) => decoder.orientation().unwrap_or(Orientation::NoTransforms),
+        _ => Orientation::NoTransforms,
+    };
+    let (w, h) = decoder.dimensions();
+    let quarter = matches!(
+        o,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    );
+    (o, if quarter { (h, w) } else { (w, h) })
 }
 
 /// Decode with the `image` decoder `reader` picked, MAX_DIM-checked from its header first.
@@ -152,9 +177,10 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         path: path.to_path_buf(),
         msg: e.to_string(),
     };
-    let exr = reader.format() == Some(image::ImageFormat::OpenExr);
+    let format = reader.format();
+    let exr = format == Some(image::ImageFormat::OpenExr);
     lift_limits(&mut reader);
-    let decoder = reader.into_decoder().map_err(err)?;
+    let mut decoder = reader.into_decoder().map_err(err)?;
     // Checked on the decoder chosen by content (the one that allocates), not one chosen by extension.
     let (w, h) = decoder.dimensions();
     if w.max(h) > MAX_DIM {
@@ -163,15 +189,18 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
             dim: w.max(h),
         });
     }
-    let img = image::DynamicImage::from_decoder(decoder).map_err(err)?;
+    let (orientation, _) = oriented(format, &mut decoder);
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(err)?;
+    img.apply_orientation(orientation);
     let ct = img.color();
     let channels = ct.channel_count();
-    let info = SourceInfo {
+    let mut info = SourceInfo {
         bit_depth: (ct.bits_per_pixel() / u16::from(channels)) as u8,
         channels,
         has_alpha: ct.has_alpha(),
         is_float: matches!(ct, image::ColorType::Rgb32F | image::ColorType::Rgba32F),
         stored_half: false,
+        reread: orientation != Orientation::NoTransforms,
     };
     let (width, height) = (img.width(), img.height());
     // `into_rgba32f` drops the decoded image; the f32 buffer becomes the `[f32; 4]` Vec without a second copy (same
@@ -222,11 +251,67 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         }
         None
     };
+    if format == Some(image::ImageFormat::Tiff) && info.has_alpha && associated_alpha(path)? {
+        let max = (!info.is_float).then(|| ((1u32 << info.bit_depth) - 1) as f32);
+        info.reread |= unassociate(&mut px, max);
+    }
     let meta = SourceMeta {
         exr_stored,
         ..SourceMeta::default()
     };
     Ok((Rgba32F { width, height, px }, info, meta))
+}
+
+/// Whether a TIFF marks its alpha as associated (ExtraSamples 1): the colour is stored multiplied by it. `image` does
+/// not say, so a TIFF with alpha has its first directory read once more. Only an absent tag is "no": a failed read
+/// fails the load, or premultiplied colour would be written and recorded as current.
+fn associated_alpha(path: &Path) -> Result<bool, LoadError> {
+    let extra = || -> Result<Option<Vec<u16>>, tiff::TiffError> {
+        let file = std::io::BufReader::new(std::fs::File::open(path)?);
+        tiff::decoder::Decoder::new(file)?.find_tag_unsigned_vec(tiff::tags::Tag::ExtraSamples)
+    };
+    let extra = extra().map_err(|e| LoadError::Decode {
+        path: path.to_path_buf(),
+        msg: format!("could not read the ExtraSamples tag: {e}"),
+    })?;
+    Ok(extra.is_some_and(|e| e.first() == Some(&1)))
+}
+
+/// Associated alpha to straight alpha (Note SD3): RGB / A where A > 0, and A = 0 keeps the stored RGB. `max` is the
+/// highest code of an integer file, `None` for floats, which are divided as they are. True when a texel has an alpha
+/// between 0 and 1, the only ones a division changes.
+fn unassociate(px: &mut [[f32; 4]], max: Option<f32>) -> bool {
+    let mut soft = false;
+    for p in px {
+        let a = p[3];
+        if a > 0.0 && a != 1.0 {
+            soft = true;
+            for c in &mut p[..3] {
+                *c = match max {
+                    None => *c / a,
+                    Some(max) => code_ratio((*c * max).round(), (a * max).round()),
+                };
+            }
+        }
+    }
+    soft
+}
+
+/// `c / a` of two sample codes (whole numbers up to 65535): the nearest `f32`, moved by one where its 8-bit code
+/// would not be the exact ratio's, halves up. At most 1: a straight integer sample has nothing above white.
+#[doc(hidden)]
+pub fn code_ratio(c: f32, a: f32) -> f32 {
+    if c >= a {
+        return 1.0;
+    }
+    let near = c / a;
+    let exact = (510 * c as u32 + a as u32) / (2 * a as u32);
+    // `engine::analyse::code8`, which the quantiser writes with.
+    match ((near * 255.0).round() as u32).cmp(&exact) {
+        std::cmp::Ordering::Less => near.next_up(),
+        std::cmp::Ordering::Equal => near,
+        std::cmp::Ordering::Greater => near.next_down(),
+    }
 }
 
 /// Width and height of `path` from its header alone, MAX_DIM-checked: a `.dds` from its DDS header, anything else
@@ -250,7 +335,9 @@ pub fn image_size(path: &Path) -> Result<(u32, u32), LoadError> {
             .and_then(image::ImageReader::with_guessed_format)
             .map_err(|e| bad(e.to_string()))?;
         lift_limits(&mut reader);
-        reader.into_dimensions().map_err(|e| bad(e.to_string()))?
+        let format = reader.format();
+        let mut decoder = reader.into_decoder().map_err(|e| bad(e.to_string()))?;
+        oriented(format, &mut decoder).1
     };
     if w.max(h) > MAX_DIM {
         return Err(LoadError::TooLarge {
@@ -325,6 +412,7 @@ fn dds_source_info(f: crate::dds::DdsPixelFormat) -> SourceInfo {
         is_float,
         // P4 (Note NC3): half floats a texture stored. RGBA32F is taken as linear light, as a float image is.
         stored_half: matches!(f, Bc6hUf16 | Bc6hSf16 | Rgba16f),
+        reread: false,
     }
 }
 
@@ -474,5 +562,24 @@ mod tests {
         let img = image::ImageBuffer::from_pixel(2, 2, image::Rgb([2.0f32, 0.5, 0.25]));
         image::DynamicImage::ImageRgb32F(img).save(&rgb.0).unwrap();
         assert_eq!(load_image_meta(&rgb.0).unwrap().2.exr_stored, None);
+    }
+
+    /// The pixels decode, then the second read for ExtraSamples fails: the path the reader came from is gone. Treating
+    /// that as "not associated" would write the premultiplied colour and record it as current.
+    #[test]
+    fn a_tiff_whose_tag_cannot_be_read_again_fails_the_load() {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([100, 90, 80, 128]))
+            .write_to(&mut bytes, image::ImageFormat::Tiff)
+            .unwrap();
+        bytes.set_position(0);
+        let reader = image::ImageReader::with_format(bytes, image::ImageFormat::Tiff);
+        // In a folder this run creates, so the path names nobody's file; nothing is deleted through it.
+        let dir =
+            std::env::temp_dir().join(format!("texcore-load-{}-gone-dir", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let got = decode(reader, &dir.join("gone.tif"), false, false);
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(got.is_err(), "{:?}", got.map(|g| g.0.px));
     }
 }

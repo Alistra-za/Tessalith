@@ -17,6 +17,7 @@ const RGB8: SourceInfo = SourceInfo {
     has_alpha: false,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 const RGBA8: SourceInfo = SourceInfo {
     bit_depth: 8,
@@ -24,6 +25,7 @@ const RGBA8: SourceInfo = SourceInfo {
     has_alpha: true,
     is_float: false,
     stored_half: false,
+    reread: false,
 };
 
 fn grey() -> Rgba32F {
@@ -64,6 +66,7 @@ fn resolve_img(
         shaders: &NO_SHADERS,
         mesh_alpha: &NO_MESH_ALPHA,
         edge_evidence: &NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let stem = Path::new(name)
         .file_stem()

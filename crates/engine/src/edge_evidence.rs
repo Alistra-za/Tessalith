@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Per axis: `Some(true)` the meshes wrap it, `Some(false)` they clamp it, `None` they disagree. U is across, V down.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EdgeEvidence {
     pub u_wrap: Option<bool>,
@@ -26,15 +26,14 @@ pub fn qualifies(job: &ResolvedJob) -> bool {
         && job.cube.is_none()
 }
 
-/// The scan key of an output (N2): the game path of its final output path, from the last `textures` folder in it (as
-/// `discover::game_path` reads a path with no root below it), with the `.dds` extension, folded per Note BF. Read from
-/// the output alone, so an output path the GUI chose under the export folder, or one outside the plan's output root,
-/// keys the same in the engine and in the GUI's request filter.
-// shortcut: a `textures` folder nested inside the game path keys from the inner one; read the export root if that
-// layout shows up.
-pub fn edge_key(job: &ResolvedJob) -> Option<String> {
+/// The scan key of an output (N2): the game path of its final output path, with the `.dds` extension, folded per Note
+/// BF. `discover::game_path` reads it with `export`, the export folder, as the root, so it picks the `textures` folder
+/// as discovery picks a source's: the first below the export folder, else the last one (Note SD5). The engine and the
+/// GUI's request filter both key with this.
+pub fn edge_key(job: &ResolvedJob, export: &Path) -> Option<String> {
     let name = Path::new(job.output.file_name()?);
-    let mut key = crate::discover::game_path(&job.output, name);
+    let below = job.output.strip_prefix(export).unwrap_or(name);
+    let mut key = crate::discover::game_path(&job.output, below);
     if !key.ends_with(".dds") {
         key = Path::new(&key).with_extension("dds").to_str()?.to_string();
     }
@@ -70,6 +69,39 @@ mod tests {
         }
     }
 
+    /// L222: the key is the output's path below the export folder, its `textures` folder picked as discovery picks a
+    /// source's. A rename can add a `textures` folder or take one away; for a path with a `textures` folder below the export
+    /// folder, one above it never counts.
+    #[test]
+    fn the_key_reads_the_output_below_the_export_folder() {
+        let key = |game: &str, out: &str| {
+            edge_key(
+                &job(game, out, Subtype::Diffuse, MipEdge::Auto, false),
+                Path::new("D:/textures/export"),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            key(
+                "textures/a/wall.png",
+                "D:/textures/export/Textures/mod/Textures/a/wall.dds"
+            ),
+            "textures/mod/textures/a/wall.dds"
+        );
+        assert_eq!(
+            key(
+                "textures/pbr/mod/textures/a/wall.png",
+                "D:/textures/export/textures/pbr/b/wall.dds"
+            ),
+            "textures/pbr/b/wall.dds"
+        );
+        // Outside the export folder, as a path alone: from the last one.
+        assert_eq!(
+            key("textures/a/wall.png", "E:/textures/x/textures/b/wall.dds"),
+            "textures/b/wall.dds"
+        );
+    }
+
     #[test]
     fn only_auto_non_cube_non_landscape_outputs_qualify_and_key_by_folded_game_path() {
         // The key is the output's own path (`B/wall_d`, the name the meshes reference), not the source file's.
@@ -103,7 +135,10 @@ mod tests {
         );
         assert!(qualifies(&auto));
         assert!(!qualifies(&wrap) && !qualifies(&cube) && !qualifies(&land));
-        assert_eq!(edge_key(&auto).as_deref(), Some("textures/b/wall_d.dds"));
+        assert_eq!(
+            edge_key(&auto, Path::new("out")).as_deref(),
+            Some("textures/b/wall_d.dds")
+        );
         let e = |u, v| EdgeEvidence {
             u_wrap: u,
             v_wrap: v,

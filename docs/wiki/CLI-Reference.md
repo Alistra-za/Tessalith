@@ -78,7 +78,7 @@ Point `sdc convert --recursive` at the folder. Expect files under `Not converted
 
 ## For agents and scripts
 
-For an AI agent, or anyone running `sdc` from another program. A project that was edited in the GUI, or that needs a PGPatcher JSON, goes through [`sdc export`](#sdc-export). For a folder of loose textures, work in this order:
+For an AI agent, or anyone running `sdc` from another program. A project that was edited in the GUI, or that needs a PGPatcher JSON, goes through [`sdc export`](#sdc-export); meshes go through [`sdc nif`](#sdc-nif). For a folder of loose textures, work in this order:
 
 1. **Look.** `sdc inspect <folder> --recursive --accept-suggestions high` prints a summary and writes nothing. Give it the mod folder, not single files: a texture's type depends on the other maps of its set.
 2. **Decide.** Write what the summary asks for into `sdc.toml` in that folder:
@@ -234,10 +234,11 @@ Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Wo
 | [`png`](#sdc-png) | Write the picture in a DDS as a PNG (EXR for HDR), to check it by eye. |
 | [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
 | [`bsa`](#sdc-bsa) | List the files of a Skyrim SE BSA, extract them, or create archives from a folder. |
+| [`nif`](#sdc-nif) | Read, check, change, convert and draw meshes. |
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` and `export` print their summary on stderr and `inspect` prints one on stdout; with `--verbose` they print a line per file there instead. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr. With `--json`, stdout carries only JSON.
+- `convert` and `export` print their summary on stderr and `inspect` prints one on stdout; with `--verbose` they print a line per file there instead. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr; `nif` prints what it read, wrote or refused on stdout, and the count of files on stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -839,11 +840,11 @@ Fills the texels outside a mask with colour pulled in from the texels inside it,
 | `--out <dir>` | Where the images go. Default: a `dilated` folder beside each input. |
 | `--overwrite` | Replace an existing image, but never an input of the run or the `--mask` file. Otherwise it is kept and reported. |
 
-The mask for `rock_n.png` is `rock_matid.png` (or `.tga`, `.tif`, `.tiff`), then `rock_uvmask.png`, then the same two for the full name `rock_n`. `rock` is the name without its texture suffix, the way Tessalith groups a set. An input with no mask is skipped and says so; a mask of another size than its image is an error for that input. In a `_uvmask` image only 255 counts as inside (127 and 191 are padding, and padding is what gets filled). In any other mask, a texel with red, green or blue above 0 is inside.
+The mask for `rock_n.png` is `rock_matid.png` (or `.tga`, `.tif`, `.tiff`), then `rock_uvmask.png`, then the same two for the full name `rock_n`. `rock` is the name without its texture suffix, the way Tessalith groups a set. An input with no mask is skipped and says so; a mask of another size than its image is an error for that input. An output that is there is said first: without `--overwrite` such an input is listed as kept, and neither it nor its mask is read. In a `_uvmask` image only 255 counts as inside (127 and 191 are padding, and padding is what gets filled). In any other mask, a texel with red, green or blue above 0 is inside.
 
 How the fill treats the map depends on the suffix, as Tessalith reads it, unless you pass `--kind`. Colour maps are filled in linear light, and so is a name with no suffix Tessalith knows (`rock`, `rock_x`). Normal maps with three or four channels are filled as stored and the filled texels renormalised to unit length. Everything else is filled as stored. The output line says which fill each file got. Alpha is always filled as data. <!-- D:IB9,NS21 -->
 
-Files named `*_matid.*` or `*_uvmask.*`, and any file in a folder named `dilated` below the file, folder or glob you name, are never inputs; a `dilated` folder above what you name doesn't count. Inputs are 8- and 16-bit PNG, TGA and TIFF files; other files a pattern matches are ignored, and a pattern that matches no image is named on stderr: exit 2 if none of the patterns match, exit 1 (the others still run) if only some do. A 32-bit float TIFF is refused. Two inputs that would write the same output file (`rock.png` and `rock.tga`, or one name from two folders with `--out`) are not both written: the first is, and the later ones are refused by name, even with `--overwrite`. An output that would replace any input of the run, or the `--mask` file, is refused the same way. If a folder of the run can't be read, no file that is already there is replaced, even with `--overwrite`: fix the access and run again. <!-- D:RX3 --> The output is a PNG with the same name, bit depth and channels (grey, grey and alpha, RGB, RGBA), so `rock_n.png` stays `rock_n.png` and Tessalith still reads its suffix. Each written file prints one line: its path, the kind, the mask and the number of texels filled.
+Files named `*_matid.*` or `*_uvmask.*`, and any file in a folder named `dilated` below the file, folder or glob you name, are never inputs; a `dilated` folder above what you name doesn't count. Inputs are 8- and 16-bit PNG, TGA and TIFF files; other files a pattern matches are ignored, and a pattern that matches no image is named on stderr: exit 2 if none of the patterns match, exit 1 (the others still run) if only some do. A 32-bit float TIFF is refused. Two inputs that would write the same output file (`rock.png` and `rock.tga`, or one name from two folders with `--out`) are not both written: the first is, and the later ones are refused by name, even with `--overwrite`. An output that would replace any input of the run, or a mask of the run (the `--mask` file or one found beside an input), is refused the same way. If a folder of the run can't be read, no file that is already there is replaced, even with `--overwrite`: fix the access and run again. <!-- D:RX3 --> The output is a PNG with the same name, bit depth and channels (grey, grey and alpha, RGB, RGBA), so `rock_n.png` stays `rock_n.png` and Tessalith still reads its suffix. Each written file prints one line: its path, the kind, the mask and the number of texels filled.
 
 ```powershell
 sdc dilate textures\rock_n.png
@@ -1018,6 +1019,203 @@ sdc bsa create export\MyMod --out release --exclude *.psd --exclude source\** --
 ```
 
 Exit codes: 0 written (even with a file left loose that Create could not store, which warns on stderr); 1 cancelled, or publishing stopped part way (the message lists what was already written and what was kept aside; run the same create again); 2 nothing to pack (the message lists every loose file and why), a file in an archive's way, or another refusal before anything was published; 3 a read, write or compress error, and a second Ctrl+C.
+
+## sdc nif
+
+```text
+sdc nif <command> <FILE>... [-o <folder>] [--data <folder>...] [--mo2 <instance> [--profile <name>]] [--json]
+```
+
+Reads, checks, changes, converts and draws Skyrim SE meshes, for authors who script their mesh work and for agents. `tessalith.exe` does the work without a window, so it must be in the folder of `sdc.exe`, from the same release. <!-- D:OA -->
+
+Start with a look at a mesh, then change it:
+
+```powershell
+sdc nif info meshes\clutter\bucket02a.nif
+sdc nif set meshes\clutter\bucket02a.nif glossiness=30 flag.Double_Sided=on -o C:\Work\out
+sdc nif render C:\Work\out\bucket02a.nif --mo2 C:\MO2 -o C:\Work\pictures
+```
+
+Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes around one with a space: `"shader_type=Environment Map"`.
+
+| Command | What it does |
+|---|---|
+| `info` | Shapes, shaders, flags, texture slots, nodes, extra data, clips. |
+| `check` | What is wrong with a mesh, each with its fix. It doesn't look for the textures. |
+| `diff <old> <new>` | The blocks and fields in which two meshes differ. |
+| `dump` | Every field of every block, collision and animation included. `--block 5` shows one block, `--full` long lists whole. |
+| `render` | [Pictures](#draw-a-mesh) of a mesh, as the 3D view shows it. |
+| `set` | [Changes values](#change-values), [vertex colours](#edit-vertex-colours-in-python) or [clips](#make-a-door-that-opens). |
+| `export` | The shapes as arrays in an `.npz`, for Python. |
+| `clips` | The animations of nodes as text (`.clips.json`). |
+| `copy`, `remove` | Copy a shape, node or extra data into another mesh with all it uses, or delete one. |
+| `new`, `node`, `order` | Start an empty mesh, add a node, put the children of a node in order. |
+| `collision` | [Makes collision](#add-collision) from the shapes. |
+| `convert` | [Makes SE meshes](#convert-le-meshes) from LE ones. |
+
+`sdc nif <command> --help` lists the options of each.
+
+### Name the meshes
+
+- **A file or a folder.** Add `--recursive` for the folders below it. `diff`, `dump`, `copy`, `remove`, `node`, `order` and `collision` take single files. <!-- D:KS5 -->
+- **A mesh in an archive:** `Mod.bsa\meshes\clutter\cup.nif`, or `Mod.bsa\meshes\clutter\*.nif` for all of a folder. You don't have to extract it. <!-- D:KS1 -->
+- **A mesh of your load order:** `meshes\clutter\cup.nif` with `--mo2 <instance>`. It is the copy the game would load, archives included. `--data <folder>` looks in a folder like the game's Data folder instead, at loose files only. <!-- D:KS2 -->
+- **A shape or node inside a mesh:** by its name, or by `#` and its number in `info`. Put quotes around that one, `"#5"`: PowerShell takes a bare `#` for a comment. A number is for one mesh, so `set` refuses it for several.
+
+### Where the files go
+
+- **The input files stay as they are.** The new ones go below `-o`, laid out like the input, so the output folder can't be the input folder. <!-- D:KB5 -->
+- **A file that is there already is kept and listed.** Add `--overwrite` to replace it. <!-- D:KB6 -->
+- **A change that adds an error to the mesh writes nothing** and shows the error. `--allow-errors` writes it all the same. <!-- D:KB4 -->
+- **`--dry-run` writes nothing** and shows what would change.
+- **A mesh from your load order or from an archive keeps its game path:** `meshes\clutter\cup.nif` goes to `out\meshes\clutter\cup.nif`.
+
+### Change values
+
+```powershell
+sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubemaps\chrome_e.dds -o C:\Work\out
+```
+
+- **Without `--shape` and `--node` every shape is changed.** Give either one more than once to name several. A mesh that lacks one of them is listed as failed. <!-- D:KB2 -->
+- **Slots count from 1:** `slot1` is the diffuse, `slot2` the normal map, `slot5` the cubemap, `slot6` its mask.
+- **`name=` renames** one shape or node, also where the file's own clips and palettes name it. <!-- D:KD6 -->
+- **For a field that `info` doesn't show,** find its path with `dump` and set it on one block of one file: `sdc nif set a.nif --block 5 "Rigid Body Info.Mass=4" -o out`. <!-- D:KD7 -->
+
+### Edit vertex colours in Python
+
+1. `sdc nif export cup.nif -o work` writes `work\cup.npz`.
+2. Change the colours of a shape, here one named `Cup`:
+
+   ```python
+   import numpy as np
+   z = dict(np.load("work/cup.npz"))
+   z["Cup_c"][:, 3] = 1.0   # columns: red, green, blue, alpha
+   np.savez("work/cup-new.npz", **z)
+   ```
+
+3. `sdc nif set cup.nif --npz work\cup-new.npz -o out` writes the mesh.
+
+A shape without vertex colours has no `_c`. To give it some, add an array of ones, `np.ones((len(z["Cup_v"]), 4))`, and change that.
+
+Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose vertices are unchanged. Move vertices, UVs and weights in a 3D editor. <!-- D:KR5 -->
+
+The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place, and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes. <!-- D:KR2 -->
+
+### Draw a mesh
+
+```powershell
+sdc nif render body.nif cuirass.nif --together --view front --view back --mo2 C:\MO2 -o pictures
+```
+
+- **The light is a studio with soft boxes,** so metal has something to reflect. `--hdri <file.hdr>` takes your own. <!-- D:KJ1 -->
+- **Give `--mo2` or `--data` for the textures.** Without them only the folders above the mesh, or its archive, are searched. <!-- D:KJ6 -->
+- **Exit 1 means that the picture isn't what the game shows,** for example because a texture is missing. The picture is there, and its row says why. `--allow-missing` makes a missing texture a note. <!-- D:KJ5 -->
+- **A door in motion:** `--clip Open --at 0,0.5,1` makes a picture for each second you name.
+- **Collision:** `--collision over` draws it over the model, `only` in place of it. Blue stands still, orange follows its node, green is moved by physics, purple is a trigger. <!-- D:KW3 -->
+
+To see clipping, put a skinned mesh in the pose of an animation: <!-- D:KZ1 -->
+
+```powershell
+sdc nif render cuirass.nif --mo2 C:\MO2 --pose meshes\actors\character\animations\sneakmtidle.hkx --skeleton "meshes\actors\character\character assets\skeleton.hkx" --at 0,1 -o pictures
+```
+
+Take the skeleton of the creature the animation was made for: an animation holds numbers of bones, not their names. A note tells when the two name different skeletons. <!-- D:KZ2,KZ4 -->
+
+### Make a door that opens
+
+This makes a door from a mesh that has none of the moving parts. Its shape is called `Door01:7`, and its hinge is where the mesh has its zero point.
+
+If the mesh has collision already, delete that first, or it stays in the doorway when the door opens. `sdc nif dump door.nif` shows the number of its `bhkCollisionObject`, here 6: `sdc nif remove door.nif --block 6 -o step0`. Take `step0\door.nif` in step 1.
+
+1. Add a node as the hinge, with the door in it. `--at` is its place, and the door itself doesn't move:
+
+   ```powershell
+   sdc nif node door.nif --name Hinge --at 0,0,0 --holds "Door01:7" -o step1
+   ```
+
+2. Write the two clips as `door.clips.json`. Times are seconds, turns are degrees:
+
+   ```json
+   {"format": "tessalith-clips-1", "clips": [
+     {"name": "Open", "stop": 1, "text_keys": [[0, "Sound: DRSWoodSingleLight01Open"]],
+      "tracks": [{"node": "Hinge", "rotation": {"z": {"type": "linear", "keys": [{"t": 0, "v": 0}, {"t": 1, "v": -90}]}}}]},
+     {"name": "Close", "stop": 1, "text_keys": [[0, "Sound: DRSWoodSingleLight01Close"]],
+      "tracks": [{"node": "Hinge", "rotation": {"z": {"type": "linear", "keys": [{"t": 0, "v": -90}, {"t": 1, "v": 0}]}}}]}]}
+   ```
+
+3. Put them in: `sdc nif set step1\door.nif --clips door.clips.json -o step2`
+4. Add collision that follows the hinge:
+
+   ```powershell
+   sdc nif collision step2\door.nif --node Hinge --use animated --box all --material WOOD -o step3
+   ```
+
+5. Look at it: `sdc nif render step3\door.nif --mo2 C:\MO2 --clip Open --at 0,1 --collision over -o pictures`. The orange box turns with the door.
+
+Notice: a DOOR or CONT record plays clips named exactly `Open` and `Close`. 246 of the game's 309 doors work this way, without any `.hkx`.
+
+To change the clips of a mesh that has some, write them out with `sdc nif clips`, edit the text and give it back to `set --clips`. What you leave out stays as it is. `"remove": true` takes a clip or a track out. <!-- D:KV2 -->
+
+### Move an activator from a script
+
+An activator usually needs a behaviour file, and the game has eight that fit any mesh. Name the clips of your mesh as the behaviour expects them and add a `BSBehaviorGraphExtraData` with its path: copy that block with `sdc nif copy` from a mesh that has it. `info` shows its number and the path. I read these from the game's files, and none is tried in the game yet.
+
+| Behaviour | Clips the mesh needs | Events a script can send |
+|---|---|---|
+| `GenericBehaviors\AutoPlay.hkx` | AutoPlay, AutoLoop, AutoFadeOut; for the one-off AutoOneOff, AutoOneOffLoop | StopEffect, Reset, AutoOneOff |
+| `GenericBehaviors\IdleTransIdleBack.hkx` | AnimIdle01, AnimTrans01, AnimIdle02, AnimTrans02 | PlayAnim02, PlayAnim01, TransitionAnim |
+| `GenericBehaviors\StagesNoLoops\StagesNoLoops.hkx` | stage1, stage2, stage3 | stage2, stage3 |
+| `GenericBehaviors\WaitPlayIdleAway\WaitPlayIdleAway.hkx` | Wait, Play, Idle, Away | Play, Away |
+| `GenericBehaviors\IdlePlayIdle.hkx` | AnimIdle, AnimPlay | PlayAnim01 |
+| `GenericBehaviors\ChooseRandomAnim3\ChooseRandomAnim3.hkx` | anim1, anim2, anim3 | none |
+| `Magic\BeginLoopEnd.hkx` | mBegin, mLoop, mEnd | StopEffect, RestartEffect |
+| `Magic\IdleOnLoad.hkx` | mIdle | none |
+
+### Add collision
+
+```powershell
+sdc nif collision barrel.nif --use clutter --hull all --material WOOD --mass 8 -o out
+sdc nif collision house.nif --use static --mesh all --material STONE -o out
+```
+
+- **Pick the shape by what the thing does.** `--box`, `--sphere`, `--capsule` and `--hull` go around a shape and work for everything. `--mesh` takes the triangles themselves, for walls and floors: physics can't move it. <!-- D:KW5,KX1 -->
+- **`--use`** is `static`, `clutter`, `weapon` or `animated` (a door). It sets the layer and every other value to what most of the game's meshes of that kind have.
+- **`--material` decides the sounds:** `WOOD`, `STONE`, or `Lid=WOOD` for one shape.
+- **A mesh that has collision is refused** unless you add `--replace`. <!-- D:KW6 -->
+
+### Convert LE meshes
+
+```powershell
+sdc nif convert C:\Work\OldMod\meshes --recursive -o C:\Work\NewMod\meshes
+```
+
+- **Meshes that are for SE already are left out,** so copy those yourself. <!-- D:KY7 -->
+- **A skinned mesh that may be hair, a head, brows, eyes or a mouth is refused until you say which:** `--head-part` for those, `--no-head-part` for armour, clothes and creatures. The game needs another kind of shape for head parts, and a wrong one shows no error. <!-- D:KY4 -->
+- **Read the notes.** They name what an SE mesh can't keep and what else needs work, such as an `.hkx` for LE.
+
+### Read it from a program
+
+With `--json` each mesh or picture is one line on stdout, and the last line is the result. This is a `set` of one value:
+
+```json
+{"row":"set","path":"cup.nif","out":"out\\cup.nif","state":"written","changes":[{"block":10,"kind":"BSLightingShaderProperty","change":{"fields":[{"name":"glossiness","was":"33","now":"5"}]}}],"skipped":[],"notes":[],"findings":[]}
+{"cancelled":false,"exit_code":0,"failed":0,"files":1,"kept":0,"kind":"result","schema":1}
+```
+
+- **`row`** is the command that made it (`info`, `check`, `diff`, `set`, `export`, `clips`, `convert`), `block` for `dump`, `blocks` for the ones that change the blocks of one mesh and for `set --clips`, `picture` for `render`, or `failed`, which has a `path` and a `why`.
+- **`state`** is `"written"`, `"would_write"` or `"unchanged"`. For a file that was kept or refused it is an object with the reason: `{"kept":"..."}` or `{"refused":"..."}`.
+- **Without `--json`** the same rows are text on stdout, and the count of files is on stderr.
+- **An error that stops the command** is the [error object](#error-messages) instead.
+- **PowerShell garbles letters like ä or 門** when a script reads the output. Run `[Console]::OutputEncoding = [Text.Encoding]::UTF8` first.
+
+Ctrl+C ends a command after the mesh it is at, so one that changes a single mesh still finishes. <!-- D:OA7 -->
+
+Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled before the last one; 2 a wrong argument, and nothing was started; 3 a crash; 4 `check` found an error. <!-- D:KB8 -->
+
+### What it can't do
+
+Move vertices, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them. Doors, collision and converted meshes it makes were checked against the game's own files, not in the game itself. Try yours in the game before you release it.
+
 ## Cubemaps from the command line
 
 Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On the command line:
@@ -1123,6 +1321,8 @@ When several apply, the highest wins: 3, then 2, then 1, then 4, then 0. Intenti
 - **1** when a block or an open question stopped it before it wrote anything, when a failure left a set out of its JSON, when the hash of a JSON file wasn't recorded, or when a file or folder of the project couldn't be read;
 - **2** when there is no export folder, or `tessalith.exe` is missing or from another release;
 - **3** when `tessalith.exe` crashed or gave no answer.
+
+[`sdc nif`](#read-it-from-a-program) has its own list.
 
 A value outside its range, such as `alpha.threshold = 0`, fails only the files it reaches: `CFG-INVALID`, exit 1. A value the key can't hold at all, such as `alpha.threshold = 256`, stops the run with exit 2 in `--set`; in `sdc.toml`, the user config and a preset [it is skipped](#settings-sdc-cant-use).
 

@@ -33,6 +33,7 @@ fn info(bit_depth: u8, has_alpha: bool, is_float: bool) -> SourceInfo {
         has_alpha,
         is_float,
         stored_half: false,
+        reread: false,
     }
 }
 

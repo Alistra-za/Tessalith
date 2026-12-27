@@ -16879,40 +16879,69 @@ fn export_from_review(h: &mut AppH) {
     h.run_steps(4);
 }
 
-/// Note KO: the window's close saves the open NIF edit once more. When no save works it asks, and only
-/// "Close without saving" loses the edit.
-#[test]
-fn closing_the_window_asks_when_a_nif_edit_cannot_be_saved() {
+/// Whether the window may close: the harness draws only, so eframe's own pass is run here.
+fn closes(h: &mut AppH) -> bool {
     use egui::{ViewportCommand, ViewportEvent, ViewportId, ViewportInfo};
-    use sdc_gui::model::Dialog;
-    let (_t, d, mut h) = review_app();
-    // Whether the window may close: the harness draws only, so eframe's own pass is run here.
-    let closes = |h: &mut AppH| {
-        let events = vec![ViewportEvent::Close];
-        let info = ViewportInfo {
-            events,
-            ..Default::default()
-        };
-        let mut raw = egui::RawInput::default();
-        raw.viewports.insert(ViewportId::ROOT, info);
-        let (ctx, mut frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
-        let out = ctx.run_logic(&raw, |ctx| {
-            eframe::App::logic(h.state_mut(), ctx, &mut frame)
-        });
-        let sent = out.viewport_commands.get(&ViewportId::ROOT);
-        !sent.is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
+    let info = ViewportInfo {
+        events: vec![ViewportEvent::Close],
+        ..Default::default()
     };
-    assert!(closes(&mut h), "it is saved: nothing to ask");
-    assert_eq!(h.state().model.dialog, None);
-    // Neither the project's draft nor the autosave can be written.
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(ViewportId::ROOT, info);
+    let (ctx, mut frame) = (h.ctx.clone(), eframe::Frame::_new_kittest());
+    let out = ctx.run_logic(&raw, |ctx| {
+        eframe::App::logic(h.state_mut(), ctx, &mut frame)
+    });
+    let sent = out.viewport_commands.get(&ViewportId::ROOT);
+    !sent.is_some_and(|c| c.contains(&ViewportCommand::CancelClose))
+}
+
+/// Makes both the project's draft and the autosave unwritable; returns the draft's path.
+fn block_nif_saves(h: &AppH, app: &std::path::Path) -> std::path::PathBuf {
     let at = draft(h.state().model.root.as_deref().unwrap());
     std::fs::remove_file(&at).unwrap();
     std::fs::create_dir_all(&at).unwrap();
-    let autosaves = d.path().join("nif-edits");
+    let autosaves = app.join("nif-edits");
     if autosaves.is_dir() {
         std::fs::remove_dir_all(&autosaves).unwrap();
     }
     std::fs::write(&autosaves, b"a file where the autosave folder goes").unwrap();
+    at
+}
+
+/// Note RN3: an unsaved preset is asked about after the NIF edit, so it is not dropped for a window that stays.
+#[test]
+fn the_preset_question_comes_after_the_nif_question() {
+    use sdc_gui::model::Dialog;
+    let (_t, d, mut h) = review_app();
+    assert!(closes(&mut h), "it is saved: nothing to ask");
+    block_nif_saves(&h, d.path());
+    gloss(&mut h.state_mut().meshes, 33.5);
+    let pm = h.state_mut().model.presets_model();
+    pm.new_preset(engine::config::Target::Vanilla);
+    assert!(!closes(&mut h));
+    let asked = h.state().model.dialog.clone();
+    assert!(
+        matches!(asked, Some(Dialog::NifUnsaved { .. })),
+        "{asked:?}"
+    );
+    h.run_steps(2);
+    h.get_by_label("Close without saving").click();
+    h.run_steps(2);
+    assert!(!closes(&mut h), "now the preset holds it");
+    h.run_steps(2);
+    h.get_by_label("Preset not saved");
+}
+
+/// Note KO: the window's close saves the open NIF edit once more. When no save works it asks, and only
+/// "Close without saving" loses the edit.
+#[test]
+fn closing_the_window_asks_when_a_nif_edit_cannot_be_saved() {
+    use sdc_gui::model::Dialog;
+    let (_t, d, mut h) = review_app();
+    assert!(closes(&mut h), "it is saved: nothing to ask");
+    assert_eq!(h.state().model.dialog, None);
+    let at = block_nif_saves(&h, d.path());
     gloss(&mut h.state_mut().meshes, 33.5);
     assert!(!closes(&mut h), "the close is held");
     let asked = h.state().model.dialog.clone();

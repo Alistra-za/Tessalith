@@ -159,6 +159,10 @@ pub struct RuleMatch {
     /// profile is layered, so a rule that names sub-types here never decides a sub-type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtypes: Vec<Subtype>,
+    /// `glob` reads the path in the game only, never the input-relative one. Set for the built-in base's rules, so a
+    /// mod folder named `Sky` above `textures` takes no mips away (Note SD1).
+    #[serde(skip)]
+    pub game_path_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -913,6 +917,23 @@ pub(crate) fn embedded() -> &'static PresetRegistry {
 thread_local! {
     static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CLEANED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NO_REAL_PATHS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: a drive whose files can be read but have no path without links, for [`PresetRegistry::add_user`] on this
+/// thread.
+#[cfg(feature = "test-hooks")]
+pub fn set_no_real_paths(on: bool) {
+    NO_REAL_PATHS.with(|n| n.set(on));
+}
+
+/// The path of `file` without links, when it can be known.
+fn real_path(file: &Path) -> Option<PathBuf> {
+    #[cfg(feature = "test-hooks")]
+    if NO_REAL_PATHS.with(std::cell::Cell::get) {
+        return None;
+    }
+    std::fs::canonicalize(file).ok()
 }
 
 /// Tests: how many times this thread read a preset file, and how many times it cleaned a preset.
@@ -1159,7 +1180,12 @@ impl PresetRegistry {
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
         let id = raw.get("id").and_then(toml::Value::as_str);
         let is_root = source == Source::Builtin && id == Some(BASE_ID);
-        let p = PresetFile::checked(raw.clone(), source.label(), is_root)?;
+        let mut p = PresetFile::checked(raw.clone(), source.label(), is_root)?;
+        if is_root {
+            for r in &mut p.rules {
+                r.matcher.game_path_only = true;
+            }
+        }
         self.insert(p, raw, source)
     }
 
@@ -1281,10 +1307,14 @@ impl PresetRegistry {
         self.refused.sort_by(|a, b| a.file.cmp(&b.file));
         let (mut asks, mut failed) = (vec![], None);
         for f in files {
-            let real = std::fs::canonicalize(f).ok();
+            let real = real_path(f);
             // Given twice. The folder's own are not cleaned yet, so they ask nothing here.
             let asked = |r: &RefusedPreset| {
-                !r.asks.is_empty() && r.reading.as_ref().is_some_and(|r| r.real == real)
+                // Where no real path is known, only the same path is the same file.
+                !r.asks.is_empty()
+                    && r.reading
+                        .as_ref()
+                        .is_some_and(|r| r.real == real && (real.is_some() || r.file == *f))
             };
             if self.loaded_from(real.as_deref()).is_some() || self.refused.iter().any(asked) {
                 continue;
@@ -1829,7 +1859,7 @@ pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) ->
 
 /// The profile fields a defaults table can't set, and why (backlog T10/T11): `finish_profile` overwrites `subtype`,
 /// `target` and `category`, and the planner sets the others in memory.
-pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
+pub(crate) const PLANNER_KEYS: [(&str, &str); 7] = [
     ("subtype", "it has no effect there"),
     ("target", "it has no effect there"),
     ("category", "it has no effect there"),
@@ -1841,6 +1871,7 @@ pub(crate) const PLANNER_KEYS: [(&str, &str); 6] = [
         "edge_evidence",
         "Tessalith sets it from the scan; write mips.edge to decide an edge yourself",
     ),
+    ("source_reread", "Tessalith sets it from the source file"),
     (
         "format_requested",
         "the planner records it from the resolved format request",

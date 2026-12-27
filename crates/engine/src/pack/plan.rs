@@ -606,6 +606,7 @@ fn placeholder() -> (Analysis, SourceInfo) {
         has_alpha: true,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     (analyse(&Rgba32F::new(4, 4, [0.5; 4]), &info), info)
 }
@@ -2034,6 +2035,7 @@ overrides = { alpha = { policy = "data" } }
             shaders: &NO_SHADERS,
             mesh_alpha: &NO_MESH_ALPHA,
             edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
         };
         let first = InputFile {
             path: "textures/a/varying_roughness.png".into(),

@@ -246,6 +246,7 @@ overrides = { encoder = { bc1_search = "fast" } }
         shaders: &engine::policy::NO_SHADERS,
         mesh_alpha: &engine::policy::NO_MESH_ALPHA,
         edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     // The placeholder's own facts (`pack::plan::placeholder`).
     let info = SourceInfo {
@@ -254,6 +255,7 @@ overrides = { encoder = { bc1_search = "fast" } }
         has_alpha: true,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     let analysis = engine::analyse::analyse(&Rgba32F::new(4, 4, [0.5; 4]), &info);
     let input = InputFile {

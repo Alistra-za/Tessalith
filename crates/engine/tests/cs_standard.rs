@@ -399,6 +399,7 @@ overrides = { encoder = { effort = "fast" } }
         shaders: &engine::policy::NO_SHADERS,
         mesh_alpha: &engine::policy::NO_MESH_ALPHA,
         edge_evidence: &engine::policy::NO_EDGE_EVIDENCE,
+        export: std::path::Path::new(""),
     };
     let info = SourceInfo {
         bit_depth: 8,
@@ -406,6 +407,7 @@ overrides = { encoder = { effort = "fast" } }
         has_alpha: false,
         is_float: false,
         stored_half: false,
+        reread: false,
     };
     let analysis = engine::analyse::analyse(&Rgba32F::new(8, 8, [0.5, 0.4, 0.3, 1.0]), &info);
     let input = InputFile {
