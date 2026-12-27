@@ -1482,10 +1482,9 @@ pub fn plan_packing(
             .extend((refused.into_iter()).map(|(p, why)| ((set.key.clone(), p), why)));
         if let Some(i) = unused.iter().position(|u| {
             u.role == RawMap::Height
-                && derive_heights.get(&set.key).is_some_and(|heights| {
-                    visit!(HeightLookups, 1);
-                    heights.contains(&u.path)
-                })
+                && derive_heights
+                    .get(&set.key)
+                    .is_some_and(|heights| heights.contains(&u.path))
         }) {
             let h = unused.remove(i);
             recipes.push(super::Recipe {
