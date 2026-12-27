@@ -6,7 +6,7 @@ use super::super::pbr_export::{
 };
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
-use super::super::target_mod::{overlaps, resolve_review_directory};
+use super::super::target_mod::{overlaps_resolved, resolve_review_directory};
 use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, slot_paths, AppModel};
 use super::inventory::{Inspected, ObservedFile};
 use crate::crash_log::{discover, Recovery};
@@ -134,9 +134,18 @@ pub(super) fn may_write(target: &Path, folder: &Path) -> Result<(), String> {
 /// lies in or holds the target mod as it resolves. The first question also asks about the project's records and about
 /// the folder of each of `files`, which are written after the run, so that a link there stops the run before it writes.
 /// `None` without a target mod.
-pub(crate) fn folder_guard(m: &AppModel, files: Vec<PathBuf>) -> Option<FolderGuard> {
+pub(crate) fn folder_guard(
+    m: &AppModel,
+    files: impl FnOnce() -> Vec<PathBuf>,
+) -> Option<FolderGuard> {
     let named = m.sets_doc.as_ref()?.target_mod()?;
     let root = m.root.clone()?;
+    let files = files();
+    let written: BTreeSet<PathBuf> = files
+        .iter()
+        .filter_map(|f| f.parent())
+        .map(Path::to_path_buf)
+        .collect();
     let window = m.export_mode.is_none();
     // Resolved at the first question, which the run asks on its worker.
     let resolved = OnceLock::new();
@@ -174,7 +183,7 @@ pub(crate) fn folder_guard(m: &AppModel, files: Vec<PathBuf>) -> Option<FolderGu
     let first = OnceLock::new();
     Some(FolderGuard::new(move |folder| {
         let before = first.get_or_init(|| {
-            let after = files.iter().filter_map(|f| f.parent());
+            let after = written.iter().map(PathBuf::as_path);
             [records.as_path()]
                 .into_iter()
                 .chain(after)
@@ -187,7 +196,7 @@ pub(crate) fn folder_guard(m: &AppModel, files: Vec<PathBuf>) -> Option<FolderGu
 
 /// `p`, which resolves to `real`, is no part of the `target` mod.
 fn outside(target: Option<&Path>, p: &Path, real: &Path) -> Result<(), String> {
-    if target.is_some_and(|t| overlaps(t, real)) {
+    if target.is_some_and(|t| overlaps_resolved(t, real)) {
         return Err(format!(
             "{} is the target mod, lies in it or holds it (target_mod in [project] of sdc-project.toml). Correct \
              target_mod, or choose another folder: {WHERE}",

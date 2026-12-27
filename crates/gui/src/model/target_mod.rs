@@ -228,7 +228,13 @@ pub fn named_paths(scan: &nif::scan::NifScan) -> BTreeSet<String> {
 /// Whether two folders are the same or one holds the other. A folder that doesn't exist yet is placed under its
 /// nearest existing parent, and the comparison ignores case (Windows).
 pub fn overlaps(a: &Path, b: &Path) -> bool {
-    let (a, b) = (canon(a), canon(b));
+    overlaps_resolved(&canon(a), &canon(b))
+}
+
+/// `overlaps` of two paths that are resolved already: no look at the disk.
+pub(super) fn overlaps_resolved(a: &Path, b: &Path) -> bool {
+    let low = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    let (a, b) = (low(a), low(b));
     a.starts_with(&b) || b.starts_with(&a)
 }
 

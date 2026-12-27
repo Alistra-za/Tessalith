@@ -3973,7 +3973,7 @@ impl AppModel {
     fn overwrite_sidecar_rows(&mut self) -> Result<(), String> {
         use crate::sets_doc::SideWrite;
         // Note SJ: its own guard: the last export's holds that export's folders and its first answer.
-        let guard = command::check::folder_guard(self, vec![]).zip(self.sets_doc.as_ref());
+        let guard = command::check::folder_guard(self, Vec::new).zip(self.sets_doc.as_ref());
         let why = guard.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
         if let Some(why) = why {
             return Err(why);
@@ -5167,7 +5167,7 @@ impl AppModel {
         self.pending_xpmf = xpmf_json::prepare_for(self, true);
         self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
         self.pending_hair = hair_json::prepare(self, true);
-        req.folder_guard = command::check::folder_guard(self, self.files_after_run());
+        req.folder_guard = command::check::folder_guard(self, || self.files_after_run());
         let mut omissions = json_finish::left_out(self);
         let refused = [
             self.pending_cs.as_ref().map(|p| &p.omissions),
@@ -5265,7 +5265,10 @@ impl AppModel {
         out.extend(files(&self.pending_cm));
         out.extend(files(&self.pending_xpmf));
         out.extend(files(&self.pending_cs_skin));
-        out.extend(files(&self.pending_hair));
+        // Hair has no targets before the run.
+        if let Some(p) = &self.pending_hair {
+            out.extend(p.rows_due().map(Path::to_path_buf));
+        }
         out
     }
 
