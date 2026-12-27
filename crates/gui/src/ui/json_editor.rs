@@ -176,6 +176,9 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         ui.heading(WINDOW_TITLE);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             super::centre_tabs::controls(ui, model, crate::model::CentreTab::Json);
+            if model.target != Target::Cs {
+                return;
+            }
             let r = ui
                 .add_enabled(
                     read_only.is_none(),
