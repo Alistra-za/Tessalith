@@ -67,6 +67,9 @@ pub struct NifModel {
     pub alphas: BTreeMap<u32, AlphaModel>,
     pub texsets: BTreeMap<u32, TexSetModel>,
     pub ctrls: BTreeMap<u32, TimeCtrl>,
+    /// What the controllers that aren't in `ctrls` name as their interpolator: those of effect shaders, child nodes and
+    /// the other blocks the editor shows none of.
+    pub unshown: Vec<i32>,
     pub interps: BTreeMap<u32, Interp>,
     pub extras: BTreeMap<u32, Extra>,
     pub sequences: Vec<Sequence>,
@@ -78,6 +81,13 @@ pub struct NifModel {
 }
 
 impl NifModel {
+    /// How many controllers name interpolator `i`, shown or not: an edit of it changes all of them.
+    pub fn interp_ctrls(&self, i: i32) -> usize {
+        let shown = self.ctrls.values().filter_map(|c| c.interp);
+        let all = shown.chain(self.unshown.iter().copied());
+        all.filter(|&x| x == i).count()
+    }
+
     pub fn shape(&self, block: u32) -> Option<&ShapeModel> {
         self.shapes
             .binary_search_by_key(&block, |s| s.block)
@@ -132,6 +142,7 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
         alphas: BTreeMap::new(),
         texsets: BTreeMap::new(),
         ctrls: BTreeMap::new(),
+        unshown: vec![],
         interps: BTreeMap::new(),
         extras: BTreeMap::new(),
         sequences: vec![],
@@ -300,6 +311,19 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
         a.prop.ctrls = chain_of(a.prop.net.controller);
     }
 
+    // shortcut: a particle controller and those chained after it are not read (`ctrl::chain` stops there).
+    for i in (0..n).filter(|&i| crate::schema::is_a(h.kind(i), "NiObjectNET")) {
+        let Ok(net) = read_net(&h, b, i) else {
+            continue;
+        };
+        if net.controller >= 0 && walked.insert(net.controller) {
+            for id in ctrl::chain(&h, b, net.controller, &mut vec![]) {
+                let read = ctrl::read_ctrl(&h, b, id as usize).ok();
+                m.unshown.extend(read.and_then(|c| c.interp));
+            }
+        }
+    }
+
     // Interpolators named by controllers and sequence controlled blocks.
     let named: Vec<i32> = m
         .ctrls
@@ -311,6 +335,13 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
                 .flat_map(|s| s.blocks.iter().map(|cb| cb.interp)),
         )
         .collect();
+    // What an unshown controller names is read for its data alone: it is no problem of the editor's.
+    for &i in &m.unshown {
+        let Ok(i) = usize::try_from(i) else { continue };
+        if let Ok(x) = ctrl::read_interp(&h, b, i) {
+            m.interps.insert(i as u32, x);
+        }
+    }
     for i in named {
         let Ok(i) = usize::try_from(i) else { continue };
         if i >= n {

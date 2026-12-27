@@ -591,11 +591,7 @@ fn step(cur: &[u8], op: &Op) -> (Option<Vec<u8>>, Outcome) {
     let block = field_block(&m, block, field);
     // Ruling P9: an interpolator that several controllers reference would change all of them.
     if block != ctrl {
-        let n = m
-            .ctrls
-            .values()
-            .filter(|c| c.interp == Some(block as i32))
-            .count();
+        let n = m.interp_ctrls(block as i32);
         if n > 1 {
             return (
                 None,
