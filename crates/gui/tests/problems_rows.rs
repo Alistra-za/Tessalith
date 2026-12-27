@@ -67,6 +67,54 @@ fn an_unreadable_entry_is_a_row_with_open_folder() {
     assert_eq!(h.state().shell, vec![ShellRequest::Open(folder)]);
 }
 
+/// Each unreadable entry has its own mark: one the user accepted never hides another.
+#[test]
+fn marking_one_unreadable_entry_leaves_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    decide_all(&mut m);
+    // The model's own spelling of the root: a temp folder can have an 8.3 one.
+    let folder = m.root.clone().unwrap().join("textures").join("landscape");
+    let warn = |name: &str, why: &str| {
+        Warning::new(
+            Code::InUnreadable,
+            format!("skipped: {}: {why}", folder.join(name).display()),
+        )
+    };
+    let row = |m: &AppModel, name: &str| {
+        problems(m)
+            .iter()
+            .find(|p| p.code == Some(Code::InUnreadable) && p.text.contains(name))
+            .cloned()
+            .unwrap()
+    };
+    // Only the dead link is there when the user marks it.
+    m.unreadable = vec![warn(
+        "dead_link",
+        "The system cannot find the file specified. (os error 2)",
+    )];
+    m.invalidate_views();
+    let key = row(&m, "dead_link").mark.unwrap();
+    m.mark_intended(key.clone(), true, "row");
+    // A later plan meets a second entry; the first now fails for another reason.
+    m.unreadable = vec![
+        warn("dead_link", "Access is denied. (os error 5)"),
+        warn("locked", "Access is denied. (os error 5)"),
+    ];
+    m.invalidate_views();
+    assert!(
+        row(&m, "dead_link").intended,
+        "the marked entry stays marked"
+    );
+    let locked = row(&m, "locked");
+    assert!(!locked.intended && locked.in_worklist());
+    assert!(bottom::counts_as_ready_problem(&locked));
+    assert!(
+        key.sentence.ends_with("textures/landscape/dead_link") && !key.sentence.contains(':'),
+        "the stored mark names the entry below the project, not this PC's path: {key:?}"
+    );
+}
+
 /// CN67 (Note FM: no report any more): DERIVE-NIF-SUGGEST is an engine Info; in the GUI it is a Warning row with no
 /// fix, whose hover holds the suggested values. Other Info results of the last export stay off the list.
 #[test]

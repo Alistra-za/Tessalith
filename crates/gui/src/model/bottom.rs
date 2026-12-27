@@ -1613,7 +1613,20 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     }
     // Note FC3 (Y4): an entry of the folder the plan could not read, with its folder to open.
     for w in &m.unreadable {
+        // The row shows one fixed sentence, so the mark names the entry: below the project, since sdc-project.toml
+        // travels with the mod, and without the error, whose text follows the Windows language.
+        let path = unreadable_path(&w.message).unwrap_or(&w.message);
+        let path = match &m.root {
+            Some(r) => path.replace(&*r.to_string_lossy(), ""),
+            None => path.to_string(),
+        };
+        let mark = IntendedKey {
+            code: w.code.as_str().into(),
+            subject: "project".into(),
+            sentence: path.replace('\\', "/"),
+        };
         out.push(Problem {
+            mark: Some(mark),
             fix: unreadable_folder(&w.message).map(Fix::OpenFolder),
             ..row(Level::Warning, At::Project, w.message.clone(), Some(w.code))
         });
@@ -2170,10 +2183,15 @@ pub(crate) fn first_line(s: &str) -> &str {
 /// `discover.rs`), with no `data` field.
 /// shortcut: parses the IN-UNREADABLE message; switch to `w.data` once the engine puts the path there (Note NU3).
 fn unreadable_folder(message: &str) -> Option<PathBuf> {
+    Path::new(unreadable_path(message)?)
+        .parent()
+        .map(PathBuf::from)
+}
+
+fn unreadable_path(message: &str) -> Option<&str> {
     let rest = message.strip_prefix("skipped: ")?;
     // A drive's `C:\` has no space after its colon; the error's separator does.
-    let path = rest.split_once(": ").map_or(rest, |(p, _)| p);
-    PathBuf::from(path).parent().map(PathBuf::from)
+    Some(rest.split_once(": ").map_or(rest, |(p, _)| p))
 }
 
 /// The list narrowed by `f`: a set keeps its own rows and its members' rows; `Undecided` keeps the Decide rows.
