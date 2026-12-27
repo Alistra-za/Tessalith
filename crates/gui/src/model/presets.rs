@@ -1275,7 +1275,7 @@ impl PresetsModel {
         });
     }
 
-    /// Exactly what Save writes.
+    /// What Save writes, without the line end and byte order mark of the preset's file (Note SE2).
     pub fn toml_text(&self) -> String {
         self.draft
             .as_ref()
@@ -1677,7 +1677,10 @@ impl PresetsModel {
             .dir
             .clone()
             .ok_or("No presets folder (APPDATA is not set)")?;
-        let text = self.validate()?;
+        let mut text = self.validate()?;
+        if let Some(source) = self.draft.as_ref().and_then(|d| d.source.as_deref()) {
+            text = written_like(source, &text);
+        }
         let id = self.id();
         let orig = self.draft.as_ref().and_then(|d| d.orig.clone());
         let file = self.draft.as_ref().and_then(|d| d.file.clone());
@@ -2103,73 +2106,12 @@ fn same_table(a: &toml::Table, b: &toml::Table) -> bool {
     a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same(a, b)))
 }
 
-/// The text Save writes: a user preset's own file edited in place (`toml_edit`, so its comments, key order and
-/// layout stay where the values did not change), else the table serialised (AM13).
+/// The text Save writes, with LF line ends: a user preset's own file edited in place (`toml_edit`, so its comments, key
+/// order and layout stay where the values did not change), else the table serialised (AM13).
 fn output(d: &Draft) -> Result<String, String> {
     let Some(src) = &d.source else {
         return toml::to_string(&d.table).map_err(|e| e.to_string());
     };
-    Ok(keep_line_ends(src, edited(d, src)?))
-}
-
-/// `text` with the line ends and the byte order mark of `source`, which `toml_edit` drops (Note SE2): a line that
-/// `source` has keeps its own end, a new or changed one takes that of the line above it.
-fn keep_line_ends(source: &str, text: String) -> String {
-    let (bom, source) = match source.strip_prefix('\u{feff}') {
-        Some(rest) => ("\u{feff}", rest),
-        None => ("", source),
-    };
-    if bom.is_empty() && !source.contains('\r') {
-        return text;
-    }
-    let split = |line: &str| {
-        let content = line.trim_end_matches(['\r', '\n']).len();
-        (content, line.len() - content)
-    };
-    let old: Vec<(&str, &str)> = source
-        .split_inclusive('\n')
-        .map(|l| l.split_at(split(l).0))
-        .collect();
-    let new: Vec<&str> = text.lines().collect();
-    // Which lines are still the file's: the longest common run of lines, in order.
-    // shortcut: a table of lines by lines; upgrade to a linear-space diff if a preset runs to thousands of lines.
-    let mut common = vec![vec![0u32; new.len() + 1]; old.len() + 1];
-    for i in (0..old.len()).rev() {
-        for j in (0..new.len()).rev() {
-            common[i][j] = if old[i].0 == new[j] {
-                common[i + 1][j + 1] + 1
-            } else {
-                common[i + 1][j].max(common[i][j + 1])
-            };
-        }
-    }
-    let mut out = bom.to_string();
-    let mut above = old.first().map_or("\n", |l| l.1);
-    let mut i = 0;
-    for (j, line) in new.iter().enumerate() {
-        while i < old.len() && old[i].0 != *line && common[i + 1][j] >= common[i][j + 1] {
-            i += 1;
-        }
-        let kept = (i < old.len() && old[i].0 == *line).then(|| {
-            i += 1;
-            old[i - 1].1
-        });
-        // The file's last line may have no end, which no other line can be without.
-        let end = match kept {
-            Some(end) if !end.is_empty() || j + 1 == new.len() => end,
-            _ => above,
-        };
-        out.push_str(line);
-        out.push_str(end);
-        if !end.is_empty() {
-            above = end;
-        }
-    }
-    out
-}
-
-/// `source`, the draft's file, with what the draft changed.
-fn edited(d: &Draft, src: &str) -> Result<String, String> {
     let mut doc: toml_edit::DocumentMut = src.parse().map_err(|e| format!("{e}"))?;
     let mut old: toml::Table = toml::from_str(src).map_err(|e| e.to_string())?;
     name_lists(&mut old);
@@ -2191,6 +2133,24 @@ fn edited(d: &Draft, src: &str) -> Result<String, String> {
         doc.remove_written(path);
     }
     Ok(doc.text())
+}
+
+/// `text`, a preset file that `toml_edit` wrote with LF, as the file `source` is written (Note SE2): with the line end
+/// that most of its lines have, its byte order mark, and no last line end where it has none.
+pub(super) fn written_like(source: &str, text: &str) -> String {
+    const BOM: char = '\u{feff}';
+    let crlf = source.matches("\r\n").count() * 2 > source.matches('\n').count();
+    let mut out = text.trim_start_matches(BOM).replace("\r\n", "\n");
+    if !source.ends_with('\n') {
+        out.truncate(out.trim_end_matches('\n').len());
+    }
+    if crlf {
+        out = out.replace('\n', "\r\n");
+    }
+    if source.starts_with(BOM) {
+        out.insert(0, BOM);
+    }
+    out
 }
 
 struct Edit<'a> {
