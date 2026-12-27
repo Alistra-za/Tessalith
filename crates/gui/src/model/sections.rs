@@ -5,7 +5,9 @@
 //! set's entry, while it has a texture match.
 use super::sets::{views, SetView};
 use super::AppModel;
-use crate::pgp::prefix::{active_matches, match_value, matches_paths};
+use crate::pgp::prefix::{
+    active_matches, check_json_path, match_value, matches_paths, strip_lead, MATCH_KEYS,
+};
 use crate::pgp::settings::Settings;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -39,6 +41,23 @@ fn text<'a>(s: &'a Settings, key: &str) -> Option<&'a str> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|t| !t.is_empty())
+}
+
+/// Note SI: why the match `key` of a section names no path PGPatcher could find, so it is not written. The writer turns
+/// `/` into `\` first.
+fn refused(key: &str, v: &Value) -> Option<String> {
+    let path = v.as_str()?.trim().replace('/', "\\");
+    if !MATCH_KEYS.contains(&key) || path.is_empty() {
+        return None;
+    }
+    check_json_path(&path, key).err().map(|e| e.0)
+}
+
+/// A line for each match of section `s` that is left out.
+pub fn match_problems(s: &Settings) -> Vec<String> {
+    s.iter()
+        .filter_map(|(k, v)| Some(format!("{}; this match is not written", refused(k, v)?)))
+        .collect()
 }
 
 /// The texture matches of section `s`.
@@ -188,8 +207,17 @@ fn build_hits(m: &AppModel) -> Vec<DeleteHit> {
 }
 
 impl AppModel {
-    /// The delete sections, in file order.
+    /// The delete sections as they are written, in file order: without the matches `match_problems` names.
     pub fn sections(&self) -> Vec<Settings> {
+        let mut all = self.sections_as_stored();
+        for s in &mut all {
+            s.retain(|k, v| refused(k, v).is_none());
+        }
+        all
+    }
+
+    /// The delete sections as the file holds them: what the editor shows and edits.
+    pub fn sections_as_stored(&self) -> Vec<Settings> {
         self.sets_doc
             .as_ref()
             .map(|d| d.sections())
@@ -234,6 +262,12 @@ impl AppModel {
         if !self.sets_editable() || !SECTION_KEYS.contains(&key) {
             return;
         }
+        let v = match v {
+            Some(Value::String(t)) if MATCH_KEYS.contains(&key) => {
+                Some(Value::from(strip_lead(&t))).filter(|t| *t != json!(""))
+            }
+            v => v,
+        };
         let merge = super::history::merge_key(v.as_ref(), format!("section{i}:{key}"));
         let k = key.to_string();
         self.edit_docs(&format!("Change {key}"), merge, false, move |_, d| {

@@ -9,7 +9,7 @@ use super::pgp_fields::{
 };
 use crate::look::Combo036 as _;
 use crate::model::pbr_export::{json_issues, json_name, written_json_entries, JsonIssues};
-use crate::model::sections::{delete_hits, not_written_reason, DeleteHit};
+use crate::model::sections::{delete_hits, match_problems, not_written_reason, DeleteHit};
 use crate::model::sets::{free_slots, SetView};
 use crate::model::{AppModel, SetTarget};
 use crate::pgp::prefix::{active_matches, match_toggle, stored_set_match};
@@ -202,7 +202,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     }
     let built = built(ui, model);
     let (entries, issues) = (&built.entries, &built.issues);
-    let sections = model.sections();
+    let sections = model.sections_as_stored();
     let hits = delete_hits(model);
     ui.weak(format!(
         "{} set entr{} · {} delete section{}. Edits here and in a set's TruePBR settings are the same edits.",
@@ -930,6 +930,9 @@ fn section_entry(
             }
         });
         if let Some(why) = not_written_reason(s) {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        }
+        for why in match_problems(s) {
             ui.colored_label(ui.visuals().warn_fg_color, why);
         }
         for h in hits.iter().filter(|h| h.section == i) {

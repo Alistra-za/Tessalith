@@ -677,3 +677,34 @@ fn the_delete_warning_follows_a_typed_match_path() {
     m.set_section_value(0, "path_contains", Some(json!("wrstone")));
     assert!(hit(&m));
 }
+
+/// Note SI: a section's match drops a typed leading separator; one that names no path is left out of the file, named in
+/// the editor, and takes nothing else with it.
+#[test]
+fn a_delete_sections_dead_match_path_is_cleaned_or_named_and_left_out() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.add_section("");
+    m.set_section_value(0, "match1", Some(json!("\\textures\\clutter\\glow01")));
+    let stored = |m: &AppModel| m.sections_as_stored()[0].get("match1").cloned();
+    assert_eq!(stored(&m), Some(json!("textures\\clutter\\glow01")));
+    let drive = "C:\\Data\\textures\\clutter\\glow01";
+    m.set_section_value(0, "match1", Some(json!(drive)));
+    assert_eq!(stored(&m), Some(json!(drive)), "kept as typed");
+    let written = |m: &AppModel| {
+        let p = sdc_gui::model::pbr_export::prepare(m).expect("a JSON to write");
+        p.entries
+            .iter()
+            .find(|e| e.2.section)
+            .map(|e| entry_node(&e.2).to_value())
+    };
+    assert_eq!(written(&m), None, "its only match names no path");
+    m.set_section_value(0, "match2", Some(json!("landscape/rock01_n")));
+    let v = written(&m).expect("the other match is written");
+    assert_eq!(v.get("match1"), None);
+    assert_eq!(v["match2"], json!("landscape\\rock01_n.dds"));
+    m.open_json_editor();
+    let mut h = harness(m, false);
+    h.run();
+    h.get_by_label_contains("match1: must be relative, not name a drive");
+}
