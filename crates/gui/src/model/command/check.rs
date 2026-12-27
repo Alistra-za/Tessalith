@@ -9,6 +9,7 @@ use super::super::sets::views;
 use super::super::target_mod::{overlaps_resolved, resolve_review_directory};
 use super::super::{also, cs_pbr, cs_pbr_export, history, recovery_kind, slot_paths, AppModel};
 use super::inventory::{Inspected, ObservedFile};
+use super::ready;
 use crate::crash_log::{discover, Recovery};
 use crate::pgp::prefix::NO_MATCH;
 use crate::project::{toml_list, toml_text};
@@ -362,6 +363,9 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     out.extend(cs_pbr_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
+        out.extend(unrecordable(m, seen));
+    }
+    if out.is_empty() {
         if let Err(why) = m.review_gate() {
             let fix = match why.as_str() {
                 REVIEW_NOTHING => "Put the source textures in the project folder",
@@ -432,30 +436,49 @@ fn blocked_files(seen: &Inspected) -> Vec<Issue> {
     by_place.into_iter().map(one).collect()
 }
 
-/// The hashes of the JSON files can't be recorded, so the run ends with 1 and the next one keeps them as someone else's.
+/// `_sdc/generated.json` can't take the hashes of the JSON files, so the next export would keep them as someone else's.
 fn records(m: &AppModel, seen: &Inspected) -> Option<Issue> {
-    let doc = m.sets_doc.as_ref().filter(|_| !seen.json.is_empty())?;
+    let doc = m.sets_doc.as_ref();
+    let doc = doc.filter(|d| d.sidecar_refused() && !seen.json.is_empty())?;
     let at = doc.sidecar_path();
-    if doc.sidecar_refused() {
-        let at = at.display();
-        return Some(general(
-            format!("{at} can't take the records of the JSON files: it is a link, can't be read or holds no JSON object"),
-            format!("Repair, move or remove {at}"),
-        ));
+    let at = at.display();
+    Some(general(
+        format!("{at} can't take the records of the JSON files: it is a link, can't be read or holds no JSON object"),
+        format!("Repair, move or remove {at}"),
+    ))
+}
+
+/// A JSON file or copy that the run writes or takes over, and whose hash it can't record, so that it would end with 1.
+/// Asked of a look nothing else blocks, which the plan needs.
+fn unrecordable(m: &AppModel, seen: &Inspected) -> Option<Issue> {
+    let lock = m
+        .sets_doc
+        .as_ref()?
+        .sidecar_path()
+        .with_file_name("generated.lock");
+    let locked = lock.is_dir();
+    let unkeyed = |p: &Path| history::exact_key(p).is_none();
+    if !locked && !seen.json.iter().any(|f| unkeyed(&f.path)) {
+        return None;
     }
-    let lock = at.with_file_name("generated.lock");
-    if lock.is_dir() {
+    let (planned, _) = ready::plan(m, seen, &|| m.command_cancelled())?;
+    let mut recorded = planned.iter().filter(|f| {
+        use OutputState::{Current, WillWrite};
+        f.kind != FileKind::Dds && matches!(f.state, WillWrite { .. } | Current)
+    });
+    if locked {
+        recorded.next()?;
         let lock = lock.display();
         return Some(general(
             format!("{lock} is a folder, so no record of a JSON file can be written"),
             format!("Move or rename {lock}"),
         ));
     }
-    let file = (seen.json.iter()).find(|f| history::exact_key(&f.path).is_none())?;
+    let file = recorded.find(|f| unkeyed(&f.output))?;
     Some(general(
         format!(
             "{} can't be recorded: its path holds a character that is not valid Unicode, or U+FFFD",
-            file.path.display()
+            file.output.display()
         ),
         format!("Rename the folder or file with that character, or choose another folder: {WHERE}"),
     ))

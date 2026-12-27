@@ -2546,3 +2546,58 @@ fn a_failed_file_has_the_set_of_its_own_phase() {
         assert_eq!(f.set, own, "{f:?}");
     }
 }
+
+const STEEL: &str = "textures/pbr/arm/steel";
+
+fn exclude_steel(root: &Path) {
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let group = format!("\n[[groups]]\nname = \"g\"\nexcluded = true\nsets = [{STEEL:?}]\n");
+    std::fs::write(&toml, text + &group).unwrap();
+}
+
+/// D351: a run that writes and adopts no JSON file records none, so a hash that can't be recorded stops nothing: the
+/// entry is left out, or the JSON is someone else's and kept.
+#[test]
+fn no_record_is_asked_of_a_json_that_is_not_written() {
+    let mut got = vec![];
+    for case in ["left out, lock", "left out, U+FFFD", "kept, lock"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let mut req = request(&root);
+        let out = d.path().join(if case.ends_with("U+FFFD") {
+            "out\u{fffd}"
+        } else {
+            "out"
+        });
+        req.out = Some(out.clone());
+        let cup = out.join("textures/clutter/cup.dds");
+        if case.starts_with("kept") {
+            assert_eq!(run(&req).exit_code, 0);
+            std::fs::write(out.join("PBRNIFPatcher/Mod.json"), b"[]").unwrap();
+            std::fs::remove_file(&cup).unwrap();
+            let _ = std::fs::remove_file(root.join("_sdc/generated.lock"));
+        } else {
+            exclude_steel(&root);
+        }
+        if case.ends_with("lock") {
+            std::fs::create_dir_all(root.join("_sdc/generated.lock")).unwrap();
+        }
+        let before = disk(d.path());
+        let said = dry(&req);
+        assert_eq!(
+            disk(d.path()),
+            before,
+            "{case}: the dry run changed the disk"
+        );
+        let r = run(&req);
+        got.push((case, said.exit_code, r.exit_code, cup.is_file()));
+    }
+    let want = |(case, code)| (case, code, code, true);
+    let all = [
+        ("left out, lock", 0),
+        ("left out, U+FFFD", 0),
+        ("kept, lock", 1),
+    ];
+    assert_eq!(got, all.map(want));
+}
