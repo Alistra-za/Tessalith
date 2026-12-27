@@ -4452,12 +4452,29 @@ impl AppModel {
             let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
             same_id(&bare[..bare.len() - tail.len()], own_name)
         };
+        // Two names can differ in the mod folder in front of `textures` alone (BQ8), which a game path does not show.
+        let mod_folder = |p: &Path| {
+            let mut parts: Vec<String> = p
+                .components()
+                .map(|c| super::rename::lower(&c.as_os_str().to_string_lossy()))
+                .collect();
+            let n = parts.iter().position(|c| c == "textures").unwrap_or(0);
+            parts.truncate(n);
+            parts
+        };
         // The whole game path of the name now, against the landed one: a shorter name can end a longer one.
         let same_name = |i: &TextureItem| {
-            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
-            let (Some(job), Some(f)) = (i.job.as_ref(), file) else {
+            let Some((d, job)) = named.as_ref().zip(i.job.as_ref()) else {
                 return true;
             };
+            let Some(f) = d.files.get(&i.key) else {
+                return true;
+            };
+            // The landed name's folders are those of the output the plan gave it.
+            let landed = job.output.strip_prefix(d.out_root);
+            if landed.is_ok_and(|o| mod_folder(o) != mod_folder(&f.rel)) {
+                return false;
+            }
             let unaliased = f.game_path.is_empty();
             let at = unaliased.then(|| engine::discover::game_path(&f.path, &f.rel));
             let at = at.as_deref().unwrap_or(&f.game_path);

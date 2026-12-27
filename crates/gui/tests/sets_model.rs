@@ -6940,3 +6940,40 @@ fn a_duplicate_into_a_dotted_set_named_like_a_map_stays_a_diffuse() {
         .get(&SlotKind::Diffuse);
     assert_eq!(got.cloned(), own_fill("other/iron-2.png"));
 }
+
+/// Note JN4: a new input name can change a file's set in the mod folder in front of `textures` alone, which its game
+/// path does not show.
+#[test]
+fn a_clear_after_a_failed_plan_compares_the_names_below_the_project() {
+    for (first, then, lender) in [
+        ("textures", "mod/textures", "textures/a/rock02"),
+        ("mod/textures", "textures", "textures/a/rock01"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let file = "textures/a/x_n.png";
+        let alias = |top: &str| format!("{top}/a/rock01_n.png");
+        let files = [
+            "textures/a/leaf.png",
+            "textures/a/rock01.png",
+            file,
+            "textures/a/rock02.png",
+            "textures/a/rock02_n.png",
+        ];
+        let toml = format!("[inputs.\"{file}\"]\nas = \"{}\"\n", alias(first));
+        let mut m = textures_fixture(d.path(), &files, &toml);
+        m.edit_docs("chain", None, true, |_, s| {
+            s.set_borrow("textures/a/leaf", 2, Some("textures/a/rock01"));
+            s.set_borrow("textures/a/rock01", 2, Some("textures/a/rock02"));
+        });
+        idle(&mut m);
+        m.hold_plan_results = true;
+        m.edit_docs("name", None, true, |p, _| {
+            p.set_read_as(file, Some(&alias(then)))
+        });
+        fail_the_plan(&mut m);
+        m.set_slot_command("textures/a/rock01", 2, SlotCommand::Clear)
+            .unwrap();
+        let leaf = borrow_of(&m, "textures/a/leaf", 2);
+        assert_eq!(leaf.as_deref(), Some(lender), "{then}");
+    }
+}
