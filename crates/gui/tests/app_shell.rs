@@ -3773,6 +3773,67 @@ fn a_failed_save_at_close_gives_the_covered_form_back() {
     }
 }
 
+/// Note RN3: the sets file alone is unsaved and `sdc.toml` changes under the save question: the return to the window
+/// reads it, so a Rename the question covers does not come back over the new text. Pack's form does.
+#[test]
+fn a_covered_rename_does_not_outlive_a_hand_edit_of_sdc_toml() {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    app_data();
+    let rename = Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: vec!["landscape/leaf.png".into()],
+        typed: [("landscape/leaf.png".into(), "landscape/oak.png".into())].into(),
+        ..RenameDialog::default()
+    });
+    for form in [&rename, &Dialog::Pack] {
+        let pack = *form == Dialog::Pack;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        support::decide_all(&mut m);
+        m.save().unwrap();
+        m.set_json_name("mine");
+        support::idle(&mut m);
+        let root = m.root.clone().unwrap();
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        if pack {
+            h.state_mut().model.open_pack_dialog();
+            h.state_mut().model.pack.draft.name = "mine".into();
+        }
+        h.state_mut().model.dialog = Some(form.clone());
+        h.run_steps(3);
+        let before = h.state().model.dialog.clone();
+        for file in ["sdc-project.toml", "sdc.toml"] {
+            if file == "sdc.toml" {
+                assert_eq!(cancels(&close_pass(&mut h, false)), 1, "held");
+                h.run_steps(2);
+                h.get_all_by_label("Save")
+                    .find(|n| n.rect().center().y > 200.0)
+                    .expect("the question's Save")
+                    .click();
+                h.run_steps(3);
+                assert_eq!(
+                    h.state().model.dialog,
+                    Some(Dialog::ExternalChange(sdc_gui::model::DocKind::Project)),
+                    "premise"
+                );
+            }
+            let path = root.join(file);
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, format!("# by hand\n{text}")).unwrap();
+        }
+        h.state_mut().model.check_sources();
+        support::idle(&mut h.state_mut().model);
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        let want = if pack { before } else { None };
+        assert_eq!(h.state().model.dialog, want, "pack {pack}");
+        if pack {
+            assert_eq!(h.state().model.pack.draft.name, "mine");
+        }
+    }
+}
 /// Note RN3: another folder opened after a **Save** at close that failed gets no form of the folder before.
 #[test]
 fn a_covered_form_does_not_follow_into_another_folder() {

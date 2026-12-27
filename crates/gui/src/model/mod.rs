@@ -5082,6 +5082,7 @@ impl AppModel {
             }
             self.reset_type_follow();
             self.drop_follow_ups();
+            self.drop_covered_rename();
             self.drop_undo_note();
             self.forget_set_moves();
             match &self.project {
