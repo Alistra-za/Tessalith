@@ -1290,20 +1290,19 @@ fn an_inherited_mirror_can_be_unticked() {
         h.run();
         settle(&mut h);
         assert_eq!(mirrored(&h), want);
-        // The tick back drops the key, so the inherited value shows again.
         assert_eq!(
             file_value(&h, "cubemap.mirror"),
-            (!want).then_some(serde_json::json!(false))
+            Some(serde_json::json!(want))
         );
     }
 }
 
-/// With nothing inherited, an untick still drops the key (Note DT10).
+/// Note SI2: an untick keeps the own key, as `false`; the reset button removes it.
 #[test]
-fn unticking_an_own_mirror_drops_the_key() {
+fn unticking_an_own_mirror_writes_false() {
     let d = tempfile::tempdir().unwrap();
     let mut h = section(d.path(), CUBE);
-    for want in [Some(serde_json::json!(true)), None] {
+    for want in [true, false].map(|v| Some(serde_json::json!(v))) {
         mirror_box(&h).click();
         h.run();
         settle(&mut h);
@@ -1442,10 +1441,141 @@ fn an_inherited_negz_turn_follows_every_click() {
         assert_eq!(turned(&h), want);
         assert_eq!(
             file_value(&h, "cubemap.vcross_negz_rotate"),
-            want.then_some(serde_json::json!(true))
+            Some(serde_json::json!(want))
         );
     }
     h.state_mut().undo();
     settle(&mut h);
     assert!(!turned(&h), "one click, one step");
+}
+
+/// The value of `field` in the cube's entry, as `sdc.toml` holds it after a Save.
+fn saved(m: &mut AppModel, d: &std::path::Path, field: &str) -> Option<serde_json::Value> {
+    m.save().unwrap();
+    saved_on_disk(d, field)
+}
+
+fn saved_on_disk(d: &std::path::Path, field: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(d.join("textures/sdc.toml")).unwrap();
+    let doc: toml::Value = toml::from_str(&text).unwrap();
+    let mut v = doc.get("files")?.get(CUBE)?;
+    for part in field.split('.') {
+        v = v.get(part)?;
+    }
+    Some(serde_json::to_value(v).unwrap())
+}
+
+const ROT: &str = "cubemap.face_rotate";
+
+/// A cube with a saved own turn of +X, and the array a pick of -X 90 asks for.
+fn turned_cube(d: &std::path::Path) -> (AppModel, serde_json::Value, serde_json::Value) {
+    let mut m = cube_model(d, CUBE);
+    let own = serde_json::json!([90, 0, 0, 0, 0, 0]);
+    m.set_field(CUBE, ROT, own.clone());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved(&mut m, d, ROT), Some(own.clone()), "premise");
+    (m, own, serde_json::json!([90, 90, 0, 0, 0, 0]))
+}
+
+/// Note SI2: a pick is in the document at the click, so opening another project and saving while the plan runs
+/// keeps it.
+#[test]
+fn a_cube_pick_saved_while_the_plan_runs_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (mut m, _, want) = turned_cube(d.path());
+    m.set_cube_field(CUBE, ROT, want.clone());
+    assert!(m.full_plan_pending(), "premise: the plan runs");
+    m.request_open(other.path().to_owned());
+    m.resolve_open_unsaved(other.path().to_owned(), true);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved_on_disk(d.path(), ROT), Some(want));
+}
+
+/// Note SI2: Undo of a later step leaves the pick, which is one step of its own.
+#[test]
+fn undoing_a_later_step_keeps_the_cube_pick() {
+    for settle_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, own, want) = turned_cube(d.path());
+        m.set_cube_field(CUBE, ROT, want.clone());
+        assert!(m.full_plan_pending(), "premise: the plan runs");
+        m.add_section("aaa");
+        if settle_first {
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        }
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(m.sections().is_empty());
+        assert_eq!(saved(&mut m, d.path(), ROT), Some(want.clone()));
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(saved(&mut m, d.path(), ROT), Some(own));
+        m.redo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(saved(&mut m, d.path(), ROT), Some(want));
+    }
+}
+
+/// Note SI2: a setting the engine skips in the same entry does not stop the pick.
+#[test]
+fn a_cube_pick_lands_beside_a_skipped_setting() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, want) = turned_cube(d.path());
+    let file = d.path().join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let key = "cubemap.face_rotate";
+    assert!(text.contains(key), "premise: {text}");
+    std::fs::write(&file, text.replace(key, &format!("formt = 1\n{key}"))).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_cube_field(CUBE, ROT, want.clone());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved(&mut m, d.path(), ROT), Some(want));
+}
+
+/// Note SI2: two turns and two flips over inherited ones, each one saved step.
+#[test]
+fn each_face_pick_is_saved_and_undone_alone() {
+    use serde_json::json;
+    let off = [
+        ("face_rotate", "rotation", "0\u{b0}", json!(90), json!(0)),
+        ("face_flip", "flip", "No flip", json!("h"), json!("none")),
+    ];
+    for (field, kind, option, on, back) in off {
+        let d = tempfile::tempdir().unwrap();
+        let faces =
+            |a: &serde_json::Value, b: &serde_json::Value| json!([a, b, back, back, back, back]);
+        let line = format!("cubemap.{field} = {}", faces(&on, &on));
+        let mut h = inheriting(d.path(), &line);
+        let field = format!("cubemap.{field}");
+        let now = |h: &mut Harness<'static, AppModel>| saved(h.state_mut(), d.path(), &field);
+        assert_eq!(now(&mut h), None, "premise");
+        pick_face(&mut h, &format!("Cubemap +X {kind}"), option);
+        assert_eq!(now(&mut h), Some(faces(&back, &on)));
+        pick_face(&mut h, &format!("Cubemap -X {kind}"), option);
+        assert_eq!(now(&mut h), Some(faces(&back, &back)));
+        for want in [Some(faces(&back, &on)), None] {
+            h.state_mut().undo();
+            settle(&mut h);
+            assert_eq!(now(&mut h), want);
+        }
+        for want in [faces(&back, &on), faces(&back, &back)] {
+            h.state_mut().redo();
+            settle(&mut h);
+            assert_eq!(now(&mut h), Some(want));
+        }
+    }
+}
+
+/// Note SI2: with no own value, a pick of what applies now writes nothing.
+#[test]
+fn a_pick_of_what_applies_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cube_model(d.path(), CUBE);
+    m.set_cube_field(CUBE, "cubemap.mirror", serde_json::json!(false));
+    m.set_cube_field(CUBE, ROT, serde_json::json!([0, 0, 0, 0, 0, 0]));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved(&mut m, d.path(), "cubemap.mirror"), None);
+    assert_eq!(saved(&mut m, d.path(), ROT), None);
 }
