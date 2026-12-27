@@ -110,7 +110,10 @@ fn a4_a_folder_rule_says_it_matched_nothing() {
         r#"{"op":"pick","path":"pack/mixed"}"#,
         r#"{"op":"click","at":{"label":"Choose the folder to pack"}}"#,
     ]);
-    j.until("the folder to fill Create", |a| a.create.name == "mixed");
+    // The first count adds sentences that move Options, and a click presses where it was.
+    j.until("the first count", |a| {
+        a.create.name == "mixed" && matches!(a.survey_shown(), SurveyShown::Ready(_))
+    });
     j.play(&[
         r#"{"op":"click","at":{"label":"Options"}}"#,
         r#"{"op":"click","at":{"label":"Leave-out patterns","role":"MultilineTextInput"}}"#,
