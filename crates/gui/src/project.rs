@@ -317,24 +317,35 @@ fn put_back_inside(text: &str, without: &str, with: &str) -> Option<String> {
         new.get("files")?.as_inline_table()?,
     );
     let files = doc.get_mut("files")?.as_inline_table_mut()?;
-    let (mut at, mut put) = (0, false);
-    for (name, _) in new {
-        let here: Vec<String> = files.iter().map(|(k, _)| k.to_owned()).collect();
-        if let Some(i) = here.iter().position(|k| k == name) {
-            at = i + 1;
+    // The missing entries, by the last entry before them that is there.
+    let mut missing = HashMap::<Option<&str>, Vec<(&toml_edit::Key, &Value)>>::new();
+    let mut neighbour = None;
+    for (name, value) in new {
+        if files.contains_key(name) {
+            neighbour = Some(name);
         } else if !old.contains_key(name) {
-            let (key, value) = (new.key(name)?, new.get(name)?);
-            let behind: Vec<_> = (here[at..].iter())
-                .filter_map(|k| files.remove_entry(k))
-                .collect();
-            files.insert_formatted(key, value.clone());
-            for (k, v) in behind {
-                files.insert_formatted(&k, v);
-            }
-            (at, put) = (at + 1, true);
+            let entry = (new.key(name)?, value);
+            missing.entry(neighbour).or_default().push(entry);
         }
     }
-    put.then(|| doc.to_string())
+    if missing.is_empty() {
+        return None;
+    }
+    let mut built = files.clone();
+    built.clear();
+    let mut add = |key: &toml_edit::Key, value: &Value| {
+        #[cfg(test)]
+        KEYS_COPIED.set(KEYS_COPIED.get() + 1);
+        built.insert_formatted(key, value.clone());
+    };
+    let behind = |name| missing.get(&name).into_iter().flatten();
+    behind(None).for_each(|(k, v)| add(k, v));
+    for (name, value) in files.iter() {
+        add(files.key(name)?, value);
+        behind(Some(name)).for_each(|(k, v)| add(k, v));
+    }
+    *files = built;
+    Some(doc.to_string())
 }
 
 fn put_back_lines(text: &str, without: &str, with: &str) -> Option<String> {
@@ -534,6 +545,7 @@ fn files_append_at_end(text: &str) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SKIPPED_IDS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static KEYS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub struct ProjectDoc {
@@ -3540,6 +3552,25 @@ mod tests {
                 "held {held}:\n{back}"
             );
         }
+    }
+
+    /// Catches a copy of the inline table's keys for each of them.
+    #[test]
+    fn an_inline_entry_goes_back_without_a_copy_of_the_keys_for_each() {
+        let copied = |n: usize| {
+            let entries: String = (0..n).map(|i| format!("\"t{i}\" = 1, ")).collect();
+            let file = |end: &str| format!("files = {{ {entries}{end} }}\n");
+            let before = KEYS_COPIED.get();
+            let back = put_back(
+                &file("\"z\" = 1"),
+                &file("\"y\" = 1"),
+                &file("\"y\" = 1, \"n\" = 2"),
+            );
+            assert!(back.is_some_and(|b| b.contains("\"n\"")));
+            KEYS_COPIED.get() - before
+        };
+        let (few, many) = (copied(1_000), copied(2_000));
+        assert!(many <= 2 * few + 10, "{few} {many}");
     }
 
     /// A document can turn into one the engine refuses with no `check` since. Catches a Save, or an Overwrite, that trusts the
