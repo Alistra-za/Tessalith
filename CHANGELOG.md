@@ -3,6 +3,20 @@
 ## Unreleased
 
 - Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.
+- Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
+- Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
+- Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
+- Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
+- Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
+- Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
+- Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
+- Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
+- Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
+- Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
+- Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
+- Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
+- Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
+- Fixed: **Create** now says that the game still loads an archive it keeps, and names every other pack that lists a file.
 - New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
@@ -17,7 +31,7 @@
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
 - The 3D view shows Community Shaders' Subsurface Scattering on skin.
-- The 3D view uses the shaders of Community Shaders 2.1.3 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
+- The 3D view uses the shaders of Community Shaders 2.1.5 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
 - An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
 - Fixed: closing the window lost a NIF edit that couldn't be saved, without a word, for example with the project folder gone. Tessalith now tries once more and then asks.
 - Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.

@@ -5,7 +5,8 @@ pub fn human(bytes: u64) -> String {
     const U: [&str; 4] = ["B", "KiB", "MiB", "GiB"];
     let mut v = bytes as f64;
     let mut i = 0;
-    while v >= 1024.0 && i < U.len() - 1 {
+    // 1023.95 of a unit prints as "1024.0", so it takes the next one.
+    while v >= 1023.95 && i < U.len() - 1 {
         v /= 1024.0;
         i += 1;
     }
@@ -81,5 +82,9 @@ mod tests {
         assert_eq!(human(1024), "1.0 KiB");
         assert_eq!(human(5 * 1024 * 1024 + 300 * 1024), "5.3 MiB");
         assert_eq!(human(3 << 30), "3.0 GiB");
+        // Just below a unit it rounds to the unit, not to "1024.0" of the one before.
+        assert_eq!(human(1023), "1023 B");
+        assert_eq!(human(1_048_575), "1.0 MiB");
+        assert_eq!(human((1 << 30) - 1), "1.0 GiB");
     }
 }

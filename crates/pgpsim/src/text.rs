@@ -18,7 +18,8 @@ pub(crate) fn tex_base(path: &str) -> String {
     match sep {
         None => stem.to_string(),
         Some(0) => format!("{}{stem}", &p[..1]),
-        Some(i) => format!("{}\\{stem}", &p[..i]),
+        // `parent_path` drops every separator in front of the file name.
+        Some(i) => format!("{}\\{stem}", p[..i].trim_end_matches(['\\', '/'])),
     }
 }
 
@@ -108,5 +109,22 @@ mod tests {
         assert_eq!(strip_pbr("textures\\a\\b".into()), "textures\\a\\b");
         assert!(icontains("textures\\landscape", "LandScape"));
         assert!(!icontains("textures", "pbr"));
+    }
+}
+
+#[cfg(test)]
+mod parent_tests {
+    /// F52: MSVC's `parent_path` drops every separator before the file name, not only the last.
+    #[test]
+    fn a_doubled_separator_before_the_file_name_goes() {
+        assert_eq!(
+            super::tex_base(r"textures\foo\\bar.dds"),
+            r"textures\foo\bar"
+        );
+        assert_eq!(
+            super::tex_base(r"textures\foo\/bar.dds"),
+            r"textures\foo\bar"
+        );
+        assert_eq!(super::tex_base(r"\bar.dds"), r"\bar");
     }
 }

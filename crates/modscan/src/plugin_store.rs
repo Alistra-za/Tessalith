@@ -306,16 +306,35 @@ impl Store {
         self.gras_slot0_textures(true)
     }
 
+    /// `EXPLAIN QUERY PLAN` detail lines of the grass query (tests check the index).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn gras_query_plan(&self) -> Result<Vec<String>, ScanError> {
+        let sql = format!("EXPLAIN QUERY PLAN {}", gras_sql(false));
+        let mut st = self.conn.prepare(&sql)?;
+        let v = st.query_map([], |r| r.get(3))?.collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+
     fn gras_slot0_textures(&self, keep_truepbr: bool) -> Result<BTreeSet<String>, ScanError> {
-        let truepbr = if keep_truepbr {
-            ""
-        } else {
-            " AND (ifnull(s.slsf2,0) & 8388608) = 0"
-        };
-        let mut st = self.conn.prepare(&format!(
-            // CROSS JOIN pins the join order (SQLite never reorders it): start from the few GRAS records. Left to
-            // the planner (no ANALYZE stats) it scanned `path` first and hung the GUI for minutes on a real modlist.
-            "SELECT DISTINCT tp.p
+        let mut st = self.conn.prepare(&gras_sql(keep_truepbr))?;
+        let v = st
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(v)
+    }
+}
+
+fn gras_sql(keep_truepbr: bool) -> String {
+    let truepbr = if keep_truepbr {
+        ""
+    } else {
+        " AND (ifnull(s.slsf2,0) & 8388608) = 0"
+    };
+    format!(
+        // CROSS JOIN pins the join order (SQLite never reorders it): start from the few GRAS records. Left to
+        // the planner (no ANALYZE stats) it scanned `path` first and hung the GUI for minutes on a real modlist.
+        "SELECT DISTINCT tp.p
              FROM rec r
              CROSS JOIN model_ref m ON m.plugin_id = r.plugin_id AND m.local = r.local AND m.slot = 0
              CROSS JOIN rec_winner w ON w.formid = m.formid AND w.plugin_id = m.plugin_id
@@ -327,15 +346,10 @@ impl Store {
                                             THEN coalesce(ws.copy_id, wc.source_copy_id, wc.id) ELSE wc.id END
              CROSS JOIN origin o ON o.id = c.origin_id AND o.enabled = 1
              CROSS JOIN shape s ON s.copy_id = c.id AND s.shader_kind = 1{truepbr}
-             CROSS JOIN tex_use tu ON tu.texset_id = s.texset_id AND tu.slot = 0
-             CROSS JOIN path tp ON tp.id = tu.tex_path_id
+             CROSS JOIN texset ts ON ts.id = s.texset_id
+             CROSS JOIN path tp ON tp.id = ts.t0
              WHERE r.sig = 'GRAS' AND r.owner_ok = 1"
-        ))?;
-        let v = st
-            .query_map([], |r| r.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?;
-        Ok(v)
-    }
+    )
 }
 
 /// One record as listed everywhere: `EDID [FORMID] SIG — Plugin`.

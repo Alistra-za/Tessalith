@@ -813,3 +813,71 @@ fn too_many_blocks_on_an_sse_file_is_a_failure_not_not_skyrim() {
     assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
     assert!(r.problems[0].1.contains("block count"), "{:?}", r.problems);
 }
+
+/// Q144: Cancel is noticed during the walk, not only when there is something to parse.
+#[test]
+fn a_cancel_during_the_walk_stops_an_unchanged_rescan() {
+    let d = instance_fixture("+A\n");
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    let (mut store, _) = go(&d, vec![]);
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    let cancel = AtomicBool::new(false);
+    let after = std::cell::RefCell::new(vec![]);
+    let r = run(
+        &src,
+        &mut store,
+        &cancel,
+        &|p| {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                after.borrow_mut().push(p.phase);
+            }
+            if p.phase == "walk" {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        },
+        &|| vec![],
+    );
+    assert!(matches!(r, Err(modscan::ScanError::Cancelled)), "{r:?}");
+    assert!(after.borrow().is_empty(), "{:?}", after.borrow());
+}
+
+/// P75: an unreadable Diff in overwrite means PGPatcher's meshes there pass for ordinary ones, so it is said.
+#[test]
+fn an_unreadable_diff_in_overwrite_is_noted() {
+    let d = instance_fixture("+A\n");
+    put(
+        d.path(),
+        "overwrite/ParallaxGen_Diff.json",
+        Some(b"not json"),
+    );
+    let (_, r) = go(&d, vec![]);
+    let said = |n: &String| n.contains("overwrite") && n.contains("ParallaxGen_Diff.json");
+    assert!(r.notes.iter().any(said), "{:?}", r.notes);
+}
+
+/// F30: a scanned folder that is not there (an unplugged drive) is an error, not an empty folder.
+#[test]
+fn a_missing_scan_folder_is_an_error_and_keeps_the_cache() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("Loose");
+    put(&dir, "meshes/x.nif", None);
+    let mut store = Store::open(&d.path().join("scan.db")).unwrap();
+    folder_run(&mut store, &dir);
+    let copies = |s: &Store| -> i64 {
+        s.conn()
+            .query_row("SELECT count(*) FROM nif_copy", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(copies(&store), 1);
+    std::fs::rename(&dir, d.path().join("away")).unwrap();
+    let r = run(
+        &Source::Folder(dir),
+        &mut store,
+        &AtomicBool::new(false),
+        &|_| {},
+        &|| vec![],
+    );
+    let e = r.expect_err("refused").to_string();
+    assert!(e.contains("Loose"), "{e}");
+    assert_eq!(copies(&store), 1);
+}

@@ -29,7 +29,7 @@ The scan source is behind the **MO2…** button in the header, in the Textures a
 - Active BSAs: every `Skyrim - *.bsa` in `Data`, then the archives the game INIs list, then the ones the active plugins load.
 - Active plugins in load order.
 
-For each file path it works out which copy wins in game. If you start `tessalith.exe` from inside MO2, it finds the instance through `portable.txt` next to `ModOrganizer.exe`, or MO2's current instance under `%LOCALAPPDATA%\ModOrganizer\`, and asks whether to use it.
+For each file path it works out which copy wins in game. If you start `tessalith.exe` from inside MO2, it finds the instance through `portable.txt` next to `ModOrganizer.exe`, or MO2's current instance under `%LOCALAPPDATA%\ModOrganizer\`, or else `ModOrganizer.ini` next to `ModOrganizer.exe`, and asks whether to use it.
 
 ### A folder
 

@@ -2417,16 +2417,6 @@ fn takes_prefix(v: &SetView) -> bool {
         || crate::pgp::prefix::matches_nothing(&v.settings, derived))
 }
 
-/// `path`, under the export folder, in `textures\pbr\`.
-fn under_pbr(path: PathBuf) -> PathBuf {
-    let rest = path.to_string_lossy().replace('/', "\\");
-    // Already there, in any case: a new spelling would miss the record of the file an earlier export wrote.
-    if (rest.get(..13)).is_some_and(|p| p.eq_ignore_ascii_case("textures\\pbr\\")) {
-        return path;
-    }
-    PathBuf::from(crate::pgp::prefix::under_pbr(&rest).replace('\\', "/"))
-}
-
 /// The output prefix of `v`, or why there is none, and whether its own files are written under it. No scan is asked
 /// (Note RL2): a scan that ends must not move files.
 fn set_prefix(v: &mut SetView) {
@@ -2959,7 +2949,7 @@ fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, Path
         if m.renames_outputs(v) {
             continue;
         }
-        // A PBR set stays in `textures\pbr\` with its own name too; its plain diffuse stays where the mesh has it (RL9).
+        // A PBR set's files lie where they lie without the name (SA2); its plain diffuse stays where the mesh has it (RL9).
         let pbr_folder = m.target == Target::Cs && takes_prefix(v);
         let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item);
         for key in &v.members {
@@ -2980,8 +2970,15 @@ fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, Path
             };
             let prefix = prefix.get_or_insert_with(|| m.plan_prefix());
             let mut at = super::export_rel_in(prefix, &rel);
-            if pbr_folder && diffuse != Some(key.as_str()) {
-                at = under_pbr(at);
+            if let Some(prefix) = v.prefix.as_deref().filter(|_| pbr_folder) {
+                if let (Some(file), true) = (at.file_name(), diffuse != Some(key.as_str())) {
+                    let to = output_rel(prefix, "").with_file_name(file);
+                    // One place in two spellings keeps the file's: the record of an earlier export holds that one.
+                    let low = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
+                    if low(&to) != low(&at) {
+                        at = to;
+                    }
+                }
             }
             out.push((v.id.clone(), k, at));
         }
