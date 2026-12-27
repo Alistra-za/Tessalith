@@ -72,8 +72,9 @@ pub(super) fn pull_groups(views: &mut Vec<SetView>, groups: &[SetGroup]) {
 
 /// The on-screen order after set `id` moves to position `to` (counted in the list without it), or `None` when
 /// nothing would visibly move. The first member of a group takes its block along (`block`, in view order); any other
-/// set moves alone. A set put inside another group's block lands before the block when it came from below (`to` is
-/// above its place) and after it when it came from above.
+/// set moves alone, and a group's later member only inside its block (Note RN): a target outside it is `None`. A set
+/// put inside another group's block lands before the block when it came from below (`to` is above its place) and after
+/// it when it came from above.
 pub(super) fn moved_order(
     before: &[String],
     groups: &[SetGroup],
@@ -94,6 +95,15 @@ pub(super) fn moved_order(
     ids.retain(|i| !block.iter().any(|b| same_id(b, i)));
     let mut at = to.min(ids.len());
     let (own, up) = (group_of(&block[0]), to < from);
+    // Outside its own block, pulling the group together again would move the whole group or put the set back.
+    let mine: Vec<usize> = (0..ids.len())
+        .filter(|&i| own.is_some() && group_of(&ids[i]) == own)
+        .collect();
+    if let (Some(&top), Some(&end)) = (mine.first(), mine.last()) {
+        if at < top || at > end + 1 {
+            return None;
+        }
+    }
     if let (Some(l), Some(r)) = (ids.get(at.wrapping_sub(1)), ids.get(at)) {
         let (gl, gr) = (group_of(l), group_of(r));
         if gl.is_some() && gl == gr && gl != own {
