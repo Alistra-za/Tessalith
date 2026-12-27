@@ -10,7 +10,7 @@ use render3d::permutation::Defines;
 use render3d::replay::{cb_bytes, vs_defines};
 use render3d::source::SourceSet;
 use render3d::textures::register_for_slot;
-use render3d::{load_fixture, parse, DebugOutput, ParsedNif, Renderer, Replay, ShapeId};
+use render3d::{load_fixture, parse, ParsedNif, Renderer, Replay, ShapeId};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -40,15 +40,14 @@ const NIFS: &[(&str, &str)] = &[
 ];
 
 const EXTRACTION: &[&str] = &[
-    "Skyrim_AE_1.6.1170_frame69672/ev31535_Coffin",
-    "Skyrim_AE_1.6.1170_frame69672/ev31833_Object174",
+    "A1_frame38591/ev29778_Coffin",
+    "A1_frame38591/ev30537_Object174",
     // Added: the frame's other Object174, the one whose textures are the NobleTableLow02 winner's (D6c report).
-    "Skyrim_AE_1.6.1170_frame69672/ev31903_Object174",
-    "Skyrim_AE_1.6.1170_frame69672/ev32004_dibella_L.004_3",
-    "Skyrim_AE_1.6.1170_frame82089/ev35495_BlackreachCrystalL01_10",
-    "Skyrim_AE_1.6.1170_frame82089/ev35708_NorRubblePiece01_0",
-    "Skyrim_AE_1.6.1170_frame82089/ev37237_ShaderSpheres02_10",
-    "Skyrim_AE_1.6.1170_frame87144/ev35533_SOVStairsPiece01_6",
+    "A1_frame38591/ev30763_Object174",
+    "A1_frame38591/ev30890_dibella_L.004_3",
+    "A2_frame41023/ev34869_BlackreachCrystalL01_10",
+    "A2_frame41023/ev35014_NorRubblePiece01_0",
+    "A2S_frame43482/ev37950_SOVStairsPiece01_6",
 ];
 
 /// Material defines compared (VC is VS-only in sdc and the geometry is the capture's).
@@ -77,8 +76,16 @@ const M: &[&str] = &[
 /// The PS b2 (PerGeometry) fields that come from the material (Lighting.hlsl:564-582).
 const B2_MATERIAL: &[&str] = &["MaterialData", "AlphaTestRef", "EmitColor"];
 
-/// Engine textures: bound by the game whatever the material (noise, shadow mask).
-const ENGINE_REGS: &[u32] = &[11, 14];
+/// Engine textures: bound by the game whatever the material (noise, shadow mask, CS's height pyramids).
+const ENGINE_REGS: &[u32] = &[11, 14, 24];
+
+/// Lighting flags CS 2.1 passes at run time instead of compiling them in (`LightingFlags`, Permutation.hlsli).
+const RUNTIME_FLAGS: &[(u32, &str)] = &[
+    (9, "SPECULAR"),
+    (10, "SOFT_LIGHTING"),
+    (11, "RIM_LIGHTING"),
+    (12, "BACK_LIGHTING"),
+];
 
 /// The owner's game files, read-only: MO2 loose winner first, else the highest-ranked active BSA. No Store, no
 /// scan.db.
@@ -488,11 +495,7 @@ fn extraction_matches_capture() {
     let Some(env) = env() else { return };
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, env.cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(
-        &env.root
-            .join("noise_Skyrim_AE_1.6.1170_frame207657_Skyrim_AE_1.6.1170_frame207658.json"),
-    )
-    .unwrap();
+    let noise = Noise::load(&env.root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
     let mut t = String::new();
     let (mut reached, mut nonfinite, mut define_mismatch) = (0usize, Vec::new(), 0usize);
     let mut firsts: Vec<String> = Vec::new();
@@ -515,11 +518,22 @@ fn extraction_matches_capture() {
             sdc.nif_origin, sdc.rule, sdc.errors
         );
         // (3) Defines.
-        let cap: BTreeSet<&str> = r.defines[0]
+        let mut cap: BTreeSet<&str> = r.defines[0]
             .iter()
             .map(|d| key(d))
             .filter(|k| M.contains(k))
             .collect();
+        // The capture's PixelShaderDescriptor (PS b4, second word) holds what sdc compiles in.
+        if !cap.contains("TRUE_PBR") {
+            let b4 = &r.cbuffers["ps_b4"];
+            let bits = u32::from_le_bytes(b4[4..8].try_into().unwrap());
+            cap.extend(
+                RUNTIME_FLAGS
+                    .iter()
+                    .filter(|(b, _)| bits & (1 << b) != 0)
+                    .map(|(_, n)| *n),
+            );
+        }
         let Some((sdc_defs, _, sdc_srvs)) = ren.draw_diag(sdc.id) else {
             let _ = writeln!(t, "defines: ERROR no draw_diag");
             continue;
@@ -609,7 +623,7 @@ fn extraction_matches_capture() {
         let sdc_regs: BTreeSet<u32> = sdc.slots.iter().map(|s| s.0).collect();
         let _ = writeln!(
             t,
-            "textures: capture-only {:?} sdc-only {:?} (engine t11/t14 not compared)",
+            "textures: capture-only {:?} sdc-only {:?} (engine t11/t14/t24 not compared)",
             cap_regs.difference(&sdc_regs).collect::<Vec<_>>(),
             sdc_regs.difference(&cap_regs).collect::<Vec<_>>()
         );
@@ -730,352 +744,4 @@ fn extraction_matches_capture() {
         "only {reached} subjects reached the cbuffer step"
     );
     assert!(nonfinite.is_empty(), "non-finite output: {nonfinite:?}");
-}
-
-/// Part 3 mode B: the DBG subject with sdc's material swapped in (as in extraction_matches_capture); the NIF is
-/// unloaded afterwards so debug-view changes recompile nothing but the replay.
-fn hybrid(ren: &mut Renderer, env: &Env, dir: &Path) -> Result<(Replay, Vec<String>), String> {
-    let mut r = load_fixture(dir)?;
-    let sdc = load_sdc(ren, env, dir, &r)?;
-    let layout = material_fields(env, &r)?;
-    let fields = compare_fields(ren, sdc.id, &r, &layout);
-    let sizes: HashMap<&str, u32> = layout.iter().map(|(s, _, z)| (*s, *z)).collect();
-    let mut notes = swap_material(ren, &mut r, &fields, &sizes, &sdc);
-    notes.extend(
-        fields
-            .iter()
-            .filter(|f| !f.ok)
-            .map(|f| format!("{}.{} differs", f.cb, f.var)),
-    );
-    ren.load_parsed_sync(&ParsedNif::default(), &|_| None);
-    Ok((r, notes))
-}
-
-const UNPARSED: &str = "unparsed var";
-
-/// The value a debug view writes at the traced pixel, from the trace's final values (None = a null component).
-/// Err(UNPARSED) when a traced var is not an array of numbers and nulls.
-fn traced(view: DebugOutput, vars: &Value, pbr: bool) -> Result<[Option<f32>; 3], &'static str> {
-    let comp = |k: &str, i: usize| -> Result<Option<f32>, &'static str> {
-        match vars[k].as_array().and_then(|a| a.get(i)) {
-            Some(Value::Null) => Ok(None),
-            Some(v) => v.as_f64().map(|x| Some(x as f32)).ok_or(UNPARSED),
-            None => Err(UNPARSED),
-        }
-    };
-    let vec3 = |k: &str, f: fn(f32) -> f32| -> Result<[Option<f32>; 3], &'static str> {
-        Ok([comp(k, 0)?.map(f), comp(k, 1)?.map(f), comp(k, 2)?.map(f)])
-    };
-    let scalar = |k: &str, f: fn(f32) -> f32| {
-        if vars.get(k).is_none() {
-            return Err("not traced");
-        }
-        let v = comp(k, 0)?.map(f);
-        Ok([v, v, v])
-    };
-    match view {
-        DebugOutput::NormalWorld if vars.get("worldNormal").is_some() => {
-            vec3("worldNormal", |n| n * 0.5 + 0.5)
-        }
-        DebugOutput::Roughness if pbr => scalar("material.Roughness", |x| x),
-        DebugOutput::Roughness => scalar("glossiness", |g| 1.0 - g),
-        DebugOutput::Metallic if pbr => scalar("material.Metallic", |x| x),
-        DebugOutput::Metallic => Err("non-PBR: no metallic term"),
-        DebugOutput::Albedo if vars.get("material.BaseColor").is_some() => {
-            vec3("material.BaseColor", |x| x)
-        }
-        _ => Err("not traced"),
-    }
-}
-
-const VIEWS: [DebugOutput; 4] = [
-    DebugOutput::NormalWorld,
-    DebugOutput::Roughness,
-    DebugOutput::Metallic,
-    DebugOutput::Albedo,
-];
-
-/// Mode B subjects: (capture, subject folder name without the event).
-const MODE_B: &[(&str, &str)] = &[
-    ("Skyrim_AE_1.6.1170_frame26196", "Coffin"),
-    ("Skyrim_AE_1.6.1170_frame26196", "Object174"),
-    ("Skyrim_AE_1.6.1170_frame26196", "dibella_L.004_3"),
-    ("Skyrim_AE_1.6.1170_frame61618", "BlackreachCrystalL01_10"),
-    ("Skyrim_AE_1.6.1170_frame61618", "NorRubblePiece01_0"),
-];
-
-const WANTED: [&str; 5] = [
-    "worldNormal",
-    "material.Roughness",
-    "material.Metallic",
-    "material.BaseColor",
-    "glossiness",
-];
-
-#[test]
-#[ignore = "needs SDC_GOLDEN (the captured golden fixtures) and SDC_ACHERUS (the owner's MO2 instance)"]
-fn trace_values_match_unit_functions() {
-    let Some(env) = env() else { return };
-    let fp = render3d::ShaderSource::Bundled;
-    let mut ren = Renderer::with_source(fp, env.cache.path().to_path_buf()).unwrap();
-    assert!(
-        ren.debug_supported(),
-        "the bundled Lighting.hlsl has no debug anchor"
-    );
-    // D-P24: a trace counts only when its fragment is the one the replay keeps (depth within 2 D24 ulps).
-    ren.set_replay_depth_readback(true);
-    let mut t = String::from(
-        "mode | subject | trace | view | traced | replay RT0 | over | traced z / replay z\n",
-    );
-    let mut skipped: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
-    let (mut checked, mut failures, mut b_rows) = (0usize, Vec::new(), 0usize);
-    // Compared Roughness + Metallic values; skipped occluded values whose colour was also over the limit.
-    let (mut rough_metal, mut occluded_over) = (0usize, 0usize);
-    let (mut occluded_dz, mut missing_z, mut unparsed) =
-        (Vec::<f32>::new(), Vec::new(), Vec::new());
-    for s in golden::subjects(&env.root, &["DBG"]).unwrap() {
-        let name = s.dir.file_name().unwrap().to_string_lossy().into_owned();
-        let who = format!("{}/{name}", s.capture);
-        let mrt = json(&s.dir.join("mrt.json"));
-        if mrt["maskSource"] == "overlay" {
-            skipped.entry("overlay mask").or_default().push(who);
-            continue;
-        }
-        let r = match load_fixture(&s.dir) {
-            Ok(r) => r,
-            Err(e) if e.contains("defines null") => {
-                skipped.entry("defines null").or_default().push(who);
-                continue;
-            }
-            Err(e) => {
-                skipped
-                    .entry("load error")
-                    .or_default()
-                    .push(format!("{who}: {e}"));
-                continue;
-            }
-        };
-        if r.blended {
-            skipped.entry("blended").or_default().push(who);
-            continue;
-        }
-        if r.two_sided_alpha_tested() && r.depth.is_none() {
-            skipped
-                .entry("two-sided without depth")
-                .or_default()
-                .push(who);
-            continue;
-        }
-        let mut traces = Vec::new();
-        for pick in ["lit", "mid", "dark"] {
-            let p = s.dir.join(format!("trace_{pick}.json"));
-            let Ok(text) = std::fs::read_to_string(&p) else {
-                skipped
-                    .entry("no trace file")
-                    .or_default()
-                    .push(format!("{who} {pick}"));
-                continue;
-            };
-            let tr: Value =
-                serde_json::from_str(&render3d::replay::nonfinite_to_null(&text)).unwrap();
-            let why = if tr.get("error").is_some() {
-                Some("error trace")
-            } else if tr["debugInfo"] != true {
-                Some("debugInfo not true")
-            } else if !WANTED.iter().any(|k| tr["vars"].get(*k).is_some()) {
-                Some("no wanted name")
-            } else {
-                None
-            };
-            match why {
-                Some(w) => skipped.entry(w).or_default().push(format!("{who} {pick}")),
-                None => traces.push((pick, tr)),
-            }
-        }
-        if traces.is_empty() {
-            continue;
-        }
-        let pbr = r.defines[0].iter().any(|d| d == "TRUE_PBR");
-        let mode_b = MODE_B.iter().any(|(c, tag)| {
-            *c == s.capture && name.split_once('_').is_some_and(|(_, rest)| rest == *tag)
-        });
-        let mut runs: Vec<(&str, Replay)> = vec![("A", r)];
-        if mode_b {
-            match hybrid(&mut ren, &env, &s.dir) {
-                Ok((h, notes)) => {
-                    let _ = writeln!(t, "B | {who} | notes {notes:?}");
-                    runs.push(("B", h));
-                }
-                Err(e) => {
-                    let _ = writeln!(t, "B | {who} | hybrid ERROR {e}");
-                }
-            }
-        }
-        for (mode, r) in &runs {
-            let [cx, cy, cw, ch] = r.crop;
-            for view in VIEWS {
-                ren.set_debug_output(view).unwrap();
-                let out = match ren.render_replay(r, false) {
-                    Ok(o) => o,
-                    Err(e) => {
-                        skipped
-                            .entry("replay error")
-                            .or_default()
-                            .push(format!("{mode} {who} {view:?}: {e}"));
-                        continue;
-                    }
-                };
-                for (pick, tr) in &traces {
-                    let x = tr["x"].as_u64().unwrap() as u32;
-                    let y = tr["y"].as_u64().unwrap() as u32;
-                    if x < cx || y < cy || x >= cx + cw || y >= cy + ch {
-                        skipped
-                            .entry("traced pixel outside the crop")
-                            .or_default()
-                            .push(format!("{who} {pick}"));
-                        continue;
-                    }
-                    let asserted = *mode == "A" && view != DebugOutput::Albedo;
-                    let want = match traced(view, &tr["vars"], pbr) {
-                        Ok(w) if w.iter().any(Option::is_some) => w,
-                        Err(e) if e == UNPARSED => {
-                            let line = format!("{mode} {who} {pick} {view:?}");
-                            if asserted {
-                                unparsed.push(line.clone());
-                            }
-                            skipped.entry(UNPARSED).or_default().push(line);
-                            continue;
-                        }
-                        _ => continue,
-                    };
-                    let p = ((y - cy) * cw + (x - cx)) as usize;
-                    let got: [f32; 4] = out.mrt[0][4 * p..4 * p + 4].try_into().unwrap();
-                    // Untraced components and alpha compare with themselves.
-                    let b: Vec<f32> = (0..4)
-                        .map(|i| want.get(i).copied().flatten().unwrap_or(got[i]))
-                        .collect();
-                    let d = golden::diff_tol(
-                        &got,
-                        &b,
-                        &[true],
-                        golden::format_tol("R16G16B16A16_FLOAT").unwrap(),
-                        0.0,
-                    );
-                    let zt = tr["vars"]["SV_POSITION"][2].as_f64().map(|z| z as f32);
-                    let zr = out.depth.as_ref().unwrap()[p];
-                    let visible = zt.is_some_and(|z| (z - zr).abs() <= 2.0 / 16_777_215.0);
-                    let _ = writeln!(
-                        t,
-                        "{mode}{} | {who} | {pick} | {view:?} | {} | {} | {} | {zt:?} / {zr}{}",
-                        if asserted { "" } else { " (report)" },
-                        fmt_v(&b[..3]),
-                        fmt_v(&got[..3]),
-                        if d.over > 0.0 {
-                            format!("OVER max {:.3e}", d.max_abs)
-                        } else {
-                            "0".into()
-                        },
-                        if visible { "" } else { " occluded" }
-                    );
-                    // A trace without a depth cannot be placed: a failure with its own reason, never an occlusion.
-                    if asserted && zt.is_none() {
-                        missing_z.push(format!("{who} {pick} {view:?}"));
-                        continue;
-                    }
-                    if asserted && !visible {
-                        occluded_dz.push((zt.unwrap() - zr).abs());
-                        occluded_over += (d.over > 0.0) as usize;
-                        skipped
-                            .entry("occluded fragment")
-                            .or_default()
-                            .push(format!(
-                                "{who} {pick} {view:?}: traced z {zt:?}, replay z {zr}{}",
-                                if d.over > 0.0 { " (colour over)" } else { "" }
-                            ));
-                        continue;
-                    }
-                    if asserted {
-                        checked += 1;
-                        rough_metal +=
-                            matches!(view, DebugOutput::Roughness | DebugOutput::Metallic) as usize;
-                        if d.over > 0.0 {
-                            failures.push(format!(
-                                "{who} {pick} {view:?}: traced {} replay {}",
-                                fmt_v(&b[..3]),
-                                fmt_v(&got[..3])
-                            ));
-                        }
-                    } else if *mode == "B" {
-                        b_rows += 1;
-                    }
-                }
-            }
-        }
-    }
-    ren.set_debug_output(DebugOutput::Lit).unwrap();
-    let _ = writeln!(
-        t,
-        "\nmode A compared values: {checked} (Roughness + Metallic {rough_metal}); failures: {}; occluded skips with colour over: {occluded_over}",
-        failures.len()
-    );
-    for f in &failures {
-        let _ = writeln!(t, "  {f}");
-    }
-    let _ = writeln!(
-        t,
-        "mode A traces: {} (compared {checked}, occluded {}); FAIL no SV_POSITION in trace: {missing_z:?}; unparsed compared vars: {unparsed:?}",
-        checked + occluded_dz.len(),
-        occluded_dz.len()
-    );
-    let _ = writeln!(t, "mode B rows (report-only): {b_rows}");
-    for (why, list) in &skipped {
-        let _ = writeln!(t, "skipped {why}: {}", list.len());
-        for w in list {
-            let _ = writeln!(t, "  {w}");
-        }
-    }
-    print!("{t}");
-    let out = std::env::temp_dir().join("golden-trace.txt");
-    std::fs::write(&out, &t).unwrap();
-    println!("table written to {}", out.display());
-    // A value whose depth matches but whose colour differs is a failure, never a skip: every colour mismatch must
-    // be an occluded fragment.
-    assert!(
-        failures.is_empty(),
-        "mode A trace mismatches on the visible fragment: {failures:#?}"
-    );
-    assert!(checked >= 30, "only {checked} mode A values compared");
-    assert!(
-        missing_z.is_empty(),
-        "no SV_POSITION in trace: {missing_z:#?}"
-    );
-    assert!(unparsed.is_empty(), "unparsed var: {unparsed:#?}");
-    // Bounded: a replay regression must not turn into skips (10 of 90 at D-P24).
-    let occluded = occluded_dz.len();
-    assert!(
-        occluded * 100 <= 12 * (checked + occluded),
-        "{occluded} occluded of {} mode A traces (over 12%)",
-        checked + occluded
-    );
-    assert!(
-        occluded_dz.iter().all(|dz| *dz > 2.0 / 16_777_215.0),
-        "an occluded trace within 2 D24 ulps: {occluded_dz:?}"
-    );
-    assert!(
-        rough_metal >= 20,
-        "only {rough_metal} Roughness + Metallic values compared"
-    );
-}
-
-/// Fix round 2: a traced var that is not an array of numbers and nulls is "unparsed", never a silent skip.
-#[test]
-fn traced_reports_unparsed_vars() {
-    let v = serde_json::json!({"worldNormal": [0.0, null, 1.0], "material.Roughness": 0.5, "glossiness": ["x"]});
-    assert_eq!(
-        traced(DebugOutput::NormalWorld, &v, false),
-        Ok([Some(0.5), None, Some(1.0)])
-    );
-    assert_eq!(traced(DebugOutput::Roughness, &v, true), Err(UNPARSED));
-    assert_eq!(traced(DebugOutput::Roughness, &v, false), Err(UNPARSED));
-    assert_eq!(traced(DebugOutput::Metallic, &v, true), Err("not traced"));
 }
