@@ -170,15 +170,20 @@ fn form(
     let game = file.game_path();
     let facegen = game.contains("facegendata/facegeom/");
     let rel = file.rel.to_string_lossy().to_lowercase();
-    let mut names = vec![game.strip_prefix("meshes/").map_or(rel, String::from)];
-    names.extend(skinned.iter().map(|s| named(s).to_lowercase()));
+    let path = game.strip_prefix("meshes/").map_or(rel, String::from);
     let words = ["hair", "brow", "beard", "scar", "head", "mouth", "eyes"];
-    let tells = |n: &String| {
-        let n = n.replace("chair", "");
+    let tells = |n: &str| {
+        let n = n.to_lowercase().replace("chair", "");
         words.iter().any(|w| n.contains(w))
     };
-    let telling = names.iter().any(tells);
-    let like = shape.is_some() || facegen || telling;
+    // A shape is named so in many a horse and goblin, so its name counts in the folder of the game's own heads alone.
+    let body = path.contains("actors/character/character assets");
+    let part = skinned.iter().map(named).find(|n| body && tells(n));
+    let telling = match tells(&path) {
+        true => Some("its path".to_string()),
+        false => part.map(|n| format!("the name of its shape {n}")),
+    };
+    let like = shape.is_some() || facegen || telling.is_some();
     match given {
         Some(true) if !like => notes.push(
             "nothing in it looks like hair, brows or a head, and --head-part made it a head part"
@@ -189,10 +194,12 @@ fn form(
         ),
         None if facegen => return Ok(Some(true)),
         None if like => {
-            // Of 166 skinned meshes with a twin in the game the names tell all 12 head parts, eyes and mouths, and no other.
             let why = match shape {
                 Some(shape) => format!("{shape} has the shader of a face, hair or eyes"),
-                None => "its name looks like hair, brows or a head".into(),
+                None => {
+                    let what = telling.unwrap_or_default();
+                    format!("{what} sounds like hair, brows or a head")
+                }
             };
             return Err(format!(
                 "{why}: say --head-part for hair, brows and heads, or --no-head-part for armour and the like"

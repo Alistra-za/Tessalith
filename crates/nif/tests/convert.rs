@@ -628,18 +628,49 @@ fn partitions_of_every_form() {
 #[test]
 fn what_a_mesh_loses_is_told() {
     let one_note = |b: &[u8], word: &str| {
-        let (_, notes) = se(b);
+        // Not `se`: a value that is no number isn't equal to itself.
+        let notes = to_se(b, &Options::default()).unwrap().notes;
         assert!(
             notes.len() == 1 && notes[0].contains(word),
             "{word}: {notes:?}"
         );
     };
-    // A copy the other way round, one without an area, and a real one.
+    // A copy, some without an area, one of which only the back is drawn, and its back.
     let mut s = skin();
-    s.more = vec![[0, 2, 3], [1, 1, 2]];
+    s.more = vec![[0, 3, 2], [1, 1, 2], [1, 2, 1], [2, 1, 1]];
     assert_eq!(se(&s.file()).1, Vec::<String>::new());
-    s.more.push([0, 1, 2]);
-    one_note(&s.file(), "SE doesn't draw them: 1");
+    let of = |more: [u16; 3]| {
+        let mut s = skin();
+        s.more = vec![more];
+        s.file()
+    };
+    one_note(&of([0, 1, 2]), "SE doesn't draw them: 1");
+    one_note(&of([0, 2, 3]), "SE doesn't draw them: 1");
+    let mut b = skin().file();
+    // The two triangles are the last of the data block, before the number of match groups.
+    let data = kinds(&b)
+        .iter()
+        .position(|k| k == "NiTriShapeData")
+        .unwrap();
+    let mut doc = NifDoc::open(&b).unwrap();
+    let end = body(&b, data).len();
+    let t: Vec<u16> = body(&b, data)[end - 14..end - 2]
+        .as_chunks()
+        .0
+        .iter()
+        .map(|v| u16::from_le_bytes(*v))
+        .collect();
+    let back = [t[0], t[2], t[1], t[3], t[5], t[4]].map(u16::to_le_bytes);
+    doc.patch(data as u32, end - 14, back.as_flattened())
+        .unwrap();
+    b = doc.bytes();
+    one_note(
+        &b,
+        "face the other way in its skin partitions, which SE draws: 2",
+    );
+    let mut s = skin();
+    s.weights[0] = f32::NAN;
+    one_note(&s.file(), "weights that are no numbers");
     // Half a number has steps of 1/16 from 64 on.
     let b = one("NiTriShape", &quad(), 0, 0);
     let end = body(&b, 2).len() - (12 + 2 + 4 + 2 + 4 + 1);
@@ -650,6 +681,13 @@ fn what_a_mesh_loses_is_told() {
     };
     let far = with(end - 2 - 4, &91.03f32.to_le_bytes());
     one_note(&far.bytes(), "move by up to 0.03");
+    let past = with(end - 2 - 4, &7e4f32.to_le_bytes());
+    one_note(&past.bytes(), "past 65,504");
+    // The last number of the positions, normals, tangents, bitangents and texture places.
+    for at in [9 + 44, 64 + 44, 112 + 44, 160 + 44, end - 6] {
+        let none = with(at, &f32::NAN.to_le_bytes());
+        one_note(&none.bytes(), "values that are no numbers");
+    }
     let mut more = with(end, &4i32.to_le_bytes());
     more.append(b"NiAdditionalGeometryData", vec![0; 10])
         .unwrap();
@@ -680,12 +718,17 @@ fn a_mesh_has_no_more_than_its_room() {
     n.block("NiTriShape", old_shape(b, 1, -1, -1).0);
     let b = n.bytes();
     let with = |room| within(&b, &Options::default(), room);
-    let e = with(300).unwrap_err();
+    // Four records of 28 bytes and 16 for the copy, the triangles twice, and the block that is read.
+    let each = 4 * (28 + 16) + 2 * 12 + quad().body().len();
+    let e = with(2 * each - 1).unwrap_err();
     assert!(
         e.starts_with("B: the shapes up to it take more room"),
         "{e}"
     );
-    assert_eq!(with(400).unwrap(), to_se(&b, &Options::default()).unwrap());
+    assert_eq!(
+        with(2 * each).unwrap(),
+        to_se(&b, &Options::default()).unwrap()
+    );
 }
 
 #[test]

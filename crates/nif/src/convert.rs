@@ -232,22 +232,30 @@ fn hung(parts: &[Part], n: usize) -> Result<Vec<[u8; 12]>, String> {
     Ok(out.into_iter().map(Option::unwrap_or_default).collect())
 }
 
-/// How many triangles of the data no partition has, whichever way round. Copies of one that stays don't count.
-fn lost(data: &[[u16; 3]], parts: &[Part]) -> usize {
-    let sorted = |t: &[u16; 3]| {
+/// How many triangles of the data no partition has, and how many only face the other way there.
+fn lost(data: &[[u16; 3]], parts: &[Part]) -> [usize; 2] {
+    // From its smallest corner on: which corner is first says nothing, which way round does.
+    let turned = |t: &[u16; 3]| {
         let mut t = *t;
-        t.sort_unstable();
+        let least = (0..3).min_by_key(|i| t[*i]).unwrap_or(0);
+        t.rotate_left(least);
         t
     };
-    let there: HashSet<_> = parts
-        .iter()
-        .flat_map(|p| &p.triangles)
-        .map(sorted)
-        .collect();
-    let all = data.iter().map(sorted);
-    // One whose corners are the same has no area, and the game's tools leave it out.
-    let real = all.filter(|[a, b, c]| a != b && b != c);
-    real.filter(|t| !there.contains(t)).count()
+    let drawn = parts.iter().flat_map(|p| &p.triangles).map(turned);
+    let drawn: HashSet<[u16; 3]> = drawn.collect();
+    let own: HashSet<[u16; 3]> = data.iter().map(turned).collect();
+    let mut out = [0; 2];
+    for t in data.iter().map(turned) {
+        let [a, b, c] = t;
+        // One whose corners are the same has no area, and the game's tools leave it out.
+        if a == b || b == c || a == c || drawn.contains(&t) {
+            continue;
+        }
+        // Where the data has both sides, the one that is missing is lost.
+        let back = [a, c, b];
+        out[usize::from(drawn.contains(&back) && !own.contains(&back))] += 1;
+    }
+    out
 }
 
 type Three = [f32; 3];
@@ -366,7 +374,8 @@ impl Work<'_> {
         self.doc
             .set_kind(i as u32, b"BSTriShape")
             .map_err(|e| e.to_string())?;
-        let Some(mut d) = data(self.h, self.b, int(&s.fields, "Data").unwrap_or(-1))? else {
+        let block = int(&s.fields, "Data").unwrap_or(-1);
+        let Some(mut d) = data(self.h, self.b, block)? else {
             if skin.is_some() {
                 return Err("it has a skin and no vertices".into());
             }
@@ -394,7 +403,11 @@ impl Work<'_> {
                 .push(format!("{name} has values that are no numbers"));
         }
         let coarse = d.coarse();
-        if coarse >= 1.0 / 256.0 {
+        if coarse == f32::INFINITY {
+            self.notes.push(format!(
+                "{name} has texture places past 65,504, which SE can't store"
+            ));
+        } else if coarse >= 1.0 / 256.0 {
             self.notes.push(format!(
                 "{name}: its texture places move by up to {coarse:.4} of the texture, because SE stores them coarser"
             ));
@@ -444,7 +457,20 @@ impl Work<'_> {
                 {
                     return Err(format!("its skin partition names bone {b} of {bones}"));
                 }
-                let lost = lost(&d.triangles, &parts);
+                let [lost, other] = lost(&d.triangles, &parts);
+                if other > 0 {
+                    self.notes.push(format!(
+                        "{name} has triangles that face the other way in its skin partitions, which SE draws: {other}"
+                    ));
+                }
+                let weights = parts.iter().flat_map(|p| p.weights.as_chunks().0);
+                if weights
+                    .map(|w| f32::from_le_bytes(*w))
+                    .any(|w| !w.is_finite())
+                {
+                    self.notes
+                        .push(format!("{name} has weights that are no numbers"));
+                }
                 if lost > 0 {
                     self.notes.push(format!(
                         "{name} has triangles in none of its skin partitions, and SE doesn't draw them: {lost}"
@@ -473,8 +499,10 @@ impl Work<'_> {
             .fold(0, |all, (f, on)| all | if *on { *f } else { 0 });
         // A dynamic one has the size of its positions beside.
         let desc = describe(if dynamic { 0x40 } else { 0 }, flags);
-        // The copy for particles has at most 12 bytes a vertex more, and the triangles again.
+        // The copy for particles has at most 12 bytes a vertex more, and the triangles again. The old block is read for
+        // each shape that names it, which takes its time.
         let size = n * (desc as usize % 16 * 4 + 16) + 2 * 6 * d.triangles.len();
+        let size = size + self.h.sizes[block as usize] as usize;
         let room = self.room.checked_sub(size);
         self.room = room.ok_or("the shapes up to it take more room than a mesh may have here")?;
         let across = |v: usize| d.bitangents.get(v).map_or(0.0, |b| b[0]).to_le_bytes();

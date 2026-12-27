@@ -245,13 +245,13 @@ fn facegen_is_a_head_part_by_itself() {
 #[test]
 fn names_that_look_like_hair_need_an_answer() {
     let note = |name: &str, given| one(name, &worn(), given).2;
-    let asks = |name: &str, b: &[u8]| {
+    let asks = |name: &str, b: &[u8], what: &str| {
         let (state, form, _) = one(name, b, None);
         let SetState::Refused(why) = &state else {
             panic!("{name}: {state:?}")
         };
         assert!(
-            why.starts_with("its name looks like hair") && why.contains("--head-part"),
+            why.starts_with(what) && why.contains("--head-part"),
             "{why}"
         );
         assert_eq!(form, None);
@@ -260,8 +260,12 @@ fn names_that_look_like_hair_need_an_answer() {
         "meshes/hair/a.nif",
         "meshes/x/MaleBrows.nif",
         "meshes/x/eyes1.nif",
+        "meshes/x/MouthHuman.nif",
+        "meshes/x/headelf.nif",
+        "meshes/beards/a.nif",
+        "meshes/x/scar02.nif",
     ] {
-        asks(name, &worn());
+        asks(name, &worn(), "its path");
         assert_eq!(note(name, Some(true)), NONE);
     }
     // The name of a shape.
@@ -275,13 +279,16 @@ fn names_that_look_like_hair_need_an_answer() {
     for i in all {
         doc.patch(i as u32, 0, &beard.to_le_bytes()).unwrap();
     }
-    asks("a.nif", &doc.bytes());
+    let own = "meshes/actors/character/character assets/a.nif";
+    asks(own, &doc.bytes(), "the name of its shape MaleBeard01");
+    let horse = one("meshes/actors/horse/a.nif", &doc.bytes(), None);
+    assert_eq!((horse.0, horse.1), (SetState::Written, Some(false)));
     // A chair, and a folder above `meshes`.
     for name in ["meshes/x/chair.nif", "Hair Mod/meshes/x/a.nif"] {
         let (state, form, notes) = one(name, &worn(), None);
         assert_eq!(
             (state, form, notes),
-            (SetState::Written, None, NONE),
+            (SetState::Written, Some(false), NONE),
             "{name}"
         );
     }
@@ -336,6 +343,20 @@ fn an_archive_in_the_folder_is_named() {
         why.contains("no .nif file found") && why.contains("Old.BSA"),
         "{why}"
     );
+    // It isn't looked for where meshes aren't.
+    let (none, cancel) = (Lookup::default(), CancelToken::default());
+    let dir = [d.path().to_path_buf()];
+    let done = convert(
+        &dir,
+        false,
+        &none,
+        None,
+        &to(o.path()),
+        &cancel,
+        &mut |_| (),
+    );
+    let why = done.unwrap_err().text;
+    assert!(!why.contains("Old.BSA"), "{why}");
 }
 
 /// FaceGen files for SE often have bytes behind their end.
