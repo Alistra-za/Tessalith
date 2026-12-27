@@ -1122,6 +1122,7 @@ fn a_static_body_under_a_moved_node_is_told() {
             node: 1,
             for_use,
             shapes: vec![(Fit::Box, &crate_, 500_811_281)],
+            mesh: vec![],
             mass: None,
             replace: false,
         };

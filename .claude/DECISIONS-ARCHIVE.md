@@ -4123,3 +4123,10 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-1
 
 ARCHIVED (wording before the edit; superseded in part by Note RS1, 2026-12-26)
 - **PV12 A type change is refused as a whole when a recipe or a fill it would move, drop or write over can't be used.** The same goes for a shader pick, a bulk edit and Copy settings. A shader pick that writes or takes back the diffuse's type (PW1) is also refused when that type itself can't be used, in any of the diffuse's entries: the user picked a shader, not a type to put in its place. So is one that has to store the type from before where `auto_skin` or `auto_type` holds something else than a table; of the two, only the one that gets an entry matters (`SetsDoc::record_blocked`). A pick of the recipe itself replaces an unusable recipe, and is refused by an unusable fill. A channel source is refused when another helper's list can't be used.
+
+## Note KW - Collision: seen, and made from simple shapes (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note KX, 2026-12-26)
+- **KW5 `collision` makes a box, sphere, capsule or hull** around a render shape at or below a node, or around points of an npz (`<name>_v`; without `<name>_world` in the space of the node). Two to five shapes become a list, which has the material of the first, as most of the game's; more need a search tree, which isn't made yet. The use (`static`, `clutter`, `weapon`, `animated`) sets all values of the body to those most of the game's bodies of that use have; mass is 10 unless given, inertia, centre and penetration depth follow from the shape.
+- **KW9 Export this NIF waits while `sdc-project.toml` can't be used,** as while `sdc.toml` can't (Note PV): the file may name the export folder. Asked for by the main team beside their stop of the texture exports.
+- Left out: triggers and water, ragdolls and constraints, collision for skinned bodies, automatic convex parts. Collision from a whole mesh is the next step.

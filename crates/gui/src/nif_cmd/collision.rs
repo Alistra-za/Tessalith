@@ -7,14 +7,16 @@ use super::out::{usage, WriteTo};
 use super::rows::{Done, Row, Usage};
 use super::Lookup;
 use nif::blocks::{Changed, Note, Refused};
-use nif::collision::build::{add, change_use, shapes_below, source, Plan, Source, Use};
+use nif::collision::build::{
+    add, change_use, shapes_below, source, too_many, Plan, Source, Use, MOST_SHAPES,
+};
 use nif::collision::fit::Fit;
 use nif::graph::{place, read_graph, Mat3x4};
 use nif::header::Header;
 use nif::model::read_model;
 use nif::schema::material;
 use nif::text::label;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -24,8 +26,9 @@ pub struct CollisionRequest {
     /// `static`, `clutter`, `weapon` or `animated`.
     pub for_use: String,
     /// `box`, `sphere`, `capsule` or `hull`, and what it goes around: a render shape at or below the node by its name
-    /// in an export or `#` and its block number, or `all` for one around each. Without any the collision that is there
-    /// gets the values of `for_use`.
+    /// in an export or `#` and its block number, or `all` for one around each. Or `mesh` for the triangles themselves,
+    /// all in one body with no other shape (Note KX). Without any the collision that is there gets the values of
+    /// `for_use`.
     pub shapes: Vec<(String, String)>,
     /// Of a hull, at most; 32 when it isn't given.
     pub corners: Option<usize>,
@@ -43,7 +46,8 @@ pub struct CollisionRequest {
 struct Asked<'a> {
     node: Vec<u8>,
     for_use: Use,
-    shapes: Vec<(Fit, &'a str)>,
+    /// None: its triangles.
+    shapes: Vec<(Option<Fit>, &'a str)>,
     /// The one for all, and those for one.
     material: Option<u32>,
     materials: Vec<(&'a str, u32)>,
@@ -84,18 +88,14 @@ fn asked(req: &CollisionRequest) -> Result<Asked<'_>, Usage> {
     }
     let fit = |(kind, of): &'_ (String, String)| {
         let kind = match &**kind {
-            "box" => Fit::Box,
-            "sphere" => Fit::Sphere,
-            "capsule" => Fit::Capsule,
-            "hull" => Fit::Hull { corners },
-            "mesh" => {
-                return usage(
-                    "collision from a whole mesh can't be made yet; use hulls or boxes".into(),
-                )
-            }
+            "box" => Some(Fit::Box),
+            "sphere" => Some(Fit::Sphere),
+            "capsule" => Some(Fit::Capsule),
+            "hull" => Some(Fit::Hull { corners }),
+            "mesh" => None,
             k => {
                 return usage(format!(
-                    "{k}: the shape is one of box, sphere, capsule, hull"
+                    "{k}: the shape is one of box, sphere, capsule, hull, mesh"
                 ))
             }
         };
@@ -109,12 +109,16 @@ fn asked(req: &CollisionRequest) -> Result<Asked<'_>, Usage> {
         }
         shapes.push((kind, &*s.1));
     }
-    let hull = shapes.iter().any(|s| matches!(s.0, Fit::Hull { .. }));
+    let meshes = shapes.iter().filter(|s| s.0.is_none()).count();
+    if meshes > 0 && meshes < shapes.len() {
+        return usage("a mesh stands alone: name no other shape beside it".into());
+    }
+    let hull = shapes.iter().any(|s| matches!(s.0, Some(Fit::Hull { .. })));
     if req.corners.is_some() && !hull {
         return usage("the number of corners is for a hull".into());
     }
     if shapes.is_empty() && (req.replace || req.from.is_some() || !req.materials.is_empty()) {
-        return usage("name a shape to make: a box, sphere, capsule or hull".into());
+        return usage("name a shape to make: a box, sphere, capsule, hull or mesh".into());
     }
     if req.mass.is_some() && matches!(for_use, Use::Static | Use::Animated) {
         return usage("a mass is only for what physics moves: clutter and weapon".into());
@@ -229,21 +233,22 @@ fn made(b: &[u8], a: &Asked) -> Result<Changed, Refused> {
     if wanted.is_empty() {
         return no("there is no shape to go around: the node has none at or below it".into());
     }
-    // More than five stop before anything is measured.
-    if wanted.len() <= 5 {
-        let mut seen = BTreeSet::new();
-        for (text, _) in &a.materials {
-            let shape = find(text)?;
-            // By its name and by its number.
-            if !seen.insert(shape) {
-                return no(format!("{}: two materials for the same shape", label(text)));
-            }
-            if !wanted.iter().any(|w| w.1 == shape) {
-                return no(format!(
-                    "{}: a material for a shape that isn't made",
-                    label(shape)
-                ));
-            }
+    let fitted = wanted[0].0.is_some();
+    if fitted && wanted.len() > MOST_SHAPES {
+        return too_many(wanted.len());
+    }
+    let mut seen = BTreeSet::new();
+    for (text, _) in &a.materials {
+        let shape = find(text)?;
+        // By its name and by its number.
+        if !seen.insert(shape) {
+            return no(format!("{}: two materials for the same shape", label(text)));
+        }
+        if !wanted.iter().any(|w| w.1 == shape) {
+            return no(format!(
+                "{}: a material for a shape that isn't made",
+                label(shape)
+            ));
         }
     }
     let old = old_material(b, &h, node);
@@ -262,35 +267,39 @@ fn made(b: &[u8], a: &Asked) -> Result<Changed, Refused> {
         }
     };
     let here = place(&g, &h, b, node).ok_or(Refused::NoBlock(node))?;
-    let mut sources: Vec<(&str, Source)> = vec![];
+    let mut sources: BTreeMap<&str, Source> = BTreeMap::new();
     let names_wanted: BTreeSet<&str> = wanted.iter().map(|w| w.1).collect();
-    for name in names_wanted.into_iter().take(6) {
+    for name in names_wanted {
         let s = match &npz {
-            Some(z) => from_npz(z, name, &here)?,
+            Some(z) => from_npz(z, name, &here, !fitted)?,
             None => {
                 let block = own().find(|k| k.1 == name).map(|k| k.0);
                 source(b, block.ok_or(Refused::NoBlock(node))?)?
             }
         };
-        sources.push((name, s));
+        sources.insert(name, s);
     }
-    let mut shapes = vec![];
+    let (mut shapes, mut mesh) = (vec![], vec![]);
+    let mut taken = BTreeSet::new();
     for (fit, name) in &wanted {
-        let s = sources.iter().find(|s| s.0 == *name).or(sources.last());
-        if let Some((_, s)) = s {
-            shapes.push((*fit, s, material(name)?));
+        match (fit, sources.get(name)) {
+            (Some(fit), Some(s)) => shapes.push((*fit, s, material(name)?)),
+            // By `all` and by its name.
+            (None, Some(s)) if taken.insert(*name) => mesh.push((s, material(name)?)),
+            _ => {}
         }
     }
     let plan = Plan {
         node,
         for_use: a.for_use,
         shapes,
+        mesh,
         mass: a.req.mass,
         replace: a.req.replace,
     };
     let mut c = add(b, &plan)?;
     if npz.is_some() {
-        let of = sources.iter().flat_map(|s| &s.1.points);
+        let of = sources.values().flat_map(|s| &s.points);
         let seen: Vec<Source> = below.iter().filter_map(|i| source(b, *i).ok()).collect();
         c.notes
             .extend(odd_scale(of, seen.iter().flat_map(|s| &s.points)));
@@ -309,7 +318,7 @@ fn old_material(b: &[u8], h: &Header, node: u32) -> Option<u32> {
     of.first().copied().filter(|_| of.len() == 1)
 }
 
-fn from_npz(z: &Npz, name: &str, here: &Mat3x4) -> Result<Source, Refused> {
+fn from_npz(z: &Npz, name: &str, here: &Mat3x4, triangles: bool) -> Result<Source, Refused> {
     let get = |k: &str, most: usize| {
         let key = format!("{name}_{k}");
         z.get(&key, most).or_else(|e| no(format!("the npz: {e}")))
@@ -333,7 +342,14 @@ fn from_npz(z: &Npz, name: &str, here: &Mat3x4) -> Result<Source, Refused> {
             _ => return bad("world", "a float array of 4 x 4"),
         },
     };
-    Ok(Source::new(label(name).into_owned(), &points, &world))
+    let mut s = Source::new(label(name).into_owned(), &points, &world);
+    if triangles {
+        match get("t", MOST)?.map(|a| (a.shape.len(), a.shape.last().copied(), a.data)) {
+            Some((2, Some(3), Data::I32(t))) => s.connect(t.as_chunks::<3>().0, &world)?,
+            _ => return bad("t", "an int array of n x 3"),
+        }
+    }
+    Ok(s)
 }
 
 /// A note when the shapes of an npz are far from the size or the place of what the node shows.
