@@ -267,6 +267,11 @@ impl FolderGuard {
     pub fn new(may_write: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static) -> Self {
         Self(Arc::new(may_write))
     }
+
+    /// `Err`: why nothing may be written to `folder`.
+    pub fn ask(&self, folder: &Path) -> Result<(), String> {
+        (self.0)(folder)
+    }
 }
 
 impl std::fmt::Debug for FolderGuard {
@@ -374,11 +379,11 @@ impl BatchRequest {
         &self,
         outputs: impl Iterator<Item = &'a Path>,
     ) -> Result<(), EngineError> {
-        let Some(FolderGuard(may_write)) = &self.folder_guard else {
+        let Some(guard) = &self.folder_guard else {
             return Ok(());
         };
         let folders: BTreeSet<&Path> = outputs.filter_map(Path::parent).collect();
-        let mut asked = folders.into_iter().map(|folder| may_write(folder));
+        let mut asked = folders.into_iter().map(|folder| guard.ask(folder));
         asked.try_for_each(|a| a).map_err(EngineError::Usage)
     }
 

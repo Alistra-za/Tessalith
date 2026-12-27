@@ -65,6 +65,11 @@ pub(super) fn guarded_write(
         ..Claim::default()
     };
     let outcome = |state| FileOutcome::new(kind.into(), set, path, state);
+    if let Some(why) = fin.refuses(path) {
+        fin.notes
+            .push(format!("{} not written. {why}", path.display()));
+        return outcome(FileState::Failed).because(why);
+    }
     match publish(path, text.as_bytes(), &claim, None) {
         Ok(Outcome::Done {
             kind: how, sha256, ..
@@ -410,7 +415,11 @@ impl AppModel {
             Some(d) => d.recorded_shas(P::TABLE),
             None => return,
         };
-        let (mut fin, mut done) = (Finishing::default(), vec![]);
+        let mut fin = Finishing {
+            guard: self.export.guard.clone(),
+            ..Default::default()
+        };
+        let mut done = vec![];
         let shas = p.write(&recorded, &self.export.approvals, &mut fin, &mut done);
         self.export.take_in(fin);
         self.report_unrecordable(&shas, done.iter().map(PathBuf::as_path));

@@ -48,7 +48,7 @@ pub(crate) fn dir_link(link: &Path, target: &Path) {
     crate::export_shell::dir_link(&own(link), &own(target));
 }
 
-fn headless(root: &Path, out: Option<&Path>) -> AppModel {
+pub(crate) fn headless(root: &Path, out: Option<&Path>) -> AppModel {
     let mut m = AppModel::new(GuiSettings::default(), None, support::session());
     m.export_mode = Some(ExportMode {
         out: out.map(Path::to_path_buf),

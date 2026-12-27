@@ -5212,6 +5212,7 @@ impl AppModel {
             validated: req.validate,
             outside_run,
             scope: self.export_scope.clone(),
+            guard: req.folder_guard.clone(),
             approvals,
             not_written: sidecar_rows,
             run_revision: Some(self.project_revision()),
