@@ -2225,6 +2225,16 @@ impl AppModel {
         t
     }
 
+    /// Note NW8: Review's button turned off under a held press, so no press will reach `continue_review` to say so.
+    pub(crate) fn review_press_lost(&mut self) {
+        self.plan_changed_dropped();
+    }
+
+    /// A press wrote nothing because the plan changed, and no press or Close came since.
+    pub(crate) fn plan_changed_noted(&self) -> bool {
+        self.status_note.as_deref() == Some(super::PLAN_CHANGED)
+    }
+
     /// Review's Export (R3): `continue_review`'s checks, then `Continue::Review`: the guards and the gate again before
     /// the export. A click run at once.
     pub fn export_from_review(&mut self) {

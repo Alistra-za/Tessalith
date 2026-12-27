@@ -1236,3 +1236,63 @@ fn typing_the_metal_strength_is_one_edit() {
     assert_eq!(after, steps + 1);
     assert!(text.contains("keep_metal_strength = 0.25"), "{text}");
 }
+
+/// B31: the press that commits a typed Match path meets the plan it started, so nothing is exported; a line beside the
+/// button says so, and neither the button nor the footer moves for it.
+#[test]
+fn a_press_lost_to_a_typed_match_path_says_so() {
+    const LINE: &str = "The plan has changed. Check it, then press Export again.";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_ready(d.path());
+    let key = m
+        .sets
+        .iter()
+        .find(|s| s.key.ends_with("landscape/rock01"))
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&key);
+    let mut h = harness(m);
+    h.run();
+    press_export(&mut h);
+    settle(&mut h);
+    h.query_all_by_role(Role::TextInput)
+        .find(|n| n.value().as_deref() == Some(r"landscape\rock01"))
+        .expect("the Match path box")
+        .focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text(r"landscape\other".into()));
+    h.run();
+    assert!(
+        h.query_by_label(LINE).is_none(),
+        "guard: nothing pressed yet"
+    );
+    let text = h.state().review_button_text();
+    let button = h.get_by_label(&text).rect();
+    let footer = support::panel(&h.ctx, "review-footer");
+    h.hover_at(button.center());
+    h.run();
+    h.drag_at(button.center());
+    h.step();
+    h.step();
+    h.drop_at(button.center());
+    h.step();
+    settle(&mut h);
+    assert!(
+        h.state().export.summary.is_none(),
+        "guard: nothing exported"
+    );
+    h.get_by_label(LINE);
+    let text = h.state().review_button_text();
+    let after = h.get_by_label(&text).rect();
+    assert_eq!(after.y_range(), button.y_range());
+    assert_eq!(after.right(), button.right());
+    assert_eq!(support::panel(&h.ctx, "review-footer"), footer);
+    // The next press exports, and the line is gone.
+    press(&mut h, &text);
+    settle(&mut h);
+    assert!(h.state().export.summary.is_some(), "the next press exports");
+    assert!(h.query_by_label(LINE).is_none());
+}

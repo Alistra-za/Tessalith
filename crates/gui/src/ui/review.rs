@@ -268,7 +268,12 @@ enum Act {
     Export(Option<crate::model::RowsRev>),
     Close,
     OptOut(bool),
+    /// The button turned off under a held press.
+    PressLost,
 }
+
+/// Beside Export after a press that wrote nothing (`AppModel::plan_changed_noted`).
+const PRESS_AGAIN: &str = "The plan has changed. Check it, then press Export again.";
 
 /// Review's footer tick; the Settings tab's box is "Export without review" (two inputs never share a name).
 const OPT_OUT_TEXT: &str = "Export without review next time";
@@ -1117,6 +1122,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                             }
                         }
                         Err(why) => {
+                            // A focused field's commit starts the plan under the press it was blurred by.
+                            if review.pressed.is_some() && why == crate::model::review::REVIEW_PLANNING
+                            {
+                                act = Some(Act::PressLost);
+                            }
                             if !archives {
                                 ui.add_enabled(false, button).on_disabled_hover_text(why);
                             }
@@ -1129,6 +1139,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                                 ui.colored_label(ui.visuals().error_fg_color, why);
                             }
                         }
+                    }
+                    // Beside the button, so that neither it nor a column moves.
+                    if !archives && m.plan_changed_noted() {
+                        let text = egui::RichText::new(PRESS_AGAIN).color(ui.visuals().warn_fg_color);
+                        ui.add(egui::Label::new(text).truncate());
                     }
                     // Note NW8: Export writes only rows Review showed, so it is off while a plan runs; a scan-finished
                     // read (AF4) is waited for.
@@ -1442,6 +1457,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         }
         Some(Act::Close) => model.close_review(),
         Some(Act::OptOut(on)) => model.set_export_without_review(on),
+        Some(Act::PressLost) => model.review_press_lost(),
         None => {}
     }
 }
