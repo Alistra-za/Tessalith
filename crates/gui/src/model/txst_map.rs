@@ -613,11 +613,11 @@ pub fn blue_read_normals(m: &AppModel) -> BTreeSet<PathBuf> {
                 }
             }
         }
-        out.extend(
-            items
-                .into_iter()
-                .filter_map(|i| Some(m.item(i)?.job.as_ref()?.input.clone())),
-        );
+        // Only a `pbr_normal` has a default to keep: another file on the slot must not plan again.
+        out.extend(items.into_iter().filter_map(|i| {
+            let job = m.item(i)?.job.as_ref()?;
+            (job.profile.subtype == Subtype::PbrNormal).then(|| job.input.clone())
+        }));
     }
     out
 }

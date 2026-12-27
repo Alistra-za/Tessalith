@@ -317,6 +317,8 @@ fn no_vanilla_copy_without_the_tick() {
         .as_mut()
         .unwrap()
         .set_xpmf(PBR_ID, json!({}).as_object().cloned());
+    // As the card's edit does (Note SG).
+    m.replan();
     export(&mut m);
     assert!(m.output_root().join(FILE).is_file(), "{}", notes(&m));
     assert!(!m.also_folders()[1].exists());
