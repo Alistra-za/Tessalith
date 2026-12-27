@@ -1120,6 +1120,32 @@ mod tests {
         }
     }
 
+    /// `in` is cut after `only.png`, which nothing else names. Catches a listing that drops what it gave once it fails.
+    #[test]
+    fn what_a_folder_gave_before_its_listing_failed_is_written() {
+        let d = tempfile::tempdir().unwrap();
+        inputs(d.path(), &[("src", "rock", "tga"), ("in", "only", "png")]);
+        let (at, out) = (d.path().join("in"), d.path().join("out"));
+        let mask = d.path().join("src").join("rock_matid.png");
+        std::fs::remove_file(at.join("only_matid.png")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("rock.png"), b"theirs").unwrap();
+        files::hook::CUT.with_borrow_mut(|c| *c = Some((at.clone(), 1)));
+        let named = [d.path().join("src"), at];
+        let (code, _) = collect(DilateArgs {
+            patterns: named.map(|p| p.to_string_lossy().into_owned()).into(),
+            recursive: false,
+            mask: Some(mask),
+            out: Some(out.clone()),
+            overwrite: true,
+            kind: None,
+        })
+        .unwrap();
+        assert_eq!(code, 1);
+        assert!(out.join("only.png").is_file());
+        assert_eq!(std::fs::read(out.join("rock.png")).unwrap(), b"theirs");
+    }
+
     /// Only a file that is surely not there is new. A name this long can't be looked up, which is an error of its own.
     #[test]
     fn a_file_that_cannot_be_looked_up_counts_as_there_once_a_folder_cannot_be_read() {
