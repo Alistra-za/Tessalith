@@ -500,15 +500,25 @@ fn ready_state(req: &BatchRequest, j: &Judged) -> OutputState {
         }
     }
     let state = state_of(req, output, j.verdict, j.ownership.as_ref(), None);
+    // The run reads every destination it writes over, whatever the scope allows. One neither classification nor
+    // `state_of` read is read here.
+    let unread = j.ownership.is_none()
+        && j.verdict != PreviewVerdict::WillWriteIfUnchanged
+        && state == OutputState::WillWrite { exists: true };
+    if !unread {
+        return state;
+    }
+    let (stamp, seen) = (SourceStamp::of(output), observe(output));
+    if let Observation::Unreadable(e) = &seen {
+        return kept(NotWrittenReason::Unreadable(e.clone()));
+    }
     let any = req.on_existing == OnExisting::Overwrite || scoped(req, output).foreign;
-    let unread = j.ownership.is_none() && state == OutputState::WillWrite { exists: true };
-    match j.record {
-        Some(e) if unread && !any => {
-            let (stamp, seen) = (SourceStamp::of(output), observe(output));
-            let (verdict, ownership) = read_verdict(req, output, Some(e), stamp, seen);
-            state_of(req, output, verdict, ownership.as_ref(), None)
+    match j.record.filter(|_| !any) {
+        Some(e) => {
+            let (verdict, ownership) = read_verdict(req, output, Some(e), stamp, seen.clone());
+            state_of(req, output, verdict, ownership.as_ref(), Some(seen))
         }
-        _ => state,
+        None => state,
     }
 }
 

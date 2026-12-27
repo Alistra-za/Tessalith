@@ -1616,6 +1616,31 @@ fn an_unrecorded_copy_destination_is_read_once() {
     }
 }
 
+/// The run reads a destination before it writes over it, whatever the overwrite scope allows.
+#[cfg(windows)]
+#[test]
+fn an_overwrite_scope_still_finds_a_file_that_cannot_be_read() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let mut req = request(&m, &out);
+    export(&req, None);
+    // `cup` is recorded and due a write; `vase` has no record.
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let vase = "textures/clutter/vase.dds";
+    gradient(&m.join("textures/clutter/vase.png"));
+    std::fs::write(out.join(vase), b"theirs").unwrap();
+    req.overwrite = OverwriteScope::Foreign;
+    let _held = [CUP, vase].map(|f| byte_lock(&out.join(f)));
+    let rows = listed_then_run(&req, None);
+    for f in [CUP, vase] {
+        let got = state(&rows, &format!("Pbr {f}"));
+        assert!(
+            matches!(&got, Failed(why) if why.contains("could not be read")),
+            "{f}: {got:?}"
+        );
+    }
+}
+
 /// An approval of a file no verdict reads (it has no record) is asked of the file itself.
 #[test]
 fn an_approval_of_an_unread_file_is_checked() {
