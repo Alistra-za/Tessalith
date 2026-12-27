@@ -806,42 +806,49 @@ fn a_project_file_held_for_a_moment_is_read_at_the_next_focus() {
 }
 
 /// Note RH3: an entry before the duplicate's changes while the duplicate is undone. Catches a redone entry that goes to the
-/// end of the inline table in the saved text, so that a saved project reads as unsaved.
+/// end of the inline table in the saved text, or into a comment that reads like the changed entry, so that a saved project
+/// reads as unsaved.
 #[test]
 fn a_redone_duplicate_keeps_its_place_when_an_earlier_entry_changed() {
     use sdc_gui::model::sets::DropChoice;
-    let d = tempfile::tempdir().unwrap();
     let zinc = "\"zinc_n.png\" = { resize = \"half\" }";
-    let toml = format!("files = {{ {zinc}, \"iron.png\" = {{ subtype = \"diffuse\" }}, \"iron_n.png\" = {{ subtype = \"normal\" }}, \"gold.png\" = {{ subtype = \"diffuse\" }} }}\n");
-    let files = ["iron.png", "iron_n.png", "gold.png"];
-    let mut m = flat_fixture(d.path(), &files, &toml);
-    m.save().unwrap();
-    support::accept_drop(&mut m, "iron_n.png", "gold", DropChoice::Duplicate).unwrap();
-    m.save().unwrap();
-    idle(&mut m);
-    let text = |m: &AppModel| m.project.as_ref().unwrap().text();
-    let copy = "\"gold_n.png\" = ";
-    assert!(text(&m).contains(copy) && !m.unsaved(), "{}", text(&m));
-    m.undo();
-    idle(&mut m);
-    // One file changes its entry before the copy's place, one gets a new entry behind it.
-    for name in ["zinc_n.png", "tin_n.png"] {
-        support::flat_png(d.path(), name, [128, 128, 255]);
+    let three = "\"iron.png\" = { subtype = \"diffuse\" }, \"iron_n.png\" = { subtype = \"normal\" }, \"gold.png\" = { subtype = \"diffuse\" }";
+    let cases = [
+        format!("files = {{ {zinc}, {three} }}\n"),
+        format!("files = {{ {three}, {zinc} }}\n"),
+        format!("# {zinc}\nfiles = {{ {three}, {zinc} }}\n"),
+    ];
+    let mut failed = vec![];
+    for toml in cases {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["iron.png", "iron_n.png", "gold.png"];
+        let mut m = flat_fixture(d.path(), &files, &toml);
+        m.save().unwrap();
+        support::accept_drop(&mut m, "iron_n.png", "gold", DropChoice::Duplicate).unwrap();
+        m.save().unwrap();
+        idle(&mut m);
+        let text = |m: &AppModel| m.project.as_ref().unwrap().text();
+        let copy = "\"gold_n.png\" = ";
+        assert!(text(&m).contains(copy) && !m.unsaved(), "{}", text(&m));
+        m.undo();
+        idle(&mut m);
+        // One file changes its entry, one gets a new entry behind the copy's place.
+        for name in ["zinc_n.png", "tin_n.png"] {
+            support::flat_png(d.path(), name, [128, 128, 255]);
+        }
+        m.reload_changed();
+        idle(&mut m);
+        let tin = "\"tin_n.png\" = ";
+        assert!(text(&m).contains(tin), "premise: {}", text(&m));
+        m.redo();
+        idle(&mut m);
+        let redone = text(&m);
+        let at = |k: &str| redone.find(k).unwrap_or_else(|| panic!("{k}: {redone}"));
+        if at(copy) > at(tin) || m.unsaved() {
+            failed.push(redone);
+        }
     }
-    m.reload_changed();
-    idle(&mut m);
-    assert!(
-        text(&m).contains("\"tin_n.png\" = "),
-        "premise: {}",
-        text(&m)
-    );
-    assert!(!text(&m).contains(zinc), "premise: {}", text(&m));
-    m.redo();
-    idle(&mut m);
-    let redone = text(&m);
-    let at = |k: &str| redone.find(k).unwrap_or_else(|| panic!("{k}: {redone}"));
-    assert!(at("gold.png") < at(copy), "{redone}");
-    assert!(!m.unsaved(), "{redone}");
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// **Reset all settings** over entries whose sub-tables stand after all the entries, with a commented type beside a dotted

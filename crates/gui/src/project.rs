@@ -308,27 +308,33 @@ fn put_back(text: &str, without: &str, with: &str) -> Option<String> {
     put_back_lines(text, without, with).or_else(|| put_back_inside(text, without, with))
 }
 
-/// The place in `text` behind the longest end of `head` that it has, if it has that end once: `head`'s own place where
-/// something before it changed.
-fn behind(text: &str, head: &str) -> Option<usize> {
-    let starts: Vec<usize> = head.char_indices().map(|(i, _)| i).collect();
-    let longest = starts.partition_point(|&i| !text.contains(&head[i..]));
-    let end = &head[*starts.get(longest)?..];
-    let at = text.find(end)?;
-    (text.rfind(end) == Some(at)).then_some(at + end.len())
-}
-
-/// [`put_back`] for part of a line, an entry of an inline table.
+/// [`put_back`] for entries of an inline `files` table: each goes back behind the entry that stood before it.
 fn put_back_inside(text: &str, without: &str, with: &str) -> Option<String> {
-    let same = std::iter::zip(without.bytes(), with.bytes()).take_while(|(a, b)| a == b);
-    let (head, tail) = without.split_at_checked(same.count())?;
-    let taken = with.strip_prefix(head)?.strip_suffix(tail)?;
-    let at = match text.starts_with(head) {
-        true => head.len(),
-        false => behind(text, head)?,
-    };
-    let back = format!("{}{taken}{}", &text[..at], &text[at..]);
-    back.parse::<DocumentMut>().is_ok().then_some(back)
+    let parse = |s: &str| s.parse::<DocumentMut>().ok();
+    let (mut doc, old, new) = (parse(text)?, parse(without)?, parse(with)?);
+    let (old, new) = (
+        old.get("files")?.as_inline_table()?,
+        new.get("files")?.as_inline_table()?,
+    );
+    let files = doc.get_mut("files")?.as_inline_table_mut()?;
+    let (mut at, mut put) = (0, false);
+    for (name, _) in new {
+        let here: Vec<String> = files.iter().map(|(k, _)| k.to_owned()).collect();
+        if let Some(i) = here.iter().position(|k| k == name) {
+            at = i + 1;
+        } else if !old.contains_key(name) {
+            let (key, value) = (new.key(name)?, new.get(name)?);
+            let behind: Vec<_> = (here[at..].iter())
+                .filter_map(|k| files.remove_entry(k))
+                .collect();
+            files.insert_formatted(key, value.clone());
+            for (k, v) in behind {
+                files.insert_formatted(&k, v);
+            }
+            (at, put) = (at + 1, true);
+        }
+    }
+    put.then(|| doc.to_string())
 }
 
 fn put_back_lines(text: &str, without: &str, with: &str) -> Option<String> {
