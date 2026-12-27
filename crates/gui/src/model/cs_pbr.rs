@@ -188,7 +188,26 @@ pub fn field_note(kind: Kind, name: &str) -> Option<&'static str> {
 /// holding the same value (differing blocks, as in an older project, show as unsynced and are never overwritten).
 pub fn mato_synced(txst: Option<&CsBlock>, mato: &CsBlock, field: &str) -> bool {
     !mato.unsynced.iter().any(|f| f == field)
-        && read_value(txst.and_then(|b| b.values.get(field))) == read_value(mato.values.get(field))
+        && read_alike(
+            txst.and_then(|b| b.values.get(field)),
+            mato.values.get(field),
+        )
+}
+
+/// Whether `read_value` gives the same for both, without its copies: the card asks on every frame.
+fn read_alike(a: Option<&Json>, b: Option<&Json>) -> bool {
+    fn read(v: Option<&Json>) -> Option<&Json> {
+        v.filter(|v| {
+            v.as_object()
+                .is_none_or(|o| o.keys().any(|k| glint_known(k)))
+        })
+    }
+    match (read(a), read(b)) {
+        (Some(Json::Object(a)), Some(Json::Object(b))) => std::iter::once("enabled")
+            .chain(GLINT_FIELDS.iter().map(|g| g.name))
+            .all(|k| a.get(k) == b.get(k)),
+        (a, b) => a == b,
+    }
 }
 
 /// A member of `glintParameters` that Community Shaders reads.
