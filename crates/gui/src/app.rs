@@ -457,7 +457,8 @@ impl SdcApp {
         match self.meshes.may_close(self.model.lose_nif_edit) {
             Ok(()) => self.model.preset_holds_close(preset_yes),
             Err((why, edit)) => {
-                self.model.dialog = Some(crate::model::Dialog::NifUnsaved { why, edit });
+                self.model
+                    .ask_close(crate::model::Dialog::NifUnsaved { why, edit });
                 true
             }
         }

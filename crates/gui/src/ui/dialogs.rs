@@ -526,7 +526,7 @@ fn close_unsaved(ctx: &egui::Context, model: &mut AppModel) {
         model.drop_edits_to_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(2) || k.cancel || k.enter {
-        model.dialog = None;
+        model.keep_open();
     }
 }
 
@@ -552,7 +552,7 @@ fn nif_unsaved(ctx: &egui::Context, model: &mut AppModel, why: &str, edit: u64) 
         model.lose_nif_edit = Some(edit);
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(1) || k.cancel || k.enter {
-        model.dialog = None;
+        model.keep_open();
     }
 }
 
@@ -583,7 +583,7 @@ fn preset_unsaved(ctx: &egui::Context, model: &mut AppModel) {
         model.approve_preset_close();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     } else if clicked == Some(1) || k.cancel || k.enter {
-        model.dialog = None;
+        model.keep_open();
     }
 }
 

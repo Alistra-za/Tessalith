@@ -3635,6 +3635,59 @@ fn a_preset_yes_never_drops_a_draft_for_a_window_that_stays() {
     );
 }
 
+/// Note RN3: a Rename or Pack form that a close question covers comes back, filled in, when the window is kept.
+#[test]
+fn keeping_the_window_brings_back_the_form_the_question_covered() {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(d.path());
+    support::decide_all(&mut m);
+    m.save().unwrap();
+    m.presets_model()
+        .new_preset(engine::config::Target::Vanilla);
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let rename = Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: vec!["landscape/leaf.png".into()],
+        exclude: ["landscape/leaf.png".to_string()].into(),
+        typed: [("landscape/leaf.png".into(), "landscape/oak.png".into())].into(),
+        ..RenameDialog::default()
+    });
+    // Each close question by the button that keeps the window; `None` presses the key.
+    let keep = |h: &mut app_harness::H, form: &Dialog, label: Option<&str>, key: Key| {
+        h.state_mut().model.dialog = Some(form.clone());
+        h.run_steps(3);
+        let before = h.state().model.dialog.clone();
+        assert_eq!(cancels(&close_pass(h, false)), 1, "held");
+        h.run_steps(2);
+        match label {
+            Some(label) => h.get_by_label(label).click(),
+            None => h.key_press(key),
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().model.dialog, before, "{label:?} {key:?}");
+    };
+    for form in [&rename, &Dialog::Pack] {
+        if *form == Dialog::Pack {
+            h.state_mut().model.open_pack_dialog();
+            h.state_mut().model.pack.draft.name = "mine".into();
+        }
+        keep(&mut h, form, Some("Keep open"), Key::Enter);
+        keep(&mut h, form, None, Key::Enter);
+        keep(&mut h, form, None, Key::Escape);
+    }
+    assert_eq!(h.state().model.pack.draft.name, "mine");
+    // The project's question gives it back too.
+    let m = &mut h.state_mut().model;
+    m.dialog = None;
+    m.set_field("landscape/leaf.png", "format", serde_json::json!("rgba8"));
+    support::idle(m);
+    keep(&mut h, &rename, None, Key::Escape);
+}
+
 /// Note RN3: a preset that is as it was loaded or saved is not asked about.
 #[test]
 fn a_close_with_an_untouched_preset_asks_nothing() {
