@@ -445,6 +445,7 @@ impl SdcApp {
     /// Restart dialog. A result already queued ends its job first, as before a close (Note IQ4).
     pub fn mark_cut_job(&mut self) -> Option<String> {
         self.model.drop_for_lost_device();
+        drop(self.archives.picker.take());
         self.poll_model();
         self.archives.poll();
         let mut running = self.jobs_running();

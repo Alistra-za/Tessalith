@@ -3649,6 +3649,22 @@ fn a_lost_device_opens_no_picked_folder() {
     }
     h.state_mut().mark_cut_job();
     assert_eq!(h.state().model.root, root);
+    // The Archives view's pick is taken by its own poll.
+    let (backend, _) = support::recording_picker(Some(d.path().to_path_buf()));
+    let picker = &h.state().archives.picker;
+    picker.set_backend(backend);
+    assert!(picker.request(
+        &ctx,
+        PickerPurpose::ArchiveExtractFolder,
+        None,
+        PickerSpec::folder()
+    ));
+    while picker.busy() {
+        assert!(Instant::now() < end, "the dialog never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.state_mut().mark_cut_job();
+    assert_eq!(h.state().archives.extract_dest, None);
 }
 
 /// Note RN3: an edited user preset and an untouched duplicate are asked about; Enter, Esc and **Keep open** keep the
