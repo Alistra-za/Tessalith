@@ -3818,9 +3818,10 @@ impl SetsDoc {
         let at = block.as_table_like().and_then(|t| t.get(name));
         let there = match member {
             None => at.is_some(),
+            // An empty table has no member to drop, but goes below.
             Some(m) => at
                 .and_then(Item::as_table_like)
-                .is_some_and(|t| t.contains_key(m)),
+                .is_some_and(|t| t.is_empty() || t.contains_key(m)),
         };
         if !there {
             return;
