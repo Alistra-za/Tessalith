@@ -191,16 +191,20 @@ pub fn mato_synced(txst: Option<&CsBlock>, mato: &CsBlock, field: &str) -> bool 
         && read_value(txst.and_then(|b| b.values.get(field))) == read_value(mato.values.get(field))
 }
 
+/// A member of `glintParameters` that Community Shaders reads.
+pub(crate) fn glint_known(k: &str) -> bool {
+    k == "enabled" || GLINT_FIELDS.iter().any(|g| g.name == k)
+}
+
 /// A field's value as Community Shaders reads it: of a glint table only the members it knows, `None` when none is
 /// left. The others are the user's text (Note RS6).
 fn read_value(v: Option<&Json>) -> Option<Json> {
     let Some(Json::Object(o)) = v else {
         return v.cloned();
     };
-    let known = |k: &str| k == "enabled" || GLINT_FIELDS.iter().any(|g| g.name == k);
     let read: Map<String, Json> = o
         .iter()
-        .filter(|(k, _)| known(k))
+        .filter(|(k, _)| glint_known(k))
         .map(|(k, x)| (k.clone(), x.clone()))
         .collect();
     (!read.is_empty()).then_some(Json::Object(read))
@@ -350,6 +354,9 @@ pub(crate) fn block_of(t: &dyn TableLike, kind: Kind) -> CsBlock {
             _ => {
                 if let Some(f) = field(kind, k) {
                     match item_json(item).filter(|v| valid_value(f.kind, v)) {
+                        // Note RS6: a glint table of the user's own members only reads as unset.
+                        Some(Json::Object(o))
+                            if !o.is_empty() && !o.keys().any(|k| glint_known(k)) => {}
                         Some(v) => {
                             b.values.insert(k.to_string(), v);
                         }

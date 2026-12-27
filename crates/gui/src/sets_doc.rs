@@ -3784,18 +3784,14 @@ impl SetsDoc {
         }
         // A new block takes over the set's mapped flat keys (and marks the document dirty), as `add_cs_block` does.
         self.add_cs_block(id, kind);
-        if v.is_none() && key == cs_pbr::UNSYNCED {
+        if v.is_none() {
             return self.drop_cs_value(id, kind, key);
         }
         let t = self.table_mut(id);
         let Some(b) = sub_table(t, kind.key(), || Item::Table(Table::new())) else {
             return;
         };
-        let hit = match &v {
-            Some(v) => write_json(b, key, v),
-            None => write_path(b, key, None),
-        };
-        if hit {
+        if v.is_some_and(|v| write_json(b, key, &v)) {
             self.f.touch();
         }
     }
@@ -4252,7 +4248,7 @@ fn drop_key(item: &mut Item, key: &str, mark: &str) {
 /// `block` takes the template's value `v` of its known field `name`, or loses the field with `None`. Of a glint table only
 /// the members CS reads change; the others and the comments are the user's (Note RS6). `mark`: as for `drop_key`.
 fn put_field(block: &mut Item, name: &str, v: Option<&Json>, mark: &str) {
-    let known = |k: &str| k == "enabled" || cs_pbr::GLINT_FIELDS.iter().any(|g| g.name == k);
+    let known = cs_pbr::glint_known;
     let glint = field(Kind::Txst, name).is_some_and(|f| f.kind == cs_pbr::FieldKind::Glint);
     let stored = block.get(name).and_then(Item::as_table_like);
     let stored = stored.filter(|_| glint).into_iter().flat_map(|t| t.iter());

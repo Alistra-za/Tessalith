@@ -584,3 +584,259 @@ fn sync_keeps_the_comments_of_the_unsynced_list() {
         assert_eq!(saved_text(&mut m, d.path()), after);
     }
 }
+
+/// Note RS6: unticking Glint, one member of it, or Clear takes out what Community Shaders reads, and no other text.
+#[test]
+fn removing_a_glint_field_keeps_the_users_text() {
+    use serde_json::json;
+    let block = |k: &str, extra: &str| {
+        format!(
+            "[sets.{k}.glintParameters]\n# above {k}\nenabled = true # beside {k}\n\
+             screenSpaceScale = 2.0\nmyNote_{k} = \"keep\"\n{extra}\n"
+        )
+    };
+    let kept = [
+        "# above cs_txst",
+        "# beside cs_txst",
+        "myNote_cs_txst",
+        "# above cs_mato",
+        "# beside cs_mato",
+        "myNote_cs_mato",
+    ];
+    type Click = fn(&mut AppModel);
+    let clicks: [(&str, Click); 3] = [
+        ("", |m| m.set_shared_value(ID, "glintParameters", None)),
+        ("", |m| {
+            m.set_shared_value(ID, "glintParameters.screenSpaceScale", None)
+        }),
+        ("logMicrofacetDensity = \"wrong\"", |m| {
+            m.set_cs_value(ID, Kind::Txst, "glintParameters", None);
+            m.set_cs_value(ID, Kind::Mato, "glintParameters", None);
+        }),
+    ];
+    for (i, (bad, click)) in clicks.into_iter().enumerate() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_opened(d.path());
+        let toml = format!(
+            "[[sets]]\nid = \"{ID}\"\n\n{}\n{}",
+            block("cs_txst", bad),
+            block("cs_mato", bad)
+        );
+        project_with(&mut m, d.path(), &toml);
+        let before = saved_text(&mut m, d.path());
+        click(&mut m);
+        let after = saved_text(&mut m, d.path());
+        for t in kept {
+            assert!(after.contains(t), "click {i} lost {t}: {after}");
+        }
+        assert!(!after.contains("screenSpaceScale = 2.0"), "{i}: {after}");
+        if i != 1 {
+            for k in [Kind::Txst, Kind::Mato] {
+                let b = m.cs_block(ID, k).unwrap();
+                assert!(!b.values.contains_key("glintParameters"), "{i}: {b:?}");
+                assert!(b.bad.is_empty(), "{i}: {b:?}");
+            }
+            let files = sdc_gui::model::cs_pbr_export::prepare(&m);
+            for (p, out) in files.iter().flat_map(|f| &f.files) {
+                assert!(!out.contains("glintParameters"), "{p}: {out}");
+            }
+            m.undo();
+            if i == 2 {
+                m.undo();
+            }
+        } else {
+            let v = json!({"enabled": true, "myNote_cs_txst": "keep"});
+            assert_eq!(glint(&m, Kind::Txst), Some(v));
+            m.undo();
+        }
+        assert_eq!(saved_text(&mut m, d.path()), before, "click {i}");
+    }
+}
+
+/// xorshift: the same shapes and clicks in every run.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+}
+
+/// A `[sets.cs_*]` block of a random shape; every comment and foreign key it holds goes into `kept`.
+fn random_block(dice: &mut Dice, k: &str, kept: &mut Vec<String>) -> String {
+    let mut n = kept.len();
+    let mut tag = |kept: &mut Vec<String>, kind: &str| {
+        n += 1;
+        let t = match kind {
+            "#" => format!("# c{n}x"),
+            _ => format!("note{n}x"),
+        };
+        kept.push(t.clone());
+        t
+    };
+    let mut above = |dice: &mut Dice, kept: &mut Vec<String>| match dice.roll(3) {
+        0 => format!("{}\n", tag(kept, "#")),
+        _ => String::new(),
+    };
+    let mut lines = above(dice, kept);
+    lines += &format!("[sets.{k}]\n");
+    lines += &above(dice, kept);
+    lines += &format!("edids = [\"Edid_{k}\"]\n");
+    if k == "cs_mato" && dice.roll(2) == 0 {
+        lines += &above(dice, kept);
+        lines += match dice.roll(3) {
+            0 => "unsynced = [\"glintParameters\"]",
+            1 => "\"unsynced\" = [\"glintParameters\"]",
+            _ => "unsynced = [\n    \"glintParameters\",\n]",
+        };
+        if dice.roll(2) == 0 {
+            lines += &format!(" {}", tag_of(kept));
+        }
+        lines += "\n";
+    }
+    let member = |dice: &mut Dice, kept: &mut Vec<String>| {
+        let mut all = vec![];
+        if dice.roll(3) > 0 {
+            all.push("enabled = true".to_owned());
+        }
+        if dice.roll(2) == 0 {
+            all.push("screenSpaceScale = 2.0".to_owned());
+        }
+        if dice.roll(3) == 0 {
+            all.push("microfacetRoughness = 0.5".to_owned());
+        }
+        if dice.roll(2) == 0 || all.is_empty() {
+            n_note(kept);
+            all.push(format!("{} = \"v\"", kept.last().unwrap()));
+        }
+        let at = dice.roll(all.len() as u64) as usize;
+        all.rotate_left(at);
+        all
+    };
+    let members = member(dice, kept);
+    let glint = if dice.roll(2) == 0 {
+        "glintParameters"
+    } else {
+        "\"glintParameters\""
+    };
+    let shape = dice.roll(3);
+    let beside = |dice: &mut Dice, kept: &mut Vec<String>| match dice.roll(3) {
+        0 => format!(" {}", tag_of(kept)),
+        _ => String::new(),
+    };
+    let comment_above = |dice: &mut Dice, kept: &mut Vec<String>| match dice.roll(3) {
+        0 => format!("{}\n", tag_of(kept)),
+        _ => String::new(),
+    };
+    if shape == 0 {
+        lines += &comment_above(dice, kept);
+        lines += &format!(
+            "{glint} = {{ {} }}{}\n",
+            members.join(", "),
+            beside(dice, kept)
+        );
+    } else if shape == 1 {
+        for m in &members {
+            lines += &comment_above(dice, kept);
+            lines += &format!("{glint}.{m}{}\n", beside(dice, kept));
+        }
+    }
+    lines += &comment_above(dice, kept);
+    lines += &format!("roughnessScale = 1.5{}\n", beside(dice, kept));
+    if shape == 2 {
+        lines += &comment_above(dice, kept);
+        lines += &format!("[sets.{k}.{glint}]{}\n", beside(dice, kept));
+        for m in &members {
+            lines += &comment_above(dice, kept);
+            lines += &format!("{m}{}\n", beside(dice, kept));
+        }
+    }
+    lines
+}
+
+/// A new comment, noted in `kept`.
+fn tag_of(kept: &mut Vec<String>) -> String {
+    let t = format!("# c{}y", kept.len());
+    kept.push(t.clone());
+    t
+}
+
+/// A new foreign key, noted in `kept`.
+fn n_note(kept: &mut Vec<String>) {
+    let t = format!("note{}y", kept.len());
+    kept.push(t);
+}
+
+/// Note RS6: over random shapes of the two blocks and random clicks, no comment and no foreign key leaves the text.
+#[test]
+fn no_click_takes_a_comment_or_a_foreign_key() {
+    use serde_json::json;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_opened(d.path());
+    let missing = |text: &str, kept: &[String]| -> Vec<String> {
+        let gone = kept.iter().filter(|t| !text.contains(t.as_str()));
+        gone.cloned().collect()
+    };
+    for seed in 1..=300u64 {
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut kept = vec![];
+        let mut toml = format!("[[sets]]\nid = \"{ID}\"\n\n");
+        for k in ["cs_txst", "cs_mato"] {
+            toml += &random_block(&mut dice, k, &mut kept);
+            toml += "\n";
+        }
+        if dice.roll(2) == 0 {
+            toml = toml.replace('\n', "\r\n");
+        }
+        project_with(&mut m, d.path(), &toml);
+        let start = m.sets_doc.as_ref().unwrap().text();
+        assert_eq!(
+            missing(&start, &kept),
+            Vec::<String>::new(),
+            "{seed}: {toml}"
+        );
+        let mut log = vec![];
+        for _ in 0..10 {
+            let before = m.sets_doc.as_ref().unwrap().text();
+            let click = dice.roll(14);
+            log.push(click);
+            let kind = [Kind::Txst, Kind::Mato][dice.roll(2) as usize];
+            let member = "glintParameters.screenSpaceScale";
+            match click {
+                0 => m.set_shared_value(ID, "glintParameters", None),
+                1 => m.set_shared_value(ID, "glintParameters", Some(json!({"enabled": true}))),
+                2 => m.set_cs_value(ID, kind, "glintParameters", None),
+                3 => m.set_cs_value(ID, kind, "glintParameters", Some(json!({"enabled": true}))),
+                4 => m.set_shared_value(ID, member, None),
+                5 => m.set_shared_value(ID, member, Some(json!(3.0))),
+                6 => m.set_cs_value(ID, kind, "glintParameters.enabled", None),
+                7 => m.set_cs_value(ID, kind, member, None),
+                8 => m.set_cs_value(ID, kind, "glintParameters.microfacetRoughness", None),
+                9 => m.set_cs_value(ID, kind, "roughnessScale", None),
+                10 => m.set_cs_value(ID, kind, "roughnessScale", Some(json!(1.0))),
+                11 => m.set_mato_synced(ID, "glintParameters", true),
+                12 => m.set_mato_synced(ID, "glintParameters", false),
+                _ => m.set_cs_edids(ID, kind, &["Other".into()]),
+            }
+            let after = m.sets_doc.as_ref().unwrap().text();
+            let what = || {
+                format!(
+                    "seed {seed}, clicks {log:?}\n{toml}\n--- before\n{before}\n--- after\n{after}"
+                )
+            };
+            assert_eq!(missing(&after, &kept), Vec::<String>::new(), "{}", what());
+            if after != before {
+                m.undo();
+                let undone = m.sets_doc.as_ref().unwrap().text();
+                assert_eq!(missing(&undone, &kept), Vec::<String>::new(), "{}", what());
+                assert_ne!(undone, after, "{}", what());
+                m.redo();
+                assert_eq!(m.sets_doc.as_ref().unwrap().text(), after, "{}", what());
+            }
+        }
+    }
+    saved_text(&mut m, d.path());
+}
