@@ -24113,11 +24113,17 @@ fn esc_leaves_a_number_box_without_applying() {
         (Some("Extra data"), "Rotation X"),
         (Some("Extra data"), "Heel height (shape)"),
     ] {
-        let mut m = direct(ctrl_scene(0x82));
-        select(&mut m, "S");
-        let mut h = view(m);
+        // The heel row has its own scene and shows once its entry is picked.
+        let heel = label.starts_with("Heel");
+        let mut h = if heel {
+            heel_view("B", None)
+        } else {
+            let mut m = direct(ctrl_scene(0x82));
+            select(&mut m, "S");
+            view(m)
+        };
         h.run_steps(2);
-        if let Some(t) = tab_name {
+        if let Some(t) = tab_name.filter(|_| !heel) {
             tab(&mut h, t);
         }
         if tab_name == Some("Alpha") {
