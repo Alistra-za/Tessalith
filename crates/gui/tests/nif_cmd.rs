@@ -271,7 +271,8 @@ fn info_shows_the_behaviour_file() {
     let path = "GenericBehaviors\\Lever.hkx";
     assert_eq!(with(Some(path), 9).as_deref(), Some(path));
     assert_eq!(with(None, 9), None);
-    assert_eq!(with(Some(path), 6), None);
+    // What follows the block is not its path.
+    assert_eq!(with(Some(path), 4), None);
 }
 
 #[test]

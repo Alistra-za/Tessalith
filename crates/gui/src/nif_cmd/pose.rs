@@ -11,7 +11,7 @@ use nif::hkx::{self, Clip};
 use nif::motion::Pose;
 use nif::net::read_net;
 use nif::text::label;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 struct Bone {
@@ -114,7 +114,7 @@ impl Posed {
         if let Some(nif) = beside.or_else(|e| usage(format!("{}: {e}", from.path.display())))? {
             read(&nif, |b| p.join(b))?;
             let more = p.bones.len() - bones;
-            told += &format!(", and {more} more of {}", nif.path.display());
+            told = format!("{told}, and {more} more of {}", nif.path.display());
         }
         p.notes.push(told);
         let mut without: Vec<String> = vec![];
@@ -239,7 +239,23 @@ impl Posed {
             graph.parent.remove(node);
             graph.local.insert(*node, bones[*bone]);
         }
-        let hidden = rest.hidden.iter().copied().collect();
-        Pose { graph, hidden }
+        // A clip of a skeleton hides nothing, and what the file hides `Rig` knows.
+        Pose {
+            graph,
+            hidden: BTreeSet::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_list_ends_after_ten() {
+        let names: Vec<String> = (0..12).map(|i| i.to_string()).collect();
+        assert_eq!(listed(&names[..2]), "0, 1");
+        assert_eq!(listed(&names[..10]), "0, 1, 2, 3, 4, 5, 6, 7, 8, 9");
+        assert!(listed(&names).ends_with("8, 9 and 2 more"));
     }
 }
