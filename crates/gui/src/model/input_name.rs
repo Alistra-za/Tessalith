@@ -991,15 +991,19 @@ impl AppModel {
         for ((_, to), _) in &found {
             *takers.entry(fold_id(to)).or_default() += 1;
         }
-        // An id without files that settings still name belongs to a set that stayed there: nothing moves onto it,
-        // except the named set whose own name it is (Note SL1).
+        // An id without files that settings still name belongs to a set that stayed there, if a file has it by its name
+        // on disk; else it is stale (a deleted set's). Nothing moves onto it, except the named set whose own name it is
+        // (Note SL1).
         let named = self.referenced();
+        let disk = self.regrouped(None, self.sets_doc.as_ref(), &[])?;
+        let disk: HashSet<String> = disk.auto.iter().map(|(id, _)| fold_id(id)).collect();
         let filled: HashSet<String> = ids.now.values().map(|id| fold_id(id)).collect();
         let retained = |from: &str, to: &str, leaving: &HashSet<String>| {
             let own = index.by_auto.get(from).is_some_and(|e| same_id(&e.id, to));
             // Where an entry holds the id, the settlement keeps the pair and says so.
             let entry = index.by_id.contains_key(to) || index.by_auto.contains_key(to);
-            !own && !entry && named.contains(to) && !filled.contains(to) && !leaving.contains(to)
+            let stayed = named.contains(to) && disk.contains(to) && !filled.contains(to);
+            !own && !entry && stayed && !leaving.contains(to)
         };
         let mut dropped = vec![];
         loop {
