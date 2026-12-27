@@ -361,6 +361,7 @@ fn winners_and_counts_with_interleaved_derived_and_texture_copies() {
             ("textures\\t", "c_d.dds", b"DDS "),
         ]),
     );
+    put(r, "mods/A/Foo.esp", &plugin(0, &[], &[]));
     put(r, "profiles/Default/plugins.txt", b"*Foo.esp\n");
     let mut store = Store::open(&r.join("scan.db")).unwrap();
     let inst = Instance::load(r, None).unwrap();

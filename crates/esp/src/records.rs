@@ -1,5 +1,5 @@
 //! Which groups are read, and what each record type contributes (spec §3).
-use crate::read::{each_sub, u32_at};
+use crate::read::{each_sub, u32_at, Room};
 use crate::{mato, AltTex, ModelRef, Payload, Rec, Txst};
 use nif::path::{canon_model, canon_texture, is_lod_path};
 
@@ -43,18 +43,18 @@ const MODELS: [([u8; 4], [u8; 4], u8); 6] = [
 ];
 
 /// Fills `rec` from its subrecords; subrecords not listed in spec §3 are skipped without allocating.
-pub(crate) fn read(rec: &mut Rec, data: &[u8]) -> Result<(), usize> {
+pub(crate) fn read(rec: &mut Rec, data: &[u8], room: &mut Room) -> Result<(), usize> {
     let kind = rec.sig;
     let edid = &mut rec.edid;
     let p = &mut rec.payload;
     each_sub(data, |sig, d| {
         if &sig == b"EDID" {
-            *edid = zstring(d);
+            *edid = room.keep(zstring(d));
             return;
         }
         match &kind {
-            b"TXST" => txst(p, &sig, d),
-            b"RACE" => race(p, &sig, d),
+            b"TXST" => txst(p, &sig, d, room),
+            b"RACE" => race(p, &sig, d, room),
             b"MATO" if &sig == b"DATA" => {
                 p.mato_flags = (d.len() >= mato::DATA_LEN).then(|| u32_at(d, mato::FLAGS_AT))
             }
@@ -68,7 +68,7 @@ pub(crate) fn read(rec: &mut Rec, data: &[u8]) -> Result<(), usize> {
         // Skyrim ARMO MODL is an ARMA FormID (one per armature), not a path; world models are MOD2/MOD4 (ruling F-2).
         // ARMA MODL is an additional race FormID (Note GO5).
         if &kind != b"RACE" && !(matches!(&kind, b"ARMO" | b"ARMA") && &sig == b"MODL") {
-            model(p, &sig, d);
+            model(p, &sig, d, room);
         }
     })
 }
@@ -84,20 +84,22 @@ fn model_path(d: &[u8]) -> Option<String> {
 }
 
 /// TXST (xEdit `wbRecord(TXST…)`): TX00..TX07, DODT presence, DNAM itU16 flags.
-fn txst(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
+fn txst(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
     let t = p.txst.get_or_insert_with(Txst::default);
     match sig {
-        [b'T', b'X', b'0', n @ b'0'..=b'7'] => t.slots[usize::from(*n - b'0')] = tex_path(d),
+        [b'T', b'X', b'0', n @ b'0'..=b'7'] => {
+            t.slots[usize::from(*n - b'0')] = room.keep(tex_path(d))
+        }
         b"DODT" => t.decal = true,
         b"DNAM" if d.len() >= 2 => t.flags = u16::from_le_bytes([d[0], d[1]]),
         _ => {}
     }
 }
 
-fn model(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
+fn model(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
     for (m, s, slot) in MODELS {
         if sig == &m {
-            if let Some(path) = model_path(d) {
+            if let Some(path) = room.keep(model_path(d)).filter(|_| room.take()) {
                 p.models.push(ModelRef {
                     slot,
                     path,
@@ -107,9 +109,8 @@ fn model(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
             return;
         }
         if sig == &s {
-            let alt = alt_textures(d);
             if let Some(r) = p.models.iter_mut().rev().find(|r| r.slot == slot) {
-                r.alt.extend(alt);
+                r.alt.extend(alt_textures(d, room));
             }
             return;
         }
@@ -119,7 +120,7 @@ fn model(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
 /// xEdit `wbAlternateTexture` in a `wbArrayS(…, -1)`: u32 count, then per entry a `wbLenString` 3D name (u32
 /// length, no terminator), the TXST FormID (u32) and the 3D index (s32). The prefix widths are not verified against
 /// `wbInterface.pas` (plan Task 2); the builder and these tests pin them. A short entry ends the list; TXST 0 is no swap.
-fn alt_textures(d: &[u8]) -> Vec<AltTex> {
+fn alt_textures(d: &[u8], room: &mut Room) -> Vec<AltTex> {
     let mut out = vec![];
     if d.len() < 4 {
         return out;
@@ -136,8 +137,16 @@ fn alt_textures(d: &[u8]) -> Vec<AltTex> {
         }
         let txst = u32_at(d, name_end);
         if txst != 0 {
+            let Some(shape_name) =
+                room.keep(Some(nif::text::lossy(until_nul(&d[p + 4..name_end]))))
+            else {
+                break;
+            };
+            if !room.take() {
+                break;
+            }
             out.push(AltTex {
-                shape_name: nif::text::lossy(until_nul(&d[p + 4..name_end])),
+                shape_name,
                 txst_local_formid: txst,
                 index: u32_at(d, name_end + 4) as i32,
             });
@@ -149,7 +158,7 @@ fn alt_textures(d: &[u8]) -> Vec<AltTex> {
 
 /// RACE (ruling R4; xEdit `wbRecord(RACE…)`): ANAM (skeletal models) and MODL (body and head data) → model (slot 0),
 /// except a `.dds` (a body texture, not read).
-fn race(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
+fn race(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
     if !matches!(sig, b"ANAM" | b"MODL")
         || until_nul(d)
             .trim_ascii_end()
@@ -158,7 +167,7 @@ fn race(p: &mut Payload, sig: &[u8; 4], d: &[u8]) {
     {
         return;
     }
-    if let Some(path) = model_path(d) {
+    if let Some(path) = room.keep(model_path(d)).filter(|_| room.take()) {
         p.models.push(ModelRef {
             slot: 0,
             path,

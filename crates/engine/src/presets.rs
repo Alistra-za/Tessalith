@@ -917,6 +917,23 @@ pub(crate) fn embedded() -> &'static PresetRegistry {
 thread_local! {
     static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CLEANED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static NO_REAL_PATHS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Tests: a drive whose files can be read but have no path without links, for [`PresetRegistry::add_user`] on this
+/// thread.
+#[cfg(feature = "test-hooks")]
+pub fn set_no_real_paths(on: bool) {
+    NO_REAL_PATHS.with(|n| n.set(on));
+}
+
+/// The path of `file` without links, when it can be known.
+fn real_path(file: &Path) -> Option<PathBuf> {
+    #[cfg(feature = "test-hooks")]
+    if NO_REAL_PATHS.with(std::cell::Cell::get) {
+        return None;
+    }
+    std::fs::canonicalize(file).ok()
 }
 
 /// Tests: how many times this thread read a preset file, and how many times it cleaned a preset.
@@ -1290,10 +1307,14 @@ impl PresetRegistry {
         self.refused.sort_by(|a, b| a.file.cmp(&b.file));
         let (mut asks, mut failed) = (vec![], None);
         for f in files {
-            let real = std::fs::canonicalize(f).ok();
+            let real = real_path(f);
             // Given twice. The folder's own are not cleaned yet, so they ask nothing here.
             let asked = |r: &RefusedPreset| {
-                !r.asks.is_empty() && r.reading.as_ref().is_some_and(|r| r.real == real)
+                // Where no real path is known, only the same path is the same file.
+                !r.asks.is_empty()
+                    && r.reading
+                        .as_ref()
+                        .is_some_and(|r| r.real == real && (real.is_some() || r.file == *f))
             };
             if self.loaded_from(real.as_deref()).is_some() || self.refused.iter().any(asked) {
                 continue;

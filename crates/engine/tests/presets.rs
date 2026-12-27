@@ -1510,3 +1510,21 @@ fn fast_preview_searches_bc1_fast() {
         }
     }
 }
+
+/// Note PV: two preset files are two files where neither real path can be known, so each says what it lacks; one given
+/// twice still says it once. Catches "no real path" taken for "the same file".
+#[test]
+fn two_files_without_a_real_path_are_two_files() {
+    let d = tempfile::tempdir().unwrap();
+    let text = |id: &str| format!("schema_version = 1\nid = \"{id}\"\nversion = \"1\"\nbase = 5\n");
+    let [a, b] = ["a", "b"].map(|id| write(d.path(), &format!("{id}.toml"), &text(id)));
+    set_no_real_paths(true);
+    let asks = |files: &[PathBuf]| {
+        let mut r = PresetRegistry::builtin().unwrap();
+        r.add_user(None, files).unwrap_err().to_string()
+    };
+    let both = asks(&[a.clone(), b.clone()]);
+    assert!(both.contains("a.toml") && both.contains("b.toml"), "{both}");
+    assert_eq!(asks(&[a.clone(), a]).matches("a.toml").count(), 1);
+    set_no_real_paths(false);
+}

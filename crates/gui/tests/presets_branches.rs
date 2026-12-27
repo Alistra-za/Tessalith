@@ -487,3 +487,287 @@ fn a_tag_in_a_branch_is_judged_by_the_branchs_format() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), want);
     }
 }
+
+/// A preset of two `_d` entries of the albedo branch, then `rest`.
+fn two_entries(first: &str, second: &str, rest: &str) -> String {
+    let own = "match = { suffix = \"d\", subtypes = [\"pbr_albedo\"] }";
+    let entry = |n: &str, o: &str| {
+        format!("\n# {n}\n[[rules]]\n{own}\noverrides = {{ {o} }} # beside {n}\n")
+    };
+    format!(
+        "schema_version = 1\nid = \"two\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n{}{}{rest}",
+        entry("first", first),
+        entry("second", second)
+    )
+}
+
+const HDR: &str = "format = \"bc6h_uf16\", color = { tag = \"n/a\" }";
+
+/// A project with a PBR set whose 16-bit `a/x_d.png` uses the preset `text`: with 8 bits BC6H is refused (Note NC2) and
+/// the preset switch writes another format for the file.
+fn open_two(text: &str) -> (tempfile::TempDir, sdc_gui::model::AppModel) {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("presets")).unwrap();
+    std::fs::write(d.path().join("presets/two.toml"), text).unwrap();
+    let mut m = model_on(d.path(), &["x_d.png", "x_rmaos.png"]);
+    let root = d.path().join("textures");
+    image::ImageBuffer::from_fn(64, 64, |x, _| image::Rgb([x as u16 * 1000, 10, 200]))
+        .save(root.join("a/x_d.png"))
+        .unwrap();
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.set_preset(Some("two".into()));
+    m.save().unwrap();
+    m.presets_model().select("two");
+    (d, m)
+}
+
+fn saved_two(d: &tempfile::TempDir) -> String {
+    std::fs::read_to_string(d.path().join("presets/two.toml")).unwrap()
+}
+
+/// The `_d` branch as the editor shows it: its profile, the one without its entries, and the number of its settings.
+fn d_branch(
+    m: &mut sdc_gui::model::AppModel,
+) -> (engine::config::Profile, engine::config::Profile, usize) {
+    let pm = m.presets_model();
+    let row = pm.row(Subtype::PbrAlbedo).unwrap();
+    let b = row.branches.iter().find(|b| b.suffix == "d").unwrap();
+    let [p, i] = [&b.profile, &b.inherited].map(|p| p.clone().unwrap());
+    (p, i, b.overrides)
+}
+
+fn d_read(m: &mut sdc_gui::model::AppModel, field: &str) -> Option<serde_json::Value> {
+    m.presets_model()
+        .branch_field(Subtype::PbrAlbedo, "d", field)
+}
+
+/// The plan gives `a/x_d.png` what the editor shows for its branch.
+fn plan_agrees(m: &mut sdc_gui::model::AppModel) {
+    let shown = d_branch(m).0;
+    m.reload_documents();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let p = profile(m, "a/x_d.png");
+    assert_eq!(
+        (p.format, p.color.tag, p.resize, p.mips.levels),
+        (
+            shown.format,
+            shown.color.tag,
+            shown.resize,
+            shown.mips.levels
+        )
+    );
+}
+
+/// Notes AP10, SE1: two entries of one branch layer in file order, so the editor reads a setting in the last one that
+/// holds it, and shows what they give together. Catches a read that stops at the first entry.
+#[test]
+fn two_entries_of_one_branch_are_read_as_the_plan_reads_them() {
+    let text = two_entries(
+        "format = \"bc7\", resize = \"half\"",
+        &format!("{HDR}, mips = {{ levels = 3 }}"),
+        "",
+    );
+    let (_d, mut m) = open_two(&text);
+    assert_eq!(d_read(&mut m, "format"), Some(json!("bc6h_uf16")));
+    assert_eq!(d_read(&mut m, "color.tag"), Some(json!("n/a")));
+    assert_eq!(d_read(&mut m, "resize"), Some(json!("half")));
+    assert_eq!(d_read(&mut m, "mips.levels"), Some(json!(3)));
+    let (p, inherited, n) = d_branch(&mut m);
+    assert_eq!(
+        (p.format, n),
+        (Format::Bc6hUf16, 3),
+        "format with its tag, resize, levels"
+    );
+    assert_eq!(inherited.resize, ResizeMode::None, "without both entries");
+    plan_agrees(&mut m);
+}
+
+/// Note SE1: a Format pick writes the format and its tag into the last entry that holds either, and leaves the entries
+/// before it. Catches a pick in the first entry, which the second overrides, and one written into every entry.
+#[test]
+fn a_format_pick_goes_into_the_last_entry_that_holds_the_format_or_its_tag() {
+    for (first, second, saved) in [
+        (
+            "format = \"bc7\", resize = \"half\"".to_string(),
+            format!("{HDR}, mips = {{ levels = 3 }}"),
+            "format = \"bc7\", color = { tag = \"srgb\" }, mips = { levels = 3 } }",
+        ),
+        (
+            format!("{HDR}, resize = \"half\""),
+            "color = { tag = \"n/a\" }, mips = { levels = 3 }".to_string(),
+            "color = { tag = \"srgb\" }, mips = { levels = 3 } , format = \"bc7\"}",
+        ),
+    ] {
+        let text = two_entries(&first, &second, "");
+        let (d, mut m) = open_two(&text);
+        m.presets_model().set_branch_field(
+            Subtype::PbrAlbedo,
+            "d",
+            "format",
+            json!(["bc7", "srgb"]),
+        );
+        m.presets_model().save().unwrap();
+        assert_eq!(saved_two(&d), text.replace(&format!("{second} }}"), saved));
+        let p = d_branch(&mut m).0;
+        assert_eq!(json!([p.format, p.color.tag]), json!(["bc7", "srgb"]));
+        plan_agrees(&mut m);
+    }
+}
+
+/// Note NC9: a rule's `n/a` goes with its HDR format only where one rule holds both, so a pick keeps the pair together.
+/// Catches the two written into two entries, which a project rule that sets a format alone then leaves invalid.
+#[test]
+fn an_hdr_pick_keeps_the_tag_with_its_format() {
+    let first = "format = \"bc7\", color = { tag = \"srgb\" }";
+    let text = two_entries(first, "format = \"bc7\", resize = \"half\"", "");
+    let (d, mut m) = open_two(&text);
+    m.presets_model().set_branch_field(
+        Subtype::PbrAlbedo,
+        "d",
+        "format",
+        json!(["bc6h_uf16", "n/a"]),
+    );
+    m.presets_model().save().unwrap();
+    let pair = "format = \"bc6h_uf16\", resize = \"half\" , color = { tag = \"n/a\" }";
+    let want = text.replace("format = \"bc7\", resize = \"half\"", pair);
+    assert_eq!(saved_two(&d), want);
+    let project = d.path().join("textures/sdc.toml");
+    let was = std::fs::read_to_string(&project).unwrap();
+    let rule = "\n[[rules]]\nmatch = { glob = \"**/*_d.*\" }\noverrides = { format = \"bc7\" }\n";
+    std::fs::write(&project, was + rule).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let p = profile(&m, "a/x_d.png");
+    let project = std::fs::read_to_string(&project).unwrap();
+    assert_eq!(
+        json!([p.format, p.color.tag]),
+        json!(["bc7", "srgb"]),
+        "{project}"
+    );
+}
+
+/// Note SE1: ↺ takes a setting out of every entry that holds it. Catches ↺ that stops at one entry.
+#[test]
+fn reset_takes_a_setting_out_of_every_entry_of_the_branch() {
+    let text = two_entries(
+        "format = \"bc7\", resize = \"half\"",
+        &format!("{HDR}, mips = {{ levels = 3 }}"),
+        "",
+    );
+    let (d, mut m) = open_two(&text);
+    m.presets_model()
+        .clear_branch_field(Subtype::PbrAlbedo, "d", "format");
+    m.presets_model().save().unwrap();
+    let want = two_entries("resize = \"half\"", "mips = { levels = 3 }", "");
+    assert_eq!(saved_two(&d), want);
+    assert_eq!(d_read(&mut m, "format"), None);
+    let (p, inherited, n) = d_branch(&mut m);
+    assert_eq!(n, 2, "resize and levels stay");
+    assert_eq!(
+        (p.format, p.color.tag),
+        (inherited.format, inherited.color.tag)
+    );
+    plan_agrees(&mut m);
+}
+
+/// A later rule that isn't of the branch and gives another format or DDS tag would override what a Format pick writes, so
+/// the whole pick is refused. One that gives the picked values stops nothing.
+#[test]
+fn a_format_pick_a_later_rule_would_override_is_refused() {
+    let tag = "color = { tag = \"srgb\" }";
+    for (own, overrides, pick, taken) in [
+        (
+            "format = \"bc7\", color = { tag = \"srgb\" }",
+            tag,
+            json!(["bc6h_uf16", "n/a"]),
+            false,
+        ),
+        (HDR, tag, json!(["bc7", "srgb"]), true),
+        (HDR, "format = \"bc6h_uf16\"", json!(["bc7", "srgb"]), false),
+    ] {
+        let later = format!(
+            "\n[[rules]]\nmatch = {{ subtypes = [\"pbr_albedo\"] }}\noverrides = {{ {overrides} }}\n"
+        );
+        let text = two_entries("resize = \"half\"", own, &later);
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("two.toml"), &text).unwrap();
+        let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+        pm.select("two");
+        pm.set_branch_field(Subtype::PbrAlbedo, "d", "format", pick.clone());
+        assert_eq!(pm.dirty(), taken, "{pick}");
+        if !taken {
+            assert_eq!(pm.toml_text(), text);
+            let said = pm.error.as_deref().unwrap_or_default();
+            assert!(said.contains("a later rule"), "{said}");
+        }
+    }
+}
+
+/// Note PV: a setting that couldn't be used when the preset was opened never disables Save, also once ↺ has left it
+/// alone in its rule, which then goes whole. Catches the fault told by the place that was left out.
+#[test]
+fn reset_beside_an_unknown_setting_leaves_save_on() {
+    let text = two_entries(
+        "format = \"bc7\", resize = \"half\"",
+        "color = { tag = \"srgb\" }, bogus = 1",
+        "",
+    );
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("two.toml"), &text).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("two");
+    assert_eq!(pm.status(), &Ok(()));
+    pm.clear_branch_field(Subtype::PbrAlbedo, "d", "format");
+    assert_eq!(pm.status(), &Ok(()));
+    pm.save().unwrap();
+    let saved = std::fs::read_to_string(d.path().join("two.toml")).unwrap();
+    assert!(
+        saved.contains("bogus = 1") && !saved.contains("color"),
+        "{saved}"
+    );
+}
+
+/// The engine compares a rule's suffix and glob without regard to case, so the editor does too: ↺ reaches every entry
+/// and the file keeps the spelling. Catches an entry that the preview applies and the editor can't edit.
+#[test]
+fn a_matcher_in_another_case_is_the_same_branch() {
+    let text = "schema_version = 1\nid = \"two\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n[suffix_aliases]\nfoo = \"d\"\n\n[[rules]]\nmatch = { suffix = \"d\", subtypes = [\"pbr_albedo\"] }\noverrides = { format = \"bc7\" }\n\n[[rules]]\nmatch = { suffix = \"D\", subtypes = [\"pbr_albedo\"] }\noverrides = { color = { tag = \"srgb\" }, resize = \"half\" }\n\n[[rules]]\nmatch = { glob = \"*_FOO.*\", subtypes = [\"pbr_albedo\"] }\noverrides = { mips = { levels = 3 } }\n";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("two.toml"), text).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("two");
+    assert!(pm.hand_rules().is_empty(), "{:?}", pm.hand_rules());
+    assert_eq!(
+        pm.branch_field(Subtype::PbrAlbedo, "foo", "mips.levels"),
+        Some(json!(3))
+    );
+    pm.clear_branch_field(Subtype::PbrAlbedo, "d", "format");
+    pm.save().unwrap();
+    let saved = std::fs::read_to_string(d.path().join("two.toml")).unwrap();
+    assert!(
+        !saved.contains("color") && !saved.contains("format ="),
+        "{saved}"
+    );
+    assert!(
+        saved.contains("suffix = \"D\"") && saved.contains("*_FOO.*"),
+        "{saved}"
+    );
+    pm.remove_alias("foo");
+    assert!(!pm.toml_text().contains("*_FOO.*"), "{}", pm.toml_text());
+}
+
+/// A glob is lower-cased as the engine lower-cases it, so one written with a Kelvin sign is its alias's branch. Catches
+/// ASCII folding, which leaves it out of ↺.
+#[test]
+fn a_glob_is_lower_cased_as_the_engine_does() {
+    let text = "schema_version = 1\nid = \"two\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n[suffix_aliases]\nmark = \"d\"\n\n[[rules]]\nmatch = { glob = \"*_MAR\u{212A}.*\", subtypes = [\"pbr_albedo\"] }\noverrides = { mips = { levels = 3 } }\n";
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("two.toml"), text).unwrap();
+    let mut pm = PresetsModel::new(Some(d.path().to_path_buf()), Target::Cs);
+    pm.select("two");
+    assert_eq!(
+        pm.branch_field(Subtype::PbrAlbedo, "mark", "mips.levels"),
+        Some(json!(3))
+    );
+}
