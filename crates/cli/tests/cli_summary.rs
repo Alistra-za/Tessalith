@@ -727,6 +727,39 @@ fn a_kept_also_output_is_said_once() {
     assert_eq!(notes(&e), [stray], "{e}");
 }
 
+/// The Also location is relative (`-o out`), and the project has a folder that spells the PBR folder's own path, so
+/// the key of its texture starts with it: written, up to date and kept files get no note, a stray file does.
+#[test]
+fn a_relative_also_location_notes_only_the_stray_file() {
+    let d = tempfile::tempdir().unwrap();
+    png(
+        d.path(),
+        "src/textures/armor/out/armor PBR/iron.png",
+        [90; 3],
+    );
+    write(
+        d.path(),
+        "src/textures/armor/sdc.toml",
+        b"[export]\nalso = [\"vanilla\"]\n",
+    );
+    write(d.path(), "out/armor PBR/iron.dds", b"theirs");
+    let note = "not written by this export; kept as it is";
+    let convert = [
+        "convert",
+        "src/textures/armor",
+        "--recursive",
+        "--accept-suggestions",
+        "high",
+        "-o",
+        "out",
+        "--verbose",
+    ];
+    for more in [&[][..], &[], &["--on-existing", "skip"]] {
+        let e = said(d.path(), &[&convert[..], more].concat(), 0);
+        let notes: Vec<_> = (e.lines()).filter_map(|l| l.strip_suffix(note)).collect();
+        assert_eq!(notes, ["armor PBR/iron.dds: "], "{more:?}\n{e}");
+    }
+}
 /// A row that names no output, or that `and N more` stands for, does not say that a file was kept.
 #[test]
 fn a_kept_also_output_no_row_shows_keeps_its_note() {
