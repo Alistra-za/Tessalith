@@ -845,6 +845,7 @@ fn value(pairs: &[(&str, Value)]) -> Value {
 fn fp_of(entry: Option<EntryInput>, sig: &str) -> SetFingerprint {
     SetFingerprint {
         set_key: "k".into(),
+        scans: 0,
         label: "x/rock".into(),
         landscape: false,
         grass: false,
@@ -1620,6 +1621,32 @@ fn bsa_db(dir: &Path) -> PathBuf {
     s.set_textures(&[(pid, (bsa, 1))].into_iter().collect())
         .unwrap();
     db
+}
+
+/// A scan that finishes with the set still selected: the mesh list and the texture lookups are read again.
+#[test]
+fn a_finished_scan_queries_the_meshes_and_textures_again() {
+    const VANILLA: &str = r"textures\clutter\vanilla_m.dds";
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(dir.path());
+    let key = rock(&m).0.key;
+    m.select_set(&key);
+    // The path bsa_db writes to; there is no file yet.
+    let mut s = SetPreview::new(Some(dir.path().join("scan.db")), DEFAULT_CAP);
+    run(&mut s, &m);
+    assert_eq!(s.candidates, Candidates::NoStore(NO_SCAN.into()), "premise");
+    assert!(!s.exists(VANILLA), "premise: the miss is cached");
+    let ids = shown_ids(&s);
+
+    bsa_db(dir.path());
+    m.scan_finished(true, false);
+    run(&mut s, &m);
+    let Candidates::Ready(list) = &s.candidates else {
+        panic!("{:?}", s.candidates)
+    };
+    assert_eq!(list.len(), 1);
+    assert!(s.exists(VANILLA), "the old miss is forgotten");
+    assert_eq!(shown_ids(&s), ids, "a scan encodes nothing again");
 }
 
 #[test]

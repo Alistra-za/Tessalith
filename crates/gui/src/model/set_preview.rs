@@ -1224,6 +1224,8 @@ pub fn count_text(n: usize) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetFingerprint {
     pub set_key: SetTarget,
+    /// `AppModel::scans_finished`: a finished scan may change the meshes and the game's textures.
+    pub scans: u64,
     pub label: String,
     /// Design §7 (plan ruling R1): the set has a texture-set block or is PBR Landscape (Note BM), so it is shown on
     /// the plane only.
@@ -1261,6 +1263,7 @@ fn fingerprint_of(
     });
     SetFingerprint {
         set_key: target.clone(),
+        scans: m.scans_finished,
         label: v.id.clone(),
         landscape: v.cs_txst.is_some() || super::sets::is_pbr_landscape(v),
         grass: super::sets::is_pbr_grass(v),
@@ -1335,7 +1338,7 @@ pub struct Delta {
     pub set: bool,
     /// A member's bytes change: encode it again and swap it in (a newly blocked or unblocked member pushes the scene, Notes GQ5, HS5).
     pub encode: bool,
-    /// The match key or `nif_filter` changed: query the meshes again (and reload).
+    /// The match key or `nif_filter` changed, or a scan finished: query the meshes again (and reload).
     pub requery: bool,
     /// Texture paths changed (prefix, slot paths), or which copy of a normal they serve: rebuild the texture map and
     /// reload.
@@ -1378,7 +1381,9 @@ pub fn classify(old: Option<&SetFingerprint>, new: &SetFingerprint, default: &Va
         reload: paths(old) != paths(new)
             || old.rowless != new.rowless
             || old.prefix != new.prefix
-            || old.rebuilds_z != new.rebuilds_z,
+            || old.rebuilds_z != new.rebuilds_z
+            || old.scans != new.scans,
+        requery: old.scans != new.scans,
         ..Default::default()
     };
     if let (Some(a), Some(b)) = (&old.entry, &new.entry) {
@@ -2297,6 +2302,9 @@ impl SetPreview {
         self.vfs_cache.borrow_mut().clear();
         *self.vfs_err.borrow_mut() = None;
         self.nif = None;
+        // A read still running for the same copy is from before the scan.
+        self.loading = None;
+        self.drop_nif_notices();
         self.failed.clear();
         self.querying = None;
         self.notices.retain(|n| !n.starts_with("scan database: "));
@@ -3284,6 +3292,7 @@ mod tests {
         s.entry = Some(entry_node(&entry).to_value());
         s.fp = Some(SetFingerprint {
             set_key: "k".into(),
+            scans: 0,
             label: "x/rock".into(),
             landscape: false,
             grass: false,
