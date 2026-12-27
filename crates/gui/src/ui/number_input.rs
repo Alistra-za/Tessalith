@@ -4,7 +4,7 @@
 use eframe::egui;
 
 /// egui's own number parsing (whitespace ignored, U+2212 read as a minus) without `inf` and `nan`, which egui would bring
-/// into the box's range: they would write its largest number.
+/// into the box's range: they would write its largest number. A number too large for an f32 would be stored as `inf`.
 pub(super) fn parse_number(s: &str) -> Option<f64> {
     s.chars()
         .filter(|c| !c.is_whitespace())
@@ -12,7 +12,7 @@ pub(super) fn parse_number(s: &str) -> Option<f64> {
         .collect::<String>()
         .parse()
         .ok()
-        .filter(|v: &f64| v.is_finite())
+        .filter(|v: &f64| (*v as f32).is_finite())
 }
 
 /// A number box named `name`; true once its value is settled and differs from what came in: a drag ended, or typed

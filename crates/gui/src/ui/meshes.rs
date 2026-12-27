@@ -254,6 +254,8 @@ fn chip(ui: &mut egui::Ui, color: egui::Color32, text: &str) -> egui::Response {
 
 /// The hover of In game / Source while the scan's result is not there.
 pub const SIDE_WAITS: &str = "The scan has not finished. Scan again to switch sides.";
+/// The same hover while the scan runs.
+pub const SIDE_SCANNING: &str = "The scan is running. The sides can be switched when it ends.";
 /// The disabled Scan row's name when no source is chosen.
 pub const SCAN_NEEDS_SOURCE: &str = "Scan: choose an instance first";
 /// The disabled Scan row's name when the instance's profile is empty or not listed.
@@ -1266,13 +1268,18 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
         // Note GH1: one label pair; in Edit the hovers say In game is simulated and Source is edited.
         // Outside Edit the other side is read from the store (`set_view_source`).
         let can = m.edit.is_some() || m.store_settled();
+        let why = if m.scanning() {
+            SIDE_SCANNING
+        } else {
+            SIDE_WAITS
+        };
         ui.horizontal_wrapped(|ui| {
             if !can {
                 ui.disable();
             }
             let r = ui
                 .selectable_label(!m.view_source, IN_GAME)
-                .on_disabled_hover_text(SIDE_WAITS);
+                .on_disabled_hover_text(why);
             // Note GD7: the simulated side says what it simulates.
             let r = match editing {
                 true => r.on_hover_text(pgpsim::SIMULATED_AS),
@@ -1283,7 +1290,7 @@ fn detail_head(ui: &mut egui::Ui, m: &mut MeshesModel, row: Option<&NifRow>) {
             }
             let r = ui
                 .selectable_label(m.view_source, SOURCE)
-                .on_disabled_hover_text(SIDE_WAITS);
+                .on_disabled_hover_text(why);
             let r = match editing {
                 true => r.on_hover_text(EDITED_SOURCE),
                 false => r,
@@ -1576,7 +1583,10 @@ fn shapes_column(ui: &mut egui::Ui, m: &mut MeshesModel) -> Option<Selection> {
 /// L29: a close while a field of the edit is typed in. The focus goes, so this frame's field commits the text, and the
 /// close is asked for again: true holds it for now. A minimized window draws no field: the focus stays until it is back.
 pub fn ends_typing(ctx: &egui::Context, m: &MeshesModel) -> bool {
-    let typing = m.edit.is_some() && ctx.text_edit_focused();
+    // Under a modal (the palette) the focused field is not the edit's, and it takes the focus back every frame.
+    let typing = m.edit.is_some()
+        && ctx.text_edit_focused()
+        && ctx.memory(|x| x.top_modal_layer().is_none());
     if let Some(id) = ctx.memory(|x| x.focused()).filter(|_| typing) {
         if ctx.input(|i| i.viewport().minimized) != Some(true) {
             ctx.memory_mut(|x| x.surrender_focus(id));

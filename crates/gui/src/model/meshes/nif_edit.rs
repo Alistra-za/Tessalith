@@ -1805,8 +1805,8 @@ impl NifEdit {
 
     /// The shape to select so that the warning of a worklist row (its tab and field) is on screen; None when the
     /// selected one has it already, or no shape does.
-    // shortcut: a row carries no block, so two shapes warned alike lead to the selected or the first one; put the
-    // target in `NifProblem` (main-team callers) if users cannot tell the rows apart.
+    // shortcut: a row carries no block, so any two shapes with a warning on the same tab and field get mixed up (the
+    // selected or the first one wins); put the target in `NifProblem` (main-team callers) to tell them apart.
     fn shape_to_show(&self, tab: NifTab, field: Option<Field>) -> Option<u32> {
         let warned: Vec<&Target> = (self.warnings.iter())
             .chain(&self.op_warnings)

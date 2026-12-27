@@ -3209,7 +3209,7 @@ fn a_number_box_applies_typed_text_once_and_refuses_inf_and_nan() {
         if let Some(t) = tab_name {
             tab(&mut h, t);
         }
-        for text in ["inf", "-inf", "nan"] {
+        for text in ["inf", "-inf", "nan", "1e39"] {
             edit_number(&mut h, label, text);
             if !ops(h.state()).is_empty() {
                 wrong.push(format!("{label}: {text} stored"));
@@ -24331,6 +24331,45 @@ fn the_side_toggle_is_greyed_while_a_scan_runs() {
         assert!(
             h.get_by_label(side).accesskit_node().is_disabled(),
             "{side}"
+        );
+    }
+}
+
+// ---- NB-2 review 2 ----
+
+/// L29: the palette's search field is not a field of the edit, so it does not hold the window's close.
+#[test]
+fn the_window_closes_while_the_palette_is_open() {
+    let (_t, _d, mut h) = review_app();
+    assert!(closes(&mut h), "premise: nothing to ask");
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run_steps(3);
+    assert!(h.ctx.text_edit_focused(), "premise: the palette's field");
+    assert!(closes(&mut h));
+}
+
+/// The Time box keeps the text typed while the animation moves on; Esc drops it and it keeps playing.
+#[test]
+fn a_time_typed_while_it_plays_is_taken_and_escape_leaves_it() {
+    for (typed, end, taken) in [
+        (true, egui::Key::Enter, true),
+        (true, egui::Key::Escape, false),
+        (false, egui::Key::Enter, false),
+    ] {
+        let (_d, m, _cmds) = playing_session();
+        let mut h = view(m);
+        h.run_steps(2);
+        h.get_by_label("Play").click();
+        h.run_steps(3);
+        let range = h.state().v3.clock.unwrap().range;
+        let to = range.0 + (range.1 - range.0) * 0.75;
+        let text = if typed { to.to_string() } else { String::new() };
+        type_over(&mut h, "Time", &text, end);
+        let c = h.state().v3.clock.unwrap();
+        assert_eq!(
+            (c.playing, c.t == to),
+            (!taken, taken),
+            "{typed} {end:?}: {c:?}"
         );
     }
 }
