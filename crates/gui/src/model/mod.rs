@@ -5060,6 +5060,8 @@ impl AppModel {
             }
             // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
             self.reset_fuzz_switch();
+            // FS-C44: the JSON a running export holds was made from the text before (Note SH5).
+            self.export.approvals.clear();
             self.refresh_banner();
         }
         // Many jobs can name one file (a set's normal): its stamp is read once.
@@ -9016,6 +9018,7 @@ impl AppModel {
                 } else {
                     p.reload();
                     self.drop_covered_rename();
+                    self.export.approvals.clear();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
                     self.reset_type_follow();
@@ -9045,6 +9048,7 @@ impl AppModel {
                 } else {
                     s.reload();
                     self.drop_covered_rename();
+                    self.export.approvals.clear();
                     self.drop_waiting_export();
                     self.reset_cleanup();
                     self.say_dropped_pgp_keys();
