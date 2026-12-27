@@ -104,7 +104,10 @@ fn row_alpha(m: &AppModel, p: &Problem) -> Option<engine::config::AlphaPolicy> {
 
 /// Whether Enter or Space on the focused row `p` writes a decision (its suggestion, or its alpha), when nothing is off.
 fn row_decides(m: &AppModel, p: &Problem) -> bool {
-    matches!(p.at, At::Texture(_)) && (p.suggested.is_some() || row_alpha(m, p).is_some())
+    // Only the row that asks answers: another row of the same texture (a note, a check) asks nothing.
+    p.level == Level::Decide
+        && matches!(p.at, At::Texture(_))
+        && (p.suggested.is_some() || row_alpha(m, p).is_some())
 }
 
 /// What a row is about, as its name starts: the texture, file or NIF key, the set id, or "Project".
@@ -379,7 +382,7 @@ pub fn forget_focus(ctx: &egui::Context) {
 
 enum Act {
     /// The row's texture and its code: a code that maps to a panel field opens that field's group and focuses it.
-    Texture(String, Option<Code>),
+    Texture(String, Option<&'static str>),
     /// The source set and, from Go to set, the slot or file to outline (review E10).
     Set(SetTarget, Option<SlotTarget>),
     File(String),
@@ -1041,7 +1044,12 @@ fn row_ui(ui: &mut egui::Ui, c: &RowsIn, i: usize, out: &mut RowsOut) {
                         ui.label(link);
                     } else if ui.link(link).clicked() {
                         a = match &p.at {
-                            At::Texture(k) => Some(Act::Texture(k.clone(), p.code)),
+                            At::Texture(k) => {
+                                let field = p.code.and_then(|c| {
+                                    crate::model::panel_groups::problem_field(c.as_str(), &p.text)
+                                });
+                                Some(Act::Texture(k.clone(), field))
+                            }
                             At::Set { key, id } => Some(Act::Set(SetTarget::of(key, id), None)),
                             At::File(k) => Some(Act::File(k.clone())),
                             // A NIF's link opens it, as its fix does.
@@ -1364,7 +1372,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     });
     // Every click-through lands in the Textures view.
     match act {
-        Some(Act::Texture(k, code)) => super::navigate(ui.ctx(), model, move |ctx, model| {
+        Some(Act::Texture(k, field)) => super::navigate(ui.ctx(), model, move |ctx, model| {
             // Note FB12: a helper in a collapsed Helpers group opens it, as the palette does. Local to this click:
             // `select_item` also runs for restores, which must not reopen a group the user collapsed.
             if model
@@ -1378,9 +1386,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             super::header::set_meshes_view(ctx, false);
             // Once, on the click: the request and the group's forced open come after `select_item`, which clears any
             // older request.
-            if let Some(field) =
-                code.and_then(|c| crate::model::panel_groups::fix_field(c.as_str()))
-            {
+            if let Some(field) = field {
                 model.go_to_field(&k, field, ctx.cumulative_pass_nr());
             }
         }),
