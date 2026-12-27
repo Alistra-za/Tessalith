@@ -5,6 +5,7 @@
 //! cross(tangent, bitangent) is the normal. Triangles wind counter-clockwise around the normal
 //! (cross(p1 − p0, p2 − p0) · n > 0), as every fixture triangle does.
 //! Texture v runs downwards on screen (DirectX): seen from outside with "up" up, u goes right and v goes down.
+use crate::scene::cross;
 use nif::geom::Mesh;
 
 /// Radius (sphere) or half-extent (plane, cube) in NIF units.
@@ -39,14 +40,6 @@ pub fn builtin_mesh(b: Builtin) -> Mesh {
 /// a + k·b.
 fn mad(a: [f32; 3], k: f32, b: [f32; 3]) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + k * b[i])
-}
-
-fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 /// 64 × 32 lat-long with a duplicated seam column (65 × 33 = 2,145 vertices). u = longitude / 2π (east),

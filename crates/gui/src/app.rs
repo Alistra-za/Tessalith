@@ -267,14 +267,14 @@ impl SdcApp {
         }
         // Item 9: the Meshes view's texture paths, looked up again only when they or the items change.
         let m = &mut self.meshes;
-        let listed = (m.listed_textures(), model.items_rev());
-        if listed != m.folder_items_for {
+        let (rev, kept) = (model.items_rev(), &m.folder_items_for);
+        if rev != kept.1 || !m.listed_textures().eq(kept.0.iter().map(String::as_str)) {
+            let listed: Vec<String> = m.listed_textures().map(|p| p.into_owned()).collect();
             m.folder_items = listed
-                .0
                 .iter()
                 .filter_map(|p| Some((p.clone(), model.item_for_game_path(p)?)))
                 .collect();
-            m.folder_items_for = listed;
+            m.folder_items_for = (listed, rev);
         }
         if let Some(k) = m.open_in_textures.take() {
             crate::ui::header::set_meshes_view(ctx, false);

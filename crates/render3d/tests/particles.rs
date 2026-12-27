@@ -397,6 +397,144 @@ fn no_particles_spoil_nothing() {
     assert!(draw(&p) == without, "the others are drawn as before");
 }
 
+/// Where the quads are after `t` seconds of `s` with `force`, of particles born at the origin without speed.
+fn pushed(force: Push, t: f32) -> [f32; 3] {
+    let mut s = system();
+    s.emitter.rate = 1.0.into();
+    s.emitter.life = Spread(3.0.into(), 0.0);
+    s.emitter.speed = Spread(0.0.into(), 0.0);
+    s.forces = vec![Force {
+        push: force,
+        on: 1.0.into(),
+    }];
+    quads(&s, t)[0].centre
+}
+
+#[test]
+fn a_bomb_pushes_away_and_decays() {
+    let bomb = |shape, decay, reach| {
+        let push = Push::Bomb {
+            axis: [0.0, 0.0, 1.0],
+            at: [-10.0, 0.0, -10.0],
+            speed: 30.0,
+            reach,
+            decay,
+            shape,
+        };
+        pushed(push, 0.5)
+    };
+    // In every direction, across the axis, along it.
+    let [x, _, z] = bomb(0, Decay::None, 0.0);
+    assert!(x > 0.5, "{x}");
+    near(x, z, 1e-3);
+    let [x, _, z] = bomb(1, Decay::None, 0.0);
+    assert!(x > 0.5 && z.abs() < 1e-3, "{x} {z}");
+    let [x, _, z] = bomb(2, Decay::None, 0.0);
+    assert!(z > 0.5 && x.abs() < 1e-3, "{x} {z}");
+    // 14 away: past a linear reach of 5 nothing moves, an exponential one only weakens.
+    let free = bomb(0, Decay::None, 5.0)[0];
+    assert_eq!(bomb(0, Decay::Linear, 5.0), [0.0; 3]);
+    let linear = bomb(0, Decay::Linear, 100.0)[0];
+    let fading = bomb(0, Decay::Exponential, 5.0)[0];
+    assert!(0.0 < linear && linear < free, "{linear} {free}");
+    assert!(0.0 < fading && fading < free / 4.0, "{fading} {free}");
+}
+
+#[test]
+fn a_cylinder_emits_from_inside_itself() {
+    let mut s = system();
+    s.emitter.source = Source::Cylinder(4.0, 6.0);
+    s.emitter.speed = Spread(0.0.into(), 0.0);
+    s.emitter.rate = 600.0.into();
+    let at: Vec<[f32; 3]> = quads(&s, 1.0).iter().map(|q| q.centre).collect();
+    assert!(at.len() > 100);
+    for [x, y, z] in &at {
+        assert!(x.hypot(*y) <= 4.001 && z.abs() <= 3.001, "{x} {y} {z}");
+    }
+    assert!(at.iter().any(|p| p[0].hypot(p[1]) > 3.0));
+    assert!(at.iter().any(|p| p[2] > 2.0) && at.iter().any(|p| p[2] < -2.0));
+}
+
+#[test]
+fn a_spin_may_turn_either_way() {
+    let mut s = system();
+    s.emitter.rate = 60.0.into();
+    s.spin.speed = (3.0, 0.0);
+    // The angle of each quad's lower edge; a particle is at most 1/3 s old, so it has turned less than a right angle.
+    let angles = |s: &System| -> Vec<f32> {
+        let m = s.quads(&mut Sim::new(s), 1.0, &FRONT);
+        let turned = |c: &[[f32; 3]]| (c[1][2] - c[0][2]).atan2(c[1][0] - c[0][0]);
+        m.positions.chunks(4).map(turned).collect()
+    };
+    assert!(angles(&s).iter().all(|a| *a >= 0.0));
+    s.spin.either_way = true;
+    let got = angles(&s);
+    assert!(
+        got.iter().any(|a| *a > 0.1) && got.iter().any(|a| *a < -0.1),
+        "{got:?}"
+    );
+}
+
+/// A mesh emitter's particles are born on its faces and leave along the normal.
+#[test]
+fn particles_leave_a_mesh_along_its_normal() {
+    let mut s = system();
+    let tri = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 0.0, 10.0]];
+    s.emitter.source = Source::Mesh(vec![tri], vec![100.0]);
+    s.emitter.rate = 60.0.into();
+    s.emitter.speed = Spread(30.0.into(), 0.0);
+    let at: Vec<[f32; 3]> = quads(&s, 1.0).iter().map(|q| q.centre).collect();
+    assert!(at.len() > 10);
+    for [x, y, z] in &at {
+        assert!(
+            *x >= -0.001 && *z >= -0.001 && x + z <= 10.001,
+            "{x} {y} {z}"
+        );
+        // Towards -Y, at most a life of 1/3 s far.
+        assert!((-10.001..=0.001).contains(y), "{y}");
+    }
+    assert!(at.iter().any(|p| p[1] < -5.0));
+}
+
+/// What a mesh emitter and its particle system say is what is simulated.
+#[test]
+fn a_mesh_emitter_is_read() {
+    let p = render3d::parse(&scenes::flame_from_a_mesh());
+    // The mesh itself has no shader: it only gives the particles their places.
+    assert_eq!(
+        p.warnings,
+        ["block 11: not drawn, it has no shader the preview knows"]
+    );
+    assert!(p.errors.is_empty(), "{:?}", p.errors);
+    let s = p.effects[0].particles.as_ref().unwrap();
+    // The mesh hangs on a node 3 up; areas run up.
+    let (a, b, c) = ([0.0, 0.0, 3.0], [10.0, 0.0, 3.0], [0.0, 0.0, 13.0]);
+    assert_eq!(
+        s.emitter.source,
+        Source::Mesh(vec![[a, b, c], [a, c, b]], vec![100.0, 200.0])
+    );
+    let e = &s.emitter;
+    let read = [
+        &e.speed,
+        &e.declination,
+        &e.planar_angle,
+        &e.radius,
+        &e.life,
+    ]
+    .map(|x| (x.0.value, x.1));
+    assert_eq!(
+        read,
+        [
+            (10.0, 1.0),
+            (0.5, 0.25),
+            (0.75, 0.125),
+            (2.0, 0.5),
+            (1.5, 0.375)
+        ]
+    );
+    assert_eq!(e.colour, [0.1, 0.2, 0.3, 0.4]);
+}
+
 fn burst(until: f32) -> Curve {
     use nif::keys::{Key, KeyData, KeyGroup, KeyType};
     let key = |time, value| Key {

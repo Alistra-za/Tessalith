@@ -270,6 +270,25 @@ pub(super) fn from_picker(v: [f32; 3], lin: [f32; 3], picked: [f32; 3]) -> [f32;
     })
 }
 
+/// egui's colour button over the linear `picked`, disabled for `hdr` (C-P25: the picker would clamp). The bool: its
+/// undo step ended (the popup closed, or a drag in it was released; Note GQ2).
+pub(super) fn picker_button(
+    ui: &mut egui::Ui,
+    hdr: bool,
+    picked: &mut [f32; 3],
+) -> (egui::Response, bool) {
+    ui.add_enabled_ui(!hdr, |ui| {
+        // The id egui's colour button gives its popup (auto_id_with does not advance the id).
+        let popup = ui.auto_id_with("popup");
+        let was = egui::Popup::is_id_open(ui.ctx(), popup);
+        let r = ui.color_edit_button_rgb(picked);
+        let open = egui::Popup::is_id_open(ui.ctx(), popup);
+        let done = (was && !open) || (open && ui.input(|i| i.pointer.any_released()));
+        (r, done)
+    })
+    .inner
+}
+
 /// An RGB colour: a picker and the three exact floats. A real change pushes all three channels (an untouched
 /// channel with its own bits, so −0.0 survives) as one merged step.
 fn color(
@@ -301,19 +320,10 @@ fn color(
         // egui writes the picker's colour back through HSV every frame (not bit-exact): use it only on a change.
         let lin = v.map(egui::ecolor::linear_from_gamma);
         let mut picked = lin;
-        // C-P25: disabled outside 0-1 (NaN included): the picker would clamp.
+        // NaN counts as outside 0-1.
         let hdr = v.iter().any(|x| !(0.0..=1.0).contains(x));
-        let (r, was, open) = ui
-            .add_enabled_ui(!hdr, |ui| {
-                // The id egui's colour button gives its popup (auto_id_with does not advance the id).
-                let popup = ui.auto_id_with("popup");
-                let was = egui::Popup::is_id_open(ui.ctx(), popup);
-                let r = ui.color_edit_button_rgb(&mut picked);
-                (r, was, egui::Popup::is_id_open(ui.ctx(), popup))
-            })
-            .inner;
-        // The step ends when the popup closes, or a drag in it is released (like the key swatch).
-        done |= (was && !open) || (open && ui.input(|i| i.pointer.any_released()));
+        let (r, ended) = picker_button(ui, hdr, &mut picked);
+        done |= ended;
         set_name(&r, egui::Role::ColorWell, name, None, None);
         let r = r.on_disabled_hover_text(OUT_OF_RANGE);
         if r.changed() {
@@ -965,36 +975,12 @@ fn path_field(
     }
 }
 
-/// The Browse popup's kept record: the filter and scan rev it answers, and its rows. Its `Clone` is the cost H08
-/// removed (a deep copy of every name and the filter text), so a test build counts it.
-#[cfg_attr(not(feature = "test-hooks"), derive(Clone))]
+/// The Browse popup's kept record: the filter and scan rev it answers, and its rows. Never copied: it is read
+/// through its `Arc` (H08).
 struct Rows {
     filter: String,
     rev: u64,
     names: Vec<String>,
-}
-
-#[cfg(feature = "test-hooks")]
-impl Clone for Rows {
-    fn clone(&self) -> Self {
-        BROWSE_LIST_CLONES.with(|n| n.set(n.get() + 1));
-        Rows {
-            filter: self.filter.clone(),
-            rev: self.rev,
-            names: self.names.clone(),
-        }
-    }
-}
-
-#[cfg(feature = "test-hooks")]
-thread_local! {
-    static BROWSE_LIST_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Deep copies of the edit Browse list this thread made.
-#[cfg(feature = "test-hooks")]
-pub fn browse_list_clones() -> usize {
-    BROWSE_LIST_CLONES.with(std::cell::Cell::get)
 }
 
 /// The Browse popup: a filter and the scanned winning textures that match it; a click picks `textures\…`.

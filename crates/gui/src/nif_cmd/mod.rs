@@ -245,8 +245,10 @@ impl Tally {
 
 /// A panic inside a NIF reader is that NIF's error, not the command's.
 fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-        .unwrap_or_else(|_| Err("the NIF reader failed on this file".into()))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let why = crate::worker::panic_text(p.as_ref());
+        Err(format!("the NIF reader failed on this file: {why}"))
+    })
 }
 
 /// `f` on the bytes of every file; its error is that file's [`Row::Failed`].
@@ -279,4 +281,16 @@ fn each(
         row(r);
     }
     Ok(tally.done())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_reader_panic_keeps_its_text() {
+        let why = super::guarded::<()>(|| panic!("index {} out of range", 3)).unwrap_err();
+        assert_eq!(
+            why,
+            "the NIF reader failed on this file: index 3 out of range"
+        );
+    }
 }

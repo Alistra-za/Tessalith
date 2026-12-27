@@ -689,6 +689,41 @@ mod tests {
         }
     }
 
+    /// Q152 (D8): Quadratic keeps the Linear shape, between the keys too, and Linear drops the tangents again.
+    #[test]
+    fn converting_to_quadratic_keeps_the_linear_shape() {
+        let ks = [
+            (0.0, [0.0, 1.0, 5.0]),
+            (0.3, [2.0, -3.0, 4.0]),
+            (1.7, [-1.0, 0.0, 9.0]),
+            (2.0, [0.5, 2.0, 8.0]),
+        ];
+        let float = KeyData::Float(KeyGroup {
+            key_type: Some(1),
+            keys: ks
+                .iter()
+                .map(|&(time, v)| Key {
+                    time,
+                    value: v[0],
+                    forward: None,
+                    backward: None,
+                    tbc: None,
+                })
+                .collect(),
+        });
+        for k in [float, pos(&ks)] {
+            let q = convert(&k, true);
+            assert_ne!(q, k);
+            for t in [0.07, 0.2, 0.5, 1.1, 1.6, 1.75, 1.93] {
+                let (a, b) = (sample(&q, t).unwrap(), sample(&k, t).unwrap());
+                for (a, b) in a.iter().zip(b.iter()) {
+                    assert!((a - b).abs() < 1e-5, "at {t}: {a} != {b}");
+                }
+            }
+            assert_eq!(convert(&q, false), k);
+        }
+    }
+
     #[test]
     fn no_strip_for_float_or_empty_keys() {
         let key = |time: f32| Key {

@@ -85,7 +85,7 @@ fn bundled_defaults_give_the_expected_defines() {
             "SSS"
         ]
     );
-    assert!(linear_lighting_on(s, false, true));
+    assert!(linear_lighting_on(s, true));
     assert_eq!(
         s.merged["Linear Lighting"]["gameGamma"].as_f64().unwrap() as f32,
         1.6
