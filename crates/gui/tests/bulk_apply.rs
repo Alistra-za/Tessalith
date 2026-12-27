@@ -2028,3 +2028,34 @@ fn a_copy_onto_two_tables_reports_what_the_plan_takes() {
         assert_eq!(p[field], json!(want), "{label}: {report}\n{p}");
     }
 }
+
+/// A green write refused by text that can't be used is not counted as written, by the Green row or a copy (backlog
+/// T113).
+#[test]
+fn a_refused_green_is_not_reported_as_written() {
+    use engine::config::GreenConvention;
+    let toml = "[files.\"a_n.png\"]\nsubtype = \"normal\"\nchannels = \"opengl\"\n\
+        [files.\"b_n.png\"]\nsubtype = \"normal\"\n\
+        [files.\"c_n.png\"]\nsubtype = \"normal\"\nchannels.green_convention = \"opengl\"\n";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["a_n.png", "b_n.png", "c_n.png"], toml);
+    for (n, k) in ["a_n.png", "b_n.png"].into_iter().enumerate() {
+        m.click_item(k, n > 0, false);
+    }
+    let view = m.bulk_view();
+    assert_eq!(view.green.note, "applies to 1 of 2");
+    let done = m.decide_many_green(&strings(&["a_n.png", "b_n.png"]), GreenConvention::Opengl);
+    assert_eq!(done, Ok(1));
+    assert_eq!(
+        m.bulk.report.as_deref(),
+        Some("Green: OpenGL written to 1 of 2")
+    );
+    idle_long(&mut m);
+    m.apply_copy_settings(
+        "c_n.png",
+        &strings(&["a_n.png"]),
+        &strings(&["channels.green_convention"]),
+    );
+    let report = m.bulk.report.clone().unwrap();
+    assert!(report.starts_with("Green: written to 0 of 1; "), "{report}");
+}

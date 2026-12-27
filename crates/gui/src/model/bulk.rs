@@ -172,7 +172,22 @@ pub struct GreenReach {
 
 /// What texture `k` resolves green to when it takes a green write, or the reason it does not (`green_reach` and Copy
 /// settings share it).
-fn green_verdict<'a>(
+fn green_verdict(
+    m: &AppModel,
+    locked: &std::collections::BTreeMap<String, String>,
+    k: &str,
+    will_be: Option<Subtype>,
+) -> Result<engine::config::GreenConvention, String> {
+    let green = green_type_verdict(m, locked, k, will_be)?;
+    // What `decide` would refuse is no write to report.
+    match m.row_off(k, "channels.green_convention") {
+        Some(why) => Err(why),
+        None => Ok(green),
+    }
+}
+
+/// `green_verdict` by the lock and the type, before the table the write goes to.
+fn green_type_verdict<'a>(
     m: &AppModel,
     locked: &'a std::collections::BTreeMap<String, String>,
     k: &str,
@@ -221,7 +236,7 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
         };
         match r.skipped.iter_mut().find(|e| e.0 == reason) {
             Some(e) => e.1 += 1,
-            None => r.skipped.push((reason.to_string(), 1)),
+            None => r.skipped.push((reason, 1)),
         }
     }
     if let [g] = values[..] {
@@ -2160,7 +2175,7 @@ impl AppModel {
                         });
                         let c = match (&off, green_verdict(self, &locked, k, will_be)) {
                             (Some(why), _) => Change::Skip(why.clone()),
-                            (_, Err(why)) => Change::Skip(why.to_string()),
+                            (_, Err(why)) => Change::Skip(why),
                             (_, Ok(_)) => Change::Write,
                         };
                         (k.clone(), c)
