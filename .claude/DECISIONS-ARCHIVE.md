@@ -4240,3 +4240,10 @@ ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
 
 The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.
+
+## Note OD - 3D view: shapes the CS shaders cannot build (agent, 2026-12-27)
+
+ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
+
+- **OD1 A static shape (no skeleton) is drawn without what Lighting.hlsl cannot compile for it** (`permutation::defines`), so that it shows at all: an eye loses its eye technique; with model-space normals an env map or multilayer shape loses Extended Materials, multilayer also its inner layer, and hair loses Community Shaders' hair shading for the game's own. No capture says what the game draws. Tests `compile::a_static_eye_compiles`, `compile::a_static_shape_with_model_space_normals_compiles`.
+- **OD2 Vertex colours in the 3D view follow the mesh, not SLSF2 Vertex_Colors,** on lighting shapes (`permutation::defines`), as KQ5 says the engine does. Effect shaders there still need the flag: the engine evidence covers lighting shapes alone.

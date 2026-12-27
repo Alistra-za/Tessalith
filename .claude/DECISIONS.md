@@ -31,7 +31,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG, OF
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA, OC
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB, OD
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB, OD, OG
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4788,8 +4788,8 @@ The owner approved the design on 2026-12-23: the NIF commands of Notes KB to KD 
 
 ## Note OD - 3D view: shapes the CS shaders cannot build (agent, 2026-12-27)
 
-- **OD1 A static shape (no skeleton) is drawn without what Lighting.hlsl cannot compile for it** (`permutation::defines`), so that it shows at all: an eye loses its eye technique; with model-space normals an env map or multilayer shape loses Extended Materials, multilayer also its inner layer, and hair loses Community Shaders' hair shading for the game's own. No capture says what the game draws. Tests `compile::a_static_eye_compiles`, `compile::a_static_shape_with_model_space_normals_compiles`.
-- **OD2 Vertex colours in the 3D view follow the mesh, not SLSF2 Vertex_Colors,** on lighting shapes (`permutation::defines`), as KQ5 says the engine does. Effect shaders there still need the flag: the engine evidence covers lighting shapes alone.
+- **OD1 A static shape (no skeleton) is drawn without what Lighting.hlsl cannot compile for it** (`permutation::defines`), so that it shows at all: an eye loses its eye technique; with model-space normals an env map or multilayer shape loses Extended Materials, multilayer also its inner layer, and hair loses Community Shaders' hair shading for the game's own. For a static eye the game does the same: a capture of 2.1.5 has `tgdrinkinghorn.nif` shape 0 (type 16, unskinned) drawn with technique 0 (event 21160, 42 indices, descriptor 6001; Note OG). No capture says what the game draws in the other cases. Tests `compile::a_static_eye_compiles`, `compile::a_static_shape_with_model_space_normals_compiles`.
+- **OD2 Vertex colours in the 3D view follow the mesh, not SLSF2 Vertex_Colors,** on lighting shapes (`permutation::defines`) and effect shapes (`effect::descriptor`), as KQ5 says the engine does. The flag is inert: nothing warns or refuses over it.
 
 ## Note OC - What the NIF commands make, tried in the game (owner, 2026-12-27)
 
@@ -4819,3 +4819,7 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 - **OF2 A read-only file of Pack's, or a read-only plugin of Create's, is refused before anything changes** when the run would replace or remove it: it can be moved aside but not deleted, so the run would stop part way. An archive that Create replaces is not refused (backlog B24, open).
 - **OF3 A loose folder that the mesh walk cannot read keeps its cached NIF rows,** closing the part BU1 left open; a kept copy has no winner until the folder reads again, so it shows as Overridden. A folder scan whose folder is not there is an error, before anything changes. Only a plugin that is on disk attaches its archives.
 - **OF4 A scan tainted by PGPatcher keeps the rows of files gone since the last clean scan,** until the next clean one (accepted with BT3 and BT6, whose banner asks for that scan).
+
+## Note OG - References from Community Shaders 2.1.5 (agent, 2026-12-27)
+
+- **OG1 An effect shape takes its vertex colours from the mesh** (OD2). A capture of 2.1.5 draws `dwespecialforgelava03.nif` shape `:2`, which has 51 colours and no SLSF2 Vertex_Colors (flags 2 `0x11`), with the VC bit set and the COLOR input bound (event 19242, descriptor 4000043). Particle systems have colours of their own, so every one is drawn with VC, whatever its flag says; no capture shows one without the flag. Test `effects::the_switches_are_the_captured_ones`.
