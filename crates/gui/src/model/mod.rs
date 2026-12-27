@@ -1140,6 +1140,17 @@ thread_local! {
     static SOURCE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static SHARED_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests (Note SH6): how many item keys the shared-pack guard of a partial plan has looked at on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn shared_visits() -> usize {
+    SHARED_VISITS.with(std::cell::Cell::get)
+}
+
 /// Tests (Note PB7): how many files' metadata the source check has read on this thread.
 #[cfg(feature = "test-hooks")]
 pub fn source_reads() -> usize {
@@ -3093,15 +3104,28 @@ impl AppModel {
                 let landed = |k: &String| self.sets.iter().any(|s| &s.key == k);
                 let keys: BTreeSet<&String> = view.sets.iter().map(|s| &s.key).collect();
                 // An item that stands for a job of another set too: the partial has the one of its own sets alone.
+                let new: BTreeSet<String> = view
+                    .items
+                    .iter()
+                    .map(|i| {
+                        #[cfg(feature = "test-hooks")]
+                        SHARED_VISITS.with(|c| c.set(c.get() + 1));
+                        i.key.clone()
+                    })
+                    .collect();
                 let shared = self.items.iter().any(|i| {
-                    !i.other_sources.is_empty() && view.items.iter().any(|new| new.key == i.key)
+                    !i.other_sources.is_empty() && {
+                        #[cfg(feature = "test-hooks")]
+                        SHARED_VISITS.with(|c| c.set(c.get() + 1));
+                        new.contains(&i.key)
+                    }
                 });
                 if scope.iter().all(|k| keys.contains(k))
                     && keys.iter().all(|k| landed(k))
                     && !shared
                 {
                     self.applied_seq = seq;
-                    self.apply_partial(view, &scope);
+                    self.apply_partial(view, &scope, &new);
                 }
             }
             _ => {}
@@ -5885,7 +5909,13 @@ impl AppModel {
     /// It writes nothing to the project and runs none of the full plan's tail (`finish_plan`, mesh votes, checks,
     /// `last_inputs`); the full plan lands behind it and replaces everything. It keeps the sub-types before the chain
     /// (`keep_type_base`), since the partial can be the first plan after an edit.
-    fn apply_partial(&mut self, mut view: PlanView, scope: &BTreeSet<String>) {
+    /// `new`: the keys of `view`'s items.
+    fn apply_partial(
+        &mut self,
+        mut view: PlanView,
+        scope: &BTreeSet<String>,
+        new: &BTreeSet<String>,
+    ) {
         self.keep_type_base();
         self.producers.retain(|set, _| !scope.contains(set));
         view.producers.retain(|set, _| scope.contains(set));
@@ -5898,7 +5928,6 @@ impl AppModel {
             .and_then(|k| self.item(k))
             .is_some_and(in_scope);
         // A failed file has no set: the partial's own item for its key replaces it.
-        let new: BTreeSet<String> = view.items.iter().map(|i| i.key.clone()).collect();
         let mut items = view.items;
         items.extend(
             std::mem::take(&mut self.items)

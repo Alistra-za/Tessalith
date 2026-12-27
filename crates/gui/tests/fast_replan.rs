@@ -376,6 +376,41 @@ fn cutout(m: &mut AppModel, key: &str) {
     m.set_field(key, "alpha.policy", json!(AlphaPolicy::Cutout));
 }
 
+/// Note SH6: the guard of a partial looks each shared pack up in the partial's keys, so what it looks at grows with the
+/// packs plus the partial's items, not with the one times the other.
+#[test]
+fn the_shared_pack_guard_looks_each_pack_up_once() {
+    let looked = |packs: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = open(d.path(), |_| {});
+        let spare = m.items.iter().find(|i| i.key == ROCK).unwrap().clone();
+        for n in 0..packs {
+            let mut pack = spare.clone();
+            pack.key = format!("zz{n}.png");
+            pack.set_key = None;
+            pack.other_sources = vec![(pack.input.clone(), None)];
+            m.items.push(pack);
+        }
+        m.hold_plan_results = true;
+        // Rock's set has two items: a partial of one item looks once per pack either way.
+        cutout(&mut m, ROCK);
+        let (partials, full) = collect(&mut m, 1, 1);
+        let before = sdc_gui::model::shared_visits();
+        deliver(&mut m, partials);
+        let visits = sdc_gui::model::shared_visits() - before;
+        assert_eq!(
+            policy(&m, ROCK),
+            Some(AlphaPolicy::Cutout),
+            "guard: it landed"
+        );
+        finish(&mut m, full);
+        visits
+    };
+    let (ten, twenty) = (looked(10), looked(20));
+    assert!(ten > 0, "guard: the packs are looked at");
+    assert_eq!(twenty - ten, 10, "{ten} for 10 packs, {twenty} for 20");
+}
+
 #[test]
 fn partial_lands_before_full() {
     let d = tempfile::tempdir().unwrap();
