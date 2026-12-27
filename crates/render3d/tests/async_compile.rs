@@ -372,7 +372,6 @@ fn swap_rebuilds_input_layout() {
     let off = material(&r, CYL1);
     let mut on = off.clone();
     on.has_vertex_colors = true;
-    on.slsf2 |= 1 << 5; // Vertex_Colors → VC (VS)
     assert_eq!(r.set_material(CYL1, on, &none), Ok(EditKind::Permutation));
     assert_eq!(
         status(&r, CYL1),

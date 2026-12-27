@@ -88,12 +88,9 @@ pub fn defines(m: &Material, stage: Stage, features: &[&str], deferred: bool) ->
     if own || m.projected {
         out.push("PROJECTED_UV");
     }
-    if !ps && bit(m.slsf2, 5) && m.has_vertex_colors {
-        out.push("VC");
-    }
-    // CS pairs VC with PROJECTED_UV (captures 8019/18019). The game sets the vertex-colour flag itself when the mesh has
-    // colours (owner, Note GG21), so VC follows the mesh, not SLSF2.5; a colour-less mesh gets none (vertexAlpha = 1).
-    if m.projected && m.has_vertex_colors {
+    // The game sets the Vertex_Colors flag itself from the mesh (owner, Notes GG21, KQ5), so SLSF2.5 decides nothing; a
+    // colour-less mesh gets none (vertexAlpha = 1). CS pairs VC with PROJECTED_UV on the PS (captures 8019/18019).
+    if m.has_vertex_colors && (!ps || m.projected) {
         out.push("VC");
     }
     if pbr {

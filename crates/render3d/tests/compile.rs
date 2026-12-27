@@ -165,12 +165,25 @@ fn define_table() {
         let d = defines(&m(st, 0, 0, true), Stage::Pixel, &[], false);
         assert!(names(&d).contains(&technique));
     }
-    // VS VC needs SLSF2.5 and vertex colours present.
-    let mut vc = m(0, 0, 1 << 5, false);
-    assert!(!names(&defines(&vc, Stage::Vertex, &[], false)).contains(&"VC"));
-    vc.has_vertex_colors = true;
-    assert!(names(&defines(&vc, Stage::Vertex, &[], false)).contains(&"VC"));
-    assert!(!names(&defines(&vc, Stage::Pixel, &[], false)).contains(&"VC"));
+}
+
+/// The engine sets Vertex_Colors itself from the mesh (owner, Notes GG21, KQ5).
+#[test]
+fn vertex_colours_follow_the_mesh_not_the_flag() {
+    for flag in [0, 1 << 5] {
+        for colours in [false, true] {
+            let mut mat = m(0, 0, flag, false);
+            mat.has_vertex_colors = colours;
+            let vs = defines(&mat, Stage::Vertex, &[], false);
+            assert_eq!(
+                names(&vs).contains(&"VC"),
+                colours,
+                "flag {flag:#x}: {vs:?}"
+            );
+            let ps = defines(&mat, Stage::Pixel, &[], false);
+            assert!(!names(&ps).contains(&"VC"), "flag {flag:#x}: {ps:?}");
+        }
+    }
 }
 
 /// Note OB: a shape with Tree_Anim (SLSF2.29) takes the tree variant on both stages. Its vertex alpha is the wind's

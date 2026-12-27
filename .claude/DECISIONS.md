@@ -31,7 +31,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA
-- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KU, KW, KZ, OB
+- render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB
 - pgpsim: AU, CM, GE, IG, IO, IX
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN
 
@@ -4492,7 +4492,7 @@ The owner asked for the vertex data that isn't 3D modelling (colours, eye data) 
 - **KQ2 A shape without the channel gets it:** white, alpha 255, or eye data 0, before the value goes in. A note says so.
 - **KQ3 Every description of the vertices changes together:** the shape's, its skin partition's and each part's copy. The places in it are worked out from its attributes; that gives the stored description of every vanilla shape. One that isn't so stops the file, and so do numbers that don't fit the data, or a skin beside data of its own.
 - **KQ4 Shapes that share a skin partition change together,** and the file is refused when one of them wasn't chosen or can't take the value.
-- **KQ5 `Vertex_Colors` is set with the colours but decides nothing:** the engine sets it itself (owner). So a shape is never refused because its shader is shared. `Vertex_Alpha` is left alone.
+- **KQ5 `Vertex_Colors` is set with the colours but decides nothing:** the engine sets it itself (owner). So a shape is never refused because its shader is shared. `Vertex_Alpha` is left alone. The 3D view follows the mesh the same way for lighting shapes (`permutation::defines`); an effect shader there still needs the flag.
 - **KQ6 `eye_data` is only for the eye shader (type 16).** The shader builds the reflection around the left eye's centre at 0 and the right's at 1, so `sides` is 0 on the negative X side and 1 on the other, as in all 3,233 vanilla eye shapes. It is no strength of the reflection.
 - `info` doesn't show the three names: a shape has thousands of these values. `dump` shows them.
 - Tests: `nif` test `vertex`, `nif_cmd::a_whole_shape_gets_vertex_colours`. By hand on vanilla: 51,166 shapes given a colour kept every other vertex value, and `sides` gave every real eye its own bytes back.
