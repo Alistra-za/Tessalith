@@ -242,7 +242,10 @@ fn lines(row: &Row) -> Vec<String> {
             state: s,
             clips,
         } => {
-            t.push(state(path, out, s));
+            t.push(match s {
+                SetState::Unchanged => format!("no clips: {path}"),
+                s => state(path, out, s),
+            });
             t.extend(clips.iter().map(|c| {
                 let other = match c.other_tracks {
                     0 => String::new(),

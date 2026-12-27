@@ -183,7 +183,8 @@ impl From<Files> for Inputs {
 
 #[derive(Args)]
 pub struct Common {
-    /// A folder like the game's Data folder to look in; may be given more than once, the first wins.
+    /// A folder like the game's Data folder to look in, its loose files only; may be given more than once, the first
+    /// wins. For archives use --mo2.
     #[arg(long, value_name = "FOLDER")]
     pub data: Vec<PathBuf>,
     /// A Mod Organizer 2 instance to look in, as the game would load it.
