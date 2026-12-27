@@ -453,7 +453,6 @@ fn records(m: &AppModel, seen: &Inspected) -> Option<Issue> {
 }
 
 /// A JSON file or copy that the run writes or takes over, and whose hash it can't record, so that it would end with 1.
-
 fn unrecordable(m: &AppModel, seen: &Inspected) -> Option<Issue> {
     let lock = m
         .sets_doc
