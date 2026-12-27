@@ -98,6 +98,16 @@ impl EditDoc {
     /// Clip ops (removed, Note GR2) are dropped here and counted in `dropped_clip_ops`.
     pub fn from_text(t: &str) -> Result<EditDoc, String> {
         let mut v: toml::Table = toml::from_str(t).map_err(|e| e.to_string())?;
+        // Before the typed parse: a newer version may hold steps this one cannot read.
+        if let Some(n) = v
+            .get("version")
+            .and_then(toml::Value::as_integer)
+            .filter(|&n| n > 1)
+        {
+            return Err(format!(
+                "This edit file was written by a newer sdc (version {n})."
+            ));
+        }
         let mut dropped = 0;
         if let Some(toml::Value::Array(ops)) = v.get_mut("ops") {
             let before = ops.len();
@@ -116,12 +126,6 @@ impl EditDoc {
         };
         let mut d: EditDoc = toml::from_str(text).map_err(|e| e.to_string())?;
         d.dropped_clip_ops = dropped;
-        if d.version > 1 {
-            return Err(format!(
-                "This edit file was written by a newer sdc (version {}).",
-                d.version
-            ));
-        }
         Ok(d)
     }
 

@@ -6,6 +6,7 @@ use crate::cursor::Cursor;
 use crate::geom::av::{read_av_head, AvHead};
 use crate::geom::skin_partition::block_cursor;
 use crate::header::Header;
+use crate::schema::is_a;
 use crate::shape_head::ShapeKind;
 use crate::NifError;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -250,19 +251,6 @@ pub(crate) fn takes_index(kind: &[u8]) -> bool {
     ShapeKind::from_name(kind).is_some() || kind == b"NiMeshParticleSystem"
 }
 
-/// nif.xml closure of NiPSysMeshUpdateModifier: NiPSysModifier, then `u32 n` + `n` NiAVObject refs.
-const MESH_UPDATE_MODIFIERS: &[&str] = &["BSPSysHavokUpdateModifier", "NiPSysMeshUpdateModifier"];
-/// nif.xml closure of NiPSysFieldModifier: NiPSysModifier, then the Field Object ref.
-const FIELD_MODIFIERS: &[&str] = &[
-    "NiPSysAirFieldModifier",
-    "NiPSysDragFieldModifier",
-    "NiPSysFieldModifier",
-    "NiPSysGravityFieldModifier",
-    "NiPSysRadialFieldModifier",
-    "NiPSysTurbulenceFieldModifier",
-    "NiPSysVortexFieldModifier",
-];
-
 fn refs(c: &mut Cursor, n: usize) -> Result<Vec<i32>, NifError> {
     if n.saturating_mul(4) > c.remaining() {
         return Err(NifError::Truncated {
@@ -287,7 +275,6 @@ fn av_refs(h: &Header, b: &[u8], block: usize) -> Vec<i32> {
 
 fn av_refs_into(h: &Header, b: &[u8], block: usize, out: &mut Vec<i32>) -> Result<(), NifError> {
     let kind = h.kind(block);
-    let is = |names: &[&str]| names.iter().any(|t| t.as_bytes() == kind);
     let mut c = block_cursor(h, b, block)?;
     if is_node(kind) {
         read_av_head(&mut c)?;
@@ -328,9 +315,9 @@ fn av_refs_into(h: &Header, b: &[u8], block: usize, out: &mut Vec<i32>) -> Resul
         c.u8()?; // world space
         let n = c.u32()? as usize;
         out.extend(refs(&mut c, n)?);
-    } else if is(MESH_UPDATE_MODIFIERS) || is(FIELD_MODIFIERS) {
+    } else if is_a(kind, "NiPSysMeshUpdateModifier") || is_a(kind, "NiPSysFieldModifier") {
         c.skip(4 + 4 + 4 + 1)?; // NiPSysModifier: name, order, target, active
-        if is(FIELD_MODIFIERS) {
+        if is_a(kind, "NiPSysFieldModifier") {
             out.push(c.i32()?);
         } else {
             let n = c.u32()? as usize;
@@ -533,14 +520,14 @@ mod tests {
     }
 
     #[test]
-    fn modifier_lists_match_the_nifxml_closures() {
+    fn the_schema_table_knows_every_modifier_nifxml_derives() {
         let mut inherit: HashMap<&str, &str> = HashMap::new();
         for l in include_str!("../tests/fixtures/nifxml_inherit.txt").lines() {
             let (n, p) = l.split_once(' ').unwrap();
             inherit.insert(n, p);
         }
         let closure = |base: &str| {
-            let mut v: Vec<&str> = inherit
+            let v: Vec<&str> = inherit
                 .keys()
                 .copied()
                 .filter(|&k| {
@@ -556,10 +543,17 @@ mod tests {
                     }
                 })
                 .collect();
-            v.sort_unstable();
             v
         };
-        assert_eq!(closure("NiPSysMeshUpdateModifier"), MESH_UPDATE_MODIFIERS);
-        assert_eq!(closure("NiPSysFieldModifier"), FIELD_MODIFIERS);
+        for base in ["NiPSysMeshUpdateModifier", "NiPSysFieldModifier"] {
+            let want = closure(base);
+            for k in inherit.keys() {
+                assert_eq!(
+                    is_a(k.as_bytes(), base),
+                    want.contains(k),
+                    "{k} is a {base}"
+                );
+            }
+        }
     }
 }

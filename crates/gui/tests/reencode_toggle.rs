@@ -318,7 +318,11 @@ fn bulk_reencode_passes_over_a_dds_that_cannot_be_edited() {
     h.state_mut().click_item("iron_basecolor.dds", true, false);
     h.state_mut().click_item("a.dds", true, false);
     h.run();
-    hover_shows(&mut h, "(1 left out)", "iron.dds: ");
+    hover_shows(
+        &mut h,
+        "(1 left out)",
+        "iron.dds: \"files.iron.dds\" in sdc.toml has a value that can't be used",
+    );
 }
 
 /// Note FI3: bulk Re-encode waits for the plan of the last one, as the texture panel's button does. Catches a second click

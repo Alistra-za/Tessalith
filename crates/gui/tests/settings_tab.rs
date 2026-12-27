@@ -687,6 +687,37 @@ fn the_old_mode_can_be_picked_again_while_the_plan_is_out() {
     assert_eq!(h.state().target, Target::Vanilla);
 }
 
+/// A Mode picked while what Mode the documents give can't be worked out is written: unknown is never "already set".
+/// Right after Undo the window still shows the undone Mode, and a user config that can't be read just then hid that.
+#[cfg(windows)]
+#[test]
+fn a_mode_picked_again_after_undo_is_written_while_the_user_config_cannot_be_read() {
+    use engine::config::Target;
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let user = d.path().join("user.toml");
+    std::fs::write(&user, "# none\n").unwrap();
+    let mut m = pbr_opened(d.path());
+    m.user_config = Some(user.clone());
+    let mut h = harness(m, 1400.0);
+    open_from_header(&mut h);
+    pick_mode(&mut h, "cs", "vanilla");
+    h.state_mut().hold_plan_results = false;
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+    h.run();
+    h.state_mut().hold_plan_results = true;
+    h.state_mut().undo();
+    h.run_steps(3);
+    let _held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&user)
+        .unwrap();
+    pick_mode(&mut h, "vanilla", "vanilla");
+    let project = h.state().project.as_ref().unwrap();
+    assert_eq!(project.target(), Some(Target::Vanilla));
+}
+
 /// While the plan of another edit is out, a pick of the Mode the project has anyway is no edit: from the built-in one, a
 /// user config and the project's preset. Catches a pick that counts because some plan is out, and so ends Redo.
 #[test]

@@ -944,9 +944,10 @@ fn unchanged_field_in_a_changed_source_applies() {
         base: current(&b, at.block, Field::SpecularStrength),
     };
     let new_src = with_gloss(&b, &at, 50.0); // a different field changed
-    let (ops, outcomes) = rebase(&new_src, std::slice::from_ref(&op)).unwrap();
-    assert_eq!(outcomes, vec![Outcome::Applied]);
-    assert_eq!(ops, vec![op]);
+    assert_eq!(
+        apply(&new_src, &[op]).unwrap().outcomes,
+        vec![Outcome::Applied]
+    );
 }
 
 #[test]
@@ -1035,23 +1036,7 @@ fn keep_mine_reads_the_current_texture_path_and_extra() {
 }
 
 #[test]
-fn take_source_drops_the_op() {
-    let at = Anchor {
-        block: 0,
-        kind: String::new(),
-        shape: None,
-        role: Role::Shape,
-    };
-    let ops = [
-        gloss(&at, 1.0, 2.0),
-        gloss(&at, 3.0, 4.0),
-        gloss(&at, 5.0, 6.0),
-    ];
-    assert_eq!(take_source(&ops, 1), vec![ops[0].clone(), ops[2].clone()]);
-}
-
-#[test]
-fn rebase_updates_reanchored_blocks() {
+fn a_reanchored_op_pointed_at_its_new_block_applies_plainly() {
     let b = scenes::alpha_shape(0x12EC);
     let mut at = alpha_anchor(&b);
     let real = at.block;
@@ -1062,10 +1047,11 @@ fn rebase_updates_reanchored_blocks() {
         value: Value::U8(10),
         base: Value::U8(128),
     };
-    let (ops, outcomes) = rebase(&b, &[op]).unwrap();
+    let mut ops = [op];
+    let outcomes = apply(&b, &ops).unwrap().outcomes;
     assert_eq!(outcomes, vec![Outcome::ReAnchored { block: real }]);
-    assert!(matches!(&ops[0], Op::SetField { at, .. } if at.block == real));
-    assert_eq!(rebase(&b, &ops).unwrap().1, vec![Outcome::Applied]); // a second run is plain Applied
+    anchor_mut(&mut ops[0]).block = real;
+    assert_eq!(apply(&b, &ops).unwrap().outcomes, vec![Outcome::Applied]);
 }
 
 /// Ruling P8 (A17 review): an alpha field edit never lands on an alpha that several shapes share.
@@ -1371,11 +1357,13 @@ fn shared_data_key_edit_copies() {
 fn keys_an_unshown_controller_shares_are_copied() {
     let keys = lin(&[(0.0, 0.0), (0.5, 2.0), (1.0, 1.0)]);
     let glow = "BSEffectShaderPropertyFloatController";
-    // The second is a class whose layout `ctrl::read_ctrl` doesn't know.
+    // The others are classes whose layout `ctrl::read_ctrl` doesn't know; the last two hold lists of interpolators.
     for (class, same_interp) in [
         (glow, false),
         (glow, true),
         ("NiFloatExtraDataController", false),
+        ("NiGeomMorpherController", false),
+        ("BSProceduralLightningController", false),
     ] {
         let b = scenes::keyed_with_glow(class, same_interp);
         let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");
@@ -1387,6 +1375,19 @@ fn keys_an_unshown_controller_shares_are_copied() {
             "{class} {same_interp}"
         );
         same_blocks(&b, &r.bytes, [8, 9]);
+    }
+    // A ref out of range elsewhere in the block (Next at 0, Target at 22) does not hide the interpolator.
+    for class in [glow, "NiFloatExtraDataController"] {
+        for (field, to) in [(0, -2), (0, 999), (22, 999)] {
+            let good = scenes::keyed_with_glow(class, false);
+            let mut doc = nif::write::NifDoc::open(&good).unwrap();
+            doc.patch(9, field, &i32::to_le_bytes(to)).unwrap();
+            let b = doc.bytes();
+            let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");
+            let r = apply(&b, &[set_keys(&at, keys.clone(), data_of(&b, 6))]).unwrap();
+            assert_eq!(r.outcomes, vec![Outcome::Applied]);
+            assert_eq!(data_of(&r.bytes, 6), data_of(&b, 6), "{class} {field} {to}");
+        }
     }
     let b = scenes::keyed_with_glow(glow, true);
     let at = ctrl_anchor(&b, Owner::Shader, LSCF, Some(11), "S");

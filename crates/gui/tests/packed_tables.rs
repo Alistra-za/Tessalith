@@ -2520,3 +2520,83 @@ fn a_shader_pick_keeps_a_fixed_roughness_at_each_step() {
     let list = (m.project.as_ref().unwrap()).file_value(&rough, "helper.fills");
     assert_eq!(list, Some(json!(["rmaos.r"])));
 }
+
+/// A copy that brings the Texture type to a texture whose own change is still planned brings its BC7 weighting too; one
+/// whose type the copy can't write keeps both waiting (backlog L56).
+#[test]
+fn a_copied_type_brings_its_bc7_weighting_onto_a_texture_waiting_for_its_own() {
+    use sdc_gui::model::fields::{PLAN_WAIT, WEIGHTING};
+    let d = tempfile::tempdir().unwrap();
+    // `iron`'s recipe has text that can't be used, so it can't take a skin albedo.
+    let mut m = project(d.path(), "[files.\"pbr/iron_rmaos\"]\npacking.recipe = 5\n");
+    m.set_field(WALL, "subtype", json!("skin_albedo"));
+    idle(&mut m);
+    m.set_field(WALL, WEIGHTING, json!("alpha4"));
+    idle(&mut m);
+    let own = |m: &AppModel, k: &str, f: &str| m.project.as_ref().unwrap().file_value(k, f);
+    assert_eq!(own(&m, WALL, WEIGHTING), Some(json!("alpha4")), "premise");
+    let (rock, iron) = ("pbr/rock.png", "pbr/iron.png");
+    for k in [rock, iron] {
+        m.set_field(k, "subtype", json!("diffuse"));
+    }
+    m.apply_copy_settings(
+        WALL,
+        &[rock.to_string(), iron.to_string()],
+        &["subtype".to_string(), WEIGHTING.to_string()],
+    );
+    let report = m.bulk.report.clone().unwrap();
+    assert_eq!(
+        own(&m, rock, "subtype"),
+        Some(json!("skin_albedo")),
+        "{report}"
+    );
+    assert_eq!(own(&m, rock, WEIGHTING), Some(json!("alpha4")), "{report}");
+    assert_eq!(own(&m, iron, WEIGHTING), None, "{report}");
+    let line = report
+        .lines()
+        .find(|l| l.starts_with("BC7 weighting"))
+        .unwrap();
+    assert!(
+        line.contains("written to 1 of 2") && line.contains(PLAN_WAIT),
+        "{report}"
+    );
+}
+
+/// The Texture type list's counts are the writes a bulk pick of each type makes (backlog L48).
+#[test]
+fn the_type_reach_is_what_a_pick_of_each_type_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), "[files.\"pbr/iron_rmaos\"]\npacking.recipe = 5\n");
+    m.set_field("pbr/rock.png", "subtype", json!("skin_albedo"));
+    idle(&mut m);
+    let keys: Vec<String> = [
+        "pbr/rock.png",
+        "pbr/iron.png",
+        "pbr/tin.png",
+        WALL,
+        ROCK,
+        TIN,
+        "pbr/gone.png",
+    ]
+    .map(String::from)
+    .to_vec();
+    let types: Vec<Subtype> = sdc_gui::ui::settings_panel::subtype_groups(|_| true)
+        .into_iter()
+        .flat_map(|(_, t)| t)
+        .collect();
+    let want: Vec<usize> = types
+        .iter()
+        .map(|st| {
+            let pick = BulkOp::Set(json!(st));
+            let plan = plan_bulk_edit(&m, &keys, "subtype", &pick);
+            plan.iter().filter(|(_, c)| *c == Change::Write).count()
+        })
+        .collect();
+    let reach = sdc_gui::model::bulk::type_reach(&m, &keys, &types);
+    assert_eq!(reach, want, "{types:?}");
+    let at = |st: Subtype| reach[types.iter().position(|t| *t == st).unwrap()];
+    assert!(
+        at(Subtype::SkinAlbedo) != at(Subtype::Diffuse),
+        "premise: {reach:?}"
+    );
+}

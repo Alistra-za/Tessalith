@@ -534,6 +534,22 @@ impl PendingXpmf {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static OWNER_LISTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: the lists of the sets that share a profile's file name, built on this thread so far.
+#[cfg(feature = "test-hooks")]
+pub fn owner_lists() -> u64 {
+    OWNER_LISTS.with(std::cell::Cell::get)
+}
+
+fn owner_list() {
+    #[cfg(feature = "test-hooks")]
+    OWNER_LISTS.with(|n| n.set(n.get() + 1));
+}
+
 /// Whether the Also export's Vanilla phase derives this set and keeps its maps (`DeriveRequest::keeps_landscape`): a
 /// PBR Landscape set with a diffuse or a normal and no DDS member (a DDS is never re-encoded, so the derive skips the
 /// set, M9). Only such a set has Vanilla files for a profile copy to name.
@@ -696,9 +712,11 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
                 if for_export {
                     p.omissions.push(refuse(&note));
                     if note.contains(CLASH) {
-                        let all = std::iter::once(&*e.id).chain(sets.others(e, &name));
-                        let all = || all.map(str::to_string).collect();
-                        p.clashes.entry(name).or_insert_with(all);
+                        p.clashes.entry(name).or_insert_with_key(|name| {
+                            owner_list();
+                            let all = std::iter::once(&*e.id).chain(sets.others(e, name));
+                            all.map(str::to_string).collect()
+                        });
                     }
                 }
                 p.notes.push(note);

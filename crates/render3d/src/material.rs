@@ -478,7 +478,6 @@ pub fn write_material(
         [0.0; 3]
     };
     w.set("EmitColor", &emit);
-    w.set("emissiveMult", &[p.emissive_multiple]);
     // envmap LOD fade, specular LOD fade, alpha.
     w.set("MaterialData", &[1.0, 1.0, p.alpha, 0.0]);
     // b11 AlphaTestRefRS = threshold/255 only when the NiAlphaProperty test flag is set; b2 AlphaTestRef stays

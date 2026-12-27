@@ -674,3 +674,35 @@ fn a_second_listing_stays_while_its_set_does() {
     assert_eq!(stored(&m)[0].sets, s(&["g/b", "g/d"]));
     assert!(!text(&m).contains("\"g/a\""), "{}", text(&m));
 }
+
+/// The group menu's entries: which choice changes nothing (backlog T26, a guard).
+#[test]
+fn the_group_entries_say_which_choices_change_nothing() {
+    use sdc_gui::model::bulk::MenuAction;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = five(d.path());
+    new_group(&mut m, "Armor", &["g/a", "g/b"]);
+    new_group(&mut m, "Weapons", &["g/c"]);
+    let off = |m: &sdc_gui::model::AppModel, ids: &[&str]| -> Vec<(String, Option<String>)> {
+        m.group_entries(&s(ids))
+            .into_iter()
+            .filter(|e| matches!(e.action, MenuAction::ToGroup(_) | MenuAction::ToNoGroup))
+            .map(|e| (e.label, e.disabled))
+            .collect()
+    };
+    let here = Some("already in this group".to_string());
+    let none = Some("not in a group".to_string());
+    let want = |a: &Option<String>, w: &Option<String>, n: &Option<String>| {
+        vec![
+            ("Armor".to_string(), a.clone()),
+            ("Weapons".to_string(), w.clone()),
+            ("No group".to_string(), n.clone()),
+        ]
+    };
+    assert_eq!(off(&m, &["g/a", "g/b"]), want(&here, &None, &None));
+    assert_eq!(off(&m, &["G/A"]), want(&here, &None, &None));
+    assert_eq!(off(&m, &["g/a", "g/c"]), want(&None, &None, &None));
+    assert_eq!(off(&m, &["g/a", "g/d"]), want(&None, &None, &None));
+    assert_eq!(off(&m, &["g/d"]), want(&None, &None, &none));
+    assert_eq!(off(&m, &[]), want(&None, &None, &none));
+}

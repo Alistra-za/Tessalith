@@ -315,6 +315,8 @@ fn opening_during_an_export_asks_and_opens_after_it_was_cancelled() {
         "not before the export has ended"
     );
     assert!(m.wait_idle(Duration::from_secs(120)));
+    // The window's half, after its fields committed.
+    m.open_wanted();
     assert_eq!(m.root, Some(other));
     assert_eq!(m.dialog, None);
     // The drawer belongs to the folder it ran on.
@@ -468,6 +470,7 @@ fn a_second_answered_request_replaces_the_first() {
     m.request_open(other.clone());
     m.resolve_export_running(AfterExport::Open(other.clone()), true);
     finish_export(&mut m);
+    m.open_wanted();
     // Exactly the latest action runs: the folder opens, the window does not close.
     assert!(!m.take_close_ready());
     assert_eq!(m.root.as_deref(), Some(other.as_path()));

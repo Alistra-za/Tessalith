@@ -11,10 +11,11 @@ use sdc_gui::model::command::check::{check, Checked};
 use sdc_gui::model::command::inventory::{inspect, Inspected, ObservedFile};
 use sdc_gui::model::cs_pbr::{Kind, Statics};
 use sdc_gui::model::export_mode::ExportMode;
-use sdc_gui::model::pbr_export::json_entries;
+use sdc_gui::model::pbr_export::{json_entries, key_looks};
 use sdc_gui::model::review::DiskState;
 use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::member_game_path;
+use sdc_gui::model::xpmf_json::owner_lists;
 use sdc_gui::model::AppModel;
 use sdc_gui::sets_doc::SlotSource;
 use sdc_gui::settings::GuiSettings;
@@ -501,6 +502,8 @@ fn a_folder_that_cant_be_resolved_stops_it() {
     dir_link(&root.join("_sdc"), &d.path().join("nowhere"));
     let text = stop(d.path(), &root, Some(&d.path().join("out")));
     has(&text, &["_sdc can't be resolved"]);
+    // Only the project's own stays where it is (D346).
+    assert!(!text.contains("choose another folder"), "{text}");
 }
 
 /// Exit 2: a file stands where the export needs a folder, so the run would fail after its first file. Only the project's
@@ -2236,4 +2239,103 @@ fn hair_without_readable_records_is_a_block() {
     };
     has(&one.text, &["manifest.jsonl"]);
     has(&one.fix, &["-o, or export_folder"]);
+}
+
+/// The editor IDs of `[sets.cs_txst]` below a folder named as the material objects' own (D345). Catches a fix that names
+/// `[sets.cs_mato]` for any part of the path.
+#[test]
+fn a_folder_named_as_the_material_objects_above_changes_no_fix() {
+    for (kind, table) in [
+        (Kind::Txst, "[sets.cs_txst]"),
+        (Kind::Mato, "[sets.cs_mato]"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::pbr_ready(d.path());
+        for (set, edid) in [(ROCK, "σ"), ("landscape/leaf", "ς")] {
+            m.add_cs_block(set, kind);
+            m.set_cs_edids(set, kind, &[edid.into()]);
+            m.set_cs_statics(set, Statics::Always);
+        }
+        let out = d.path().join("PBRMaterialObjects/out");
+        let (_, said) = look(d.path(), &saved(m), Some(&out));
+        let [one] = &said.blocks[..] else {
+            panic!("{said:#?}");
+        };
+        has(&one.fix, &[&format!("edids in {table}")]);
+    }
+}
+
+/// The items gone past, and the set ids folded, to say why each of `n` refused packs has no PGPatcher entry.
+fn refused_looks(n: usize) -> (u64, u64) {
+    let d = tempfile::tempdir().unwrap();
+    let ids: Vec<String> = (0..n).map(|i| format!("textures/b/c{i:02}")).collect();
+    let half = image::GrayImage::from_fn(64, 32, |x, _| image::Luma([x as u8 * 4]));
+    std::fs::create_dir_all(d.path().join("textures/b")).unwrap();
+    for id in &ids {
+        half.save(d.path().join(format!("{id}_ao.png"))).unwrap();
+    }
+    let tails: &[&str] = &["", "_n", "_roughness"];
+    let sets: Vec<(&str, &[&str], &str)> = ids.iter().map(|id| (&id[..], tails, "")).collect();
+    let root = saved(crate::slot_links::cape_project(d.path(), &sets));
+    let m = headless(&root, Some(&d.path().join("out")));
+    let before = (key_looks(), engine::sets::id_folds());
+    let seen = inspect(&m, &CancelToken::default()).unwrap();
+    let looks = (key_looks() - before.0, engine::sets::id_folds() - before.1);
+    let said = |i: &&Issue| i.text.contains("different aspect ratios");
+    assert_eq!(
+        seen.refused.iter().filter(said).count(),
+        n,
+        "{:#?}",
+        seen.refused
+    );
+    looks
+}
+
+/// D344. Catches a walk through all items for each refused pack.
+#[test]
+fn the_reasons_of_many_refused_packs_are_found_at_once() {
+    let (few, many) = (refused_looks(20), refused_looks(40));
+    eprintln!("(items, folds): {few:?} at 20 refused packs, {many:?} at 40");
+    assert!(few.0 > 0 && few.1 > 0, "nothing counted: {few:?}");
+    assert!(
+        many.0 <= few.0 * 2 && many.1 <= few.1 * 2,
+        "{few:?} at 20, {many:?} at 40"
+    );
+}
+
+/// The lists of owners built for one XPMF file name that `n` sets share.
+fn owner_lists_of(n: usize) -> u64 {
+    use std::fmt::Write;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("mods/Mod");
+    let px = image::RgbImage::from_fn(4, 4, |x, y| image::Rgb([x as u8 * 60, y as u8 * 60, 9]));
+    let mut sets = String::new();
+    for i in 0..n {
+        let id = format!("textures/landscape/d{i:02}/rock");
+        std::fs::create_dir_all(root.join(format!("textures/landscape/d{i:02}"))).unwrap();
+        px.save(root.join(format!("{id}.png"))).unwrap();
+        writeln!(sets, "[[sets]]\nid = \"{id}\"\nshader = \"landscape\"").unwrap();
+        writeln!(sets, "[sets.xpmf]\neditorIds = [\"R{i}\"]").unwrap();
+    }
+    let toml =
+        "[files.\"textures/landscape/**\"]\nsubtype = \"diffuse\"\nallow = [\"DIM-SMALL\"]\n";
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+    let m = headless(&root, Some(&d.path().join("out")));
+    let before = owner_lists();
+    let seen = inspect(&m, &CancelToken::default()).unwrap();
+    let lists = owner_lists() - before;
+    let said = check(&m, &seen);
+    let [clash] = &said.blocks[..] else {
+        panic!("{:#?}", said.blocks);
+    };
+    assert_eq!(clash.sets.len(), n, "{clash:?}");
+    lists
+}
+
+/// D344. Catches the list built again for each set that shares the name.
+#[test]
+fn the_owners_of_a_shared_xpmf_name_are_listed_once() {
+    let (few, many) = (owner_lists_of(20), owner_lists_of(40));
+    assert_eq!((few, many), (1, 1));
 }

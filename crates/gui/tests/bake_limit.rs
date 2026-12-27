@@ -2204,3 +2204,25 @@ fn a_limit_out_of_range_names_the_row_and_marks_normal_map() {
         "{row:?}"
     );
 }
+
+/// F26: a right-click on another tile is a selection change like a click, so the typed number is written first.
+#[test]
+fn a_right_click_on_another_tile_writes_the_typed_limit_to_its_own_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), &[N, RMAOS, FACE_N, RFAOS], &[]);
+    m.select_item(RMAOS);
+    let mut h = harness(m);
+    click_box(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Delete);
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Bake limit")
+        .type_text("0.6");
+    h.run();
+    h.get_by_label("face_rfaos.png").click_secondary();
+    land(&mut h);
+    land(&mut h);
+    assert!(h.state().is_selected(RFAOS, false));
+    assert_eq!(own(h.state(), RFAOS), None, "not the clicked texture's");
+    assert_eq!(own(h.state(), RMAOS), Some(json!(0.6)));
+}
