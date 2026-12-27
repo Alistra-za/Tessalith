@@ -8,7 +8,7 @@ use nif::props::{Alpha, Effect, EffectParams};
 use render3d::cbuffer::CbWriter;
 use render3d::effect;
 use render3d::permutation::Stage;
-use render3d::scene::{Camera, Scene};
+use render3d::scene::{Camera, PointLight, Scene};
 use render3d::{ParsedEffect, ParsedNif, ParsedShape, Renderer, ShaderSource, ShapeId};
 use std::sync::Arc;
 
@@ -516,4 +516,73 @@ fn render_an_effect_behind_the_model_is_hidden() {
     let mut e = fx(TEST, 0, ADD, PLAIN);
     e.mesh = Arc::new(quad(1.0, 1.0));
     assert_eq!(middle(&frame(vec![e], true)), middle(&frame(vec![], true)));
+}
+
+/// SLSF2 bit 30: lit by the scene.
+const SCENE_LIT: u32 = 1 << 30;
+
+/// The middle of each effect with no sun or ambient: under `light` after a frame without it, then the light off
+/// again, which gives back the first picture.
+fn under(e: ParsedEffect, light: PointLight) -> (i32, i32) {
+    let (mut r, mut scene, _cache) = loaded(vec![], vec![e], true);
+    (scene.dir_light.color, scene.ambient6) = ([0.0; 3], [[0.0; 3]; 6]);
+    let off = r.render(&scene, SIZE, SIZE).unwrap();
+    scene.point_light = light;
+    let on = middle(&r.render(&scene, SIZE, SIZE).unwrap())[0];
+    scene.point_light = PointLight::OFF;
+    assert!(off == r.render(&scene, SIZE, SIZE).unwrap());
+    (middle(&off)[0], on)
+}
+
+/// One unit in front of the effect, which stands at y = -1.
+const LAMP: PointLight = PointLight {
+    brightness: 0.5,
+    radius: 2.0,
+    position: [0.0, -2.0, 0.0],
+};
+
+/// `e` in the same world place, its mesh held 4 times smaller, turned a quarter about Z and moved.
+fn held_elsewhere(mut e: ParsedEffect) -> ParsedEffect {
+    let (s, t) = (4.0, [0.5, 1.0, -0.5]);
+    e.world = [
+        [0.0, -s, 0.0, t[0]],
+        [s, 0.0, 0.0, t[1]],
+        [0.0, 0.0, s, t[2]],
+    ];
+    let mut mesh = (*e.mesh).clone();
+    for p in &mut mesh.positions {
+        *p = [(p[1] - t[1]) / s, -(p[0] - t[0]) / s, (p[2] - t[2]) / s];
+    }
+    e.mesh = Arc::new(mesh);
+    e
+}
+
+fn skinned(mut e: ParsedEffect) -> ParsedEffect {
+    let mut mesh = (*e.mesh).clone();
+    mesh.bone_weights = vec![[1.0, 0.0, 0.0, 0.0]; 4];
+    mesh.bone_indices = vec![[0; 4]; 4];
+    e.mesh = Arc::new(mesh);
+    e.state.skinned = true;
+    e
+}
+
+/// No game capture covers a lit effect (Note KM1): the shader's own conventions are what this holds.
+#[test]
+fn render_the_point_light_reaches_a_lit_effect_wherever_its_mesh_holds_it() {
+    let lit = || fx(TEST, SCENE_LIT, None, PLAIN);
+    let (off, on) = under(lit(), LAMP);
+    println!("off {off} on {on}");
+    assert!(on > off + 20 && on < 250, "{off} {on}");
+    for other in [held_elsewhere(lit()), skinned(held_elsewhere(lit()))] {
+        let got = under(other, LAMP).1;
+        assert!((got - on).abs() <= 1, "{got} is not {on}");
+    }
+    // Beyond the radius nothing arrives.
+    let far = PointLight {
+        position: [0.0, -5.0, 0.0],
+        ..LAMP
+    };
+    assert_eq!(under(lit(), far), (off, off));
+    let (off, on) = under(fx(TEST, 0, None, PLAIN), LAMP);
+    assert_eq!(on, off, "an unlit effect");
 }

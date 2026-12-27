@@ -4427,6 +4427,7 @@ The owner asked for effect shaders after `sdc nif render`, and approved the desi
 - **KM4 Soft edges read a copy of the scene's depth** taken after the opaque shapes.
 - **KM5 An effect whose shader or mesh doesn't build is left out,** and a note says why. The rest is drawn.
 - **KM6 "Effects" in View is on by default and saved.** **Show only this shape** in the NIF editor hides effects too. `render` has `no_effects`.
+- **KM7 A lit effect (SLSF2 bit 30) gets the preview's point light** (`effect::write_point`, NB-6), in the space the vertex shader hands `GetLightingColor`, without a shadow. No game capture covers it (KM1): it follows `Effect.hlsl`.
 - Known limits: an effect stands still, as its file stores it; `NiBillboardNode` doesn't turn to the camera; in game the middle of a skinned shape comes from its bones' spheres, here from the shape's. Particles: Note KN.
 - Tests: `render3d` test `effects`, `render_nif::an_effect_is_drawn_or_left_out`.
 

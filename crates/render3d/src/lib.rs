@@ -3859,13 +3859,21 @@ impl Renderer {
                                 );
                                 bound_all = false;
                             }
-                            if colour_inputs.view_changed || s.stale {
+                            if colour_inputs.view_changed || colour_inputs.lights_changed || s.stale
+                            {
                                 for cb in &mut s.ps_cbs {
                                     cb.dirty |= effect::write_depth(
                                         &mut cb.writer,
                                         &e.parsed,
                                         view.near,
                                         view.far,
+                                    );
+                                    cb.dirty |= effect::write_point(
+                                        &mut cb.writer,
+                                        &e.parsed,
+                                        &scene.point_light,
+                                        &s.model,
+                                        view.eye,
                                     );
                                 }
                             }

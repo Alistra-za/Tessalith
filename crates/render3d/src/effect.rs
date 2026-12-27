@@ -5,7 +5,7 @@ use crate::compile::to_defines;
 use crate::material::pipe;
 use crate::parse::ParsedEffect;
 use crate::permutation::{Defines, Stage};
-use crate::scene::{srgb_to_linear, View};
+use crate::scene::{srgb_to_linear, PointLight, View};
 use nif::geom::Mesh;
 use nif::graph::Mat3x4;
 
@@ -169,6 +169,69 @@ pub fn write_depth(w: &mut CbWriter, e: &ParsedEffect, near: f32, far: f32) -> b
     );
     let b = w.set("CameraDataEffect", &[0.0, near, far - near, 0.0]);
     a || b
+}
+
+/// Light 0 of a lit effect (SLSF2.30) is the preview's point light, in the space the vertex shader hands
+/// `GetLightingColor` as `MSPosition`: the mesh's own, or camera-relative for a skin. The shader scales the colour.
+pub fn write_point(
+    w: &mut CbWriter,
+    e: &ParsedEffect,
+    light: &PointLight,
+    model: &Mat3x4,
+    eye: [f32; 3],
+) -> bool {
+    if descriptor(e) & LIGHTING == 0 {
+        return false;
+    }
+    // (position, how much larger the world is than that space, squared)
+    let place = match e.state.skinned {
+        true => Some((crate::scene::sub(light.position, eye), 1.0)),
+        false => inverse(model).map(|i| {
+            let scale2 = model.iter().map(|row| row[0] * row[0]).sum();
+            (placed(&light.position, &i), scale2)
+        }),
+    };
+    let brightness = place.map_or(0.0, |_| light.brightness.max(0.0));
+    let (at, scale2) = place.unwrap_or_default();
+    let radius = light.radius.max(1e-3);
+    // The shader adds up four lights' fades for light 0's colour: the other three stand far past their radius.
+    let lanes = |ours: f32, rest: f32| [ours, rest, rest, rest];
+    let mut any = false;
+    for (name, v) in [
+        ("PLightPositionX", lanes(at[0], 1e6)),
+        ("PLightPositionY", lanes(at[1], 1e6)),
+        ("PLightPositionZ", lanes(at[2], 1e6)),
+        (
+            "PLightingRadiusInverseSquared",
+            lanes(scale2 / (radius * radius), 1.0),
+        ),
+        ("PLightColorR", lanes(brightness, 0.0)),
+        ("PLightColorG", lanes(brightness, 0.0)),
+        ("PLightColorB", lanes(brightness, 0.0)),
+    ] {
+        any |= w.set(name, &v);
+    }
+    any
+}
+
+/// The inverse of an affine transform; `None` for one that flattens.
+pub(crate) fn inverse(m: &Mat3x4) -> Option<Mat3x4> {
+    let c = |r: usize, k: usize| {
+        let (a, b, d, e) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
+        m[a][d] * m[b][e] - m[a][e] * m[b][d]
+    };
+    let det: f32 = (0..3).map(|k| m[0][k] * c(0, k)).sum();
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return None;
+    }
+    let mut out = [[0.0; 4]; 3];
+    for (r, row) in out.iter_mut().enumerate() {
+        for (k, v) in row.iter_mut().take(3).enumerate() {
+            *v = c(k, r) / det;
+        }
+        row[3] = -(0..3).map(|k| row[k] * m[k][3]).sum::<f32>();
+    }
+    Some(out)
 }
 
 /// Where a shape is for the draw order: the middle the file gives it, else that of its vertices.

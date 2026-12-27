@@ -22,9 +22,6 @@ const EFFECT: &str = include_str!("../src/effect.rs");
 const PAD: &str = "padding";
 const AURORA: &str = "only for the sky's aurora meshes (ExtraFlags::IsAurora, never set); 0 is off";
 const DRY: &str = "0 is dry weather: the preview has no rain";
-/// An open finding (NB-6), not a reason: 0 takes the preview's point light away from effects that are lit by the
-/// scene (SLSF2 bit 30), which the meshes beside them get.
-const NO_POINT_LIGHT: &str = "open: lit effects get no point light";
 
 /// Constant → why it may stay 0.
 const UNWRITTEN: &[(&str, &str)] = &[
@@ -77,13 +74,6 @@ const UNWRITTEN: &[(&str, &str)] = &[
         "MipBias",
         "0: no temporal anti-aliasing to sharpen the textures for",
     ),
-    ("PLightColorB", NO_POINT_LIGHT),
-    ("PLightColorG", NO_POINT_LIGHT),
-    ("PLightColorR", NO_POINT_LIGHT),
-    ("PLightPositionX", NO_POINT_LIGHT),
-    ("PLightPositionY", NO_POINT_LIGHT),
-    ("PLightPositionZ", NO_POINT_LIGHT),
-    ("PLightingRadiusInverseSquared", NO_POINT_LIGHT),
     ("RenderToUI", "0: the frame is not a UI render"),
     ("TreeParams", "a still picture has no wind"),
     (

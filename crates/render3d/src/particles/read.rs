@@ -1,5 +1,6 @@
 //! A NIF's particle systems, read with the same block layouts as `sdc nif dump`.
 use super::sim::*;
+use crate::effect::inverse;
 use nif::ctrl::{read_sequence, CtrlBlock, Sequence};
 use nif::graph::{mul, world, Mat3x4, NodeGraph, IDENTITY};
 use nif::header::Header;
@@ -121,26 +122,6 @@ fn colour(v: &Value) -> [f32; 4] {
             .map_or(1.0, |n| number(&n.value))
     };
     ["r", "g", "b", "a"].map(part)
-}
-
-/// The inverse of an affine transform; `None` for one that flattens.
-fn inverse(m: &Mat3x4) -> Option<Mat3x4> {
-    let c = |r: usize, k: usize| {
-        let (a, b, d, e) = ((r + 1) % 3, (r + 2) % 3, (k + 1) % 3, (k + 2) % 3);
-        m[a][d] * m[b][e] - m[a][e] * m[b][d]
-    };
-    let det: f32 = (0..3).map(|k| m[0][k] * c(0, k)).sum();
-    if !det.is_finite() || det.abs() < 1e-12 {
-        return None;
-    }
-    let mut out = [[0.0; 4]; 3];
-    for (r, row) in out.iter_mut().enumerate() {
-        for (k, v) in row.iter_mut().take(3).enumerate() {
-            *v = c(k, r) / det;
-        }
-        row[3] = -(0..3).map(|k| row[k] * m[k][3]).sum::<f32>();
-    }
-    Some(out)
 }
 
 impl File<'_> {
