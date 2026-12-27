@@ -864,6 +864,20 @@ fn a_narrow_window_scrolls_the_table_to_its_last_column() {
     // A pointer click on the heading sorts by it.
     click_at(&mut h, heads[4].center(), Modifiers::NONE);
     assert_eq!(open_of(&h).sort.0, Column::Compressed);
+    let first = row_names(&h)[0].clone();
+    let item = open_of(&h).rows()[0];
+    let row = h.get_by_role_and_label(Role::Button, &first).rect();
+    let heading = h.get_by_label("Sort by Compressed").rect();
+    let at = egui::pos2(heading.center().x, row.center().y);
+    assert!(
+        page.x_range().contains(at.x),
+        "premise: the cell is in view: {at:?} against {page:?}"
+    );
+    click_at(&mut h, at, Modifiers::NONE);
+    assert!(
+        open_of(&h).selected.iter().eq([&item]),
+        "the Compressed cell selects its row"
+    );
 }
 
 /// A click on a row's Folder, Size, Packed or Compressed cell selects the row as its name button does, Ctrl included;
@@ -3917,10 +3931,21 @@ fn an_escape_on_the_frame_a_question_lands_leaves_it() {
 fn the_question_rows_are_measured_again_when_a_fallback_font_changes() {
     let fx = Fx::new();
     let mut h = harness(ArchivesModel::default());
+    // Second in the family: the primary font's metrics stay. U+E618 is a private-use glyph of egui's icon font, so
+    // the rows fall back to it on every host.
+    let mut defs = h.ctx.fonts(|f| f.definitions().clone());
+    let icons = egui::FontData::from_static(epaint_default_fonts::EGUI_ICONS);
+    defs.font_data
+        .insert("test-fallback".into(), std::sync::Arc::new(icons));
+    for family in defs.families.values_mut() {
+        family.insert(1.min(family.len()), "test-fallback".into());
+    }
+    h.ctx.set_fonts(defs);
+    h.run_steps(2);
     h.state_mut().set_tab(PageTab::Create);
     let mut files = question_files(&fx, 300);
     for f in &mut files {
-        f.also_listed_by = vec![format!("pack-{}.json", "😀".repeat(200))];
+        f.also_listed_by = vec![format!("pack-{}.json", "\u{e618}".repeat(200))];
     }
     h.state_mut()
         .show_question_for_tests(question_options(&fx), files);
@@ -3928,15 +3953,15 @@ fn the_question_rows_are_measured_again_when_a_fallback_font_changes() {
     let between = |h: &H| question_node(h, 200).1.min.y - question_node(h, 100).1.min.y;
     let before = between(&h);
     let mut defs = h.ctx.fonts(|f| f.definitions().clone());
-    for (name, data) in defs.font_data.iter_mut() {
-        if name.starts_with("segui") && name != "segoeui" {
-            std::sync::Arc::make_mut(data).tweak.scale = 2.0;
-        }
-    }
+    let data = defs
+        .font_data
+        .get_mut("test-fallback")
+        .expect("added above");
+    std::sync::Arc::make_mut(data).tweak.scale = 2.0;
     let probe = |h: &H| {
         h.ctx.fonts_mut(|f| {
             f.layout_no_wrap(
-                "😀😀😀".into(),
+                "\u{e618}\u{e618}\u{e618}".into(),
                 egui::FontId::proportional(14.0),
                 egui::Color32::WHITE,
             )
@@ -3953,7 +3978,7 @@ fn the_question_rows_are_measured_again_when_a_fallback_font_changes() {
     );
     assert!(
         between(&h) > before + 100.0,
-        "100 rows went from {before} to {} after the emoji font doubled",
+        "100 rows went from {before} to {} after the fallback font doubled",
         between(&h)
     );
 }
@@ -5345,6 +5370,46 @@ fn create_again_over_an_archive_open_in_browse() {
     run_create(&mut h);
     create_ok(h.state());
     assert_eq!(open_of(&h).archive.path(), elsewhere);
+}
+
+/// Create over the folder of an archive Browse is still reading tells that reader to stop and joins it before the run.
+#[test]
+fn create_stops_and_joins_a_reader_that_is_still_running() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    close_result(&mut h);
+    // A rendezvous: once the reader has taken two, the archive and its one block of sizes are sent, and all that is
+    // left to it is the held "done".
+    let (hold, held) = std::sync::mpsc::sync_channel(0);
+    h.state_mut().hold_messages.push_back(held);
+    h.state_mut().open(dest.join("MyMod.bsa"));
+    for _ in 0..2 {
+        hold.send(()).expect("the reader waits for this message");
+    }
+    // The click joins the worker, so another thread ends its hold, and only once it has been told to stop.
+    let told = h.state().open_stop_flag();
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !told.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            released.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(hold);
+            told.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    });
+    h.state_mut().start_create();
+    assert!(
+        released.load(std::sync::atomic::Ordering::SeqCst),
+        "Create went on beside the reader"
+    );
+    assert!(release.join().unwrap(), "the reader was never told to stop");
+    assert!(matches!(h.state().browse, Browse::Empty));
 }
 
 // ---- Exclude from pack (owner, 2026-12-01) ----
@@ -6749,11 +6814,16 @@ fn the_result_keeps_the_runs_diagnostics() {
     {
         let c = &mut h.state_mut().create;
         c.input = Some(input);
-        c.exclude_text = "**\nzzz".into();
+        c.exclude_text = "**\nqqq".into();
     }
     h.run();
     wait(&mut h, "the count", ready);
     run_create(&mut h);
+    assert!(
+        h.query_by_label(&format!("Warning: {warning}")).is_none(),
+        "the first run's warning stayed"
+    );
+    let warning = "Exclude rule \"qqq\" matched no file in a sub-folder";
     match create_err(h.state()) {
         CreateFailure::NothingToPack {
             warnings, left_out, ..
@@ -6862,6 +6932,12 @@ fn a_ready_count_is_gone_the_moment_the_rules_change() {
     assert!(
         !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
         "the *.psd count shows for *.nif"
+    );
+    wait(&mut h, "the new count", |m| exclude_hits(m).is_some());
+    h.state_mut().create.dest = Some(fx.dir.path().join("elsewhere"));
+    assert!(
+        !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
+        "the old destination's count shows for the new one"
     );
 }
 
@@ -9971,7 +10047,11 @@ fn name_paint(h: &H) -> NamePaint {
         .expect("the Name field's frame was not painted");
     // The edge is whichever rect around the field paints a stroke; its fill is dropped so the mesh holds the stroke
     // alone.
-    let edge = flat.iter().rev().find_map(|(clip, s)| match s {
+    let filled = flat
+        .iter()
+        .rposition(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill.a() > 0 && near(r.rect)))
+        .expect("the fill found above");
+    let edge = flat[filled..].iter().rev().find_map(|(clip, s)| match s {
         egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color.a() > 0 && near(r.rect) => {
             let mut stroke_only = r.clone();
             stroke_only.fill = egui::Color32::TRANSPARENT;
@@ -10154,6 +10234,12 @@ fn light_theme_form_under_a_question_stays_readable() {
     assert!(hint >= 3.0, "the folder hint reads at {hint}");
     let (idle, _fx) = themed_idle(egui::Theme::Light);
     assert_fainter_than_enabled(&p, &name_paint(&idle));
+    let (running, _release, _fx) = themed_held_create(egui::Theme::Light);
+    assert_eq!(
+        name_glyph(&p),
+        name_glyph(&name_paint(&running)),
+        "the form under a question is faded once"
+    );
 }
 
 /// The override stays on the page: `show` hands its `Ui` back with the style it was given, the context's style is

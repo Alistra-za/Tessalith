@@ -5540,9 +5540,13 @@ fn the_archives_header_is_one_row_at_1055() {
     let ws: Vec<(String, egui::Rect)> = h
         .query_all_by_role(Role::Button)
         .chain(h.query_all_by_role(Role::ComboBox))
-        .filter(|n| panel.contains_rect(n.rect()))
+        // Whatever stands in the header's height, off its ends too: those are what must not fit.
+        .filter(|n| panel.y_range().contains(n.rect().center().y))
         .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
         .collect();
+    for (label, r) in &ws {
+        assert!(panel.contains_rect(*r), "{label} {r:?} runs off {panel:?}");
+    }
     for kept in ["Archives view", "Settings…"] {
         assert!(ws.iter().any(|(l, _)| l == kept), "{kept} is drawn: {ws:?}");
     }
