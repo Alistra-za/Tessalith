@@ -1262,3 +1262,320 @@ fn the_cube_rows_have_help() {
         h.get_by_label(&format!("Help: {label}"));
     }
 }
+
+fn mirror_box<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+    let role = eframe::egui::accesskit::Role::CheckBox;
+    h.get_by_role_and_label(role, "Cubemap mirror east and west")
+}
+
+/// Note SI: unticking a box that `[subtypes.cubemap]` ticks writes `false`, again after a tick.
+#[test]
+fn an_inherited_mirror_can_be_unticked() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("textures")).unwrap();
+    std::fs::write(
+        d.path().join("textures/sdc.toml"),
+        "[subtypes.cubemap]\ncubemap.mirror = true\n",
+    )
+    .unwrap();
+    let mut h = section(d.path(), CUBE);
+    let mirrored = |h: &Harness<'static, AppModel>| {
+        let job = h.state().item(CUBE).and_then(|i| i.job.as_ref());
+        job.expect("a job").profile.cubemap.mirror
+    };
+    assert!(mirrored(&h), "premise: inherited");
+    assert_eq!(file_value(&h, "cubemap.mirror"), None, "premise");
+    for want in [false, true, false] {
+        mirror_box(&h).click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(mirrored(&h), want);
+        assert_eq!(
+            file_value(&h, "cubemap.mirror"),
+            Some(serde_json::json!(want))
+        );
+    }
+}
+
+/// Note SI2: an untick keeps the own key, as `false`; the reset button removes it.
+#[test]
+fn unticking_an_own_mirror_writes_false() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = section(d.path(), CUBE);
+    for want in [true, false].map(|v| Some(serde_json::json!(v))) {
+        mirror_box(&h).click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(file_value(&h, "cubemap.mirror"), want);
+    }
+}
+
+/// A cube whose `[subtypes.cubemap]` sets `line`.
+fn inheriting(d: &std::path::Path, line: &str) -> Harness<'static, AppModel> {
+    std::fs::create_dir_all(d.join("textures")).unwrap();
+    let toml = format!("[subtypes.cubemap]\n{line}\n");
+    std::fs::write(d.join("textures/sdc.toml"), toml).unwrap();
+    section(d, CUBE)
+}
+
+/// Note SI2: a face put back to 0 over an inherited turn writes the array.
+#[test]
+fn an_inherited_face_turn_can_be_undone_in_the_section() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = inheriting(d.path(), "cubemap.face_rotate = [90, 0, 0, 0, 0, 0]");
+    h.get_by_role_and_label(Role::ComboBox, "Cubemap +X rotation")
+        .click();
+    h.run();
+    h.query_all_by_label("0\u{b0}").last().unwrap().click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(
+        file_value(&h, "cubemap.face_rotate"),
+        Some(serde_json::json!([0, 0, 0, 0, 0, 0]))
+    );
+}
+
+/// Note SI2: no value of the clamp means off, so an inherited one is not offered to be unticked.
+#[test]
+fn an_inherited_highlight_clamp_cannot_be_unticked() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let h = inheriting(d.path(), "cubemap.highlight_clamp = 4.0");
+    let tick = h.get_by_role_and_label(Role::CheckBox, "Cubemap highlight clamp");
+    assert!(tick.accesskit_node().is_disabled());
+}
+
+fn pick_face(h: &mut Harness<'static, AppModel>, name: &str, option: &str) {
+    use eframe::egui::accesskit::Role;
+    h.get_by_role_and_label(Role::ComboBox, name).click();
+    h.run();
+    h.query_all_by_label(option).last().unwrap().click();
+    h.run();
+    settle(h);
+}
+
+/// Note SI2: two inherited turns, and two inherited flips, can both be put back.
+#[test]
+fn two_inherited_face_picks_can_both_be_put_back() {
+    for (line, kind, option) in [
+        (
+            "cubemap.face_rotate = [90, 90, 0, 0, 0, 0]",
+            "rotation",
+            "0\u{b0}",
+        ),
+        (
+            "cubemap.face_flip = [\"h\", \"h\", \"none\", \"none\", \"none\", \"none\"]",
+            "flip",
+            "No flip",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = inheriting(d.path(), line);
+        pick_face(&mut h, &format!("Cubemap +X {kind}"), option);
+        pick_face(&mut h, &format!("Cubemap -X {kind}"), option);
+        let job = h
+            .state()
+            .item(CUBE)
+            .and_then(|i| i.job.as_ref())
+            .expect("a job");
+        let c = &job.profile.cubemap;
+        assert_eq!(c.face_rotate, [0; 6], "{line}");
+        assert_eq!(c.face_flip, [engine::config::FaceFlip::None; 6], "{line}");
+    }
+}
+
+/// Note SI2: an own value equal to the default, with nothing inherited, takes one click.
+#[test]
+fn an_own_default_is_clicked_over_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = section(d.path(), CUBE);
+    h.state_mut()
+        .set_field(CUBE, "cubemap.mirror", serde_json::json!(false));
+    settle(&mut h);
+    mirror_box(&h).click();
+    h.run();
+    settle(&mut h);
+    assert_eq!(
+        file_value(&h, "cubemap.mirror"),
+        Some(serde_json::json!(true))
+    );
+}
+
+/// Note SI2: `vcross_negz_rotate`, whose default is on, over an inherited off; and Undo of the click.
+#[test]
+fn an_inherited_negz_turn_follows_every_click() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path().join("textures/a");
+    std::fs::create_dir_all(&r).unwrap();
+    image::RgbImage::from_fn(192, 256, |x, y| image::Rgb([x as u8, y as u8, 9]))
+        .save(r.join("chrome.png"))
+        .unwrap();
+    std::fs::write(
+        d.path().join("textures/sdc.toml"),
+        "[subtypes.cubemap]\ncubemap.layout = \"vcross\"\ncubemap.vcross_negz_rotate = false\n",
+    )
+    .unwrap();
+    let mut m = open(d.path());
+    m.decide(CUBE, Answer::Subtype(Subtype::Cubemap));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.select_item(CUBE);
+    support::open_texture_groups(&mut m);
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 1600.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run();
+    let turned = |h: &Harness<'static, AppModel>| {
+        let job = h.state().item(CUBE).and_then(|i| i.job.as_ref());
+        job.expect("a job").profile.cubemap.vcross_negz_rotate
+    };
+    for want in [true, false, true] {
+        h.get_by_role_and_label(Role::CheckBox, "Cubemap turn -z upright")
+            .click();
+        h.run();
+        settle(&mut h);
+        assert_eq!(turned(&h), want);
+        assert_eq!(
+            file_value(&h, "cubemap.vcross_negz_rotate"),
+            Some(serde_json::json!(want))
+        );
+    }
+    h.state_mut().undo();
+    settle(&mut h);
+    assert!(!turned(&h), "one click, one step");
+}
+
+/// The value of `field` in the cube's entry, as `sdc.toml` holds it after a Save.
+fn saved(m: &mut AppModel, d: &std::path::Path, field: &str) -> Option<serde_json::Value> {
+    m.save().unwrap();
+    saved_on_disk(d, field)
+}
+
+fn saved_on_disk(d: &std::path::Path, field: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(d.join("textures/sdc.toml")).unwrap();
+    let doc: toml::Value = toml::from_str(&text).unwrap();
+    let mut v = doc.get("files")?.get(CUBE)?;
+    for part in field.split('.') {
+        v = v.get(part)?;
+    }
+    Some(serde_json::to_value(v).unwrap())
+}
+
+const ROT: &str = "cubemap.face_rotate";
+
+/// A cube with a saved own turn of +X, and the array a pick of -X 90 asks for.
+fn turned_cube(d: &std::path::Path) -> (AppModel, serde_json::Value, serde_json::Value) {
+    let mut m = cube_model(d, CUBE);
+    let own = serde_json::json!([90, 0, 0, 0, 0, 0]);
+    m.set_field(CUBE, ROT, own.clone());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved(&mut m, d, ROT), Some(own.clone()), "premise");
+    (m, own, serde_json::json!([90, 90, 0, 0, 0, 0]))
+}
+
+/// Note SI2: a pick is in the document at the click, so opening another project and saving while the plan runs
+/// keeps it.
+#[test]
+fn a_cube_pick_saved_while_the_plan_runs_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (mut m, _, want) = turned_cube(d.path());
+    m.set_cube_field(CUBE, ROT, want.clone());
+    assert!(m.full_plan_pending(), "premise: the plan runs");
+    m.request_open(other.path().to_owned());
+    m.resolve_open_unsaved(other.path().to_owned(), true);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved_on_disk(d.path(), ROT), Some(want));
+}
+
+/// Note SI2: Undo of a later step leaves the pick, which is one step of its own.
+#[test]
+fn undoing_a_later_step_keeps_the_cube_pick() {
+    for settle_first in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, own, want) = turned_cube(d.path());
+        m.set_cube_field(CUBE, ROT, want.clone());
+        assert!(m.full_plan_pending(), "premise: the plan runs");
+        m.add_section("aaa");
+        if settle_first {
+            assert!(m.wait_idle(Duration::from_secs(60)));
+        }
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(m.sections().is_empty());
+        assert_eq!(saved(&mut m, d.path(), ROT), Some(want.clone()));
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(saved(&mut m, d.path(), ROT), Some(own));
+        m.redo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(saved(&mut m, d.path(), ROT), Some(want));
+    }
+}
+
+/// Note SI2: a setting the engine skips in the same entry does not stop the pick.
+#[test]
+fn a_cube_pick_lands_beside_a_skipped_setting() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, want) = turned_cube(d.path());
+    let file = d.path().join("textures/sdc.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let key = "cubemap.face_rotate";
+    assert!(text.contains(key), "premise: {text}");
+    std::fs::write(&file, text.replace(key, &format!("formt = 1\n{key}"))).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.set_cube_field(CUBE, ROT, want.clone());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved(&mut m, d.path(), ROT), Some(want));
+}
+
+/// Note SI2: two turns and two flips over inherited ones, each one saved step.
+#[test]
+fn each_face_pick_is_saved_and_undone_alone() {
+    use serde_json::json;
+    let off = [
+        ("face_rotate", "rotation", "0\u{b0}", json!(90), json!(0)),
+        ("face_flip", "flip", "No flip", json!("h"), json!("none")),
+    ];
+    for (field, kind, option, on, back) in off {
+        let d = tempfile::tempdir().unwrap();
+        let faces =
+            |a: &serde_json::Value, b: &serde_json::Value| json!([a, b, back, back, back, back]);
+        let line = format!("cubemap.{field} = {}", faces(&on, &on));
+        let mut h = inheriting(d.path(), &line);
+        let field = format!("cubemap.{field}");
+        let now = |h: &mut Harness<'static, AppModel>| saved(h.state_mut(), d.path(), &field);
+        assert_eq!(now(&mut h), None, "premise");
+        pick_face(&mut h, &format!("Cubemap +X {kind}"), option);
+        assert_eq!(now(&mut h), Some(faces(&back, &on)));
+        pick_face(&mut h, &format!("Cubemap -X {kind}"), option);
+        assert_eq!(now(&mut h), Some(faces(&back, &back)));
+        for want in [Some(faces(&back, &on)), None] {
+            h.state_mut().undo();
+            settle(&mut h);
+            assert_eq!(now(&mut h), want);
+        }
+        for want in [faces(&back, &on), faces(&back, &back)] {
+            h.state_mut().redo();
+            settle(&mut h);
+            assert_eq!(now(&mut h), Some(want));
+        }
+    }
+}
+
+/// Note SI2: with no own value, a pick of what applies now writes nothing.
+#[test]
+fn a_pick_of_what_applies_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cube_model(d.path(), CUBE);
+    m.set_cube_field(CUBE, "cubemap.mirror", serde_json::json!(false));
+    m.set_cube_field(CUBE, ROT, serde_json::json!([0, 0, 0, 0, 0, 0]));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(saved(&mut m, d.path(), "cubemap.mirror"), None);
+    assert_eq!(saved(&mut m, d.path(), ROT), None);
+}

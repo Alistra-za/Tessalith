@@ -1486,3 +1486,89 @@ fn switching_a_feature_off_and_on_gives_two_undo_steps() {
     assert_eq!(h.state().history.undo.len(), steps + 2);
     undo_and_redo(h.state_mut(), "off and on", &[on.clone(), off, on]);
 }
+
+/// AJ8: an untick stores `false` also when the set holds an explicit `true` for a feature its texture turns on.
+#[test]
+fn unticking_an_explicit_true_on_an_automatic_feature_stores_false() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(with_a_g_member(d.path()), |ui, m| {
+        pgp_fields::panel(ui, m, G_SET)
+    });
+    for want in ["emissive = false", "emissive = true", "emissive = false"] {
+        tick(&mut h, "Emissive");
+        let text = sets_text(h.state());
+        assert!(text.contains(want), "{want}: {text}");
+    }
+}
+
+/// AG101, AJ8: unticking one subsurface mode leaves neither on, whichever the `_s` would switch on by itself.
+#[test]
+fn unticking_a_subsurface_mode_never_brings_the_other() {
+    use image::{ImageBuffer, Rgb};
+    for (folder, auto, chosen, label) in [
+        (
+            "m",
+            "subsurface",
+            "subsurface_foliage",
+            "Foliage subsurface",
+        ),
+        ("plants", "subsurface_foliage", "subsurface", "Subsurface"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path().join(folder);
+        std::fs::create_dir_all(&r).unwrap();
+        for (n, c) in [
+            ("rock01.png", [90u8, 60, 30]),
+            ("rock01_n.png", [128, 128, 255]),
+            ("rock01_s.png", [9, 99, 9]),
+        ] {
+            ImageBuffer::from_fn(64, 64, |_, _| Rgb(c))
+                .save(r.join(n))
+                .unwrap();
+        }
+        let settings = sdc_gui::settings::GuiSettings {
+            export_folder: Some(d.path().join("export")),
+            ..Default::default()
+        };
+        let mut m = AppModel::new(settings, None, session());
+        m.accept = engine::policy::AcceptSuggestions::None;
+        m.open_folder(d.path().to_path_buf());
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let answer = |m: &mut AppModel, file: &str, a| {
+            m.decide(&format!("{folder}/{file}"), a);
+            assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        };
+        use engine::config::GreenConvention;
+        use sdc_gui::model::Answer;
+        answer(&mut m, "rock01.png", Answer::Subtype(Subtype::PbrAlbedo));
+        answer(&mut m, "rock01_n.png", Answer::Subtype(Subtype::PbrNormal));
+        answer(
+            &mut m,
+            "rock01_n.png",
+            Answer::Green(GreenConvention::Directx),
+        );
+        m.set_field(
+            &format!("{folder}/rock01_s.png"),
+            "subtype",
+            json!("pbr_subsurface"),
+        );
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let id = format!("{folder}/rock01");
+        let entry = |m: &AppModel| {
+            let e = sdc_gui::model::pbr_export::json_entries(m)
+                .into_iter()
+                .find(|(v, _)| v.id == id)
+                .unwrap()
+                .1;
+            sdc_gui::pgp::writer::document(&[e]).to_value()["entries"][0].clone()
+        };
+        assert_eq!(entry(&m)[auto], json!(true), "premise: {folder}");
+        m.set_json_value(&id, chosen, Some(json!(true)));
+        m.json_editor_open = true;
+        let mut h = harness(m, json_editor::view);
+        tick(&mut h, label);
+        let e = entry(h.state());
+        assert_eq!(e.get("subsurface"), None, "{folder}: {e}");
+        assert_eq!(e.get("subsurface_foliage"), None, "{folder}: {e}");
+    }
+}

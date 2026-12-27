@@ -284,9 +284,7 @@ fn build(m: &AppModel) -> Built {
     }
 }
 
-/// `The scan of {date}`.
-// shortcut: the date of the database file, which a scan made beside an open reader of it leaves as it was; ask the
-// database once a scan writes its own time there (NIF team).
+/// `The scan of {date}`, by the database file's date, which a completed scan sets (`modscan::scan::run`).
 fn scan_of(m: &AppModel) -> String {
     let at = m.scan_stamp.and_then(|(at, ..)| at);
     let at = at.and_then(vfs::fmt::local_date_time);
