@@ -690,7 +690,8 @@ fn unread_entry(u: &Unmade) -> String {
     entry.to_owned()
 }
 
-/// P4: the job keys (relative to the phase's folder, lower-cased) a phase wrote or found up to date, copies included.
+/// P4: the job keys (relative to the phase's folder, lower-cased) a phase wrote, found up to date or kept under
+/// `--on-existing skip`, copies included.
 /// It is the first sink under the phase's `Reporter`, so the keys are not yet prefixed.
 struct Recorder {
     inner: Arc<dyn EventSink>,
@@ -707,7 +708,7 @@ impl EventSink for Recorder {
             ev.kind,
             EventKind::FileDone { .. }
                 | EventKind::FileSkipped {
-                    kind: SkipKind::UpToDate,
+                    kind: SkipKind::UpToDate | SkipKind::OnExistingSkip,
                     ..
                 }
         );
