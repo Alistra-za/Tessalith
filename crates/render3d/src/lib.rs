@@ -2458,7 +2458,18 @@ impl Renderer {
         if parsed.le_mesh {
             return rep;
         }
+        let too_far = |name: &str| {
+            format!(
+                "{}: not drawn, its transform puts it too far away",
+                nif::text::label(name)
+            )
+        };
         for s in &parsed.shapes {
+            // One such shape would leave the camera no place to stand, and so draw none.
+            if !s.mesh.positions.is_empty() && effect::sphere(&s.mesh, &s.world, None).is_none() {
+                rep.warnings.push(too_far(&s.name));
+                continue;
+            }
             let hidden = !s.material.drawn();
             self.shapes.insert(
                 s.id,
@@ -2485,10 +2496,7 @@ impl Renderer {
         }
         for e in &parsed.effects {
             let Some(sphere) = effect::sphere(&e.mesh, &e.world, None) else {
-                rep.warnings.push(format!(
-                    "{}: not drawn, its transform puts it too far away",
-                    nif::text::label(&e.name)
-                ));
+                rep.warnings.push(too_far(&e.name));
                 continue;
             };
             for path in [&e.effect.source, &e.effect.greyscale] {

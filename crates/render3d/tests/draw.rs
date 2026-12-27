@@ -173,3 +173,61 @@ fn render_a_leaf_that_the_wind_leaves_alone() {
     let glass = pixels(0, 0);
     assert!(lit(&glass) < lit(&still) / 10, "{}", lit(&glass));
 }
+
+/// A card facing +Y, emissive `colour`, at `y`.
+fn flat_card(id: u32, colour: [f32; 3], y: f32) -> render3d::ParsedShape {
+    let world = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, y], common::IDENT[2]];
+    common::plane_shape(id, world, colour, 1)
+}
+
+/// Looks at the origin from the +Y side, `pitch` radians above it.
+fn front(pitch: f32) -> Scene {
+    Scene {
+        camera: render3d::scene::Camera::Orbit {
+            target: [0.0; 3],
+            yaw: std::f32::consts::PI,
+            pitch,
+            distance: 100.0,
+        },
+        ..Scene::neutral()
+    }
+}
+
+fn loaded(
+    cache: &std::path::Path,
+    shapes: Vec<render3d::ParsedShape>,
+    texture: Option<&[u8]>,
+) -> (render3d::Renderer, render3d::LoadReport) {
+    let mut r = common::renderer(cache, common::FLAT);
+    let parsed = render3d::ParsedNif {
+        shapes,
+        ..Default::default()
+    };
+    let rep = r.load_parsed(&parsed, &|_| texture.map(<[u8]>::to_vec));
+    assert!(
+        rep.errors.is_empty() && rep.compile_errors.is_empty(),
+        "{rep:?}"
+    );
+    (r, rep)
+}
+
+/// A shape out of reach is left out, so the camera still has a place for the others.
+#[test]
+fn a_shape_too_far_away_leaves_the_others_drawn() {
+    let good = flat_card(0, [1.0, 0.0, 0.0], 0.0);
+    let far = flat_card(1, [0.0, 1.0, 0.0], 1e20);
+    let cache = tempfile::tempdir().unwrap();
+    let (mut r, _) = loaded(cache.path(), vec![good.clone()], None);
+    let (bounds, alone) = (r.bounds(), r.render(&front(0.0), 64, 64).unwrap());
+    let (mut r, rep) = loaded(cache.path(), vec![good, far], None);
+    assert_eq!(r.bounds(), bounds);
+    assert_eq!(rep.shapes, 1);
+    assert!(
+        rep.warnings
+            .iter()
+            .any(|w| w.starts_with("plane1: not drawn")),
+        "{:?}",
+        rep.warnings
+    );
+    assert_eq!(r.render(&front(0.0), 64, 64).unwrap(), alone);
+}
