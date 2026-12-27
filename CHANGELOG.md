@@ -254,6 +254,7 @@
 - Fixed: `sdc dilate` ended with exit 1 when one image was named or found by two paths, although everything was written. It now takes each image once.
 - Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
 - Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
+- Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
 
 ## 3.6.0
 

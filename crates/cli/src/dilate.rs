@@ -184,7 +184,7 @@ pub fn folder_at(dest: &Path) -> Result<(), (i32, String)> {
 }
 
 /// What `dest` holds that `src` must not write over, looked at before the encode: `Ok(Some)` is a file kept without
-/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's, canonicalized;
+/// `--overwrite`, `Err((code, message))` what `--overwrite` would not change. `inputs` are the run's images and masks, canonicalized;
 /// `unread` is the first folder or file the run could not read: any file that is there may then be an input it did not see
 /// (Note RX3).
 pub fn kept_at(
@@ -312,6 +312,7 @@ enum Done {
 fn process(
     src: &Path,
     stem: &str,
+    mask: Option<&Path>,
     a: &DilateArgs,
     reg: &PresetRegistry,
     inputs: &HashSet<PathBuf>,
@@ -337,15 +338,12 @@ fn process(
             "{what} is refused: dilate reads 8- and 16-bit images"
         )));
     }
-    let mask_path = match &a.mask {
-        Some(m) => m.clone(),
-        None => find_mask(src).ok_or_else(|| {
-            skip(format!(
-                "no mask: put {stem}_matid.png (or the base's _matid or _uvmask) beside it, or pass --mask"
-            ))
-        })?,
-    };
-    let (mask, _) = engine::load::load_image(&mask_path).map_err(|e| (1, e.to_string()))?;
+    let mask_path = mask.ok_or_else(|| {
+        skip(format!(
+            "no mask: put {stem}_matid.png (or the base's _matid or _uvmask) beside it, or pass --mask"
+        ))
+    })?;
+    let (mask, _) = engine::load::load_image(mask_path).map_err(|e| (1, e.to_string()))?;
     if (mask.width, mask.height) != (img.width, img.height) {
         return Err(skip(format!(
             "the mask {} is {}x{}, the image {}x{}",
@@ -519,7 +517,19 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     found.sort();
     let mut inputs: HashSet<PathBuf> = real_at.into_keys().collect();
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
-    if let Some(m) = &a.mask {
+    // Each image's mask is picked before the first write, and protected as an input is (Note SF4).
+    let images: Vec<(PathBuf, Option<PathBuf>)> = found
+        .into_iter()
+        .map(|(_, src)| {
+            let mask = a.mask.clone().or_else(|| find_mask(&src));
+            (src, mask)
+        })
+        .collect();
+    let mut asked = HashSet::new();
+    for m in images.iter().filter_map(|(_, mask)| mask.as_ref()) {
+        if !asked.insert(m) {
+            continue;
+        }
         match files::resolve(m) {
             Ok(real) => {
                 inputs.insert(real);
@@ -535,7 +545,7 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     let mut kept = vec![];
     // The first input written to an output path keeps it; a later one is refused, `--overwrite` or not.
     let mut claims = Claims::default();
-    for (_, src) in found {
+    for (src, mask) in images {
         let stem = match files::stem_of(&src) {
             Ok(s) => s,
             Err(e) => {
@@ -555,7 +565,8 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             code = code.max(1);
             continue;
         }
-        match process(&src, stem, &a, &reg, &inputs, unread.as_deref()) {
+        let mask = mask.as_deref();
+        match process(&src, stem, mask, &a, &reg, &inputs, unread.as_deref()) {
             Ok(Done::Wrote(line)) => {
                 claims.wrote(&dest, &src);
                 out!("{line}");
@@ -1232,6 +1243,20 @@ mod tests {
             assert!(std::fs::read(&theirs).unwrap() == before, "mask {as_mask}");
             assert_eq!(code, 1, "mask {as_mask}");
         }
+    }
+
+    /// The mask the command finds by itself can't be resolved, so what is there may be it (RX3).
+    #[test]
+    fn a_found_mask_that_cannot_be_resolved_stops_replacing() {
+        let d = tempfile::tempdir().unwrap();
+        let a = foo_run(d.path(), true);
+        let dest = d.path().join("out").join("foo_p.png");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        std::fs::write(&dest, b"theirs").unwrap();
+        files::hook::gone(&d.path().join("foo_matid.png"), 1);
+        let (code, _) = collect(a).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"theirs");
+        assert_eq!(code, 1);
     }
 
     /// Catches a guard that takes an output it can't resolve for no input.

@@ -1034,6 +1034,49 @@ fn an_image_found_over_two_junctions_is_one_input() {
     assert_eq!(out.lines().count(), 1, "{out}");
 }
 
+/// The mask found beside an input is as protected as `--mask`. Here another input's output is that very file, by the
+/// mask's short (8.3) name.
+#[test]
+fn an_output_that_would_replace_a_found_mask_is_refused() {
+    let d = dir();
+    let (a, b) = (d.path().join("a"), d.path().join("b"));
+    // The mask first: the folder's first short name of this stem goes to it.
+    let mask = a.join("longmaskname_matid.png");
+    write_mask(&mask, 4, 4, |x, _| x < 2);
+    write_png(&a.join("longmaskname.png"), 4, 4, 3, 8, &[90; 48]);
+    let short = a.join("longma~1.png");
+    let same = std::fs::canonicalize(&short).ok() == Some(std::fs::canonicalize(&mask).unwrap());
+    if !same {
+        eprintln!("skipped: the temp folder gives no such short name");
+        return;
+    }
+    write_png(&b.join("longma~1.png"), 4, 4, 3, 8, &[200; 48]);
+    write_mask(&b.join("longma~1_matid.png"), 4, 4, |x, _| x < 2);
+    let before = std::fs::read(&mask).unwrap();
+    let [one, two] = [a.join("longmaskname.png"), b.join("longma~1.png")].map(|p| s(&p));
+    let (code, _, err) = run(&[&one, &two, "--out", &s(&a), "--overwrite"]);
+    assert_eq!(std::fs::read(&mask).unwrap(), before, "{err}");
+    assert_eq!(code, 1, "{err}");
+}
+
+/// The mask beside `src` is a link to the very file the output would be.
+#[test]
+fn a_linked_mask_that_is_the_output_keeps_its_bytes() {
+    let d = dir();
+    let (src, out) = (d.path().join("src"), d.path().join("out"));
+    write_png(&src.join("rock.png"), 4, 4, 3, 8, &[90; 48]);
+    let mask = out.join("rock.png");
+    write_mask(&mask, 4, 4, |x, _| x < 2);
+    if let Err(e) = std::os::windows::fs::symlink_file(&mask, src.join("rock_matid.png")) {
+        eprintln!("skipped: no file link here ({e})");
+        return;
+    }
+    let before = std::fs::read(&mask).unwrap();
+    let (code, _, err) = run(&[&s(&src.join("rock.png")), "--out", &s(&out), "--overwrite"]);
+    assert_eq!(std::fs::read(&mask).unwrap(), before, "{err}");
+    assert_eq!(code, 1, "{err}");
+}
+
 /// `way` is a junction to `a`, so `a/rock.png` and `way/rock.tga` have one output. Catches claims by the path's text:
 /// the second input would replace what the first wrote.
 #[test]
