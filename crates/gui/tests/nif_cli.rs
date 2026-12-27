@@ -1,0 +1,197 @@
+//! Note OA: `sdc nif` with the staged exes. What each command does is tested on its own (`nif_cmd` and the others); here is
+//! the way there and back.
+#[path = "../../nif/tests/builder/mod.rs"]
+mod builder;
+
+use crate::export_parity::{long, sdc};
+use crate::support::exes::Started;
+use builder::scenes;
+use engine::api::CancelToken;
+use sdc_gui::nif_cmd::{self, Lookup};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Output;
+use std::time::{Duration, Instant};
+
+struct Bench {
+    _d: tempfile::TempDir,
+    at: PathBuf,
+}
+
+impl Bench {
+    fn new() -> Bench {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        std::fs::create_dir(at.join("work")).unwrap();
+        Bench { _d: d, at }
+    }
+
+    /// Below the folder the command starts in.
+    fn put(&self, rel: &str, b: &[u8]) {
+        let p = self.at.join("work").join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let args = [&["nif"], args].concat();
+        sdc(&self.at.join("work"), &self.at.join("app"), &args)
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        ended(self.command(args).output().unwrap())
+    }
+}
+
+/// Exit code, stdout and stderr.
+fn ended(o: Output) -> (i32, String, String) {
+    let text = |b| String::from_utf8(b).unwrap();
+    (o.status.code().unwrap(), text(o.stdout), text(o.stderr))
+}
+
+/// Paths count from the folder `sdc` runs in, a name can have any letter, and a path below `meshes` is looked for in the
+/// load order.
+#[test]
+fn a_mesh_is_read_changed_and_compared() {
+    let b = Bench::new();
+    b.put("in/dör 門.nif", &scenes::lsp_shape(0, &[]));
+    b.put("Data/meshes/x/a.nif", &scenes::lsp_shape(0, &[]));
+    let (code, out, err) = b.run(&["info", "in/dör 門.nif"]);
+    assert_eq!((code, err.as_str()), (0, "1 file\n"));
+    assert!(out.starts_with("in/dör 門.nif: "), "{out}");
+    assert!(out.contains("\n    glossiness=80\n"), "{out}");
+
+    let (code, out, err) = b.run(&["set", "in/dör 門.nif", "glossiness=5", "-o", "out"]);
+    assert_eq!((code, err.as_str()), (0, "1 file\n"));
+    let change = "BSLightingShaderProperty\n    glossiness: 80 -> 5\n";
+    assert!(out.starts_with("written: out\\dör 門.nif\n"), "{out}");
+    assert!(out.ends_with(change), "{out}");
+    let (code, out, _) = b.run(&["diff", "in/dör 門.nif", "out/dör 門.nif"]);
+    assert_eq!(code, 0);
+    assert!(out.ends_with(change), "{out}");
+    let again = b.run(&["set", "in/dör 門.nif", "glossiness=5", "-o", "out"]);
+    assert_eq!(again.0, 1, "{again:?}");
+    let kept = "1 file, 1 kept because a file is there (--overwrite replaces it)\n";
+    assert_eq!(again.2, kept);
+
+    let (code, out, _) = b.run(&["info", "meshes/x/a.nif", "--data", "Data"]);
+    assert_eq!(code, 0);
+    assert!(out.contains("glossiness=80"), "{out}");
+    assert!(!b.at.join("app").exists(), "no app data");
+}
+
+/// The rows of `--json` are those of the command itself, and its exit code is the program's and the last line's.
+#[test]
+fn json_rows_and_exit_codes_come_through() {
+    let b = Bench::new();
+    b.put("in/a.nif", &scenes::lsp_shape(0, &[]));
+    b.put("in/b.nif", b"no nif");
+    let (code, out, _) = b.run(&["info", "in", "--json"]);
+    let mut lines: Vec<Value> = out
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let last = json!({
+        "schema": 1, "kind": "result", "exit_code": 1, "files": 2, "failed": 1, "kept": 0, "cancelled": false,
+    });
+    assert_eq!((code, lines.pop()), (1, Some(last)));
+    let mut want = vec![];
+    let folder = [b.at.join("work/in")];
+    let (at, go) = (Lookup::default(), CancelToken::default());
+    nif_cmd::info(&folder, false, &at, &go, &mut |r| {
+        want.push(serde_json::to_value(r).unwrap());
+    })
+    .unwrap();
+    for v in lines.iter_mut().chain(&mut want) {
+        let path = v["path"].as_str().unwrap();
+        v["path"] = Path::new(path).file_name().unwrap().to_str().into();
+    }
+    assert_eq!((lines.len(), &lines), (2, &want));
+
+    // An alpha property where the shader belongs.
+    let mut n = builder::Nif::new(100);
+    n.block("BSTriShape", scenes::bstri(1, 1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    b.put("bad.nif", &n.bytes());
+    assert_eq!(b.run(&["check", "bad.nif"]).0, 4);
+
+    let (code, out, err) = b.run(&["set", "in/a.nif", "glosiness=5", "-o", "out"]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.ends_with("did you mean 'glossiness'?\n"), "{err}");
+    assert!(!b.at.join("work/out").exists());
+    let (code, out, _) = b.run(&["info", "none.nif", "--json"]);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        (code, &v["kind"], &v["exit_code"]),
+        (2, &json!("error"), &json!(2))
+    );
+}
+
+/// Files that are done stay whole; the rest isn't begun. Catches a program that is ended in place of one that is asked.
+#[test]
+fn ctrl_break_ends_it_after_the_file_it_is_at() {
+    const MANY: usize = 3000;
+    let b = Bench::new();
+    let mesh = scenes::lsp_shape(0, &[]);
+    for i in 0..MANY {
+        b.put(&format!("in/{i:04}.nif"), &mesh);
+    }
+    let mut running = Started::new(&mut b.command(&["set", "in", "glossiness=5", "-o", "out"]));
+    let out = b.at.join("work/out");
+    let made = || std::fs::read_dir(&out).map_or(0, |d| d.count());
+    let since = Instant::now();
+    while made() == 0 {
+        assert!(
+            since.elapsed() < Duration::from_secs(120),
+            "it does not start"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    running.ctrl_break();
+    let (code, rows, err) = ended(running.gone_within(Duration::from_secs(20)));
+    assert_eq!(code, 1, "{err}");
+    let written = rows.lines().filter(|l| l.starts_with("written: ")).count();
+    assert!(
+        err.ends_with(&format!("{written} files, cancelled\n")),
+        "{err}"
+    );
+    assert!(written < MANY, "all were done before the stop");
+    let mut sizes: Vec<u64> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|f| f.unwrap().metadata().unwrap().len())
+        .collect();
+    assert_eq!(sizes.len(), written, "and nothing unfinished");
+    sizes.dedup();
+    assert_eq!(sizes, [mesh.len() as u64]);
+}
+
+/// Its app data is in the build folder: the first run compiles the shaders, which the next ones find there.
+#[test]
+fn render_through_sdc_keeps_the_shaders_in_the_app_data() {
+    let b = Bench::new();
+    let mesh = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../nif/tests/fixtures/TestNifFile_Furniture_Col_SE.nif"
+    );
+    b.put("a.nif", &std::fs::read(mesh).unwrap());
+    let app = Path::new(env!("CARGO_TARGET_TMPDIR")).join("nif_cli-app");
+    let args = [
+        "nif",
+        "render",
+        "a.nif",
+        "-o",
+        "out",
+        "--size",
+        "64x48",
+        "--allow-missing",
+    ];
+    let args = [&args[..], &["--view", "front", "--turn", "-30"]].concat();
+    let (code, out, err) = ended(sdc(&b.at.join("work"), &app, &args).output().unwrap());
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.starts_with("written: out\\a_front.png\n"), "{out}");
+    let picture = image::open(b.at.join("work/out/a_front.png")).unwrap();
+    assert_eq!((picture.width(), picture.height()), (64, 48));
+    let cache = walkdir::WalkDir::new(app.join("local")).into_iter();
+    let files = cache.filter(|e| e.as_ref().unwrap().file_type().is_file());
+    assert!(files.count() > 0, "no compiled shader in {}", app.display());
+}

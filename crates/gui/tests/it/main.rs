@@ -224,6 +224,8 @@ mod mo2_button;
 mod model;
 #[path = "../msn_source.rs"]
 mod msn_source;
+#[path = "../nif_cli.rs"]
+mod nif_cli;
 #[path = "../nif_clips.rs"]
 mod nif_clips;
 #[path = "../nif_cmd.rs"]

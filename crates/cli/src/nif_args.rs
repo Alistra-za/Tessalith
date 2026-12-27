@@ -128,7 +128,7 @@ pub enum NifCmd {
         #[arg(long, default_value = "", hide_default_value = true)]
         under: String,
         /// Its place from the node above it: x,y,z.
-        #[arg(long, value_delimiter = ',', num_args = 1, allow_hyphen_values = true)]
+        #[arg(long, value_delimiter = ',', num_args = 1, allow_hyphen_values = true, value_parser = number)]
         at: Vec<f32>,
         /// A child of the node above that goes into the new one; may be given more than once.
         #[arg(long)]
@@ -325,6 +325,7 @@ pub struct RenderArgs {
         long,
         value_name = "SECONDS",
         value_delimiter = ',',
+        value_parser = number,
         allow_hyphen_values = true
     )]
     pub at: Vec<f32>,
@@ -339,6 +340,7 @@ pub struct RenderArgs {
         long,
         value_name = "DEGREES",
         default_value_t = 0.0,
+        value_parser = number,
         allow_hyphen_values = true
     )]
     pub turn: f32,
@@ -391,7 +393,7 @@ pub struct CollisionArgs {
     #[arg(long, value_name = "NAME")]
     pub material: Vec<String>,
     /// For what physics moves (default: 10).
-    #[arg(long)]
+    #[arg(long, value_parser = number)]
     pub mass: Option<f32>,
     /// Take the shapes from a .npz with <name>_v arrays instead.
     #[arg(long, value_name = "FILE")]
@@ -403,6 +405,12 @@ pub struct CollisionArgs {
     pub to: To,
     #[command(flatten)]
     pub common: Common,
+}
+
+/// Without `nan` and `inf`, which a request can't hold.
+fn number(text: &str) -> Result<f32, String> {
+    let n = text.trim().parse().ok().filter(|n: &f32| n.is_finite());
+    n.ok_or_else(|| "not a number like 0.5".into())
 }
 
 /// What is asked, and whether the answer is JSON. `cwd` is the folder `sdc` runs in.
