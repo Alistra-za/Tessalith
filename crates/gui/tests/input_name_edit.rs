@@ -908,6 +908,7 @@ fn a_press_dragged_off_a_live_row_commits_nothing() {
 /// Before, the pick stayed and a later Enter or Esc committed it.
 #[test]
 fn a_moved_press_released_on_a_live_row_commits_nothing() {
+    let mut wrong = vec![];
     for last in [Key::Enter, Key::Escape] {
         let (_d, mut h) = harness();
         let steps = h.state().0.history.undo.len();
@@ -933,11 +934,19 @@ fn a_moved_press_released_on_a_live_row_commits_nothing() {
             key(&mut h, last, Modifiers::NONE);
         }
         settle(&mut h);
-        assert!(
-            h.state().0.input_name_of("landscape/rocks/small").is_none(),
-            "{last:?}: the pressed row was committed"
-        );
+        let renamed = h.state().0.input_name_of("landscape/rocks/small");
+        if renamed.is_some() || h.state().0.history.undo.len() != steps {
+            wrong.push(format!("{last:?}: the pressed row was committed"));
+        }
+        // The key reached the box: it let go.
+        let by_box = by()
+            .role(Role::TextInput)
+            .label(sdc_gui::ui::input_name::HINT);
+        if h.get(by_box).accesskit_node().is_focused() {
+            wrong.push(format!("{last:?}: the box kept its focus"));
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// Note BH1: the set's name shows once, as the input name box; no heading repeats it beside the box.
