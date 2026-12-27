@@ -3653,6 +3653,28 @@ fn a_preset_yes_never_drops_a_draft_for_a_window_that_stays() {
     );
 }
 
+/// Note RN3: a `nan` in the draft, which no `==` finds equal to itself, doesn't ask again after **Close without saving**.
+#[test]
+fn a_preset_yes_holds_for_a_draft_with_a_nan() {
+    app_data();
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.presets_model()
+        .new_preset(engine::config::Target::Vanilla);
+    let mut h = app_harness::plain_harness(m);
+    let pm = h.state_mut().model.presets_model();
+    let draft = pm.draft.as_mut().expect("new");
+    draft.table.insert("odd".into(), f64::NAN.into());
+    assert_eq!(
+        cancels(&close_pass(&mut h, false)),
+        1,
+        "the preset holds it"
+    );
+    h.run_steps(2);
+    h.get_by_label("Close without saving").click();
+    h.run_steps(2);
+    assert_eq!(cancels(&close_pass(&mut h, false)), 0, "and closes");
+}
+
 /// Note RN3: a Rename or Pack form that a close question covers comes back, filled in, when the window is kept.
 #[test]
 fn keeping_the_window_brings_back_the_form_the_question_covered() {

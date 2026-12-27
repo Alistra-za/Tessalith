@@ -2041,7 +2041,7 @@ fn same(a: &toml::Value, b: &toml::Value) -> bool {
     }
 }
 
-fn same_table(a: &toml::Table, b: &toml::Table) -> bool {
+pub(crate) fn same_table(a: &toml::Table, b: &toml::Table) -> bool {
     a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| same(a, b)))
 }
 

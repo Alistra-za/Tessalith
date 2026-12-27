@@ -9120,7 +9120,9 @@ impl AppModel {
     /// the NIF edit after that. `yes` is the answer taken at the start of this close check.
     pub(crate) fn preset_holds_close(&mut self, yes: Option<presets::DraftContent>) -> bool {
         let unsaved = self.unsaved_preset();
-        let held = unsaved.is_some() && unsaved != yes;
+        // Not `==`: a `nan` in the draft never equals itself.
+        let said = matches!((&unsaved, &yes), (Some(a), Some(b)) if a.0 == b.0 && presets::same_table(&a.1, &b.1));
+        let held = unsaved.is_some() && !said;
         if held {
             self.ask_close(Dialog::PresetUnsaved);
         }
