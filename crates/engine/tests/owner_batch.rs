@@ -343,3 +343,29 @@ fn a_dropped_swizzled_alpha_is_warned_about() {
     assert!(!warned(&["channels.swizzle=rgb0", "alpha.policy=remove"]));
     assert!(!warned(&["channels.swizzle=rgb0", "alpha.policy=data"]));
 }
+
+/// T53: a packed output carries the mark of any source it packs; its neighbour from upright files does not.
+#[test]
+fn a_packed_output_of_a_rotated_source_is_marked() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("in");
+    let at = root.join("textures/pbr/a");
+    std::fs::create_dir_all(&at).unwrap();
+    put_rgb(&root, "textures/pbr/a/rock.png");
+    std::fs::write(at.join("rock_rough.tif"), ramp_tiff(Some(3))).unwrap();
+    std::fs::write(at.join("rock_metal.tif"), ramp_tiff(None)).unwrap();
+    let plan = plan_in(&root, &d.path().join("out"));
+    let marked = |end: &str| {
+        plan.jobs
+            .iter()
+            .find(|j| j.output.to_string_lossy().ends_with(end))
+            .unwrap_or_else(|| {
+                let all: Vec<_> = plan.jobs.iter().map(|j| &j.output).collect();
+                panic!("no {end} in {all:?}")
+            })
+            .profile
+            .source_reread
+    };
+    assert!(marked("rock_rmaos.dds"));
+    assert!(!marked("rock.dds"));
+}
