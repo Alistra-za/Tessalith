@@ -15,6 +15,7 @@
 - Fixed: the 3D view ignored a mesh's vertex colours and vertex alpha when the *Vertex Colors* flag was off. The game sets that flag itself.
 - Fixed: the 3D view left out eye shapes without a skeleton, and env map, multilayer and hair shapes without a skeleton that have model-space normals.
 - Fixed: in the skin card, a picked map that the mesh also uses as a texture could be drawn with the wrong colour space, in either place.
+- Fixed: after a passing failure to build a shader, the 3D view could leave shapes out until the next edit or, in one case, until Tessalith was closed.
 - Fixed: the 3D view left out most leaves of trees and bushes that sway in the wind (the *Tree Anim* flag).
 - Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
 - The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.

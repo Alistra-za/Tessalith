@@ -481,6 +481,11 @@ fn data_key(norm: &str) -> String {
     format!("{norm}\0data")
 }
 
+/// A failure that is not a property of the program: a worker panic, or no compiler message.
+fn passing(error: &str) -> bool {
+    error.starts_with(pool::PANIC_PREFIX) || error.contains(compile::TRANSIENT)
+}
+
 /// [`Renderer::draw_diag`]: PS defines, PS reflection, (register, DXGI format) of every bound SRV.
 pub type DrawDiag = (
     Vec<(String, String)>,
@@ -1980,7 +1985,10 @@ impl Renderer {
             Some(Err(e)) => Lookup::Failed(e.clone()),
             Some(Ok(pair)) => {
                 let built = create_program(&self.gpu, pair.vs.clone(), pair.ps.clone());
-                self.programs.insert(w.key.clone(), built.clone());
+                // A refused object is asked for again: the program itself compiled.
+                if built.is_ok() {
+                    self.programs.insert(w.key.clone(), built.clone());
+                }
                 ready(&built)
             }
         }
@@ -2235,9 +2243,7 @@ impl Renderer {
     /// so the next edit retries (Note IW). Called after the waiting shapes have read it; `pair` prefixes `vs: `,
     /// hence `contains`.
     fn forget_transient(&mut self, key: &ProgramKey) {
-        if matches!(self.compiled.get(key),
-            Some(Err(e)) if e.starts_with(pool::PANIC_PREFIX) || e.contains(compile::TRANSIENT))
-        {
+        if matches!(self.compiled.get(key), Some(Err(e)) if passing(e)) {
             self.compiled.remove(key);
         }
     }
@@ -2247,7 +2253,11 @@ impl Renderer {
     /// result for a shape that moved on only warms the memo). True when a shape's draw or status changed (the
     /// host re-renders and refreshes its shape list).
     pub fn apply_compiled(&mut self, done: CompileDone) -> bool {
-        let CompileDone { key, result } = done;
+        let CompileDone { key, result, stale } = done;
+        // A replaced load's passing failure says nothing about the job this load queued for itself.
+        if stale && matches!(&result, Err(e) if passing(e)) {
+            return false;
+        }
         self.inflight.remove(&key);
         self.compiled.insert(key.clone(), result);
         let waiting: Vec<ShapeId> = self

@@ -39,6 +39,8 @@ impl CompileJob {
 pub struct CompileDone {
     pub key: ProgramKey,
     pub result: Result<Arc<CompiledPair>, String>,
+    /// A newer load replaced the one that queued the job while it ran.
+    pub stale: bool,
 }
 
 /// One stage: a disk-cache hit, or a compile.
@@ -62,6 +64,7 @@ pub fn run_job(job: CompileJob) -> CompileDone {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pair(&job)))
         .unwrap_or_else(|_| Err(format!("{PANIC_PREFIX} the shader compiler panicked")));
     CompileDone {
+        stale: !job.is_current(),
         key: job.key,
         result: result.map(Arc::new),
     }
