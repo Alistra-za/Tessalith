@@ -14,7 +14,7 @@ use super::{AppModel, Dialog, Selection};
 use crate::pgp::prefix::{
     active_matches, match_toggle, name_without_suffix, slot_suffixes, stored_set_match,
 };
-use crate::project::{EntryMove, ProjectDoc};
+use crate::project::{without_ext, EntryMove, ProjectDoc};
 use crate::sets_doc::{SetEntry, SetsDoc};
 use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
@@ -176,6 +176,38 @@ impl<'a> EntryIndex<'a> {
             }
         }
         index
+    }
+}
+
+/// The **That's intended** marks on the rows of packed files whose settings move (`moves`) go to the new name: their
+/// subject, and the old names in their sentence.
+fn move_marks(d: &mut SetsDoc, moves: &[EntryMove]) {
+    let stem = |k: &str| without_ext(k).unwrap_or(k).to_string();
+    let names: Vec<(String, String)> = moves.iter().map(|m| (stem(&m.from), stem(&m.to))).collect();
+    let moved: Vec<_> = d
+        .intended()
+        .into_iter()
+        .filter_map(|old| {
+            let key = stem(old.subject.strip_prefix("texture:")?);
+            let at = names.iter().position(|(from, _)| same_id(from, &key))?;
+            let mut new = old.clone();
+            new.subject = format!("texture:{}", names[at].1);
+            // The whole key first, then the file name, as an output is named.
+            for (from, to) in &names {
+                new.sentence = new.sentence.replace(from.as_str(), to);
+                new.sentence = new.sentence.replace(split_path(from).1, split_path(to).1);
+            }
+            Some((old, new, moves[at].copy))
+        })
+        .collect();
+    // All off before any goes on: one file can take the name another leaves.
+    for (old, _, copy) in &moved {
+        if !copy {
+            d.set_intended(old, false);
+        }
+    }
+    for (_, new, _) in &moved {
+        d.set_intended(new, true);
     }
 }
 
@@ -966,7 +998,8 @@ impl AppModel {
         let Ok(edits) = self.alias_edits(&names.collect()) else {
             return;
         };
-        self.edit_docs(label, None, true, |p, _| {
+        self.edit_docs(label, None, true, |p, d| {
+            move_marks(d, packed);
             p.move_file_entries(packed);
             p.edit_aliases(&edits);
         });

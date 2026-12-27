@@ -4,7 +4,7 @@ use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;
-use sdc_gui::model::bottom::{reason_scans, set_ready, ProblemsFilter};
+use sdc_gui::model::bottom::{problems, reason_scans, set_ready, ProblemsFilter};
 use sdc_gui::model::input_name::MatchPick;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::{
@@ -3416,4 +3416,39 @@ fn a_refusal_in_the_name_list_goes_when_the_list_closes() {
     settle(&mut h);
     open_list(&mut h);
     assert!(h.query_by_label(why).is_none());
+}
+
+/// L263: the mark of a packed file's row goes where its settings go.
+#[test]
+fn a_mark_on_a_packed_files_row_follows_a_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.edit_docs("t", None, true, |p, _| {
+        for (file, recipe) in [("rmaos", "rmaos"), ("rfaos", "rfaos")] {
+            let key = format!("landscape/rock01_{file}");
+            p.set_exact_file_value(&key, "packing.recipe", &json!(recipe));
+        }
+    });
+    idle(&mut m);
+    let row = |m: &AppModel, key: &str| {
+        let rows = problems(m);
+        let of = |p: &&sdc_gui::model::bottom::Problem| {
+            matches!(&p.at, sdc_gui::model::bottom::At::Texture(k) if k == key) && p.mark.is_some()
+        };
+        let found = rows.iter().find(of).map(|p| (p.mark.clone(), p.intended));
+        found.unwrap_or_else(|| panic!("no row on {key}: {rows:?}"))
+    };
+    let (mark, _) = row(&m, "landscape/rock01_rfaos");
+    m.mark_intended(mark.unwrap(), true, "the recipes");
+    idle(&mut m);
+    assert!(row(&m, "landscape/rock01_rfaos").1, "premise: marked");
+    m.pick_match(ROCK, 2, "textures/landscape/rock02_n")
+        .unwrap();
+    idle(&mut m);
+    assert!(row(&m, "landscape/rock02_rfaos").1);
+    let marks = m.sets_doc.as_ref().unwrap().intended();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    m.undo();
+    idle(&mut m);
+    assert!(row(&m, "landscape/rock01_rfaos").1, "undone");
 }
