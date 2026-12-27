@@ -277,8 +277,14 @@ fn names_that_look_like_hair_need_an_answer() {
     }
     asks("a.nif", &doc.bytes());
     // A chair, and a folder above `meshes`.
-    assert_eq!(note("meshes/x/chair.nif", None), NONE);
-    assert_eq!(note("Hair Mod/meshes/x/a.nif", None), NONE);
+    for name in ["meshes/x/chair.nif", "Hair Mod/meshes/x/a.nif"] {
+        let (state, form, notes) = one(name, &worn(), None);
+        assert_eq!(
+            (state, form, notes),
+            (SetState::Written, None, NONE),
+            "{name}"
+        );
+    }
     // A shape without a skin is never one.
     let (_, form, notes) = one("meshes/hair/a.nif", &plain(), None);
     assert_eq!((form, notes), (None, NONE));
