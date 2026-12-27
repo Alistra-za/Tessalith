@@ -462,7 +462,7 @@ impl BatchRequest {
             keep_lost: _,
             folder_guard: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 40] = [
+        let fields: [&dyn std::fmt::Debug; 41] = [
             inputs,
             output_root,
             target,
