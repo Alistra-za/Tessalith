@@ -3970,7 +3970,9 @@ impl AppModel {
     /// write, so the list's is brought along: nothing the user edited changed.
     fn overwrite_sidecar_rows(&mut self) {
         use crate::sets_doc::SideWrite;
-        if self.records_barred() {
+        let barred = self.export.guard.as_ref().zip(self.sets_doc.as_ref());
+        if barred.is_some_and(|(g, d)| d.sidecar_path().parent().is_some_and(|p| g.ask(p).is_err()))
+        {
             return;
         }
         let rows = std::mem::take(&mut self.export.not_written);
@@ -5263,15 +5265,35 @@ impl AppModel {
         out
     }
 
-    /// Note SJ: whether the guard bars the project's records, which then take no hash; says why.
-    fn records_barred(&mut self) -> bool {
+    /// `record_changes` of the sets document. Note SJ: a records folder the guard bars is not opened, and the refusal
+    /// goes the way of a sidecar that could not be written.
+    fn record_guarded(
+        &mut self,
+        changes: &crate::sets_doc::SideChanges,
+    ) -> std::io::Result<crate::sets_doc::SideWrite> {
+        use crate::sets_doc::SideWrite;
         let why = self.export.guard.as_ref().zip(self.sets_doc.as_ref());
         let why = why.and_then(|(g, d)| g.ask(d.sidecar_path().parent()?).err());
-        let barred = why.is_some();
-        self.export
-            .notes
-            .extend(why.map(|why| format!("hash not recorded: {why}")));
-        barred
+        let Some(d) = self.sets_doc.as_mut() else {
+            return Ok(SideWrite::Unchanged);
+        };
+        let Some(why) = why else {
+            return d.record_changes(changes);
+        };
+        let note = format!("_sdc/generated.json not written: {why}");
+        if !self.export.notes.contains(&note) {
+            self.export.notes.push(note);
+        }
+        // Neither file takes it, so it waits in a row.
+        if d.read_only() {
+            return Ok(SideWrite::Refused {
+                reason: engine::publish::NotWrittenReason::Unreadable(why.clone()),
+                observation: engine::publish::Observation::Unreadable(why),
+                pending: changes.clone(),
+                staged_left: None,
+            });
+        }
+        d.record_beside(changes, Err(std::io::Error::other(why)))
     }
 
     /// The export ended: write the copies and the JSON of the sets that exported (spec §6.1). Nothing is written
@@ -5433,17 +5455,15 @@ impl AppModel {
         touched: &std::collections::BTreeSet<String>,
         changed: bool,
     ) {
-        if self.records_barred() {
-            return;
-        }
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
         let was_dirty = d.defer_record_save();
         let before = (!changed).then(|| d.text());
         let changes = d.table_changes(table, shas, touched);
-        let side = d.record_changes(&changes);
-        let changed = changed || before.is_some_and(|t| t != d.text());
+        let side = self.record_guarded(&changes);
+        let text = self.sets_doc.as_ref().map(|d| d.text());
+        let changed = changed || before.is_some_and(|t| Some(t) != text);
         self.report_unrecorded(&side, touched);
         self.settle_carried(&side, &changes);
         self.after_record(side, &changes, changed, was_dirty);
@@ -5597,9 +5617,6 @@ impl AppModel {
     /// the project file is read-only (a bad `sdc-project.toml`, ruling P8) the JSON is still written but no hash is
     /// recorded: the next export then asks before overwriting it.
     fn record_json_sha(&mut self, path: &std::path::Path, sha: &str) {
-        if self.records_barred() {
-            return;
-        }
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
@@ -5611,7 +5628,7 @@ impl AppModel {
         // FS-C54: the file written (or adopted) names its record even when the hash is the same.
         let touched = history::recorded_keys(&shas, [path]);
         let changes = d.pgp_changes(&shas, &touched, sha);
-        let side = d.record_changes(&changes);
+        let side = self.record_guarded(&changes);
         self.report_unrecordable(&shas, [path]);
         self.report_unrecorded(&side, &touched);
         self.settle_carried(&side, &changes);

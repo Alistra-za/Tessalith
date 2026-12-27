@@ -2074,7 +2074,10 @@ fn a_link_made_during_the_run_gets_nothing_into_the_target_mod() {
             "export/PBRNIFPatcher",
             "PGPatcher JSON not written: The export stops",
         ),
-        ("textures/_sdc", "hash not recorded: The export stops"),
+        (
+            "textures/_sdc",
+            "_sdc/generated.json not written: The export stops",
+        ),
     ] {
         let d = tempfile::tempdir().unwrap();
         let (mut m, target) = with_a_target(d.path());
@@ -2202,4 +2205,33 @@ fn the_target_mod_cannot_change_while_an_export_runs() {
     m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
     assert_eq!(now(&m), Some(target), "after the changed-on-disk dialog");
     idle(&mut m);
+}
+
+/// Note SJ: a record the guard bars is kept as pending where `sdc-project.toml` can't take it either.
+#[test]
+fn a_barred_record_stays_pending_beside_a_read_only_project_file() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, target) = with_a_target(d.path());
+    m.save().unwrap();
+    let file = project_file(&m);
+    let read_only = |on: bool| {
+        let mut p = std::fs::metadata(&file).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(&file, p).unwrap();
+    };
+    read_only(true);
+    m.reload_documents();
+    idle(&mut m);
+    let (dir, behind) = (d.path().to_path_buf(), target.join("inside"));
+    std::fs::create_dir_all(&behind).unwrap();
+    m.before_finishers = Some(Box::new(move |_| link_at(&dir, "textures/_sdc", &behind)));
+    export_through(&mut m);
+    idle(&mut m);
+    read_only(false);
+    let pending = m
+        .export
+        .not_written
+        .iter()
+        .any(|r| matches!(r.kind, sdc_gui::model::export::RowKind::Sidecar { .. }));
+    assert!(pending, "{:?} {}", m.export.not_written, said(&m));
 }
