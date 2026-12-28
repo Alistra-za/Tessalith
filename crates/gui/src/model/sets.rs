@@ -6503,7 +6503,8 @@ impl AppModel {
         let views = views(self);
         // A packed output is no file: its key follows its sources' names, so after a swap another set's pack has it.
         let mut holding = views.iter().filter(|v| {
-            let mut sources = files.iter().filter(|f| self.is_file(f));
+            let packed = |f: &str| self.item(f).is_some_and(|i| i.kind == ItemKind::Packed);
+            let mut sources = files.iter().filter(|f| !packed(f));
             sources.any(|f| v.members.contains(f))
         });
         let only = match (holding.next(), holding.next()) {

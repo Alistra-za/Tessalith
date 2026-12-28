@@ -4540,7 +4540,7 @@ mod tests {
                     // One name, written twice.
                     5 => format!("\"{a}.{b}\" = {n}\n{a} = {{ {b} = {} }}", n + 20),
                     _ => {
-                        write!(headers, "# head{n};\n[sets.{a}]\n{b} = {n}\n").unwrap();
+                        write!(headers, "# head{n};\n[sets.{a}]\n# in{n};\n{b} = {n}\n").unwrap();
                         continue;
                     }
                 };
