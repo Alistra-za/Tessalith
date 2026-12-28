@@ -920,6 +920,9 @@ impl eframe::App for SdcApp {
             // flag stays for that view's branch next frame.
             if self.model.reveal_centre {
                 crate::ui::header::set_archives_view(&ctx, false);
+                // Set now, so the next frame's Meshes view draws the tool from its start.
+                self.model.centre_over_meshes = crate::ui::header::meshes_view_active(&ctx)
+                    && self.model.centre_front() != CentreTab::Selection;
                 ctx.request_repaint();
             }
         } else if crate::ui::header::meshes_view_active(&ctx) {

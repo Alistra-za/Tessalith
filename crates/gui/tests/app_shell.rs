@@ -850,6 +850,22 @@ fn enter_archives(h: &mut app_harness::H) {
     assert!(archives_on(h), "premise: the Archives view is shown");
 }
 
+/// L131: a centre tool opened from Archives is there on the first Meshes frame, not one frame later.
+#[test]
+fn a_tool_opened_from_archives_is_on_the_first_meshes_frame() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.state_mut().model.open_settings_tab();
+    h.run_steps(1);
+    assert!(!archives_on(&h), "premise: left Archives");
+    h.run_steps(1);
+    h.get_by_label("Settings tab");
+}
+
 /// The view tab named `name`.
 fn view_tab<'h>(h: &'h app_harness::H, name: &'h str) -> egui_kittest::Node<'h> {
     support::widget(h, egui::accesskit::Role::Button, name)
