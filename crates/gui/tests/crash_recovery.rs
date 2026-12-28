@@ -557,6 +557,7 @@ fn the_toasts_undo_keeps_a_preference_picked_after_the_restore() {
     m.set_export_without_review(true);
     m.undo_crash_restore();
     idle(&mut m);
+    assert!(!sets_text(&m).contains("crashed"), "{}", sets_text(&m));
     let saved = saved_sets(&mut m, &sets);
     assert!(saved.contains("export_without_review = true"), "{saved}");
     assert!(!saved.contains("crashed"), "{saved}");
@@ -572,6 +573,7 @@ fn an_ordinary_undo_keeps_a_preference() {
     m.set_export_without_review(true);
     m.undo();
     idle(&mut m);
+    assert!(!sets_text(&m).contains("edited"), "{}", sets_text(&m));
     let saved = saved_sets(&mut m, &sets);
     assert!(saved.contains("export_without_review = true"), "{saved}");
 }

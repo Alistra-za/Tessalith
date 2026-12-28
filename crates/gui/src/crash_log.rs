@@ -1037,7 +1037,7 @@ pub fn set_aside(
     for c in candidates(file, &index.index).0 {
         if offered.is_some_and(|(p, _)| *p == c.path)
             || waits.contains(&c.sha256)
-            // One this load's discovery did not see is not this load's to judge (Note SY2).
+            // One this load's discovery did not see is not this load's to judge (Note SY1).
             || !seen.iter().any(|s| s.sha256 == c.sha256)
             || written_here(file, &c.path, &c.sha256)
         {
