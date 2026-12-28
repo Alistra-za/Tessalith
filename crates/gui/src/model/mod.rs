@@ -481,7 +481,7 @@ struct Half {
     waits: Option<String>,
 }
 
-/// Note SY1: takes out of `halves` each recovery whose partner, the other file's text written with it, is neither
+/// Note SY2: takes out of `halves` each recovery whose partner, the other file's text written with it, is neither
 /// restored beside it nor already in that file. `said` gets a warning for each.
 fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: &mut Vec<String>) {
     use crate::crash_log::{self, Apart};
@@ -7825,9 +7825,10 @@ impl AppModel {
                 continue;
             };
             if half.read_only {
-                // Note NP1: nothing is restored here. What is recorded beside it is still looked up (Note SY1). No warning: the banner names a waiting file. No hold is recorded
+                // Note NP1: nothing is restored here. What is recorded beside it is still looked up (Note SY2). No warning: the banner names a waiting file. No hold is recorded
                 // here: it must come from the discovery that draws the banner, or a later crash's file at the same
                 // name would not move it (Note NP2).
+                half.seen = discover(&half.path, None, &[]).seen;
                 continue;
             }
             let path = half.path.clone();

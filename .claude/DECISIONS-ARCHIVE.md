@@ -2724,8 +2724,6 @@ ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RQ, 2026-12-26)
 - **JY14 Folder picker starts (3c-149, 150).** The Export folder worker takes the first existing directory among the chosen project destination, the last accepted export pick (`gui.toml`'s `last_export_folder`) and the project root or most recent project's parent. Dispatch passes unchecked candidates. A current accepted pick wins even if equal to this instance's baseline, preserving unrelated concurrent settings edits. Cancelled, stale, refused and programmatic choices leave last-pick memory alone. Also location, Target mod and Save report start at the project or recent parent. Save report retains its filename and filters. Open folder keeps FI10. The app-wide destination still serves GH8. Test `export_folder::the_export_picker_starts_in_the_last_export_folder_then_the_project`.
 
-ARCHIVED (wording before the edit; superseded in part by Note SY, 2026-12-27)
-- **JY1 The export preference belongs to the project.** `[project] export_without_review = true` in `sdc-project.toml` enables it. Off removes the key and is the default. A change survives Undo and Redo without adding a step. A clean document saves the pick immediately. A dirty one keeps it for the next Save and says so. A repeat pick changes nothing. Test `export_shell::export_without_review_is_per_project_and_off_by_default`.
 
 ## Note JT — Checks for rules that were prose only (main team, 2026-11-18)
 

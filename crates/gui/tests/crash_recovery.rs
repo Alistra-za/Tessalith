@@ -390,7 +390,11 @@ fn a_read_only_file_holds_back_its_partners_recovery_until_it_is_fixed() {
     let mut m = open(&root);
     assert_eq!(sets_text(&m), SETS);
     let said = warned(&m);
-    assert!(said.contains("because sdc.toml is read-only"), "{said}");
+    assert!(
+        said.contains("sdc-project.toml.recovery and sdc.toml.recovery hold unsaved edits")
+            && said.contains("because sdc.toml is read-only"),
+        "{said}"
+    );
     std::fs::write(&toml, TOML).unwrap();
     m.reload_documents();
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));

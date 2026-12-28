@@ -386,7 +386,7 @@ pub fn write_recovery(files: &[(PathBuf, String)]) {
 }
 
 /// [`write_recovery`]'s writes; returns where each text was kept, and what went wrong, for the log. Two texts written
-/// here are each other's partner: a load restores both or neither (Note SY1).
+/// here are each other's partner: a load restores both or neither (Note SY2).
 fn write_all(files: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<String>) {
     let mut paths = vec![];
     let mut notes = vec![];
@@ -462,7 +462,7 @@ fn write_recovery_at(
     let save = |index: &mut Option<Indexed>, notes: &mut Vec<String>| {
         notes.extend(index.as_mut().and_then(|i| i.save(file)));
     };
-    // Note SY1: what the index said of this text before holds until the new write is there. A new text is bound to
+    // Note SY2: what the index said of this text before holds until the new write is there. A new text is bound to
     // its partner before it is published, so a stop between the two writes leaves no half that looks written alone.
     let (mut new_text, mut bound) = (false, false);
     if let Some(i) = index.as_mut() {
@@ -571,7 +571,7 @@ fn index_path(file: &Path) -> PathBuf {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecoveryIndex {
     pub entries: Vec<(String, String)>,
-    /// Note SY1: a text's SHA-256 with that of an other document's text written with it, one row for each; an empty
+    /// Note SY2: a text's SHA-256 with that of an other document's text written with it, one row for each; an empty
     /// second hash says it was also written alone. A text not listed was written alone, as every text of an index
     /// without this field was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -919,7 +919,7 @@ pub struct RecoveryFound {
     pub text: String,
     pub chosen: PathBuf,
     pub candidates: Vec<(PathBuf, String)>,
-    /// Note SY1: the partners of `chosen`'s text, from the index that chose it.
+    /// Note SY2: the partners of `chosen`'s text, from the index that chose it.
     pub partners: Vec<String>,
     file: PathBuf,
 }
@@ -944,7 +944,7 @@ pub fn release(file: &Path, sha256: &str, notes: &mut Vec<String>) -> bool {
     index.saved == index.ops.len()
 }
 
-/// Why a load restores neither of two recoveries written together (Note SY1).
+/// Why a load restores neither of two recoveries written together (Note SY2).
 pub enum Apart {
     /// The other document is read-only: they come back once it is fixed and reloaded.
     ReadOnly,
@@ -1689,10 +1689,14 @@ mod tests {
                 .filter(|b| b == b"a = 1\n")
                 .collect();
             assert_eq!(held.len(), 1, "waiting {waiting}: {named:?}");
+            if waiting {
+                let found = discover(&doc, None, &[]).found.expect("still recorded");
+                assert_eq!(found.text, "a = 1\n");
+            }
         }
     }
 
-    /// Note SY1: what a discovery says of a recovery's partner comes from the index that chose it.
+    /// Note SY2: what a discovery says of a recovery's partner comes from the index that chose it.
     #[test]
     fn partners_come_with_the_chosen_recovery() {
         let d = tempfile::tempdir().unwrap();
@@ -1703,7 +1707,7 @@ mod tests {
         assert_eq!(found.partners, [engine::publish::sha256_hex(b"b")]);
     }
 
-    /// Note SY1: a stop right after the index learns of a new pair leaves the earlier one standing.
+    /// Note SY2: a stop right after the index learns of a new pair leaves the earlier one standing.
     #[test]
     fn a_stop_after_the_index_update_keeps_the_earlier_partner() {
         let d = tempfile::tempdir().unwrap();
