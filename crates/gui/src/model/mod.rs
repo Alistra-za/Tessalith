@@ -1370,6 +1370,8 @@ pub struct AppModel {
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
     /// and the recoveries it restored, for the toast's Undo.
     crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
+    /// Note SY5: `sdc-project.toml` as read and what it kept right after the restore, when it was restored too.
+    crash_read: Option<(String, crate::sets_doc::Kept)>,
     /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
@@ -2067,6 +2069,7 @@ impl AppModel {
             settings_error: None,
             recovery_key: None,
             crash_restore: None,
+            crash_read: None,
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
             drawer_epoch: 0,
@@ -8002,6 +8005,7 @@ impl AppModel {
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
+        let mut read = None;
         // Not `edit_docs`: the text comes back whole, so no face of a cube is copied to the others.
         self.record_doc_edit(LABEL, None, false, |p, s| {
             if let Some((t, rec)) = project {
@@ -8014,12 +8018,14 @@ impl AppModel {
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
+                    read = Some((old, s.kept()));
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
             }
         });
         self.automatic_step = None;
+        self.crash_read = read;
         if self.history.undo.len() > before {
             self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
             self.messages.notify_with(
@@ -8056,7 +8062,16 @@ impl AppModel {
             return;
         }
         self.crash_restore = None;
+        let now = self.sets_doc.as_ref().map(crate::sets_doc::SetsDoc::kept);
         self.undo();
+        // Note SY5: the ordinary Undo keeps preferences; taking a restore back gives the file's own.
+        if let (Some((read, restored)), Some(now)) = (self.crash_read.take(), now) {
+            if let Some(s) = self.sets_doc.as_mut() {
+                s.take_back_restore(&read, &restored, &now);
+            }
+            self.refresh_target_mod();
+            self.replan();
+        }
         for mut rec in files {
             // The toast still stands after a Save, which may have ended the right (Note SH3).
             rec.candidates.retain(|c| self.offered_recovery.contains(c));

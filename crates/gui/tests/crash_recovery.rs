@@ -515,3 +515,63 @@ fn a_recovery_with_nothing_to_restore_stays_beside_a_restored_partner() {
         assert_eq!(holding(&root, &commented), 1);
     }
 }
+
+const PREFS: &str =
+    "[project]\njson_name = \"saved\"\nexport_without_review = true\nexport_folder = \"C:/out\"\n";
+
+/// **Save** after one more edit, and what the sets file then holds.
+fn saved_sets(m: &mut sdc_gui::model::AppModel, sets: &std::path::Path) -> String {
+    m.set_json_name("after");
+    m.save().unwrap();
+    std::fs::read_to_string(sets).unwrap()
+}
+
+/// The toast's **Undo** gives back the file as it was read, preferences included: an empty recovery, one that lacks
+/// them, and one that holds other ones.
+#[test]
+fn the_toasts_undo_gives_back_the_preferences_of_the_file() {
+    let other = "[project]\njson_name = \"crashed\"\nexport_folder = \"C:/elsewhere\"\n";
+    for edits in ["", "[project]\njson_name = \"crashed\"\n", other] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, _, sets) = project(d.path());
+        std::fs::write(&sets, PREFS).unwrap();
+        set_age(&sets, 86_400);
+        crash_log::write_recovery_one(&sets, edits).unwrap();
+        let mut m = open(&root);
+        assert_ne!(sets_text(&m), PREFS, "premise: restored {edits:?}");
+        m.undo_crash_restore();
+        idle(&mut m);
+        assert_eq!(sets_text(&m), PREFS, "{edits:?}");
+        let saved = saved_sets(&mut m, &sets);
+        assert_eq!(saved, PREFS.replace("\"saved\"", "\"after\""), "{edits:?}");
+    }
+}
+
+/// A preference the user picked after the restore stays through the toast's **Undo**.
+#[test]
+fn the_toasts_undo_keeps_a_preference_picked_after_the_restore() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    crash_log::write_recovery_one(&sets, SETS_EDIT).unwrap();
+    let mut m = open(&root);
+    m.set_export_without_review(true);
+    m.undo_crash_restore();
+    idle(&mut m);
+    let saved = saved_sets(&mut m, &sets);
+    assert!(saved.contains("export_without_review = true"), "{saved}");
+    assert!(!saved.contains("crashed"), "{saved}");
+}
+
+/// The ordinary Undo of an ordinary edit leaves a preference picked after the edit.
+#[test]
+fn an_ordinary_undo_keeps_a_preference() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    let mut m = open(&root);
+    m.set_json_name("edited");
+    m.set_export_without_review(true);
+    m.undo();
+    idle(&mut m);
+    let saved = saved_sets(&mut m, &sets);
+    assert!(saved.contains("export_without_review = true"), "{saved}");
+}
