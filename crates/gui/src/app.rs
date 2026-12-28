@@ -643,14 +643,9 @@ impl eframe::App for SdcApp {
                 &self.state.slot_cmds,
             );
             if crate::ui::header::archives_view_active(&ctx) {
-                match crate::model::archives::dropped_archive(&dropped) {
-                    _ if blocked => {}
-                    Some(p) => {
-                        self.archives
-                            .set_tab(crate::model::archives::PageTab::Browse);
-                        self.archives.open(p.clone());
-                    }
-                    None => self.archives.drop_folders(&dropped),
+                if !blocked {
+                    self.archives.repaint = ctx.clone();
+                    self.archives.drop_folders(&dropped);
                 }
             } else if crate::ui::header::meshes_view_active(&ctx) && !blocked {
                 self.model.want_dropped(&dropped);
@@ -990,8 +985,11 @@ impl eframe::App for SdcApp {
         }
         crate::ui::messages::draw(&ctx, &mut self.model);
         if let Some(p) = self.archives.open_folder_request.take() {
+            self.archives.look_open_folder(p);
+        }
+        if let Some((p, folder)) = self.archives.take_open_folder() {
             // A file would be launched, not shown: the destination may have changed since the result landed (Note IY4).
-            if p.is_dir() {
+            if folder {
                 self.model.open_in_explorer(p);
             } else {
                 self.model.messages.notify(

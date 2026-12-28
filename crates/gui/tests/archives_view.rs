@@ -10883,3 +10883,162 @@ fn a_held_look_at_another_projects_export_folder_is_dropped() {
     assert_eq!(m.create.input, None, "the click was about A");
     assert_eq!(m.project_export_link(), None, "B is not there");
 }
+
+/// Holds every look of the page until the returned lock is dropped.
+fn hold_looks(m: &mut ArchivesModel, gate: &std::sync::Arc<std::sync::Mutex<()>>) {
+    let gate = gate.clone();
+    m.look_gate = Some(std::sync::Arc::new(move || drop(gate.lock())));
+}
+
+const CHECKING: &str = "Checking the folder…";
+
+#[test]
+fn a_held_drop_fills_the_mod_folder_when_it_answers() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    for later in ["", "tab", "choice"] {
+        let other = fx.dir.path().join("Other");
+        std::fs::create_dir_all(&other).unwrap();
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let mut m = ArchivesModel::default();
+        m.set_tab(PageTab::Create);
+        hold_looks(&mut m, &gate);
+        let held = gate.lock().unwrap();
+        m.drop_folders(std::slice::from_ref(&input));
+        m.poll();
+        assert_eq!(m.create.input, None, "no answer yet");
+        match later {
+            "tab" => m.set_tab(PageTab::Browse),
+            "choice" => m.set_create_input(other.clone()),
+            _ => {}
+        }
+        drop(held);
+        let start = Instant::now();
+        poll_for(&mut m, "the answer", |m| {
+            !later.is_empty() && start.elapsed() > Duration::from_millis(300)
+                || m.create.input.is_some()
+        });
+        let want = match later {
+            "" => Some(input.clone()),
+            "choice" => Some(other),
+            _ => None,
+        };
+        assert_eq!(m.create.input, want, "{later}");
+    }
+}
+
+#[test]
+fn another_spelling_of_the_folder_keeps_the_picked_files_when_it_answers() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let alias = input.join("..").join("MyMod");
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(input.clone());
+    m.create.exclude_files.push("meshes\\a.nif".into());
+    hold_looks(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.set_create_input(alias.clone());
+    m.poll();
+    assert_eq!(m.create.input.as_deref(), Some(input.as_path()));
+    assert_eq!(m.create_problem().as_deref(), Some(CHECKING));
+    assert!(!m.blocks_close(), "a look holds no close");
+    drop(held);
+    poll_for(&mut m, "the answer", |m| {
+        m.create.input.as_deref() == Some(alias.as_path())
+    });
+    assert_eq!(m.create.exclude_files.len(), 1, "the same folder");
+}
+
+#[test]
+fn a_held_left_out_file_is_added_when_it_answers() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let file = input.join("meshes").join("x.nif");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"x").unwrap();
+    for later in ["", "folder"] {
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let mut m = ArchivesModel::default();
+        m.set_tab(PageTab::Create);
+        m.set_create_input(input.clone());
+        dialogs(&m, vec![Some(file.clone())]);
+        hold_looks(&mut m, &gate);
+        let held = gate.lock().unwrap();
+        assert!(m.pick_create_exclude(&egui::Context::default()));
+        poll_for(&mut m, "the dialog", |m| !m.picker.busy());
+        m.poll();
+        assert!(m.create.exclude_files.is_empty(), "no answer yet");
+        assert_eq!(m.create_problem().as_deref(), Some(CHECKING));
+        if later == "folder" {
+            m.look_gate = None;
+            m.set_create_input(fx.dir.path().to_path_buf());
+        }
+        drop(held);
+        let start = Instant::now();
+        poll_for(&mut m, "the answer", |m| {
+            !m.create.exclude_files.is_empty() || start.elapsed() > Duration::from_millis(500)
+        });
+        assert_eq!(
+            m.create.exclude_files.len(),
+            usize::from(later.is_empty()),
+            "{later}"
+        );
+    }
+}
+
+#[test]
+fn a_landed_result_offers_open_folder_when_the_look_answers() {
+    let fx = Fx::new();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let mut m = ArchivesModel::default();
+    hold_looks(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    let options = vfs::archive::CreateOptions {
+        input: my_mod(&fx),
+        name: "MyMod".into(),
+        dest: fx.dir.path().to_path_buf(),
+        max_size: 1 << 30,
+        mode: Mode::Lz4,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    };
+    m.land_create(options, Err(CreateFailure::Cancelled));
+    m.poll();
+    assert!(!m.dest_is_folder, "no answer yet");
+    drop(held);
+    poll_for(&mut m, "the answer", |m| m.dest_is_folder);
+}
+
+#[test]
+fn an_open_during_a_create_waits_for_the_look_at_its_folder() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let options = vfs::archive::CreateOptions {
+        input: my_mod(&fx),
+        name: "MyMod".into(),
+        dest: dest.clone(),
+        max_size: 1 << 30,
+        mode: Mode::Lz4,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    };
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let mut m = ArchivesModel::default();
+    m.show_question_for_tests(options, Vec::new());
+    hold_looks(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.open(dest.join("MyMod.bsa"));
+    m.poll();
+    assert!(matches!(m.browse, Browse::Opening(_)), "no answer yet");
+    drop(held);
+    poll_for(&mut m, "the answer", |m| {
+        matches!(m.browse, Browse::Failed { .. })
+    });
+}
