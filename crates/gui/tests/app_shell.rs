@@ -4469,6 +4469,19 @@ fn deferred_close(
     wrong
 }
 
+/// L207: NIF writes still owed (a Review approve with no project queues them for the next frame) hold a close until a
+/// drawn frame has done them, minimized too.
+#[test]
+fn a_close_waits_for_owed_nif_writes() {
+    app_data();
+    let mut h = app_harness::plain_harness(model());
+    app_harness::settle(&mut h, 3);
+    h.state_mut().model.owe_nif_writes();
+    let cmds = close_pass(&mut h, true);
+    let wrong = deferred_close(&mut h, &cmds, true, 1, "owed writes");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Rulings C9, C11: an extract or a Create whose result is already queued when the close comes has ended for that
 /// close, so it asks nothing; the close waits once for the drawn frame and the app then closes once by itself, shown
 /// or minimized. A recovery report queued behind a Stop and close holds the new close once and is shown (Note IQ5),

@@ -577,9 +577,9 @@ impl eframe::App for SdcApp {
         self.poll_model();
         self.archives.poll();
         // A job this poll ended leaves work only `ui` does (Review's NIF writes, Open folder): the close waits for the
-        // next drawn frame, which closes once that is done (ruling C11).
+        // next drawn frame, which closes once that is done (ruling C11). So do NIF writes queued for that frame.
         let now = self.jobs_running();
-        if running.iter().zip(now).any(|(&was, is)| was && !is) {
+        if running.iter().zip(now).any(|(&was, is)| was && !is) || self.model.nif_writes_owed() {
             self.close_wanted = true;
         }
         let held = self.close_wanted || self.close_held(ctx);
