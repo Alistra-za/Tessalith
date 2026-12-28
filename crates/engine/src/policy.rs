@@ -2908,7 +2908,8 @@ pub fn allowed_encodings(st: Subtype, target: Target) -> Vec<(Format, ColorTag)>
     }
     // Pickers ask per texture and per option, and a list depends on (type, target) alone: a rule that reads anything
     // else ends this table.
-    static LISTS: [[OnceLock<Vec<(Format, ColorTag)>>; Subtype::ALL.len()]; 2] =
+    type List = OnceLock<Vec<(Format, ColorTag)>>;
+    static LISTS: [[List; Subtype::ALL.len()]; 2] =
         [const { [const { OnceLock::new() }; Subtype::ALL.len()] }; 2];
     let of_target = match target {
         Target::Cs => &LISTS[0],
