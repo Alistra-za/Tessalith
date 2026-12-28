@@ -1,6 +1,5 @@
 //! XPMF profiles (Note GI, design X2-X9): `SKSE/Plugins/XPMF/tessalith_<set>.json`, one per set with a `[sets.xpmf]`
 //! block, written after a clean export with the CS PBR export's guard. No egui types.
-use super::export_scope::ExportScope;
 use super::history::{normalized_records, orphans};
 use super::pbr_export::file_name_problem;
 use super::rename::lower;
@@ -767,16 +766,14 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
 }
 
 /// The file names of the profiles an export writes anew: a set in the run whose block builds.
-pub(super) fn replaced(m: &AppModel, vs: &[SetView], scope: Option<&ExportScope>) -> Vec<String> {
+pub(super) fn replaced(m: &AppModel, vs: &[SetView], in_run: &dyn Fn(&str) -> bool) -> Vec<String> {
     let Some(doc) = m.sets_doc.as_ref() else {
         return vec![];
     };
     let entries = doc.entries();
     let sets = Index::new(vs, &entries);
     first_entries(&entries)
-        .filter(|e| {
-            e.xpmf.is_some() && m.in_run_of(&engine::sets::set_key(&m.sets_root(), &e.id), scope)
-        })
+        .filter(|e| e.xpmf.is_some() && in_run(&engine::sets::set_key(&m.sets_root(), &e.id)))
         .filter(|e| profile_in(m, &sets, e, None).is_ok_and(|d| refusal(&sets, e, &d).is_ok()))
         .filter_map(|e| file_name(&e.id).ok())
         .collect()

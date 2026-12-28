@@ -5158,7 +5158,11 @@ impl Engine {
                 )
                 .chain(derive_own.iter().map(PathBuf::as_path))
                 // A helper whose fill has no job ends with the output it was to fill.
-                .chain(fill_owner.iter().map(|(h, ..)| h.as_path()))
+                .chain(
+                    (fill_owner.iter())
+                        .filter(|(_, _, set)| listed(&Some(set.clone())))
+                        .map(|(h, ..)| h.as_path()),
+                )
                 .collect();
             let lost = pack::plan::end_lost_sources(&packed.failed_recipes, &faces, files, ended);
             skipped.extend(lost);
@@ -5275,7 +5279,8 @@ impl Engine {
         for j in &mut jobs {
             j.shader = picks.get(&j.set_key).cloned();
         }
-        let helpers = crate::helper::report::reports(&ctx, &sets, files, &jobs, &fills);
+        let helpers =
+            crate::helper::report::reports(&ctx, &sets, files, &jobs, &fills, &packed.cs_kinds);
         let bake_cx = crate::bake::plan::BakeCtx {
             target,
             sets: &sets,
@@ -5318,21 +5323,21 @@ impl Engine {
 
         let derived_m =
             |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
-        // No key to check (the usual plan, and every partial one): no match forms are built.
-        if let (Some(root), false) = (&file_scopes.root, keys.is_empty()) {
-            let rel_of_path = |p: &Path| -> Option<String> {
-                #[cfg(feature = "test-hooks")]
-                KEY_PATH_FORMS.fetch_add(1, Ordering::Relaxed);
-                let f = InputFile {
-                    path: p.to_path_buf(),
-                    rel: PathBuf::from(p.file_name()?),
-                    game_path: String::new(),
-                    output: PathBuf::new(),
-                    kind: InputKind::Image,
-                    real_rel: None,
-                };
-                project_rel(root, &f)
+        let rel_of_path = |p: &Path| -> Option<String> {
+            #[cfg(feature = "test-hooks")]
+            KEY_PATH_FORMS.fetch_add(1, Ordering::Relaxed);
+            let f = InputFile {
+                path: p.to_path_buf(),
+                rel: PathBuf::from(p.file_name()?),
+                game_path: String::new(),
+                output: PathBuf::new(),
+                kind: InputKind::Image,
+                real_rel: None,
             };
+            project_rel(file_scopes.root.as_deref()?, &f)
+        };
+        // No key to check (the usual plan, and every partial one): no match forms are built.
+        if file_scopes.root.is_some() && !keys.is_empty() {
             for j in &jobs {
                 // A packed output, or a derived `_m` (TA15, Note CN19): the folder of its name (`name_path`) plus its
                 // stem (e.g. `rock01_rmaos`; a packed output's own name, Note HS2, whatever output path it has),
@@ -5399,9 +5404,6 @@ impl Engine {
         // Note PT: a set with a map that could not be read is not derived, and its shader may be another one: its outputs
         // have no name here, so nothing is said to match nothing.
         let unsure = cancel.is_cancelled() || (req.derive.is_some() && !failed.is_empty());
-        if unsure || !packed.lost.is_empty() {
-            unmatched_keys.clear();
-        }
         if !unmatched_keys.is_empty() {
             // A refused recipe's job has the output's name in `game_path` alone, and so has an `_m` of an aliased albedo,
             // so the check above misses them.
@@ -5430,7 +5432,25 @@ impl Engine {
                 .collect();
             unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
         }
-        for key in &unmatched_keys {
+        // The events still name a genuine key then (Note PT8). Not the one of an output a lost source stopped: that
+        // name is right.
+        let lost_names = if unmatched_keys.is_empty() || packed.lost.is_empty() {
+            Default::default()
+        } else {
+            let mut kinds: HashMap<&Path, Vec<_>> = HashMap::new();
+            for (_, kind, p) in &packed.lost {
+                kinds.entry(p).or_default().push(*kind);
+            }
+            let names = files.iter().flat_map(|f| {
+                let kinds = kinds.get(f.path.as_path()).into_iter().flatten();
+                kinds.filter_map(|&k| {
+                    let name = pack::plan::virtual_input(f, k).rel;
+                    rel_of_path(&f.path.with_file_name(name.file_name()?))
+                })
+            });
+            forms(names.collect())
+        };
+        for key in (unmatched_keys.iter()).filter(|k| !lost_names.contains(&k.to_lowercase())) {
             rep.emit(
                 None,
                 None,
@@ -5439,6 +5459,9 @@ impl Engine {
                         .with_data(serde_json::json!({ "key": key })),
                 ),
             );
+        }
+        if unsure || !packed.lost.is_empty() {
+            unmatched_keys.clear();
         }
         // Lines for stderr, never events, so the event stream stays as it is.
         let mut notices: Vec<String> = match &file_scopes.globs {
@@ -5874,10 +5897,17 @@ impl Engine {
                     .flat_map(|pk| pk.sources.iter().map(|s| s.path.as_path())),
             )
             .collect();
-        // A refused job's failure is the end of its first source, which another set's recipe may pack too.
+        // A refused job's failure, a taken output path's skip and a load failure each end a file that another set's
+        // recipe may pack too.
         let refused_inputs: BTreeSet<&Path> = (plan.scoped_jobs())
             .filter(|j| matches!(j.status, JobStatus::Error { .. }))
             .map(|j| j.input.as_path())
+            .chain(
+                (plan.skipped.iter())
+                    .filter(|s| s.code == Some(Code::InDuplicate))
+                    .map(|s| s.path.as_path()),
+            )
+            .chain(plan.failed.iter().map(|f| f.path.as_path()))
             .collect();
         for job in plan.scoped_jobs() {
             let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));

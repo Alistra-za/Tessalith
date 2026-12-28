@@ -6,7 +6,7 @@
 - Fixed: **Also export** could make the Vanilla and Complex material files of a set from default values when one of its maps lost its place to another file.
 - Fixed: **Also export** into a relative folder could list a file it had just written as not written.
 - Fixed: with several folders that could not be read, **Open folder** in Problems could open a path that does not exist, and the summary of an export could list one twice or not at all.
-- Fixed: an `[inputs]`-renamed albedo's `[files]` key for its complex `_m`, which works, was reported as matching nothing in the `--json` stream. The `CFG-FILE-UNMATCHED` events now name the same keys as the text.
+- Fixed: an `[inputs]`-renamed albedo's `[files]` key for its complex `_m`, which works, was reported as matching nothing in the `--json` stream of an export (an **Also export** still sends the PBR folder's events there). Nor is the key of a packed file that could not be planned.
 - Fixed: in the `--json` stream a shared map of a refused packed file could end twice, not at all, or as skipped a second way.
 - Fixed: **Also export** did not name the helper channels it skipped for the Vanilla and Complex material folders only.
 - Fixed: the helper panel offered channels of a packed output that packing then refused, and offered a fuzz map the metallic channel.

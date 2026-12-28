@@ -803,3 +803,46 @@ fn a_shared_first_source_of_a_refused_recipe_ends_once() {
     let ends = ends_of(r, "lamp_mask.png");
     assert_eq!(ends.len(), 1, "{ends:#?}");
 }
+
+/// A shared first source whose packed file lost its output path ends once, by that skip.
+#[test]
+fn a_shared_first_source_of_a_file_on_a_taken_path_ends_once() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/lamp.png", 32, 32);
+    put(d.path(), "textures/a/lamp_mask.png", 32, 32);
+    put(d.path(), "textures/pbr/b/stone.png", 32, 32);
+    let sets = ["file:textures/a/lamp_mask.png.helper.role=roughness"];
+    let edit = share("textures/a/lamp_mask.png", "textures/pbr/b/stone");
+    let mut r = request(&d, vec![edit], &sets);
+    let key = engine::sets::OutputKey::Packed {
+        set: "textures/pbr/b/stone".into(),
+        suffix: "rmaos".into(),
+    };
+    r.output_paths
+        .insert(key, "textures/pbr/b/stone.dds".into());
+    let ends = ends_of(r, "lamp_mask.png");
+    assert_eq!(ends.len(), 1, "{ends:#?}");
+}
+
+/// A shared map whose only fill is in a set outside the run still ends once, as a source of the refused recipe.
+#[test]
+fn a_shared_map_whose_fill_is_outside_the_run_ends_once() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/lamp.png", 32, 32);
+    put(d.path(), "textures/a/lamp_ao.png", 32, 32);
+    // No diffuse there, so no alpha the map fills.
+    put(d.path(), "textures/pbr/b/stone_roughness.png", 48, 32);
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        "[files.\"textures/a/lamp_ao\"]\nhelper.fills = [\"diffuse.a\", \"rmaos.b\"]\n",
+    )
+    .unwrap();
+    let edit = share("textures/a/lamp_ao.png", "textures/pbr/b/stone");
+    let sets = ["file:textures/a/lamp.png.alpha.policy=blend"];
+    let mut r = request(&d, vec![edit], &sets);
+    r.accept = engine::policy::AcceptSuggestions::High;
+    let b = engine::sets::set_key(&r.output_root, "textures/pbr/b/stone");
+    r.write_only = Some(BTreeSet::from([b]));
+    let ends = ends_of(r, "lamp_ao.png");
+    assert_eq!(ends.len(), 1, "{ends:#?}");
+}

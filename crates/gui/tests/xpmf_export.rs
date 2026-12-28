@@ -902,6 +902,12 @@ fn a_scoped_export_keeps_what_a_left_profile_names_bc7() {
         .unwrap()
         .contains(&named));
     assert_eq!(dds_format(&dds), bc7);
+    // Through Review's own Export: one press writes (Note SQ).
+    export(&mut m);
+    std::fs::remove_file(&dds).unwrap();
+    m.open_review();
+    export_only(&mut m, "pbr/landscape/moss");
+    assert!(dds.is_file(), "{}", m.status_line);
 }
 
 /// Note SG: a scope that moves no reader of a normal it writes starts no plan.
@@ -911,6 +917,18 @@ fn a_scope_change_that_moves_no_reader_plans_nothing() {
     let (mut m, dds, _) = with_moss(d.path());
     // rock01's profile names its own normal, which an export of moss alone does not write.
     m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    m.move_to_group(
+        &[PBR_ID.to_string()],
+        sdc_gui::model::set_groups::GroupTarget::New("Rock".into()),
+    )
+    .unwrap();
+    idle_long(&mut m);
+    let planned = m.generation();
+    m.set_group_excluded("Rock", true).unwrap();
+    idle_long(&mut m);
+    assert_eq!(m.generation(), planned, "an excluded set's own normal");
+    m.set_group_excluded("Rock", false).unwrap();
     idle_long(&mut m);
     for round in ["before a profile is on disk", "after"] {
         let planned = m.generation();

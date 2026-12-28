@@ -1,7 +1,6 @@
 //! Note HG: a set mapped to a texture set record (TXST) writes its outputs at the record's paths. Slots here are the
 //! record's 1-based lighting slots (`Subtype::txst_slot`, `TxstMap::slots` keys), never `SlotKind` indexes.
 
-use super::export_scope::ExportScope;
 use super::items::{ItemKind, ItemStatus, TextureItem};
 use super::known_paths::TxstRecord;
 use super::pbr_export::writes_entry;
@@ -584,26 +583,28 @@ fn written_outputs<'a>(m: &'a AppModel, views: &'a [SetView]) -> HashMap<String,
 /// and the normal of an active coat slot (linked, borrowed, typed or followed). A set in the run counts with its block,
 /// a set outside it with the profile it wrote, and a profile that stays (refused, edited) with both. Empty off `cs`.
 ///
-/// The export scope decides a normal of the run alone: one outside it is not written, so it keeps the whole project's
-/// answer and a scope change plans again only when a written normal's readers differ.
+/// The export scope and the excluded groups decide a normal of the run alone: one outside it is not written, so it
+/// keeps the answer of a run of every set, and a change of either plans again only when a written normal's readers
+/// differ.
 pub fn blue_read_normals(m: &AppModel) -> BTreeSet<PathBuf> {
     if m.target != Target::Cs {
         return BTreeSet::new();
     }
     let scope = m.export_scope();
-    let mut out = readers(m, scope);
-    if scope.is_some() {
-        out.retain(|_, set| m.in_run_of(set, scope));
-        let whole = readers(m, None).into_iter();
-        out.extend(whole.filter(|(_, set)| !m.in_run_of(set, scope)));
+    let here = |set: &str| m.in_run_of(set, scope);
+    let mut out = readers(m, &here);
+    if scope.is_some() || !m.excluded_sets().is_empty() {
+        out.retain(|_, set| here(set));
+        let all = readers(m, &|_| true).into_iter();
+        out.extend(all.filter(|(_, set)| !here(set)));
     }
     out.into_keys().collect()
 }
 
 /// The `pbr_normal` inputs read by an export of `scope`, each with its set's key.
-fn readers(m: &AppModel, scope: Option<&ExportScope>) -> BTreeMap<PathBuf, String> {
+fn readers(m: &AppModel, in_run: &dyn Fn(&str) -> bool) -> BTreeMap<PathBuf, String> {
     let mut out = BTreeMap::new();
-    let run = |id: &str| m.in_run_of(&engine::sets::set_key(&m.sets_root(), id), scope);
+    let run = |id: &str| in_run(&engine::sets::set_key(&m.sets_root(), id));
     let views = super::sets::views(m);
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let blocks: HashMap<String, _> = super::sets::first_entries(&entries)
@@ -643,11 +644,11 @@ fn readers(m: &AppModel, scope: Option<&ExportScope>) -> BTreeMap<PathBuf, Strin
         }));
     }
     // Every recorded file this export does not replace stays on disk and is still read.
-    let kept_json = super::pbr_export::kept_coat_normals(m, &views, scope);
+    let kept_json = super::pbr_export::kept_coat_normals(m, &views, in_run);
     if !m.left_profiles.is_empty() || !kept_json.is_empty() {
         let root = m.output_root();
         let key = |p: &Path| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-        let replaced = super::xpmf_json::replaced(m, &views, scope);
+        let replaced = super::xpmf_json::replaced(m, &views, in_run);
         let replaced: std::collections::HashSet<String> = (replaced.iter())
             .map(|name| key(&root.join(super::xpmf_json::FOLDER).join(name)))
             .collect();

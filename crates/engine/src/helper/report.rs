@@ -67,13 +67,15 @@ fn packed_kinds(
     set: &TextureSet,
     first: &InputFile,
     planned: &[RecipeKind],
+    packing: Option<RecipeKind>,
 ) -> Vec<RecipeKind> {
     match ctx.target {
         Target::Cs => {
             let cs = planned
                 .iter()
                 .copied()
-                .find(|k| matches!(k, RecipeKind::Rmaos | RecipeKind::Rfaos));
+                .find(|k| matches!(k, RecipeKind::Rmaos | RecipeKind::Rfaos))
+                .or(packing);
             // None planned: the one a hand-set fill would build. Its green is another map in each.
             let cs = cs.unwrap_or_else(|| {
                 let (rfaos, rmaos) = written_recipes(ctx, set, first, None);
@@ -110,6 +112,7 @@ pub fn reports(
     files: &[InputFile],
     jobs: &[ResolvedJob],
     fills: &FillPlan,
+    cs_kinds: &std::collections::BTreeMap<String, RecipeKind>,
 ) -> Vec<HelperReport> {
     let index = crate::shader::JobIndex::new(jobs);
     let mut out = vec![];
@@ -215,7 +218,8 @@ pub fn reports(
                 .collect();
             // A fuzz map is never offered the green of `_rmaos`, its metallic.
             let fuzz = role == HelperRole::Raw(RawMap::Fuzz);
-            let packed = packed_kinds(ctx, set, f, &planned)
+            let packing = cs_kinds.get(&set.key).copied();
+            let packed = packed_kinds(ctx, set, f, &planned, packing)
                 .into_iter()
                 .flat_map(|k| {
                     channels(k)

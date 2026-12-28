@@ -186,8 +186,14 @@ fn fills_and_reports_pin_first_match_order() {
         &mut f.jobs,
         &f.facts,
     );
-    let rep: Vec<HelperReport> =
-        reports(&ctx, std::slice::from_ref(&f.set), &f.files, &f.jobs, &plan);
+    let rep: Vec<HelperReport> = reports(
+        &ctx,
+        std::slice::from_ref(&f.set),
+        &f.files,
+        &f.jobs,
+        &plan,
+        &Default::default(),
+    );
     let sp = |i: usize| f.files[i].path.clone();
     let rmaos = |channel| FillTarget::Packed {
         suffix: "rmaos",
@@ -357,7 +363,14 @@ fn reports_sort_by_file_name_and_keep_member_order_for_equal_names() {
         not_used: BTreeMap::new(),
         skipped_targets: BTreeMap::new(),
     };
-    let rep = reports(&ctx, std::slice::from_ref(&set), &files, &[], &plan);
+    let rep = reports(
+        &ctx,
+        std::slice::from_ref(&set),
+        &files,
+        &[],
+        &plan,
+        &Default::default(),
+    );
     let order: Vec<String> = rep
         .iter()
         .map(|h| h.path.to_string_lossy().replace('\\', "/"))

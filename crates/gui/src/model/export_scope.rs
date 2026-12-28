@@ -184,7 +184,9 @@ impl AppModel {
             return;
         }
         self.begin_scope(keys, label);
-        // Note SG: the scope decides whose profiles read a normal, so the export waits for the plan of this one.
+        // Note SG: the scope decides whose profiles read a normal, so the export waits for the plan of this one. With
+        // the hosts the run adds, or the run would read other profiles than the plan.
+        self.expand_scope_hosts();
         if self.replan_if_readers_changed() && self.review.is_none() {
             self.export_after_plan = true;
         } else {

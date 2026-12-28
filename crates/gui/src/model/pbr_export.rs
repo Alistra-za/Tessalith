@@ -962,14 +962,14 @@ fn pgp_json_path(m: &AppModel, root: &Path) -> PathBuf {
         .join(format!("{}.json", json_name(m)))
 }
 
-/// The coat normals of the recorded PGPatcher JSONs on disk that an export of `scope` leaves: edited since, under an
+/// The coat normals of the recorded PGPatcher JSONs on disk that an export of the sets `in_run` leaves: edited since, under an
 /// earlier name, or no set in the run has an entry to write.
 pub(super) fn kept_coat_normals(
     m: &AppModel,
     views: &[SetView],
-    scope: Option<&super::export_scope::ExportScope>,
+    in_run: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
-    let rewritten = (views.iter()).any(|v| m.in_run_of(&m.run_key(v), scope) && writes_entry(m, v));
+    let rewritten = (views.iter()).any(|v| in_run(&m.run_key(v)) && writes_entry(m, v));
     let [root, _] = super::sets::output_roots(m);
     let written = super::history::record_key(&pgp_json_path(m, &root));
     let left = (m.left_jsons.iter()).filter(|(path, p)| {

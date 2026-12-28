@@ -4224,6 +4224,28 @@ fn a_set_with_two_files_for_a_slot_is_not_derived() {
     assert!(van.is_empty(), "{van:?} {:#?}", s.sets);
 }
 
+/// The derivation reads no `_g`, so two files for it take nothing from the derived set.
+#[test]
+fn a_set_with_two_emissive_files_is_still_derived() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        png(
+            &m.join("textures/pbr/arm/steel_g.png"),
+            16,
+            16,
+            [90, 90, 90, 255],
+        );
+        raw_tga(&m.join("textures/pbr/arm/steel_g.tga"));
+    });
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let van = dds_files(&loc.join("Mod Vanilla"));
+    assert!(
+        van.iter().any(|f| f.ends_with("steel.dds")),
+        "{van:?} {:#?}",
+        s.sets
+    );
+}
+
 /// Each of two folders that cannot be read is listed once over the three phases.
 #[test]
 fn two_unreadable_folders_are_listed_once_each() {
@@ -4279,4 +4301,14 @@ fn a_fill_target_the_vanilla_phase_skips_is_named() {
     let want = "helper cup_mask.png: rmaos.a not filled: the vanilla target packs no _rmaos";
     assert_eq!(lines.iter().filter(|l| *l == want).count(), 1, "{lines:#?}");
     assert_eq!(lines.len(), 1, "{lines:#?}");
+}
+
+/// A second export writes nothing and lists no file of its own as a leftover.
+#[test]
+fn a_second_export_lists_no_file_of_its_own() {
+    let (_d, m, loc) = project(steel);
+    also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let own = |n: &&String| n.contains(engine::also::NOT_WRITTEN);
+    assert_eq!(s.notes.iter().filter(own).count(), 0, "{:#?}", s.notes);
 }

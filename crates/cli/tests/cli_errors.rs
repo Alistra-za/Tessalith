@@ -753,7 +753,8 @@ fn the_text_does_not_call_the_key_of_a_failed_packed_output_unmatched() {
         .unwrap();
     check(&["gone.png"], 1);
     std::fs::write(&rough, b"x").unwrap();
-    check(&[], 0);
+    // The unread source silences the text; the event still names the key that fits nothing.
+    check(&[], 1);
 }
 
 /// Only the names the outputs of a left-out set would have had count: its diffuse and `_n` without `pbr`, and one `_m`

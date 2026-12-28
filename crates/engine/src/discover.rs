@@ -286,6 +286,8 @@ pub(crate) fn find(
     outs.extend(own.iter().map(|p| crate::overrides::absolute_or_same(p)));
     let mut files = vec![];
     let mut unread = vec![];
+    // Folders whose unreadable children are listed already.
+    let mut listed = std::collections::HashSet::new();
     // Note BQ1: a file reached through two inputs is kept once, through the first.
     let mut seen = std::collections::HashSet::new();
     let mut first_sight = |p: &Path| {
@@ -371,12 +373,12 @@ pub(crate) fn find(
                             None => {
                                 let v = dirs.borrow();
                                 let parent = &v[err.depth().saturating_sub(1).min(v.len() - 1)];
-                                // Each bad child is an entry with its own path. walkdir fails once for each, and
-                                // each time all of them are found.
-                                for bad in unreadable_children(parent) {
-                                    let abs = absolute(&bad);
-                                    if !unread.iter().any(|(seen, _)| *seen == abs) {
-                                        unread.push((abs, format!("{}: {err}", bad.display())));
+                                // Each bad child is an entry with its own path. walkdir fails once for each, so
+                                // the first failure lists all of them.
+                                if listed.insert(parent.clone()) {
+                                    for bad in unreadable_children(parent) {
+                                        let text = format!("{}: {err}", bad.display());
+                                        unread.push((absolute(&bad), text));
                                     }
                                 }
                             }

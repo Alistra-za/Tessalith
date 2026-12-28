@@ -437,6 +437,19 @@ fn left_out_set(
     }
 }
 
+/// Note SW2: whether the derivation reads or keeps the map `path`: not an emissive, coat, subsurface or fuzz map.
+fn derive_reads(path: &Path, aliases: &BTreeMap<String, String>) -> bool {
+    use crate::group::VocabRole::{CoatColour, Emissive, PackingInput};
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let suffix = crate::group::split_suffix_with(&stem, aliases).suffix;
+    let role = crate::group::vocab_of(&stem).map(|v| v.role);
+    !matches!(suffix.as_deref(), Some("g" | "s" | "cnr" | "f"))
+        && !matches!(
+            role,
+            Some(Emissive | CoatColour | PackingInput(RawMap::Fuzz))
+        )
+}
+
 /// [`derive_sets`]; with `left_out`, also what the sets left out would have been named after.
 fn derive_sets_naming(
     pbr: &Plan,
@@ -527,6 +540,7 @@ fn derive_sets_naming(
             + set_skipped
                 .iter()
                 .filter(|s| s.code == Some(Code::InDuplicate))
+                .filter(|s| derive_reads(&s.path, pbr.registry.alias_table()))
                 .count()
             + jobs
                 .iter()
@@ -701,12 +715,28 @@ fn add_skipped(lines: &mut Vec<String>, helpers: &[crate::helper::report::Helper
     lines.extend(new.filter(|l| seen.insert(named(l))));
 }
 
-/// The path of the entry `u` of `plan` could not read: its text holds a reason too, which can be another one the next
-/// time, and a path can hold `: `.
-fn unread_entry(plan: &Plan, u: &Unmade) -> PathBuf {
-    let found = plan.unread.iter().find(|(_, text)| *text == u.reason);
-    found.map_or_else(|| u.reason.clone().into(), |(path, _)| path.clone())
+/// Drops from `unmade` each unreadable entry whose path is in `seen`, and adds the others to it. `unread` gives the
+/// path of an entry's text: the text holds a reason too, which can be another one the next time, and a path can hold
+/// `: `.
+fn keep_new_unread(
+    unread: &[(PathBuf, String)],
+    unmade: &mut Vec<Unmade>,
+    seen: &mut BTreeSet<PathBuf>,
+) {
+    let paths: HashMap<&str, &PathBuf> = unread.iter().map(|(p, t)| (t.as_str(), p)).collect();
+    unmade.retain(|u| {
+        let path = || u.reason.clone().into();
+        u.why != Why::Unreadable
+            || seen.insert(
+                paths
+                    .get(u.reason.as_str())
+                    .map_or_else(path, |p| (*p).clone()),
+            )
+    });
 }
+
+/// A job as its events name it: its key and its input.
+type Ended = (String, Option<String>);
 
 /// P4: the files (keys relative to the phase's folder, as the walk makes them) a phase wrote, found up to date or
 /// kept under `--on-existing skip`, copies included. It is the first sink under the phase's `Reporter`.
@@ -714,9 +744,9 @@ struct Recorder {
     inner: Arc<dyn EventSink>,
     keys: Arc<Mutex<BTreeSet<String>>>,
     folder: PathBuf,
-    /// The keys of the planned outputs, by job key: only the output says where a job writes, as a relative folder's
-    /// spelling can start a job key too, so two jobs can share one. An up-to-date or skip event names the job alone.
-    planned: Mutex<HashMap<String, Vec<String>>>,
+    /// The keys of the planned outputs, by [\Ended\]: only the output says where a job writes, as a relative
+    /// folder's spelling can start a job key too, so two jobs can share one. An up-to-date or skip event names those two.
+    planned: Mutex<HashMap<Ended, Vec<String>>>,
 }
 
 impl EventSink for Recorder {
@@ -726,7 +756,8 @@ impl EventSink for Recorder {
                 EventKind::FilePlanned { job } => {
                     let output = output_key(&self.folder, &job.output);
                     let mut planned = crate::api::lock(&self.planned);
-                    planned.entry(k.clone()).or_default().push(output);
+                    let job = (k.clone(), ev.path.clone());
+                    planned.entry(job).or_default().push(output);
                 }
                 EventKind::FileDone { output, .. } => {
                     let written = output_key(&self.folder, Path::new(output));
@@ -736,7 +767,8 @@ impl EventSink for Recorder {
                     kind: SkipKind::UpToDate | SkipKind::OnExistingSkip,
                     ..
                 } => {
-                    if let Some(outputs) = crate::api::lock(&self.planned).get(k) {
+                    let job = (k.clone(), ev.path.clone());
+                    if let Some(outputs) = crate::api::lock(&self.planned).get(&job) {
                         crate::api::lock(&self.keys).extend(outputs.iter().cloned());
                     }
                 }
@@ -1564,10 +1596,8 @@ fn run_phases(
         });
     }
     // Each phase looks for the files again, and an entry can become unreadable between two of them.
-    let mut unread: BTreeSet<PathBuf> = (pbr_plan.unmade.iter())
-        .filter(|u| u.why == Why::Unreadable)
-        .map(|u| unread_entry(&pbr_plan, u))
-        .collect();
+    let mut unread = BTreeSet::new();
+    keep_new_unread(&pbr_plan.unread, &mut pbr_plan.unmade.clone(), &mut unread);
     let skip: BTreeSet<String> = cfg.skip.iter().cloned().collect();
     let mut left_out = LeftOut {
         ids: Default::default(),
@@ -1666,7 +1696,7 @@ fn run_phases(
     s.sets.extend(skipped_sets(&vplan, &sets));
     s.sets.append(&mut vplan.lost_sets);
     let mut vunmade = std::mem::take(&mut vplan.unmade);
-    vunmade.retain(|u| u.why != Why::Unreadable || unread.insert(unread_entry(&vplan, u)));
+    keep_new_unread(&vplan.unread, &mut vunmade, &mut unread);
     vplan.unmade = vunmade;
     // Note NW4: a hand-set target this folder alone has no job for is said too.
     add_skipped(&mut s.helper_lines, &vplan.helpers);
@@ -1943,7 +1973,8 @@ fn run_phases(
     (cplan.cancelled_to).retain(|(p, _)| members.contains(p.as_path()));
     // The earlier phases list the packing recipes of the other sets; a derived set has none.
     let mut cunmade = std::mem::take(&mut cplan.unmade);
-    cunmade.retain(|u| u.why == Why::Unreadable && unread.insert(unread_entry(&cplan, u)));
+    cunmade.retain(|u| u.why == Why::Unreadable);
+    keep_new_unread(&cplan.unread, &mut cunmade, &mut unread);
     cplan.unmade = cunmade;
     add_skipped(&mut s.helper_lines, &cplan.helpers);
     drop_used(&mut s.phases, &cplan);
@@ -2001,10 +2032,10 @@ mod tests {
     fn a_shared_event_key_records_the_written_file() {
         use super::*;
         use crate::discover::{InputFile, InputKind};
-        let job = |output: &str| {
+        let job = |path: &str, output: &str| {
             let input = InputFile {
-                path: "a.png".into(),
-                rel: "a.png".into(),
+                path: path.into(),
+                rel: path.into(),
                 game_path: String::new(),
                 output: output.into(),
                 kind: InputKind::Image,
@@ -2034,15 +2065,41 @@ mod tests {
                 planned: Mutex::default(),
             };
             let rep = Reporter::new(Arc::new(rec), "b");
-            for output in ["out/textures/a.dds", "textures/a.dds.other"] {
-                let job = Box::new(job(output));
+            let outputs = ["out/textures/a.dds", "textures/a.dds.other"];
+            for (path, output) in ["a.png", "b.png"].into_iter().zip(outputs) {
+                let job = Box::new(job(path, output));
                 let planned = EventKind::FilePlanned { job };
-                rep.emit_job(Some("textures/a.dds"), None, None, planned);
+                rep.emit_job(Some("textures/a.dds"), None, Some(Path::new(path)), planned);
             }
-            rep.emit_job(Some("textures/a.dds"), None, None, ended);
-            let keys = crate::api::lock(&keys);
-            assert!(keys.contains("textures/a.dds"), "{keys:?}");
+            rep.emit_job(
+                Some("textures/a.dds"),
+                None,
+                Some(Path::new("a.png")),
+                ended,
+            );
+            // Only the file of the job that ended, so the other stays a leftover.
+            let keys: Vec<String> = crate::api::lock(&keys).iter().cloned().collect();
+            assert_eq!(keys, ["textures/a.dds"]);
         }
+    }
+
+    /// Note NW4: an entry that can't be read is one by its path: not by its reason, which can change, nor by the text
+    /// before a `: `, which a drive-relative path holds.
+    #[test]
+    fn unreadable_entries_are_one_by_path() {
+        use super::*;
+        let entry = |path: &str, why: &str| (PathBuf::from(path), format!("{path}: {why}"));
+        let kept = |unread: &[(PathBuf, String)], seen: &mut BTreeSet<PathBuf>| {
+            let texts = unread.iter().map(|(_, t)| t.clone());
+            let mut unmade: Vec<Unmade> = texts.map(Unmade::unreadable).collect();
+            keep_new_unread(unread, &mut unmade, seen);
+            unmade.into_iter().map(|u| u.reason).collect::<Vec<_>>()
+        };
+        let mut seen = BTreeSet::new();
+        let two = [entry("F: assets", "denied"), entry("F: other", "denied")];
+        assert_eq!(kept(&two, &mut seen).len(), 2);
+        let later = [entry("F: assets", "in use"), entry("F: third", "denied")];
+        assert_eq!(kept(&later, &mut seen), ["F: third: denied"]);
     }
 
     fn walked(folder: &Path) -> Vec<String> {
