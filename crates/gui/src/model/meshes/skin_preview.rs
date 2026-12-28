@@ -96,10 +96,10 @@ impl MeshesModel {
         match p {
             SkinPick::Mod(path) => {
                 let norm = nif::path::canon_texture_str(path).norm;
-                let found = self
-                    .store
-                    .as_ref()
-                    .and_then(|s| s.texture_location(&norm).ok().flatten());
+                let found = match &self.store {
+                    Some(s) => s.texture_location(&norm).map_err(super::db_err)?,
+                    None => None,
+                };
                 match found {
                     Some((kind, root)) => {
                         let src = FileSource::from_store(kind, &root, &norm);

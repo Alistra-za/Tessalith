@@ -3688,6 +3688,8 @@ fn chip_row<'a>(
                 let letter = letter();
                 // a click-sensed box with the slot menu, so the clear can be undone from the card
                 let r = letter_box_painted(ui, &letter, None, false).interact(egui::Sense::click());
+                let (locked, pgp) = chip_locks(v, Some(k));
+                super::columns::paint_locks(ui, r.rect, locked, pgp);
                 r.widget_info(|| {
                     egui::WidgetInfo::labeled(
                         egui::Role::Button,
@@ -3697,8 +3699,9 @@ fn chip_row<'a>(
                 });
                 let hover = || {
                     let file = model.item(item).map_or(item, |i| i.name.as_str());
+                    let pinned = if locked { " (slot pinned)" } else { "" };
                     format!(
-                        "{} (cleared): {file}\n{}: cleared, so the JSON leaves this slot empty",
+                        "{} (cleared): {file}\n{}: cleared, so the JSON leaves this slot empty{pinned}",
                         v.slot_text(k),
                         set_slot_label(v, k)
                     )
@@ -4913,13 +4916,7 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
     let no_records = model
         .target()
         .filter(|_| !rows.iter().any(|r| matches!(r, TargetPick::Record(_))))
-        .map(|t| {
-            if t.plugins.is_empty() {
-                crate::model::target_mod::RECORDS_NO_PLUGIN
-            } else {
-                crate::model::target_mod::RECORDS_NOT_IN_SCAN
-            }
-        });
+        .map(|t| t.no_records_text());
     let title = if mapped {
         "Change mapping…"
     } else {

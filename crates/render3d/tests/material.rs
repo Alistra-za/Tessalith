@@ -163,7 +163,6 @@ const FIELDS: &[(&str, u32)] = &[
     ("MultiLayerParallaxData", 16),
     ("EnvmapData", 16),
     ("EmitColor", 12),
-    ("emissiveMult", 4),
     ("MaterialObjectRGBScale", 16),
     ("LightingEffectParams", 16),
     ("ExtraFeatureDescriptor", 4),
@@ -402,7 +401,6 @@ fn emissive_d1() {
         want,
         "linearised with LL"
     );
-    assert_eq!(floats(&written(&p, &[], false), "emissiveMult"), [2.0]);
     // Vanilla keeps P0's rule: only Own_Emit (SLSF1.22) shapes get the NIF colour.
     let mut v = MaterialState::builtin_default();
     v.params = p.params.clone();

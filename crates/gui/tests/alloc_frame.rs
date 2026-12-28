@@ -1217,14 +1217,21 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
         "no undecided row is on screen, so the frame would not measure the rows"
     );
     h.get_by_label(&format!("Undecided ({undecided})"));
+    // Three caches of Review read the disk again once a second (`REVIEW_JSON_TTL`). All of them do so in this frame, so
+    // on a slow machine at most one of the next five does.
+    std::thread::sleep(sdc_gui::model::review::REVIEW_JSON_TTL);
+    let ((), refresh, _) = counted(|| h.step());
     let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups);
     let calls = five_frames(&mut h);
     let lookups = sdc_gui::model::hot_calls(sdc_gui::model::Hot::ItemLookups) - lookups;
-    let largest = *calls.iter().max().unwrap();
-    eprintln!("settled Review frame: calls {calls:?}, largest {largest} calls, {lookups} item lookups in 5 frames");
+    eprintln!("settled Review frame: calls {calls:?}, {refresh} when it reads the disk, {lookups} item lookups in 5 frames");
     assert!(
-        largest <= REVIEW_FRAME_CALLS,
-        "a settled Review frame made {largest} allocation calls, budget {REVIEW_FRAME_CALLS}"
+        refresh <= REVIEW_REFRESH_CALLS && calls.iter().all(|c| *c <= REVIEW_REFRESH_CALLS),
+        "a Review frame that reads the disk made {refresh} allocation calls, budget {REVIEW_REFRESH_CALLS}"
+    );
+    assert!(
+        calls.iter().filter(|c| **c > REVIEW_FRAME_CALLS).count() <= 1,
+        "settled Review frames made {calls:?} allocation calls, budget {REVIEW_FRAME_CALLS}"
     );
     assert!(
         lookups <= REVIEW_LOOKUPS,
@@ -1234,6 +1241,8 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
 // Measured 2026-12-26, 5 frames: 3661 calls in each; 24389 while every row was laid out. 3661 * 1.10 = 4028, rounded up
 // to two significant figures.
 const REVIEW_FRAME_CALLS: u64 = 4_100;
+// Measured 2026-12-27: 31,958 calls. 31958 * 1.10 = 35154, rounded up to two significant figures.
+const REVIEW_REFRESH_CALLS: u64 = 36_000;
 // Measured 2026-12-26: 10,250 lookups in 5 frames, two per undecided texture and one per row laid out; 15,190 while every
 // row was. 10250 * 1.10 = 11275, rounded up to two significant figures.
 const REVIEW_LOOKUPS: u64 = 12_000;

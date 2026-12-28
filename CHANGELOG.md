@@ -13,6 +13,14 @@
 - Fixed: the refusal under a set's slots stayed after you unpinned the slot elsewhere or undid the pin.
 - Fixed: the JSON editor's mesh folder picker found nothing when the search held a slash.
 - Fixed: the JSON editor hid a hand-written key that only starts with `match`, or one that ends in `_on`.
+- Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
+- **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
+- Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.
+- Fixed: a pinned slot that was cleared showed no padlock on its set card.
+- Fixed: **Map to target…** said a target mod folder that cannot be read has no plugin. It now says that the folder cannot be read, and why.
+- Fixed: the **Failed** and **On its own** pills of the Textures view could count a packed file that their list does not show.
+- Fixed: on a cubemap the **Filter** row offered filters such as Kaiser that a cubemap never uses, without saying so.
+- Fixed: **Edge** was greyed out under the Box filter, so also on every normal and data map, although a texture that is enlarged, for example to a power of two, uses it. Set it to **Clamp** for a texture that doesn't tile.
 - Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.
 - A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
 - Fixed: when **Pack** or **Create** could not put your old file back, it did not say why.
@@ -35,6 +43,7 @@
 - Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
 - Fixed: the window could freeze for a second or more for each PBR set while it looked up which meshes use its textures.
 - Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
+- Fixed: the 3D view named a damaged texture's fault with a code word such as `Truncated`. It now says it in words.
 - Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
 - Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
@@ -45,6 +54,7 @@
 - The NIF editor plays moving parts: a door opens, a lever turns, a chest lid lifts. Pick a clip under **Clips** and press **Play**. A mesh still opens as it is stored.
 - The 3D view draws particles: flames, smoke, sparks. They stand still until you press **Play** under the 3D view of the NIF editor. Ribbon-like trails are not drawn.
 - The 3D view draws shapes with an effect shader: smoke, haze, glow and flame, standing still. Turn them off with **Effects** in **View ▾**; that hides particles too.
+- In the 3D view the point light now also lights effects that the scene lights, not only the surfaces around them.
 - Fixed: in the 3D view the parts of some clothes and armour stood apart, for example a hood above its mask or shoes above the ankles. They now stand together, as in game.
 - The 3D view no longer shows shapes that the mesh file hides (the *Hidden* flag), as in game. A note names them.
 - Fixed: the 3D view showed nothing of a few skinned meshes from mods, which keep an empty copy of their vertices beside the real ones.

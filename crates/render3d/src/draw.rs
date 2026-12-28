@@ -3,8 +3,8 @@
 //! Forward by default. In deferred mode (v2 D3) an opaque shape's draw is the `DEFERRED` permutation and writes CS's
 //! 8 render targets (`ShapeDraw::deferred`), as in game (answers.md, hint 15); blended shapes stay forward into RT0.
 use crate::cbuffer::CbWriter;
-use crate::compile::{Compiled, Reflection, SrvKind};
-use crate::cs_settings::FeatureCache;
+use crate::compile::{CompiledPair, Reflection, SrvKind};
+use crate::cs_settings::{reflected_fields, FeatureCache};
 use crate::device::Gpu;
 use crate::material::{
     pipe, receives_shadows, shadow_receiver, write_bones, write_material, write_skin_flags,
@@ -18,6 +18,8 @@ use crate::scene::{
     world_rows, write_static, LightValues, Mat3x4, PointValues, SceneFields, View, ViewValues,
 };
 use nif::material::MaterialState;
+use std::collections::BTreeSet;
+use std::sync::Arc;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11PixelShader, ID3D11ShaderResourceView, ID3D11VertexShader,
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_USAGE_DEFAULT,
@@ -120,21 +122,22 @@ pub struct ShapeDraw {
     pub stale: bool,
     /// The program's reflected cbuffer names, namespace-stripped (VS + PS): what `cs_settings::feature_data` keys
     /// its CS-build exceptions on (P1-D).
-    pub fields: std::collections::BTreeSet<String>,
+    pub fields: Arc<BTreeSet<String>>,
     /// This draw's FeatureData values, kept between edits (key and clearing events: [`FeatureCache`]).
     pub fv: Option<FeatureCache>,
 }
 
-/// The VS/PS pair of a permutation, compiled and created once per renderer.
-#[derive(Clone)]
+/// The VS/PS pair of a permutation, compiled and created once per renderer; its users share it.
 pub struct Program {
-    pub vs: Compiled,
-    pub ps: Compiled,
+    pub pair: Arc<CompiledPair>,
     pub vs_obj: ID3D11VertexShader,
     pub ps_obj: ID3D11PixelShader,
+    /// The reflected names of both stages ([`reflected_fields`]).
+    pub fields: Arc<BTreeSet<String>>,
 }
 
-pub fn create_program(gpu: &Gpu, vs: Compiled, ps: Compiled) -> Result<Program, String> {
+pub fn create_program(gpu: &Gpu, pair: Arc<CompiledPair>) -> Result<Program, String> {
+    let (vs, ps) = (&pair.vs, &pair.ps);
     let (mut v, mut p) = (None, None);
     // SAFETY: bytecode slices are valid for the calls; out-pointers are locals.
     unsafe {
@@ -148,8 +151,10 @@ pub fn create_program(gpu: &Gpu, vs: Compiled, ps: Compiled) -> Result<Program, 
     Ok(Program {
         vs_obj: v.ok_or("no vertex shader")?,
         ps_obj: p.ok_or("no pixel shader")?,
-        vs,
-        ps,
+        fields: Arc::new(reflected_fields(
+            vs.reflection.cbuffers.iter().chain(&ps.reflection.cbuffers),
+        )),
+        pair,
     })
 }
 

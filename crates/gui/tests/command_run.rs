@@ -2459,3 +2459,235 @@ fn a_records_folder_barred_during_the_run_fails_the_export_and_names_the_files()
         "{r:#?}"
     );
 }
+
+/// D351: the run ends with 1 for a JSON whose hash it can't record, so the dry run does too: a folder in the lock's
+/// place, on a first export and over its own files, and U+FFFD in the export path.
+#[test]
+fn a_dry_run_says_when_a_json_hash_cant_be_recorded() {
+    let mut got = vec![];
+    for case in ["lock", "lock over an export", "U+FFFD"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let lock = root.join("_sdc/generated.lock");
+        let mut req = request(&root);
+        if case == "U+FFFD" {
+            req.out = Some(d.path().join("out\u{fffd}"));
+        } else {
+            if case == "lock over an export" {
+                assert_eq!(run(&req).exit_code, 0);
+                let _ = std::fs::remove_file(&lock);
+            }
+            std::fs::create_dir_all(&lock).unwrap();
+        }
+        let said = dry(&req);
+        let why = said
+            .blocks
+            .iter()
+            .map(|b| b.text.clone())
+            .collect::<String>();
+        let r = run(&req);
+        got.push((case, said.exit_code, r.exit_code, why.contains("record")));
+    }
+    let want = |case| (case, 1, 1, true);
+    assert_eq!(got, ["lock", "lock over an export", "U+FFFD"].map(want));
+}
+
+/// D343: the excluded set is the only one with an entry, and a broken link leaves it out, so no PGPatcher JSON is due.
+#[test]
+fn a_json_that_is_not_due_is_not_asked_about() {
+    const STEEL: &str = "textures/pbr/arm/steel";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::also_export::project(d.path());
+    let source = SlotSource::File("textures/pbr/arm/gone_f.png".into());
+    m.edit_docs("link", None, true, |_, s| {
+        s.set_slot(STEEL, 7, Some(r"textures\gone_f.dds"), Some(&source))
+    });
+    let root = saved(m);
+    std::fs::create_dir_all(d.path().join("out/PBRNIFPatcher/Mod.json")).unwrap();
+    let due = dry(&request(&root)).blocks;
+    assert!(
+        due.iter().any(|b| b.text.contains("Mod.json")),
+        "guard: {due:#?}"
+    );
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let group = format!("\n[[groups]]\nname = \"g\"\nexcluded = true\nsets = [{STEEL:?}]\n");
+    std::fs::write(&toml, text + &group).unwrap();
+    let said = dry(&request(&root));
+    assert_eq!(
+        (said.exit_code, &said.blocks[..]),
+        (0, &[][..]),
+        "{said:#?}"
+    );
+    let r = run(&request(&root));
+    assert_eq!(r.exit_code, 0, "{r:#?}");
+}
+
+/// D349: an Also folder `v` beside a source folder `v`, so that a failed `v/textures/...` of the PBR phase and a failed
+/// `textures/...` of the Vanilla phase have one job key. Each row names its own set.
+#[test]
+fn a_failed_file_has_the_set_of_its_own_phase() {
+    let d = tempfile::tempdir().unwrap();
+    let root = also(d.path());
+    let toml = root.join("sdc.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("{text}\n[export.names]\nvanilla = \"v\"\n")).unwrap();
+    for folder in ["textures/clutter", "v/textures/clutter"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("cup.png"), b"").unwrap();
+    }
+    let r = run(&request(&root));
+    let failed = r.files.iter().filter(|f| f.state == FileState::Failed);
+    assert!(failed.clone().count() >= 4, "{r:#?}");
+    for f in failed {
+        let below = |folder: &str| f.path.strip_prefix(d.path().join("out").join(folder)).ok();
+        let own = below("v").or_else(|| below("Mod PBR"));
+        let own = own.map(|p| p.with_extension("").to_string_lossy().replace('\\', "/"));
+        assert_eq!(f.set, own, "{f:?}");
+    }
+}
+
+const STEEL: &str = "textures/pbr/arm/steel";
+
+fn exclude_steel(root: &Path) {
+    let toml = root.join("sdc-project.toml");
+    let text = std::fs::read_to_string(&toml).unwrap();
+    let group = format!("\n[[groups]]\nname = \"g\"\nexcluded = true\nsets = [{STEEL:?}]\n");
+    std::fs::write(&toml, text + &group).unwrap();
+}
+
+/// D351: a run that writes and adopts no JSON file records none, so a hash that can't be recorded stops nothing: the
+/// entry is left out, or the JSON is someone else's and kept.
+#[test]
+fn no_record_is_asked_of_a_json_that_is_not_written() {
+    let mut got = vec![];
+    for case in ["left out, lock", "left out, U+FFFD", "kept, lock"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let mut req = request(&root);
+        let out = d.path().join(if case.ends_with("U+FFFD") {
+            "out\u{fffd}"
+        } else {
+            "out"
+        });
+        req.out = Some(out.clone());
+        let cup = out.join("textures/clutter/cup.dds");
+        if case.starts_with("kept") {
+            assert_eq!(run(&req).exit_code, 0);
+            std::fs::write(out.join("PBRNIFPatcher/Mod.json"), b"[]").unwrap();
+            std::fs::remove_file(&cup).unwrap();
+            let _ = std::fs::remove_file(root.join("_sdc/generated.lock"));
+        } else {
+            exclude_steel(&root);
+        }
+        if case.ends_with("lock") {
+            std::fs::create_dir_all(root.join("_sdc/generated.lock")).unwrap();
+        }
+        let before = disk(d.path());
+        let said = dry(&req);
+        assert_eq!(
+            disk(d.path()),
+            before,
+            "{case}: the dry run changed the disk"
+        );
+        let r = run(&req);
+        got.push((case, said.exit_code, r.exit_code, cup.is_file()));
+    }
+    let want = |(case, code)| (case, code, code, true);
+    let all = [
+        ("left out, lock", 0),
+        ("left out, U+FFFD", 0),
+        ("kept, lock", 1),
+    ];
+    assert_eq!(got, all.map(want));
+}
+
+/// D343: a link in the JSON's folder leads into the target mod. It counts only when the JSON is due, for the dry run and
+/// for the run alike.
+#[test]
+fn the_folder_of_a_json_that_is_not_due_is_not_guarded() {
+    let mut got = vec![];
+    for second in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = crate::also_export::project(d.path());
+        let source = SlotSource::File("textures/pbr/arm/gone_f.png".into());
+        m.edit_docs("link", None, true, |_, s| {
+            s.set_slot(STEEL, 7, Some(r"textures\gone_f.dds"), Some(&source))
+        });
+        let target = d.path().join("mods/target");
+        std::fs::create_dir_all(&target).unwrap();
+        m.set_target_mod(Some(target.clone())).unwrap();
+        let root = saved(m);
+        exclude_steel(&root);
+        if second {
+            let arm = root.join("textures/pbr/arm");
+            for tail in ["", "_n", "_rmaos"] {
+                let from = arm.join(format!("steel{tail}.png"));
+                std::fs::copy(from, arm.join(format!("brass{tail}.png"))).unwrap();
+            }
+        }
+        std::fs::create_dir_all(d.path().join("out")).unwrap();
+        dir_link(&d.path().join("out/PBRNIFPatcher"), &target);
+        let said = dry(&request(&root));
+        let r = run(&request(&root));
+        assert_eq!(
+            disk(&target).len(),
+            1,
+            "written into the target mod: {r:#?}"
+        );
+        got.push((second, said.exit_code, r.exit_code));
+    }
+    assert_eq!(got, [(false, 0, 0), (true, 2, 2)]);
+}
+
+/// The exit code a dry run promises is the run's, over each mix of: an earlier export (none, its JSON as Tessalith left
+/// it, or edited since), the one set with an entry excluded, its link broken, and a folder in the lock's place.
+#[test]
+fn a_dry_run_ends_as_the_run_does_in_every_small_project() {
+    let mut wrong = vec![];
+    for n in 0..24 {
+        let (earlier, excluded, broken, lock) = (n / 8, n & 4 != 0, n & 2 != 0, n & 1 != 0);
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let json = d.path().join("out/PBRNIFPatcher/Mod.json");
+        if earlier > 0 {
+            assert_eq!(run(&request(&root)).exit_code, 0);
+            if earlier == 2 {
+                std::fs::write(&json, b"[]").unwrap();
+            }
+        }
+        // Behind the earlier export, which the link would block.
+        if broken {
+            let mut m = support::opened_as_the_app(root.clone(), d.path().join("out"));
+            let source = SlotSource::File("textures/pbr/arm/gone_f.png".into());
+            m.edit_docs("link", None, true, |_, s| {
+                s.set_slot(STEEL, 7, Some(r"textures\gone_f.dds"), Some(&source))
+            });
+            saved(m);
+        }
+        if excluded {
+            exclude_steel(&root);
+        }
+        if lock {
+            let lock = root.join("_sdc/generated.lock");
+            let _ = std::fs::remove_file(&lock);
+            std::fs::create_dir_all(lock).unwrap();
+        }
+        let said = dry(&request(&root));
+        let r = run(&request(&root));
+        // Each of the four bites on its own, so that the mixes are not one project over again.
+        let why: String = said.blocks.iter().map(|b| b.text.as_str()).collect();
+        match n {
+            1 => assert!(why.contains("generated.lock"), "{said:#?}"),
+            2 => assert!(why.contains("slot 7"), "{said:#?}"),
+            5 => assert_eq!(r.exit_code, 0, "{r:#?}"),
+            16 => assert_eq!(r.exit_code, 1, "{r:#?}"),
+            _ => {}
+        }
+        if said.exit_code != r.exit_code {
+            let case = (earlier, excluded, broken, lock);
+            wrong.push((case, said.exit_code, r.exit_code, r.message));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}

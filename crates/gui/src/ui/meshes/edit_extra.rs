@@ -5,7 +5,7 @@ use crate::look::Combo036 as _;
 use crate::model::meshes::nif_edit::{heel_z_of, sdta_npc_z, sdta_with_npc_z, NifEdit, Selection};
 use crate::ui::number_input::{add_box, left_by_esc};
 use eframe::egui;
-use nif::edit::validate::{Target, HEEL_EARLIER_WINS, HEEL_NOT_ON_SHAPE};
+use nif::edit::validate::{heeled_shapes, is_heel, Target, HEEL_EARLIER_WINS, HEEL_NOT_ON_SHAPE};
 use nif::edit::{anchor_role, anchor_shape, merge_key, Anchor, Op, Outcome, Role};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES, EDITABLE, INV_DEFAULT};
 use nif::model::NifModel;
@@ -683,13 +683,6 @@ fn known_row(
     });
 }
 
-/// True for heel data: an extra named HH_OFFSET or SDTA (any case).
-fn is_heel(x: &Extra) -> bool {
-    x.name
-        .as_deref()
-        .is_some_and(|n| n.eq_ignore_ascii_case(b"HH_OFFSET") || n.eq_ignore_ascii_case(b"SDTA"))
-}
-
 /// The first extra of `kind` named `name` (any case) and its index in `have`.
 fn first_named<'a>(have: &[&'a Extra], kind: &str, name: &[u8]) -> Option<(usize, &'a Extra)> {
     have.iter().enumerate().find_map(|(i, x)| {
@@ -793,14 +786,9 @@ fn heel_row(
     if sdta.is_none() {
         ui.checkbox(&mut st.sdta, "Also write SDTA (OStim and others read it)");
     }
-    // Only shapes the root reaches count, in block order (the controller ruling; see `validate`).
-    let earlier = e
-        .model
-        .shapes
-        .iter()
-        .take_while(|s| s.block != shape)
-        .filter(|s| e.model.index3d.contains_key(&s.block))
-        .any(|s| e.model.extras_of(&s.net).into_iter().any(is_heel));
+    let earlier = heeled_shapes(&e.model)
+        .next()
+        .is_some_and(|(s, _)| s < shape);
     // A shape with heel data of its own already shows this under that row (validate).
     if earlier && !have.iter().any(|x| is_heel(x)) {
         ui.colored_label(ui.visuals().warn_fg_color, HEEL_EARLIER_WINS);

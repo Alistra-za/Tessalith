@@ -1038,7 +1038,7 @@ pub struct ChannelSpec {
 pub struct MipSpec {
     pub levels: MipLevels,
     pub filter: MipFilter,
-    /// Edge handling of the mip filter taps: read by tent, Mitchell and Kaiser, and by the tent that ranks the coverage fit (`coverage_rank = tent`, even under box RGB).
+    /// Edge handling: read by tent, Mitchell and Kaiser, by the tent that ranks the coverage fit (`coverage_rank = tent`), and by every enlargement in ordinary resizing and in helper fills, whatever the filter. Sources that a pack or a derived map brings to a common size clamp, and a cubemap has its own face resampling and mip levels.
     #[serde(default, skip_serializing_if = "MipEdge::is_wrap")]
     pub edge: MipEdge,
     /// Ignored since 3.5 (Note NQ9): Kaiser levels and resizes are always clamped to each texel's source footprint,
