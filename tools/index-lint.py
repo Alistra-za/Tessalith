@@ -8,6 +8,8 @@
 
 Shortcuts: `shortcut:` (or the older `ponytail:`) in a comment of a tracked file (not .md or .tsv). A row's key is made
 from the file and the comment's whole text, so moving a comment keeps its row and rewording it asks for a new one.
+Not seen: a marker on its own line in a block comment without a leading `*`; and that a backlog row kept its number,
+which the reviewer checks.
 Backlog: each row of .claude/backlog.md starts with `bug-<number>`, the numbers falling from the newest row down.
 """
 import argparse
@@ -22,7 +24,7 @@ import tokenize
 INDEX, BACKLOG = ".claude/shortcut.md", ".claude/backlog.md"
 SKIP = re.compile(r"\.(md|tsv)$|^tools/index-lint\.py$")
 MARK = r"(?<![`'\"\w])(?:shortcut|ponytail):\s*"
-START = re.compile(r"(?:(?<![\w:/#\"'`$&])(//[/!]?|#|/\*+!?|<!--)|^\s*(\*)\s)(.*?)" + MARK + r"(.*)")
+START = re.compile(r"(?:(?<![\w:/#\"'`$&])(//[/!]?|#|/\*+!?|<!--)((?:(?!\*/).)*?)|^\s*(\*)\s+)" + MARK + r"(.*)")
 HEAD = "| Key | File | Limit | Why that is fine for now | Upgrade when |"
 RULE = "|---|---|---|---|---|"
 
@@ -78,7 +80,7 @@ def comments(root):
     """({key: (file, line, text)}, the failures) of every shortcut comment."""
     got = subprocess.run(["git", "-C", str(root), "grep", "-lE", "(shortcut|ponytail):"], capture_output=True, text=True, encoding="utf-8")
     names = [n for n in got.stdout.split("\n") if n and not SKIP.search(n)]
-    if got.returncode != 0 or not names:
+    if got.returncode != 0 or got.stderr.strip() or not names:
         raise Unreadable(f"git grep found no shortcut comment (exit {got.returncode}): {got.stderr.strip()}")
     out, fails = {}, []
     for name in names:
@@ -87,6 +89,8 @@ def comments(root):
             if key in out:
                 fails.append(f"{name}:{line}: the same shortcut text as line {out[key][1]}; say what differs")
             out.setdefault(key, (name, line, text))
+    if not out:
+        raise Unreadable("no shortcut comment in the files git grep named")
     return out, fails
 
 
@@ -98,7 +102,7 @@ def index_rows(text):
     out, fails = {}, []
     for line in filter(str.strip, body.split("\n")):
         cells = [c.strip() for c in line.strip().split("|")]
-        if len(cells) != 7 or cells[0] or cells[6] or not re.fullmatch("[0-9a-f]{8}", cells[1]):
+        if "\\|" in line or len(cells) != 7 or cells[0] or cells[6] or not re.fullmatch("[0-9a-f]{8}", cells[1]):
             fails.append(f"{INDEX}: not a row of five cells (no | in the text): {line[:80]}")
         elif cells[1] in out:
             fails.append(f"{INDEX}: {cells[1]} has two rows")
@@ -111,13 +115,13 @@ def backlog_fails(text):
     """(the number of rows, the failures)."""
     last, highest, count, fails, table = None, 0, 0, [], False
     for n, line in enumerate(text.split("\n"), 1):
-        if not line.lstrip().startswith("|"):
-            continue
         if not table:
             table = line.replace(" ", "").startswith("|---")
             continue
+        if not line.strip():
+            continue
         count += 1
-        m = re.match(r"\| bug-([1-9]\d*) \|", line)
+        m = re.match(r"\| bug-([1-9][0-9]*) \|", line)
         if not m:
             fails.append(f"{BACKLOG}:{n}: row without a bug-<number>: {line[:80]}")
         elif last is not None and int(m[1]) >= last:
@@ -158,11 +162,13 @@ def self_test():
     assert texts("a.rs", "// `shortcut: no`\nlet s = \"shortcut: no\";\n") == []
     assert texts("a.py", '"""\n# shortcut: no\n"""\nx = 1  # shortcut: yes\n') == ["yes"]
     assert texts("a.rs", "// shortcut: one\n// shortcut: two\n") == ["one", "two"]
+    assert texts("a.rs", "let y = x\n    * 2; // shortcut: one\nf(y);\n") == ["one"]
+    assert texts("a.rs", "/* a */ // shortcut: one\nf(y);\n") == ["one"]
     page = lambda *rows: "top\n" + HEAD + "\n" + RULE + "\n" + "".join(r + "\n" for r in rows)
     row = "| 0123abcd | f | a | b | c |"
     assert index_rows(page(row)) == ("top\n", {"0123abcd": ["0123abcd", "f", "a", "b", "c"]}, [])
     assert index_rows(page("|  0123abcd | f | a | b | c |"))[2] == []
-    for broken in ([row, row], ["| 0123abcd | f | a|x | b | c |"], ["| 0123abcd | f | a | b |"], ["0123abcd"]):
+    for broken in ([row, row], ["| 0123abcd | f | a|x | b | c |"], ["| 0123abcd | f \\| a | b | c |"], ["| 0123abcd | f | a | b |"], ["0123abcd"]):
         assert index_rows(page(*broken))[2], broken
     for text in (page(row).replace("when", "if"), page(row) + page(row)):
         try:
@@ -172,7 +178,7 @@ def self_test():
         raise AssertionError(text)
     backlog = lambda following, *rows: f"- Next number: bug-{following}\n| Nr | a |\n|---|---|\n" + "".join(f"{r}\n" for r in rows)
     assert backlog_fails(backlog(4, "| bug-3 | x |", "| bug-1 | y |")) == (2, [])
-    for text in (backlog(4, "|unkeyed|", "| bug-1 | y |"), backlog(4, "| bug-1 | x |", "| bug-3 | y |"),
+    for text in (backlog(4, "|unkeyed|", "| bug-1 | y |"), backlog(4, "bug-3 | x |", "| bug-1 | y |"), backlog(4, "| bug-1 | x |", "| bug-3 | y |"),
                  backlog(4, "| bug-3 | x |", "| bug-3 | y |"), backlog(4, "| bug-03 | x |"), backlog(3, "| bug-3 | x |")):
         assert backlog_fails(text)[1], text
     try:
