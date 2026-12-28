@@ -267,7 +267,7 @@ fn is_sha256(s: &str) -> bool {
 
 /// Whether `file` is a name Pack could write for the pack `name`: a slot archive or plugin for any k, compared ASCII
 /// case-insensitively (Note IK2).
-pub(crate) fn owned(name: &str, file: &str) -> bool {
+pub fn owned(name: &str, file: &str) -> bool {
     let f = file.as_bytes();
     let n = name.as_bytes();
     if f.len() < n.len() || !f[..n.len()].eq_ignore_ascii_case(n) {

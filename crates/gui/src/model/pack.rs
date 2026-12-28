@@ -116,8 +116,8 @@ fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
     let Ok(listed) = serde_json::from_slice::<Record>(&bytes) else {
         return Ok(Vec::new());
     };
-    let plain = |l: &Listed| Path::new(&l.file).file_name() == Some(l.file.as_ref());
-    if !listed.files.iter().all(plain) {
+    // A name Pack can't have written for this pack, a path included: `pack` refuses the whole record.
+    if !listed.files.iter().all(|l| vfs::pack::owned(name, &l.file)) {
         return Ok(Vec::new());
     }
     let mut found = Vec::new();

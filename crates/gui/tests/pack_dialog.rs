@@ -718,6 +718,23 @@ fn the_question_builds_only_the_rows_in_view() {
     );
 }
 
+/// A record copied from another pack lists archives Pack can't have written under this name: `vfs` refuses it, so
+/// there is nothing to ask.
+#[test]
+fn a_record_that_lists_another_packs_archive_is_refused_without_a_question() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    add(&dest, "Other - Textures.bsa", b"another pack's");
+    add(
+        &dest,
+        r"_sdc\pack-x.json",
+        br#"{"version":1,"name":"X","files":[{"file":"Other - Textures.bsa","accepted":[],"pending_removal":false}]}"#,
+    );
+    let why = refused(&mut ready(&input, &dest));
+    assert!(why.contains("is not a name Pack writes"), "{why}");
+}
+
 /// A cancel that comes before the question lands ends the job; no question comes up after it.
 #[test]
 fn a_cancel_before_the_question_ends_the_pack() {
