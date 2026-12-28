@@ -600,6 +600,9 @@ pub struct ExportModel {
     pub(crate) index: HashMap<(bool, String), usize>,
     /// Rows were removed since `index` was built: rebuild it at the next lookup (audit item 6).
     pub(crate) index_stale: bool,
+    /// By `(also, path with / separators)`, the job keys of the rows made for that file: a packed source's skip names
+    /// the path, not the job of its row.
+    pub(super) by_path: HashMap<(bool, String), Vec<String>>,
     /// Note HF9: job keys (lower case) of textures outside this run. The plan still discovers them, but they get no
     /// row: the engine's `write_only` never runs them, so a row would end as "not run".
     pub(crate) outside_run: std::collections::HashSet<String>,
@@ -655,6 +658,12 @@ fn same_path(a: &str, b: &str) -> bool {
         && a.bytes()
             .zip(b.bytes())
             .all(|(x, y)| x == y || (sep(x) && sep(y)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The times `reindex` ran on this thread.
+    static REINDEXES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl ExportModel {
@@ -913,22 +922,42 @@ impl ExportModel {
 
     /// Drop the queued rows of `path` (a raw map packed into a recipe).
     fn drop_queued(&mut self, also: bool, path: &str) {
-        let before = self.rows.len();
-        self.rows.retain(|r| {
-            !(r.also == also && r.state == RowState::Queued && same_path(&r.path, path))
-        });
-        self.index_stale |= self.rows.len() != before;
+        let Some(keys) = self.by_path.remove(&(also, path.replace('\\', "/"))) else {
+            return;
+        };
+        self.fresh_index();
+        for key in keys {
+            let at = (also, key);
+            let Some(&i) = self.index.get(&at) else {
+                continue;
+            };
+            let r = &self.rows[i];
+            if r.state != RowState::Queued || !same_path(&r.path, path) {
+                continue;
+            }
+            self.rows.remove(i);
+            self.index.remove(&at);
+            for later in self.index.values_mut().filter(|later| **later > i) {
+                *later -= 1;
+            }
+        }
+    }
+
+    fn fresh_index(&mut self) {
+        if std::mem::take(&mut self.index_stale) {
+            self.reindex();
+        }
     }
 
     fn row(&mut self, ev: &EngineEvent) -> Option<&mut Row> {
-        if self.index_stale {
-            self.reindex();
-            self.index_stale = false;
-        }
+        self.fresh_index();
         let key = (self.is_also(ev), ev.job.clone()?);
         let i = match self.index.get(&key) {
             Some(&i) => i,
             None => {
+                let path = ev.path.as_deref().unwrap_or_default().replace('\\', "/");
+                let of_path = self.by_path.entry((key.0, path)).or_default();
+                of_path.push(key.1.clone());
                 self.index.insert(key.clone(), self.rows.len());
                 self.rows.push(Row {
                     also: key.0,
@@ -944,6 +973,8 @@ impl ExportModel {
     }
 
     fn reindex(&mut self) {
+        #[cfg(test)]
+        REINDEXES.with(|n| n.set(n.get() + 1));
         self.index = self
             .rows
             .iter()
@@ -1562,6 +1593,49 @@ mod tests {
         m.drop_unstarted();
         let left: Vec<&str> = m.rows.iter().map(|r| r.job_key.as_str()).collect();
         assert_eq!(left, ["g/b"]);
+    }
+
+    /// Each raw map of a packed file drops the row its discovery made, on the window's thread: the index of the rows
+    /// is not built anew for any of them.
+    #[test]
+    fn a_packed_source_rebuilds_no_row_index() {
+        for n in [100, 200] {
+            let mut m = ExportModel::default();
+            let of = |key: String, path: String, kind| {
+                let mut e = event(0, &key, kind);
+                e.path = Some(path);
+                e
+            };
+            let found = || EventKind::FileDiscovered {
+                output: "o.dds".into(),
+            };
+            for i in 0..n {
+                m.on_event(of(format!("r{i}.dds"), format!("in/r{i}.png"), found()));
+                m.on_event(of(format!("o{i}.dds"), format!("in/o{i}.png"), found()));
+            }
+            let before = REINDEXES.with(std::cell::Cell::get);
+            for i in 0..n {
+                let packed = EventKind::FileSkipped {
+                    kind: SkipKind::PackedSource,
+                    code: None,
+                    reason: String::new(),
+                    not_written: None,
+                };
+                // The engine names the packed output's job and the source's path, in the system's separators.
+                m.on_event(of(format!("o{i}.dds"), format!("in\\r{i}.png"), packed));
+                m.on_event(of(
+                    format!("o{i}.dds"),
+                    format!("in/o{i}.png"),
+                    EventKind::FileStarted,
+                ));
+            }
+            assert_eq!(REINDEXES.with(std::cell::Cell::get) - before, 0, "{n}");
+            let rows: Vec<&str> = m.rows.iter().map(|r| r.job_key.as_str()).collect();
+            let want: Vec<String> = (0..n).map(|i| format!("o{i}.dds")).collect();
+            assert_eq!(rows, want);
+            let running = |r: &Row| r.state == RowState::Running;
+            assert!(m.rows.iter().all(running));
+        }
     }
 
     fn event(seq: u64, key: &str, kind: EventKind) -> EngineEvent {
