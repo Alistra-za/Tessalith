@@ -309,19 +309,24 @@ fn number_value(
         }
         return;
     };
-    // A stored value outside the range stays until the user edits it (typed values always clamp, egui
-    // `clamp_value_to_range`).
+    // A stored value outside the range stays until the user edits it: no egui range, which would clamp it when the box
+    // is only visited.
     let speed = drag_speed(&r, x);
-    let mut d = egui::DragValue::new(&mut x)
-        .speed(speed)
-        .clamp_existing_to_range(false);
-    if let Some(r) = r.clone() {
-        d = d.range(r);
-    }
-    if super::name_input(ui.add(d), &label_of(f.key)).changed() {
-        // An AccessKit SetValue skips egui's clamp (`clamp_existing_to_range(false)`), so clamp what is written.
+    let was = x;
+    let (b, typed) = super::number_input::add_box(
+        ui,
+        egui::DragValue::new(&mut x)
+            .speed(speed)
+            .custom_formatter(super::number_input::exact_text::<f64>)
+            .custom_parser(super::number_input::parse_number)
+            .update_while_editing(false),
+    );
+    super::name_input(b, &label_of(f.key));
+    if typed {
         let x = r.map_or(x, |r| x.clamp(*r.start(), *r.end()));
-        acts.push(Act::Value(f.key, Some(json!(x))));
+        if x != was {
+            acts.push(Act::Value(f.key, Some(json!(x))));
+        }
     }
 }
 

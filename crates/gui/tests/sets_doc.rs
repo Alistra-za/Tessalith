@@ -1655,3 +1655,20 @@ fn a_rename_keeps_the_rest_of_a_slot_link() {
         s.text()
     );
 }
+
+/// `sdc-project.toml` keeps its Windows line ends through a Save, and the next one sees no change.
+#[test]
+fn a_save_keeps_windows_line_ends() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("sdc-project.toml");
+    std::fs::write(&path, "# mine\r\n[project]\r\ntarget_mod = \"a\"\r\n").unwrap();
+    let mut s = SetsDoc::open(d.path());
+    for target in ["b", "c"] {
+        s.set_target_mod(Some(std::path::Path::new(target)));
+        assert_eq!(s.save(false), Ok(()), "{target}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("# mine\r\n[project]\r\ntarget_mod = \"{target}\"\r\n")
+        );
+    }
+}

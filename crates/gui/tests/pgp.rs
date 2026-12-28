@@ -757,7 +757,7 @@ fn colours_convert_and_emissive_gets_alpha_one() {
     let v = written(&entry(
         &[
             ("emissive", json!(true)),
-            ("emissive_color", json!([255, 128, 0])),
+            ("emissive_color", json!([1.0, 0.502, 0.0])),
             ("emissive_scale", json!(2.0)),
         ],
         "x",
@@ -1478,31 +1478,32 @@ fn enabling_fuzz_writes_its_defaults_and_an_explicit_value_is_kept() {
     );
 }
 
-/// AG133: a float colour is written as stored; an old 0-255 colour is written exactly as before (value/255, 4 places).
+/// AG133, Note SS1: a colour is written as stored, and one typed as whole numbers is that colour, not value/255. Catches a
+/// kept 0-255 reading, which makes `[1, 1, 1]` almost black.
 #[test]
-fn colours_write_floats_as_stored_and_old_integers_as_before() {
+fn a_colour_typed_as_whole_numbers_is_written_as_the_same_floats() {
+    use sdc_gui::model::cs_pbr::pgp_to_cs;
     use sdc_gui::pgp::settings::rgb_of;
-    let v = written(&entry(
-        &[
-            ("emissive", json!(true)),
-            ("emissive_color", json!([0.08, 1.25, 0.0])),
-        ],
-        "x",
-    ));
+    let with = |c: serde_json::Value| {
+        written(&entry(
+            &[("emissive", json!(true)), ("emissive_color", c)],
+            "x",
+        ))
+    };
+    let v = with(json!([0.08, 1.25, 0.0]));
     assert_eq!(v["emissive_color"], json!([0.08, 1.25, 0.0, 1.0]));
-    let v = written(&entry(
-        &[
-            ("emissive", json!(true)),
-            ("emissive_color", json!([20, 255, 0])),
-        ],
-        "x",
-    ));
-    assert_eq!(v["emissive_color"], json!([0.0784, 1.0, 0.0, 1.0]));
-    // Read for the card: the old form is value/255 with no loss.
-    assert_eq!(rgb_of(&json!([20, 255, 0])), Some([20.0 / 255.0, 1.0, 0.0]));
-    assert_eq!(rgb_of(&json!([1.0, 0.5, 0.25])), Some([1.0, 0.5, 0.25]));
+    assert_eq!(
+        with(json!([1, 1, 1])).to_string(),
+        with(json!([1.0, 1.0, 1.0])).to_string()
+    );
+    let v = with(json!([255, 128, 0]));
+    assert_eq!(v["emissive_color"], json!([10.0, 10.0, 0.0, 1.0]));
+    assert_eq!(rgb_of(&json!([1, 1, 1])), Some([1.0; 3]));
+    assert_eq!(
+        pgp_to_cs("subsurface_color", Some(&json!([1, 0, 1]))),
+        Some(("subsurfaceColor", Some(json!([1.0, 0.0, 1.0]))))
+    );
 }
-
 /// Trace-debug #59: a set's match typed as its derived path stays derived (no key), on the card as in the JSON editor.
 #[test]
 fn set_match_of_derived_stays_derived() {

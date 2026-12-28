@@ -1694,7 +1694,17 @@ fn a_borrower_of_a_refused_normal_is_not_asked_about() {
     assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
     let summary = m.export.summary.as_ref().expect("one press exports");
     assert_eq!(summary.failed, 1, "{said:#?}");
-    assert!(m.export.rows.iter().any(|r| r.state.is_failed()));
+    let failed: Vec<_> = m
+        .export
+        .rows
+        .iter()
+        .filter(|r| r.state.is_failed())
+        .collect();
+    assert!(
+        format!("{:?}", failed[0].state).contains("would overwrite the source"),
+        "{:?}",
+        failed[0].state
+    );
     assert!(rmaos.output.is_file(), "{said:#?}");
 }
 
@@ -1733,6 +1743,26 @@ fn a_layout_change_that_moves_no_output_path_is_asked_about() {
     let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
     assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
     assert!(m.export.summary.is_some(), "{said:#?}");
+    // The scope lives on in the keys of the new output root. The records stay under the old one, so the run lists the
+    // set's own files as unrecorded, as it does when the layout changed before Review opened.
+    let own = ["a.dds", "a_n.dds", "a_rmaos.dds"].map(|n| format!("textures/pbr/g/{n}"));
+    let rows = m.export.rows.iter().map(|r| r.job_key.as_str());
+    let mut ran: Vec<&str> = rows.filter(|k| k.starts_with("textures/")).collect();
+    ran.sort_unstable();
+    assert_eq!(ran, own, "{said:#?}");
+    let listed = m.export.not_written.iter().map(|r| &r.entry.path);
+    let mut listed: Vec<String> = listed
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    assert!(
+        listed
+            .iter()
+            .zip(&own)
+            .all(|(l, o)| l.ends_with(o.as_str())),
+        "{listed:?}"
+    );
 }
 
 fn link_folder(link: &std::path::Path, target: &std::path::Path) {

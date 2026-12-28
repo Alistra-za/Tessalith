@@ -5099,6 +5099,11 @@ impl Engine {
         let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
         // Not run on a partial, as above.
         if scope.is_none() {
+            if let Some((all, _)) = &mut unrefused {
+                for (i, other) in pack::plan::key_clashes(req, all, writes) {
+                    pack::plan::refuse_key(&mut all[i], &other, &mut Default::default());
+                }
+            }
             for (i, other) in pack::plan::key_clashes(req, &jobs, writes) {
                 let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
                 packed.failed_recipes.extend(r);
@@ -5291,11 +5296,6 @@ impl Engine {
             baking
         };
         if let Some((all, _)) = &mut unrefused {
-            if scope.is_none() {
-                for (i, other) in pack::plan::key_clashes(req, all, writes) {
-                    pack::plan::refuse_key(&mut all[i], &other, &mut Default::default());
-                }
-            }
             for j in all.iter_mut() {
                 j.shader = picks.get(&j.set_key).cloned();
             }

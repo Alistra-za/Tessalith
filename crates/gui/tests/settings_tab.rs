@@ -22,6 +22,9 @@ fn harness_sized(m: AppModel, size: egui::Vec2) -> H {
         .with_size(size)
         .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
     h.run();
+    // The export folder's answer repaints whenever it lands, which would add steps to a later `run()`.
+    h.state().folder_looks.borrow_mut().settle();
+    h.run();
     h
 }
 
@@ -33,6 +36,8 @@ fn harness(m: AppModel, width: f32) -> H {
 fn open_from_header(h: &mut H) {
     h.get_by_role_and_label(Role::Button, "Settings…").click();
     h.run();
+    // The tab's first look at its export folder repaints when it lands: take it before a later `run()`.
+    h.state().folder_looks.borrow_mut().settle();
     h.run();
 }
 
@@ -409,11 +414,15 @@ fn the_export_folder_buttons_choose_and_open() {
 
     std::fs::create_dir_all(&out).unwrap();
     h.run();
+    h.state().folder_looks.borrow_mut().settle();
+    h.run();
     h.get_by_label(&format!("Export folder: {}", out.display()));
     let open = h.get_by_role_and_label(Role::Button, "Settings: Open export folder");
     assert!(!open.accesskit_node().is_disabled());
     open.click();
     h.run();
+    h.state().folder_looks.borrow_mut().settle();
+    h.state_mut().poll();
     assert_eq!(h.state_mut().take_shell(), vec![ShellRequest::Open(out)]);
 }
 

@@ -80,17 +80,22 @@ fn field_row(
     match (f.kind, cur) {
         (Kind::Num { default, lo, hi }, Some(c)) => {
             let mut x = c.as_f64().unwrap_or(default);
-            let r = ui
-                .add(
-                    egui::DragValue::new(&mut x)
-                        .range(lo..=hi)
-                        .clamp_existing_to_range(false) // shortcut: Note FO3, an AccessKit SetValue skips the range; clamp what is written if that matters
-                        .speed(0.01)
-                        .max_decimals(4),
-                )
-                .labelled_by(label.id);
-            if r.changed() && c.as_f64() != Some(x) {
-                edits.push((f.key, Some(json!(x))));
+            // No egui range: it would clamp a stored value the box was only visited over (Note FO3).
+            let (r, typed) = super::number_input::add_box(
+                ui,
+                egui::DragValue::new(&mut x)
+                    .speed(0.01)
+                    .max_decimals(4)
+                    .custom_formatter(super::number_input::exact_text::<f64>)
+                    .custom_parser(super::number_input::parse_number)
+                    .update_while_editing(false),
+            );
+            r.labelled_by(label.id);
+            if typed {
+                let x = x.clamp(lo, hi);
+                if c.as_f64() != Some(x) {
+                    edits.push((f.key, Some(json!(x))));
+                }
             }
         }
         (Kind::Flag { default }, Some(c)) => {

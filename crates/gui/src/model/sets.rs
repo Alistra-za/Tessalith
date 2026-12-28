@@ -4420,75 +4420,29 @@ impl AppModel {
     }
 
     /// `own_slot_numbers` after a failed plan: `line_wait` lets a Clear through then, and the sets of the last plan can be
-    /// older than the documents.
+    /// older than the documents. The files of that plan are grouped again, as the documents now name and place them.
     // shortcut: a file whose type changed since that plan counts with its old slot; upgrade if a plan that fails after a
     // type change turns up.
     fn owns_by_documents(&self, v: &SetView, n: u8) -> bool {
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return false;
+        let Ok(now) = self.regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[]) else {
+            return self.own_slot_numbers(v).contains(&n);
         };
-        let (now, entries) = (membership_edits(Some(doc)), doc.entries());
-        // The edit that decides a file's set is the last one that names it.
-        let said = |edits: &[SetEdit], k: &str| {
-            let names = |e: &&SetEdit| match e {
-                SetEdit::Move { file, .. } | SetEdit::Remove { file } | SetEdit::NoSet { file } => {
-                    path_key_matches(file, k)
-                }
-                _ => false,
-            };
-            edits.iter().rfind(names).cloned()
-        };
-        let entry = entry_of(&entries, &v.id);
-        let own_name = entry.and_then(|e| e.renamed_from.as_ref()).unwrap_or(&v.id);
-        // The names the files are read as now. An `[inputs]` edit moves a file to another set with no membership edit.
-        let named = DefaultOutputs::new(self);
-        let read = |i: &TextureItem| {
-            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
-            file.map_or_else(
-                || i.key.clone(),
-                |f| f.rel.to_string_lossy().replace('\\', "/"),
-            )
-        };
-        let automatic = |i: &TextureItem| {
-            let read = read(i);
-            let bare = super::input_name::no_ext(&read);
-            let stem = bare.rsplit('/').next().unwrap_or(bare);
-            let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
-            same_id(&bare[..bare.len() - tail.len()], own_name)
-        };
-        // The whole game path of the name now, against the landed one: a shorter name can end a longer one.
-        let same_name = |i: &TextureItem| {
-            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
-            let (Some(job), Some(f)) = (i.job.as_ref(), file) else {
-                return true;
-            };
-            let unaliased = f.game_path.is_empty();
-            let at = unaliased.then(|| engine::discover::game_path(&f.path, &f.rel));
-            let at = at.as_deref().unwrap_or(&f.game_path);
-            super::rename::lower(at) == super::rename::lower(&job.game_path)
-        };
-        let in_set = |i: &TextureItem| {
-            let said_now = said(&now, &i.key);
-            let as_landed = said_now == said(&self.landed_membership, &i.key)
-                && (said_now.is_some() || same_name(i));
-            match said_now {
-                _ if as_landed => v.members.contains(&i.key),
-                Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
-                Some(_) => false,
-                None => automatic(i),
-            }
-        };
+        let set = now.sets.iter().find(|(id, _)| same_id(id, &v.id));
+        let grouped: HashSet<&str> = set
+            .into_iter()
+            .flat_map(|(_, s)| s.members.iter().map(|&i| now.files[i].as_str()))
+            .collect();
         (self.items.iter())
             .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
             .any(|i| {
+                // A packed output is in no grouping (a kept DDS has no slot).
                 if i.kind == ItemKind::Packed {
                     v.members.contains(&i.key)
                 } else {
-                    in_set(i)
+                    grouped.contains(i.key.as_str())
                 }
             })
     }
-
     /// The set that set `id`'s own share line for slot `n` names.
     fn borrow_line(&self, id: &str, n: u8) -> Option<String> {
         entry_of(&self.sets_doc.as_ref()?.entries(), id)?
@@ -5832,11 +5786,7 @@ impl AppModel {
 
     /// The refusal of a set edit that finds `sets_editable()` false.
     pub(super) fn sets_refusal(&self) -> String {
-        if self.project_editable() {
-            return self.renaming().unwrap_or_default().into();
-        }
-        self.toml_read_only_reason()
-            .unwrap_or_else(|| READ_ONLY.into())
+        self.sets_read_only_reason().unwrap_or_default()
     }
 
     /// Choose set `set`'s shader, or with `None` go back to Auto (M6 spec §7). Plans again.
@@ -6475,6 +6425,44 @@ impl AppModel {
             self.replan_if_unsettled();
         }
         Ok(())
+    }
+
+    /// Q116: the × of a key Tessalith does not know.
+    pub fn remove_unknown_key(&mut self, set: &str, key: &str) {
+        if !self.sets_editable() {
+            return;
+        }
+        let doc = self.sets_doc.as_ref();
+        if !doc.is_some_and(|d| d.can_remove_unknown(set, key)) {
+            let why = format!(
+                "{key} was not removed: the name stands more than once in sdc-project.toml. Remove it there by hand."
+            );
+            self.messages
+                .notify(super::messages::Severity::Warning, why);
+            return;
+        }
+        let (set, k) = (set.to_string(), key.to_string());
+        self.edit_docs(&format!("Change {key}"), None, replans(key), move |_, d| {
+            d.remove_unknown(&set, &k)
+        });
+    }
+
+    /// The card a set is by now, from the id and files it had: the one card that holds its files, whatever its id (a swap
+    /// gives an id to another set); with no such card, the card with the id. Never by key, which a plan can give another.
+    pub fn set_again(&self, id: &str, files: &[String]) -> Option<super::SetTarget> {
+        let views = views(self);
+        // A packed output is no file: its key follows its sources' names, so after a swap another set's pack has it.
+        let mut holding = views.iter().filter(|v| {
+            let packed = |f: &str| self.item(f).is_some_and(|i| i.kind == ItemKind::Packed);
+            let mut sources = files.iter().filter(|f| !packed(f));
+            sources.any(|f| v.members.contains(f))
+        });
+        let only = match (holding.next(), holding.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        };
+        only.or_else(|| views.iter().find(|v| same_id(&v.id, id)))
+            .map(super::SetTarget::view)
     }
 
     /// A JSON value of set `set`. Material values do not plan; match fields do (P7). A game slot's command goes by the

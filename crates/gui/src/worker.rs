@@ -485,8 +485,8 @@ pub fn spawn_plan(
                 .plan_and_keep(req, &rep, &cancel)
                 .map(|plan| PlanView {
                     planned: crate::model::old_names::planned(&plan),
-                    recipes,
                     print: Some(Arc::new(engine::print::PlanPrint::of(&plan))),
+                    recipes,
                     ..PlanView::build(&plan, &events.take(), &session, &root)
                 })
                 .map_err(PlanFailure::from)

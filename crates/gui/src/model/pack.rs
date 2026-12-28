@@ -6,6 +6,7 @@ use super::picker::{PickerPurpose, PickerSpec};
 use super::shell::{ExportFolderState, ShellRequest};
 use super::{AppModel, Dialog};
 use eframe::egui;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,7 +74,7 @@ impl From<PackError> for PackFailure {
 
 /// An archive an earlier Pack wrote at the destination, as the worker found it: what the question shows and what
 /// Replace approves.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Packed {
     /// The question's line, made once: the name, the size and the date.
     pub row: String,
@@ -86,41 +87,23 @@ pub struct Packed {
 /// shortcut: `pack` reads the record again, so archives another window packs between the two looks are not asked
 /// about; upgrade when `vfs::pack` takes a question, as Create does.
 fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
-    #[derive(serde::Deserialize)]
-    struct Record {
-        files: Vec<Listed>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Listed {
-        file: String,
-    }
     let failed = |p: &Path, e: std::io::Error| Err(format!("{}: {e}", p.display()));
     let sdc = dest.join("_sdc");
-    let record = sdc.join(format!("pack-{}.json", name.to_ascii_lowercase()));
-    // `pack` refuses a link at either, and below a record it cannot use, with its reason. Nothing is read through a link
-    // (Note IK5).
-    for p in [&sdc, &record] {
-        match engine::publish::link_at(p) {
-            Ok(false) => {}
-            Ok(true) => return Ok(Vec::new()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return failed(p, e),
-        }
-    }
-    let bytes = match std::fs::read(&record) {
-        Ok(b) => b,
+    // Nothing is read through a link (Note IK5): `pack` refuses one here with its reason.
+    match engine::publish::link_at(&sdc) {
+        Ok(false) => {}
+        Ok(true) => return Ok(Vec::new()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return failed(&record, e),
-    };
-    let Ok(listed) = serde_json::from_slice::<Record>(&bytes) else {
-        return Ok(Vec::new());
-    };
-    let plain = |l: &Listed| Path::new(&l.file).file_name() == Some(l.file.as_ref());
-    if !listed.files.iter().all(plain) {
-        return Ok(Vec::new());
+        Err(e) => return failed(&sdc, e),
     }
+    // A record `pack` will refuse is no missing record: there is nothing to approve, and nothing to pack.
+    let listed = match vfs::pack::recorded_files(dest, name) {
+        Ok(Some(files)) => files,
+        Ok(None) => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Pack will refuse: {e}")),
+    };
     let mut found = Vec::new();
-    for Listed { file } in listed.files {
+    for file in listed {
         if !file.to_ascii_lowercase().ends_with(".bsa") {
             continue;
         }
@@ -249,7 +232,15 @@ impl AppModel {
         if !matches!(self.pack.state, PackState::Editing) {
             return;
         }
-        let input = self.export_folder_state().folder.unwrap_or_default();
+        // The button waited for the folder's answer (Note ST1); only a known non-folder is left out. Pack's own job
+        // looks at the folder again.
+        let input = self
+            .export_folder_chosen()
+            .filter(|p| {
+                let known = self.folder_looks.borrow_mut().last(p);
+                known.is_none_or(|kind| kind.is_some_and(|k| k.is_dir()))
+            })
+            .unwrap_or_default();
         self.pack.draft = PackDraft {
             name: default_name(&input),
             dest: packed_beside(&input),
@@ -371,9 +362,9 @@ impl AppModel {
         };
         // Note RQ2: at both defaults, the archives there are of this folder.
         let own = d.name == default_name(&d.input) && d.dest == packed_beside(&d.input);
-        let approved = match std::mem::take(&mut self.pack.state) {
-            PackState::Asking(rows) => rows,
-            _ => Vec::new(),
+        let approved: HashSet<Packed> = match std::mem::take(&mut self.pack.state) {
+            PackState::Asking(rows) => rows.into_iter().collect(),
+            _ => HashSet::new(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.pack.cancel = cancel.clone();
@@ -540,9 +531,10 @@ impl AppModel {
                 }
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
-                    // shortcut: the thread may still be unwinding, so it is not joined here; a close right after
-                    // can end the process before it finishes. Upgrade if a worker panic is ever seen in the field.
-                    p.worker = None;
+                    // Its sender is gone, so the thread is at its end.
+                    if let Some(h) = p.worker.take() {
+                        let _ = h.join();
+                    }
                     let stopped = PackFailure {
                         message: "the pack stopped".into(),
                         loose: Vec::new(),

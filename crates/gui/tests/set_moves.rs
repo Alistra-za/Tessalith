@@ -1177,3 +1177,66 @@ fn a_rename_that_moves_a_mark_or_an_opt_out_is_in_both_files() {
     }
     assert!(apart.is_empty(), "{apart:?}");
 }
+
+/// I1: a packed map's key follows its sources' names, so after a swap the other set's pack has this one's.
+#[test]
+fn a_set_looked_up_again_after_a_swap_of_packed_sets_is_found_by_its_files() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("textures/landscape");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["leaf_roughness.png", "leaf_ao.png"] {
+        flat_png(&dir, name, [90, 90, 90]);
+    }
+    let mut m = a_and_b(d.path());
+    // Each whole set read under `a` or `b`, so that its pack is named after it.
+    let read_as = |m: &mut AppModel, rock: &str, leaf: &str| {
+        let mut to = vec![];
+        for (stem, name) in [("rock01", rock), ("leaf", leaf)] {
+            for tail in ["", "_roughness", "_ao"] {
+                to.push((
+                    format!("landscape/{stem}{tail}.png"),
+                    format!("landscape/{name}{tail}.png"),
+                ));
+            }
+        }
+        let pairs: Vec<(&str, &str)> = to.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert!(rename_inputs(m, &pairs));
+        idle_long(m);
+    };
+    read_as(&mut m, "a", "b");
+    let files = view(&m, A).members.clone();
+    assert!(
+        files.len() > 3,
+        "premise: three files and their pack: {files:?}"
+    );
+    read_as(&mut m, "b", "a");
+    assert_eq!(shown(&m, ROCK), B, "premise: the ids swapped");
+    let held = |id: &str| view(&m, id).members.iter().any(|k| files.contains(k));
+    assert!(
+        held(A) && held(B),
+        "premise: the new pack of a has the old key: {files:?} / {:?} / {:?}",
+        view(&m, A).members,
+        view(&m, B).members
+    );
+    let target = m.set_again(A, &files).unwrap();
+    let all = views(&m);
+    let found = all.iter().find(|v| target.matches(v)).unwrap();
+    assert!(found.members.iter().any(|k| k == ROCK), "{}", found.id);
+}
+
+#[test]
+fn a_set_looked_up_again_after_a_swap_is_found_by_its_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    let files = view(&m, A).members.clone();
+    swap_held(&mut m);
+    land(&mut m);
+    assert_eq!(shown(&m, ROCK), B, "premise: the ids swapped");
+    let target = m.set_again(A, &files).unwrap();
+    let all = views(&m);
+    let found = all.iter().find(|v| target.matches(v)).unwrap();
+    assert!(found.members.iter().any(|k| k == ROCK), "{}", found.id);
+    // With no files to go by, the id.
+    let target = m.set_again(A, &[]).unwrap();
+    assert!(target.matches(&view(&m, A)));
+}
