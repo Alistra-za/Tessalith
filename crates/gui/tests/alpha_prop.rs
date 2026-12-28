@@ -352,7 +352,7 @@ fn the_blend_and_function_dropdowns_edit_their_fields() {
     let d = tempfile::tempdir().unwrap();
     let mut h = with_flags(d.path(), json!(4844));
     let role = eframe::egui::accesskit::Role::ComboBox;
-    // Source blend, destination blend and test function (the Subsurface selector sits in its closed group, A3).
+    // Source blend, destination blend and test function (Subsurface is off, so it has no Type row).
     for (n, pick) in [(0, "One"), (1, "Zero"), (2, "Less")] {
         h.query_all_by_role(role).nth(n).unwrap().click();
         h.run();

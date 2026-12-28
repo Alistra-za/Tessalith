@@ -151,7 +151,7 @@ const TREE_PATHS: [(&str, &str); 3] = [
 ];
 
 impl SsHint {
-    fn pick(&self) -> Why {
+    pub(crate) fn pick(&self) -> Why {
         if self.tree_anim == Some(true) {
             return (FOLIAGE_KEY, "Foliage: the set's meshes use Tree Anim");
         }

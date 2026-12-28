@@ -207,11 +207,10 @@ fn the_material_groups_are_framed_in_order_with_values() {
     rock_selected(&mut m);
     let mut h = harness(m);
     h.run();
-    // Note FM33: a feature's card shows only while the feature is on, so Coat is not listed here.
+    // Note FM33: a feature's card shows only while the feature is on, so Coat and Subsurface are not listed here.
     let ys: Vec<f32> = [
         "Material",
         "Features",
-        "Subsurface",
         "NiAlphaProperty",
         "CS PBR records",
         "Advanced TruePBR settings",
@@ -221,8 +220,6 @@ fn the_material_groups_are_framed_in_order_with_values() {
     .collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "{ys:?}");
     assert!(h.query_all_by_label("Coat").next().is_none());
-    // Subsurface has no Features tick: closed at Off, its header says the mode.
-    assert_eq!(header_value(&h, "Subsurface"), "Off");
     assert_eq!(header_value(&h, "NiAlphaProperty"), "off");
     assert_eq!(header_value(&h, "CS PBR records"), "0 records");
 }
@@ -450,8 +447,8 @@ fn header_values_stay_inside_the_panel_with_coat_on() {
     h.get_by_label("Emissive").click();
     h.run();
     let p = centre(&h);
-    // C14: Coat and Emissive settings have no header value; Subsurface is closed at Off here, so it says its mode.
-    for t in ["Subsurface", "NiAlphaProperty", "CS PBR records"] {
+    // C14: Coat and Emissive settings have no header value; these two do.
+    for t in ["NiAlphaProperty", "CS PBR records"] {
         let r = title(&h, t).rect();
         let v = h
             .query_all_by_role(Role::Label)

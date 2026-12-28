@@ -3,7 +3,7 @@
 //! runs against the set editor's TruePBR panel and the PGPatcher JSON editor.
 use crate::support;
 use eframe::egui::{self, accesskit::Role};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;
 use sdc_gui::model::AppModel;
@@ -122,6 +122,183 @@ fn type_value(h: &mut Harness<'static, AppModel>, shown: &str, text: &str) {
     h.run();
 }
 
+fn tick_of<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::CheckBox, "Subsurface")
+}
+
+fn ticked(h: &Harness<'static, AppModel>) -> bool {
+    tick_of(h).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+fn click_tick(h: &mut Harness<'static, AppModel>) {
+    tick_of(h).click();
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+}
+
+/// The Subsurface group's title (the tick is a CheckBox, the title a Label).
+fn sub_group(h: &Harness<'static, AppModel>) -> bool {
+    h.query_all_by_label("Subsurface")
+        .any(|n| n.accesskit_node().role() == Role::Label)
+}
+
+fn type_combo(h: &Harness<'static, AppModel>) -> Option<String> {
+    h.query_by_role_and_label(Role::ComboBox, "Subsurface type")
+        .and_then(|n| n.value())
+}
+
+fn pick_type(h: &mut Harness<'static, AppModel>, entry: &str) {
+    h.get_by_role_and_label(Role::ComboBox, "Subsurface type")
+        .click();
+    h.run();
+    assert!(!has(h, "Off"), "the Type list has no Off");
+    h.query_all_by_label(entry)
+        .find(|n| n.accesskit_node().role() != Role::Label)
+        .unwrap_or_else(|| panic!("no {entry} entry"))
+        .click();
+    h.step();
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run();
+}
+
+fn keys(h: &Harness<'static, AppModel>) -> (Option<Value>, Option<Value>) {
+    (stored(h, "subsurface"), stored(h, "subsurface_foliage"))
+}
+
+fn with_s(dir: &std::path::Path) {
+    let dir = mod_folder(dir).join("landscape");
+    image::ImageBuffer::from_fn(64, 64, |_, _| image::Rgb([200u8, 100, 50]))
+        .save(dir.join("rock01_s.png"))
+        .unwrap();
+}
+
+/// Note TA: a tick in Features, after Parallax. Unticked, the group goes unless it holds values ("kept, not used",
+/// without the Type row).
+#[test]
+fn the_subsurface_tick_stores_standard_and_shows_the_group_with_type() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &[]));
+    assert!(!ticked(&h));
+    assert!(!sub_group(&h), "no group while off");
+    let y = |l: &str| h.get_by_role_and_label(Role::CheckBox, l).rect().min.y;
+    assert!(y("Parallax") < y("Subsurface") && y("Subsurface") < y("Hair"));
+    click_tick(&mut h);
+    assert_eq!(keys(&h), (Some(json!(true)), None));
+    assert_eq!(stored(&h, "subsurface_opacity"), Some(json!(1.0)));
+    assert!(ticked(&h) && sub_group(&h));
+    assert_eq!(type_combo(&h).as_deref(), Some("Standard"));
+    pick_type(&mut h, "Foliage");
+    assert_eq!(keys(&h), (None, Some(json!(true))));
+    // A Foliage set is ticked, and unticking it removes the Foliage key.
+    assert!(ticked(&h));
+    click_tick(&mut h);
+    assert_eq!(keys(&h), (None, None));
+    // The colour and opacity the tick filled stay, so the group does too.
+    assert!(sub_group(&h));
+    h.get_by_label(KEPT);
+    assert_eq!(type_combo(&h), None, "a kept group has no Type");
+}
+
+#[test]
+fn ticking_subsurface_on_tree_anim_meshes_stores_foliage() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id == SET)
+        .unwrap();
+    let Some(sdc_gui::model::sets::SlotFill::Own { item }) =
+        v.slots.get(&sdc_gui::model::sets::SlotKind::Diffuse)
+    else {
+        panic!("an own diffuse");
+    };
+    let j = m.item(item).and_then(|i| i.job.as_ref()).unwrap();
+    let key = engine::shader::colour_mesh_key(&j.game_path, &j.output, Some(j.profile.subtype));
+    m.mesh_tree_anim.insert(key.unwrap(), true);
+    let mut h = panel(m);
+    click_tick(&mut h);
+    assert_eq!(keys(&h), (None, Some(json!(true))));
+    assert_eq!(type_combo(&h).as_deref(), Some("Foliage"));
+}
+
+/// With an `_s` the tick is on by itself: "(auto)" once, unticking stores the explicit off (AJ8).
+#[test]
+fn an_auto_subsurface_tick_unticks_to_an_explicit_off() {
+    let d = tempfile::tempdir().unwrap();
+    with_s(d.path());
+    let mut h = panel(model(d.path(), &[]));
+    assert!(ticked(&h));
+    assert_eq!(h.query_all_by_label("(auto)").count(), 1);
+    assert_eq!(type_combo(&h).as_deref(), Some("Standard"));
+    click_tick(&mut h);
+    assert_eq!(keys(&h), (Some(json!(false)), None));
+    assert!(!ticked(&h) && !sub_group(&h));
+    // Reset removes it, so the automatic value is back.
+    h.get_by_label("reset").click();
+    h.run();
+    assert_eq!(keys(&h), (None, None));
+    assert!(ticked(&h));
+}
+
+#[test]
+fn a_blocked_subsurface_tick_is_greyed_while_off_and_can_be_unticked_while_on() {
+    for by in ["hair", "multilayer"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = panel(model(d.path(), &[(by, json!(true))]));
+        assert!(tick_of(&h).accesskit_node().is_disabled(), "{by}");
+        tick_of(&h).hover();
+        h.run();
+        h.get_by_label(&format!("off: {by} is on"));
+
+        // Foliage alone, blocked: still ticked, and the tick works.
+        let d = tempfile::tempdir().unwrap();
+        let mut h = panel(model(
+            d.path(),
+            &[(by, json!(true)), ("subsurface_foliage", json!(true))],
+        ));
+        assert!(ticked(&h) && sub_group(&h), "{by}");
+        assert!(!tick_of(&h).accesskit_node().is_disabled(), "{by}");
+        click_tick(&mut h);
+        assert_eq!(stored(&h, "subsurface_foliage"), None, "{by}");
+    }
+}
+
+#[test]
+fn a_subsurface_conflict_is_ticked_and_either_type_solves_it() {
+    let both = [
+        ("subsurface", json!(true)),
+        ("subsurface_foliage", json!(true)),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &both));
+    assert!(ticked(&h));
+    assert_eq!(
+        type_combo(&h).as_deref(),
+        Some("Standard + Foliage (conflict)")
+    );
+    pick_type(&mut h, "Standard");
+    assert_eq!(keys(&h), (Some(json!(true)), None));
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &both));
+    click_tick(&mut h);
+    assert_eq!(keys(&h), (None, None));
+}
+
+/// On PBR grass Features has no other feature, and both types are offered (grass ignores neither key).
+#[test]
+fn a_pbr_grass_set_has_the_subsurface_tick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[]);
+    m.set_shader(SET, Some(engine::shader::Shader::PbrGrass));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let mut h = panel(m);
+    click_tick(&mut h);
+    assert_eq!(keys(&h), (Some(json!(true)), None));
+    pick_type(&mut h, "Foliage");
+    assert_eq!(keys(&h), (None, Some(json!(true))));
+}
+
 #[test]
 fn only_active_feature_cards_show() {
     let d = tempfile::tempdir().unwrap();
@@ -132,8 +309,9 @@ fn only_active_feature_cards_show() {
     }
     h.get_by_label("Material");
     widget(&h, Role::SpinButton, "Displacement scale");
-    // Subsurface and NiAlphaProperty hold their own switch (the selector, the flag boxes): they stay, closed.
-    h.get_by_label("Subsurface");
+    // Note TA: Subsurface is switched by its Features tick, so its card goes too. NiAlphaProperty holds its own flag
+    // boxes: it stays, closed.
+    assert!(!sub_group(&h));
     h.get_by_label("NiAlphaProperty");
     assert!(!has(&h, "Override flags"), "NiAlphaProperty is closed");
 

@@ -6229,7 +6229,7 @@ impl AppModel {
         });
     }
 
-    /// Several keys of one set as one undo step and one plan (the Subsurface selector writes two). One key keeps
+    /// Several keys of one set as one undo step and one plan (the Subsurface tick and Type row write two). One key keeps
     /// `set_json_value`'s merge with the edit before it.
     pub fn set_json_values(&mut self, set: &str, edits: Vec<(String, Option<Value>)>) {
         self.set_and_fill(set, edits, vec![]);

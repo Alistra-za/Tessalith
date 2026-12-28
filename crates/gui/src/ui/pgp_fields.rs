@@ -1,7 +1,7 @@
 //! PGPatcher settings controls (M3b spec §4.3–4.5): the main groups for a set, and the advanced keys under
 //! "Advanced TruePBR settings". Drawing only; edits go through `AppModel::set_json_value` after drawing.
 use crate::look::Combo036 as _;
-use crate::model::auto_flags::{auto_flags_for, hint, resolved_for};
+use crate::model::auto_flags::{auto_flags_for, hint, resolved_for, SsHint};
 use crate::model::sets::{feature_slots, is_pbr_grass, views, SetView, SlotFill, SlotKind};
 use crate::model::AppModel;
 use crate::pgp::alpha::{AlphaFlags, BLEND_MODES, DEFAULT_FLAGS, DEFAULT_THRESH, TEST_FUNCS};
@@ -149,7 +149,8 @@ pub(crate) struct Ctx<'a> {
     pub(crate) read_only: Option<String>,
     coat_filled: bool,
     sub_filled: bool,
-    tree_anim: Option<bool>,
+    /// What picks Standard or Foliage (AG102).
+    hint: SsHint,
     fuzz_filled: bool,
     /// PBR grass design §4.3: the set is `pbr_grass`, so the keys grass ignores are not drawn.
     pub(crate) grass: bool,
@@ -198,7 +199,7 @@ pub(crate) fn context_of<'a>(model: &AppModel, set: &'a str, v: Option<&SetView>
         fuzz_filled: v.as_ref().is_some_and(|v| filled(v, SlotKind::Fuzz)),
         grass: v.is_some_and(is_pbr_grass),
         sub_filled: v.as_ref().is_some_and(|v| filled(v, SlotKind::Subsurface)),
-        tree_anim: ss.tree_anim,
+        hint: ss,
         own,
         eff,
         auto,
@@ -245,7 +246,8 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
         let mut keys: Vec<&KeySpec> = KEYS
             .iter()
             .filter(|k| {
-                k.group == g && !k.advanced && k.kind != KeyKind::Slot && !is_sub_key(k.key)
+                // The Subsurface tick and the group's Type row stand for the Foliage key too (Note TA).
+                k.group == g && !k.advanced && k.kind != KeyKind::Slot && k.key != FOLIAGE_KEY
             })
             .filter(|k| !(c.grass && grass_ignores(k.key)))
             .collect();
@@ -260,34 +262,31 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
                 }
             }
         }
-        // The selector keeps Subsurface even when grass leaves it no rows.
-        if keys.is_empty() && g != Group::Subsurface {
+        if keys.is_empty() {
             continue;
         }
         // Material and Features are always "open"; a feature group is open while on and not blocked.
         let on = group_open(g, &c.eff);
         // Note FM33: a feature's card shows while the feature is on (blocked included: its header says so) or while the
-        // JSON still holds its values. Subsurface holds its own switch (the selector), so it stays.
+        // JSON still holds its values.
         let kept = keys.iter().any(|k| kept_unused(k, c));
-        if let Some(f) = group_feature(g) {
-            if !on && !kept && !feature_on(&c.eff, f) {
-                continue;
-            }
+        let mode = sub_mode(&c.eff);
+        let switched_on = match g {
+            // Either key: `feature_on` reads `subsurface` alone.
+            Group::Subsurface => Some(mode != SubMode::Off),
+            _ => group_feature(g).map(|f| feature_on(&c.eff, f)),
+        };
+        if switched_on == Some(false) && !on && !kept {
+            continue;
         }
-        // C14 (Note FB2): a state shows once. The four feature groups say none: their Features tick is always drawn.
-        // Subsurface has no tick, its selector sits in the body, so its mode shows in the header only while the group is
-        // really closed (`group_closed_value`). The amber reason a feature that is on (in the JSON or by its files) is
-        // blocked shows open or closed (CC10): it is a reason, not a repeat.
+        // C14 (Note FB2): a state shows once, at the Features tick. Subsurface's type sits in the body, so it shows in
+        // the header only while the group is really closed (`group_closed_value`). The amber reason a feature that is
+        // on (in the JSON or by its files) is blocked shows open or closed (CC10): it is a reason, not a repeat.
         let (head, closed_head) = match g {
-            Group::Subsurface => {
-                let mode = sub_mode(&c.eff);
-                let blocked = (mode != SubMode::Off)
-                    .then(|| {
-                        blocked_head(ui.visuals(), Feature::Subsurface, &c.eff, sub_text(mode))
-                    })
-                    .flatten();
-                (blocked, value(sub_text(mode)))
-            }
+            Group::Subsurface if mode != SubMode::Off => (
+                blocked_head(ui.visuals(), Feature::Subsurface, &c.eff, sub_text(mode)),
+                value(sub_text(mode)),
+            ),
             _ => (
                 group_feature(g)
                     .filter(|f| feature_on(&c.eff, *f))
@@ -304,7 +303,12 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
             on || kept,
             |ui| {
                 if g == Group::Subsurface {
-                    subsurface_selector(ui, c, &mut edits);
+                    if mode != SubMode::Off {
+                        subsurface_type(ui, c, &mut edits);
+                    }
+                    for w in subsurface_pitfalls(&c.eff, c.hint.tree_anim) {
+                        ui.colored_label(ui.visuals().warn_fg_color, w);
+                    }
                 }
                 // A kept group shows its stored values too, so they can be seen and reset without ticking the feature.
                 if kept && !on {
@@ -368,7 +372,7 @@ pub(super) fn panel_advanced(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_
     model.set_json_from_control(c.set, edits);
 }
 
-/// Subsurface keys the selector owns instead of the generic rows.
+/// The two keys the Subsurface tick and its Type row stand for (AG101).
 fn is_sub_key(k: &str) -> bool {
     k == "subsurface" || k == FOLIAGE_KEY
 }
@@ -382,66 +386,40 @@ fn sub_text(mode: SubMode) -> &'static str {
     }
 }
 
-/// "Subsurface: Off / Standard / Foliage" (owner, 2026-10-14; DECISIONS AG101): one choice, one key. Auto (AG102) and
-/// the pitfalls (AG104) show beside it.
-fn subsurface_selector(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
+fn push_sub(c: &Ctx, mode: SubMode, edits: &mut Vec<Edit>) {
+    edits.extend(
+        sub_edits(mode, c.sub_filled)
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v)),
+    );
+}
+
+/// The Subsurface group's first row (Note TA): which key is on. The Features tick switches it on and off.
+fn subsurface_type(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
     let mode = sub_mode(&c.eff);
-    let set_by_hand = c.own.contains_key("subsurface") || c.own.contains_key(FOLIAGE_KEY);
-    let auto = c
-        .auto
-        .iter()
-        .find(|(k, _)| is_sub_key(k))
-        .map(|(_, why)| *why)
-        .filter(|_| !set_by_hand);
-    let reason = c.read_only.clone().or_else(|| {
-        blocked_by(&c.eff, Feature::Subsurface)
-            .filter(|_| mode == SubMode::Off)
-            .map(|b| format!("off: {} is on", feature_name(b)))
-    });
-    // The group's title names the row (layout v2 A3), so the combo has no label of its own.
+    let set_by_hand = c.own.keys().any(|k| is_sub_key(k));
     ui.horizontal(|ui| {
-        let r = ui.add_enabled_ui(reason.is_none(), |ui| {
+        ui.label("Type");
+        let r = ui.add_enabled_ui(c.read_only.is_none(), |ui| {
             let r = egui::ComboBox::from_id_salt(("pgp-subsurface", c.set))
                 .selected_text(sub_text(mode))
                 .show_ui_036(ui, |ui| {
-                    for (m, l) in [
-                        (SubMode::Off, "Off"),
-                        (SubMode::Standard, "Standard"),
-                        (SubMode::Foliage, "Foliage"),
-                    ] {
+                    for m in [SubMode::Standard, SubMode::Foliage] {
                         // An auto value can be pinned: choosing it stores it (AG110).
-                        if ui.selectable_label(mode == m, l).clicked()
+                        if ui.selectable_label(mode == m, sub_text(m)).clicked()
                             && (mode != m || !set_by_hand)
                         {
-                            for (k, v) in sub_edits(m, c.sub_filled) {
-                                edits.push((k.to_string(), v));
-                            }
+                            push_sub(c, m, edits);
                         }
                     }
                 })
                 .response;
-            super::name_input(r, "Subsurface mode");
+            super::name_input(r, "Subsurface type");
         });
-        if let Some(why) = reason {
+        if let Some(why) = &c.read_only {
             r.response.on_disabled_hover_text(why);
         }
-        if let Some(why) = auto {
-            ui.label(egui::RichText::new("(auto)").small())
-                .on_hover_text(why);
-        } else if set_by_hand
-            && c.read_only.is_none()
-            && ui
-                .small_button("reset")
-                .on_hover_text("Remove this setting (the default applies)")
-                .clicked()
-        {
-            edits.push(("subsurface".into(), None));
-            edits.push((FOLIAGE_KEY.into(), None));
-        }
     });
-    for w in subsurface_pitfalls(&c.eff, c.tree_anim) {
-        ui.colored_label(ui.visuals().warn_fg_color, w);
-    }
 }
 
 /// Hover text for a label that needs more than its name.
@@ -600,9 +578,18 @@ fn row_label(ui: &mut egui::Ui, k: &KeySpec, right: f32) {
 fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, room: Room, edits: &mut Vec<Edit>) {
     let right = room.right;
     let key = edit_key(k.key);
-    let auto = c.auto.iter().find(|(a, _)| *a == key).map(|(_, why)| *why);
-    let auto_true = json!(true);
-    let own = c.own.get(key).or(auto.map(|_| &auto_true));
+    // The Subsurface tick stands for two keys: either one is set by hand, or ticked by its files.
+    let sub = key == "subsurface";
+    let same = |a: &str| if sub { is_sub_key(a) } else { a == key };
+    let auto = c.auto.iter().find(|(a, _)| same(a)).map(|(_, why)| *why);
+    let by_hand = c.own.keys().any(|a| same(a));
+    let shown = if sub {
+        (by_hand || auto.is_some()).then(|| json!(sub_mode(&c.eff) != SubMode::Off))
+    } else {
+        c.own.get(key).cloned().or(auto.map(|_| json!(true)))
+    };
+    let own = shown.as_ref();
+    let at = edits.len();
     if matches!(k.kind, KeyKind::OnlyTrue | KeyKind::Object) {
         // The checkbox carries the label, so the label is the clickable part.
         ui.label("");
@@ -618,7 +605,18 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, room: Room, edits: &mut Vec<Edit
     if k.kind != KeyKind::Text || !room.text_under {
         row_control(ui, k, c, own, room, edits);
     }
-    if let (None, Some(why)) = (c.own.get(key), auto) {
+    if sub {
+        // The box's own edit becomes the mode's: ticking takes the automatic choice (Note TA).
+        for (_, v) in edits.split_off(at) {
+            let mode = match v {
+                Some(Value::Bool(true)) if c.hint.pick().0 == FOLIAGE_KEY => SubMode::Foliage,
+                Some(Value::Bool(true)) => SubMode::Standard,
+                _ => SubMode::Off,
+            };
+            push_sub(c, mode, edits);
+        }
+    }
+    if let (false, Some(why)) = (by_hand, auto) {
         ui.label(egui::RichText::new("(auto)").small())
             .on_hover_text(why);
     } else if own.is_some() && c.read_only.is_none() {
@@ -628,6 +626,9 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, room: Room, edits: &mut Vec<Edit
             .clicked()
         {
             edits.push((key.to_string(), None));
+            if sub {
+                edits.push((FOLIAGE_KEY.to_string(), None));
+            }
         }
     } else {
         ui.label("");
@@ -644,7 +645,9 @@ fn row_control(
     edits: &mut Vec<Edit>,
 ) {
     let right = room.right;
-    let reason = disabled_reason(k, c);
+    // A ticked Foliage can be unticked while blocked, though `disabled_reason` reads `subsurface` alone.
+    let ticked_sub = k.key == "subsurface" && sub_mode(&c.eff) != SubMode::Off;
+    let reason = disabled_reason(k, c).filter(|_| !ticked_sub || c.read_only.is_some());
     let r = ui.add_enabled_ui(reason.is_none(), |ui| {
         if own.is_none() && matches!(k.kind, KeyKind::Number(_) | KeyKind::Rgb | KeyKind::Rgba) {
             // An unset value shows what applies, greyed.
