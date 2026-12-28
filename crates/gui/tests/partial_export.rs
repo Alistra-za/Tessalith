@@ -66,7 +66,7 @@ pub(crate) fn keys(m: &AppModel, ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|i| key(m, i)).collect()
 }
 
-fn group(m: &mut AppModel, name: &str, ids: &[&str]) {
+pub(crate) fn group(m: &mut AppModel, name: &str, ids: &[&str]) {
     let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
     m.move_to_group(&ids, GroupTarget::New(name.into()))
         .expect("grouped");
@@ -1920,4 +1920,47 @@ fn a_clear_over_a_never_exported_borrow_lets_the_entry_in() {
     );
     assert!(!held.iter().any(|l| l.contains("arch/leaf")), "{held:?}");
     assert_eq!(entry.expect("the entry is written")["slot4"], json!(""));
+}
+
+/// `g/a` borrows `g/u`'s normal to the name `g/x`'s own normal was written under. Catches a claim granted on the hash
+/// alone, and a check of the sets in the run alone.
+#[test]
+fn a_borrowed_copy_never_lands_on_the_file_of_a_set_outside_the_run() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    for excluded in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let g = d.path().join("textures/g");
+        for (name, tint) in [("a", 40), ("a_n", 140), ("x", 60), ("u", 90), ("u_n", 190)] {
+            colour(&g.join(format!("{name}.png")), tint);
+        }
+        let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+        m.set_target(engine::config::Target::Vanilla);
+        idle_long(&mut m);
+        let moved = m.drop_choice("g/a_n.png", "g/x", DropChoice::Move);
+        assert_eq!(moved, DropOutcome::Joined);
+        whole(&mut m);
+        let theirs = m.output_root().join("textures/g/a_n.dds");
+        let before = stamp(&theirs);
+        share(&mut m, "g/u_n.png", "g/a");
+        if excluded {
+            group(&mut m, "out", &["g/x"]);
+            m.set_group_excluded("out", true).unwrap();
+            whole(&mut m);
+        } else {
+            export_sets(&mut m, &["g/a"], "Export set g/a");
+        }
+        assert!(stamp(&theirs) == before, "{excluded}: {}", notes(&m));
+        let blocks = sdc_gui::model::pbr_export::export_blocks(&m);
+        let says = |t: &str| t.contains("g/x writes") && t.contains("g/a can't copy");
+        assert!(
+            blocks.iter().any(|b| says(&b.text)),
+            "{excluded}: {blocks:?}"
+        );
+        if excluded {
+            m.set_group_excluded("out", false).unwrap();
+        }
+        export_sets(&mut m, &["g/x"], "Export set g/x");
+        assert!(stamp(&theirs).0 == before.0, "{excluded}: {}", notes(&m));
+        assert!(m.export.not_written.is_empty(), "{excluded}: {}", notes(&m));
+    }
 }
