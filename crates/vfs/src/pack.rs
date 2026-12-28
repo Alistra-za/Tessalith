@@ -2696,8 +2696,8 @@ struct Walk {
 
 /// Lists `input`: files to pack (by the recipe's `classify`, then Create's exclude rules, counted in `hits` and
 /// `left_out`) and loose files with their reasons. `_sdc` folders and a destination inside the input are skipped
-/// silently, and so are links: the walk does not go into a linked folder or junction, and a link is never a
-/// candidate. `outputs` (the record, when the destination is the input) names Pack's own files at the top.
+/// silently, and so are links and sockets: the walk does not go into a linked folder or junction, and neither is
+/// ever a candidate. `outputs` (the record, when the destination is the input) names Pack's own files at the top.
 fn walk(
     job: &Job,
     input: &Path,
@@ -2745,6 +2745,9 @@ fn walk(
             path: e.path().to_path_buf(),
             source: err.into(),
         })?;
+        if record::is_socket(e.path(), &size) {
+            continue;
+        }
         match classify(job.recipe, &rel, input_is_textures, size.len(), max_entry) {
             // A stored name is already its own exclude key (`\`-joined, ASCII-lowercased, checked by `check_name`);
             // the rules run after the walk-time refusals and before any read. Pack runs none.
@@ -2907,7 +2910,11 @@ fn survey_impl(
         if !kind.is_file() {
             continue;
         }
-        let size = e.metadata().map_err(io_at(&path))?.len();
+        let meta = e.metadata().map_err(io_at(&path))?;
+        if record::is_socket(&path, &meta) {
+            continue;
+        }
+        let size = meta.len();
         let rel = path.strip_prefix(&input).unwrap_or(&path);
         match classify(job.recipe, rel, false, size, MAX_ENTRY) {
             Ok(name) => match s.hits.decide(&x.rules, &x.except, &x.files, &name) {

@@ -850,6 +850,22 @@ fn enter_archives(h: &mut app_harness::H) {
     assert!(archives_on(h), "premise: the Archives view is shown");
 }
 
+/// L131: a centre tool opened from Archives is there on the first Meshes frame, not one frame later.
+#[test]
+fn a_tool_opened_from_archives_is_on_the_first_meshes_frame() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(support::opened(d.path()));
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 3);
+    enter_archives(&mut h);
+    h.state_mut().model.open_settings_tab();
+    h.run_steps(1);
+    assert!(!archives_on(&h), "premise: left Archives");
+    h.run_steps(1);
+    h.get_by_label("Settings tab");
+}
+
 /// The view tab named `name`.
 fn view_tab<'h>(h: &'h app_harness::H, name: &'h str) -> egui_kittest::Node<'h> {
     support::widget(h, egui::accesskit::Role::Button, name)
@@ -4469,6 +4485,43 @@ fn deferred_close(
     wrong
 }
 
+/// L207: NIF writes still owed (a Review approve or an Overwrite with no project queues them for the next frame) hold
+/// a close until a drawn frame has done them, minimized too.
+#[test]
+fn a_close_waits_for_owed_nif_writes() {
+    app_data();
+    for overwrite in [false, true] {
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 3);
+        let m = &mut h.state_mut().model;
+        match overwrite {
+            true => m.owe_nif_overwrite(),
+            false => m.owe_nif_writes(),
+        }
+        let cmds = close_pass(&mut h, true);
+        assert_eq!(cancels(&cmds), 1, "{overwrite}: {cmds:?}");
+        assert!(
+            cmds.contains(&ViewportCommand::Minimized(false)),
+            "{overwrite}: {cmds:?}"
+        );
+        assert!(!cmds.iter().any(is_close), "{overwrite}: {cmds:?}");
+        assert!(h.state().model.owes_nif_writes(), "{overwrite}: premise");
+        let mut closes = 0;
+        for _ in 0..3 {
+            h.run_steps(1);
+            let sent = viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+            if sent > 0 {
+                assert!(
+                    !h.state().model.owes_nif_writes(),
+                    "{overwrite}: closed before the write"
+                );
+            }
+            closes += sent;
+        }
+        assert_eq!(closes, 1, "{overwrite}");
+    }
+}
+
 /// Rulings C9, C11: an extract or a Create whose result is already queued when the close comes has ended for that
 /// close, so it asks nothing; the close waits once for the drawn frame and the app then closes once by itself, shown
 /// or minimized. A recovery report queued behind a Stop and close holds the new close once and is shown (Note IQ5),
@@ -5474,6 +5527,47 @@ fn a_recovery_report_under_its_unanswered_question_is_shown() {
     );
 }
 
+/// L208: an export ended by Cancel and close, and a Create that ends in a recovery report, in the same drawn frame:
+/// the export's close doesn't run past the report.
+#[test]
+fn an_export_close_does_not_pass_a_report_landing_in_its_frame() {
+    use sdc_gui::model::AfterExport;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    {
+        let m = &mut h.state_mut().model;
+        m.export.running = Some(Default::default());
+        m.resolve_export_running(AfterExport::Close, true);
+    }
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h.state().archives.job_result_queued() {
+        assert!(Instant::now() < end, "the job did not end within 30 s");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.state_mut()
+        .model
+        .queue_export_done(Ok(Default::default()));
+    let mut closes = 0;
+    for _ in 0..4 {
+        h.run_steps(1);
+        closes += viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+    }
+    assert!(h.state().model.export.running.is_none(), "premise");
+    assert_eq!(closes, 0, "the report keeps the window open");
+    assert!(archives_on(&h));
+    h.get_by_label_contains("Run the same create again to finish.");
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        0,
+        "the next close goes ahead"
+    );
+}
+
 /// Ruling C11 (review r2 finding 3): a recovery report shown on Browse is seen only once the Create tab has drawn it.
 /// A close on the frame right after the click that selects Create, which drew Browse, is held once and shows it.
 #[test]
@@ -5769,6 +5863,125 @@ fn a_recovery_report_never_hides_packs_close_question() {
     assert!(h.state().model.pack.running(), "Pack keeps going");
     assert!(!sent(&h, is_close));
     h.get_by_label_contains(report);
+    drop(pack);
+}
+
+/// L212: after "Stop the pack and close" the Pack window is no draft, so a recovery report doesn't hide its progress.
+#[test]
+fn a_stopping_pack_shows_over_a_recovery_report() {
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    use sdc_gui::model::PackState;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("Mod");
+    for i in 0..3u8 {
+        let p = input.join(format!(r"textures\l\{i}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![i; 10_000]).unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    let create = held_moved_create(&mut h, d.path());
+    let (pack, hold) = std::sync::mpsc::channel::<()>();
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.dest = d.path().join("packed");
+        m.pack.draft.name = "X".into();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+    }
+    step_until(
+        &mut h,
+        "the first packed file",
+        |a| matches!(a.model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1),
+    );
+    create.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(
+            a.archives.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        )
+    });
+    close_pass(&mut h, false);
+    h.run_steps(2);
+    close_pass(&mut h, false);
+    h.run_steps(2);
+    support::widget(&h, egui::accesskit::Role::Button, "Stop the pack and close").click();
+    h.run_steps(2);
+    assert!(h.state().model.pack.stopping(), "premise");
+    assert!(archives_on(&h), "premise: the report's view");
+    assert!(h.query_by_label(TITLE).is_some(), "Pack's progress shows");
+    drop(pack);
+}
+
+/// Note IQ5: a Pack stopping after a plain Cancel waits under a recovery report like the draft, so the report is not
+/// counted as seen while the Pack window covers it.
+#[test]
+fn a_cancelled_pack_does_not_cover_an_unseen_recovery_report() {
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    use sdc_gui::model::PackState;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("Mod");
+    for i in 0..3u8 {
+        let p = input.join(format!(r"textures\l\{i}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![i; 10_000]).unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    let create = held_moved_create(&mut h, d.path());
+    let (pack, hold) = std::sync::mpsc::channel::<()>();
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.dest = d.path().join("packed");
+        m.pack.draft.name = "X".into();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+    }
+    step_until(
+        &mut h,
+        "the first packed file",
+        |a| matches!(a.model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1),
+    );
+    h.state_mut().model.cancel_pack();
+    create.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(
+            a.archives.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        )
+    });
+    h.run_steps(2);
+    assert!(h.state().model.pack.stopping(), "premise");
+    assert!(archives_on(&h), "premise: the report's view");
+    assert!(
+        h.query_by_label(TITLE).is_none(),
+        "Pack does not cover the report"
+    );
+    let cmds = close_pass(&mut h, false);
+    assert_eq!(cancels(&cmds), 1, "Pack still ends: {cmds:?}");
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(TITLE).is_some(),
+        "a Pack stopping for the close shows its progress"
+    );
     drop(pack);
 }
 

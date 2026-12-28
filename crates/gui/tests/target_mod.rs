@@ -1572,6 +1572,36 @@ fn no_texture_set_uses_this_is_info() {
     assert!(c.iter().all(|c| *c != sdc_gui::ui::status::AMBER), "{c:?}");
 }
 
+/// A scan running, cancelled or failed leaves every origin disabled, so no mesh is listed; one that failed late has
+/// emptied the record winners too. An empty answer then says nothing about what uses a diffuse.
+#[test]
+fn an_unsettled_scan_does_not_say_nothing_uses_the_diffuse() {
+    use sdc_gui::model::cs_pbr::{statics_text, NO_TXST_USES};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_with_scan(d.path(), &[], &[]);
+    let unused = statics_text(&StaticsStatus::Unused);
+    m.scan_started();
+    m.scan_finished(false, false);
+    idle(&mut m);
+    let v = view_of(&m, ROCK);
+    let st = m.statics_status(&v).expect("a texture-set block");
+    assert_ne!(statics_text(&st), unused);
+    assert!(m.pgp_entry_wanted(&v), "the entry is still written");
+    let rows = problems(&m);
+    assert!(
+        rows.iter()
+            .all(|p| p.text != unused && p.text != NO_TXST_USES),
+        "{rows:?}"
+    );
+    m.select_set(&v.key);
+    let mut h = tall(m);
+    h.run();
+    h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+    h.run();
+    h.get_by_label(&statics_text(&st));
+    assert!(h.query_by_label(NO_TXST_USES).is_none());
+}
+
 #[test]
 fn a_typed_match_that_matches_nothing_stays_amber() {
     let d = tempfile::tempdir().unwrap();

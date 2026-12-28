@@ -944,7 +944,9 @@ fn a_missing_scan_folder_is_an_error_and_keeps_the_cache() {
         &|_| {},
         &|| vec![],
     );
-    let e = r.expect_err("refused").to_string();
+    let e = r.expect_err("refused");
+    assert!(matches!(e, modscan::ScanError::NotStarted(_)), "{e:?}");
+    let e = e.to_string();
     assert!(e.contains("Loose"), "{e}");
     assert_eq!(copies(&store), 1);
 }

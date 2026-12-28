@@ -59,7 +59,7 @@ fn skin_material(shader_type: u32) -> MaterialState {
 }
 
 fn load_with(r: &mut Renderer, m: MaterialState, files: &Files) -> LoadReport {
-    // A parsed shape, not a built-in: the Meshes view's path, where wetness compiles its own program.
+    // A parsed shape, not a built-in: the Meshes view's path.
     let mesh = render3d::builtin_mesh(Builtin::Sphere);
     let parsed = ParsedNif {
         shapes: vec![ParsedShape {
@@ -332,6 +332,24 @@ fn without_an_active_file_the_name_guesses_stay() {
         assert!(bound(&r, 71) && bound(&r, 74), "{why}");
         assert_eq!(var(&r, "skinMaterialFlags")[..2], [1.0, 1.0], "{why}");
     }
+}
+
+/// With the features off the wet amount is only a constant, yet the edit has to look the guess up: turning them on
+/// asks no resolver.
+#[test]
+fn wetness_raised_with_the_features_off_binds_the_guess_when_they_come_on() {
+    let cache = tempfile::tempdir().unwrap();
+    let files = guessable();
+    let mut r = renderer(cache.path(), SKIN);
+    let mut s = settings();
+    // What the toggle takes CS_SKIN from.
+    s.loaded.insert("Skin".into());
+    r.set_settings(s);
+    load_with(&mut r, skin_material(5), &files);
+    r.set_features_on(false);
+    set_preview(&mut r, &files, None, None);
+    r.set_features_on(true);
+    assert!(bound(&r, 74));
 }
 
 #[test]
