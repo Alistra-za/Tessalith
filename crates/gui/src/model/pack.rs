@@ -330,9 +330,7 @@ impl AppModel {
 
     /// Whether `start_pack` would start nothing now; the app asks before it releases anything for a click.
     pub(crate) fn pack_refused(&self) -> bool {
-        self.pack.running()
-            || self.pack.draft.problem().is_some()
-            || parse_size(&self.pack.draft.max_size_text).is_err()
+        self.pack.running() || self.pack.draft.problem().is_some()
     }
 
     /// Don't replace: back to the form, as it was.
