@@ -2373,6 +2373,11 @@ fn a_refused_recipe_in_a_set_filled_with_add_asks_nothing() {
     let asks = export_asks(&m).into_iter();
     let asks = asks.filter(|a| a.text.contains("PGPatcher skips"));
     assert_eq!(asks.map(|a| a.set_id).collect::<Vec<_>>(), [""; 0]);
+    // A slot linked to that output keeps the entry held: the export writes no such file.
+    pick(&mut m, B, 6, "textures/s/stone_roughness.png");
+    let asks = export_asks(&m).into_iter();
+    let asks = asks.filter(|a| a.text.contains("PGPatcher skips"));
+    assert_eq!(asks.map(|a| a.set_id).collect::<Vec<_>>(), [""; 0]);
 }
 
 /// The rows, the asks and the gate say the same at every step of an edit, its fast plan included.

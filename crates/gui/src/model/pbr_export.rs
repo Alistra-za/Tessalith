@@ -1056,6 +1056,13 @@ pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
         json_files(v).any(|f| match f {
             JsonFile::Broken(..) => true,
             JsonFile::Fill(_, SlotFill::Own { item }) => refused_job(item),
+            // Another set's refused output leaves an earlier export's file to take.
+            JsonFile::Linked(_, l) => l.item.as_deref().is_some_and(|i| {
+                refused_job(i)
+                    && refused
+                        .of(std::iter::once(v.id.as_str()))
+                        .any(|(_, r)| r.key == i)
+            }),
             _ => false,
         }) || !refused_dependencies(own, v).is_empty()
     }
