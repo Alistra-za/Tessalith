@@ -795,6 +795,7 @@ impl eframe::App for SdcApp {
         if self.meshes.closed_loading() {
             ctx.request_repaint(); // Note KG: a few closed edits are read per frame
         }
+        self.archives.repaint = ctx.clone();
         self.archives
             .page_shown(crate::ui::header::archives_view_active(&ctx));
         self.archives

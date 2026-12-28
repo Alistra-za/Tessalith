@@ -250,6 +250,7 @@ fn form_on(ui: &egui::Ui, m: &ArchivesModel) -> bool {
 
 /// The centre of the Archives view, under the shared header.
 pub fn show(ui: &mut egui::Ui, m: &mut ArchivesModel) {
+    m.repaint = ui.ctx().clone();
     let mut act = None;
     // The filter's new text, kept apart from `act` so a click in the same frame cannot drop it.
     let mut filter = None;

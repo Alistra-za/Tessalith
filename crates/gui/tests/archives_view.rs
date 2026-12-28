@@ -10824,3 +10824,62 @@ fn the_archives_jobs_are_readable_in_both_themes() {
         assert_readable(&h, 5, &format!("{theme:?}, the question"));
     }
 }
+
+/// Polls the model alone until `done` holds (at most 30 s).
+fn poll_for(m: &mut ArchivesModel, what: &str, done: impl Fn(&ArchivesModel) -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done(m) {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// An `export_looks` look that waits while the test holds `gate`.
+fn hold_export_look(m: &mut ArchivesModel, gate: &std::sync::Arc<std::sync::Mutex<()>>) {
+    let gate = gate.clone();
+    m.export_looks.set_look(move |p| {
+        drop(gate.lock());
+        p.metadata().ok().map(|m| m.file_type())
+    });
+}
+
+#[test]
+fn a_held_look_at_the_export_folder_offers_the_link_when_it_answers() {
+    let fx = Fx::new();
+    let export = fx.dir.path().join("Export");
+    std::fs::create_dir(&export).unwrap();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let mut m = ArchivesModel::default();
+    hold_export_look(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.set_tab(PageTab::Create);
+    m.set_project_export(Some(&export));
+    assert_eq!(m.project_export_link(), None, "no answer yet");
+    m.use_project_export();
+    m.poll();
+    assert_eq!(m.create.input, None, "the click waits for the answer");
+    drop(held);
+    poll_for(&mut m, "the answer", |m| m.create.input.is_some());
+    assert_eq!(m.create.input.as_deref(), Some(export.as_path()));
+    assert_eq!(m.project_export_link(), Some(export.as_path()));
+}
+
+#[test]
+fn a_held_look_at_another_projects_export_folder_is_dropped() {
+    let fx = Fx::new();
+    let (a, b) = (fx.dir.path().join("A"), fx.dir.path().join("B"));
+    std::fs::create_dir(&a).unwrap();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let mut m = ArchivesModel::default();
+    hold_export_look(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.set_project_export(Some(&a));
+    m.use_project_export();
+    m.set_project_export(Some(&b));
+    drop(held);
+    m.export_looks.settle();
+    m.poll();
+    assert_eq!(m.create.input, None, "the click was about A");
+    assert_eq!(m.project_export_link(), None, "B is not there");
+}

@@ -1934,8 +1934,16 @@ pub struct ArchivesModel {
     kept: Option<Kept>,
     /// The open project's own export folder (`set_project_export`).
     pub project_export: Option<PathBuf>,
-    /// Whether `project_export` is a folder, looked up when it changes, when the Create tab comes up, when the page is shown again, when the window regains focus and when the link is used, never per frame.
+    /// The last answer to whether `project_export` is a folder, asked again when it changes, when the Create tab comes up, when the page is shown again, when the window regains focus and when the link is used, never per frame.
     project_export_there: bool,
+    /// The looks at `project_export` (Note ST1).
+    pub export_looks: super::looks::FolderLooks,
+    /// The link click that waits for a look: the folder, and the input choice and pick generation it was made in.
+    use_export: Option<(PathBuf, u64, u64)>,
+    /// Moves on every choice of the Mod folder.
+    input_seq: u64,
+    /// The window a look wakes, set by `SdcApp::ui` and the page.
+    pub repaint: egui::Context,
     /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
     open_worker: Option<JoinHandle<()>>,
     open_stop: Arc<AtomicBool>,
@@ -2291,6 +2299,7 @@ impl ArchivesModel {
     }
 
     fn poll_messages(&mut self) -> bool {
+        self.export_landed();
         let mut changed = self.poll_job();
         // Answers first, so a newly picked folder is never drawn with the old folder's counts.
         for d in self.picker.take() {
@@ -2471,12 +2480,11 @@ impl ArchivesModel {
         if self.picker.busy() {
             return;
         }
+        self.use_export = self
+            .project_export
+            .clone()
+            .map(|p| (p, self.input_seq, self.pick_generation));
         self.recheck_project_export();
-        if let Some(folder) = self.project_export_link().map(Path::to_owned) {
-            if self.claim_input_choice() {
-                self.set_create_input(folder);
-            }
-        }
     }
 
     /// A folder dropped while the Create tab shows: the Mod folder, as Choose… sets it. The first folder of a drop;
@@ -2518,7 +2526,38 @@ impl ArchivesModel {
         if self.project_export.is_some() {
             super::hot(super::Hot::ExportDirChecks);
         }
-        self.project_export_there = self.project_export.as_deref().is_some_and(Path::is_dir);
+        if let Some(p) = &self.project_export {
+            self.export_looks.stale();
+            self.export_looks.look_again(&self.repaint, p);
+        }
+        self.export_landed();
+    }
+
+    /// Takes what the export folder's looks have answered, and finishes a link click that waited for it.
+    fn export_landed(&mut self) {
+        let Some(p) = &self.project_export else {
+            self.project_export_there = false;
+            return;
+        };
+        let answered = self.export_looks.answered(&self.repaint, p);
+        self.project_export_there = self
+            .export_looks
+            .last(p)
+            .flatten()
+            .is_some_and(|k| k.is_dir());
+        if !answered {
+            return;
+        }
+        let Some((folder, seq, pick)) = self.use_export.take() else {
+            return;
+        };
+        if self.project_export.as_ref() == Some(&folder)
+            && self.project_export_there
+            && (seq, pick) == (self.input_seq, self.pick_generation)
+            && self.claim_input_choice()
+        {
+            self.set_create_input(folder);
+        }
     }
 
     /// Tests: how many times the rows were built.
@@ -3114,6 +3153,7 @@ impl ArchivesModel {
         if !self.no_job_runs() {
             return;
         }
+        self.input_seq += 1;
         let d = &mut self.create;
         let same = d.input.as_deref().is_some_and(|input| {
             input == folder.as_path() || same_folder(input, &folder) == Some(true)
