@@ -307,27 +307,42 @@ const pending = () => { try { return Object.values(JSON.parse(fs.readFileSync(JO
   assert.match(dry({ A: 'Skin' }).reason, /x_expect_features/)
   assert.deepEqual(dry({ A: [] }).would_stop, [])
   assert.ok(dry({ A: ['ExtendedMaterials', 'Skin'] }).would_stop.some(x => /Skin.*Disable at Boot/.test(x) && !/ExtendedMaterials/.test(x)))
+  const resolvedOf = (v, profile) => { const r = lib(`preflight ${preArgs(undefined, profile).replace(PLAN, withFeatures(v))} --dry-run`); return [r.would_stop, readRun(r).expect_features] }
+  const readRun = r => JSON.parse(fs.readFileSync(path.join(r.run_dir, 'resolved.json'), 'utf8'))
+  const per = { A: ['LinearLighting'], A_DC: ['DynamicCubemaps'] }
+  assert.deepEqual(resolvedOf(per, 'A')[1], ['LinearLighting', 'PostProcessing'])
+  assert.deepEqual(resolvedOf(per, 'A_DC'), [[], ['DynamicCubemaps']])
+  const live = fs.readFileSync(LIVE)
+  try {
+    const own = JSON.parse(ORIG_TEXT); own['Disable at Boot'] = { ...own['Disable at Boot'], PostProcessing: true }
+    fs.writeFileSync(LIVE, JSON.stringify(own, null, 2))
+    assert.ok(resolvedOf(per, 'A')[0].some(x => /PostProcessing.*Disable at Boot/.test(x)), 'off in the owner\'s own settings, needed by LinearLighting')
+  } finally { fs.writeFileSync(LIVE, live) }
   ok('x_expect_features: required for the profile; a needed feature that is off at boot stops the run')
-  const info = lines => lines.map(l => `[14:38:08.392] [110312] [I] ${l}`).join('\r\n')
-  const text = info(["Loading Feature: 'LinearLighting'", "Feature 'Skin' is disabled at boot.", "Loading Feature: 'HairSpecular'"])
+  const info = (lines, at = '14:38:08.392') => ['CommunityShaders v2.1.5', ...lines].map(l => `[${at}] [110312] [I] ${l}`).join('\r\n')
+  const loaded = f => `${f}.ini 1-2-0 successfully loaded`
+  const text = info([loaded('LinearLighting'), "Feature 'Skin' is disabled at boot.", loaded('HairSpecular'), "Loading Feature: 'Wind'"])
   assert.deepEqual(missingFeatures(text, ['LinearLighting', 'HairSpecular']), [])
-  assert.deepEqual(missingFeatures(text, ['LinearLighting', 'Skin', 'Hair', 'Wind']), ['Skin: disabled at boot', 'Hair: not loaded', 'Wind: not loaded'])
+  assert.deepEqual(missingFeatures(text, ['LinearLighting', 'Skin', 'Hair', 'Wind']), ['Skin: disabled at boot', 'Hair: not loaded', 'Wind: not loaded'] /* Wind was tried, its ini did not load */)
   ok('missingFeatures: reads the CS log of any log level, whole names only')
   const run = path.join(T, 'run-features'); fs.mkdirSync(run, { recursive: true })
   const resolved = { groups: [{ label: 'P0', forms: [], captures: [] }], expect_features: ['LinearLighting'] }
   const steps = () => lib(`steps --run-dir "${run}" --group P0 --origin 0,0,0`)
   const log = path.join(run, 'CommunityShaders.log'), check = () => lib(`check-features --run-dir "${run}" --log "${log}"`)
-  fs.writeFileSync(log, info(["Loading Feature: 'LinearLighting'"])); fs.utimesSync(log, new Date(Date.now() - 60000), new Date(Date.now() - 60000))
+  fs.writeFileSync(log, info([loaded('LinearLighting')])); fs.utimesSync(log, new Date(Date.now() - 60000), new Date(Date.now() - 60000))
   fs.writeFileSync(path.join(run, 'resolved.json'), JSON.stringify(resolved))
   assert.match(steps().reason, /check-features/)
   assert.match(check().reason, /older than this run/)
   fs.writeFileSync(log, info(["Feature 'LinearLighting' is disabled at boot."]))
   assert.match(check().reason, /LinearLighting: disabled at boot/); assert.match(steps().reason, /check-features/)
-  fs.writeFileSync(log, info(["Loading Feature: 'LinearLighting'"]))
+  fs.writeFileSync(log, info([loaded('LinearLighting')]))
   assert.equal(check().ok, true); assert.doesNotMatch(steps().reason || '', /check-features/)
+  fs.appendFileSync(log, '\r\nmore of the same launch'); assert.doesNotMatch(steps().reason || '', /check-features/)
+  fs.writeFileSync(log, info([loaded('LinearLighting')], '15:00:00.000')); assert.match(steps().reason, /check-features/)
   fs.writeFileSync(log, info(["Feature 'LinearLighting' is disabled at boot."]))
   assert.equal(check().ok, false); assert.match(steps().reason, /check-features/)
-  ok('check-features: steps refuses every group until the log of this run shows the needed features')
+  assert.match(lib(`check-features --run-dir "${run}" --log "${log}x"`).reason, /no such log/)
+  ok('check-features: steps refuses every group until the log of this launch shows the needed features')
 }
 
 // ---------- 5. game running: preflight refuses ----------

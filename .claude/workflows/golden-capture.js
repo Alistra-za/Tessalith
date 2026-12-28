@@ -35,10 +35,11 @@ export const meta = {
 //                      x_cs_settings_add: {...} merged on top (e.g. A_DC_LOG = A_DC + Log Level 1), groups: [labels]}}
 //                      (A_RT = "A" with only the retest groups; A_DC_LOG = debug-log launch for P0, not a fixture)
 //   x_expect_features  {<profile>: [names]} the features the profile is captured for, named as in the CS log
-//                      ("Loading Feature: 'LinearLighting'"); [] when none matter. Preflight refuses a profile without
+//                      ("LinearLighting.ini 1-3-0 successfully loaded"); [] when none matter. Preflight refuses a profile without
 //                      an entry or with one of them off at boot, and steps refuses until this launch's log shows them.
-//                      shortcut: it proves that a feature is loaded, not that its own on/off setting is on (put that
-//                      in x_cs_settings); extend it when a capture is lost to such a setting.
+//                      LinearLighting brings PostProcessing with it: CS needs both.
+//                      shortcut: it proves that a feature is loaded, not that its own setting or another feature
+//                      leaves it on (Effects11 can switch LinearLighting off); extend FEATURE_NEEDS when a capture is lost.
 //   x_origin_expected  [x,y,z] of the plan cell's coc marker; steps refuses an origin more than 2 units away (unsettled player)
 //   groups[].x_disable_refs  cell refs (8 hex) disabled for that group only and enabled again after it (light owners
 //                      that would fill a big subject's 7 light slots); every group also disables nearby NPCs for the session
@@ -198,12 +199,12 @@ It prints one JSON object. Return exit_code and stdout_json = the stdout verbati
 Read ${RUN_DIR}/resolved.json (groups, cell, captures_dir, port, setup_console) and ${RUN_DIR}/plan.txt first.
 DevBench: http://127.0.0.1:${pre.port}; tools via POST /api/tool/<name> with JSON bodies. Fetch GET /api/tools once, save it to ${RUN_DIR}/devbench_tools.json, and confirm the parameter names used below.
 1. Launch: as soon as a new SkyrimSE process appears after the launch below, write "<Id> <StartTime.ToFileTimeUtc()>" to ${RUN_DIR}\\game_pid.txt (failure cleanup quits only that process). Only a process that started after this launch command counts. Never launch while a SkyrimSE already runs. \`Start-Process "${MO2}\\ModOrganizer.exe" -ArgumentList '"moshortcut://:SKSE"' -WorkingDirectory "${MO2}"\`. The game takes about 5 minutes and starts into a save. Poll /api/health until "frame" advances, then menu {"action":"list"} until "Loading Menu" is gone and inspect {"kind":"state"} says playerLoaded true. Accept (and describe) any messageBox.
+   Then, as soon as DevBench answers and before the shader wait, confirm the features: ${node(`check-features --run-dir "${RUN_DIR}" --log "<CommunityShaders.log of this launch: Documents\\My Games\\Skyrim Special Edition*\\SKSE>"`)}. Reason "no such log" or "older than this run": you named the wrong file, find this launch's log and run it again. Reason "needed features are off": capture nothing, set stop_reason to that reason and go to step 5.
 2. W2 shader compiles need a POSITIVE completion signal; silence or a stable frame rate is not one. Accept either:
    (a) devbench_tools.json lists communityshaders.inspect with a shadercache kind: poll it until compiling is false and completedTasks + failedTasks == totalTasks (record failedTasks);
    (b) the CS log (CommunityShaders.log under Documents\\My Games\\Skyrim Special Edition*\\SKSE; only if the owner log level is debug, which this run no longer forces, so normally use (a)): a line "Compilation completed in" written after this launch and after the last "Compiling " line.
    Wait up to 45 minutes (a cleared shader cache recompiles everything). Before each group's first capture check again: if new "Compiling " lines appeared after the last "Compilation completed", wait for the next one (or the tool to report done). If no positive signal is available or it never comes, do not capture: set compile_ready=false and stop_reason "compile readiness unknown", go to step 5. Record the signal and what it showed in shader_wait.
 3. W3 origin: ALWAYS console "coc ${pre.cell}" (even if already in that cell: a save does not stand on the marker), wait for playerLoaded, then before anything else read the player position (inspect {"kind":"scene"} position) every 0.5 s until z has changed by less than 0.5 units over 2 s (the player drops onto the floor after coc: run e718aa1a read z 9.7 units high and every subject floated). That settled position is the origin. If the steps command below refuses the origin ("had not settled"), re-read it and retry; never pass a value you did not read. Then console exec each of setup_console in order.
-   Then confirm the features, before any group: ${node(`check-features --run-dir "${RUN_DIR}" --log "<CommunityShaders.log of this launch, as in step 2>"`)}. When it prints ok false, capture nothing: set stop_reason to its reason and go to step 5.
 4. Groups in resolved.json order (risky ones are already last). For each group run:
    ${node(`steps --run-dir "${RUN_DIR}" --group <label> --origin <ox>,<oy>,<oz>`)}
    and send its steps in order, each after the previous one returned: "tool" = POST /api/tool/<tool> with "body"; when a step has "body_raw", send that text verbatim as the body instead (it writes whole-number Float args as 225.0: DevBench drops whole-number Floats, so SetAngle 225 left runs b40e2215/58f625f1/e718aa1a at 43.5 deg); "$refN"/"$lightN" = the ref saved by the step with that "save" (substitute it in body_raw too); "until" = repeat that request every 0.5 s (up to 10 s) until it returns that value; "wait_s" = sleep; "wait_rdc": N = wait until N new .rdc files (one per capture request since the previous wait_rdc; a consecutive pair is 2) exist in captures_dir and every one has a size stable for 5 s, and send nothing (no freecam off, no Disable) before that; "only_if" = only when that condition holds. Notes:
@@ -324,4 +325,4 @@ Sections:
 Return the report path and one line per question.`,
   { label: 'report', phase: 'Report' })
 
-return { report, profile: pre.profile, captures: kept.length, kept: kept.filter(k => k.keep.ok).length, crashed: !!session.crashed, compile_ready: !!session.compile_ready, settings_restored }
+return { report, profile: pre.profile, captures: kept.length, kept: kept.filter(k => k.keep.ok).length, crashed: !!session.crashed, compile_ready: !!session.compile_ready, stop_reason: session.stop_reason || '', settings_restored }
