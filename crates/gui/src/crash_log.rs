@@ -1001,14 +1001,15 @@ pub fn apart_note(
 }
 
 /// Note SH3: after a load, which removes a recovery here and nowhere else. `offered` is the recovery restored into the
-/// editor, `waits` the hash of one a later load can still restore, which is left alone. Each other recorded one is
-/// removed when its text is the document's, or the offered one's while that is still at its path (Note SY1); else it is
-/// the user's from now on: its record is dropped and it is returned, to be named. One that can't be read keeps its
-/// record.
+/// editor; those of the hashes `waits` are left alone (Note SY1). Each other recorded one is removed when its text is
+/// the document's, or holds `nothing` to restore beside it, or is the offered one's while that is still at its path;
+/// else it is the user's from now on: its record is dropped and it is returned, to be named. One that can't be read
+/// keeps its record.
 pub fn set_aside(
     file: &Path,
     offered: Option<(&Path, &str)>,
-    waits: Option<&str>,
+    waits: &[String],
+    nothing: &dyn Fn(&str) -> bool,
     notes: &mut Vec<String>,
 ) -> Vec<PathBuf> {
     use engine::publish::Removed;
@@ -1034,7 +1035,7 @@ pub fn set_aside(
     let mut kept = vec![];
     for c in candidates(file, &index.index).0 {
         if offered.is_some_and(|(p, _)| *p == c.path)
-            || waits == Some(c.sha256.as_str())
+            || waits.contains(&c.sha256)
             || written_here(file, &c.path, &c.sha256)
         {
             continue;
@@ -1046,6 +1047,7 @@ pub fn set_aside(
         if !copy
             && doc.as_deref() != Some(c.sha256.as_str())
             && !holds_text(&c.bytes, [read.as_deref(), editor().map(str::as_bytes)])
+            && !std::str::from_utf8(&c.bytes).is_ok_and(nothing)
         {
             index.record(Op::Drop(c.sha256));
             kept.push(c.path);
@@ -1178,14 +1180,19 @@ impl RecoveryFound {
 
     /// `Empty` or `Pending` for the chosen text against `file` on disk and `doc_text`, the document as loaded.
     pub fn kind(&self, file: &Path, doc_text: Option<&str>) -> Recovery {
-        let on_disk = std::fs::read_to_string(file).ok();
-        let norm = lf(&self.text);
-        let held = [on_disk.as_deref(), doc_text];
-        if held.into_iter().flatten().any(|t| lf(t) == norm) {
-            Recovery::Empty
-        } else {
-            Recovery::Pending(self.text.clone())
-        }
+        kind_of(file, &self.text, doc_text)
+    }
+}
+
+/// [`RecoveryFound::kind`] of a recovery's `text`.
+pub fn kind_of(file: &Path, text: &str, doc_text: Option<&str>) -> Recovery {
+    let on_disk = std::fs::read_to_string(file).ok();
+    let norm = lf(text);
+    let held = [on_disk.as_deref(), doc_text];
+    if held.into_iter().flatten().any(|t| lf(t) == norm) {
+        Recovery::Empty
+    } else {
+        Recovery::Pending(text.to_string())
     }
 }
 
@@ -1223,8 +1230,19 @@ pub struct Discovery {
     /// whose look or read failed other than with "not found", the folder when it could not be listed in full, or the
     /// index when it is a plain file that failed to load or a look at it failed.
     pub unread: Vec<PathBuf>,
-    /// Every recorded recovery found, however old: its hash, its path and whether it is older than the document.
-    pub seen: Vec<(String, PathBuf, bool)>,
+    /// Every recorded recovery found, however old.
+    pub seen: Vec<Seen>,
+}
+
+/// One recorded recovery as a discovery saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seen {
+    pub sha256: String,
+    pub path: PathBuf,
+    /// Older than the document.
+    pub older: bool,
+    /// Note SY2: see [`RecoveryFound::partners`].
+    pub partners: Vec<String>,
 }
 
 /// [`recovery_text_held`] without the files in `skip` (the ones a load already examined and could not remove, so the
@@ -1259,9 +1277,20 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
     let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let (all, unread) = candidates(file, &index.index);
     let older = |c: &Candidate| doc_time.is_some_and(|d| c.modified.is_none_or(|t| t <= d));
+    let partners_of = |sha: &str| -> Vec<String> {
+        let rows = index.index.together.iter();
+        rows.filter(|(s, _)| s == sha)
+            .map(|(_, p)| p.clone())
+            .collect()
+    };
     let seen = all
         .iter()
-        .map(|c| (c.sha256.clone(), c.path.clone(), older(c)))
+        .map(|c| Seen {
+            sha256: c.sha256.clone(),
+            path: c.path.clone(),
+            older: older(c),
+            partners: partners_of(&c.sha256),
+        })
         .collect();
     let mut found: Vec<Candidate> = all
         .into_iter()
@@ -1276,16 +1305,10 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
     let chosen = found
         .iter()
         .find_map(|c| Some((c.path.clone(), String::from_utf8(c.bytes.clone()).ok()?)));
-    let partners = |path: &Path| {
-        let sha = found.iter().find(|c| c.path == path).map(|c| &c.sha256);
-        let rows = index.index.together.iter();
-        rows.filter(|(s, _)| Some(s) == sha)
-            .map(|(_, p)| p.clone())
-            .collect()
-    };
     let partners = chosen
         .as_ref()
-        .map(|(p, _)| partners(p))
+        .and_then(|(path, _)| found.iter().find(|c| c.path == *path))
+        .map(|c| partners_of(&c.sha256))
         .unwrap_or_default();
     let found = chosen.map(|(chosen, text)| RecoveryFound {
         partners,
@@ -1681,8 +1704,8 @@ mod tests {
             let (at, sha256) = write_recovery_one(&doc, "a = 1\n").unwrap();
             write_recovery_one(&doc, "a = 2\n").unwrap();
             let offered = (!waiting).then_some((at.as_path(), sha256.as_str()));
-            let waits = waiting.then_some(sha256.as_str());
-            let named = set_aside(&doc, offered, waits, &mut vec![]);
+            let waits: Vec<String> = waiting.then(|| sha256.clone()).into_iter().collect();
+            let named = set_aside(&doc, offered, &waits, &|_| false, &mut vec![]);
             let held: Vec<_> = std::fs::read_dir(d.path())
                 .unwrap()
                 .filter_map(|e| std::fs::read(e.unwrap().path()).ok())

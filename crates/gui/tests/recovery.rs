@@ -511,10 +511,10 @@ fn a_newest_sets_recovery_that_differs_only_by_a_retired_key_leaves_the_older_ed
             sets(&m)
         );
         assert!(restore_toast(&m), "{save:?}");
-        assert!(newest.exists(), "its text is not the file's: kept");
-        let name = newest.file_name().unwrap().to_string_lossy().into_owned();
-        let named = warnings(&m);
-        assert!(named.iter().any(|t| t.starts_with(&name)), "{named:?}");
+        assert!(
+            !newest.exists(),
+            "the empty newest recovery is discarded alone"
+        );
         let said: Vec<_> = m
             .messages
             .entries()
@@ -1703,7 +1703,7 @@ fn a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit() {
             sets_text(&m)
         );
         assert!(restore_toast(&m), "{name}");
-        assert!(newest.exists(), "{name}: not the file's text, so kept");
+        assert!(!newest.exists(), "{name}: discarded");
         edit_sets(&mut m);
         m.save().unwrap();
         drop(m);
@@ -1800,7 +1800,7 @@ fn older_hashes_are_nothing_to_restore_however_the_table_is_spelled() {
                 "{case}: {}",
                 sets_text(&m)
             );
-            assert!(newest.exists(), "{case}: not the file's text, so kept");
+            assert!(!newest.exists(), "{case}: discarded");
             edit_sets(&mut m);
             m.save().unwrap();
             drop(m);
@@ -1847,7 +1847,7 @@ fn a_reordered_set_is_offered() {
 }
 
 /// The window edits no comment and no empty `[project]` header, so a newest backup that differs by those alone is
-/// passed over and the older edit offered. Catches a comparison that counts either.
+/// discarded and the older edit offered. Catches a comparison that counts either.
 #[test]
 fn a_comment_or_an_empty_header_is_nothing_to_restore() {
     for (name, saved, newest, side) in [
@@ -1871,7 +1871,7 @@ fn a_comment_or_an_empty_header_is_nothing_to_restore() {
         );
         std::fs::write(root.join("_sdc/generated.json"), side).unwrap();
         let m = open(root);
-        assert!(rec.exists(), "{name}: not the file's text, so kept");
+        assert!(!rec.exists(), "{name}: discarded");
         assert!(
             sets_text(&m).contains("roughness_scale = 0.5"),
             "{name}: {}",
@@ -2218,4 +2218,18 @@ fn a_recovery_the_second_look_restored_is_not_reported_unread() {
         !said.iter().any(|t| t.contains("could not be read")),
         "{said:?}"
     );
+}
+
+/// Note SY1: one with nothing to restore that the load never looked at, older than the file, goes as quietly.
+#[test]
+fn an_older_recovery_with_nothing_to_restore_goes_without_a_warning() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    std::fs::write(&file, ROCK).unwrap();
+    let rec = crash(&file, &format!("# a comment\n{ROCK}"));
+    age(&rec, 86_400);
+    let m = open(root);
+    assert!(!rec.exists(), "removed");
+    assert!(warnings(&m).is_empty(), "{:?}", warnings(&m));
 }

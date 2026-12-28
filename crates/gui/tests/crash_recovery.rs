@@ -483,3 +483,35 @@ fn a_repaired_file_whose_partner_is_locked_keeps_both_for_the_reopen() {
     idle(&mut m);
     assert_eq!(texts(&m), [TOML_EDIT, SETS_EDIT]);
 }
+
+/// A half with nothing to restore stays while its partner waits, or the partner would be refused once it can come.
+#[test]
+fn a_recovery_with_nothing_to_restore_stays_while_its_partner_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    let commented = format!("# a comment\n{SETS}");
+    crash_both(&toml, TOML_EDIT, &sets, &commented);
+    std::fs::write(&toml, "target = = broken\n").unwrap();
+    set_age(&toml, 86_400);
+    let mut m = open(&root);
+    assert_eq!(holding(&root, &commented), 1, "{}", warned(&m));
+    std::fs::write(&toml, TOML).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(texts(&m), [TOML_EDIT, SETS], "{}", warned(&m));
+}
+
+/// The same while the partner is restored: both come back again on the next open without a save.
+#[test]
+fn a_recovery_with_nothing_to_restore_stays_beside_a_restored_partner() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    let commented = format!("# a comment\n{SETS}");
+    crash_both(&toml, TOML_EDIT, &sets, &commented);
+    for _ in 0..2 {
+        let m = open(&root);
+        assert_eq!(texts(&m), [TOML_EDIT, SETS], "{}", warned(&m));
+        assert_eq!(warned(&m), "");
+        assert_eq!(holding(&root, &commented), 1);
+    }
+}

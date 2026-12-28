@@ -471,12 +471,14 @@ struct Half {
     read_only: bool,
     /// The recovery to restore, and its text.
     found: Option<(String, crate::crash_log::RecoveryFound)>,
-    /// The hashes of recoveries whose text the document holds, and of those no document takes.
+    /// The hashes of recoveries with nothing to restore that the load looked at before the one it chose, of every
+    /// recorded one with nothing to restore, and of those no document takes.
     held: Vec<String>,
+    nothing: Vec<String>,
     unrestorable: Vec<String>,
     missed: Vec<PathBuf>,
     /// `Discovery::seen`.
-    seen: Vec<(String, PathBuf, bool)>,
+    seen: Vec<crate::crash_log::Seen>,
     /// The hash of a recovery left out that a later load can still restore.
     waits: Option<String>,
 }
@@ -513,11 +515,15 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
             continue;
         }
         let in_file = engine::publish::sha256_hex(other.doc_text.as_bytes());
-        if beside.is_none() && partners.contains(&in_file) {
+        if beside.is_none()
+            && partners
+                .iter()
+                .any(|p| *p == in_file || other.nothing.contains(p))
+        {
             continue;
         }
         let sha = rec.chosen_sha256().to_string();
-        let file = other.seen.iter().find(|(s, ..)| s == partner);
+        let file = other.seen.iter().find(|s| s.sha256 == *partner);
         let why = if other.read_only {
             Apart::ReadOnly
         } else if !other.missed.is_empty() {
@@ -526,8 +532,8 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
             Apart::Unrestorable
         } else {
             match file {
-                Some((.., true)) => Apart::Older,
-                Some((.., false)) => Apart::Newer,
+                Some(s) if s.older => Apart::Older,
+                Some(_) => Apart::Newer,
                 None => Apart::Missing,
             }
         };
@@ -535,7 +541,7 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
             &mine.path,
             &rec.chosen,
             &other.path,
-            file.map(|(_, p, _)| p.as_path()),
+            file.map(|s| s.path.as_path()),
             &why,
         ));
         if matches!(why, Apart::ReadOnly | Apart::Unread) || !mine.missed.is_empty() {
@@ -551,20 +557,50 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
     }
 }
 
-/// What the recovery `rec` of the document `path` holds that `text`, the document as it was read, lacks, and the retired
+/// Note SY1: the recoveries of `mine` with nothing to restore that stay all the same, because a partner of theirs in
+/// `other` waits, is about to be restored, or could not be read.
+fn kept_for_a_partner(mine: &Half, other: Option<&Half>) -> Vec<String> {
+    let Some(other) = other else {
+        return vec![];
+    };
+    let chosen = other.found.as_ref().map(|(_, r)| r.chosen_sha256());
+    let live: Vec<_> = other
+        .seen
+        .iter()
+        .filter(|s| {
+            other.read_only
+                || chosen == Some(s.sha256.as_str())
+                || other.waits.as_ref() == Some(&s.sha256)
+        })
+        .collect();
+    let unread = !other.missed.is_empty();
+    mine.seen
+        .iter()
+        .filter(|c| mine.nothing.contains(&c.sha256))
+        .filter(|c| {
+            (unread && c.partners.iter().any(|p| !p.is_empty()))
+                || live
+                    .iter()
+                    .any(|s| c.partners.contains(&s.sha256) || s.partners.contains(&c.sha256))
+        })
+        .map(|c| c.sha256.clone())
+        .collect()
+}
+
+/// What the recovery text `rec` of the document `path` holds that `text`, the document as it was read, lacks, and the retired
 /// keys it held (Note IO1). `sets`: it is the sets document's, which compares by value, without those keys and the
 /// sidecar's hash records (Note PX).
 pub(crate) fn recovery_kind(
     sets: Option<&crate::sets_doc::SetsDoc>,
-    rec: &crate::crash_log::RecoveryFound,
+    rec: &str,
     path: &Path,
     text: &str,
 ) -> (crate::crash_log::Recovery, Vec<&'static str>) {
     use crate::crash_log::Recovery;
-    match sets.and_then(|s| s.recovered_text(text, &rec.text)) {
+    match sets.and_then(|s| s.recovered_text(text, rec)) {
         Some((Some(clean), keys)) => (Recovery::Pending(clean), keys),
         Some((None, keys)) => (Recovery::Empty, keys),
-        None => (rec.kind(path, Some(text)), vec![]),
+        None => (crate::crash_log::kind_of(path, rec, Some(text)), vec![]),
     }
 }
 
@@ -7842,7 +7878,7 @@ impl AppModel {
             // runs again so the next older one is offered in this load.
             while let Some(mut rec) = next.take() {
                 let sets = self.sets_doc.as_ref().filter(|_| i == 1);
-                let (kind, keys) = recovery_kind(sets, &rec, &path, &half.doc_text);
+                let (kind, keys) = recovery_kind(sets, &rec.text, &path, &half.doc_text);
                 if kind != Recovery::Empty {
                     // Not added to those of a newer one that was refused.
                     recovered_keys = keys;
@@ -7879,9 +7915,34 @@ impl AppModel {
                 next = again.found;
             }
         }
+        // Note SY1: the recoveries with nothing to restore, however old, count as what the file holds.
+        for (i, half) in halves.iter_mut().enumerate() {
+            let Some(half) = half.as_mut().filter(|h| !h.read_only) else {
+                continue;
+            };
+            let sets = self.sets_doc.as_ref().filter(|_| i == 1);
+            let nothing = |s: &&crash_log::Seen| {
+                std::fs::read_to_string(&s.path).is_ok_and(|t| {
+                    engine::publish::sha256_hex(t.as_bytes()) == s.sha256
+                        && recovery_kind(sets, &t, &half.path, &half.doc_text).0 == Recovery::Empty
+                })
+            };
+            half.nothing = half
+                .seen
+                .iter()
+                .filter(nothing)
+                .map(|s| s.sha256.clone())
+                .collect();
+        }
         refuse_parted(&mut halves, &mut unrestored, &mut notes);
+        let kept = [0, 1].map(|i| {
+            halves[i]
+                .as_ref()
+                .map(|h| kept_for_a_partner(h, halves[1 - i].as_ref()))
+                .unwrap_or_default()
+        });
         let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
-        for (slot, half) in found.iter_mut().zip(halves) {
+        for (i, ((slot, half), mut waits)) in found.iter_mut().zip(halves).zip(kept).enumerate() {
             let Some(half) = half.filter(|h| !h.read_only) else {
                 continue;
             };
@@ -7893,9 +7954,12 @@ impl AppModel {
             self.offered_recovery.extend(chosen.clone());
             // Note SH3: after the loop, which restores at most one.
             let offered = chosen.as_ref().map(|(p, s)| (p.as_path(), s.as_str()));
-            let waits = half.waits.as_deref();
+            waits.extend(half.waits.clone());
+            let sets = self.sets_doc.as_ref().filter(|_| i == 1);
+            let nothing =
+                |t: &str| recovery_kind(sets, t, &path, &half.doc_text).0 == Recovery::Empty;
             let doc = path.file_name().unwrap_or_default().to_string_lossy();
-            for kept in crash_log::set_aside(&path, offered, waits, &mut notes) {
+            for kept in crash_log::set_aside(&path, offered, &waits, &nothing, &mut notes) {
                 unrestored.push(crash_log::set_aside_note(&doc, &kept));
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so

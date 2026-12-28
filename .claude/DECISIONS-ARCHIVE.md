@@ -3356,8 +3356,6 @@ ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers only the recovery its banner named (NP2). A newest recovery equal to disk with no retired key takes the same loop. A load that could not read a recovery keeps Save from cleaning that document's recoveries (NP1).
 
-ARCHIVED (wording before the edit; superseded in part by Note SY, 2026-12-27)
-- **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so that edit is offered in this load. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers only the recovery its banner named (NP2). A newest recovery equal to disk with no retired key takes the same loop. A Save removes only what was offered (SH3).
 
 ## Note NH - BC3 with alpha removed is stored as BC1 (owner, 2026-12-02)
 
