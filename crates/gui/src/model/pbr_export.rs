@@ -1079,8 +1079,31 @@ pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
                         .any(|(_, r)| r.key == i)
             }),
             _ => false,
-        }) || !refused_dependencies(own, v).is_empty()
+        }) || !refused_dependencies(own, v, &[]).is_empty()
     }
+}
+
+/// Each slot `v` borrows without getting a file, with every set along the line: a borrow of a borrow ends at the set
+/// whose file is missing.
+fn borrowed_line<'a>(views: &'a [SetView], v: &'a SetView) -> Vec<(u8, &'a str)> {
+    let mut out: Vec<(u8, &str)> = vec![];
+    for m in &v.missing {
+        let Missing::Borrow { slot, from, .. } = m else {
+            continue;
+        };
+        let mut at = Some(from.as_str());
+        while let Some(set) = at.filter(|set| !out.contains(&(*slot, *set))) {
+            out.push((*slot, set));
+            let next = views.iter().find(|x| same_id(&x.id, set));
+            at = next.and_then(|x| {
+                x.missing.iter().find_map(|m| match m {
+                    Missing::Borrow { slot: n, from, .. } if n == slot => Some(from.as_str()),
+                    _ => None,
+                })
+            });
+        }
+    }
+    out
 }
 
 /// The packed outputs of refused recipes, each with its set's id, that `v`'s entry would name: `v`'s own, or one it
@@ -1089,16 +1112,15 @@ pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
 fn refused_dependencies<'a, 'i: 'a>(
     refused: impl Iterator<Item = &'a (String, &'i TextureItem)>,
     v: &SetView,
+    borrowed: &[(u8, &str)],
 ) -> Vec<JsonDependency> {
     refused
         .filter_map(|(set, i)| {
             let job = i.job.as_ref()?;
             let kind = slot_kind(job.profile.subtype)?;
-            let lent = |m: &Missing| {
-                matches!(m, Missing::Borrow { slot, from, .. }
-                if Some(*slot) == kind.slot_number() && same_id(from, set))
-            };
-            let named = (same_id(&v.id, set) || v.missing.iter().any(lent))
+            let lent =
+                |(slot, from): &(u8, &str)| Some(*slot) == kind.slot_number() && same_id(from, set);
+            let named = (same_id(&v.id, set) || borrowed.iter().any(lent))
                 && !v.slots.get(&kind).is_some_and(SlotFill::is_filled)
                 && slot_string(&v.settings, kind.game_slot()?).is_none();
             named.then(|| JsonDependency {
@@ -1266,12 +1288,10 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
                 let deps = json_files(v)
                     .filter_map(|f| dependency(m, &views, &roots, f, &e, &winners))
                     .chain({
-                        let lenders = v.missing.iter().filter_map(|m| match m {
-                            Missing::Borrow { from, .. } => Some(from.as_str()),
-                            _ => None,
-                        });
+                        let line = borrowed_line(&views, v);
+                        let lenders = line.iter().map(|(_, from)| *from);
                         let ids = std::iter::once(v.id.as_str()).chain(lenders);
-                        refused_dependencies(refused_packs.of(ids), v)
+                        refused_dependencies(refused_packs.of(ids), v, &line)
                     })
                     .collect();
                 entries.push((v.id.clone(), deps, e));

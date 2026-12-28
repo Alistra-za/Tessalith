@@ -2850,3 +2850,31 @@ fn every_move_exports_the_slot_and_the_file_to_one_place() {
         at = then;
     }
 }
+
+/// A borrow of a borrow of a refused recipe's file: the entry at the end of the line is left out as the middle one is.
+#[test]
+fn a_borrow_of_a_borrow_of_a_refused_file_gets_no_entry_either() {
+    use crate::slot_links::{B, E};
+    const F: &str = "textures/s/far";
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+    let borrow = |from: &str| format!("[sets.borrow]\nslot6 = \"{from}\"");
+    let (from_b, from_e) = (borrow(B), borrow(E));
+    let sets = [
+        ("textures/s/cape", &["", "_n", "_roughness"][..], ""),
+        ("textures/s/other", &["", "_n"][..], ""),
+        ("textures/s/stone", &["_roughness"][..], ""),
+        (B, &[][..], "share = [\"textures/s/stone_roughness.png\"]"),
+        (E, &["", "_n"][..], from_b.as_str()),
+        (F, &["", "_n"][..], from_e.as_str()),
+    ];
+    let m = cape_project(d.path(), &sets);
+    let p = sdc_gui::model::pbr_export::prepare(&m).unwrap();
+    let held = |set: &str| {
+        let entry = p.entries.iter().find(|(id, ..)| id == set);
+        entry.is_some_and(|(_, deps, _)| deps.iter().any(|x| x.refused))
+    };
+    assert!(held(E), "premise: {:?}", p.entries);
+    assert!(held(F), "{:?}", p.entries);
+}
