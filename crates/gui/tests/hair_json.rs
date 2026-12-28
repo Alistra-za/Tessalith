@@ -2025,3 +2025,32 @@ fn a_renamed_fold_twins_record_stays_its_own() {
         assert_eq!(json_at(&m, SIGMA_N[other]), None, "{}", notes(&m));
     }
 }
+
+/// PP10: a run of other sets writes no new `true` for a normal no set owns any more, cancelled or not.
+#[test]
+fn a_partial_export_starts_no_flag_for_a_removed_normal() {
+    for cancel in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        let mut m = moved(m, d.path());
+        std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+        textures(&root.join("wigs"), "keep", false);
+        remove_x(
+            &mut m,
+            &root.join("wigs"),
+            &["x.png", "x_n.png", "x_flow.png"],
+        );
+        scope_to(&mut m, "keep");
+        assert_eq!(lines(&m), [], "cancel {cancel}");
+        if cancel {
+            m.before_export_worker = Some(|m| m.export.running.as_ref().unwrap().cancel());
+        }
+        m.export_from_review();
+        idle_long(&mut m);
+        assert_eq!(json_at(&m, n), None, "cancel {cancel}: {}", notes(&m));
+    }
+}

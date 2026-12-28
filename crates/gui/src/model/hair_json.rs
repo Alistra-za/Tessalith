@@ -306,6 +306,8 @@ pub struct PendingHair {
     /// The outputs whose JSON stays as it is (`leaves_json`). Only an export has them: the normals it finds in the
     /// manifest have no texture to ask.
     left_out: Alike<()>,
+    /// The normals a texture of the run writes.
+    owned: Alike<()>,
     /// The run leaves sets out, so a recorded JSON of no texture may belong to one of them.
     partial: bool,
     /// The JSON files Review lists; an export has none.
@@ -359,6 +361,7 @@ pub(super) fn prepare_export(m: &AppModel) -> Option<PendingHair> {
             manifest_root,
             rows: vec![],
             left_out: Alike::default(),
+            owned: Alike::default(),
             partial: !m.reports_orphans(),
             listed: vec![],
             packed_before: vec![],
@@ -385,12 +388,16 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     let leaves_json =
         |i: &TextureItem, j: &ResolvedJob| !is_normal(j) || !(all || m.item_in_run(i));
     let mut left_out = Alike::default();
+    let mut owned = Alike::default();
     if for_export {
         #[cfg(feature = "test-hooks")]
         super::count_item_scans(m.items.len());
         let jobs = (m.items.iter()).filter_map(|i| Some((i, i.job.as_ref()?)));
         let kept = jobs.filter(|(i, j)| leaves_json(i, j));
         kept.for_each(|(_, j)| left_out.push(&j.output, ()));
+        let jobs = (m.items.iter()).filter_map(|i| Some((i, i.job.as_ref()?)));
+        let written = jobs.filter(|(i, j)| !leaves_json(i, j));
+        written.for_each(|(_, j)| owned.push(&j.output, ()));
     }
     let root = m.output_root();
     let partial = !m.reports_orphans();
@@ -420,6 +427,7 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         manifest_root: m.planned_root(&root)?,
         rows,
         left_out,
+        owned,
         partial,
         listed: vec![],
         packed_before: vec![],
@@ -488,8 +496,9 @@ impl PendingHair {
                     continue;
                 };
                 let in_run = all || m.item_in_run(i);
-                if !(is_normal(j) && in_run) {
-                    self.left_out.push(&j.output, ());
+                match is_normal(j) && in_run {
+                    true => self.owned.push(&j.output, ()),
+                    false => self.left_out.push(&j.output, ()),
                 }
                 if in_run && matches!(j.status, JobStatus::Ready) {
                     planned.push(&j.output, j.profile.subtype);
@@ -661,6 +670,15 @@ impl PendingHair {
         let clears = recorded.is_some() && (!r.gone || !self.partial || was_packed(recorded));
         let cleared = clears.then_some(HairState::Cleared);
         match on_disk(&r.normal)? {
+            // A partial run starts no flag for a normal no set owns: it only corrects an old one (PP10).
+            Some(Subtype::HairNormalFlow)
+                if r.gone
+                    && self.partial
+                    && self.owned.get(&r.normal).is_none()
+                    && !was_packed(recorded) =>
+            {
+                return Ok(None)
+            }
             Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
             Some(st) if takes_flow(st) => {}
             // It takes no flow, whatever Tessalith's JSON said before.
