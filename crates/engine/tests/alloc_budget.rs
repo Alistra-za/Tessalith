@@ -557,10 +557,10 @@ fn the_unmatched_key_check_builds_nothing_without_keys() {
     assert_eq!(without, 0);
 }
 
-/// A plan with no explicit packed output path reads no recipe source's file header in the output prepass; one explicit
-/// path still brings the full prepass back (every recipe is compared against it, DECISIONS AF7).
+/// Planning reads each recipe source's header once, also when an explicit packed path has every recipe checked before
+/// any is planned (DECISIONS AF7).
 #[test]
-fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
+fn a_plan_reads_each_recipe_source_header_once() {
     use engine::sets::OutputKey;
     let _x = exclusive();
     let (_fx, session, req) = planned();
@@ -590,13 +590,10 @@ fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
     let mut explicit = req;
     explicit.output_paths.insert(key, rel);
     let (_, some) = plan(explicit);
-    eprintln!("recipe header probes: {none} with no explicit path, {some} with one");
-    assert_eq!(none, 0);
+    eprintln!("recipe header reads: {none} with no explicit path, {some} with one");
+    assert_eq!(none, 8);
     // The fixture plans 5 recipes over 8 sources (one recipe writes no job; the jobs hold the other 4 and 7).
-    assert_eq!(
-        some, 8,
-        "an explicit path must bring the whole prepass back"
-    );
+    assert_eq!(some, 8, "each header is read once");
 }
 
 /// Reading a manifest takes each optional field of a record from the parsed line without cloning it first (hot-path

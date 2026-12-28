@@ -4553,7 +4553,7 @@ impl Engine {
                         e
                     }
                     None => {
-                        // `check_sizes` (in `assemble`) enforces MAX_DIM per source before the canvas
+                        // `check_sizes_found` (in `assemble`) enforces MAX_DIM per source before the canvas
                         // is allocated; its `TooLarge` maps to DIM-TOO-LARGE like `load_image`'s.
                         let asm = pack::assemble::assemble(&c.job, c.job.gray)
                             .map_err(PlanFailure::of_pack)?;
