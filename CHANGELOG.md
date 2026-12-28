@@ -392,6 +392,7 @@
 - Fixed: when the graphics device was lost during an export, Pack or an Archives job, the app did not say that the job may have been interrupted.
 - Fixed: after a crash, opening a project could bring back one project file's unsaved edits without the other's, for example renamed set names without their input names. The two now come back together or not at all, and **Messages** says why. Their files are kept.
 - Fixed: many crash recovery files that could not be read each gave a message of their own, and one that was read after all was reported as not restored.
+- Fixed: **Keep open** lost the ticks or values of an open Copy settings, JSON settings or **Make marker cube…** dialog. The question before **Don't save** now says when an open dialog will close with your edits.
 
 ## 3.6.0
 

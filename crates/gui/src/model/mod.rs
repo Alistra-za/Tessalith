@@ -5242,7 +5242,7 @@ impl AppModel {
             }
             self.reset_type_follow();
             self.drop_follow_ups();
-            self.drop_covered_rename();
+            self.drop_covered_forms();
             self.drop_undo_note();
             self.forget_set_moves();
             match &self.project {
@@ -9033,10 +9033,20 @@ impl AppModel {
         }
     }
 
-    /// A rename is about the documents being dropped.
-    fn drop_covered_rename(&mut self) {
-        if matches!(self.displaced, Some(Dialog::Rename(_))) {
+    /// A rename or a copy checklist is about the documents being dropped.
+    fn drop_covered_forms(&mut self) {
+        if self.covered_form_of_documents().is_some() {
             self.displaced = None;
+        }
+    }
+
+    /// The name of the covered form that goes when the documents are read again, for the close question to say.
+    pub(crate) fn covered_form_of_documents(&self) -> Option<&'static str> {
+        match self.displaced {
+            Some(Dialog::Rename(_)) => Some("Rename"),
+            Some(Dialog::CopySettings { .. }) => Some("Copy settings"),
+            Some(Dialog::CopySetJson { .. }) => Some("JSON settings"),
+            _ => None,
         }
     }
 
@@ -9054,7 +9064,7 @@ impl AppModel {
     fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
-        self.drop_covered_rename();
+        self.drop_covered_forms();
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
         // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
@@ -9395,7 +9405,7 @@ impl AppModel {
                     p.reload();
                     let path = p.path().to_path_buf();
                     self.end_recovery_rights(&path);
-                    self.drop_covered_rename();
+                    self.drop_covered_forms();
                     self.export.approvals.clear();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
@@ -9430,7 +9440,7 @@ impl AppModel {
                     s.reload();
                     let path = s.path().to_path_buf();
                     self.end_recovery_rights(&path);
-                    self.drop_covered_rename();
+                    self.drop_covered_forms();
                     self.export.approvals.clear();
                     self.drop_waiting_export();
                     self.reset_cleanup();
@@ -9572,9 +9582,18 @@ impl AppModel {
         held
     }
 
-    /// Raises a close question; a Rename or Pack form it covers waits for [`Self::keep_open`].
+    /// Raises a close question; a form with typed or ticked input that it covers waits for [`Self::keep_open`].
     pub(crate) fn ask_close(&mut self, question: Dialog) {
-        if matches!(self.dialog, Some(Dialog::Rename(_) | Dialog::Pack)) {
+        if matches!(
+            self.dialog,
+            Some(
+                Dialog::Rename(_)
+                    | Dialog::Pack
+                    | Dialog::CopySettings { .. }
+                    | Dialog::CopySetJson { .. }
+                    | Dialog::MakeMarker
+            )
+        ) {
             self.displaced = self.dialog.take();
         }
         self.dialog = Some(question);
