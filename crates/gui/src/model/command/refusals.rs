@@ -96,7 +96,9 @@ impl<'a> Foreseen<'a> {
         let in_run = in_run.filter(|(id, _, e)| !e.section && !p.outside.contains(id));
         let entries = in_run.filter_map(|(id, deps, _)| {
             deps.iter().filter(|d| d.broken.is_none()).find_map(|d| {
-                if d.refused {
+                // As the writer: a recipe of a set outside the run leaves an earlier export's file to take.
+                let writer = self.writer(&d.output);
+                if d.refused && writer.is_none_or(|i| self.m.item_in_run(i)) {
                     return Some(self.refused_pack(id, ENTRY, &d.output));
                 }
                 if !(self.ready)(&d.output) {

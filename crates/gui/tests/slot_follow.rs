@@ -2878,3 +2878,51 @@ fn a_borrow_of_a_borrow_of_a_refused_file_gets_no_entry_either() {
     assert!(held(E), "premise: {:?}", p.entries);
     assert!(held(F), "{:?}", p.entries);
 }
+
+/// The command goes by the writer's rule: a refused recipe of a set outside the run leaves its earlier file to decide.
+#[test]
+fn a_refused_recipe_outside_the_run_stops_the_command_only_without_its_file() {
+    use crate::slot_links::{B, E};
+    use sdc_gui::model::command::check::check;
+    use sdc_gui::model::command::inventory::inspect;
+    const F: &str = "textures/s/far";
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+    let borrow = |from: &str| format!("[sets.borrow]\nslot6 = \"{from}\"");
+    let (from_b, from_e) = (borrow(B), borrow(E));
+    let sets = [
+        ("textures/s/cape", &["", "_n", "_roughness"][..], ""),
+        ("textures/s/other", &["", "_n"][..], ""),
+        ("textures/s/stone", &["_roughness"][..], ""),
+        (B, &[][..], "share = [\"textures/s/stone_roughness.png\"]"),
+        (E, &["", "_n"][..], from_b.as_str()),
+        (F, &["", "_n"][..], from_e.as_str()),
+    ];
+    let mut m = cape_project(d.path(), &sets);
+    crate::partial_export::group(&mut m, "out", &[B, E]);
+    m.set_group_excluded("out", true).unwrap();
+    settle(&mut m);
+    let file = m.output_root().join("textures/pbr/b/cape_rmaos.dds");
+    let root = crate::command_check::saved(m);
+    let blocks = || {
+        let m = crate::command_check::headless(&root, None);
+        let seen = inspect(&m, &engine::api::CancelToken::default()).unwrap();
+        let said = check(&m, &seen);
+        let written = sdc_gui::model::pbr_export::prepare(&m).unwrap();
+        assert!(written.entries.iter().any(|(id, ..)| id == F), "premise");
+        (said.blocks.iter())
+            .filter(|b| b.text.contains("cape_rmaos"))
+            .count()
+    };
+    assert!(blocks() > 0, "without the file");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"an earlier export's").unwrap();
+    assert_eq!(blocks(), 0, "with the file");
+    let mut m = crate::command_check::headless(&root, None);
+    m.export_mode = None;
+    export_through(&mut m);
+    idle_long(&mut m);
+    let text = std::fs::read_to_string(pgp_json_path(&m)).unwrap();
+    assert!(text.contains(r"s\\far"), "{text}");
+}
