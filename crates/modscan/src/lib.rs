@@ -22,6 +22,9 @@ pub enum ScanError {
     Cancelled,
     #[error("PGPatcher is running")]
     PgpRunning,
+    /// The scan stopped for this reason before it touched the store, which is as it was (Note CW2).
+    #[error(transparent)]
+    NotStarted(Box<ScanError>),
     #[error(transparent)]
     Db(#[from] rusqlite::Error),
     /// `Store::open_read_only` found another schema version; only a scan (read-write open) rebuilds it.

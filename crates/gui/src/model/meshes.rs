@@ -1131,7 +1131,7 @@ impl MeshesModel {
                 self.error = Some("Choose an MO2 instance or a folder first.".into());
                 return;
             }
-            // The scan refuses it too, but `finished` cannot tell that from a failed scan and would distrust the store.
+            // The scan refuses it too; asked here, no list is held back while a worker finds that out.
             Some(ScanTarget::Folder(f)) if !f.is_dir() => {
                 self.error = Some(format!("Scan failed: {} is not there", f.display()));
                 return;
@@ -1238,10 +1238,10 @@ impl MeshesModel {
 
     fn finished(&mut self, r: Result<Report, ScanError>) {
         self.presence.clear(); // success, failure, cancel or a pause: the scan may have changed the store
-                               // PGPatcher running stops the scan before `begin_scan`: the store is as it was (Note CW2).
+                               // A scan that stopped before `begin_scan` (PGPatcher running, say) left the store as it was (Note CW2).
         self.store_unsettled = match &r {
             Ok(_) => false,
-            Err(ScanError::PgpRunning) => self.unsettled_before,
+            Err(ScanError::PgpRunning | ScanError::NotStarted(_)) => self.unsettled_before,
             Err(_) => true,
         };
         self.cancel = None;
@@ -1287,6 +1287,7 @@ impl MeshesModel {
                     "Scan cancelled. The lists are from before; scan again to refresh them.".into();
             }
             Err(e) => {
+                self.store_untouched = matches!(e, ScanError::NotStarted(_));
                 self.status.clear();
                 self.error = Some(format!("Scan failed: {e}"));
             }

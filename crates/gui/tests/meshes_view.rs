@@ -2918,6 +2918,25 @@ fn a_scan_that_stops_before_begin_scan_keeps_the_store_settled() {
     }
 }
 
+/// Note CW2 (NB-7 review M4): a `modlist.txt` that cannot be read stops the scan before `begin_scan` too, so the
+/// earlier scan stays readable.
+#[cfg(windows)]
+#[test]
+fn an_unreadable_modlist_keeps_the_store_settled() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (d, mut m) = scanned();
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(d.path().join("profiles/Default/modlist.txt"))
+        .unwrap();
+    start_scan(&mut m);
+    wait(&mut m);
+    assert!(m.error.is_some(), "premise: the scan failed");
+    assert!(m.store_untouched, "nothing was touched");
+    assert!(m.store_settled());
+}
+
 // ---- Note GH3 (review D9): the This project pill ----
 
 #[allow(

@@ -30,6 +30,7 @@
 - Fixed: **Pack** and **Create** could hold the window while the sizes of an archive open in **Archives** were still being read.
 - Fixed: when a `gui.toml` that could not be read was kept as `gui.toml.bad` and the save then failed, the message did not say so.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
+- Fixed: a mesh scan that stopped before it started (the folder gone, or `modlist.txt` not readable) left the Meshes and Textures views treating the earlier scan as unfinished.
 - Fixed: while a mesh scan ran, or after one was cancelled, a set could say that no mesh or texture set of the latest scan uses its texture.
 - Fixed: after **Stop the pack and close**, the Pack window stayed hidden behind a recovery report until the app closed.
 - Fixed: an export stopped with **Cancel and close** could close the app past a recovery report that **Create** had just raised.
