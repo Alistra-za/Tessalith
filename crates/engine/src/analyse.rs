@@ -610,6 +610,18 @@ mod tests {
         }
     }
 
+    /// The mean adds the texels in image order: summed per block first, the 1 would be lost beside the 2^55.
+    #[test]
+    fn the_mean_adds_in_image_order_across_blocks() {
+        let mut img = Rgba32F::new(BLOCK as u32 + 2, 1, [0.0; 4]);
+        let big = 2f32.powi(55);
+        img.px[0][0] = big;
+        img.px[BLOCK][0] = -big;
+        img.px[BLOCK + 1][0] = 1.0;
+        let a = analyse(&img, &RGBA8);
+        assert_eq!(a.channels[0].mean, 1.0 / (BLOCK as f64 + 2.0));
+    }
+
     fn alpha_of(a: [f32; 2]) -> AlphaContent {
         let mut img = Rgba32F::new(2, 1, [0.5, 0.5, 0.5, 1.0]);
         img.px[0][3] = a[0];

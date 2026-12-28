@@ -69,7 +69,7 @@ A fifth round was cut after outside I/O spoiled its base run twice; every round 
 
 ## Loading a new texture
 
-Measured on 2026-12-28 on the Linux test VM (6 cores of an i9-13900K, the Windows program under Wine), built as the release is. Each file is decoded, analysed with the GUI's checks and given its thumbnail (`crates/engine/examples/analyse_bench.rs`). SMALL is 400 PNGs of 1024² from T10K on 6 threads, LARGE is 22 PNGs of 2K to 8K, mostly 16-bit, on 2 threads.
+Measured on 2026-12-28 on the Linux test VM (6 cores of an i9-13900K, the Windows program under Wine), built as the release is. Each file is decoded, analysed with the GUI's checks and given its thumbnail (`crates/engine/examples/analyse_bench.rs`). Finding the files and planning are not in these times, and the checks follow the plain suffix only (`_n`, not `_normal`). SMALL is 400 PNGs of 1024² from T10K on 6 threads, LARGE is 22 PNGs of 2K to 8K, mostly 16-bit, on 2 threads.
 
 | Thread-seconds | SMALL before | SMALL after | LARGE before | LARGE after |
 |---|---|---|---|---|

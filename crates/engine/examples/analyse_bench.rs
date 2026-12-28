@@ -13,6 +13,7 @@ use std::time::Instant;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (threads, repeats): (usize, usize) = (args[2].parse().unwrap(), args[3].parse().unwrap());
+    assert!(threads > 0, "threads must be at least 1");
     let mut files: Vec<PathBuf> = std::fs::read_dir(&args[1])
         .unwrap()
         .map(|e| e.unwrap().path())
