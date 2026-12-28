@@ -4379,3 +4379,13 @@ ARCHIVED (wording before the edit; superseded in part by Note SR, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note SQ, 2026-12-27)
 - **PB7 Review's source check covers every file an output reads (amends NW8).** `planned_sources` lists a job's input or pack sources, its alpha helper, every cube face and the normal it bakes from, with the stamps the plan took. One that changed marks its readers as changed on disk, at Review's Export and on the return to the window; each file's metadata is read once per check. NW8's known limit stays: a source added on disk, or a removed one that had no job, starts no plan.
+
+## Note SG - BC5 is the default format of a PBR normal (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
+- **SG2 Where it stays BC7.** It never stops an export that BC7 lets run or drops an alpha the user keeps: the set's shader is unknown (pass 1) or reads Z directly; a borrower's shader does, or the borrower has no pick; an XPMF profile names the file as its normal or detail normal, or a coat slot takes it (the window sends these, `BatchRequest::blue_read_normals`, and plans again when one changes); `mips.normal_base` is `keep`; a kept alpha (every `alpha.policy` but `remove`) varies as written; or the tag has no BC5 form. Pass 2 resolves a BC7 `pbr_normal` again when its set's shader rebuilds Z. `inspect` says BC5 where it infers such a set, as an export would write it. A chosen BC5 that an XPMF profile or a coat slot reads is not blocked.
+
+## Note PT - The command line for agents: a summary, errors and entries that match nothing (owner and main team, 2026-12-22)
+
+ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
+- **PT8 An entry is said to match nothing only when the run can know.** The text says nothing of unmatched entries after a cancel, or in an Also export with an input that could not be read; an unreadable raw map silences the keys of a plain run. Sets left out on purpose record the names they would have written, so a real typo is still reported. The text reads `Plan::unmatched_keys`, never the `CFG-FILE-UNMATCHED` event, which also names the key of a packed output that failed to plan.

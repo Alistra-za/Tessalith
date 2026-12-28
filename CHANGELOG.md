@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: a BC5 or RG8 picked for a PBR normal that a landscape (XPMF) profile or a coat slot also reads is now blocked: those shaders take blue as stored, so the surface was wrong in game.
+- Fixed: **Also export** could make the Vanilla and Complex material files of a set from default values when one of its maps lost its place to another file.
+- Fixed: **Also export** into a relative folder could list a file it had just written as not written.
+- Fixed: with several folders that could not be read, **Open folder** in Problems could open a path that does not exist, and the summary of an export could list one twice or not at all.
+- Fixed: an `[inputs]`-renamed albedo's `[files]` key for its complex `_m`, which works, was reported as matching nothing in the `--json` stream. The `CFG-FILE-UNMATCHED` events now name the same keys as the text.
+- Fixed: in the `--json` stream a shared map of a refused packed file could end twice, not at all, or as skipped a second way.
+- Fixed: **Also export** did not name the helper channels it skipped for the Vanilla and Complex material folders only.
+- Fixed: the helper panel offered channels of a packed output that packing then refused, and offered a fuzz map the metallic channel.
 - Fixed: the set preview did not look for meshes and textures again after a mod scan.
 - Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
 - Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.
