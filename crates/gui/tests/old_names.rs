@@ -876,8 +876,11 @@ fn files_of_an_old_layout_are_listed() {
     let mut h = open(m);
     let want = ["a", "a_n"].map(|f| format!("g/{f}.dds: now textures/g/{f}.dds"));
     assert_eq!(rows(&h), want);
+    let json = export.join("PBRNIFPatcher/mine.json");
+    std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+    std::fs::write(&json, r#"[{"slot1": "textures\\g\\a.dds"}]"#).unwrap();
     look_again(&mut h);
-    assert_eq!(rows(&h), want);
+    assert_eq!(rows(&h), want, "it names the new place");
 }
 
 /// Each Also folder has its own manifest, and the plan knows the paths of the PBR folder alone. One of them is named

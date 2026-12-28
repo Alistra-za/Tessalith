@@ -390,14 +390,12 @@ impl Look {
                 break;
             }
             let record = &records[key];
-            let below = old
-                .strip_prefix(&self.folders[record.folder])
-                .unwrap_or(old);
-            let spelled = self.prefixes.iter().map(|p| p.join(below));
-            let mut tails = spelled
-                .chain([old.to_path_buf()])
-                .map(|p| game_tail(&p.to_string_lossy()));
-            if tails.any(|t| named.contains(&t) || named_by_stem(&t, &named)) {
+            // Where the file lies says what names it: a file below no `textures` folder has no game path.
+            let tail = game_tail(&old.to_string_lossy());
+            let in_textures = old
+                .components()
+                .any(|c| c.as_os_str().eq_ignore_ascii_case("textures"));
+            if in_textures && (named.contains(&tail) || named_by_stem(&tail, &named)) {
                 continue;
             }
             let Some((disk, _)) = self.hashed(old).filter(|(_, sha)| *sha == record.sha256) else {
