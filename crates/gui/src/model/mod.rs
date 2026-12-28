@@ -2637,7 +2637,7 @@ impl AppModel {
         if d.export_without_review() == on {
             return;
         }
-        let was_dirty = d.is_dirty();
+        let was_dirty = d.defer_record_save();
         d.set_export_without_review(on);
         if was_dirty {
             self.status_line = "Export without review is set; it is saved with your other changes at the next Save."

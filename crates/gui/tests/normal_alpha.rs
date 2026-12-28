@@ -781,6 +781,19 @@ fn the_listing_alone_is_an_automatic_change() {
     assert!(m.is_dirty() && !m.unsaved());
 }
 
+/// With only the listing unsaved, **Export without review** is saved at once, as the export folder is.
+#[test]
+fn export_without_review_is_saved_at_once_beside_the_listing_alone() {
+    let d = tempfile::tempdir().unwrap();
+    wall(d.path());
+    let mut m = opened_without_export(d.path());
+    assert!(m.is_dirty() && !m.unsaved(), "premise: the listing alone");
+    m.set_export_without_review(true);
+    assert!(!m.sets_doc.as_ref().unwrap().is_dirty());
+    let saved = std::fs::read_to_string(d.path().join("textures/sdc-project.toml")).unwrap();
+    assert!(saved.contains("export_without_review = true"), "{saved}");
+}
+
 /// N-26, review 2 Important 1, review 3 Minor 2: the listing snapshot ends at a save. With no export folder chosen
 /// (so the Undo returns to the very text the snapshot holds): Save, a user edit to `sdc-project.toml`, Save, Undo. The
 /// document is back at the text the recording left, but that is now the user's unsaved change: it is asked about,
