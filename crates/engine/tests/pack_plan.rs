@@ -411,6 +411,45 @@ fn prefer_raw_with_mismatched_sources_keeps_the_prepacked_file() {
     assert_eq!((s.skipped, s.failed, s.exit_code()), (1, 1, 1));
 }
 
+/// Note M9 with an explicit packed path, whose sizes are read before any recipe is planned: a source replaced after
+/// that read still keeps the pre-packed file.
+#[test]
+fn a_source_replaced_after_its_sizes_were_read_keeps_the_prepacked_file() {
+    let d = tempfile::tempdir().unwrap();
+    prepacked(d.path());
+    put(d.path(), "iron_roughness.png", 64, |_, _| 100);
+    put(d.path(), "iron_ao.png", 64, |_, _| 200);
+    let mut req = request(d.path(), Target::Cs, &["packing.prefer=raw"]);
+    req.accept = AcceptSuggestions::High;
+    let key = engine::sets::OutputKey::Packed {
+        set: "textures/a/iron".into(),
+        suffix: "rmaos".into(),
+    };
+    let moved = std::path::PathBuf::from("textures/a/moved_rmaos.dds");
+    req.output_paths.insert(key, moved.clone());
+    let dir = d.path().to_path_buf();
+    let roughness = d.path().join("in/textures/a/iron_roughness.png");
+    let _hook = engine::publish::on_before_recipe(&roughness, move || {
+        put_wh(&dir, "iron_ao.png", 64, 32, |_, _| 200);
+    });
+    let (p, _) = plan_of(req);
+    let pre = job(&p, "iron_rmaos.png");
+    assert_eq!(pre.status, JobStatus::Ready, "{:?}", pre.warnings);
+    let failed = job(&p, "iron_roughness.png");
+    assert_eq!(
+        failed.status,
+        JobStatus::Error {
+            codes: vec![Code::PackSizeMismatch]
+        }
+    );
+    assert!(failed.output.ends_with(&moved), "{:?}", failed.output);
+    assert!(
+        !p.skipped.iter().any(|s| s.code == Some(Code::PackConflict)),
+        "{:?}",
+        p.skipped
+    );
+}
+
 /// Review Focus 1, DECISIONS Note M11.
 #[test]
 fn a_source_that_fails_to_load_fails_its_recipe() {

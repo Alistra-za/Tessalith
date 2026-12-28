@@ -1645,6 +1645,7 @@ pub fn plan_packing(
                 sizes,
                 me,
             } = prepared;
+            crate::publish::before_recipe(&sources[0]);
             let st = recipe.kind.subtype();
             let (channels, defaulted) = resolve_channels(&recipe, &packing);
             let mut report = RecipeReport {
@@ -1765,7 +1766,13 @@ pub fn plan_packing(
             }
             // Headers only. Checked before the conflict below so that a recipe which cannot be packed never
             // replaces the pre-packed file the user had (DECISIONS Note M9: never write neither).
-            let (mismatch, resized) = match sizes.unwrap_or_else(|| check_file_sizes(&sources)) {
+            // The index's sizes can be old by now. They are read again where that could cost a file: after a read that
+            // failed, and where the recipe can replace a pre-packed one (Note M9).
+            let sizes = match sizes {
+                Some(Ok(found)) if pre.is_none() => Ok(found),
+                _ => check_file_sizes(&sources),
+            };
+            let (mismatch, resized) = match sizes {
                 Err(PackError::SizeMismatch(found)) => (Some(found), None),
                 Ok((to, found)) => (None, resized_warning(&vin.output, &found, to)),
                 Err(_) => (None, None),
