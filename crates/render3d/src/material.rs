@@ -573,6 +573,8 @@ fn bindings(m: &MaterialState) -> impl Iterator<Item = (Option<u32>, &str)> {
         .chain([
             (Some(71), p.rfaos.as_deref().unwrap_or("")),
             (Some(74), p.wet_map.as_deref().unwrap_or("")),
+            // Wetness on asks for the `_wet` guess, also when no define changes (the CS features off).
+            (None, if p.wet_on() { "wet" } else { "" }),
             // Whether a `.csskin.json` applies: a flag can change it with no slot change.
             (
                 None,
