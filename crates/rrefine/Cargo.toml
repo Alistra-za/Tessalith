@@ -14,6 +14,8 @@ test-hooks = []
 half.workspace = true
 
 [dev-dependencies]
+# Turns the hooks on for `cargo test -p rrefine` (Note K).
+rrefine = { path = ".", features = ["test-hooks"] }
 sha2.workspace = true
 texcore.workspace = true
 
