@@ -206,7 +206,7 @@ impl GuiSettings {
         let (kept, outcome) = self.write_over(path, &read_disk(path)?)?;
         match outcome {
             Outcome::Done { .. } => Ok(kept),
-            Outcome::NotWritten(nw) => Err(refused(&nw, None)),
+            Outcome::NotWritten(nw) => Err(also_kept(refused(&nw, None), kept.as_deref())),
         }
     }
 
@@ -214,6 +214,15 @@ impl GuiSettings {
     /// bound to its hash. A regular file that could not be read or parsed is moved to `gui.toml.bad` first (BR8) and the
     /// settings published no-clobber; its `.bad` path is returned with the outcome.
     fn write_over(&self, path: &Path, disk: &Disk) -> std::io::Result<(Option<PathBuf>, Outcome)> {
+        self.write_over_by(path, disk, engine::publish::publish)
+    }
+
+    fn write_over_by(
+        &self,
+        path: &Path,
+        disk: &Disk,
+        publish: impl FnOnce(&Path, &[u8], &Claim, Option<Observation>) -> std::io::Result<Outcome>,
+    ) -> std::io::Result<(Option<PathBuf>, Outcome)> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -245,7 +254,8 @@ impl GuiSettings {
         };
         // shortcut: FS-T1 R1 - a write to gui.toml after publish's re-check and before its move is replaced (spec
         // §3.7 R1); Windows has no replace-if-unchanged.
-        let outcome = engine::publish::publish(path, text.as_bytes(), &claim, Some(first))?;
+        let outcome = publish(path, text.as_bytes(), &claim, Some(first))
+            .map_err(|e| also_kept(e, kept.as_deref()))?;
         Ok((kept, outcome))
     }
 
@@ -310,7 +320,7 @@ impl GuiSettings {
         let mut staged_left = None;
         let mut retried = false;
         loop {
-            let disk = read_disk(path)?;
+            let disk = read_disk(path).map_err(|e| also_kept(e, kept.as_deref()))?;
             let mut candidate = match (base.as_ref(), &disk) {
                 (
                     Some((b, seen)),
@@ -341,7 +351,8 @@ impl GuiSettings {
             if let Err(e) = finish(&mut candidate) {
                 return Ok(Err((e, Saved { kept, staged_left })));
             }
-            let (moved, outcome) = publish(&candidate, &disk)?;
+            let (moved, outcome) =
+                publish(&candidate, &disk).map_err(|e| also_kept(e, kept.as_deref()))?;
             kept = kept.or(moved);
             match outcome {
                 Outcome::Done { sha256, .. } => {
@@ -350,7 +361,8 @@ impl GuiSettings {
                     return Ok(Ok(Saved { kept, staged_left }));
                 }
                 Outcome::NotWritten(nw) if retried => {
-                    return Err(refused(&nw, staged_left.as_deref()))
+                    let e = refused(&nw, staged_left.as_deref());
+                    return Err(also_kept(e, kept.as_deref()));
                 }
                 Outcome::NotWritten(nw) => {
                     staged_left = nw.staged_left;
@@ -484,6 +496,16 @@ fn refused(nw: &engine::publish::NotWritten, earlier: Option<&Path>) -> std::io:
         Some(left) => format!("{text}; {}", left_note(left)),
         None => text,
     })
+}
+
+/// `e` with where the unreadable file went, when the save moved one aside and then failed.
+fn also_kept(e: std::io::Error, kept: Option<&Path>) -> std::io::Error {
+    let Some(kept) = kept else { return e };
+    let kept = kept.display();
+    std::io::Error::new(
+        e.kind(),
+        format!("{e}; the gui.toml that could not be read was kept as {kept}"),
+    )
 }
 
 /// What a temporary file left in place says: never deleted by name, as the drive cannot show it is still Tessalith's.
@@ -798,6 +820,48 @@ mod tests {
                 staged_left: Some(left)
             }
         );
+    }
+
+    /// The broken file is already gone from gui.toml when the write of the new one fails: the error says where it is.
+    #[test]
+    fn a_write_that_fails_after_the_broken_file_is_moved_still_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        std::fs::write(&p, "not toml [").unwrap();
+        let disk = read_disk(&p).unwrap();
+        let err = GuiSettings::default()
+            .write_over_by(&p, &disk, |_, _, _, _| {
+                Err(std::io::Error::other("disk full"))
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("disk full") && err.contains("gui.toml.bad"),
+            "{err}"
+        );
+    }
+
+    /// The same when the save is refused twice: the first attempt moved the broken file.
+    #[test]
+    fn a_second_refusal_still_names_the_moved_file() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("gui.toml");
+        GuiSettings::default().save(&p).unwrap();
+        let kept = d.path().join("gui.toml.bad");
+        let mut base = None;
+        let err = GuiSettings::default()
+            .merge_and_publish(&p, &mut base, None, |_, _| {
+                let refused = NotWritten {
+                    path: p.clone(),
+                    reason: NotWrittenReason::ChangedDuringExport,
+                    disk_sha256: None,
+                    staged_left: None,
+                };
+                Ok((Some(kept.clone()), Outcome::NotWritten(refused)))
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("gui.toml.bad"), "{err}");
     }
 
     /// Note IQ7: when the competing write is a rule Create takes, the retry succeeds and publishes this window's
