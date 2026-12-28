@@ -4,7 +4,7 @@
 use super::sets::{set_views, SlotFill};
 use super::txst_map::{defining_plugin, formid_text};
 use super::AppModel;
-use crate::worker::{spawn_guarded, WorkerMsg};
+use crate::worker::{spawn_or_send, WorkerMsg};
 use modscan::plugin_store::TX_TO_NIF;
 use modscan::store::Store;
 use std::collections::{BTreeMap, BTreeSet};
@@ -191,7 +191,11 @@ impl AppModel {
         };
         self.known_pending = true;
         let generation = self.known_gen;
-        spawn_guarded(self.tx.clone(), "known-paths", move |tx| {
+        let refused = move |e| WorkerMsg::KnownPaths {
+            generation,
+            result: Err(e),
+        };
+        spawn_or_send(self.tx.clone(), "known-paths", refused, move |tx| {
             let result = std::panic::catch_unwind(|| read(&db))
                 .unwrap_or_else(|p| Err(format!("panic: {}", crate::worker::panic_text(&*p))));
             let _ = tx.send(WorkerMsg::KnownPaths { generation, result });

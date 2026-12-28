@@ -2,6 +2,8 @@
 //! draws nor at the source files when the window is back: a thread does, and the window reads the last answer. A thread
 //! is never joined, so one that never comes back does not hold up a close; while it is out no second one starts for
 //! the same path.
+//! Under `test-hooks` the frame does wait for the app's own look, so its answer and repaint never arrive between two
+//! steps of a test harness; a look a test has set stays unjoined.
 //! Nothing that decides what is written reads these answers.
 use super::messages::Severity;
 use super::shell::{ShellRequest, STAT_TTL};
@@ -32,6 +34,13 @@ struct Kept {
     wake: Arc<AtomicBool>,
 }
 
+#[cfg(feature = "test-hooks")]
+fn wait_unless(test_look: bool, look: std::thread::JoinHandle<()>) {
+    if !test_look {
+        let _ = look.join();
+    }
+}
+
 /// The export folder as drawing reads it.
 pub struct FolderLooks {
     kept: HashMap<PathBuf, Kept>,
@@ -44,6 +53,9 @@ pub struct FolderLooks {
     click_tx: Sender<(PathBuf, Option<FileType>)>,
     click_rx: Receiver<(PathBuf, Option<FileType>)>,
     look: FolderLook,
+    /// Tests: a test set the look, so no frame waits for it.
+    #[cfg(feature = "test-hooks")]
+    test_look: bool,
     /// Tests: no look for drawing can be started.
     #[cfg(feature = "test-hooks")]
     pub fail_starts: bool,
@@ -65,6 +77,8 @@ impl Default for FolderLooks {
             click_rx,
             #[cfg(feature = "test-hooks")]
             fail_starts: false,
+            #[cfg(feature = "test-hooks")]
+            test_look: false,
             look: Arc::new(|p| p.metadata().ok().map(|m| m.file_type())),
             looks: 0,
         }
@@ -140,13 +154,16 @@ impl FolderLooks {
             self.look.clone(),
             p.to_path_buf(),
         );
-        std::thread::Builder::new()
+        let started = std::thread::Builder::new()
             .name("folder look".into())
             .spawn(move || {
                 let answer = look(&path);
                 let _ = tx.send((path, answer));
                 ctx.request_repaint();
-            })?;
+            });
+        #[cfg(feature = "test-hooks")]
+        let started = started.map(|t| wait_unless(self.test_look, t));
+        started?;
         self.clicks_out.insert(p.to_path_buf());
         Ok(())
     }
@@ -185,6 +202,8 @@ impl FolderLooks {
                     ctx.request_repaint();
                 }
             });
+        #[cfg(feature = "test-hooks")]
+        let started = started.map(|t| wait_unless(self.test_look, t));
         k.out = started.is_ok();
         k.failed = started.is_err();
         k.at = started.is_err().then(Instant::now);
@@ -207,6 +226,7 @@ impl FolderLooks {
     #[cfg(feature = "test-hooks")]
     pub fn set_look(&mut self, look: impl Fn(&Path) -> Option<FileType> + Send + Sync + 'static) {
         self.look = Arc::new(look);
+        self.test_look = true;
     }
 
     /// Tests: waits until every look that is out has answered; a click's answer is left for the next poll.
@@ -245,6 +265,9 @@ pub struct SourceLooks {
     tx: Sender<Sources>,
     rx: Receiver<Sources>,
     look: SourceLook,
+    /// Tests: a test set the look, so no frame waits for it.
+    #[cfg(feature = "test-hooks")]
+    test_look: bool,
     /// How many looks were started.
     pub looks: u32,
 }
@@ -257,6 +280,8 @@ impl Default for SourceLooks {
             tx,
             rx,
             look: Arc::new(SourceStamp::of),
+            #[cfg(feature = "test-hooks")]
+            test_look: false,
             looks: 0,
         }
     }
@@ -271,6 +296,7 @@ impl SourceLooks {
             look(p);
             stamp
         });
+        self.test_look = true;
     }
 
     /// Tests: waits until every look that is out has answered; the next poll takes the answers.
@@ -349,6 +375,8 @@ impl AppModel {
                 });
                 ctx.request_repaint();
             });
+        #[cfg(feature = "test-hooks")]
+        let started = started.map(|t| wait_unless(self.source_looks.test_look, t));
         // A thread that can't start leaves the marks as they are; the next return tries again.
         if started.is_ok() {
             self.source_looks.looks += 1;

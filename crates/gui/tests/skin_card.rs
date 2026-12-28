@@ -447,6 +447,7 @@ fn an_old_skin_entry_drops_at_the_next_export_under_the_keep_rules() {
         .iter()
         .flat_map(|(_, deps, _)| deps)
         .map(|dep| Row {
+            also: false,
             job_key: dep.job_key.clone(),
             path: String::new(),
             state: RowState::Done { passed: true },

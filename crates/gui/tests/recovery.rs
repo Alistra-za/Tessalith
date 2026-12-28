@@ -421,12 +421,10 @@ fn ctrl_z_reverts_but_keeps_the_file() {
     assert_eq!(text(&m), CRASHED);
 }
 
-/// Review Focus 2: nothing to restore means nothing is restored, no toast, and the file goes quietly.
+/// Review Focus 2: a recovery with the file's own text restores nothing, shows no toast, and goes quietly.
 #[test]
 fn empty_or_equal_recovery_files_are_deleted_silently() {
     for (name, rec) in [
-        ("empty", ""),
-        ("whitespace", " \r\n\t\n"),
         ("equal with CRLF", "target = \"vanilla\"\r\n"),
         ("equal", ORIGINAL),
     ] {
@@ -437,6 +435,18 @@ fn empty_or_equal_recovery_files_are_deleted_silently() {
         assert!(!m.is_dirty(), "{name}");
         assert!(!restore_toast(&m), "{name}: no toast");
         assert!(m.undo_label().is_none(), "{name}: no step");
+    }
+}
+
+/// Note SY1: an empty text beside another one is an edit, restored like any other, and its file stays.
+#[test]
+fn an_empty_recovery_beside_a_text_is_restored_and_kept() {
+    for (name, rec) in [("empty", ""), ("whitespace", " \r\n\t\n")] {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _, rec_file) = crashed(d.path(), ORIGINAL, rec);
+        assert!(rec_file.exists(), "{name}: kept");
+        assert_eq!(text(&m).trim(), "", "{name}");
+        assert!(restore_toast(&m), "{name}");
     }
 }
 
@@ -1663,7 +1673,6 @@ fn a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit() {
             "and a retired key",
             format!("{hashes}lock_cubemap = true\n"),
         ),
-        ("empty", String::new()),
         ("a nan", hashes.clone()),
     ] {
         // A nan is no other number, itself included.
@@ -2115,4 +2124,112 @@ fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
         }
     }
     assert!(left.is_empty(), "{left:#?}");
+}
+
+/// One message with their number for a file with many recoveries that can't be read, not one for each.
+#[cfg(windows)]
+#[test]
+fn many_unread_recoveries_of_a_file_are_one_message() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    for i in 0..10 {
+        crash(&file, &format!("# edit {i}\n"));
+    }
+    let held: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| std::fs::read(p).is_ok_and(|b| b.starts_with(b"# edit ")))
+        .map(|p| {
+            std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(p)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(held.len(), 10, "premise");
+    let names: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("sdc.toml.recovery") && !n.ends_with(".json"))
+        .collect();
+    let m = open(root);
+    let said = warnings(&m);
+    let toast: Vec<_> = m
+        .messages
+        .toasts()
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        toast
+            .iter()
+            .any(|t| t.contains("see Messages") && !t.contains("sdc.toml.recovery.")),
+        "{toast:?}"
+    );
+    let unread: Vec<_> = said
+        .iter()
+        .filter(|t| t.contains("could not be read"))
+        .collect();
+    assert_eq!(unread.len(), 1, "{said:?}");
+    assert!(
+        unread[0].starts_with("10 recovery files of sdc.toml"),
+        "{said:?}"
+    );
+    assert!(
+        names.iter().all(|n| unread[0].contains(n.as_str())),
+        "{said:?}"
+    );
+}
+
+/// A recovery the first look could not read and a second one restored is not reported as left out.
+#[cfg(windows)]
+#[test]
+fn a_recovery_the_second_look_restored_is_not_reported_unread() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    crash(&file, "target = = broken\n");
+    let newest = crash(&file, CRASHED);
+    let index = root.join("sdc.toml.recovery.index.json");
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Some(
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&newest)
+            .unwrap(),
+    )));
+    let h = held.clone();
+    // Let go while the older one, which can't be restored, leaves the index.
+    let _hook = engine::publish::on_after_publish(&index, move || {
+        h.lock().unwrap().take();
+    });
+    let m = open(root);
+    assert_eq!(text(&m), CRASHED, "premise: the second look restored it");
+    let said = warnings(&m);
+    assert!(
+        !said.iter().any(|t| t.contains("could not be read")),
+        "{said:?}"
+    );
+}
+
+/// Note SY1: one with nothing to restore that the load never looked at, older than the file, goes as quietly.
+#[test]
+fn an_older_recovery_with_nothing_to_restore_goes_without_a_warning() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    std::fs::write(&file, ROCK).unwrap();
+    let rec = crash(&file, &format!("# a comment\n{ROCK}"));
+    age(&rec, 86_400);
+    let m = open(root);
+    assert!(!rec.exists(), "removed");
+    assert!(warnings(&m).is_empty(), "{:?}", warnings(&m));
 }

@@ -173,6 +173,25 @@ impl EventSink for Tapped {
     }
 }
 
+// Tests: an Also export started from this thread is cancelled at its first `batch_done`, between two folders.
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    pub static CANCEL_BETWEEN_FOLDERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(any(test, feature = "test-hooks"))]
+struct CancelAtBatchDone(CancelToken, ChannelSink);
+
+#[cfg(any(test, feature = "test-hooks"))]
+impl EventSink for CancelAtBatchDone {
+    fn emit(&self, ev: &EngineEvent) {
+        if matches!(ev.kind, engine::events::EventKind::BatchDone { .. }) {
+            self.0.cancel();
+        }
+        self.1.emit(ev);
+    }
+}
+
 /// How often the plan ticker reports.
 const PLAN_TICK: Duration = Duration::from_millis(100);
 
@@ -223,23 +242,55 @@ pub fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panic".into())
 }
 
+// Tests: the thread of the job of this name can't start, for jobs spawned from this thread.
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    pub static NO_THREAD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+fn start_thread(
+    what: &'static str,
+    f: impl FnOnce() + Send + 'static,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    #[cfg(any(test, feature = "test-hooks"))]
+    if NO_THREAD.get() == Some(what) {
+        return Err(std::io::Error::other("no thread"));
+    }
+    std::thread::Builder::new()
+        .name(format!("tessalith-{what}"))
+        .spawn(f)
+}
+
 /// Run `f` on a new thread; a panic becomes `WorkerMsg::Panicked` and the window keeps running.
 pub fn spawn_guarded(
     tx: Sender<WorkerMsg>,
     what: &'static str,
     f: impl FnOnce(&Sender<WorkerMsg>) + Send + 'static,
 ) {
-    std::thread::Builder::new()
-        .name(format!("tessalith-{what}"))
-        .spawn(move || {
-            if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&tx))) {
-                let _ = tx.send(WorkerMsg::Panicked {
-                    what,
-                    message: panic_text(&*p),
-                });
-            }
-        })
-        .expect("spawn a worker thread");
+    let refused = move |message| WorkerMsg::Panicked { what, message };
+    spawn_or_send(tx, what, refused, f)
+}
+
+/// `spawn_guarded` for a job the model waits for: when no thread starts, `refused` makes that job's own failure,
+/// tagged with its id, which ends the wait.
+pub(crate) fn spawn_or_send(
+    tx: Sender<WorkerMsg>,
+    what: &'static str,
+    refused: impl FnOnce(String) -> WorkerMsg,
+    f: impl FnOnce(&Sender<WorkerMsg>) + Send + 'static,
+) {
+    let back = tx.clone();
+    let spawned = start_thread(what, move || {
+        if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&tx))) {
+            let _ = tx.send(WorkerMsg::Panicked {
+                what,
+                message: panic_text(&*p),
+            });
+        }
+    });
+    if let Err(e) = spawned {
+        let _ = back.send(refused(format!("no thread could be started: {e}")));
+    }
 }
 
 /// Run `f`; a panic first sends `failed(message)`, the job's own failure tagged with its id, so a stale job's
@@ -264,7 +315,12 @@ pub fn spawn_currency(
     generation: u64,
     request: u64,
 ) {
-    spawn_guarded(tx, "currency", move |tx| {
+    let refused = move |e| WorkerMsg::Currency {
+        generation,
+        request,
+        result: Err(e),
+    };
+    spawn_or_send(tx, "currency", refused, move |tx| {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let rep = Reporter::new(
                 Arc::new(engine::events::NullSink),
@@ -391,8 +447,15 @@ pub fn spawn_export_also(
     spec: engine::also::AlsoSpec,
     cancel: CancelToken,
 ) {
+    #[cfg(any(test, feature = "test-hooks"))]
+    let cancel_between = CANCEL_BETWEEN_FOLDERS.get();
     spawn_guarded(tx, "export", move |tx| {
-        let sink = Arc::new(ChannelSink(tx.clone()));
+        let sink: Arc<dyn EventSink> = Arc::new(ChannelSink(tx.clone()));
+        #[cfg(any(test, feature = "test-hooks"))]
+        let sink = match cancel_between {
+            true => Arc::new(CancelAtBatchDone(cancel.clone(), ChannelSink(tx.clone()))),
+            false => sink,
+        };
         export_also(tx, sink, &session, req, &spec, &cancel);
     });
 }
@@ -459,7 +522,14 @@ pub fn spawn_plan(
     generation: u64,
     root: PathBuf,
 ) {
-    spawn_guarded(tx, "plan", move |tx| {
+    let refused = move |e| {
+        let result = Err(PlanFailure {
+            exit_code: 3,
+            message: format!("could not start planning: {e}"),
+        });
+        WorkerMsg::Planned { generation, result }
+    };
+    spawn_or_send(tx, "plan", refused, move |tx| {
         let mut req = req;
         let recipes = crate::model::recipes_written(&req);
         let progress = PlanProgress::default();
@@ -526,7 +596,11 @@ pub fn spawn_partial(
         changed,
         seq,
     } = edit;
-    spawn_guarded(tx, "partial plan", move |tx| {
+    let refused = move |e| WorkerMsg::Partial {
+        seq,
+        result: Err(e),
+    };
+    spawn_or_send(tx, "partial plan", refused, move |tx| {
         if latest.load(Ordering::SeqCst) > seq {
             let result = Err("superseded by a newer partial plan".to_string());
             let _ = tx.send(WorkerMsg::Partial { seq, result });
@@ -568,7 +642,11 @@ pub fn spawn_source(
     cancel: CancelToken,
     token: u64,
 ) {
-    spawn_guarded(tx, "preview", move |tx| {
+    let refused = move |e| WorkerMsg::Source {
+        token,
+        result: Err(e),
+    };
+    spawn_or_send(tx, "preview", refused, move |tx| {
         let result = or_send(
             tx,
             || {
@@ -596,7 +674,11 @@ pub fn spawn_encode(
     token: u64,
     rdo: bool,
 ) {
-    spawn_guarded(tx, "preview", move |tx| {
+    let refused = move |e| WorkerMsg::Encoded {
+        token,
+        result: Err(e),
+    };
+    spawn_or_send(tx, "preview", refused, move |tx| {
         let result = or_send(
             tx,
             || {
@@ -638,7 +720,11 @@ pub fn spawn_dds(
     max: u32,
     token: u64,
 ) {
-    spawn_guarded(tx, "preview", move |tx| {
+    let refused = move |e| WorkerMsg::Encoded {
+        token,
+        result: Err(e),
+    };
+    spawn_or_send(tx, "preview", refused, move |tx| {
         let result = or_send(
             tx,
             || dds_preview(&path, max).map(|o| Arc::new(PreviewOut { subtype, ..o })),
@@ -735,17 +821,6 @@ mod tests {
         }
     }
 
-    /// Cancels at the first `batch_done`: between the PBR folder and the Vanilla one.
-    struct CancelAtBatchDone(CancelToken);
-
-    impl EventSink for CancelAtBatchDone {
-        fn emit(&self, ev: &EngineEvent) {
-            if matches!(ev.kind, engine::events::EventKind::BatchDone { .. }) {
-                self.0.cancel();
-            }
-        }
-    }
-
     /// Runs the plain or the Also worker to its end; its `ExportDetail` and the `ExportDone` right after it.
     fn ended(
         req: BatchRequest,
@@ -757,11 +832,10 @@ mod tests {
         let cancel = CancelToken::default();
         match spec {
             None => spawn_export(tx, session, req, cancel),
-            Some(spec) if cancel_between => spawn_guarded(tx, "export", move |tx| {
-                let sink = Arc::new(CancelAtBatchDone(cancel.clone()));
-                export_also(tx, sink, &session, req, &spec, &cancel);
-            }),
-            Some(spec) => spawn_export_also(tx, session, req, spec, cancel),
+            Some(spec) => {
+                CANCEL_BETWEEN_FOLDERS.set(cancel_between);
+                spawn_export_also(tx, session, req, spec, cancel)
+            }
         }
         let mut last = None;
         for msg in rx {

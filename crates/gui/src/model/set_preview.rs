@@ -526,16 +526,19 @@ pub struct Encoder {
 pub(crate) fn spawn<M: Send + 'static>(
     tx: Sender<M>,
     f: impl FnOnce() -> M + Send + 'static,
-    panicked: impl FnOnce(String) -> M + Send + 'static,
+    panicked: impl FnOnce(String) -> M + Clone + Send + 'static,
 ) {
-    std::thread::Builder::new()
+    let (refused, failed) = (tx.clone(), panicked.clone());
+    let spawned = std::thread::Builder::new()
         .name("tessalith-set-preview".into())
         .spawn(move || {
             let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
                 .unwrap_or_else(|p| panicked(panic_text(&*p)));
             let _ = tx.send(msg);
-        })
-        .expect("spawn a worker thread");
+        });
+    if let Err(e) = spawned {
+        let _ = refused.send(failed(format!("no thread could be started: {e}")));
+    }
 }
 
 fn panic_text(p: &(dyn std::any::Any + Send)) -> String {

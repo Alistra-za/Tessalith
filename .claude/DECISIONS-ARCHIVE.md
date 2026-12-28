@@ -2724,6 +2724,7 @@ ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RQ, 2026-12-26)
 - **JY14 Folder picker starts (3c-149, 150).** The Export folder worker takes the first existing directory among the chosen project destination, the last accepted export pick (`gui.toml`'s `last_export_folder`) and the project root or most recent project's parent. Dispatch passes unchecked candidates. A current accepted pick wins even if equal to this instance's baseline, preserving unrelated concurrent settings edits. Cancelled, stale, refused and programmatic choices leave last-pick memory alone. Also location, Target mod and Save report start at the project or recent parent. Save report retains its filename and filters. Open folder keeps FI10. The app-wide destination still serves GH8. Test `export_folder::the_export_picker_starts_in_the_last_export_folder_then_the_project`.
 
+
 ## Note JT — Checks for rules that were prose only (main team, 2026-11-18)
 
 ARCHIVED (superseded by Note LH, 2026-11-22)
@@ -3354,6 +3355,7 @@ ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers only the recovery its banner named (NP2). A newest recovery equal to disk with no retired key takes the same loop. A load that could not read a recovery keeps Save from cleaning that document's recoveries (NP1).
+
 
 ## Note NH - BC3 with alpha removed is stored as BC1 (owner, 2026-12-02)
 
@@ -4362,6 +4364,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window (test `app_shell::keeping_the_window_brings_back_the_form_the_question_covered`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SY, 2026-12-27)
+- **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window, and also after a **Save** there that can't write, once no question about it is left; a reload of the documents drops the Rename, and another folder both (tests `app_shell::{keeping_the_window_brings_back_the_form_the_question_covered, a_failed_save_at_close_gives_the_covered_form_back, a_covered_form_does_not_follow_into_another_folder}`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
+
 ## Note RS - Hand-written text in sdc-project.toml (main team, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
@@ -4392,6 +4397,9 @@ ARCHIVED (wording before the edit; superseded in part by Note SR, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note SR, 2026-12-27)
 - **HS8 Copy settings plans each ticked field against the target as the copy's other written fields leave it (agent ruling).** (I13) A skipped field is checked again against a projection of the target's profile with the fields that write (`bulk::projected`), until nothing changes, so a field another copied field unlocks is written (the alpha threshold with a cutout policy, the mip edge with a Tent filter, BC1 1-bit alpha with a BC1 format). A slot lock, a target with no job and an invalid value still skip. A single-field bulk Set keeps Z2. `shortcut:` BC7 weighting is not re-checked, and a copied sub-type projects only `subtype`, not the preset values it brings. Tests `bulk_apply::copy_settings_writes_a_field_that_another_copied_field_unlocks`, `copy_settings_writes_the_edge_with_a_non_box_filter`, `copy_settings_lands_a_whole_unlock_chain`, `copy_settings_lands_a_two_step_unlock_ticked_in_reverse`, `copy_settings_still_skips_a_field_nothing_in_the_copy_unlocks`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SX, 2026-12-27)
+  - **Ownership** is that of every other JSON (`guarded_write`, hash record `hair_json_sha256`). A record names an absolute path, so a JSON in a moved or renamed export folder has none. An edited one is kept, so the normal and its JSON can disagree until the user picks **Overwrite**. Nothing recognises an unrecorded JSON by its text: that could replace a user's file without a choice.
+
 ## Note PB - 3.6 fixes: alpha checks, bulk edits, undo and the set waits (owner and main team, 2026-12-15 and 2026-12-16)
 
 ARCHIVED (wording before the edit; superseded in part by Note SQ, 2026-12-27)
@@ -4409,6 +4417,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OL, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note OL, 2026-12-27)
 - **OL1 A recovery report counts as seen only while its text is on screen,** and the close it holds scrolls to it (amends IQ5).
+
+ARCHIVED (wording before the edit; superseded in part by Note SX, 2026-12-27)
+- **PX31 `command::inventory::inspect` is the one look at the export's files for the checks, the approvals and the dry run.** The dry run reads beside it only the textures its copies and JSON texts are made from (`command::ready`). It holds the engine's inventory and an `ObservedFile` for each JSON file and copy. Its hash is of the bytes its state was judged by, so an approval made from it names what was seen (`review::look_at`). A hair JSON is in it when Review would list it, or when a normal on the disk is one Tessalith wrote with a packed flow, known from the manifest alone or not (`PendingHair::foreseen`). The look reads that manifest once (`PendingHair::records`; one that can't be read is the block it is for the engine), and the plan asks the same records, since a second read can fail with nobody to say so. With `usage` or a failed plan it is empty and opens no file; Review's preview may have read some by then. The command's token is asked before each manifest, each folder of the engine's list, each writer's preparation, each file (a DDS too, whose folder is resolved) and each hair normal, and for each backup and draft, so a cancelled look reads no further one. It is asked once more behind the last file, so a look that was cancelled never ends well.
 
 ## Note OM - The golden tests on the capture with Linear Lighting (agent, 2026-12-27)
 

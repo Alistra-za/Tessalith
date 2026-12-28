@@ -612,12 +612,14 @@ fn finish_leaves_out_sets_whose_outputs_did_not_export() {
     };
     let rows = vec![
         Row {
+            also: false,
             job_key: "a/one.dds".into(),
             path: String::new(),
             state: RowState::Done { passed: true },
             warnings: vec![],
         },
         Row {
+            also: false,
             job_key: "a/two.dds".into(),
             path: String::new(),
             state: RowState::Failed("boom".into()),
@@ -672,6 +674,7 @@ fn finish_with_every_set_failed_keeps_the_old_json_even_with_a_delete_section() 
         outside: Default::default(),
     };
     let rows = vec![Row {
+        also: false,
         job_key: "a/one.dds".into(),
         path: String::new(),
         state: RowState::Failed("boom".into()),
@@ -751,6 +754,7 @@ fn finish_copies_borrowed_slots_and_skips_what_did_not_export() {
         outside: Default::default(),
     };
     let row = |k: &str, state| Row {
+        also: false,
         job_key: k.into(),
         path: String::new(),
         state,
@@ -933,6 +937,7 @@ fn an_identical_file_on_disk_is_not_asked_about() {
         outside: Default::default(),
     };
     let rows = vec![Row {
+        also: false,
         job_key: "a/one.dds".into(),
         path: String::new(),
         state: RowState::UpToDate,
@@ -1451,6 +1456,7 @@ fn a_recorded_copy_follows_its_owner() {
         .copies
         .iter()
         .map(|(_, _, k, _)| Row {
+            also: false,
             job_key: k.clone(),
             path: String::new(),
             state: RowState::UpToDate,

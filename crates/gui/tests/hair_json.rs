@@ -796,6 +796,8 @@ fn a_packed_normal_with_a_refused_flow_has_one_outcome() {
     textures(&root.join("hår"), "x", true);
     std::fs::write(root.join("sdc.toml"), entries("hår/", "x", false)).unwrap();
     let mut m = opened_as_the_app(root, d.path().join("export"));
+    let listed = lines(&m);
+    assert_eq!(listed.len(), 1, "{listed:?}");
     m.before_export_worker = Some(|m| m.export.running.as_ref().unwrap().cancel());
     export(&mut m);
     check(&m, "textures/hår/x_n.dds", true, Some(PACKED));
@@ -1660,4 +1662,395 @@ fn a_shared_flow_is_hashed_once() {
         check(&m, n, false, Some(&x_flow_map()));
     }
     assert_eq!(hot_calls(Hot::HairFileReads) - before, 3);
+}
+
+/// Two hair sets in folders that differ only in a Greek sigma, both packed. `None`: the volume folds them into one.
+fn sigma_sets(d: &Path) -> Option<AppModel> {
+    let root = d.join("textures");
+    let folders = ["hair/\u{3c3}", "hair/\u{3c2}"];
+    std::fs::create_dir_all(root.join(folders[0])).unwrap();
+    if root.join(folders[1]).exists() {
+        return None;
+    }
+    let mut toml = String::new();
+    for f in folders {
+        textures(&root.join(f), "x", true);
+        toml += &entries(&format!("{f}/"), "x", true);
+    }
+    Some(open(d, &root, &toml))
+}
+
+const SIGMA_N: [&str; 2] = [
+    "textures/hair/\u{3c3}/x_n.dds",
+    "textures/hair/\u{3c2}/x_n.dds",
+];
+
+/// D134.
+#[test]
+fn two_folders_the_fold_joins_each_get_a_json() {
+    let d = tempfile::tempdir().unwrap();
+    let Some(mut m) = sigma_sets(d.path()) else {
+        eprintln!("skipped: this volume folds the two sigmas into one folder");
+        return;
+    };
+    assert_eq!(lines(&m).len(), 2);
+    export(&mut m);
+    for n in SIGMA_N {
+        check(&m, n, true, Some(PACKED));
+    }
+}
+
+/// D139: with both JSON deleted, a run of one set writes its own and not the other's.
+#[test]
+fn a_scoped_export_leaves_the_fold_twin_alone() {
+    for (end, mine, other) in [("\u{3c3}/x", 0, 1), ("\u{3c2}/x", 1, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let Some(mut m) = sigma_sets(d.path()) else {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        };
+        export(&mut m);
+        for n in SIGMA_N {
+            let _ = std::fs::remove_file(out(&m, n).with_extension("json"));
+        }
+        scope_to(&mut m, end);
+        m.export_from_review();
+        idle_long(&mut m);
+        check(&m, SIGMA_N[mine], true, Some(PACKED));
+        check(&m, SIGMA_N[other], true, None);
+    }
+}
+
+/// An ordinary normal exported without a flow, then given one and planned as a blocked model-space normal.
+fn blocked_msn(dir: &Path) -> AppModel {
+    let root = dir.join("textures");
+    textures(&root.join("hair"), "x", false);
+    let mut m = open(dir, &root, &entries("hair/", "x", false));
+    export(&mut m);
+    check(&m, X_N, false, None);
+    px(&root.join("hair/x_flow.png"), [255, 128, 0]);
+    m.replan();
+    idle_long(&mut m);
+    retype_and_block(&mut m, dir, "msn");
+    m
+}
+
+/// `blocked_msn`, saved: its texture root.
+pub(crate) fn blocked_msn_with_a_new_flow(dir: &Path) -> PathBuf {
+    crate::command_check::saved(blocked_msn(dir))
+}
+
+/// D135: a normal planned as model-space but blocked keeps its ordinary file, so a flow map added since is named.
+#[test]
+fn review_lists_the_json_of_a_blocked_msn_that_is_ordinary_on_disk() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = blocked_msn(d.path());
+    let listed = lines(&m);
+    export_as_listed(&mut m, d.path());
+    check(&m, X_N, false, Some(&x_flow_map()));
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+/// D135: a removed set whose JSON is gone and whose DDS another program replaced gets none. Review reads no DDS, so it
+/// lists the file as the run's to decide.
+#[test]
+fn a_removed_sets_foreign_normal_is_listed_as_the_runs_to_decide() {
+    for partial in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), true);
+        let hair = d.path().join("textures/hair");
+        textures(&hair, "keep", false);
+        m.replan();
+        export(&mut m);
+        std::fs::remove_file(out(&m, X_N).with_extension("json")).unwrap();
+        std::fs::write(out(&m, X_N), b"another program's").unwrap();
+        remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
+        if partial {
+            scope_to(&mut m, "keep");
+        }
+        let listed = lines(&m);
+        if partial {
+            m.export_from_review();
+            idle_long(&mut m);
+        } else {
+            export(&mut m);
+        }
+        assert_eq!(json_at(&m, X_N), None);
+        assert_eq!(listed.len(), 1, "partial {partial}: {listed:?}");
+        let files = &m.export.files;
+        assert!(files.is_empty(), "partial {partial}: {files:?}");
+    }
+}
+
+/// D135: the removed set's model-space normal. The record says `true` (the JSON was edited while it was retyped), or
+/// what the retype wrote.
+#[test]
+fn review_lists_what_a_removed_model_space_set_gets() {
+    for edited in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), true);
+        let hair = d.path().join("textures/hair");
+        textures(&hair, "keep", false);
+        m.replan();
+        export(&mut m);
+        let json = out(&m, X_N).with_extension("json");
+        pack(&mut m, X_FLOW, false);
+        m.set_field("hair/x_n.png", "subtype", serde_json::json!("msn"));
+        if edited {
+            std::fs::write(&json, "{}").unwrap();
+        }
+        export(&mut m);
+        std::fs::remove_file(&json).unwrap();
+        remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
+        scope_to(&mut m, "keep");
+        let listed = lines(&m).len();
+        m.export_from_review();
+        idle_long(&mut m);
+        // Only a recorded `true` is wrong enough for a run of another set to touch.
+        let want = edited.then_some(CLEARED);
+        assert_eq!(json_at(&m, X_N).as_deref(), want, "edited {edited}");
+        assert_eq!(listed, usize::from(edited), "edited {edited}");
+    }
+}
+
+/// D135: a packed normal only the manifest names (the export folder moved, so its record names the old path) gets its
+/// JSON when its textures are gone, and none when this run makes it an ordinary normal. Review lists it either way: a
+/// refused or cancelled run would leave it packed.
+#[test]
+fn review_lists_a_packed_normal_only_the_manifest_names() {
+    for removed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        let mut m = moved(m, d.path());
+        std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+        textures(&root.join("wigs"), "keep", false);
+        let gone: &[&str] = match removed {
+            true => &["x.png", "x_n.png", "x_flow.png"],
+            false => &["x_flow.png"],
+        };
+        remove_x(&mut m, &root.join("wigs"), gone);
+        let listed = lines(&m).len();
+        export(&mut m);
+        let want = removed.then_some(PACKED);
+        assert_eq!(json_at(&m, n).as_deref(), want, "removed {removed}");
+        assert_eq!(listed, 1, "removed {removed}");
+    }
+}
+
+/// The export folder renamed, and the project opened on it: its records name the old paths.
+fn moved(m: AppModel, dir: &Path) -> AppModel {
+    drop(m);
+    std::fs::rename(dir.join("export"), dir.join("moved")).unwrap();
+    let m = support::opened_as_the_app(dir.join("textures"), dir.join("moved"));
+    assert_eq!(m.target, Target::Cs);
+    m
+}
+
+const STALE: &str = "it says normal_flow";
+
+/// D137: a JSON without a record that says `true` beside a normal this export made ordinary is told once, never written.
+/// The record is lost with a moved export folder, or was never stored.
+#[test]
+fn a_stale_flag_without_a_record_is_told_once() {
+    for (folder_moved, text, told) in [
+        (true, PACKED, true),
+        (true, CLEARED, false),
+        (false, PACKED, true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        if folder_moved {
+            m = moved(m, d.path());
+        } else {
+            let doc = m.sets_doc.as_mut().unwrap();
+            let none = Default::default();
+            doc.record_table(HashTable::Hair, &none, &Default::default())
+                .unwrap();
+            assert!(doc.hair_shas().is_empty(), "guard");
+        }
+        std::fs::write(out(&m, n).with_extension("json"), text).unwrap();
+        remove_x(&mut m, &root.join("wigs"), &["x_flow.png"]);
+        export(&mut m);
+        check(&m, n, false, Some(text));
+        assert_eq!(notes(&m).contains(STALE), told, "{}", notes(&m));
+        assert!(m.export.files.is_empty(), "{:?}", m.export.files);
+        assert!(m.export.not_written.is_empty(), "{}", notes(&m));
+        export(&mut m);
+        assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+    }
+}
+
+/// D137: a JSON Tessalith has a record of is kept and listed as any edited one, without the note.
+#[test]
+fn a_recorded_json_that_says_true_gets_no_note() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("wigs"), "x", true);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+    export(&mut m);
+    let n = "textures/wigs/x_n.dds";
+    let edited = "{\n  \"normal_flow\": true,\n  \"mine\": 1\n}\n";
+    std::fs::write(out(&m, n).with_extension("json"), edited).unwrap();
+    remove_x(&mut m, &root.join("wigs"), &["x_flow.png"]);
+    export(&mut m);
+    check(&m, n, false, Some(edited));
+    assert_eq!(m.export.not_written.len(), 1, "{}", notes(&m));
+    assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+}
+
+/// D135: the engine refuses a normal whose name changed in case only, so the packed file stays and gets its JSON.
+#[cfg(windows)]
+#[test]
+fn review_lists_the_json_of_a_normal_the_run_refuses() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let wigs = root.join("wigs");
+    textures(&wigs, "x", true);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+    export(&mut m);
+    let n = "textures/wigs/x_n.dds";
+    let mut m = moved(m, d.path());
+    std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+    std::fs::rename(wigs.join("x_n.png"), wigs.join("X_n.png")).unwrap();
+    remove_x(&mut m, &wigs, &["x_flow.png"]);
+    let listed = lines(&m);
+    export(&mut m);
+    check(&m, n, true, Some(PACKED));
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+/// D135: whether a run may write over another program's flow map is not for Review to know, so the JSON that would name it
+/// is listed; it is written once the run can write the flow map.
+#[test]
+fn review_lists_the_json_while_a_foreign_flow_stands_in_the_way() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = blocked_msn(d.path());
+    let flow = out(&m, "textures/hair/x_flow.dds");
+    std::fs::write(&flow, b"another program's").unwrap();
+    let listed = lines(&m);
+    export(&mut m);
+    check(&m, X_N, false, None);
+    std::fs::remove_file(&flow).unwrap();
+    export(&mut m);
+    check(&m, X_N, false, Some(&x_flow_map()));
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+/// D135: Review asks each second, so it reads no DDS, also where only the run can say what a JSON gets.
+#[test]
+fn review_reads_no_dds_for_uncertain_rows() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let mut toml = String::new();
+    for i in 0..100 {
+        let stem = format!("s{i}");
+        textures(&root.join("hår"), &stem, true);
+        toml += &entries("hår/", &stem, false);
+    }
+    let mut m = open(d.path(), &root, &toml);
+    export(&mut m);
+    assert!(out(&m, "textures/hår/s99_flow.dds").is_file(), "guard");
+    let before = hot_calls(Hot::HairFileReads);
+    lines(&m);
+    lines(&m);
+    assert_eq!(hot_calls(Hot::HairFileReads) - before, 0);
+}
+
+/// An export that only has the note of a stale flag left to give writes no JSON: the set is not in it.
+#[test]
+fn a_vanilla_export_of_another_set_leaves_an_excluded_packed_normal_alone() {
+    for text in [None, Some(PACKED)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        let mut m = moved(m, d.path());
+        let json = out(&m, n).with_extension("json");
+        std::fs::remove_file(&json).unwrap();
+        if let Some(t) = text {
+            std::fs::write(&json, t).unwrap();
+        }
+        textures(&root.join("wigs"), "keep", false);
+        m.replan();
+        m.set_target(Target::Vanilla);
+        idle_long(&mut m);
+        let id = id_of(&m, "x");
+        exclude(&mut m, &[id]);
+        let records = m.sets_doc.as_ref().unwrap().hair_shas();
+        export(&mut m);
+        assert_eq!(json_at(&m, n).as_deref(), text);
+        assert!(m.export.files.is_empty(), "{:?}", m.export.files);
+        assert_eq!(m.sets_doc.as_ref().unwrap().hair_shas(), records);
+    }
+}
+
+/// D139: a recorded JSON whose writer was renamed in case only is that writer's, not the fold twin's.
+#[cfg(windows)]
+#[test]
+fn a_renamed_fold_twins_record_stays_its_own() {
+    let folders = ["hair/\u{3c3}", "hair/\u{3c2}"];
+    for (mine, other) in [(0, 1), (1, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let Some(mut m) = sigma_sets(d.path()) else {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        };
+        export(&mut m);
+        for n in SIGMA_N {
+            std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+        }
+        let root = d.path().join("textures");
+        let twin = root.join(folders[other]);
+        std::fs::rename(twin.join("x_n.png"), twin.join("X_n.png")).unwrap();
+        for f in folders {
+            std::fs::remove_file(root.join(f).join("x_flow.png")).unwrap();
+        }
+        m.replan();
+        idle_long(&mut m);
+        scope_to(&mut m, &format!("{}/x", &folders[mine]["hair/".len()..]));
+        m.export_from_review();
+        idle_long(&mut m);
+        assert_eq!(json_at(&m, SIGMA_N[mine]).as_deref(), Some(CLEARED));
+        assert_eq!(json_at(&m, SIGMA_N[other]), None, "{}", notes(&m));
+    }
+}
+
+/// PP10: a run of other sets writes no new `true` for a normal no set owns any more, cancelled or not.
+#[test]
+fn a_partial_export_starts_no_flag_for_a_removed_normal() {
+    for cancel in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        let mut m = moved(m, d.path());
+        std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+        textures(&root.join("wigs"), "keep", false);
+        remove_x(
+            &mut m,
+            &root.join("wigs"),
+            &["x.png", "x_n.png", "x_flow.png"],
+        );
+        scope_to(&mut m, "keep");
+        assert_eq!(lines(&m), [], "cancel {cancel}");
+        if cancel {
+            m.before_export_worker = Some(|m| m.export.running.as_ref().unwrap().cancel());
+        }
+        m.export_from_review();
+        idle_long(&mut m);
+        assert_eq!(json_at(&m, n), None, "cancel {cancel}: {}", notes(&m));
+    }
 }
