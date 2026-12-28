@@ -527,7 +527,7 @@ fn edids(
     let suggestions: Vec<(String, String)> = match kind {
         Kind::Txst => match frame.key.map(|k| m.scan_facts(k)) {
             Some(Ok(f)) => {
-                if f.txst_edids.is_empty() {
+                if f.txst_edids.is_empty() && !m.scan_store_unsettled {
                     ui.weak(NO_TXST_USES);
                 }
                 f.txst_edids.into_iter().map(|e| (e.clone(), e)).collect()
@@ -660,7 +660,7 @@ fn statics(ui: &mut egui::Ui, v: &SetView, frame: Frame, b: &CsBlock, acts: &mut
     }
     let st = frame.st;
     match st {
-        Some(s @ StaticsStatus::Unused) => {
+        Some(s @ (StaticsStatus::Unused | StaticsStatus::Unsettled)) => {
             ui.weak(statics_text(s));
         }
         Some(s) => {

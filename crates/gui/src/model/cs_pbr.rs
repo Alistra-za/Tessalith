@@ -916,7 +916,13 @@ impl AppModel {
 fn entry_wanted(v: &SetView, st: Option<&StaticsStatus>) -> bool {
     match st {
         // Note HL6: a diffuse no mesh uses yet is a missing link (an Info row), not a reason to drop the entry.
-        None | Some(StaticsStatus::Always | StaticsStatus::Used(_) | StaticsStatus::Unused) => true,
+        None
+        | Some(
+            StaticsStatus::Always
+            | StaticsStatus::Used(_)
+            | StaticsStatus::Unused
+            | StaticsStatus::Unsettled,
+        ) => true,
         Some(StaticsStatus::NoScan(_)) => super::sets::is_pbr_landscape(v),
         Some(StaticsStatus::Never) => false,
     }
@@ -930,6 +936,8 @@ pub enum StaticsStatus {
     /// The non-LOD meshes of the latest scan whose shapes the entry matches.
     Used(Vec<String>),
     Unused,
+    /// No mesh found, but the scan store is unsettled and reads empty: nothing is known either way.
+    Unsettled,
     NoScan(String),
 }
 
@@ -941,6 +949,9 @@ pub fn statics_text(s: &StaticsStatus) -> String {
         ),
         StaticsStatus::Unused => {
             "No mesh of the latest scan uses this diffuse yet (LOD meshes do not count); the PGPatcher entry is still written".into()
+        }
+        StaticsStatus::Unsettled => {
+            "Which meshes use this diffuse is not known until a mesh scan finishes; the PGPatcher entry is still written".into()
         }
         StaticsStatus::NoScan(e) => {
             format!("{e} No PGPatcher entry is written until there is a scan that can be read.")
@@ -992,7 +1003,10 @@ impl AppModel {
                 None => StaticsStatus::Unused,
                 Some(k) => match self.scan_facts(k) {
                     Err(e) => StaticsStatus::NoScan(e),
-                    Ok(f) if f.statics.is_empty() => StaticsStatus::Unused,
+                    Ok(f) if f.statics.is_empty() => match self.scan_store_unsettled {
+                        true => StaticsStatus::Unsettled,
+                        false => StaticsStatus::Unused,
+                    },
                     Ok(f) => StaticsStatus::Used(f.statics),
                 },
             },

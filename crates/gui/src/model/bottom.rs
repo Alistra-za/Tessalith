@@ -2015,6 +2015,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             }
         }
         if v.cs_block(Kind::Txst).is_some()
+            && !m.scan_store_unsettled
             && set_key(v)
                 .and_then(|k| m.scan_facts(&k).ok())
                 .is_some_and(|f| f.txst_edids.is_empty())
