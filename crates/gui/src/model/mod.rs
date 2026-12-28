@@ -451,7 +451,7 @@ pub enum Hot {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 26] = const { [const { std::cell::Cell::new(0) }; 26] };
+    static HOT: [std::cell::Cell<u64>; 27] = const { [const { std::cell::Cell::new(0) }; 27] };
 }
 
 #[cfg(feature = "test-hooks")]
