@@ -573,12 +573,13 @@ impl AppModel {
         let x = &self.export;
         for r in &x.rows {
             use super::export::RowState::{Copied, Done, UpToDate};
+            // `Done` without `passed` is a file that failed validation.
             let of = if r.also { &x.also_outputs } else { &x.outputs };
             let Some(output) = of.get(&r.job_key).cloned() else {
                 continue;
             };
             match r.state {
-                Done { .. } | Copied(_) | UpToDate => export.established.push(output),
+                Done { passed: true } | Copied(_) | UpToDate => export.established.push(output),
                 _ => export.unestablished.push(output),
             }
         }
@@ -727,5 +728,33 @@ impl AppModel {
             x.look = Some(rx);
         }
         x.rows.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::export::{Row, RowState};
+    use super::*;
+
+    /// A file written though it failed validation says of no file that it is old.
+    #[test]
+    fn a_failed_validation_establishes_nothing() {
+        let session = Arc::new(engine::session::Session::new().expect("a session"));
+        let mut m = AppModel::new(crate::settings::GuiSettings::default(), None, session);
+        m.old_names_for_export();
+        for (key, passed) in [("good.dds", true), ("bad.dds", false)] {
+            m.export.rows.push(Row {
+                job_key: key.into(),
+                path: String::new(),
+                state: RowState::Done { passed },
+                warnings: vec![],
+                also: false,
+            });
+            m.export.outputs.insert(key.into(), key.into());
+        }
+        m.old_names_exported();
+        let export = &m.old_names.exports[0];
+        assert_eq!(export.established, ["good.dds"]);
+        assert_eq!(export.unestablished, ["bad.dds"]);
     }
 }
