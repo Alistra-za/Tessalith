@@ -1614,6 +1614,7 @@ fn a_nif_suggestion_row_is_a_problem_with_mark() {
     use sdc_gui::model::bottom::{problems, At, Level};
     let (_d, mut m) = with_warnings(&[]);
     m.export.rows = vec![sdc_gui::model::export::Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -1799,6 +1800,7 @@ fn nif(level: sdc_gui::model::meshes::NifLevel, path: &str) -> sdc_gui::model::m
 /// A last-export File row source: job `job` with `ws`.
 fn export_row(job: &str, ws: Vec<Warning>) -> sdc_gui::model::export::Row {
     sdc_gui::model::export::Row {
+        also: false,
         job_key: job.into(),
         path: job.into(),
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -2126,6 +2128,7 @@ fn the_files_rows_warning_hover_lists_a_marked_warning_under_its_line() {
         Warning::new(Code::ValCoverage, "coverage 0.4"),
     );
     m.export.rows = vec![sdc_gui::model::export::Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -2160,6 +2163,7 @@ fn the_files_hover_reads_the_mark_of_the_textures_row() {
     let job = m.item(&key).unwrap().job_key.clone();
     let file = Warning::new(Code::ValMipError, "mip 3 in the file");
     m.export.rows = vec![sdc_gui::model::export::Row {
+        also: false,
         job_key: job.clone(),
         path: job,
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -2186,6 +2190,7 @@ fn a_marked_warning_leaves_the_files_count_and_filter() {
         Warning::new(Code::ValCoverage, "coverage 0.4"),
     );
     m.export.rows = vec![Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: RowState::Done { passed: true },
@@ -2246,6 +2251,7 @@ fn has_warnings_tracks_the_texture_now_owning_an_export_warning() {
     let key = rock01(&m).members[0].clone();
     mark_first(&mut m, warning.code);
     m.export.rows = vec![Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: RowState::Done { passed: true },

@@ -388,6 +388,8 @@
 - Fixed: in a project opened inside `textures`, an export that left some sets out could mistake a converted texture for one of them. **Show in Explorer** then opened its source, and after a **Cancel** it had no row in **Files**.
 - Fixed: a message that appeared after you had not touched the window for a while could vanish at once.
 - Fixed: Tessalith closed when Windows could not start a new thread. It now shows an error.
+- Fixed: with an **Also export** folder named like a folder of your project (for example `pbr`), a file kept in that folder could leave its set out of the PGPatcher JSON.
+- Fixed: **Show in Explorer** on an up-to-date converted file of an **Also export** folder could open its source texture.
 
 ## 3.6.0
 

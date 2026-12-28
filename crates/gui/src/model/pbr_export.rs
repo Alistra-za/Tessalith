@@ -1301,7 +1301,8 @@ pub(super) struct Ran<'a>(HashMap<String, &'a RowState>);
 impl<'a> Ran<'a> {
     pub(super) fn new(rows: impl IntoIterator<Item = &'a Row>) -> Self {
         let mut all = HashMap::new();
-        for r in rows {
+        // Every dependency is a primary file; an Also folder's row can have the same key.
+        for r in rows.into_iter().filter(|r| !r.also) {
             all.entry(folded_key(&r.job_key)).or_insert(&r.state);
         }
         Ran(all)
@@ -1811,6 +1812,7 @@ mod tests {
             outside: Default::default(),
         };
         let row = |state| Row {
+            also: false,
             job_key: "g/a.dds".into(),
             path: "g/a.png".into(),
             state,
@@ -1940,6 +1942,7 @@ mod tests {
             .push((src.clone(), two.clone(), "o/owner.dds".into(), "two".into()));
         p.copies[0].2 = "o/owner.dds".into();
         let row = |state| Row {
+            also: false,
             job_key: "o/owner.dds".into(),
             path: String::new(),
             state,

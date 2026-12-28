@@ -865,6 +865,7 @@ use sdc_gui::model::export::{Row, RowState};
 
 fn margin_row(m: &AppModel, key: &str, alpha: f64) -> Row {
     Row {
+        also: false,
         job_key: m.item(key).unwrap().job_key.clone(),
         path: String::new(),
         state: RowState::Done { passed: true },

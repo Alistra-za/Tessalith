@@ -216,7 +216,12 @@ impl AppModel {
         r: &'a Row,
         is_file: &mut dyn FnMut(&Path) -> bool,
     ) -> Option<&'a Path> {
-        let output = self.export.outputs.get(&r.job_key).map(Path::new);
+        let of = if r.also {
+            &self.export.also_outputs
+        } else {
+            &self.export.outputs
+        };
+        let output = of.get(&r.job_key).map(Path::new);
         output
             .filter(|p| is_file(p))
             .or_else(|| Some(Path::new(&r.path)).filter(|p| is_file(p)))
