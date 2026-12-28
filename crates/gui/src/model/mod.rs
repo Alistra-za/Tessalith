@@ -3663,7 +3663,7 @@ impl AppModel {
                 // holds every phase's refusals.
                 self.export.add_engine_rows(&summary.not_written);
                 self.export.notes.extend(export::kept_note(&summary));
-                completed = summary.cancelled.is_empty();
+                completed = !cancelled;
                 self.export.summary = Some(summary);
             }
             Err(e) => {

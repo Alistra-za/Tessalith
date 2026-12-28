@@ -386,7 +386,11 @@ impl AppModel {
         let unfinished = |state| Err((state, UNFINISHED.to_string()));
         match summary.filter(|_| self.export.error.is_none()) {
             None => return unfinished(FileState::Failed),
-            Some(s) if !s.cancelled.is_empty() || self.command_cancelled() => {
+            // The token too (`export.cancelled`): a Cancel between two Also folders or after the last file leaves
+            // the summary's list empty.
+            Some(s)
+                if !s.cancelled.is_empty() || self.export.cancelled || self.command_cancelled() =>
+            {
                 return unfinished(FileState::Cancelled)
             }
             Some(_) => {}
