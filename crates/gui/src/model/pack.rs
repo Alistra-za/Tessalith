@@ -87,41 +87,23 @@ pub struct Packed {
 /// shortcut: `pack` reads the record again, so archives another window packs between the two looks are not asked
 /// about; upgrade when `vfs::pack` takes a question, as Create does.
 fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
-    #[derive(serde::Deserialize)]
-    struct Record {
-        files: Vec<Listed>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Listed {
-        file: String,
-    }
     let failed = |p: &Path, e: std::io::Error| Err(format!("{}: {e}", p.display()));
     let sdc = dest.join("_sdc");
-    let record = sdc.join(format!("pack-{}.json", name.to_ascii_lowercase()));
-    // `pack` refuses a link at either, and below a record it cannot use, with its reason. Nothing is read through a link
-    // (Note IK5).
-    for p in [&sdc, &record] {
-        match engine::publish::link_at(p) {
-            Ok(false) => {}
-            Ok(true) => return Ok(Vec::new()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(e) => return failed(p, e),
-        }
-    }
-    let bytes = match std::fs::read(&record) {
-        Ok(b) => b,
+    // Nothing is read through a link (Note IK5): `pack` refuses one here with its reason.
+    match engine::publish::link_at(&sdc) {
+        Ok(false) => {}
+        Ok(true) => return Ok(Vec::new()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return failed(&record, e),
-    };
-    let Ok(listed) = serde_json::from_slice::<Record>(&bytes) else {
-        return Ok(Vec::new());
-    };
-    // A name Pack can't have written for this pack, a path included: `pack` refuses the whole record.
-    if !listed.files.iter().all(|l| vfs::pack::owned(name, &l.file)) {
-        return Ok(Vec::new());
+        Err(e) => return failed(&sdc, e),
     }
+    // A record `pack` will refuse is no missing record: there is nothing to approve, and nothing to pack.
+    let listed = match vfs::pack::recorded_files(dest, name) {
+        Ok(Some(files)) => files,
+        Ok(None) => return Ok(Vec::new()),
+        Err(e) => return Err(format!("Pack will refuse: {e}")),
+    };
     let mut found = Vec::new();
-    for Listed { file } in listed.files {
+    for file in listed {
         if !file.to_ascii_lowercase().ends_with(".bsa") {
             continue;
         }

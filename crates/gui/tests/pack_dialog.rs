@@ -699,9 +699,17 @@ fn the_question_builds_only_the_rows_in_view() {
     }
     let listed: Vec<String> = files
         .iter()
-        .map(|f| format!(r#"{{"file":"{f}"}}"#))
+        .map(|f| {
+            let sha = "a".repeat(64);
+            format!(
+                r#"{{"file":"{f}","accepted":[{{"sha256":"{sha}","size":3}}],"pending_removal":false}}"#
+            )
+        })
         .collect();
-    let record = format!(r#"{{"files":[{}]}}"#, listed.join(","));
+    let record = format!(
+        r#"{{"version":1,"name":"X","files":[{}]}}"#,
+        listed.join(",")
+    );
     add(&dest, r"_sdc\pack-x.json", record.as_bytes());
     let mut m = ready(&input, &dest);
     m.start_pack();
@@ -733,6 +741,23 @@ fn a_record_that_lists_another_packs_archive_is_refused_without_a_question() {
     );
     let why = refused(&mut ready(&input, &dest));
     assert!(why.contains("is not a name Pack writes"), "{why}");
+}
+
+/// The record of pack `X1` copied to `X`'s: `X1 - Textures.bsa` is a name `X` could write too, as its archive 1, but
+/// the record is another pack's, so `vfs` refuses it and there is nothing to approve.
+#[test]
+fn another_packs_record_with_a_name_this_one_could_write_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    m.pack.draft.name = "X1".into();
+    assert!(!asks(&mut m), "the first pack");
+    let sdc = dest.join("_sdc");
+    std::fs::copy(sdc.join("pack-x1.json"), sdc.join("pack-x.json")).unwrap();
+    let why = refused(&mut ready(&input, &dest));
+    assert!(why.starts_with("Pack will refuse: "), "{why}");
+    assert!(why.contains(r#"it is the record of "X1""#), "{why}");
 }
 
 /// A cancel that comes before the question lands ends the job; no question comes up after it.
