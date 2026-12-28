@@ -137,7 +137,7 @@ fn hover(m: &MeshesModel, s: &ShapeView, map: SkinMap, picked: Option<&str>) -> 
         SkinMap::Rfaos => "_rfaos",
         SkinMap::Wetness => "_wet",
     };
-    match m.skin_auto(&slot(1), &slot(7), ty, map) {
+    let guess = match m.skin_auto(&slot(1), &slot(7), ty, map) {
         Some(p) if map == SkinMap::Wetness => {
             format!("Auto: {p}\n(used while the wet amount is above 0)")
         }
@@ -146,7 +146,10 @@ fn hover(m: &MeshesModel, s: &ShapeView, map: SkinMap, picked: Option<&str>) -> 
             "Auto: no {suffix} texture next to the _s or _n map in the mod list, so none: \
              Community Shaders' default"
         ),
-    }
+    };
+    format!(
+        "{guess}\nA .csskin.json beside the normal or diffuse texture that names one comes first."
+    )
 }
 
 /// The Browse popup: one filter over the mod list's scanned textures and the project's exported DDS files.

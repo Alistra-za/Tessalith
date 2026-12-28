@@ -395,7 +395,15 @@ impl Composite {
         revision: u64,
         features_on: bool,
     ) -> FeatureValues {
-        FeatureCache::get(&mut self.fv, s, revision, &self.fields, features_on, false)
+        FeatureCache::get(
+            &mut self.fv,
+            s,
+            revision,
+            &self.fields,
+            features_on,
+            false,
+            None,
+        )
     }
 
     /// Drops the kept FeatureData values.

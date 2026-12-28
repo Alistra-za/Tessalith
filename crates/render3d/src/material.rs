@@ -13,6 +13,8 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bound {
     pub regs: HashSet<u32>,
+    /// A skin material file's detail map is bound at t72 and is BC5 (normal only).
+    pub detail_bc5: bool,
 }
 
 // CS 2.1.3 `PBRShaderFlags` (BSLightingShaderMaterialPBR.h:18-36).
@@ -394,7 +396,7 @@ fn write_trailer(w: &mut CbWriter, p: &LightingParams, has_env_mask: bool) {
 
 /// CS `SkinPerGeometry.skinMaterialFlags` of one draw (02-skin-rfaos.md §0.5): x = an RFAOS map is bound at t71,
 /// y = a wetness map is bound at t74 (Note GN), w = a skin shape (type 4/5) names a slot 2 `_sk` map (the installed
-/// build's `entry.thickness`); z (detail normal-only) stays 0. `skinPerGeometry.x` = the skin card's wetness (CS's
+/// build's `entry.thickness`); z = the detail map at t72 is normal-only (BC5). `skinPerGeometry.x` = the skin card's wetness (CS's
 /// per-geometry sweat; 0 unless the card set it). Called after `write_static`, whose FeatureData values hold a
 /// global zero.
 pub fn write_skin_flags(w: &mut CbWriter, m: &MaterialState, bound: &Bound) {
@@ -403,7 +405,12 @@ pub fn write_skin_flags(w: &mut CbWriter, m: &MaterialState, bound: &Bound) {
     let sk = skin && m.slots.get(2).is_some_and(|p| !p.norm.is_empty());
     w.set(
         "skinMaterialFlags",
-        &[flag(71), flag(74), 0.0, f32::from(u8::from(sk))],
+        &[
+            flag(71),
+            flag(74),
+            f32::from(u8::from(bound.detail_bc5)),
+            f32::from(u8::from(sk)),
+        ],
     );
     let wet = if skin { m.skin().wet } else { 0.0 };
     w.set("skinPerGeometry", &[wet, 0.0, 0.0, 0.0]);
@@ -566,6 +573,15 @@ fn bindings(m: &MaterialState) -> impl Iterator<Item = (Option<u32>, &str)> {
         .chain([
             (Some(71), p.rfaos.as_deref().unwrap_or("")),
             (Some(74), p.wet_map.as_deref().unwrap_or("")),
+            // Whether a `.csskin.json` applies: a flag can change it with no slot change.
+            (
+                None,
+                if crate::skin_file::compatible(m) {
+                    "csskin"
+                } else {
+                    ""
+                },
+            ),
         ])
 }
 

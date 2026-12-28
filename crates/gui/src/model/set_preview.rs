@@ -10,7 +10,7 @@ use crate::model::preview::{extra_inputs_key, DEBOUNCE};
 use crate::model::sets::views;
 use crate::model::sets::{slot_shown, SetView, SlotFill, SlotKind, SlotShown};
 use crate::model::viewport3d::FileSource;
-use crate::model::viewport3d::{read_file, Content, Viewport3d};
+use crate::model::viewport3d::{read_file, Content, FileReader, Viewport3d};
 use crate::model::AppModel;
 use crate::model::ResolvedSelection;
 use crate::model::SetTarget;
@@ -2569,6 +2569,14 @@ impl SetPreview {
                     map.insert(c, FileSource::Optional(Box::new(src)));
                 }
             }
+        }
+        let reader = FileReader::default();
+        for m in materials {
+            let slot = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
+            let _ =
+                super::meshes::add_skin_files(m.shader_type, slot(1), slot(0), map, &reader, |p| {
+                    Ok::<_, std::convert::Infallible>(self.vfs_lookup(p))
+                });
         }
     }
 

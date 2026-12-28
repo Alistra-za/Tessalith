@@ -60,6 +60,31 @@ fn slot_textures_resolve_to_winning_origin_or_missing() {
     );
 }
 
+/// Note ON: a `.csskin.json` wins as a texture does; it is no texture for the picker, and other JSON is not indexed.
+#[test]
+fn a_skin_material_file_resolves_by_the_texture_winner_rules() {
+    let d = instance_fixture("+B\n+A\n");
+    for (m, f) in [
+        ("A", "textures/a.csskin.json"),
+        ("B", "textures/a.csskin.json"),
+        ("A", "textures/other.json"),
+        ("A", "textures/a.dds"),
+    ] {
+        put(&d, m, f);
+    }
+    let store = scan(&d);
+    let (_, root) = store
+        .texture_location("textures/a.csskin.json")
+        .unwrap()
+        .expect("indexed");
+    assert_eq!(std::path::Path::new(&root), d.path().join("mods").join("B"));
+    assert!(store
+        .texture_location("textures/other.json")
+        .unwrap()
+        .is_none());
+    assert_eq!(store.texture_paths("", 10).unwrap(), ["textures/a.dds"]);
+}
+
 #[test]
 fn rescan_drops_removed_textures() {
     let d = instance_fixture("+B\n+A\n");

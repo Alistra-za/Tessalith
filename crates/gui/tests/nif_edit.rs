@@ -1366,6 +1366,29 @@ fn the_auto_wet_guess_is_in_the_mesh_texture_map() {
     assert!(!map.contains_key("textures/a/body_wet.dds"));
 }
 
+/// Note ON: a skin shape's texture map holds its `.csskin.json` and the textures that file names.
+#[test]
+fn a_skin_material_file_and_its_textures_are_in_the_mesh_texture_map() {
+    let d = files(false);
+    let json = br#"{"format":"CommunityShaders.SkinMaterial","version":1,
+        "textures":{"controls":"textures/b/body_rfaos.dds"}}"#;
+    put(d.path(), "mods/A/textures/a/head.csskin.json", Some(json));
+    put(d.path(), "mods/A/textures/b/body_rfaos.dds", Some(b"dds"));
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    let store = modscan::store::Store::open_read_only(&d.path().join("scan.db")).unwrap();
+    let mut slots = vec![String::new(); 8];
+    slots[0] = "textures/a/head.dds".into();
+    let map =
+        sdc_gui::model::meshes::texture_sources_for_test(&store, &[(5, slots.clone())]).unwrap();
+    for p in ["textures/a/head.csskin.json", "textures/b/body_rfaos.dds"] {
+        assert!(map.contains_key(p), "{p}: {:?}", map.keys());
+    }
+    let map = sdc_gui::model::meshes::texture_sources_for_test(&store, &[(0, slots)]).unwrap();
+    assert!(!map.contains_key("textures/a/head.csskin.json"));
+}
+
 /// Note GP9 (Review Focus 3): a slot path the store has and the loaded map lacks is still looked up and reloaded.
 #[test]
 fn a_new_slot_path_still_reloads_with_its_texture() {

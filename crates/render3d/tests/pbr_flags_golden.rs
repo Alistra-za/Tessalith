@@ -57,6 +57,7 @@ fn pgpatcher_output_class_bits() {
             m,
             &Bound {
                 regs: regs.collect(),
+                ..Bound::default()
             },
         );
         println!("{shape}: PBRFlags = {flags} ({flags:#b})");

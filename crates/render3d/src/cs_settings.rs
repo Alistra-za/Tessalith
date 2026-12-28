@@ -250,6 +250,18 @@ pub fn feature_data(
     features_on: bool,
     head: bool,
 ) -> Vec<(String, Vec<f64>)> {
+    feature_data_with(s, fields, features_on, head, None)
+}
+
+/// [`feature_data`] for one skin draw: `skin_file` (its `.csskin.json`, under the `DefaultProfile` keys) overrides
+/// the profile in b7 only, as CS does; FeatureData keeps the settings' own. An older build ignores it.
+pub fn feature_data_with(
+    s: &CsSettings,
+    fields: &BTreeSet<String>,
+    features_on: bool,
+    head: bool,
+    skin_file: Option<&Map<String, Value>>,
+) -> Vec<(String, Vec<f64>)> {
     crate::counters::bump(crate::counters::Counter::FeatureValueBuilds);
     let mut out: Vec<(String, Vec<f64>)> = FEATURE_FLOATS
         .iter()
@@ -320,10 +332,18 @@ pub fn feature_data(
         Some(Value::Object(m)) => m,
         _ => &empty,
     };
-    let tiling = pack_skin(skin, new_skin, &mut out);
+    let mut tiling = pack_skin(skin, new_skin, &mut out);
+    let mut per_geometry = out.clone();
+    if let Some(file) = skin_file.filter(|_| new_skin) {
+        let mut profile = default_profile(skin).clone();
+        profile.extend(file.clone());
+        let mut section = skin.clone();
+        section.insert("DefaultProfile".into(), Value::Object(profile));
+        tiling = pack_skin(&section, new_skin, &mut per_geometry);
+    }
     // C2: the PS reads the profile from `SkinPerGeometry` (b7), not FeatureData (Skin.hlsli:21-31). No skin
     // extra / wetness / sk textures in the preview: skinMaterialFlags 0 here is the FeatureData/static default; the per-shape value (RFAOS bound at t71) is written per draw (material.rs); per-geometry wetness 0 (Skin.hlsli:254 returns 0).
-    let profile: Vec<(String, Vec<f64>)> = out
+    let profile: Vec<(String, Vec<f64>)> = per_geometry
         .iter()
         .filter_map(|(n, v)| {
             n.strip_prefix("skinData.")
@@ -351,7 +371,7 @@ pub fn feature_data(
 pub type FeatureValues = std::sync::Arc<[(String, Vec<f64>)]>;
 
 /// The FeatureData values of one program (a draw's, or the composite's) and what they were built from: the settings
-/// revision, the "features on" toggle and the head flag. The reflected field set is the program's own and fixed for
+/// revision, the "features on" toggle, the head flag and the skin's material file. The reflected field set is the program's own and fixed for
 /// the life of the cache, which lives beside it (Note IX). Cleared by: a settings change (even with equal defines),
 /// a feature toggle, a material texture edit and a texture rebind (that draw), a composite rebuild, and device
 /// replacement; a lookup under another key rebuilds it as well.
@@ -359,11 +379,12 @@ pub struct FeatureCache {
     revision: u64,
     features_on: bool,
     head: bool,
+    skin_file: Option<Map<String, Value>>,
     values: FeatureValues,
 }
 
 impl FeatureCache {
-    /// The values for this key: the kept ones when the key is the same, else a new [`feature_data`] build kept in
+    /// The values for this key: the kept ones when the key is the same, else a new [`feature_data_with`] build kept in
     /// `slot`.
     pub fn get(
         slot: &mut Option<FeatureCache>,
@@ -372,18 +393,21 @@ impl FeatureCache {
         fields: &BTreeSet<String>,
         features_on: bool,
         head: bool,
+        skin_file: Option<&Map<String, Value>>,
     ) -> FeatureValues {
-        if let Some(c) = slot
-            .as_ref()
-            .filter(|c| (c.revision, c.features_on, c.head) == (revision, features_on, head))
-        {
+        if let Some(c) = slot.as_ref().filter(|c| {
+            (c.revision, c.features_on, c.head) == (revision, features_on, head)
+                && c.skin_file.as_ref() == skin_file
+        }) {
             return c.values.clone();
         }
-        let values: FeatureValues = feature_data(s, fields, features_on, head).into();
+        let values: FeatureValues =
+            feature_data_with(s, fields, features_on, head, skin_file).into();
         *slot = Some(FeatureCache {
             revision,
             features_on,
             head,
+            skin_file: skin_file.cloned(),
             values: values.clone(),
         });
         values
@@ -397,16 +421,20 @@ fn put(out: &mut Vec<(String, Vec<f64>)>, name: &str, vals: Vec<f64>) {
     }
 }
 
+fn default_profile(skin: &Map<String, Value>) -> &Map<String, Value> {
+    match skin.get("DefaultProfile") {
+        Some(Value::Object(d)) => d,
+        _ => skin,
+    }
+}
+
 /// `"Advanced Skin"` → `skinData.*` (C5). The profile is `DefaultProfile`, else the section itself (CS's own
 /// migration, advanced-skin Skin.cpp:22: 1.6/1.8 files are flat with the same key names). `new` (the build reflects
 /// `skinPerGeometryProfile`): advanced-skin Renderer.cpp:260-268, the CPU pre-multiplies the tiling. Otherwise dev
 /// Skin.cpp:267-273: the shader multiplies x·y itself (1.8 Lighting.hlsl:2049). Returns SkinDetailTiling (for the
 /// head copy). A key the files lack keeps the capture-11178 component.
 fn pack_skin(skin: &Map<String, Value>, new: bool, out: &mut [(String, Vec<f64>)]) -> f64 {
-    let profile = match skin.get("DefaultProfile") {
-        Some(Value::Object(d)) => d,
-        _ => skin,
-    };
+    let profile = default_profile(skin);
     let p = |k: &str| profile.get(k).and_then(num);
     let top = |k: &str| skin.get(k).and_then(num);
     // Capture 11178: x = 20 = 10 × 2.
