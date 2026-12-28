@@ -238,6 +238,17 @@ fn enum_ids_do_not_allocate() {
     assert_eq!(calls, 0, "enum ids made {calls} allocation calls");
 }
 
+/// The bulk panel asks per texture and per option: a list is built once, and a later call only copies it.
+#[test]
+fn an_allowed_encodings_list_is_built_once() {
+    use engine::{config::Target, policy::allowed_encodings};
+    let _x = exclusive();
+    let first = allowed_encodings(Subtype::Diffuse, Target::Cs);
+    let (again, calls, _) = counted_here(|| allowed_encodings(Subtype::Diffuse, Target::Cs));
+    assert_eq!(again, first);
+    assert_eq!(calls, 1, "{calls} allocation calls for a stored list");
+}
+
 /// `helper.fills` is read for every file with one, so finding a target builds no id.
 #[test]
 fn a_fill_target_is_parsed_without_allocating() {
