@@ -7,6 +7,8 @@
 //       edits; without --dry-run also back up SettingsUser.json, record it in the recovery journal J and apply the
 //       edits atomically, all under the journal lock. Creates a fresh run dir R\<UTC time>-<run id> (never reused) and
 //       writes resolved.json and plan.txt there; a refused real run writes nothing.
+//   check-features --run-dir D --log F              the plan's x_expect_features against this launch's CS log; writes
+//       D/features.json. steps refuses until it says ok.
 //   steps --run-dir D --group L --origin x,y,z      W3/W4: the exact DevBench requests for one group.
 //   restore --mo2 M [--journal J] [--run-id ID]     W1: atomic byte-copy of the journal's backup, verify sha256;
 //       with --run-id only when the pending entry is that run's (automatic cleanup); without it: restore_only.
@@ -212,6 +214,40 @@ export function validatePlan(plan, groups) {
   // W8: questions without "outcomes" are fixture goals; only their groups must exist.
   for (const q of plan.questions || []) for (const l of q.groups || []) if (!labels.has(l)) errs.push(`question ${q.id}: unknown group ${l}`)
   return errs
+}
+
+// CS turns LinearLighting on only with PostProcessing loaded (LinearLighting.cpp, configuredLinearLighting).
+const FEATURE_NEEDS = { LinearLighting: ['PostProcessing'] }
+const withNeeds = names => [...new Set(names.flatMap(n => [n, ...(FEATURE_NEEDS[n] || [])]))]
+const launchLine = log => fs.readFileSync(log, 'utf8').split(/\r?\n/, 1)[0]
+
+/** Which of `names` the CS log doesn't show as loaded, each with its reason. CS writes these lines at every log level;
+ *  "Loading Feature" comes before the feature's ini is read, so it is no proof. */
+export function missingFeatures(log, names) {
+  const loaded = new Set([...log.matchAll(/(\w+)\.ini \S+ successfully loaded/g)].map(m => m[1]))
+  const off = new Set([...log.matchAll(/Feature '([^']+)' is disabled at boot/g)].map(m => m[1]))
+  return names.filter(n => off.has(n) || !loaded.has(n)).map(n => `${n}: ${off.has(n) ? 'disabled at boot' : 'not loaded'}`)
+}
+
+function checkFeatures(o) {
+  const run = path.join(o['run-dir'], 'resolved.json')
+  const out = path.join(o['run-dir'], 'features.json')
+  const expected = readJson(run).expect_features || []
+  fs.rmSync(out, { force: true })
+  if (!fs.existsSync(o.log)) return { ok: false, reason: `no such log: ${o.log}` }
+  if (fs.statSync(o.log).mtimeMs < fs.statSync(run).mtimeMs) return { ok: false, reason: `${o.log} is older than this run: not this launch's log` }
+  const missing = missingFeatures(fs.readFileSync(o.log, 'utf8'), expected)
+  if (missing.length) return { ok: false, reason: `needed features are off: ${missing.join('; ')}` }
+  writeJson(out, { ok: true, expected, log: path.resolve(o.log), launch: launchLine(o.log) })
+  return { ok: true, expected }
+}
+
+/** True when check-features said ok for the launch whose log is there now (CS empties its log at every launch). */
+function featuresConfirmed(runDir) {
+  const file = path.join(runDir, 'features.json')
+  if (!fs.existsSync(file)) return false
+  const f = readJson(file)
+  return fs.existsSync(f.log) && launchLine(f.log) === f.launch
 }
 
 const vadd = (a, b) => a.map((x, i) => x + (b[i] || 0))
@@ -449,6 +485,8 @@ async function preflight(o) {
   const plan = readJson(o.plan)
   const { profile, overlay, groups: rawGroups, extract } = resolveProfile(plan, o.profile)
   const errs = validatePlan(plan, rawGroups)
+  const expected = (plan.x_expect_features || {})[profile]
+  if (!Array.isArray(expected)) errs.push(`x_expect_features needs a list of the features profile ${profile} is captured for (names as in the CS log; [] when none matter)`)
   let scripts = []
   try { scripts = extractScripts(extract) } catch (e) { errs.push(e.message) }
   if (errs.length) return { ok: false, reason: `plan: ${errs.join('; ')}` }
@@ -508,6 +546,10 @@ async function preflightBody(o, { plan, profile, overlay, rawGroups, scripts, jo
   let setup = SETUP_CONSOLE
   try { setup = setupConsole(plan) } catch (e) { stop.push(e.message) }
   if (pendingMsg) stop.push(pendingMsg)
+  const atBoot = JSON.parse(result)['Disable at Boot'] || {}
+  const expectFeatures = withNeeds(plan.x_expect_features[profile])
+  const off = expectFeatures.filter(f => atBoot[f])
+  if (off.length) stop.push(`x_expect_features: ${off.join(', ')} would be off ("Disable at Boot" in the applied settings)`)
   if (freeF < needF) stop.push(`fixture drive has ${freeF.toFixed(1)} GB free, needs ${needF.toFixed(1)} (captures + 20 GB)`)
   if (freeG < needG) stop.push(`captures drive has ${freeG.toFixed(1)} GB free, needs ${needG.toFixed(1)}`)
   if (missingMods.length) stop.push(`not enabled in MO2 profile ${mo.profile}: ${missingMods.join(', ')}`)
@@ -521,6 +563,7 @@ async function preflightBody(o, { plan, profile, overlay, rawGroups, scripts, jo
     edits, keep_dir: keepDir, extract_out: extractOut, extract_scripts: scripts,
     shape_offsets: plan.x_shape_offsets || {}, match_tol: plan.x_match_tol || 60,
     origin_expected: cell === plan.cell ? plan.x_origin_expected || null : null, // marker of the plan's own cell only
+    expect_features: expectFeatures,
     s6, groups, planned_captures: planned, port, setup_console: setup, gamehour_alternatives: plan.x_gamehour_alternatives || [],
   }
   writeJson(path.join(runDir, 'resolved.json'), resolved)
@@ -743,16 +786,18 @@ async function main() {
       const r = readJson(path.join(o['run-dir'], 'resolved.json'))
       const g = r.groups.find(x => x.label === o.group)
       if (!g) throw new Error(`no group ${o.group}`)
+      if ((r.expect_features || []).length && !featuresConfirmed(o['run-dir'])) throw new Error('run check-features first: it has not confirmed the features of this launch')
       const origin = o.origin.split(',').map(Number)
       if (origin.length !== 3 || origin.some(Number.isNaN)) throw new Error('--origin needs x,y,z')
       const bad = checkOrigin(origin, r.origin_expected)
       if (bad) throw new Error(bad)
       out = { ok: true, group: g.label, origin, steps: groupSteps(g, origin) }
-    } else if (cmd === 'restore') out = await restore(o)
+    } else if (cmd === 'check-features') out = checkFeatures(o)
+    else if (cmd === 'restore') out = await restore(o)
     else if (cmd === 'keep') out = await keep(o)
     else if (cmd === 'copy') out = await copy(o)
     else if (cmd === 'map-draws') out = mapDrawsCmd(o)
-    else throw new Error(`unknown command ${cmd}; use preflight | steps | restore | keep | copy | map-draws`)
+    else throw new Error(`unknown command ${cmd}; use preflight | check-features | steps | restore | keep | copy | map-draws`)
   } catch (e) { out = { ok: false, reason: e.message } }
   process.stdout.write(JSON.stringify(out, null, 2) + '\n')
   process.exitCode = out.ok ? 0 : 1
