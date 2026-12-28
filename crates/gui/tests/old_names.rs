@@ -1024,3 +1024,27 @@ fn open_or_not(m: AppModel) -> H {
     }
     h
 }
+
+/// A JSON file that can't be read may name the old file: nothing is offered until it was read.
+#[cfg(windows)]
+#[test]
+fn a_json_that_cannot_be_read_holds_the_list_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = encoded_again(d.path());
+    let json = folder(&m).join("mine.json");
+    std::fs::write(&json, "{}").unwrap();
+    let mut h = open(m);
+    assert_eq!(rows(&h), [OLD], "guard");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&json)
+        .unwrap();
+    look_again(&mut h);
+    assert!(h.query_by_label_contains("Old names").is_none());
+    drop(held);
+    look_again(&mut h);
+
+    assert_eq!(rows(&h), [OLD]);
+}

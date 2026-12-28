@@ -215,26 +215,43 @@ fn strings_of(value: &serde_json::Value, names: &mut HashSet<String>) {
 }
 
 /// Every string of the JSON files below `folders`, as `game_tail`. A file that doesn't parse is cut at its quotes: it
-/// still names what it names.
-fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
+/// still names what it names. False: a folder or a file could not be read, so what it names isn't known.
+fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) -> bool {
+    let mut all = true;
+    let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut left: Vec<PathBuf> = folders.to_vec();
     let mut seen = HashSet::new();
     while let Some(dir) = left.pop() {
         if !seen.insert(path_key(&dir)) {
             continue;
         }
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let (Ok(kind), path) = (e.file_type(), e.path()) else {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                all &= missing(&e);
+                continue;
+            }
+        };
+        for e in entries {
+            let Ok((Ok(kind), path)) = e.map(|e| (e.file_type(), e.path())) else {
+                all = false;
                 continue;
             };
             let json = path
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("json"));
-            if kind.is_dir() && !e.file_name().eq_ignore_ascii_case("_sdc") {
+            let sdc = path
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("_sdc"));
+            if kind.is_dir() && !sdc {
                 left.push(path);
             } else if kind.is_file() && json {
-                let Ok(bytes) = std::fs::read(&path) else {
-                    continue;
+                let bytes = match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        all &= missing(&e);
+                        continue;
+                    }
                 };
                 let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
                 if let Ok(value) = serde_json::from_slice(json) {
@@ -247,6 +264,7 @@ fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
             }
         }
     }
+    all
 }
 
 /// Whether `path` lies below `top` by names alone: a link or junction on the way can make it a source under another
@@ -429,18 +447,22 @@ impl Look {
         }
         let (records, all) = self.records();
         let mut of = HashSet::new();
-        let hope = !all
+        let mut hope = !all
             || !copies.is_empty()
             || !(records.values()).all(|r| {
                 r.subtype
                     .is_none_or(|s| of.insert((r.folder, r.source.as_str(), s)))
             });
-        let old = self.old_files(&copies, &records);
+        let mut old = self.old_files(&copies, &records);
         let mut named = std::mem::take(&mut self.slots);
         if !old.is_empty() && !self.stale() {
             let mut folders = self.folders.clone();
             folders.push(self.export.clone());
-            named_in_json(&folders, &mut named);
+            // A file that may be named is not offered; the next look reads again.
+            if !named_in_json(&folders, &mut named) {
+                old.clear();
+                hope = true;
+            }
         }
         let shown = |p: &Path| {
             let below = p.strip_prefix(&self.export).unwrap_or(p);
