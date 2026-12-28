@@ -884,8 +884,10 @@ impl AppModel {
             // `finish_json`: `copy_files` first, against the copy record, normalized as there (FS-C60).
             let dsts = p.copies.iter().map(|(_, dst, ..)| dst.as_path());
             let old = doc
-                .map(|d| self.copy_records(normalized_records(&d.copy_shas()), dsts))
+                .map(|d| normalized_records(&d.copy_shas()))
                 .unwrap_or_default();
+            // As in `copy_files`: the manifest's word is a claim, never a record to save.
+            let claims = self.copy_records(old.clone(), dsts);
             let mut shas = old.clone();
             // FS-C63: the copies decided before the run that `copy_files` writes or adopts (its `done`).
             let mut settled: Vec<PathBuf> = vec![];
@@ -913,7 +915,7 @@ impl AppModel {
                     // FS-C51: the writer's claim (`copy_claim`); a link is never replaced, so it only may adopt.
                     let claim = pbr_export::copy_claim(
                         json_finish::approved_for(&approvals, dst),
-                        record_for(&shas, dst),
+                        record_for(&claims, dst),
                     );
                     self.writes_fs_query();
                     let state = if link {
@@ -941,7 +943,7 @@ impl AppModel {
                 }
                 let claim = pbr_export::copy_claim(
                     json_finish::approved_for(&approvals, dst),
-                    record_for(&shas, dst),
+                    record_for(&claims, dst),
                 )
                 .map(str::to_owned);
                 let Some((sha, changes)) =

@@ -1719,3 +1719,51 @@ fn a_borrowed_copy_keeps_an_own_file_that_was_edited() {
     let kept = |n: &String| n.contains("a_n.dds kept as edited outside Tessalith");
     assert!(m.export.notes.iter().any(kept), "{:?}", m.export.notes);
 }
+
+/// A copy that failed leaves no record: what the DDS manifest vouched for counted for that one publication.
+#[cfg(windows)]
+#[test]
+fn a_failed_borrowed_copy_gets_no_record() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let g = d.path().join("textures/g");
+    for (name, tint) in [
+        ("a", 40),
+        ("a_n", 140),
+        ("b", 50),
+        ("b_n", 150),
+        ("u", 90),
+        ("u_n", 190),
+        ("v", 100),
+        ("v_n", 200),
+    ] {
+        colour(&g.join(format!("{name}.png")), tint);
+    }
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.set_target(engine::config::Target::Vanilla);
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    for (lender, set) in [("g/u_n.png", "g/a"), ("g/v_n.png", "g/b")] {
+        match m.drop_choice(lender, set, DropChoice::Share) {
+            DropOutcome::AskReplace { kind, existing } => m
+                .drop_replace(lender, set, DropChoice::Share, kind, &existing)
+                .unwrap(),
+            other => panic!("{other:?}"),
+        }
+        idle_long(&mut m);
+    }
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(m.output_root().join("textures/g/a_n.dds"))
+        .unwrap();
+    export_through(&mut m);
+    idle_long(&mut m);
+    drop(held);
+    let records = m.sets_doc.as_ref().unwrap().copy_shas();
+    let has = |name: &str| records.keys().any(|k| k.ends_with(name));
+    assert!(has("b_n.dds"), "guard: {records:?} {:?}", m.export.notes);
+    assert!(!has("a_n.dds"), "{records:?}");
+}

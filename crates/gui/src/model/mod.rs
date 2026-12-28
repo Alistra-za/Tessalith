@@ -5669,17 +5669,25 @@ impl AppModel {
         // FS-C60: the table is normalized before the copies change it, as the guarded finishers' (`normalized_records`),
         // so a legacy key the run left alone is no change and never puts back a hash another instance removed.
         let dsts = p.copies.iter().map(|(_, dst, ..)| dst.as_path());
-        let old = self.copy_records(history::normalized_records(&d.copy_shas()), dsts);
-        let mut shas = old.clone();
+        let old = history::normalized_records(&d.copy_shas());
+        // What the DDS manifest vouches for counts for this publication alone: only what was written or adopted is
+        // recorded.
+        let mut claims = self.copy_records(old.clone(), dsts);
         let done = pbr_export::copy_files(
             p,
             &self.export.rows,
-            &mut shas,
+            &mut claims,
             &self.export.approvals,
             &sources,
             &mut fin,
         );
         self.export.take_in(fin);
+        let mut shas = old.clone();
+        for dst in &done {
+            if let Some(sha) = history::record_for(&claims, dst) {
+                history::put_record(&mut shas, dst, sha.to_string());
+            }
+        }
         self.report_unrecordable(&shas, done.iter().map(PathBuf::as_path));
         // FS-C54: as `finish_guarded`, the copies written or adopted are asked of the sidecar.
         let touched = history::recorded_keys(&shas, &done);
