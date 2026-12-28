@@ -756,3 +756,17 @@ fn an_output_name_leaves_a_packed_file_in_its_folder() {
     idle(&mut m);
     assert!(packed(&m).ends_with("/b/wall_m.dds"), "{}", packed(&m));
 }
+
+/// A stored `output_name` on a set without a PGPatcher `rename` is the key to change.
+#[test]
+fn a_path_clash_of_an_output_name_names_that_key() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    seed_output_name(&mut m, "landscape/leaf", "rock01");
+    let clashes = sdc_gui::model::pbr_export::path_collisions(&m);
+    let text: Vec<&str> = clashes.iter().map(|c| c.toml.as_str()).collect();
+    assert!(
+        text.iter().any(|t| t.contains("another output_name (")),
+        "{text:?}"
+    );
+}

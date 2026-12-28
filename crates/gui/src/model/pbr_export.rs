@@ -782,6 +782,17 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     };
     let mut seen: BTreeMap<String, (String, OutputKey)> = BTreeMap::new();
     let mut out = vec![];
+    // A set that renames no outputs takes its path from a stored `output_name`, so that is the key to change.
+    let other_path = |ids: &[&str]| {
+        let named = |id: &str| {
+            let renames = views.iter().any(|v| v.id == id && m.renames_outputs(v));
+            !renames && m.output_name_of(id).is_some()
+        };
+        match ids.iter().any(|id| named(id)) {
+            true => OTHER_PATH.replace("another rename", "another output_name"),
+            false => OTHER_PATH.to_string(),
+        }
+    };
     for (owner, k, p) in &candidates {
         match seen.get(&path_lower(p)) {
             Some((first_owner, first)) => out.push(ExportIssue {
@@ -794,7 +805,10 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
                     name(k)
                 ),
                 fix: None,
-                toml: format!("give {owner} or {first_owner} {OTHER_PATH}"),
+                toml: format!(
+                    "give {owner} or {first_owner} {}",
+                    other_path(&[owner, first_owner])
+                ),
                 other: Some(first_owner.clone()),
             }),
             None => {
@@ -814,7 +828,11 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
                     it.key
                 ),
                 fix: None,
-                toml: format!("give {owner} {OTHER_PATH}, or rename the file {}", it.key),
+                toml: format!(
+                    "give {owner} {}, or rename the file {}",
+                    other_path(&[owner]),
+                    it.key
+                ),
                 other: None,
             });
         }
