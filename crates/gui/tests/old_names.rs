@@ -970,3 +970,19 @@ fn an_old_file_whose_replacement_is_not_ours_is_not_listed() {
     let h = harness(m);
     assert!(h.query_by_label_contains("Old names").is_none());
 }
+
+/// A file reached through a junction can be a source under another spelling (RF2).
+#[cfg(windows)]
+#[test]
+fn a_file_behind_a_link_is_not_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, old) = encoded_again(d.path());
+    let mut h = open(m);
+    assert_eq!(rows(&h), [OLD], "guard");
+    let elsewhere = d.path().join("elsewhere");
+    let at = old.parent().unwrap().to_owned();
+    std::fs::rename(&at, &elsewhere).unwrap();
+    crate::command_check::dir_link(&at, &elsewhere);
+    look_again(&mut h);
+    assert!(h.query_by_label_contains("Old names").is_none());
+}

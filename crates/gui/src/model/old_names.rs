@@ -240,6 +240,20 @@ fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
     }
 }
 
+/// Whether `path` lies below `top` by names alone: a link or junction on the way can make it a source under another
+/// spelling (RF2).
+fn reached_plainly(top: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(top) else {
+        return false;
+    };
+    let mut at = top.to_path_buf();
+    below.components().all(|c| {
+        at.push(c);
+        matches!(c, Component::Normal(_))
+            && std::fs::symlink_metadata(&at).is_ok_and(|m| !m.file_type().is_symlink())
+    })
+}
+
 /// What the manifest of an output folder says of one file.
 struct Record {
     /// In `Look::folders`.
@@ -413,6 +427,9 @@ impl Look {
                 .components()
                 .any(|c| c.as_os_str().eq_ignore_ascii_case("textures"));
             if in_textures && (named.contains(&tail) || named_by_stem(&tail, &named)) {
+                continue;
+            }
+            if !reached_plainly(&self.folders[record.folder], old) {
                 continue;
             }
             let Some((disk, _)) = self.hashed(old).filter(|(_, sha)| *sha == record.sha256) else {
