@@ -143,7 +143,16 @@ fn sharing_sets_are_found_in_key_order_and_once() {
         job(&c_img, "c", Subtype::Diffuse, JobStatus::Ready),
         job(&d_img, "d", Subtype::Diffuse, JobStatus::Ready),
     ];
-    let rep = with_ctx(|ctx| reports(ctx, &sets, &files, &jobs, &FillPlan::default()));
+    let rep = with_ctx(|ctx| {
+        reports(
+            ctx,
+            &sets,
+            &files,
+            &jobs,
+            &FillPlan::default(),
+            &Default::default(),
+        )
+    });
     assert_eq!(rep.len(), 1, "{rep:?}");
     let r = &rep[0];
     assert_eq!(r.set_key, "textures/a");
@@ -172,7 +181,16 @@ fn a_large_batch_finds_sharers_without_visiting_every_set_per_file() {
         })
         .collect();
     visits::reset();
-    let rep = with_ctx(|ctx| reports(ctx, &sets, &files, &jobs, &FillPlan::default()));
+    let rep = with_ctx(|ctx| {
+        reports(
+            ctx,
+            &sets,
+            &files,
+            &jobs,
+            &FillPlan::default(),
+            &Default::default(),
+        )
+    });
     assert!(rep.is_empty());
     // One index over the sets, built once; each set is visited once and no set has a share to list.
     assert_eq!(visits::get(Row::SharerBuilds), 1);

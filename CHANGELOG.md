@@ -7,6 +7,15 @@
 - Fixed: outside Community Shaders, a borrowed map was not copied over the file Tessalith had itself exported at that name, which was reported as edited outside Tessalith. A borrowed map is no longer copied over a file another set of the project writes; the export names that set and stops.
 - Fixed: an export with many packed source files slowed the window.
 - Fixed: the advice for two files on one path named a `rename` that a set with a stored output name doesn't use.
+- Fixed: a BC5 or RG8 picked for a PBR normal that a landscape (XPMF) profile or a coat slot also reads is now blocked: those shaders take blue as stored, so the surface was wrong in game.
+- Fixed: **Also export** could make the Vanilla and Complex material files of a set from default values when one of its maps lost its place to another file.
+- Fixed: **Also export** into a relative folder could list a file it had just written as not written.
+- Fixed: with several folders that could not be read, **Open folder** in Problems could open a path that does not exist, and the summary of an export could list one twice or not at all.
+- Fixed: an `[inputs]`-renamed albedo's `[files]` key for its complex `_m`, which works, was reported as matching nothing in the `--json` stream of an export (an **Also export** still sends the PBR folder's events there). Nor is the key of a packed file that could not be planned.
+- Fixed: in the `--json` stream a shared map of a refused packed file could end twice, not at all, or as skipped a second way.
+- Fixed: **Also export** did not name the helper channels it skipped for the Vanilla and Complex material folders only.
+- Fixed: the helper panel offered channels of a packed output that packing then refused, and offered a fuzz map the metallic channel.
+- The 3D view shows a face or body skin with its `.csskin.json` (Community Shaders' Advanced Skin): the file's values and textures. Scan your mods once more; an older scan doesn't list these files.
 - Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black. Write colours as 0 to 1; a hand-written 0 to 255 colour must be divided by 255.
 - Fixed: **Remove** in the JSON editor, on a hand-written key with a dot, could delete another setting from the project.
 - Fixed: copying an emissive colour to another set now copies the value the PGPatcher JSON gets.
@@ -415,6 +424,10 @@
 - Fixed: with an **Also export** folder named like a folder of your project (for example `pbr`), a file kept in that folder could leave its set out of the PGPatcher JSON.
 - Fixed: **Show in Explorer** on an up-to-date converted file of an **Also export** folder could open its source texture.
 - Fixed: a file that was not written because it was deleted after you approved it, or because it is a link, was called edited outside Tessalith.
+- Fixed: after a crash, opening a project could bring back one project file's unsaved edits without the other's, for example renamed set names without their input names. The two now come back together or not at all, and **Messages** says why. Their files are kept.
+- Fixed: many crash recovery files that could not be read each gave a message of their own, and one that was read after all was reported as not restored.
+- Fixed: **Keep open** lost the ticks or values of an open Copy settings, JSON settings or **Make marker cube…** dialog. The question before **Don't save** now says when an open dialog will close with your edits.
+- Fixed: **Export without review** waited for the next **Save** when only an automatically recorded texture type was unsaved.
 
 ## 3.6.0
 

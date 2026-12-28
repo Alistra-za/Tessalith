@@ -4191,3 +4191,163 @@ fn outputs_kept_by_on_existing_skip_get_no_note() {
         .collect();
     assert!(noted.is_empty(), "{noted:#?}");
 }
+
+/// Two maps of a set on one output path: one is skipped, and the set is not derived from a default in its place.
+#[test]
+fn a_set_that_lost_a_map_to_a_taken_path_is_not_derived() {
+    let (_d, m, loc) = project(steel);
+    let mut req = request(&m, &loc);
+    let key = engine::sets::OutputKey::File("textures/pbr/arm/steel_rmaos.png".into());
+    req.output_paths
+        .insert(key, "textures/pbr/arm/steel.dds".into());
+    let s = also(req, &spec(&loc, BOTH)).0.unwrap();
+    let pbr = phase(&s, Phase::Pbr);
+    assert_eq!(pbr.failed, 0, "premise: {s:#?}");
+    assert!(
+        (s.sets.iter()).any(|n| n.why.starts_with("not derived: ") && n.why.contains("failed")),
+        "{:#?}",
+        s.sets
+    );
+    let van = dds_files(&loc.join("Mod Vanilla"));
+    assert!(van.iter().all(|f| !f.contains("steel")), "{van:?}");
+}
+
+/// Two files for one slot are both skipped, so the set is not derived without that map either.
+#[test]
+fn a_set_with_two_files_for_a_slot_is_not_derived() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        raw_tga(&m.join("textures/pbr/arm/steel_n.tga"));
+    });
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let van = dds_files(&loc.join("Mod Vanilla"));
+    assert!(van.is_empty(), "{van:?} {:#?}", s.sets);
+}
+
+/// The derivation reads no `_g`, so two files for it take nothing from the derived set.
+#[test]
+fn a_set_with_two_emissive_files_is_still_derived() {
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        png(
+            &m.join("textures/pbr/arm/steel_g.png"),
+            16,
+            16,
+            [90, 90, 90, 255],
+        );
+        raw_tga(&m.join("textures/pbr/arm/steel_g.tga"));
+    });
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let van = dds_files(&loc.join("Mod Vanilla"));
+    assert!(
+        van.iter().any(|f| f.ends_with("steel.dds")),
+        "{van:?} {:#?}",
+        s.sets
+    );
+}
+
+/// Each of two folders that cannot be read is listed once over the three phases.
+#[test]
+fn two_unreadable_folders_are_listed_once_each() {
+    let (_d, m, loc) = project(cup);
+    let locked = ["locked", "shut"].map(|n| m.join("textures").join(n));
+    for l in &locked {
+        std::fs::create_dir_all(l).unwrap();
+    }
+    let icacls = |p: &Path, args: &[&str]| {
+        let ok = std::process::Command::new("icacls")
+            .arg(p)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    };
+    for l in &locked {
+        icacls(l, &["/deny", "*S-1-1-0:(OI)(CI)(RX)"]);
+    }
+    let effective = locked.iter().all(|l| std::fs::read_dir(l).is_err());
+    let r = also(request(&m, &loc), &spec(&loc, BOTH)).0;
+    for l in &locked {
+        icacls(l, &["/remove:d", "*S-1-1-0"]);
+    }
+    if !effective {
+        eprintln!("skipped: ACL deny had no effect for this account");
+        return;
+    }
+    let s = r.unwrap();
+    let listed: Vec<&str> = (s.unmade.iter())
+        .chain(s.phases.iter().flat_map(|(_, p)| &p.unmade))
+        .filter(|u| u.why == engine::unmade::Why::Unreadable)
+        .map(|u| u.reason.split_once(": ").unwrap().0)
+        .collect();
+    assert_eq!(listed.len(), 2, "{listed:#?}");
+}
+
+/// Note NW4: a hand-set fill target that only the Vanilla plan has no job for is said once, as the PBR plan's are.
+#[test]
+fn a_fill_target_the_vanilla_phase_skips_is_named() {
+    let (_d, m, loc) = project(|m| {
+        cup(m);
+        let d = m.join("textures/clutter");
+        png(&d.join("cup_mask.png"), 16, 16, [90, 90, 90, 255]);
+        std::fs::write(
+            m.join("sdc.toml"),
+            "[files.\"textures/clutter/cup_mask\"]\nhelper.role = \"specular\"\nhelper.fills = [\"diffuse.a\", \"rmaos.a\"]\n",
+        )
+        .unwrap();
+    });
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let lines = &s.helper_lines;
+    let want = "helper cup_mask.png: rmaos.a not filled: the vanilla target packs no _rmaos";
+    assert_eq!(lines.iter().filter(|l| *l == want).count(), 1, "{lines:#?}");
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+}
+
+/// A second export writes nothing and lists no file of its own as a leftover.
+#[test]
+fn a_second_export_lists_no_file_of_its_own() {
+    // `cup` is copied between folders, `steel` derived.
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        cup(m);
+    });
+    also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    let own = |n: &&String| n.contains(engine::also::NOT_WRITTEN);
+    assert_eq!(s.notes.iter().filter(own).count(), 0, "{:#?}", s.notes);
+}
+
+/// Note SW2: a duplicate's role is the one `[inputs]` gives it.
+#[test]
+fn a_duplicates_role_is_the_one_inputs_gives_it() {
+    let steel_set = |from: &str, to: &str, packed: bool| {
+        let (_d, m, loc) = project(|m| {
+            steel(m);
+            let d = m.join("textures/pbr/arm");
+            if !packed {
+                std::fs::remove_file(d.join("steel_rmaos.png")).unwrap();
+            }
+            png(
+                &d.join(format!("steel_{from}.png")),
+                16,
+                16,
+                [90, 90, 90, 255],
+            );
+            raw_tga(&d.join(format!("steel_{from}.tga")));
+            let entry = |ext: &str| {
+                format!("[inputs.\"textures/pbr/arm/steel_{from}.{ext}\"]\nas = \"textures/pbr/arm/steel_{to}.{ext}\"\n")
+            };
+            std::fs::write(m.join("sdc.toml"), entry("png") + &entry("tga")).unwrap();
+        });
+        let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+        let van = dds_files(&loc.join("Mod Vanilla"));
+        (
+            van.iter().any(|f| f.ends_with("steel.dds")),
+            format!("{:#?}", s.sets),
+        )
+    };
+    let (derived, sets) = steel_set("g", "rmaos", false);
+    assert!(!derived, "two packed maps read as such: {sets}");
+    let (derived, sets) = steel_set("ao", "g", true);
+    assert!(derived, "two emissive maps read as such: {sets}");
+}

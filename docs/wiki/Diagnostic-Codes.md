@@ -45,7 +45,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
-| `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map, except a `hair_normal_flow` (refused as `CFG-INVALID`: BC7 or RGBA8 only), BC5 on `skin_detail`, and BC5 or RG8 on a PBR/Advanced Skin `pbr_normal` under `cs` that no borrower whose shader reads Z directly shares ([why](Texture-Types.md#formats-and-mips)). | Use BC7. | <!-- D:IP2,NP3,IR2,NZ1,PQ3 -->
+| `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8 or RG8 on a normal map, except a `hair_normal_flow` (refused as `CFG-INVALID`: BC7 or RGBA8 only), BC5 on `skin_detail`, and BC5 or RG8 on a PBR/Advanced Skin `pbr_normal` under `cs` that no borrower whose shader reads Z directly shares and no XPMF profile or coat slot reads ([why](Texture-Types.md#formats-and-mips)). | Use BC7. | <!-- D:IP2,NP3,IR2,NZ1,PQ3 -->
 | `FMT-LANDSCAPE-BC1` | blocking | A direct BC1 request on `landscape_diffuse` that keeps its alpha would discard the snow mask. A removed alpha (or a source with none) passes. | Set Alpha to Remove, or use BC7 or BC3. | <!-- D:NH2 -->
 | `FMT-BC3-AS-BC1` | info | BC3 with removed alpha is stored as BC1, halving the payload. | — | <!-- D:NH5 -->
 | `FMT-CS-SKIN-LOADER` | blocking | Community Shaders' loader reads only RGBA8, BGRA8, BC1, BC2, BC3 and BC7 on a skin map (BC5 on `skin_detail`); any other format loads as nothing. Acknowledging it doesn't lift it. | Pick a format the loader reads. |

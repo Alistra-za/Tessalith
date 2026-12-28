@@ -340,6 +340,50 @@ fn an_unreadable_folder_is_skipped_not_fatal() {
     assert!(skipped[0].contains("locked"), "{skipped:?}");
 }
 
+/// Two folders that cannot be read are one entry each, with a path that exists: Problems' Open folder takes it from the
+/// message.
+#[test]
+fn two_unreadable_folders_are_an_entry_each() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("in");
+    let locked = ["locked", "shut"].map(|n| src.join(n));
+    for l in &locked {
+        std::fs::create_dir_all(l).unwrap();
+    }
+    std::fs::write(src.join("a.png"), b"x").unwrap();
+    let icacls = |p: &Path, args: &[&str]| {
+        let ok = std::process::Command::new("icacls")
+            .arg(p)
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    };
+    for l in &locked {
+        icacls(l, &["/deny", "*S-1-1-0:(OI)(CI)(RX)"]);
+    }
+    let effective = locked.iter().all(|l| std::fs::read_dir(l).is_err());
+    let r = discover_reporting(
+        std::slice::from_ref(&src),
+        &d.path().join("out"),
+        true,
+        None,
+    );
+    for l in &locked {
+        icacls(l, &["/remove:d", "*S-1-1-0"]);
+    }
+    if !effective {
+        eprintln!("skipped: ACL deny had no effect for this account");
+        return;
+    }
+    let (_, skipped) = r.unwrap();
+    assert_eq!(skipped.len(), 2, "{skipped:#?}");
+    for (s, l) in skipped.iter().zip(&locked) {
+        let want = format!("{}: ", l.display());
+        assert!(s.starts_with(&want), "{skipped:#?}");
+    }
+}
+
 /// Audit §4.4 (Note FM5): a dangling link (a junction on Windows, a symlink elsewhere) is skipped as
 /// `<link path>: <reason>`, not as walkdir's "IO error for operation on <link path>: ..." that the Problems row's
 /// Open folder button cannot turn into a folder.

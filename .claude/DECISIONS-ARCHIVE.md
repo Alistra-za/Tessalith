@@ -2724,6 +2724,7 @@ ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RQ, 2026-12-26)
 - **JY14 Folder picker starts (3c-149, 150).** The Export folder worker takes the first existing directory among the chosen project destination, the last accepted export pick (`gui.toml`'s `last_export_folder`) and the project root or most recent project's parent. Dispatch passes unchecked candidates. A current accepted pick wins even if equal to this instance's baseline, preserving unrelated concurrent settings edits. Cancelled, stale, refused and programmatic choices leave last-pick memory alone. Also location, Target mod and Save report start at the project or recent parent. Save report retains its filename and filters. Open folder keeps FI10. The app-wide destination still serves GH8. Test `export_folder::the_export_picker_starts_in_the_last_export_folder_then_the_project`.
 
+
 ## Note JT — Checks for rules that were prose only (main team, 2026-11-18)
 
 ARCHIVED (superseded by Note LH, 2026-11-22)
@@ -3354,6 +3355,7 @@ ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers only the recovery its banner named (NP2). A newest recovery equal to disk with no retired key takes the same loop. A load that could not read a recovery keeps Save from cleaning that document's recoveries (NP1).
+
 
 ## Note NH - BC3 with alpha removed is stored as BC1 (owner, 2026-12-02)
 
@@ -4156,6 +4158,9 @@ ARCHIVED (wording before the edit; superseded in part by Note SK, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note SQ, 2026-12-27)
   - The worker plans once more when it starts (NW8). A source that was added or a user preset that was edited in that moment is exported without the checks.
 
+ARCHIVED (wording before the edit; superseded in part by Note SX, 2026-12-27)
+- **PX31 `command::inventory::inspect` is the one look at the export's files for the checks, the approvals and the dry run.** The dry run reads beside it only the textures its copies and JSON texts are made from (`command::ready`). It holds the engine's inventory and an `ObservedFile` for each JSON file and copy. Its hash is of the bytes its state was judged by, so an approval made from it names what was seen (`review::look_at`). A hair JSON is in it when Review would list it, or when a normal on the disk is one Tessalith wrote with a packed flow, known from the manifest alone or not (`PendingHair::foreseen`). The look reads that manifest once (`PendingHair::records`; one that can't be read is the block it is for the engine), and the plan asks the same records, since a second read can fail with nobody to say so. With `usage` or a failed plan it is empty and opens no file; Review's preview may have read some by then. The command's token is asked before each manifest, each folder of the engine's list, each writer's preparation, each file (a DDS too, whose folder is resolved) and each hair normal, and for each backup and draft, so a cancelled look reads no further one. It is asked once more behind the last file, so a look that was cancelled never ends well.
+
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)
@@ -4362,6 +4367,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window (test `app_shell::keeping_the_window_brings_back_the_form_the_question_covered`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SY, 2026-12-27)
+- **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window, and also after a **Save** there that can't write, once no question about it is left; a reload of the documents drops the Rename, and another folder both (tests `app_shell::{keeping_the_window_brings_back_the_form_the_question_covered, a_failed_save_at_close_gives_the_covered_form_back, a_covered_form_does_not_follow_into_another_folder}`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
+
 ## Note RS - Hand-written text in sdc-project.toml (main team, 2026-12-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
@@ -4391,6 +4399,9 @@ ARCHIVED (wording before the edit; superseded in part by Note SR, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note SR, 2026-12-27)
 - **HS8 Copy settings plans each ticked field against the target as the copy's other written fields leave it (agent ruling).** (I13) A skipped field is checked again against a projection of the target's profile with the fields that write (`bulk::projected`), until nothing changes, so a field another copied field unlocks is written (the alpha threshold with a cutout policy, the mip edge with a Tent filter, BC1 1-bit alpha with a BC1 format). A slot lock, a target with no job and an invalid value still skip. A single-field bulk Set keeps Z2. `shortcut:` BC7 weighting is not re-checked, and a copied sub-type projects only `subtype`, not the preset values it brings. Tests `bulk_apply::copy_settings_writes_a_field_that_another_copied_field_unlocks`, `copy_settings_writes_the_edge_with_a_non_box_filter`, `copy_settings_lands_a_whole_unlock_chain`, `copy_settings_lands_a_two_step_unlock_ticked_in_reverse`, `copy_settings_still_skips_a_field_nothing_in_the_copy_unlocks`.
+
+ARCHIVED (wording before the edit; superseded in part by Note SX, 2026-12-27)
+  - **Ownership** is that of every other JSON (`guarded_write`, hash record `hair_json_sha256`). A record names an absolute path, so a JSON in a moved or renamed export folder has none. An edited one is kept, so the normal and its JSON can disagree until the user picks **Overwrite**. Nothing recognises an unrecorded JSON by its text: that could replace a user's file without a choice.
 
 ## Note PB - 3.6 fixes: alpha checks, bulk edits, undo and the set waits (owner and main team, 2026-12-15 and 2026-12-16)
 
@@ -4450,3 +4461,19 @@ ARCHIVED (wording before the edit; superseded in part by Note OM, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-28)
 - **SZ4 A borrowed copy replaces Tessalith's own earlier file (agent ruling; LY1):** beside the copy's record, the DDS manifest of the output folder vouches for the file at its name, when its bytes hash to the recorded ones. An edited or unrecorded file and one the manifest can't vouch for, because it can't be read, stay.
+
+## Note SG - BC5 is the default format of a PBR normal (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
+- **SG2 Where it stays BC7.** It never stops an export that BC7 lets run or drops an alpha the user keeps: the set's shader is unknown (pass 1) or reads Z directly; a borrower's shader does, or the borrower has no pick; an XPMF profile names the file as its normal or detail normal, or a coat slot takes it (the window sends these, `BatchRequest::blue_read_normals`, and plans again when one changes); `mips.normal_base` is `keep`; a kept alpha (every `alpha.policy` but `remove`) varies as written; or the tag has no BC5 form. Pass 2 resolves a BC7 `pbr_normal` again when its set's shader rebuilds Z. `inspect` says BC5 where it infers such a set, as an export would write it. A chosen BC5 that an XPMF profile or a coat slot reads is not blocked.
+- **SG5 Files already on disk (review, 2026-12-27).** A recorded XPMF profile (`_sdc/generated.json`) whose set no longer has a block stays on disk and is still read, so the normals it names keep BC7 while the file exists (`AppModel::refresh_left_profiles`: read once for each size and date, when the documents load and when an export is asked for or ends; an unreadable one keeps the normals known from before, and a never-read one is named in the orphan note). A coat slot or a profile that names a normal of a set outside the run waits while that file is still BC5 or RG8 and the plan stores blue, and says which set to export too; a chosen BC5 does not wait. A borrower writes no entry that reads blue: PGPatcher entries are PBR sets', which rebuild it.
+
+## Note PT - The command line for agents: a summary, errors and entries that match nothing (owner and main team, 2026-12-22)
+
+ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
+- **PT8 An entry is said to match nothing only when the run can know.** The text says nothing of unmatched entries after a cancel, or in an Also export with an input that could not be read; an unreadable raw map silences the keys of a plain run. Sets left out on purpose record the names they would have written, so a real typo is still reported. The text reads `Plan::unmatched_keys`, never the `CFG-FILE-UNMATCHED` event, which also names the key of a packed output that failed to plan.
+
+## Note ON - The 3D view reads a skin's `.csskin.json` (owner, 2026-12-27)
+
+ARCHIVED (wording before the edit; superseded in part by Note ON, 2026-12-27)
+- **OM3 The preview uploads 1.0 for `linearLightingSettings.directionalLightMult`, as the game does with Physical Sky.** CS uploads the setting times 1.0 when Physical Sky renders and drives the directional light with Sky Sync on, else times π (`LinearLighting.cpp`, read at v2.1.0 and dev 18ac13d0): a vanilla light colour stands for what a white surface sends back, Physical Sky's is already in working units. Both golden sets had Physical Sky and Sky Sync off, so they show π; capture 11178 had Physical Sky loaded and shows 1.0. The preview's sun has a colour of its own, chosen with 1.0, so this is not a fault. **No code change, and do not change it to π:** that only makes every picture's sun 3.14 times brighter. The other compared constants of Linear Lighting, Hair Specular, Extended Materials, Extended Translucency and the skin profile of a face are equal. Open for skin (`backlog.md`): the preview reads no `.csskin.json` (the body of A4 has one) and binds a flat detail normal instead of CS's `skin_detail_n.dds`.

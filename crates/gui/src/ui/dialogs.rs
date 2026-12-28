@@ -513,6 +513,11 @@ fn close_unsaved(ctx: &egui::Context, model: &mut AppModel) {
         |ui| {
             ui.label("Your edits are not saved.");
             files_hint(ui, model);
+            if let Some(form) = model.covered_form_of_documents() {
+                ui.label(format!(
+                    "Don't save also closes the open {form} dialog without applying it."
+                ));
+            }
         },
     );
     if clicked == Some(0) {

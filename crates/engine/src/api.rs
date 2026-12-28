@@ -182,7 +182,7 @@ pub struct BatchRequest {
     pub borrowed_normal_input: BTreeMap<String, PathBuf>,
     /// GUI (Note SG): the inputs of the files an export entry reads as a normal with their stored blue (XPMF
     /// profiles, coat slots). A `pbr_normal` among them keeps BC7 by default. Empty for the CLI.
-    pub blue_read_normals: BTreeSet<PathBuf>,
+    pub blue_read_normals: BTreeMap<PathBuf, Option<String>>,
     /// GUI (M6, DECISIONS Note S-shader-2): set id → explicit shader. Empty for the CLI; `--set set:<id>.shader`
     /// beats it.
     pub set_shaders: BTreeMap<String, Shader>,
@@ -333,7 +333,7 @@ impl BatchRequest {
             shared_roughness_groups: Vec::new(),
             borrowed_normal: BTreeMap::new(),
             borrowed_normal_input: BTreeMap::new(),
-            blue_read_normals: BTreeSet::new(),
+            blue_read_normals: BTreeMap::new(),
             set_shaders: BTreeMap::new(),
             pinned_files: BTreeSet::new(),
             mesh_shaders: BTreeMap::new(),
@@ -766,6 +766,10 @@ pub struct Plan {
     /// Note PT: what the plan knows is not made and no other field of it holds: the entries discovery could not read,
     /// the outputs of recipes a source stopped, and the other sources of a recipe refused for its sizes or its path.
     pub unmade: Vec<Unmade>,
+    /// Path and discovery's text of each entry of `unmade` that could not be read.
+    pub(crate) unread: Vec<(PathBuf, String)>,
+    /// Each file `[inputs]` reads under another name, by its path: a skip names the file on disk.
+    pub(crate) read_as: BTreeMap<PathBuf, PathBuf>,
     /// Note PT: the sets of the run this plan does not derive because a file they read failed, or derives without the
     /// colour map their albedo would give. The Also export takes them.
     pub lost_sets: Vec<crate::also::SetNote>,
@@ -852,6 +856,8 @@ impl Plan {
             notices: vec![],
             unmatched_keys: vec![],
             unmade: vec![],
+            unread: vec![],
+            read_as: BTreeMap::new(),
             lost_sets: vec![],
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
@@ -2802,7 +2808,7 @@ pub(crate) struct Prepared {
     /// Note RL9: the output each file of `BatchRequest::prefixed_outputs` has without its explicit path, by input path.
     own_names: Arc<BTreeMap<PathBuf, PathBuf>>,
     /// The entries discovery could not read. `plan_full` moves them to its plan, so no skeleton copies them.
-    unreadable: Vec<String>,
+    unreadable: Vec<(PathBuf, String)>,
 }
 
 impl Prepared {
@@ -3524,7 +3530,8 @@ impl Engine {
         let _span = profile::span(Timing::Plan);
         let mut p = self.prepare(req, setup, found, rep, cancel)?;
         let (mut plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
-        let unreadable = std::mem::take(&mut p.unreadable).into_iter();
+        plan.unread = std::mem::take(&mut p.unreadable);
+        let unreadable = plan.unread.iter().map(|(_, text)| text.clone());
         plan.unmade.extend(unreadable.map(Unmade::unreadable));
         if let Some(t) = &mut timing {
             t.limit = budget_limit(req);
@@ -3576,7 +3583,7 @@ impl Engine {
             }
         }
         let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
-        let unreadable = found.unreadable();
+        let unreadable = found.unreadable_entries();
         let Found { mut files, unread } = found;
         // F3b: `[inputs]` aliases rename files before anything reads their names.
         let read_as_warnings = match (&project_config, project_root(req)) {
@@ -4348,10 +4355,12 @@ impl Engine {
             // that does not keeps the default BC7 and only adds the block (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
+            let left = req.blue_read_normals.get(&old.input);
+            let blue_read = left.is_some();
             let read_as_stored = read_elsewhere
+                || blue_read
                 || unpicked_sets.contains(&old.set_key)
-                || unpicked_inputs.contains(old.input.as_path())
-                || req.blue_read_normals.contains(&old.input);
+                || unpicked_inputs.contains(old.input.as_path());
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
                 && picks.get(&old.set_key).is_some_and(|p| {
                     let rebuilds = p.shader.rebuilds_bc5_normal_z();
@@ -4376,7 +4385,7 @@ impl Engine {
                 && !with_f
                 && !bc5_depends_on_picks
             {
-                if read_elsewhere || crate::policy::may_retype(&ctx, &old) {
+                if read_elsewhere || blue_read || crate::policy::may_retype(&ctx, &old) {
                     let facts = FileFacts {
                         input: f,
                         suffix: own_split.suffix.as_deref(),
@@ -4387,6 +4396,9 @@ impl Engine {
                     };
                     if read_elsewhere {
                         crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut old);
+                    } else if blue_read {
+                        let reader = left.and_then(Option::as_deref);
+                        crate::policy::block_bc5_read_as_stored(&ctx, &facts, reader, &mut old);
                     }
                     crate::policy::judge_retype(&ctx, &facts, &mut old);
                 }
@@ -4417,6 +4429,9 @@ impl Engine {
                 job.keeps_blue = read_as_stored;
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
+                } else if blue_read {
+                    let reader = left.and_then(Option::as_deref);
+                    crate::policy::block_bc5_read_as_stored(&ctx, &facts, reader, &mut job);
                 }
                 crate::policy::judge_retype(&ctx, &facts, &mut job);
                 job
@@ -5116,6 +5131,15 @@ impl Engine {
         let listed =
             |set: &Option<String>| only.is_none_or(|w| set.as_ref().is_none_or(|s| w.contains(s)));
         packed.failed_recipes.retain(|r| written(&r.set_key));
+        // Note FV1: a failed file's set, from the final sets (joins and `[sets]` edits applied).
+        let set_of: BTreeMap<&Path, &str> = sets
+            .iter()
+            .flat_map(|s| {
+                s.members
+                    .iter()
+                    .map(move |&i| (files[i].path.as_path(), s.key.as_str()))
+            })
+            .collect();
         // Note FQ1: every source of a refused recipe ends exactly once, against what ends in this run. Not before here: a
         // job can be refused this late. Not later: the skips name files for the `[files]` keys.
         if !packed.failed_recipes.is_empty() || !faces.is_empty() {
@@ -5123,8 +5147,28 @@ impl Engine {
                 .filter(|j| written(&j.set_key))
                 .flat_map(crate::unmade::files_of)
                 .chain((skipped.iter().filter(|s| listed(&s.set))).map(|s| &*s.path))
-                .chain((failed.iter().filter(|f| listed(&f.set))).map(|f| &*f.path))
-                .chain(cancelled.iter().chain(&derive_own).map(PathBuf::as_path))
+                // A load failure and a cancelled file have their set only below: the lender's, which a run that
+                // exports the borrower alone leaves out.
+                .chain(
+                    (failed.iter())
+                        .filter(|f| {
+                            let set = f.set.as_deref();
+                            let set = set.or_else(|| set_of.get(f.path.as_path()).copied());
+                            only.is_none_or(|w| set.is_none_or(|s| w.contains(s)))
+                        })
+                        .map(|f| &*f.path),
+                )
+                .chain(
+                    (cancelled.iter().map(PathBuf::as_path))
+                        .filter(|p| listed(&set_of.get(p).map(|k| k.to_string()))),
+                )
+                .chain(derive_own.iter().map(PathBuf::as_path))
+                // A helper whose fill has no job ends with the output it was to fill.
+                .chain(
+                    (fill_owner.iter())
+                        .filter(|(_, _, set)| listed(&Some(set.clone())))
+                        .map(|(h, ..)| h.as_path()),
+                )
                 .collect();
             let lost = pack::plan::end_lost_sources(&packed.failed_recipes, &faces, files, ended);
             skipped.extend(lost);
@@ -5241,7 +5285,8 @@ impl Engine {
         for j in &mut jobs {
             j.shader = picks.get(&j.set_key).cloned();
         }
-        let helpers = crate::helper::report::reports(&ctx, &sets, files, &jobs, &fills);
+        let helpers =
+            crate::helper::report::reports(&ctx, &sets, files, &jobs, &fills, &packed.cs_kinds);
         let bake_cx = crate::bake::plan::BakeCtx {
             target,
             sets: &sets,
@@ -5270,7 +5315,7 @@ impl Engine {
             crate::bake::plan::plan_gloss_bakes_in(&bake_cx, all, &by_set);
         }
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
-        // DECISIONS N2: a [files] key that names nothing planned is reported once (it stays in the file).
+        // DECISIONS N2, Note PT8: a [files] key that names nothing planned is reported once (it stays in the file).
         // Batch-wide: a partial keeps the full plan's verdict (a value edit never changes which keys match).
         let mut keys: BTreeSet<&String> = BTreeSet::new();
         if scope.is_none() {
@@ -5281,31 +5326,32 @@ impl Engine {
             }));
         }
         let mut rels: Vec<String> = vec![];
-        // A derived `_m` under the name on disk of its albedo, which policy reads under the alias alone (`key_stem`):
-        // enough for the event, not for the list below.
-        let mut disk_names: Vec<String> = vec![];
+
         let derived_m =
             |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
-        // No key to check (the usual plan, and every partial one): no match forms are built.
-        if let (Some(root), false) = (&file_scopes.root, keys.is_empty()) {
-            let rel_of_path = |p: &Path| -> Option<String> {
-                #[cfg(feature = "test-hooks")]
-                KEY_PATH_FORMS.fetch_add(1, Ordering::Relaxed);
-                let f = InputFile {
-                    path: p.to_path_buf(),
-                    rel: PathBuf::from(p.file_name()?),
-                    game_path: String::new(),
-                    output: PathBuf::new(),
-                    kind: InputKind::Image,
-                    real_rel: None,
-                };
-                project_rel(root, &f)
+        let rel_of_path = |p: &Path| -> Option<String> {
+            #[cfg(feature = "test-hooks")]
+            KEY_PATH_FORMS.fetch_add(1, Ordering::Relaxed);
+            let f = InputFile {
+                path: p.to_path_buf(),
+                rel: PathBuf::from(p.file_name()?),
+                game_path: String::new(),
+                output: PathBuf::new(),
+                kind: InputKind::Image,
+                real_rel: None,
             };
+            project_rel(file_scopes.root.as_deref()?, &f)
+        };
+        // No key to check (the usual plan, and every partial one): no match forms are built.
+        if file_scopes.root.is_some() && !keys.is_empty() {
             for j in &jobs {
                 // A packed output, or a derived `_m` (TA15, Note CN19): the folder of its name (`name_path`) plus its
                 // stem (e.g. `rock01_rmaos`; a packed output's own name, Note HS2, whatever output path it has),
                 // compared with the extension-less key. A packed output's raw sources count too.
                 match crate::pack::plan::matched_stem(j) {
+                    // A derived `_m` under the name on disk of its albedo: policy reads it under the alias alone
+                    // (`key_stem`), which is added below.
+                    Some(_) if derived_m(j) => {}
                     Some(stem) => {
                         if let Some(r) = rel_of_path(crate::pack::plan::name_path(j)) {
                             let dir = r
@@ -5314,11 +5360,7 @@ impl Engine {
                             // The output's file name too, in the first source's extension (`virtual_input_as`).
                             let ext = Path::new(&r).extension().and_then(|e| e.to_str());
                             // `KeyForms` takes the extension off: the bare stem would lose what follows a dot in it.
-                            let names = match derived_m(j) {
-                                true => &mut disk_names,
-                                false => &mut rels,
-                            };
-                            names.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
+                            rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
                         }
                     }
                     None => rels.extend(rel_of_path(&j.input)),
@@ -5360,31 +5402,14 @@ impl Engine {
                 })
                 .collect()
         };
-        let (matched, disk_names) = (forms(rels), forms(disk_names));
-        let mut unmatched_keys: Vec<String> = vec![];
-        for key in keys {
-            let low = key.to_lowercase();
-            if matched.contains(&low) {
-                continue;
-            }
-            unmatched_keys.push(key.clone());
-            if !disk_names.contains(&low) {
-                rep.emit(
-                    None,
-                    None,
-                    EventKind::Warning(
-                        Warning::new(Code::CfgFileUnmatched, unmatched_key(key))
-                            .with_data(serde_json::json!({ "key": key })),
-                    ),
-                );
-            }
-        }
+        let matched = forms(rels);
+        let mut unmatched_keys: Vec<String> = (keys.into_iter())
+            .filter(|key| !matched.contains(&key.to_lowercase()))
+            .cloned()
+            .collect();
         // Note PT: a set with a map that could not be read is not derived, and its shader may be another one: its outputs
         // have no name here, so nothing is said to match nothing.
         let unsure = cancel.is_cancelled() || (req.derive.is_some() && !failed.is_empty());
-        if unsure || !packed.lost.is_empty() {
-            unmatched_keys.clear();
-        }
         if !unmatched_keys.is_empty() {
             // A refused recipe's job has the output's name in `game_path` alone, and so has an `_m` of an aliased albedo,
             // so the check above misses them.
@@ -5412,6 +5437,37 @@ impl Engine {
                 })
                 .collect();
             unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
+        }
+        // The events still name a genuine key then (Note PT8). Not the one of an output a lost source stopped: that
+        // name is right.
+        let lost_names = if unmatched_keys.is_empty() || packed.lost.is_empty() {
+            Default::default()
+        } else {
+            let mut kinds: HashMap<&Path, Vec<_>> = HashMap::new();
+            for (_, kind, p) in &packed.lost {
+                kinds.entry(p).or_default().push(*kind);
+            }
+            let names = files.iter().flat_map(|f| {
+                let kinds = kinds.get(f.path.as_path()).into_iter().flatten();
+                kinds.filter_map(|&k| {
+                    let name = pack::plan::virtual_input(f, k).rel;
+                    rel_of_path(&f.path.with_file_name(name.file_name()?))
+                })
+            });
+            forms(names.collect())
+        };
+        for key in (unmatched_keys.iter()).filter(|k| !lost_names.contains(&k.to_lowercase())) {
+            rep.emit(
+                None,
+                None,
+                EventKind::Warning(
+                    Warning::new(Code::CfgFileUnmatched, unmatched_key(key))
+                        .with_data(serde_json::json!({ "key": key })),
+                ),
+            );
+        }
+        if unsure || !packed.lost.is_empty() {
+            unmatched_keys.clear();
         }
         // Lines for stderr, never events, so the event stream stays as it is.
         let mut notices: Vec<String> = match &file_scopes.globs {
@@ -5591,15 +5647,6 @@ impl Engine {
                 .filter(|(h, ..)| !ended.contains(h.as_path()) && seen.insert(h.clone()))
                 .collect()
         };
-        // Note FV1: a failed file's set, from the final sets (joins and `[sets]` edits applied).
-        let set_of: BTreeMap<&Path, &str> = sets
-            .iter()
-            .flat_map(|s| {
-                s.members
-                    .iter()
-                    .map(move |&i| (files[i].path.as_path(), s.key.as_str()))
-            })
-            .collect();
         for f in &mut failed {
             f.set = f
                 .set
@@ -5646,6 +5693,11 @@ impl Engine {
             notices,
             unmatched_keys,
             unmade,
+            unread: vec![],
+            read_as: (files.iter())
+                .filter(|f| f.real_rel.is_some())
+                .map(|f| (f.path.clone(), f.rel.clone()))
+                .collect(),
             lost_sets,
             lost_cubes,
             lost_details,
@@ -5855,6 +5907,18 @@ impl Engine {
                     .flat_map(|pk| pk.sources.iter().map(|s| s.path.as_path())),
             )
             .collect();
+        // A refused job's failure, a taken output path's skip and a load failure each end a file that another set's
+        // recipe may pack too.
+        let refused_inputs: BTreeSet<&Path> = (plan.scoped_jobs())
+            .filter(|j| matches!(j.status, JobStatus::Error { .. }))
+            .map(|j| j.input.as_path())
+            .chain(
+                (plan.skipped.iter())
+                    .filter(|s| s.code == Some(Code::InDuplicate))
+                    .map(|s| s.path.as_path()),
+            )
+            .chain(plan.failed.iter().map(|f| f.path.as_path()))
+            .collect();
         for job in plan.scoped_jobs() {
             let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
             // A raw map consumed by a recipe has no job of its own: its terminal event names the packed output. So
@@ -5879,7 +5943,9 @@ impl Engine {
                         .filter(|c| c.layout == crate::config::CubeLayout::Faces)
                         .flat_map(|c| c.sources.iter().map(|s| (&s.path, "cubed"))),
                 );
-            for (path, how) in consumed {
+            for (path, how) in consumed
+                .filter(|(p, how)| *how != "packed" || !refused_inputs.contains(p.as_path()))
+            {
                 rep.emit_job(
                     Some(&key(&job.output)),
                     set,

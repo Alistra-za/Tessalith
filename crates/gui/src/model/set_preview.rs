@@ -10,7 +10,7 @@ use crate::model::preview::{extra_inputs_key, DEBOUNCE};
 use crate::model::sets::views;
 use crate::model::sets::{slot_shown, SetView, SlotFill, SlotKind, SlotShown};
 use crate::model::viewport3d::FileSource;
-use crate::model::viewport3d::{read_file, Content, Viewport3d};
+use crate::model::viewport3d::{read_file, Content, FileReader, Viewport3d};
 use crate::model::AppModel;
 use crate::model::ResolvedSelection;
 use crate::model::SetTarget;
@@ -2573,6 +2573,14 @@ impl SetPreview {
                 }
             }
         }
+        let reader = FileReader::default();
+        for m in materials {
+            let slot = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
+            let _ =
+                super::meshes::add_skin_files(m.shader_type, slot(1), slot(0), map, &reader, |p| {
+                    Ok::<_, std::convert::Infallible>(self.vfs_lookup(p))
+                });
+        }
     }
 
     /// The built-in shape's material and row: the entry simulated on a matching stand-in, or the plain textures.
@@ -3378,6 +3386,31 @@ mod tests {
         s.set_mode(PreviewMode::Encoded);
         s.push_scene();
         [a, b]
+    }
+
+    /// Note ON: the set preview's map gets the skin's `.csskin.json` and the textures it names.
+    #[test]
+    fn the_game_files_of_a_skin_shape_include_its_material_file() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("rock.csskin.json");
+        std::fs::write(
+            &file,
+            br#"{"format":"CommunityShaders.SkinMaterial","version":1,"textures":{"wet":"textures/w.dds"}}"#,
+        )
+        .unwrap();
+        let s = SetPreview::new(None, DEFAULT_CAP);
+        let json = "textures/pbr/x/rock_n.csskin.json";
+        s.vfs_cache.borrow_mut().extend([
+            (json.to_string(), Some(FileSource::Loose(file))),
+            (
+                "textures/w.dds".to_string(),
+                Some(FileSource::Loose(d.path().join("w.dds"))),
+            ),
+        ]);
+        let mut map = HashMap::new();
+        s.add_vfs(&mut map, &[&shape(5, 0, 0)]);
+        assert!(map.contains_key(json), "{:?}", map.keys());
+        assert!(map.contains_key("textures/w.dds"), "{:?}", map.keys());
     }
 
     const STORED: [u64; 2] = [10, 20];

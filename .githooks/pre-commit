@@ -19,6 +19,13 @@ if [ "$bad" -gt 0 ]; then
     fail=1
 fi
 
+# A merge committed with its conflict markers; a doc or a test string that shows one indents it.
+marks=$(git -c core.quotePath=false grep --cached -nE '^(<<<<<<<|>>>>>>>)( |$)' -- . | cut -d: -f1,2)
+if [ -n "$marks" ]; then
+    echo "pre-commit: conflict markers at $(echo $marks); settle both sides and stage the file again." >&2
+    fail=1
+fi
+
 for f in .claude/DECISIONS.md .claude/DECISIONS-ARCHIVE.md; do
     if git diff --cached --name-only | grep -qxF "$f"; then
         dup=$(git show ":$f" | LC_ALL=C grep -oE '^## Note [A-Z]+' | sort | uniq -d)
@@ -86,6 +93,11 @@ f=.claude/DECISIONS.md
 if git diff --cached --name-only | grep -qxF "$f"; then
     staged=$(git show ":$f" | tr -d '\r')
     index=$(printf '%s\n' "$staged" | awk '/^## Index/ { on = 1; next } /^## / { on = 0 } on')
+    twice=$(printf '%s\n' "$index" | LC_ALL=C grep -oE '^- [A-Z][^:]*:' | sort | uniq -d)
+    if [ -n "$twice" ]; then
+        echo "pre-commit: an area has two index lines in $f: $twice Make them one line with the letters of both." >&2
+        fail=1
+    fi
     for n in $(printf '%s\n' "$staged" | LC_ALL=C grep -oE '^## Note [A-Z]+' | awk '{ print $3 }' | sort -u); do
         if ! printf '%s\n' "$index" | LC_ALL=C grep -qw -- "$n"; then
             echo "pre-commit: Note $n is not in the ## Index block of $f; add the letter $n to the index line of every crate or area the note governs." >&2

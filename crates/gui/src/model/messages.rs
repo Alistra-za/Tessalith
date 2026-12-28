@@ -189,6 +189,16 @@ impl Messages {
     ) {
         let text = text.into();
         self.log(severity, text.clone());
+        self.toast(severity, text, action);
+    }
+
+    /// [`Self::notify`] with a shorter text on the toast than in the log.
+    pub fn notify_summed(&mut self, severity: Severity, text: String, toast: String) {
+        self.log(severity, text);
+        self.toast(severity, toast, None);
+    }
+
+    fn toast(&mut self, severity: Severity, text: String, action: Option<ToastAction>) {
         self.next_id += 1;
         // A newer notice of the same kind ("Undid", "Saved", "Export finished") replaces the one still waiting.
         let kind = |t: &str| t.split(':').next().unwrap_or_default().to_string();

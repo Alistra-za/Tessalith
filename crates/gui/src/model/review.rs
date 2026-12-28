@@ -717,8 +717,12 @@ impl AppModel {
         self.review_writes_cache.take();
         // The cached lines were made under the earlier intent's approvals.
         self.review_json_cache.take();
+        // A command shows no Review. In it this would read the hair records while the currency worker does, which a build
+        // without test-hooks never does.
         #[cfg(feature = "test-hooks")]
-        self.capture_opening_writes();
+        if self.export_mode.is_none() {
+            self.capture_opening_writes();
+        }
     }
 
     /// Model-only opens capture here too. The app completes its opening frame after freezing the NIF rows.

@@ -4105,6 +4105,29 @@ fn resolve_unhinted(
 pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
     // Before the guards: the pickers hide BC5 and RG8 on a BC7 lender too (`hides_format`).
     job.read_by_non_pbr = true;
+    block_two_channel(
+        ctx,
+        f,
+        job,
+        "a set whose shader does not shares this normal",
+    );
+}
+
+/// Note SG: the same block for a `pbr_normal` that an XPMF profile or a coat slot reads with its stored blue. The
+/// pickers stay open: only a chosen BC5 or RG8 gets here, the default is BC7 for such a reader. `reader` says which
+/// file it is where nothing but a file on disk reads the normal.
+pub fn block_bc5_read_as_stored(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    reader: Option<&str>,
+    job: &mut ResolvedJob,
+) {
+    let reader =
+        reader.unwrap_or("an XPMF profile or a coat slot reads this normal as it is stored");
+    block_two_channel(ctx, f, job, reader);
+}
+
+fn block_two_channel(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob, reader: &str) {
     let p = &job.profile;
     if p.subtype != Subtype::PbrNormal
         || !stores_two_channels(p.format)
@@ -4117,7 +4140,7 @@ pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut Re
     let mut w = Warning::new(
         Code::FmtBc5Normal,
         format!(
-            "{} on a pbr_normal is read only by a shader that rebuilds Z, and a set whose shader does not shares this normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost",
+            "{} on a pbr_normal is read only by a shader that rebuilds Z, and {reader}: Skyrim reads Z directly, so Z decodes -1 and alpha is lost",
             p.format.id().to_uppercase()
         ),
     );
