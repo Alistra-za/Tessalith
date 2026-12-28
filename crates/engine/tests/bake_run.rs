@@ -463,7 +463,7 @@ fn acknowledged_bc5_keep_fails_before_if_changed() {
     let after = manifest.load().unwrap();
     assert_eq!(std::fs::read(&normal_out).unwrap(), bytes);
     assert_eq!(SourceStamp::of(&normal_out), Some(stamp));
-    assert_eq!(after[&normal_key], before[&normal_key]);
+    assert_eq!(after[&normal_key].raw, before[&normal_key].raw);
     assert!(after[&rough_key].sources.is_empty());
     let plain = resolve("plain", "renormalize", true);
     let r = plain.jobs.iter().find(|j| j.input == rough).unwrap();

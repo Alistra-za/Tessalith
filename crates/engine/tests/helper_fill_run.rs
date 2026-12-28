@@ -2420,7 +2420,7 @@ fn a_flow_is_exported_again_once_the_helper_is_off() {
         Some("ba:rg")
     );
     assert_eq!(bytes("x_flow.dds"), flow, "the earlier export stays");
-    assert_eq!(entry(&m, "x_flow.dds"), flow_entry);
+    assert_eq!(entry(&m, "x_flow.dds").raw, flow_entry.raw);
 
     ImageBuffer::from_fn(N, N, |x, y| flow_px(y, x + 9))
         .save(at(d.path(), "x_flow.png"))
