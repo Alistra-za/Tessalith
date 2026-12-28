@@ -1557,7 +1557,8 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     let hints = super::slot_paths::path_hints(m);
-    for v in &in_run {
+    // A set the export leaves out keeps these rows: they say what the game will miss, and only their question goes.
+    for v in views.iter() {
         let of_set = hints.get(&v.id).into_iter().flatten();
         for (n, h) in of_set {
             let (Some(l), Some(text)) = (v.linked.get(n), h.problem(*n)) else {
@@ -1569,7 +1570,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             let missing = matches!(h.state, super::slot_paths::PathState::Missing(_));
             out.push(Problem {
                 mark: Some(mark),
-                question: missing && super::slot_paths::asks(m, &v.id, *n),
+                question: missing && m.view_in_run(v) && super::slot_paths::asks(m, &v.id, *n),
                 fix: Some(Fix::UsePath(
                     v.id.clone(),
                     *n,
