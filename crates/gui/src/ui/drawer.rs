@@ -459,10 +459,11 @@ fn pointer_click(ui: &egui::Ui, r: egui::Response, off: Option<&str>) -> bool {
     super::pointer_click(ui, &r)
 }
 
-const OLD_NAMES: &str = "These files got new names and are still in the export folder. Another mod or mesh may still use \
-                         them; delete them yourself when you're sure.";
+const OLD_NAMES: &str =
+    "These files have a new name or place now and are still in the export folder. Another mod, \
+                         mesh or plugin may still use them; delete them yourself when you're sure.";
 
-/// Note RF: the old files this session's exports copied to new names, a list and nothing more. Only the rows on screen are
+/// Note RF: the old files of this session's exports, a list and nothing more. Only the rows on screen are
 /// laid out, their texts built when the list was.
 pub fn old_names_section(ui: &mut egui::Ui, model: &mut AppModel) {
     let rows = &model.old_names.rows;

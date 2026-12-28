@@ -15,8 +15,8 @@ use support::*;
 type H = Harness<'static, (AppModel, DrawerState)>;
 
 const SENTENCE: &str =
-    "These files got new names and are still in the export folder. Another mod or mesh may still \
-                        use them; delete them yourself when you're sure.";
+    "These files have a new name or place now and are still in the export folder. Another mod, \
+                        mesh or plugin may still use them; delete them yourself when you're sure.";
 
 /// `textures/g/{set}.png` and `{set}_n.png`, unlike those of any other `tint`: Note RE copies the first equal file, which
 /// must be the renamed set's own.
