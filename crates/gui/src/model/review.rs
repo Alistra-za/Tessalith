@@ -1851,6 +1851,18 @@ impl AppModel {
         });
     }
 
+    /// Test seam: an Overwrite with no project has a NIF write left for a drawn frame.
+    #[cfg(feature = "test-hooks")]
+    pub fn owe_nif_overwrite(&mut self) {
+        let approved = (std::path::PathBuf::from("owed.nif"), String::new());
+        self.nif_approvals = Some([("owed.nif".to_string(), approved)].into());
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn owes_nif_writes(&self) -> bool {
+        self.nif_writes_owed()
+    }
+
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn take_nif_export_due(&mut self) -> bool {
         self.take_reviewed_nif_export().is_some()

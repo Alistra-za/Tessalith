@@ -197,11 +197,12 @@ fn scan_body(
     }
     let mut report = Report::default();
     let mut t = Instant::now();
+    let not_started = |e| ScanError::NotStarted(Box::new(e));
 
     // 2. Origins.
     let (loose, bsas) = match src {
         Source::Mo2(inst) => {
-            let (l, missing) = loose_origins(inst)?;
+            let (l, missing) = loose_origins(inst).map_err(not_started)?;
             report.missing_mods = missing;
             let (b, notes) = active_bsas(inst, &l);
             report.notes = notes;
@@ -209,10 +210,10 @@ fn scan_body(
         }
         // An unplugged drive must not read as an empty folder, which would drop its cached rows.
         Source::Folder(p) if !p.is_dir() => {
-            return Err(ScanError::Io(std::io::Error::new(
+            return Err(not_started(ScanError::Io(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!("{} is not there", p.display()),
-            )));
+            ))));
         }
         Source::Folder(p) => (
             vec![LooseOrigin {

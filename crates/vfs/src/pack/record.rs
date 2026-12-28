@@ -309,6 +309,21 @@ pub(crate) fn open_entry(path: &Path) -> io::Result<Opened> {
     open_regular_entry(path, false)
 }
 
+/// Windows calls an AF_UNIX socket a file, but no open follows it. `m` is the entry's own metadata.
+#[cfg(windows)]
+pub(crate) fn is_socket(path: &Path, m: &std::fs::Metadata) -> bool {
+    const IO_REPARSE_TAG_AF_UNIX: u32 = 0x8000_0023;
+    super::is_link(m)
+        && open_no_follow(path)
+            .and_then(|f| attribute_tag(&f))
+            .is_ok_and(|t| t.ReparseTag == IO_REPARSE_TAG_AF_UNIX)
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_socket(_: &Path, _: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Opens an input file. Windows may reopen a non-name-surrogate reparse point to read its data.
 pub(crate) fn open_input(path: &Path) -> io::Result<Opened> {
     open_regular_entry(path, true)

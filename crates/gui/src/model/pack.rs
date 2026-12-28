@@ -199,6 +199,11 @@ impl PackModel {
         self.running() && self.cancel.load(Ordering::Relaxed)
     }
 
+    /// Stopping, with the window closing once it has ended.
+    pub(crate) fn stops_for_close(&self) -> bool {
+        self.stopping() && self.close_after
+    }
+
     /// Tests: the worker has returned, so its result (its last send) waits in the channel for the next poll.
     #[cfg(feature = "test-hooks")]
     pub fn result_queued(&self) -> bool {
@@ -330,9 +335,7 @@ impl AppModel {
 
     /// Whether `start_pack` would start nothing now; the app asks before it releases anything for a click.
     pub(crate) fn pack_refused(&self) -> bool {
-        self.pack.running()
-            || self.pack.draft.problem().is_some()
-            || parse_size(&self.pack.draft.max_size_text).is_err()
+        self.pack.running() || self.pack.draft.problem().is_some()
     }
 
     /// Don't replace: back to the form, as it was.

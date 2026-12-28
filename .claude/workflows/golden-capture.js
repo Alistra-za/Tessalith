@@ -34,6 +34,12 @@ export const meta = {
 //   x_profiles_other_runs  {<profile>: {x_cs_settings: {...} | "<base>" | "<base> without <Feature> in Disable at Boot",
 //                      x_cs_settings_add: {...} merged on top (e.g. A_DC_LOG = A_DC + Log Level 1), groups: [labels]}}
 //                      (A_RT = "A" with only the retest groups; A_DC_LOG = debug-log launch for P0, not a fixture)
+//   x_expect_features  {<profile>: [names]} the features the profile is captured for, named as in the CS log
+//                      ("LinearLighting.ini 1-3-0 successfully loaded"); [] when none matter. Preflight refuses a profile without
+//                      an entry or with one of them off at boot, and steps refuses until this launch's log shows them.
+//                      LinearLighting brings PostProcessing with it: CS needs both.
+//                      shortcut: it proves that a feature is loaded, not that its own setting or another feature
+//                      leaves it on (Effects11, or General."Post Processing Mode" Vanilla, switches LinearLighting off); extend FEATURE_NEEDS when a capture is lost.
 //   x_origin_expected  [x,y,z] of the plan cell's coc marker; steps refuses an origin more than 2 units away (unsettled player)
 //   groups[].x_disable_refs  cell refs (8 hex) disabled for that group only and enabled again after it (light owners
 //                      that would fill a big subject's 7 light slots); every group also disables nearby NPCs for the session
@@ -193,6 +199,7 @@ It prints one JSON object. Return exit_code and stdout_json = the stdout verbati
 Read ${RUN_DIR}/resolved.json (groups, cell, captures_dir, port, setup_console) and ${RUN_DIR}/plan.txt first.
 DevBench: http://127.0.0.1:${pre.port}; tools via POST /api/tool/<name> with JSON bodies. Fetch GET /api/tools once, save it to ${RUN_DIR}/devbench_tools.json, and confirm the parameter names used below.
 1. Launch: as soon as a new SkyrimSE process appears after the launch below, write "<Id> <StartTime.ToFileTimeUtc()>" to ${RUN_DIR}\\game_pid.txt (failure cleanup quits only that process). Only a process that started after this launch command counts. Never launch while a SkyrimSE already runs. \`Start-Process "${MO2}\\ModOrganizer.exe" -ArgumentList '"moshortcut://:SKSE"' -WorkingDirectory "${MO2}"\`. The game takes about 5 minutes and starts into a save. Poll /api/health until "frame" advances, then menu {"action":"list"} until "Loading Menu" is gone and inspect {"kind":"state"} says playerLoaded true. Accept (and describe) any messageBox.
+   Then, as soon as DevBench answers and before the shader wait, confirm the features: ${node(`check-features --run-dir "${RUN_DIR}" --log "<CommunityShaders.log of this launch: Documents\\My Games\\Skyrim Special Edition*\\SKSE>"`)}. Reason "no such log" or "older than this run": you named the wrong file, find this launch's log and run it again, at most three times. Any other reason, or a third failure: capture nothing, set stop_reason to that reason and go to step 5.
 2. W2 shader compiles need a POSITIVE completion signal; silence or a stable frame rate is not one. Accept either:
    (a) devbench_tools.json lists communityshaders.inspect with a shadercache kind: poll it until compiling is false and completedTasks + failedTasks == totalTasks (record failedTasks);
    (b) the CS log (CommunityShaders.log under Documents\\My Games\\Skyrim Special Edition*\\SKSE; only if the owner log level is debug, which this run no longer forces, so normally use (a)): a line "Compilation completed in" written after this launch and after the last "Compiling " line.
@@ -318,4 +325,4 @@ Sections:
 Return the report path and one line per question.`,
   { label: 'report', phase: 'Report' })
 
-return { report, profile: pre.profile, captures: kept.length, kept: kept.filter(k => k.keep.ok).length, crashed: !!session.crashed, compile_ready: !!session.compile_ready, settings_restored }
+return { report, profile: pre.profile, captures: kept.length, kept: kept.filter(k => k.keep.ok).length, crashed: !!session.crashed, compile_ready: !!session.compile_ready, stop_reason: session.stop_reason || '', settings_restored }

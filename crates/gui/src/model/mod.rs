@@ -2870,8 +2870,8 @@ impl AppModel {
         self.known_reread |= std::mem::take(&mut self.known_pending);
     }
 
-    /// The scan ended. `completed`: it finished; `store_untouched`: it stopped before `begin_scan` because PGPatcher
-    /// is running, so the store still holds what it held before (not Busy: another scan is mid-flight; Note CW2).
+    /// The scan ended. `completed`: it finished; `store_untouched`: it stopped before `begin_scan` (PGPatcher running,
+    /// say), so the store still holds what it held before (not Busy: another scan is mid-flight; Note CW2).
     pub fn scan_finished(&mut self, completed: bool, store_untouched: bool) {
         self.scan_running = false;
         self.scan_store_unsettled = if store_untouched {

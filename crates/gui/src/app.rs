@@ -488,13 +488,16 @@ impl SdcApp {
 
     /// tB3 I4 (Note IQ6): the Pack overlay waits, its dialog kept, under the Archives close question, and (ruling C12)
     /// while Archives shows Create with a recovery report on it, until that report is dismissed or left. Under the
-    /// report only the Pack draft waits (ruling C14): Pack's close question draws above the report, to be answered.
+    /// report only the Pack draft waits (ruling C14): Pack's close question draws above the report, to be answered,
+    /// and a Pack stopping for a close is no draft, so its progress shows.
     fn pack_waits(&self, ctx: &egui::Context) -> bool {
         let report = crate::ui::header::archives_view_active(ctx)
             && self.archives.tab == crate::model::archives::PageTab::Create
             && self.archives.recovery_report_up();
         (self.archives.close_question && self.pack_dialog_up())
-            || (report && matches!(self.model.dialog, Some(crate::model::Dialog::Pack)))
+            || (report
+                && matches!(self.model.dialog, Some(crate::model::Dialog::Pack))
+                && !self.model.pack.stops_for_close())
     }
 
     fn draw_meshes(&mut self, ui: &mut egui::Ui) {
@@ -577,9 +580,9 @@ impl eframe::App for SdcApp {
         self.poll_model();
         self.archives.poll();
         // A job this poll ended leaves work only `ui` does (Review's NIF writes, Open folder): the close waits for the
-        // next drawn frame, which closes once that is done (ruling C11).
+        // next drawn frame, which closes once that is done (ruling C11). So do NIF writes queued for that frame.
         let now = self.jobs_running();
-        if running.iter().zip(now).any(|(&was, is)| was && !is) {
+        if running.iter().zip(now).any(|(&was, is)| was && !is) || self.model.nif_writes_owed() {
             self.close_wanted = true;
         }
         let held = self.close_wanted || self.close_held(ctx);
@@ -620,11 +623,6 @@ impl eframe::App for SdcApp {
             ctx.request_repaint_after(left);
         }
 
-        // The export that was in the way of a close has ended; close again (unsaved edits still ask).
-        if self.model.take_close_ready() {
-            self.close_wanted = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         // Folders (or files, which stand for their folder) dropped on the Meshes view open like Open folder (spec
         // §5.1). The Textures view handles its drops in `ui::draw_with_scan` (a slot card may take them, item 17).
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -832,6 +830,14 @@ impl eframe::App for SdcApp {
         for row in &mut self.archives.recent {
             row.answered = self.model.recent_archives.answered(&row.path);
         }
+        // The export or Pack that was in the way of a close has ended; close again (unsaved edits still ask). After the
+        // Archives poll: a recovery report that landed in this frame holds this close too (Note IQ5).
+        if self.model.take_close_ready() {
+            self.close_wanted = false;
+            if self.archives.job_running() || !self.archives.blocks_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
         if self.archives.take_close_ready() {
@@ -914,6 +920,9 @@ impl eframe::App for SdcApp {
             // flag stays for that view's branch next frame.
             if self.model.reveal_centre {
                 crate::ui::header::set_archives_view(&ctx, false);
+                // Set now, so the next frame's Meshes view draws the tool from its start.
+                self.model.centre_over_meshes = crate::ui::header::meshes_view_active(&ctx)
+                    && self.model.centre_front() != CentreTab::Selection;
                 ctx.request_repaint();
             }
         } else if crate::ui::header::meshes_view_active(&ctx) {
