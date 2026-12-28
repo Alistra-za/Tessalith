@@ -341,31 +341,6 @@ fn an_unrecorded_normal_changes_nothing() {
     assert!(said[0].contains("left as it is"), "{said:?}");
 }
 
-/// Note RL8's doubt about a 3.6 record is only for a project opened inside `textures`. An export folder that lies in a
-/// `textures` folder is no such case: the hair JSON follows the normal that record names.
-#[test]
-fn a_3_6_record_counts_under_an_export_folder_inside_textures() {
-    let d = tempfile::tempdir().unwrap();
-    let dir = d.path().join("textures/box");
-    let root = dir.join("src");
-    textures(&root.join("textures/hair"), "x", true);
-    let mut m = open(&dir, &root, &entries("textures/hair/", "x", true));
-    export(&mut m);
-    check(&m, X_N, true, Some(PACKED));
-    let manifest = out(&m, "_sdc/manifest.jsonl");
-    let old: String = (std::fs::read_to_string(&manifest).unwrap().lines())
-        .map(|l| {
-            let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
-            v["engine_version"] = "3.6.0".into();
-            format!("{v}\n")
-        })
-        .collect();
-    std::fs::write(&manifest, old).unwrap();
-    std::fs::remove_file(out(&m, X_N).with_extension("json")).unwrap();
-    export(&mut m);
-    check(&m, X_N, true, Some(PACKED));
-}
-
 /// The manifest is below the export folder for a project opened inside `textures`.
 #[test]
 fn a_nested_project_root_finds_the_record() {

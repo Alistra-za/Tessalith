@@ -424,13 +424,7 @@ impl PendingHair {
         }
         #[cfg(feature = "test-hooks")]
         super::hot(super::Hot::HairFileReads);
-        // As `planned_record`: only a manifest below the export folder can have a record of a file beside it.
-        written_subtype(
-            entries,
-            &self.manifest_root,
-            p,
-            self.manifest_root != self.root,
-        )
+        written_subtype(entries, &self.manifest_root, p)
     }
 
     /// What row `r`'s JSON must say for the files on disk now, or `None` to leave it. `recorded`: the hash of the JSON

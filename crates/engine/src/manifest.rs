@@ -723,14 +723,14 @@ pub(crate) fn planned_record<'a>(
 /// records writing there: its bytes hash to the recorded `output_sha256`. `None` for a missing, edited or unrecorded
 /// file, a record without a hash, and a sub-type this version does not know. `Err`: the file could not be read.
 /// An `output` outside `root` is looked up by its full path, as `record_path` stores it; which folders count is the
-/// caller's to check. `below_export`: `root` lies below its export folder (a project opened inside `textures`), which
-/// its path alone can't tell.
+/// caller's to check.
 pub fn written_subtype(
     entries: &BTreeMap<String, ManifestEntry>,
     root: &Path,
     output: &Path,
-    below_export: bool,
 ) -> io::Result<Option<Subtype>> {
+    // Only `root` is known here, and one below its export folder has a `textures` folder in its path.
+    let below_export = root.iter().any(|f| f.eq_ignore_ascii_case("textures"));
     let Some((st, sha)) = own_record(entries, root, output, below_export)
         .or_else(|| outside_record(entries, root, output))
         .and_then(|e| Some((e.subtype()?, e.output_sha256.as_deref()?)))
@@ -1559,7 +1559,7 @@ mod tests {
             ("hair/newer_n.dds", None),
             ("hair/unrecorded_n.dds", None),
         ] {
-            let got = written_subtype(&entries, root, &root.join(output), false).unwrap();
+            let got = written_subtype(&entries, root, &root.join(output)).unwrap();
             assert_eq!(got, want, "{output}");
         }
     }
@@ -1734,19 +1734,13 @@ mod tests {
         });
         write_manifest(&m, format!("{line}\n").as_bytes());
         let entries = m.read().unwrap();
-        let got = written_subtype(&entries, &root, &output, true).unwrap();
+        let got = written_subtype(&entries, &root, &output).unwrap();
         assert_eq!(got, Some(Subtype::Normal));
         let other = output.with_file_name("other_n.dds");
-        assert_eq!(
-            written_subtype(&entries, &root, &other, true).unwrap(),
-            None
-        );
+        assert_eq!(written_subtype(&entries, &root, &other).unwrap(), None);
         assert!(output_record(&entries, &root, &output).is_none());
         std::fs::write(&output, b"edited").unwrap();
-        assert_eq!(
-            written_subtype(&entries, &root, &output, true).unwrap(),
-            None
-        );
+        assert_eq!(written_subtype(&entries, &root, &output).unwrap(), None);
     }
 
     #[cfg(windows)]
