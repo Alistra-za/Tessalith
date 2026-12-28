@@ -9,6 +9,7 @@ How it is kept:
 
 | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|
+| 2026-12-27 | Backlog batch N-8 | N-8 | A colour channel outside its range (PGPatcher keys: below 0 or above 10; CS block colours) has no Problems row: the export clamps a PGPatcher value without saying so, and the readers check the type only. Smallest fix: a row for a stored channel outside the range. | Minor, edge case | gui/src/pgp/writer.rs `colour`, model/cs_pbr.rs `valid_value` | open |
 | 2026-12-27 | Backlog batch N-3 | D351 rest, r1-last 7 | With a folder at `_sdc/generated.lock` (or a path without a record key) a dry run ends 0 and `sdc export` 1 for JSON files and copies the run decides on: a first hair or CS skin JSON, and an own borrowed copy whose source is encoded again (`shortcut:` in `check.rs`). Smallest fix: tell "bytes unknown" from "not sure it is recorded" and count the second kind only. | Important, edge case | gui/src/model/command/check.rs, ready.rs | open |
 | 2026-12-27 | Backlog batch N-3 | r1-last 8 | An export folder whose name ends like a reason in brackets drops the line "XPMF profiles written". Smallest fix: leave that line out of the reason match. | Minor, edge case | cli/src/export.rs `gives` | open |
 | 2026-12-27 | Backlog batch N-3 | r1-last 9 | The XPMF count test passes with the old walk over a shared name's owners. Smallest fix: count in the function that lists the owners. | Minor, normal use | gui/src/model/xpmf_json.rs, tests/command_check.rs | open |
