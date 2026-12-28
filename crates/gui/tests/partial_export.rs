@@ -731,6 +731,29 @@ fn a_cancel_after_the_last_file_writes_no_json() {
     );
 }
 
+/// Note FW1: a Cancel between two Also folders writes no JSON, though no file of the run is cancelled.
+#[test]
+fn a_cancel_between_two_also_folders_writes_no_json() {
+    use sdc_gui::worker::CANCEL_BETWEEN_FOLDERS;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = also_project(d.path());
+    CANCEL_BETWEEN_FOLDERS.set(true);
+    export_through(&mut m);
+    idle_long(&mut m);
+    CANCEL_BETWEEN_FOLDERS.set(false);
+    assert!(
+        !m.also_folders()[1].join("textures").exists(),
+        "premise: cancelled before Vanilla"
+    );
+    let json = m.also_folders()[0].join("PBRNIFPatcher");
+    assert!(!json.exists(), "{}", notes(&m));
+    assert!(
+        notes(&m).contains("PGPatcher JSON not written: the export was cancelled"),
+        "{}",
+        notes(&m)
+    );
+}
+
 /// The JSON files are read again only for the walk of an Also export.
 #[test]
 fn only_an_also_export_reads_its_json_again() {
