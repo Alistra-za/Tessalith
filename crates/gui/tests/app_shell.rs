@@ -5826,6 +5826,62 @@ fn a_recovery_report_never_hides_packs_close_question() {
     drop(pack);
 }
 
+/// L212: after "Stop the pack and close" the Pack window is no draft, so a recovery report doesn't hide its progress.
+#[test]
+fn a_stopping_pack_shows_over_a_recovery_report() {
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    use sdc_gui::model::PackState;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("Mod");
+    for i in 0..3u8 {
+        let p = input.join(format!(r"textures\l\{i}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![i; 10_000]).unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    let create = held_moved_create(&mut h, d.path());
+    let (pack, hold) = std::sync::mpsc::channel::<()>();
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.dest = d.path().join("packed");
+        m.pack.draft.name = "X".into();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+    }
+    step_until(
+        &mut h,
+        "the first packed file",
+        |a| matches!(a.model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1),
+    );
+    create.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(
+            a.archives.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        )
+    });
+    close_pass(&mut h, false);
+    h.run_steps(2);
+    close_pass(&mut h, false);
+    h.run_steps(2);
+    support::widget(&h, egui::accesskit::Role::Button, "Stop the pack and close").click();
+    h.run_steps(2);
+    assert!(h.state().model.pack.stopping(), "premise");
+    assert!(archives_on(&h), "premise: the report's view");
+    assert!(h.query_by_label(TITLE).is_some(), "Pack's progress shows");
+    drop(pack);
+}
+
 /// Review r1 finding 3: a recovery report with no close waiting leaves the view the user chose alone.
 #[test]
 fn a_recovery_report_without_a_close_stays_off_screen() {

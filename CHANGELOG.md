@@ -30,6 +30,7 @@
 - Fixed: **Pack** and **Create** could hold the window while the sizes of an archive open in **Archives** were still being read.
 - Fixed: when a `gui.toml` that could not be read was kept as `gui.toml.bad` and the save then failed, the message did not say so.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
+- Fixed: after **Stop the pack and close**, the Pack window stayed hidden behind a recovery report until the app closed.
 - Fixed: an export stopped with **Cancel and close** could close the app past a recovery report that **Create** had just raised.
 - Fixed: closing the window right after approving NIF edits in Review with no project open, while minimized, could end the app without writing them.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
