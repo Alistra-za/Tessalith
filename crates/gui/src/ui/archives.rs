@@ -849,6 +849,7 @@ pub const DISMISS_REPORT_NAME: &str = "Dismiss the recovery report";
 /// A recovery report that a later job took the result band from (ruling C12): its first line with a failed mark and
 /// its x, then the whole report, which names where the old archives were kept.
 fn kept_report(ui: &mut egui::Ui, text: &str, scroll: bool, act: &mut Option<Act>) {
+    let top = ui.cursor().top();
     egui::Sides::new().shrink_left().truncate().show(
         ui,
         |ui| {
@@ -867,7 +868,7 @@ fn kept_report(ui: &mut egui::Ui, text: &str, scroll: bool, act: &mut Option<Act
         },
     );
     let r = ui.label(text);
-    recovery_report_drawn(ui, &r, scroll);
+    recovery_report_drawn(ui, &r, top, scroll);
 }
 
 /// Where the result's files went.
@@ -1126,13 +1127,21 @@ fn report_seen_slot() -> egui::Id {
     egui::Id::unique("archives-report-seen")
 }
 
-/// Called with the recovery report's text as drawn: scrolls to it when a close asks, and notes whether it is on screen.
-fn recovery_report_drawn(ui: &egui::Ui, r: &egui::Response, scroll: bool) {
+/// Called with the recovery report's text as drawn and the top of the row it starts with (its own when it has none):
+/// scrolls there when a close asks, and notes whether the whole text is on screen, or a page of it when it is longer.
+fn recovery_report_drawn(ui: &egui::Ui, r: &egui::Response, top: f32, scroll: bool) {
     if scroll {
-        r.scroll_to_me_animation(Some(egui::Align::Min), egui::style::ScrollAnimation::none());
+        ui.scroll_to_rect_animation(
+            r.rect.with_min_y(top),
+            Some(egui::Align::Min),
+            egui::style::ScrollAnimation::none(),
+        );
     }
+    let page = (ui.clip_rect().height() - (r.rect.top() - top)).max(ui.spacing().interact_size.y);
     let shown = ui.clip_rect().intersect(r.rect).height();
-    if shown >= r.rect.height().min(ui.spacing().interact_size.y) {
+    // egui's scroll rounds to a pixel (the 1.0), and leaves the item spacing above a text longer than the page.
+    let wanted = r.rect.height().min(page - ui.spacing().item_spacing.y);
+    if shown + 1.0 >= wanted {
         ui.data_mut(|d| d.insert_temp(report_seen_slot(), true));
     }
 }
@@ -2024,7 +2033,7 @@ fn created(
         // The headline holds the first line; the whole text is here.
         Err(CreateFailure::Moved(message)) => {
             let r = ui.colored_label(error, message.as_str());
-            recovery_report_drawn(ui, &r, m.scroll_to_report);
+            recovery_report_drawn(ui, &r, r.rect.top(), m.scroll_to_report);
         }
         Err(CreateFailure::NothingToPack {
             message, loose: l, ..

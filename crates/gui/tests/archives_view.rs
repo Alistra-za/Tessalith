@@ -10371,6 +10371,160 @@ fn a_recovery_report_out_of_view_is_not_seen_until_a_close_scrolls_to_it() {
     assert!(!h.state_mut().blocks_close(), "seen");
 }
 
+/// The Create tab in a 1055 x 300 window after a Create that had to move old archives aside: `old` of them left in
+/// place, the report below the view.
+fn moved_below_the_view(fx: &Fx, old: usize) -> (H, PathBuf) {
+    let (mut h, dest) = create_tab(fx, &my_mod(fx));
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    h.state_mut().create_result_override = Some(moved(&dest, old));
+    run_create(&mut h);
+    (h, dest)
+}
+
+fn moved(dest: &Path, old: usize) -> vfs::archive::CreateError {
+    vfs::archive::CreateError::Moved {
+        cause: Box::new(vfs::archive::CreateError::Pack(vfs::pack::PackError::Io {
+            path: dest.join("MyMod.bsa"),
+            source: std::io::Error::other("archive move failed"),
+        })),
+        old: (0..old)
+            .map(|i| vfs::archive::OldFile {
+                name: format!("MyMod{i}.bsa"),
+                also_listed_by: Vec::new(),
+                live: dest.join(format!("MyMod{i}.bsa")),
+                state: vfs::archive::OldState::InPlace,
+            })
+            .collect(),
+        unrepaired: Vec::new(),
+        record_name: "pack-mymod.json".into(),
+    }
+}
+
+fn report_rect(h: &H) -> Option<egui::Rect> {
+    h.query_all_by_label_contains("Run the same create again to finish.")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+}
+
+/// L209: its first line alone does not say where the old archives were kept.
+#[test]
+fn a_recovery_report_with_its_first_lines_in_view_is_not_seen() {
+    let fx = Fx::new();
+    let (mut h, _dest) = moved_below_the_view(&fx, 4);
+    let top = report_rect(&h).expect("the report").top();
+    h.set_size(egui::vec2(1055.0, top + 40.0));
+    h.run();
+    let r = report_rect(&h).expect("the report");
+    assert!(
+        r.top() < top + 20.0 && r.bottom() > top + 40.0,
+        "premise: partly in view, {r:?} in a window {} high",
+        top + 40.0
+    );
+    assert!(
+        h.state_mut().blocks_close(),
+        "only its first lines were shown"
+    );
+    h.run();
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
+/// A report longer than the page cannot be on screen whole: a page of it counts, or no close would ever go through.
+#[test]
+fn a_recovery_report_longer_than_the_page_counts_a_page_at_a_time() {
+    let fx = Fx::new();
+    let (mut h, _dest) = moved_below_the_view(&fx, 40);
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    let r = report_rect(&h).expect("the report");
+    assert!(r.height() > 300.0, "premise: longer than the window, {r:?}");
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
+#[test]
+fn a_close_reopens_folded_details_to_show_the_recovery_report() {
+    let fx = Fx::new();
+    let (mut h, _dest) = moved_below_the_view(&fx, 0);
+    h.state_mut().toggle_details();
+    h.run();
+    assert_eq!(report_rect(&h), None, "premise: folded");
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    let r = report_rect(&h).expect("the close opens the details");
+    assert!(
+        r.top() < 300.0 && r.bottom() > 0.0,
+        "the close shows it: {r:?}"
+    );
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
+#[test]
+fn a_close_scrolls_to_a_report_drawn_apart_with_its_x() {
+    use sdc_gui::ui::archives::DISMISS_REPORT_NAME;
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    // Scrolled to the bottom before the run, which Browse then hides.
+    h.hover_at(egui::pos2(500.0, 150.0));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(20);
+    h.run();
+    h.state_mut().set_tab(PageTab::Browse);
+    h.run();
+    h.state_mut().create_result_override = Some(moved(&dest, 4));
+    h.state_mut().start_create();
+    wait(&mut h, "the create", created);
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "the other archive", done);
+    let Browse::Open(o) = &h.state().browse else {
+        panic!("the archive did not open");
+    };
+    let archive = o.archive.clone();
+    let request = sdc_gui::model::archives::ExtractRequest {
+        archive,
+        dest: fx.dir.path().join("x"),
+        scope: Scope::All,
+    };
+    h.state_mut().land_extract(
+        request,
+        false,
+        Ok(ExtractReport {
+            written: 5,
+            replaced: 0,
+            unchanged: 0,
+            bytes: 0,
+            not_written: Vec::new(),
+        }),
+    );
+    h.run_steps(3);
+    assert!(h.state().kept_report_apart().is_some(), "premise: apart");
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    let x = h
+        .get_by_role_and_label(Role::Button, DISMISS_REPORT_NAME)
+        .rect()
+        .center();
+    let r = report_rect(&h).expect("the report");
+    assert!(r.top() < 300.0 && r.bottom() > 0.0, "it shows: {r:?}");
+    assert!(!h.state_mut().blocks_close(), "seen");
+    // By pointer: a row scrolled away takes no click.
+    h.drag_at(x);
+    h.drop_at(x);
+    h.run();
+    assert!(
+        h.state().kept_report_apart().is_none(),
+        "its x shows: {x:?}"
+    );
+}
+
 /// B17: every Not written row starts with the archive's stored name, whatever folder it would have gone to, and a
 /// clash says what happened to the file.
 #[test]
