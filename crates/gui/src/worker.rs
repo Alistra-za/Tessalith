@@ -227,7 +227,8 @@ pub fn spawn_guarded(
     what: &'static str,
     f: impl FnOnce(&Sender<WorkerMsg>) + Send + 'static,
 ) {
-    std::thread::Builder::new()
+    let refused = tx.clone();
+    let spawned = std::thread::Builder::new()
         .name(format!("tessalith-{what}"))
         .spawn(move || {
             if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&tx))) {
@@ -236,8 +237,11 @@ pub fn spawn_guarded(
                     message: panic_text(&*p),
                 });
             }
-        })
-        .expect("spawn a worker thread");
+        });
+    if let Err(e) = spawned {
+        let message = format!("no thread could be started: {e}");
+        let _ = refused.send(WorkerMsg::Panicked { what, message });
+    }
 }
 
 /// Run `f`; a panic first sends `failed(message)`, the job's own failure tagged with its id, so a stale job's
