@@ -53,6 +53,24 @@ enum Act {
     ResetAll,
 }
 
+impl Act {
+    /// Reads or replaces the draft, so the draft must first hold what was typed.
+    fn takes_draft(&self) -> bool {
+        matches!(
+            self,
+            Self::Select(_)
+                | Self::New
+                | Self::Duplicate
+                | Self::Save
+                | Self::Overwrite
+                | Self::Reload
+                | Self::Revert
+                | Self::ResetAll
+                | Self::Delete(..)
+        )
+    }
+}
+
 /// The creator, in the centre column or in its popped-out window (Note FB7).
 pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     let ctx = ui.ctx().clone();
@@ -63,11 +81,17 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
             super::centre_tabs::controls(ui, model, crate::model::CentreTab::Presets)
         });
     });
-    let target = model.target;
     let pm = model.presets_model();
     pm.follow_mode();
     let mut acts = vec![];
     top_bar(ui, pm, &mut acts);
+    // What reads or replaces the draft waits for the box being typed in, which commits as the body draws below.
+    let (first, mut acts): (Vec<_>, Vec<_>) = acts.into_iter().partition(Act::takes_draft);
+    for a in first {
+        let ctx = ctx.clone();
+        super::after_commit(&ctx.clone(), model, move |m| apply(&ctx, m, a));
+    }
+    let pm = model.presets_model();
     ui.separator();
     if pm.draft.is_none() {
         ui.weak("Pick a preset, or New.");
@@ -79,130 +103,138 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
             .show(ui, |ui| body(ui, pm, &mut acts));
     }
     discard_prompt(ctx, model, &mut acts);
-    let mut saved = false;
     for a in acts {
-        let pm = model.presets_model();
-        let a = match a {
-            Act::Discard(inner) => *inner,
-            a @ (Act::Select(_) | Act::New | Act::Duplicate) if pm.dirty() => {
-                ctx.data_mut(|d| d.insert_temp(discard_id(), a));
-                continue;
+        apply(ctx, model, a);
+    }
+}
+
+fn apply(ctx: &egui::Context, model: &mut AppModel, a: Act) {
+    let target = model.target;
+    let pm = model.presets_model();
+    let a = match a {
+        Act::Discard(inner) => *inner,
+        a @ (Act::Select(_) | Act::New | Act::Duplicate) if pm.dirty() => {
+            ctx.data_mut(|d| d.insert_temp(discard_id(), a));
+            return;
+        }
+        a => a,
+    };
+    let mut saved = false;
+    let err = match a {
+        Act::Discard(_) => None,
+        Act::OpenFolder => {
+            if let Some(dir) = pm.dir().map(std::path::Path::to_path_buf) {
+                model
+                    .shell
+                    .push(crate::model::shell::ShellRequest::Open(dir));
             }
-            a => a,
-        };
-        let err = match a {
-            Act::Discard(_) => None,
-            Act::OpenFolder => {
-                if let Some(dir) = pm.dir().map(std::path::Path::to_path_buf) {
-                    model
-                        .shell
-                        .push(crate::model::shell::ShellRequest::Open(dir));
-                }
+            None
+        }
+        Act::Select(id) => {
+            pm.select(&id);
+            None
+        }
+        Act::Duplicate => {
+            pm.duplicate();
+            None
+        }
+        Act::New => {
+            pm.new_preset(target);
+            None
+        }
+        Act::Id(s) => {
+            pm.set_id(&s);
+            None
+        }
+        Act::Base(s) => {
+            pm.set_base(&s);
+            None
+        }
+        Act::Target(t) => {
+            pm.set_target(t);
+            None
+        }
+        Act::Set(st, scope, f, v) => {
+            match scope {
+                None => pm.set_field(st, f, v),
+                Some(s) => pm.set_branch_field(st, &s, f, v),
+            }
+            None
+        }
+        Act::Clear(st, scope, f) => {
+            match scope {
+                None => pm.clear_field(st, f),
+                Some(s) => pm.clear_branch_field(st, &s, f),
+            }
+            None
+        }
+        Act::Category(c, f, v) => {
+            match v {
+                Some(v) => pm.set_category_field(c, f, v),
+                None => pm.clear_category_field(c, f),
+            }
+            None
+        }
+        Act::AddAlias(st, a, c) => match pm.add_alias(&a, &c) {
+            Ok(()) => {
+                ctx.data_mut(|d| d.insert_temp(open_branch_id(st, &a), true));
                 None
             }
-            Act::Select(id) => {
-                pm.select(&id);
-                None
-            }
-            Act::Duplicate => {
-                pm.duplicate();
-                None
-            }
-            Act::New => {
-                pm.new_preset(target);
-                None
-            }
-            Act::Id(s) => {
-                pm.set_id(&s);
-                None
-            }
-            Act::Base(s) => {
-                pm.set_base(&s);
-                None
-            }
-            Act::Target(t) => {
-                pm.set_target(t);
-                None
-            }
-            Act::Set(st, scope, f, v) => {
-                match scope {
-                    None => pm.set_field(st, f, v),
-                    Some(s) => pm.set_branch_field(st, &s, f, v),
-                }
-                None
-            }
-            Act::Clear(st, scope, f) => {
-                match scope {
-                    None => pm.clear_field(st, f),
-                    Some(s) => pm.clear_branch_field(st, &s, f),
-                }
-                None
-            }
-            Act::Category(c, f, v) => {
-                match v {
-                    Some(v) => pm.set_category_field(c, f, v),
-                    None => pm.clear_category_field(c, f),
-                }
-                None
-            }
-            Act::AddAlias(st, a, c) => match pm.add_alias(&a, &c) {
-                Ok(()) => {
-                    ctx.data_mut(|d| d.insert_temp(open_branch_id(st, &a), true));
-                    None
-                }
-                Err(e) => Some((st, e)),
-            },
-            Act::RemoveAlias(a) => {
-                pm.remove_alias(&a);
-                None
-            }
-            Act::Save => {
+            Err(e) => Some((st, e)),
+        },
+        Act::RemoveAlias(a) => {
+            pm.remove_alias(&a);
+            None
+        }
+        Act::Save => {
+            // Enabled for a box still being typed in, which may change nothing.
+            if pm.dirty() && pm.status().is_ok() {
                 match pm.save() {
                     Ok(_) => saved = true,
                     Err(e) => pm.error = Some(e),
                 }
-                None
             }
-            Act::Overwrite => {
-                match pm.save_overwrite() {
-                    Ok(_) => saved = true,
-                    Err(e) => pm.error = Some(e),
-                }
-                None
-            }
-            Act::Reload => {
-                pm.reload_from_disk();
-                None
-            }
-            Act::KeepEditing => {
-                pm.changed_on_disk = false;
-                pm.error = None;
-                None
-            }
-            Act::Revert => {
-                pm.revert();
-                None
-            }
-            Act::Delete(file, seen) => {
-                if let Err(e) = pm.delete(&file, &seen) {
-                    pm.error = Some(e);
-                } else {
-                    saved = true;
-                }
-                None
-            }
-            Act::DeleteUnread(e) => {
-                pm.error = Some(e);
-                None
-            }
-            Act::ResetAll => {
-                pm.reset_all();
-                None
-            }
-        };
-        if let Some((st, e)) = err {
-            ctx.data_mut(|d| d.insert_temp(add_error_id(st), e));
+            None
         }
+        Act::Overwrite => {
+            match pm.save_overwrite() {
+                Ok(_) => saved = true,
+                Err(e) => pm.error = Some(e),
+            }
+            None
+        }
+        Act::Reload => {
+            pm.reload_from_disk();
+            None
+        }
+        Act::KeepEditing => {
+            pm.changed_on_disk = false;
+            pm.error = None;
+            None
+        }
+        Act::Revert => {
+            pm.revert();
+            None
+        }
+        Act::Delete(file, seen) => {
+            if let Err(e) = pm.delete(&file, &seen) {
+                pm.error = Some(e);
+            } else {
+                saved = true;
+            }
+            None
+        }
+        Act::DeleteUnread(e) => {
+            pm.error = Some(e);
+            None
+        }
+        Act::ResetAll => {
+            pm.reset_all();
+            None
+        }
+    };
+    if let Some((st, e)) = err {
+        ctx.data_mut(|d| d.insert_temp(add_error_id(st), e));
     }
     if saved {
         // The presets folder changed: the next plan loads it (and the header's preset list already shows it); an
@@ -330,8 +362,12 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         // A built-in offers only Duplicate (above), not three buttons that can never act (Note FB6).
         if !ro {
             let ok = pm.status().is_ok();
+            let pending = ui.ctx().egui_wants_keyboard_input();
             if ui
-                .add_enabled(ok && pm.dirty(), egui::Button::new("Save preset"))
+                .add_enabled(
+                    ok && (pm.dirty() || pending),
+                    egui::Button::new("Save preset"),
+                )
                 .clicked()
             {
                 acts.push(Act::Save);

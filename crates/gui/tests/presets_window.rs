@@ -1733,3 +1733,78 @@ fn a_preset_number_is_written_once_and_only_a_number() {
         assert_eq!(value(&mut h), Some(json!(20)), "{name}");
     }
 }
+
+/// D30: Save preset, New and Duplicate take the number still being typed, however the button is pressed.
+#[test]
+fn a_preset_button_takes_the_number_still_being_typed() {
+    use eframe::egui::{accesskit::Role, Event, PointerButton, Pos2};
+    use engine::config::Subtype;
+    use sdc_gui::model::presets::PresetsModel;
+    fn button(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+    fn press(h: &mut Harness<'_, AppModel>, label: &str, how: &str) {
+        if how == "accesskit" {
+            h.get_by_role_and_label(Role::Button, label).click();
+        } else {
+            let at = h.get_by_role_and_label(Role::Button, label).rect().center();
+            h.input_mut().events.push(Event::PointerMoved(at));
+            h.run_steps(2);
+            h.input_mut().events.push(button(at, true));
+            if how == "two frames" {
+                h.step();
+            }
+            h.input_mut().events.push(button(at, false));
+        }
+        h.run_steps(8);
+    }
+    fn typing(dir: &std::path::Path, saved: bool) -> Harness<'static, AppModel> {
+        let mut m = AppModel::placeholder(GuiSettings::default());
+        m.open_presets();
+        let pm = m.presets_model();
+        *pm = PresetsModel::new(Some(dir.to_path_buf()), engine::config::Target::Cs);
+        pm.select("cs-quality");
+        pm.duplicate();
+        if saved {
+            pm.save().unwrap();
+        }
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label_contains("PBR RMAOS —").click();
+        h.run();
+        h.get_by_role_and_label(Role::SpinButton, "AO fill value")
+            .focus();
+        h.run_steps(4);
+        h.event(Event::Text("20".into()));
+        h.run_steps(4);
+        h
+    }
+    for how in ["one frame", "two frames", "accesskit"] {
+        for saved in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let mut h = typing(d.path(), saved);
+            press(&mut h, "Save preset", how);
+            let file = d.path().join("cs-quality-copy.toml");
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            assert!(text.contains("ao = 20"), "{how} saved={saved}: {text:?}");
+        }
+        for label in ["New", "Duplicate"] {
+            let d = tempfile::tempdir().unwrap();
+            let mut h = typing(d.path(), true);
+            press(&mut h, label, how);
+            let pm = h.state_mut().presets_model();
+            assert_eq!(pm.id(), "cs-quality-copy", "{how} {label}: asks first");
+            assert_eq!(
+                pm.field(Subtype::Rmaos, "packing.fill.ao"),
+                Some(serde_json::json!(20)),
+                "{how} {label}"
+            );
+            assert!(h.query_by_label("Discard").is_some(), "{how} {label}");
+        }
+    }
+}
