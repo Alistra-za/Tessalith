@@ -129,7 +129,6 @@ pub struct FilterCounts {
     pub warnings: usize,
     pub failed: usize,
     pub not_in_set: usize,
-    pub helpers: usize,
 }
 
 /// The cached option lists and index list, by what they were built from.
@@ -304,7 +303,6 @@ impl AppModel {
             c.needs_decision += usize::from(run && i.status == ItemStatus::NeedsDecision);
             c.warnings += usize::from(run && item_warned(self, i));
             c.failed += usize::from(failed(i));
-            c.helpers += usize::from(i.kind == ItemKind::Helper);
         }
         self.texture_cache.borrow_mut().counts = Some((rev, c));
         c
