@@ -7962,7 +7962,8 @@ impl AppModel {
             let nothing =
                 |t: &str| recovery_kind(sets, t, &path, &half.doc_text).0 == Recovery::Empty;
             let doc = path.file_name().unwrap_or_default().to_string_lossy();
-            for kept in crash_log::set_aside(&path, offered, &waits, &nothing, &mut notes) {
+            let seen = &half.seen;
+            for kept in crash_log::set_aside(&path, offered, &waits, seen, &nothing, &mut notes) {
                 unrestored.push(crash_log::set_aside_note(&doc, &kept));
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so

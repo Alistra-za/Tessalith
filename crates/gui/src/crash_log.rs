@@ -1009,6 +1009,7 @@ pub fn set_aside(
     file: &Path,
     offered: Option<(&Path, &str)>,
     waits: &[String],
+    seen: &[Seen],
     nothing: &dyn Fn(&str) -> bool,
     notes: &mut Vec<String>,
 ) -> Vec<PathBuf> {
@@ -1036,6 +1037,8 @@ pub fn set_aside(
     for c in candidates(file, &index.index).0 {
         if offered.is_some_and(|(p, _)| *p == c.path)
             || waits.contains(&c.sha256)
+            // One this load's discovery did not see is not this load's to judge (Note SY2).
+            || !seen.iter().any(|s| s.sha256 == c.sha256)
             || written_here(file, &c.path, &c.sha256)
         {
             continue;
@@ -1705,7 +1708,8 @@ mod tests {
             write_recovery_one(&doc, "a = 2\n").unwrap();
             let offered = (!waiting).then_some((at.as_path(), sha256.as_str()));
             let waits: Vec<String> = waiting.then(|| sha256.clone()).into_iter().collect();
-            let named = set_aside(&doc, offered, &waits, &|_| false, &mut vec![]);
+            let seen = discover(&doc, None, &[]).seen;
+            let named = set_aside(&doc, offered, &waits, &seen, &|_| false, &mut vec![]);
             let held: Vec<_> = std::fs::read_dir(d.path())
                 .unwrap()
                 .filter_map(|e| std::fs::read(e.unwrap().path()).ok())

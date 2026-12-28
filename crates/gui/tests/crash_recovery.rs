@@ -575,3 +575,40 @@ fn an_ordinary_undo_keeps_a_preference() {
     let saved = saved_sets(&mut m, &sets);
     assert!(saved.contains("export_without_review = true"), "{saved}");
 }
+
+/// What this load's look did not see is not cleaned up by this load: an index that is free again by then.
+#[cfg(windows)]
+#[test]
+fn an_index_released_before_the_cleanup_keeps_its_recoveries() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    // With the file's own text: the cleanup of `sdc.toml`, which comes first, removes it.
+    let (old, _) = crash_log::write_recovery_one(&toml, TOML).unwrap();
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    let removed = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| *p != toml && std::fs::read(p).is_ok_and(|b| b == TOML.as_bytes()))
+        .expect("the older recovery");
+    assert_eq!(old, crash_log::recovery_path(&toml));
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Some(
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(root.join("sdc-project.toml.recovery.index.json"))
+            .unwrap(),
+    )));
+    let h = held.clone();
+    let hook = engine::publish::on_after_aside(&removed, move || {
+        h.lock().unwrap().take();
+    });
+    let m = open(&root);
+    assert!(
+        held.lock().unwrap().is_none(),
+        "premise: released during the cleanup"
+    );
+    assert_eq!(texts(&m), [TOML, SETS]);
+    drop((m, hook));
+    assert_eq!(texts(&open(&root)), [TOML_EDIT, SETS_EDIT]);
+}
