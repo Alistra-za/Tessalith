@@ -196,12 +196,12 @@ fn game_tail(path: &str) -> String {
 
 // shortcut: meshes, plugins and the project folder are not read; ask for those if a file in use is ever listed.
 /// PGPatcher names a set's textures by the stem (`armor\iron`), with `pbr\` left out or put in front: whether one of
-/// `names` is the stem of `tail`, a `game_tail` with a known suffix.
+/// `names` is the stem of `tail`, a `game_tail`; a file without a known suffix is its own stem.
 fn named_by_stem(tail: &str, names: &HashSet<String>) -> bool {
     let file = tail.rsplit_once('.').map_or(tail, |(file, _)| file);
-    let (stem, suffix) = engine::group::split_suffix(file);
+    let (stem, _) = engine::group::split_suffix(file);
     let bare = stem.strip_prefix("pbr/").unwrap_or(&stem);
-    suffix.is_some() && (names.contains(bare) || names.contains(&format!("pbr/{bare}")))
+    names.contains(bare) || names.contains(&format!("pbr/{bare}"))
 }
 
 /// Every string of `value`.
@@ -212,7 +212,12 @@ fn strings_of(value: &serde_json::Value, names: &mut HashSet<String>) {
             names.insert(game_tail(s));
         }
         Value::Array(all) => all.iter().for_each(|v| strings_of(v, names)),
-        Value::Object(all) => all.values().for_each(|v| strings_of(v, names)),
+        Value::Object(all) => {
+            for (key, v) in all {
+                names.insert(game_tail(key));
+                strings_of(v, names);
+            }
+        }
         _ => {}
     }
 }

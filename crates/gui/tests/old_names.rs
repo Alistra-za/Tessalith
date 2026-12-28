@@ -843,6 +843,9 @@ fn an_old_file_something_names_is_not_listed() {
     std::fs::write(&json, r#"[{"slot2": "textures\\old\\\u0061_n.dds"}]"#).unwrap();
     look_again(&mut h);
     assert!(h.query_by_label_contains("Old names").is_none(), "escaped");
+    std::fs::write(&json, r#"{"textures/old/a_n.dds": true}"#).unwrap();
+    look_again(&mut h);
+    assert!(h.query_by_label_contains("Old names").is_none(), "a key");
     std::fs::remove_file(&json).unwrap();
     look_again(&mut h);
     assert_eq!(rows(&h), [OLD], "guard");
@@ -884,6 +887,14 @@ fn files_of_an_old_layout_are_listed() {
     std::fs::write(&json, r#"[{"slot1": "textures\\g\\a.dds"}]"#).unwrap();
     look_again(&mut h);
     assert_eq!(rows(&h), want, "it names the new place");
+    // A stem of a texture without a suffix.
+    std::fs::write(&json, r#"[{"texture": "build/g/a"}]"#).unwrap();
+    look_again(&mut h);
+    assert!(
+        h.query_by_label_contains("Old names").is_none(),
+        "{:?}",
+        rows(&h)
+    );
 }
 
 /// Each Also folder has its own manifest, and the plan knows the paths of the PBR folder alone. One of them is named
