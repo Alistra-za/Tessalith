@@ -12,7 +12,11 @@ struct Psd {
     depth: u16,
     mode: u16,
     res: Vec<(u16, Vec<u8>)>,
+    /// The name every image resource carries.
+    res_name: &'static str,
     blocks: Vec<(&'static [u8; 4], Vec<u8>)>,
+    /// Zero bytes after each block that its length leaves out.
+    pad: usize,
     /// The layer info's layer count, written alone (no layer records follow); 0 writes an empty layer info.
     layer_count: i16,
     /// Leave out the global layer mask length (a third-party writer's short layer section).
@@ -30,7 +34,9 @@ impl Psd {
             depth,
             mode: 3,
             res: Vec::new(),
+            res_name: "",
             blocks: Vec::new(),
+            pad: 0,
             layer_count: 0,
             no_mask_len: false,
             compression: 0,
@@ -54,7 +60,12 @@ impl Psd {
         for (id, data) in &self.res {
             res.extend_from_slice(b"8BIM");
             res.extend_from_slice(&id.to_be_bytes());
-            res.extend_from_slice(&[0, 0]); // empty name, padded to even
+            // A Pascal string, padded to even with its length byte.
+            res.push(self.res_name.len() as u8);
+            res.extend_from_slice(self.res_name.as_bytes());
+            if self.res_name.len().is_multiple_of(2) {
+                res.push(0);
+            }
             res.extend_from_slice(&(data.len() as u32).to_be_bytes());
             res.extend_from_slice(data);
             if data.len() % 2 == 1 {
@@ -86,6 +97,7 @@ impl Psd {
             lm.extend_from_slice(*key);
             len(&mut lm, data.len() as u64, self.big);
             lm.extend_from_slice(data);
+            lm.resize(lm.len() + self.pad, 0);
         }
         len(&mut b, lm.len() as u64, self.big);
         b.extend_from_slice(&lm);
@@ -276,6 +288,38 @@ fn negative_count_survives_a_missing_global_mask_length() {
     psd.no_mask_len = true;
     let p = psd.write(d.path(), "short.psd");
     assert!((load_image(&p).unwrap().0.at(0, 0)[0] - 0.2).abs() < 1e-6);
+}
+
+/// Named image resources, of odd and even length and data size, are walked over to the one after them.
+#[test]
+fn named_resources_are_skipped_to_the_version_info() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["a", "ab"] {
+        let mut psd = Psd::rgb(1, 1, 8, vec![vec![1], vec![2], vec![3]]);
+        psd.res_name = name;
+        psd.res = vec![(1005, vec![0; 5]), (1057, vec![0, 0, 0, 1, 0])];
+        let msg = decode_msg(&psd.write(d.path(), "named.psd"));
+        assert!(msg.contains("without a composite"), "{name}: {msg}");
+    }
+}
+
+/// A writer may pad a tagged block to 2 or 4 bytes; the block after it is still found.
+#[test]
+fn a_block_after_a_padded_block_is_found() {
+    let d = tempfile::tempdir().unwrap();
+    for pad in 1..=3 {
+        let mut psd = Psd::rgb(
+            1,
+            1,
+            32,
+            vec![f32s(&[0.6]), f32s(&[1.0]), f32s(&[0.5]), f32s(&[0.5])],
+        );
+        psd.blocks = vec![(b"Patt", vec![0; 5]), (b"Mt32", vec![0; 4])];
+        psd.pad = pad;
+        let p = psd.write(d.path(), "padded.psd");
+        let red = load_image(&p).unwrap().0.at(0, 0)[0];
+        assert!((red - 0.2).abs() < 1e-6, "pad {pad}: {red}");
+    }
 }
 
 /// A PSB: 64-bit section lengths (and `Mt16`'s), 32-bit RLE row counts.
