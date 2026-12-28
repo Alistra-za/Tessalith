@@ -840,6 +840,9 @@ fn an_old_file_something_names_is_not_listed() {
     std::fs::write(&json, r#"[{"slot2": "Textures\\old\\A_n.dds"}]"#).unwrap();
     look_again(&mut h);
     assert!(h.query_by_label_contains("Old names").is_none(), "JSON");
+    std::fs::write(&json, r#"[{"slot2": "textures\\old\\\u0061_n.dds"}]"#).unwrap();
+    look_again(&mut h);
+    assert!(h.query_by_label_contains("Old names").is_none(), "escaped");
     std::fs::remove_file(&json).unwrap();
     look_again(&mut h);
     assert_eq!(rows(&h), [OLD], "guard");

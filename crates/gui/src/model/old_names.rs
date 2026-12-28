@@ -182,8 +182,7 @@ fn game_tail(path: &str) -> String {
     path[at..].to_string()
 }
 
-// shortcut: meshes, plugins, the project folder and `\u` escapes are not read; ask for those if a file in use is ever
-// listed.
+// shortcut: meshes, plugins and the project folder are not read; ask for those if a file in use is ever listed.
 /// PGPatcher names a set's textures by the stem (`armor\iron`), with `pbr\` left out or put in front: whether one of
 /// `names` is the stem of `tail`, a `game_tail` with a known suffix.
 fn named_by_stem(tail: &str, names: &HashSet<String>) -> bool {
@@ -193,8 +192,21 @@ fn named_by_stem(tail: &str, names: &HashSet<String>) -> bool {
     suffix.is_some() && (names.contains(bare) || names.contains(&format!("pbr/{bare}")))
 }
 
-/// Every quoted text of the JSON files below `folders`, as `game_tail`. The text is cut at its quotes, not parsed: a
-/// file that isn't valid JSON still names what it names.
+/// Every string of `value`.
+fn strings_of(value: &serde_json::Value, names: &mut HashSet<String>) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => {
+            names.insert(game_tail(s));
+        }
+        Value::Array(all) => all.iter().for_each(|v| strings_of(v, names)),
+        Value::Object(all) => all.values().for_each(|v| strings_of(v, names)),
+        _ => {}
+    }
+}
+
+/// Every string of the JSON files below `folders`, as `game_tail`. A file that doesn't parse is cut at its quotes: it
+/// still names what it names.
 fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
     let mut left: Vec<PathBuf> = folders.to_vec();
     let mut seen = HashSet::new();
@@ -215,6 +227,11 @@ fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
                 let Ok(bytes) = std::fs::read(&path) else {
                     continue;
                 };
+                let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+                if let Ok(value) = serde_json::from_slice(json) {
+                    strings_of(&value, names);
+                    continue;
+                }
                 let text = String::from_utf8_lossy(&bytes).replace("\\\\", "/");
                 let text = text.replace("\\/", "/");
                 names.extend(text.split('"').map(game_tail));
