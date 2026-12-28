@@ -9,7 +9,7 @@ import crypto from 'node:crypto'
 import assert from 'node:assert/strict'
 import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { planSettingsEdits, resolveProfile, validatePlan, groupSteps, resolveGroups, deepMerge, extractScripts, mapDraws, setupConsole, rawBody, checkOrigin } from './golden-capture-lib.mjs'
+import { planSettingsEdits, resolveProfile, validatePlan, groupSteps, resolveGroups, deepMerge, extractScripts, mapDraws, setupConsole, rawBody, checkOrigin, missingFeatures } from './golden-capture-lib.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LIB = path.join(HERE, 'golden-capture-lib.mjs')
@@ -20,7 +20,7 @@ const ok = (name) => { passed++; console.log(`ok ${passed} - ${name}`) }
 
 const SYNTH_SETTINGS = '{\n "Advanced": {\n  "Frame Annotations": false,\n  "Log Level": 2\n },\n "Disable at Boot": {\n  "UnifiedWater": true\n },\n "Empty": {},\n "RenderDoc": {\n  "Capture Frame Count": 1,\n  "Enable RenderDoc Capture": false\n },\n "Upscaling": {\n  "upscaleMethod": 3\n },\n "Version": "1-9-0-0"\n}'
 const SYNTH_PLAN = {
-  cell: 'XTestGrantInt', x_profile: 'A', x_cell_fallback: ['anse2StudioV2'],
+  cell: 'XTestGrantInt', x_profile: 'A', x_expect_features: { A: ['ExtendedMaterials'], B: [], A_DC: ['DynamicCubemaps'] }, x_cell_fallback: ['anse2StudioV2'],
   x_cs_settings: { Advanced: { 'Log Level': 1 }, 'Disable at Boot': { UnifiedWater: true, DynamicCubemaps: true, Skin: true }, Upscaling: { upscaleMethod: 0 } },
   x_profiles_other_runs: { B: { x_cs_settings: {}, groups: ['A1'] }, A_DC: { x_cs_settings: 'A without DynamicCubemaps in Disable at Boot', groups: ['A1'] } },
   groups: [
@@ -296,6 +296,38 @@ const pending = () => { try { return Object.values(JSON.parse(fs.readFileSync(JO
   assert.match(lib(`preflight ${preArgs().replace(` --tools "${TOOLS}"`, '')} --dry-run`).reason, /needs --tools/)
   assert.match(lib(`preflight ${preArgs().replace(` --journal "${JOURNAL}"`, '')} --dry-run`).reason, /needs --journal/)
   ok('preflight: s6 paths relative to --mo2 or rebased from x_mo2_root; --tools and --journal required')
+}
+
+// ---------- 4b. the features a profile needs are named and on ----------
+{
+  const withFeatures = v => { const p = path.join(T, 'plan-features.json'); fs.writeFileSync(p, JSON.stringify({ ...plan, x_expect_features: v })); return p }
+  const dry = v => lib(`preflight ${preArgs().replace(PLAN, withFeatures(v))} --dry-run`)
+  assert.match(dry(undefined).reason, /x_expect_features/)
+  assert.match(dry({ B: [] }).reason, /x_expect_features.*A/)
+  assert.match(dry({ A: 'Skin' }).reason, /x_expect_features/)
+  assert.deepEqual(dry({ A: [] }).would_stop, [])
+  assert.ok(dry({ A: ['ExtendedMaterials', 'Skin'] }).would_stop.some(x => /Skin.*Disable at Boot/.test(x) && !/ExtendedMaterials/.test(x)))
+  ok('x_expect_features: required for the profile; a needed feature that is off at boot stops the run')
+  const info = lines => lines.map(l => `[14:38:08.392] [110312] [I] ${l}`).join('\r\n')
+  const text = info(["Loading Feature: 'LinearLighting'", "Feature 'Skin' is disabled at boot.", "Loading Feature: 'HairSpecular'"])
+  assert.deepEqual(missingFeatures(text, ['LinearLighting', 'HairSpecular']), [])
+  assert.deepEqual(missingFeatures(text, ['LinearLighting', 'Skin', 'Hair', 'Wind']), ['Skin: disabled at boot', 'Hair: not loaded', 'Wind: not loaded'])
+  ok('missingFeatures: reads the CS log of any log level, whole names only')
+  const run = path.join(T, 'run-features'); fs.mkdirSync(run, { recursive: true })
+  const resolved = { groups: [{ label: 'P0', forms: [], captures: [] }], expect_features: ['LinearLighting'] }
+  const steps = () => lib(`steps --run-dir "${run}" --group P0 --origin 0,0,0`)
+  const log = path.join(run, 'CommunityShaders.log'), check = () => lib(`check-features --run-dir "${run}" --log "${log}"`)
+  fs.writeFileSync(log, info(["Loading Feature: 'LinearLighting'"])); fs.utimesSync(log, new Date(Date.now() - 60000), new Date(Date.now() - 60000))
+  fs.writeFileSync(path.join(run, 'resolved.json'), JSON.stringify(resolved))
+  assert.match(steps().reason, /check-features/)
+  assert.match(check().reason, /older than this run/)
+  fs.writeFileSync(log, info(["Feature 'LinearLighting' is disabled at boot."]))
+  assert.match(check().reason, /LinearLighting: disabled at boot/); assert.match(steps().reason, /check-features/)
+  fs.writeFileSync(log, info(["Loading Feature: 'LinearLighting'"]))
+  assert.equal(check().ok, true); assert.doesNotMatch(steps().reason || '', /check-features/)
+  fs.writeFileSync(log, info(["Feature 'LinearLighting' is disabled at boot."]))
+  assert.equal(check().ok, false); assert.match(steps().reason, /check-features/)
+  ok('check-features: steps refuses every group until the log of this run shows the needed features')
 }
 
 // ---------- 5. game running: preflight refuses ----------
