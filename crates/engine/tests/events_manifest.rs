@@ -890,11 +890,7 @@ fn a_big_stale_manifest_is_compacted_on_load() {
     assert_eq!(first.len(), 2);
     let text = std::fs::read_to_string(m.path()).unwrap();
     assert_eq!(text.lines().count(), 2, "compacted to one line per entry");
-    let again = m.load().unwrap();
-    assert!(again
-        .iter()
-        .map(|(k, e)| (k, &e.raw))
-        .eq(first.iter().map(|(k, e)| (k, &e.raw))));
+    assert_eq!(m.load().unwrap(), first);
 }
 
 /// A small manifest, however stale, is left as it is.
