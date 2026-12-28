@@ -1425,7 +1425,19 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
 /// `apply_fix`, for a fix that leads to another panel once the docked tool lets go of its field.
 pub(super) fn run_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
     match fix {
-        Fix::FixPath(..) | Fix::ShowNifTab(..) | Fix::ChoosePreset | Fix::ChooseMode => {
+        Fix::FixPath(target, field) => {
+            // Taken now: a plan can give the row's key away while the field commits.
+            let views = crate::model::sets::views(model);
+            let set = views
+                .iter()
+                .find(|v| target.matches(v))
+                .map(super::set_editor::SetRef::of);
+            super::navigate(ctx, model, move |ctx, m| {
+                let target = set.and_then(|s| s.now(m)).unwrap_or(target);
+                apply_fix(ctx, m, Fix::FixPath(target, field), at);
+            });
+        }
+        Fix::ShowNifTab(..) | Fix::ChoosePreset | Fix::ChooseMode => {
             super::navigate(ctx, model, move |ctx, m| apply_fix(ctx, m, fix, at));
         }
         _ => apply_fix(ctx, model, fix, at),

@@ -6472,6 +6472,21 @@ impl AppModel {
         Ok(())
     }
 
+    /// The card a set is by now, from the id and files it had: the one card that holds its files, whatever its id (a swap
+    /// gives an id to another set); with no such card, the card with the id. Never by key, which a plan can give another.
+    pub fn set_again(&self, id: &str, files: &[String]) -> Option<super::SetTarget> {
+        let views = views(self);
+        let mut holding = views
+            .iter()
+            .filter(|v| files.iter().any(|f| v.members.contains(f)));
+        let only = match (holding.next(), holding.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        };
+        only.or_else(|| views.iter().find(|v| same_id(&v.id, id)))
+            .map(super::SetTarget::view)
+    }
+
     /// A JSON value of set `set`. Material values do not plan; match fields do (P7). A game slot's command goes by the
     /// one rule for it (`write_slot`, Note RG4); what the rule refuses changes nothing, with the reason in Messages.
     pub fn set_json_value(&mut self, set: &str, key: &str, v: Option<Value>) {

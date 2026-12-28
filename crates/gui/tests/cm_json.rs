@@ -1367,3 +1367,58 @@ fn a_cm_number_box_writes_only_a_typed_number() {
         }
     }
 }
+
+/// D33: a tab of the set editor leaves the number still being typed written, as one step.
+#[test]
+fn a_tab_of_the_set_editor_takes_the_number_still_being_typed() {
+    use eframe::egui::{accesskit::Role, Event, PointerButton, Pos2};
+    use sdc_gui::ui::cm_card::SECTION;
+    fn button(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture(d.path(), engine::config::Target::Cs);
+    let v = view(&m, "m/iron");
+    m.set_cm_value(&v.id, "glossiness", Some(json!(80.0)));
+    // Another key, so the typed value is a step of its own (PB9).
+    m.set_cm_value(&v.id, "dynamic_cubemap", Some(json!(true)));
+    idle(&mut m);
+    m.select_set(&v.key);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1400.0, 2400.0))
+        .build_ui_state(|ui, model: &mut AppModel| sdc_gui::ui::draw(ui, model), m);
+    h.run();
+    h.get_by_label(SECTION).click();
+    h.run();
+    let undo = h.state().history.undo.len();
+    h.get_by_role_and_label(Role::SpinButton, "Glossiness value")
+        .focus();
+    h.run_steps(4);
+    h.event(Event::Text("42.5".into()));
+    h.run_steps(4);
+    let at = h.get_by_label("Also export").rect().center();
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.run_steps(2);
+    h.input_mut().events.push(button(at, true));
+    h.input_mut().events.push(button(at, false));
+    h.run_steps(8);
+    assert!(
+        h.query_by_role_and_label(Role::SpinButton, "Glossiness value")
+            .is_none(),
+        "the tab changed"
+    );
+    let stored = h.state().cm_block(&v.id).unwrap().values["glossiness"].clone();
+    assert_eq!(stored, json!(42.5));
+    assert_eq!(h.state().history.undo.len(), undo + 1);
+    h.state_mut().undo();
+    let back = h.state().cm_block(&v.id).unwrap().values["glossiness"].clone();
+    assert_eq!(back, json!(80.0));
+}

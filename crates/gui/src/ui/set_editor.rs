@@ -400,10 +400,13 @@ impl SetRef {
             files: v.members.clone(),
         }
     }
+
+    pub(super) fn now(&self, model: &AppModel) -> Option<SetTarget> {
+        model.set_again(&self.id, &self.files)
+    }
 }
 
-/// **Go to set** waits a frame for a field to commit, and the set is looked up again then: by its id, or, renamed
-/// meanwhile, by its files. Never by its key, which a plan can give another set.
+/// **Go to set** waits a frame for a field to commit, and the set is looked up again then (`set_again`).
 pub(super) fn go_to_set(
     ctx: &egui::Context,
     model: &mut AppModel,
@@ -411,14 +414,7 @@ pub(super) fn go_to_set(
     slot: Option<SlotTarget>,
 ) {
     super::navigate(ctx, model, move |_, m| {
-        let views = views(m);
-        let by_id = views.iter().find(|v| engine::sets::same_id(&v.id, &set.id));
-        let found = by_id.or_else(|| {
-            (!set.files.is_empty())
-                .then(|| views.iter().find(|v| v.members == set.files))
-                .flatten()
-        });
-        match found.map(SetTarget::view) {
+        match set.now(m) {
             Some(target) => m.go_to_target(target, slot),
             // A toast: the status line is the next plan's.
             None => {
@@ -929,7 +925,7 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
                 )
                 .clicked()
             {
-                model.open_json_editor();
+                super::navigate(ui.ctx(), model, |_, m| m.open_json_editor());
             }
         }
     });
@@ -941,7 +937,11 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
         row.response.scroll_to_me(Some(egui::Align::TOP));
     }
     if tab != was {
-        ui.data_mut(|d| d.insert_temp(id, tab));
+        // The box being typed in is drawn once more, and commits, before its tab goes.
+        super::navigate(ui.ctx(), model, move |ctx, _| {
+            ctx.data_mut(|d| d.insert_temp(id, tab));
+        });
+        tab = ui.data(|d| d.get_temp::<SetTab>(id)).unwrap_or_default();
     }
     ui.separator();
     if tab == SetTab::AlsoExport {

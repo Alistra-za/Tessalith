@@ -6842,3 +6842,27 @@ fn more_in_problems_lists_the_rows_of_an_empty_id_set() {
     let links = h.query_all_by_role_and_label(egui::accesskit::Role::Link, "Unnamed set");
     assert_eq!(links.count(), 2);
 }
+
+/// D29: **Fix path** finds its set again when the key it was drawn with is gone by the time it acts.
+#[test]
+fn fix_path_follows_its_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::support::pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "rename",
+        Some(serde_json::json!("bad?")),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.open_problems(None);
+    let mut h = harness(m);
+    h.run();
+    crate::support::focus_button(&mut h, "Fix path");
+    crate::support::press_in_one_frame(&mut h, egui::Key::Enter);
+    crate::support::choose_export(h.state_mut(), d.path().join("elsewhere"));
+    h.run_steps(8);
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run_steps(4);
+    let now = h.state().resolved_selection();
+    assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
+}

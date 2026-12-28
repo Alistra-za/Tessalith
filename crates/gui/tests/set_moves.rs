@@ -1177,3 +1177,20 @@ fn a_rename_that_moves_a_mark_or_an_opt_out_is_in_both_files() {
     }
     assert!(apart.is_empty(), "{apart:?}");
 }
+
+#[test]
+fn a_set_looked_up_again_after_a_swap_is_found_by_its_files() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_and_b(d.path());
+    let files = view(&m, A).members.clone();
+    swap_held(&mut m);
+    land(&mut m);
+    assert_eq!(shown(&m, ROCK), B, "premise: the ids swapped");
+    let target = m.set_again(A, &files).unwrap();
+    let all = views(&m);
+    let found = all.iter().find(|v| target.matches(v)).unwrap();
+    assert!(found.members.iter().any(|k| k == ROCK), "{}", found.id);
+    // With no files to go by, the id.
+    let target = m.set_again(A, &[]).unwrap();
+    assert!(target.matches(&view(&m, A)));
+}
