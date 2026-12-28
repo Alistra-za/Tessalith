@@ -4,6 +4,7 @@ use super::history::{normalized_records, orphans};
 use super::pbr_export::file_name_problem;
 use super::rename::lower;
 use super::sets::{is_pbr_landscape, views, SetView, SlotFill, SlotKind};
+use super::txst_map::game_rel;
 use super::AppModel;
 use crate::sets_doc::{first_entries, SetEntry};
 use engine::config::Target;
@@ -196,7 +197,8 @@ pub fn file_name(set_id: &str) -> Result<String, String> {
     }
 }
 
-/// The Data-relative path of an output (`textures/...`, `/`-separated), if it lies under the export root.
+/// The path of an output below the export root, `/`-separated: where the file is, which is its game path only when no
+/// folder stands above its `textures` one (`txst_map::game_rel`).
 pub(super) fn data_rel(root: &std::path::Path, output: &std::path::Path) -> Option<String> {
     Some(
         output
@@ -348,7 +350,7 @@ fn defaults_in(
         if let Some(rel) =
             slot_job(m, v.slots.get(&slot)).and_then(|j| texture_rel(&root, j, vanilla))
         {
-            doc.insert(key.into(), json!(rel));
+            doc.insert(key.into(), json!(game_rel(&rel)));
         }
     }
     Ok(doc)
@@ -462,7 +464,7 @@ fn slot_job<'a>(m: &'a AppModel, fill: Option<&SlotFill>) -> Option<&'a Resolved
     m.item(fill?.item()?)?.job.as_ref()
 }
 
-/// The Data-relative path of a job's output under `root`; with `vanilla`, the file the Vanilla folder gets for it: its
+/// The path below `root` of a job's output ([`data_rel`]); with `vanilla`, the file the Vanilla folder gets for it: its
 /// place there, folded by TA12's `vanilla_rel` as the Also export's Vanilla phase does with its derived and kept files.
 pub(super) fn texture_rel(
     root: &Path,
@@ -516,7 +518,7 @@ pub struct PendingXpmf {
     pub notes: Vec<String>,
     /// Paths of refused files (already noted): not orphans, and their record stays.
     pub refused: Vec<String>,
-    /// Controller ruling R2: file (as in `files`) → the Data-relative textures taken from this project's own outputs.
+    /// Controller ruling R2: file (as in `files`) → the textures, by their places below `root`, taken from this project's own outputs.
     /// `finish` writes the file only when each is on disk.
     pub own_textures: BTreeMap<String, Vec<String>>,
     /// Note GI27: with Vanilla ticked in an Also export, the `pbr = false` copies for the Vanilla folder (its `root`,
@@ -623,12 +625,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
     // XPMF accepts any slashes and case (schema `texture`), so a typed path is compared to the outputs folded.
     // shortcut: a typed path without its `textures/` or `.dds` is not matched to an output (so not checked); fold
     // those too if users type them.
-    // The project's own outputs by folded Data-relative path; with `vanilla`, the Vanilla folder's names for them.
+    // The project's own outputs, by folded game path: their places below the folder; with `vanilla`, the Vanilla
+    // folder's names for them.
     let outputs = |vanilla: Option<&Places>| -> BTreeMap<String, String> {
         m.items
             .iter()
             .filter_map(|i| texture_rel(&p.root, i.job.as_ref()?, vanilla))
-            .map(|r| (lower(&r), r))
+            .map(|r| (lower(game_rel(&r)), r))
             .collect()
     };
     let places = match p.vanilla {
@@ -671,10 +674,17 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         let build = |vanilla: Option<&Places>, outputs: &BTreeMap<String, String>| {
             let doc = profile_in(m, &sets, e, vanilla)?;
             let text = refusal(&sets, e, &doc)?;
+            // Two mod folders can have one game path, so the set's own file of a slot goes first.
+            let view = sets.view(&e.id);
             let own: Vec<String> = TEXTURES
                 .iter()
-                .filter_map(|(k, _)| doc.get(*k)?.as_str())
-                .filter_map(|t| outputs.get(&lower(t)).cloned())
+                .filter_map(|(k, slot)| {
+                    let t = lower(doc.get(*k)?.as_str()?);
+                    let job = view.and_then(|v| slot_job(m, v.slots.get(slot)));
+                    job.and_then(|j| texture_rel(&p.root, j, vanilla))
+                        .filter(|r| lower(game_rel(r)) == t)
+                        .or_else(|| outputs.get(&t).cloned())
+                })
                 .collect();
             Ok::<_, String>((text, own))
         };

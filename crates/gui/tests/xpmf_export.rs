@@ -841,3 +841,69 @@ fn a_profile_waits_for_a_lender_whose_file_is_still_bc5() {
     );
     assert!(profile_path(&m).is_file(), "{}", notes(&m));
 }
+
+/// `mods/MyMod/textures/landscape/rock01` and its noise, opened at `mods`: a mod folder stands above `textures`.
+fn in_a_mod_folder(dir: &Path, other: bool) -> (AppModel, String) {
+    let textures = |name: &str| dir.join("mods").join(name).join("textures/landscape");
+    let mine = textures("MyMod");
+    support::colour(&mine.join("rock01.png"), 90);
+    image::ImageBuffer::from_fn(64, 64, |x, y| image::Luma([((x + y) * 2) as u8]))
+        .save(mine.join("rock01_noise.png"))
+        .unwrap();
+    if other {
+        support::colour(&textures("Other").join("rock01.png"), 40);
+    }
+    let mut m = support::opened_as_the_app(dir.join("mods"), dir.join("export"));
+    for name in ["MyMod", "Other"].into_iter().take(1 + usize::from(other)) {
+        m.decide(
+            &format!("{name}/textures/landscape/rock01.png"),
+            sdc_gui::model::Answer::Subtype(engine::config::Subtype::Diffuse),
+        );
+    }
+    idle_long(&mut m);
+    let id = sdc_gui::model::sets::views(&m)
+        .iter()
+        .find(|v| v.id.to_lowercase().starts_with("mymod/"))
+        .expect("the set of MyMod")
+        .id
+        .clone();
+    m.set_shader(&id, Some(engine::shader::Shader::Landscape));
+    idle_long(&mut m);
+    let block = json!({"editorIds": ["MatoA"]});
+    let block = block.as_object().unwrap().clone();
+    m.sets_doc.as_mut().unwrap().set_xpmf(&id, Some(block));
+    idle_long(&mut m);
+    (m, id)
+}
+
+/// Note SZ: the profile names textures from `textures/`, not by their folder in the export.
+#[test]
+fn a_mod_folder_above_textures_is_not_in_the_profile() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = in_a_mod_folder(d.path(), false);
+    export(&mut m);
+    let dds = m.output_root().join("MyMod/textures/landscape/rock01.dds");
+    assert!(dds.is_file(), "premise");
+    let f = m
+        .output_root()
+        .join("SKSE/Plugins/XPMF/tessalith_rock01.json");
+    assert!(f.is_file(), "{}", notes(&m));
+    let doc = read_doc(&f);
+    assert_eq!(doc["diffuseTexture"], "textures/landscape/rock01.dds");
+    assert_eq!(doc["noiseTexture"], "textures/landscape/rock01_noise.dds");
+}
+
+/// Two mod folders have one game path. Catches a map by game path alone, which keeps the later folder's file.
+#[test]
+fn another_mods_file_at_the_same_game_path_does_not_stand_in() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = in_a_mod_folder(d.path(), true);
+    let pending = prepare(&m).expect("a profile");
+    let own = &pending.own_textures["SKSE/Plugins/XPMF/tessalith_rock01.json"];
+    assert!(
+        own.iter()
+            .any(|t| t == "MyMod/textures/landscape/rock01.dds"),
+        "{own:?}"
+    );
+    assert!(own.iter().all(|t| !t.starts_with("Other/")), "{own:?}");
+}

@@ -243,11 +243,19 @@ fn record_key(m: &AppModel, v: &SetView, record: &str) -> Option<String> {
 /// (`mod_b/textures/s/x_n.dds`). With no `textures` folder (the root is at or inside it) every rel has the same shape
 /// and stays whole.
 pub(super) fn game_key(rel: &str) -> String {
-    let rel = rel.replace('\\', "/").to_ascii_lowercase();
-    match rel.split('/').position(|c| c == "textures") {
-        Some(i) => rel.split('/').skip(i).collect::<Vec<_>>().join("/"),
-        None => rel,
+    game_rel(&rel.replace('\\', "/")).to_ascii_lowercase()
+}
+
+/// `rel` (`/`-separated) from its first `textures` folder, its case kept, or whole when it has none.
+pub(super) fn game_rel(rel: &str) -> &str {
+    let mut at = 0;
+    for part in rel.split('/') {
+        if part.eq_ignore_ascii_case("textures") {
+            return &rel[at..];
+        }
+        at += part.len() + 1;
     }
+    rel
 }
 
 /// Whether a stored `slotN` on set `v` is what keeps a record from filling slot `n`: the set maps a record path for
