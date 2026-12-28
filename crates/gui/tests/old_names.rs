@@ -1060,3 +1060,17 @@ fn an_export_of_another_set_keeps_the_old_file_listed() {
     settle(&mut h);
     assert_eq!(rows(&h), [OLD]);
 }
+
+/// The project opened again: the look waits for the plan, and then the rows are back.
+#[test]
+fn a_reopened_project_lists_the_old_file_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = encoded_again(d.path());
+    let mut h = open(m);
+    assert_eq!(rows(&h), [OLD], "guard");
+    let m = &mut h.state_mut().0;
+    let root = m.root.clone().unwrap();
+    m.open_folder(root);
+    settle(&mut h);
+    assert_eq!(rows(&h), [OLD]);
+}

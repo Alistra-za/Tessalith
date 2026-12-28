@@ -133,8 +133,9 @@ pub struct OldNames {
     /// `planned` of the plan that shows.
     pub(super) planned: Arc<HashSet<String>>,
     pub rows: Vec<OldRow>,
-    /// The item and document revisions and whether the Files tab shows, as the last poll saw them; `None` asks for a look.
-    seen: Option<(u64, u64, bool)>,
+    /// The item and document revisions, whether the Files tab shows and whether a plan has landed, as the last poll saw
+    /// them; `None` asks for a look.
+    seen: Option<(u64, u64, bool, bool)>,
     look: Option<Receiver<Answer>>,
 }
 
@@ -605,7 +606,13 @@ impl AppModel {
             _ => false,
         };
         let shown = self.bottom.open && files;
-        let now = Some((self.item_content_rev, self.project_revision(), shown));
+        let landed = self.sets_root.is_some();
+        let now = Some((
+            self.item_content_rev,
+            self.project_revision(),
+            shown,
+            landed,
+        ));
         if std::mem::replace(&mut self.old_names.seen, now) != now {
             return self.look_at_old_names(shown);
         }
@@ -660,7 +667,12 @@ impl AppModel {
             HashTable::Hair,
             HashTable::CsSkin,
         ];
-        let mut prefixes = vec![PathBuf::new(), self.plan_prefix()];
+        // Before the plan lands the prefix would be read off the disk here, on the window's thread.
+        let landed = self.sets_root.is_some();
+        let mut prefixes = vec![PathBuf::new()];
+        if landed {
+            prefixes.push(self.plan_prefix());
+        }
         let from = self.root.as_deref().into_iter().flat_map(Path::components);
         let from: Vec<Component> = from.collect();
         for (i, c) in from.iter().enumerate() {
@@ -683,8 +695,7 @@ impl AppModel {
             x.again = true;
             return x.rows.len() != before;
         }
-        // Without the landed plan the prefix would be read off the disk here; the plan's arrival asks again.
-        if self.sets_root.is_none() {
+        if !landed {
             return x.rows.len() != before;
         }
         if shown || !x.exports.is_empty() {
