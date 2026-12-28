@@ -334,9 +334,8 @@ pub struct PendingCm {
     pub omissions: Vec<Omission>,
     /// Refused files and left-out keys, for the export report.
     pub notes: Vec<String>,
-    /// Note FC14: a ticked set writes no file this time (its complex `_m` is undecided, or a path is refused), so
-    /// the stale JSON rows leave this kind out.
-    pub partial: bool,
+    /// Paths (as in `files`) refused this run: not orphans.
+    pub refused: Vec<String>,
     /// Note HF9: a run that leaves sets out (a scope or an excluded group) reports no orphans.
     pub scoped: bool,
 }
@@ -375,7 +374,6 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
         let mine = by_set.remove(&fold_id(&e.id)).unwrap_or_default();
         let refuse = |why: String| Omission::failure(FileKind::ComplexMaterial, &e.id, why);
         if mine.is_empty() {
-            p.partial = true;
             if for_export {
                 p.omissions.push(refuse("no complex _m".into()));
             }
@@ -397,6 +395,8 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
             if for_export {
                 p.omissions.push(refuse(why));
             }
+            p.refused
+                .extend(mine.iter().filter_map(|t| t.rel.clone().ok()));
             continue;
         }
         for t in mine {
@@ -408,7 +408,11 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
                     p.files.push((r.clone(), text.clone()));
                 }
                 Err(why) => {
-                    p.partial = true;
+                    // `rel` holds the reason here, so the path comes from the job again.
+                    let json = m.item(&t.key).and_then(|i| i.job.as_ref());
+                    let json = json.map(|j| j.output.with_extension("json"));
+                    p.refused
+                        .extend(json.and_then(|j| super::xpmf_json::data_rel(&p.root, &j)));
                     if for_export {
                         p.omissions.push(refuse(format!("{}: {why}", t.name)));
                     }
@@ -475,7 +479,8 @@ pub fn finish(
             p.root.display()
         ));
     }
-    for path in orphans(&out, &p.root, p.files.iter().map(|(r, _)| r))
+    let this_run = p.files.iter().map(|(r, _)| r).chain(&p.refused);
+    for path in orphans(&out, &p.root, this_run)
         .into_iter()
         .filter(|_| !p.scoped)
     {

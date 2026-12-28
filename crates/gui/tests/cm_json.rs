@@ -635,6 +635,31 @@ fn a_member_whose_dds_is_missing_gets_a_note_and_no_json() {
     );
 }
 
+/// A recorded JSON that this run refused to write is not reported as one no set writes any more.
+#[test]
+fn a_refused_json_is_no_leftover() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("m")).unwrap();
+    std::fs::write(d.path().join("m/iron_m.dds"), b"dds").unwrap();
+    let mut fin = sdc_gui::model::export::Finishing::default();
+    let pending = cm_pending(d.path(), "m/iron_m.json", 1.0);
+    let rec = finish(
+        &pending,
+        &BTreeMap::new(),
+        &Default::default(),
+        &mut fin,
+        &mut vec![],
+    );
+    let refused = PendingCm {
+        files: vec![],
+        refused: vec!["m/iron_m.json".into()],
+        ..pending
+    };
+    let mut fin = sdc_gui::model::export::Finishing::default();
+    finish(&refused, &rec, &Default::default(), &mut fin, &mut vec![]);
+    assert!(fin.notes.is_empty(), "{:?}", fin.notes);
+}
+
 /// D16: a Vanilla complex `_m` gets its JSON too.
 #[test]
 fn a_vanilla_complex_m_writes_its_json() {
