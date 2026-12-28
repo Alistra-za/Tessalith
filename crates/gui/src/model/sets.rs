@@ -4435,8 +4435,8 @@ impl AppModel {
         (self.items.iter())
             .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
             .any(|i| {
-                // A packed output and a kept DDS are in no grouping.
-                if matches!(i.kind, ItemKind::Packed | ItemKind::Dds) {
+                // A packed output is in no grouping (a kept DDS has no slot).
+                if i.kind == ItemKind::Packed {
                     v.members.contains(&i.key)
                 } else {
                     grouped.contains(i.key.as_str())

@@ -2096,6 +2096,7 @@ fn windows_line_ends_survive_save_restart_and_recovery() {
 /// Note SH3: a recovery that holds the document's text is removed, however the file spells that text.
 #[test]
 fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
+    let mut left = vec![];
     for doc in [
         "target = \"cs\"\r\n",
         "target = \"cs\"",
@@ -2109,6 +2110,9 @@ fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
         std::fs::write(&file, doc).unwrap();
         let m = open(root);
         assert!(!m.is_dirty() && !restore_toast(&m), "{doc:?}");
-        assert!(!rec.exists(), "{doc:?}: {:?}", warnings(&m));
+        if rec.exists() {
+            left.push(format!("{doc:?}: {:?}", warnings(&m)));
+        }
     }
+    assert!(left.is_empty(), "{left:#?}");
 }
