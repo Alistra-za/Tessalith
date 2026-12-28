@@ -752,3 +752,54 @@ fn a_refused_borrowers_shared_map_ends_once() {
         .collect();
     assert_eq!(ends.len(), 1, "{ends:#?}");
 }
+
+/// The terminal events of the input `name`, of `r` planned and run dry.
+fn ends_of(mut r: BatchRequest, name: &str) -> Vec<EventKind> {
+    r.dry_run = true;
+    let sink = Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let p = engine.plan(r, &rep, &cancel).unwrap();
+    engine.run(p, &rep, &cancel).unwrap();
+    (sink.take().into_iter())
+        .filter(|e| (e.path.as_deref()).is_some_and(|p| p.ends_with(&format!("/{name}"))))
+        .map(|e| e.kind)
+        .filter(|k| {
+            matches!(
+                k,
+                EventKind::FileSkipped { .. }
+                    | EventKind::FileFailed { .. }
+                    | EventKind::FileDone { .. }
+            )
+        })
+        .collect()
+}
+
+/// A shared map that cannot be read ends once, also when only the set that borrows it is exported.
+#[test]
+fn a_broken_shared_map_ends_once_when_the_borrower_alone_is_exported() {
+    let d = fixture(AB);
+    std::fs::write(d.path().join("in/textures/a/rock_ao.png"), b"no image").unwrap();
+    let mut r = request(&d, vec![s()], &[]);
+    r.accept = engine::policy::AcceptSuggestions::High;
+    let b = engine::sets::set_key(&r.output_root, "textures/b/stone");
+    r.write_only = Some(BTreeSet::from([b]));
+    let ends = ends_of(r, "rock_ao.png");
+    assert_eq!(ends.len(), 1, "{ends:#?}");
+}
+
+/// A shared map that is the first source of a refused packed file ends once: its refusal is not said beside the other
+/// set's "packed into".
+#[test]
+fn a_shared_first_source_of_a_refused_recipe_ends_once() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "textures/a/lamp.png", 32, 32);
+    put(d.path(), "textures/a/lamp_mask.png", 32, 32);
+    put(d.path(), "textures/pbr/b/stone.png", 32, 32);
+    put(d.path(), "textures/pbr/b/stone_ao.png", 48, 32);
+    let sets = ["file:textures/a/lamp_mask.png.helper.role=roughness"];
+    let edit = share("textures/a/lamp_mask.png", "textures/pbr/b/stone");
+    let r = request(&d, vec![edit], &sets);
+    let ends = ends_of(r, "lamp_mask.png");
+    assert_eq!(ends.len(), 1, "{ends:#?}");
+}

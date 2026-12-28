@@ -5116,6 +5116,15 @@ impl Engine {
         let listed =
             |set: &Option<String>| only.is_none_or(|w| set.as_ref().is_none_or(|s| w.contains(s)));
         packed.failed_recipes.retain(|r| written(&r.set_key));
+        // Note FV1: a failed file's set, from the final sets (joins and `[sets]` edits applied).
+        let set_of: BTreeMap<&Path, &str> = sets
+            .iter()
+            .flat_map(|s| {
+                s.members
+                    .iter()
+                    .map(move |&i| (files[i].path.as_path(), s.key.as_str()))
+            })
+            .collect();
         // Note FQ1: every source of a refused recipe ends exactly once, against what ends in this run. Not before here: a
         // job can be refused this late. Not later: the skips name files for the `[files]` keys.
         if !packed.failed_recipes.is_empty() || !faces.is_empty() {
@@ -5123,8 +5132,24 @@ impl Engine {
                 .filter(|j| written(&j.set_key))
                 .flat_map(crate::unmade::files_of)
                 .chain((skipped.iter().filter(|s| listed(&s.set))).map(|s| &*s.path))
-                .chain((failed.iter().filter(|f| listed(&f.set))).map(|f| &*f.path))
-                .chain(cancelled.iter().chain(&derive_own).map(PathBuf::as_path))
+                // A load failure and a cancelled file have their set only below: the lender's, which a run that
+                // exports the borrower alone leaves out.
+                .chain(
+                    (failed.iter())
+                        .filter(|f| {
+                            let set = f.set.as_deref();
+                            let set = set.or_else(|| set_of.get(f.path.as_path()).copied());
+                            only.is_none_or(|w| set.is_none_or(|s| w.contains(s)))
+                        })
+                        .map(|f| &*f.path),
+                )
+                .chain(
+                    (cancelled.iter().map(PathBuf::as_path))
+                        .filter(|p| listed(&set_of.get(p).map(|k| k.to_string()))),
+                )
+                .chain(derive_own.iter().map(PathBuf::as_path))
+                // A helper whose fill has no job ends with the output it was to fill.
+                .chain(fill_owner.iter().map(|(h, ..)| h.as_path()))
                 .collect();
             let lost = pack::plan::end_lost_sources(&packed.failed_recipes, &faces, files, ended);
             skipped.extend(lost);
@@ -5589,15 +5614,6 @@ impl Engine {
                 .filter(|(h, ..)| !ended.contains(h.as_path()) && seen.insert(h.clone()))
                 .collect()
         };
-        // Note FV1: a failed file's set, from the final sets (joins and `[sets]` edits applied).
-        let set_of: BTreeMap<&Path, &str> = sets
-            .iter()
-            .flat_map(|s| {
-                s.members
-                    .iter()
-                    .map(move |&i| (files[i].path.as_path(), s.key.as_str()))
-            })
-            .collect();
         for f in &mut failed {
             f.set = f
                 .set
@@ -5853,6 +5869,11 @@ impl Engine {
                     .flat_map(|pk| pk.sources.iter().map(|s| s.path.as_path())),
             )
             .collect();
+        // A refused job's failure is the end of its first source, which another set's recipe may pack too.
+        let refused_inputs: BTreeSet<&Path> = (plan.scoped_jobs())
+            .filter(|j| matches!(j.status, JobStatus::Error { .. }))
+            .map(|j| j.input.as_path())
+            .collect();
         for job in plan.scoped_jobs() {
             let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
             // A raw map consumed by a recipe has no job of its own: its terminal event names the packed output. So
@@ -5877,7 +5898,9 @@ impl Engine {
                         .filter(|c| c.layout == crate::config::CubeLayout::Faces)
                         .flat_map(|c| c.sources.iter().map(|s| (&s.path, "cubed"))),
                 );
-            for (path, how) in consumed {
+            for (path, how) in consumed
+                .filter(|(p, how)| *how != "packed" || !refused_inputs.contains(p.as_path()))
+            {
                 rep.emit_job(
                     Some(&key(&job.output)),
                     set,

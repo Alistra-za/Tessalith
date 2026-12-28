@@ -2465,3 +2465,43 @@ fn a_hand_set_helper_in_a_numbered_set_fills_that_set() {
         .collect();
     assert_eq!(filled, ["textures/a/rock_01.dds"]);
 }
+
+/// An AO that both fills the diffuse's alpha and packs into a refused `_rmaos`: when the fill fails, it ends as the
+/// filled helper it is, and is not skipped a second way.
+#[test]
+fn a_dual_use_helper_of_a_failed_fill_ends_as_a_helper() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "fillboom.png");
+    for name in [
+        "fillboom_roughness.png",
+        "fillboom_metallic.png",
+        "fillboom_ao.png",
+    ] {
+        checker(d.path(), name, 0, 255);
+    }
+    toml(
+        d.path(),
+        "[files.\"textures/a/fillboom_ao\"]\nhelper.fills = [\"diffuse.a\", \"rmaos.b\"]\n",
+    );
+    // The fill step is named by the output (pass 1 by the input), so only it panics.
+    std::env::set_var("SDC_TEST_PANIC_ON_PLAN", "fillboom.dds@load");
+    let _hook = HookVar("SDC_TEST_PANIC_ON_PLAN");
+    let mut r = req(
+        d.path(),
+        Target::Cs,
+        &["file:**/fillboom.png.subtype=diffuse", "alpha.policy=blend"],
+    );
+    r.output_paths.insert(
+        engine::sets::OutputKey::Packed {
+            set: "textures/a/fillboom".into(),
+            suffix: "rmaos".into(),
+        },
+        "textures/a/fillboom.dds".into(),
+    );
+    let (p, plan_ev) = plan_of(r);
+    let (_, run_ev) = run(p);
+    let all: Vec<&EngineEvent> = plan_ev.iter().chain(&run_ev).collect();
+    let t = terminal(all.iter().copied(), "fillboom_ao.png");
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(filled_into(t[0], "/fillboom.dds"), "{t:?}");
+}
