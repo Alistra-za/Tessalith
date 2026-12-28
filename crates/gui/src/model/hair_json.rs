@@ -409,7 +409,8 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         root,
     };
     if !for_export {
-        pending.list(m, &shas);
+        let entries = records_seen(m, &pending);
+        pending.list(m, &shas, &entries, &|| false);
     }
     Some(pending)
 }
@@ -449,14 +450,20 @@ impl PendingHair {
     }
 
     /// Set `listed`: every row the finisher ([`Self::due`]) would write or fail, asked of the files as the run is to
-    /// leave them. Only a row whose answer can differ from `expected` reads the disk.
+    /// leave them. Only a row whose answer can differ from `expected` reads the disk. `stopped` is asked before each of
+    /// those; `false`: it said so, and nothing is listed.
     // shortcut: a foreign DDS the user let the run overwrite counts as kept; ask the approvals when its JSON is missed.
     // Such rows are hashed each second on the UI thread; keep the types with `records_seen` when Review stutters.
-    fn list(&mut self, m: &AppModel, shas: &BTreeMap<String, String>) {
-        let entries = records_seen(m, self);
+    pub(super) fn list(
+        &mut self,
+        m: &AppModel,
+        shas: &BTreeMap<String, String>,
+        entries: &BTreeMap<String, ManifestEntry>,
+        stopped: &dyn Fn() -> bool,
+    ) -> bool {
         let certain = |r: &HairRow| r.expected && !r.gone;
         let mut run = Alike::default();
-        if !self.rows.iter().all(certain) || !self.recorded_packed(&entries).is_empty() {
+        if !self.rows.iter().all(certain) || !self.recorded_packed(entries).is_empty() {
             #[cfg(feature = "test-hooks")]
             super::count_item_scans(m.items.len());
             let all = !m.leaves_sets_out();
@@ -473,7 +480,7 @@ impl PendingHair {
                 }
             }
         }
-        let mut read = self.reader(&entries);
+        let mut read = self.reader(entries);
         // The run writes a file that is new or Tessalith's; another one it keeps.
         let mut on_disk = |p: &Path| {
             let now = read(p)?;
@@ -485,7 +492,10 @@ impl PendingHair {
         let mut listed: Vec<PathBuf> = vec![];
         // By normal: the manifest can hold one file under two spellings.
         let mut at: Alike<usize> = Alike::default();
-        for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
+        for r in self.rows.iter().chain(&self.recorded_packed(entries)) {
+            if !certain(r) && stopped() {
+                return false;
+            }
             let recorded = record_for(shas, &r.json);
             if certain(r)
                 || !matches!(
@@ -505,6 +515,7 @@ impl PendingHair {
         drop(on_disk);
         drop(read);
         self.listed = listed;
+        true
     }
 
     /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review lists,
@@ -518,7 +529,7 @@ impl PendingHair {
         let recorded = self.recorded_packed(entries);
         let mut out = vec![];
         for r in self.rows.iter().chain(&recorded) {
-            if !r.expected {
+            if !r.expected && !self.listed.contains(&r.json) {
                 if stopped() {
                     return None;
                 }

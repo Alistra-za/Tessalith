@@ -160,11 +160,15 @@ fn json(
         look.guarded(d, &p)?;
     }
     look.go_on()?;
-    if let Some(p) = hair_json::prepare(m, true) {
+    if let Some(mut p) = hair_json::prepare(m, true) {
         refused.extend(foreseen.hair(&p));
         look.go_on()?;
         match p.records() {
             Ok(records) => {
+                let shas = history::normalized_records(&d.hair_shas());
+                if !p.list(m, &shas, &records, stopped) {
+                    return Err(Halt::Cancelled);
+                }
                 let files = p.foreseen(&records, stopped).ok_or(Halt::Cancelled)?;
                 look.files(FileKind::Hair, &d.hair_shas(), files)?;
                 *hair_records = records;

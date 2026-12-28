@@ -1668,7 +1668,6 @@ fn sigma_sets(d: &Path) -> Option<AppModel> {
     let folders = ["hair/\u{3c3}", "hair/\u{3c2}"];
     std::fs::create_dir_all(root.join(folders[0])).unwrap();
     if root.join(folders[1]).exists() {
-        eprintln!("skipped: this volume folds the two sigmas into one folder");
         return None;
     }
     let mut toml = String::new();
@@ -1689,6 +1688,7 @@ const SIGMA_N: [&str; 2] = [
 fn two_folders_the_fold_joins_each_get_a_json() {
     let d = tempfile::tempdir().unwrap();
     let Some(mut m) = sigma_sets(d.path()) else {
+        eprintln!("skipped: this volume folds the two sigmas into one folder");
         return;
     };
     assert_eq!(lines(&m).len(), 2);
@@ -1704,6 +1704,7 @@ fn a_scoped_export_leaves_the_fold_twin_alone() {
     for (end, mine, other) in [("\u{3c3}/x", 0, 1), ("\u{3c2}/x", 1, 0)] {
         let d = tempfile::tempdir().unwrap();
         let Some(mut m) = sigma_sets(d.path()) else {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
             return;
         };
         export(&mut m);
@@ -1718,20 +1719,30 @@ fn a_scoped_export_leaves_the_fold_twin_alone() {
     }
 }
 
-/// D135: a normal planned as model-space but blocked keeps its ordinary file, so a flow map added since is named.
-#[test]
-fn review_lists_the_json_of_a_blocked_msn_that_is_ordinary_on_disk() {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path().join("textures");
+/// An ordinary normal exported without a flow, then given one and planned as a blocked model-space normal.
+fn blocked_msn(dir: &Path) -> AppModel {
+    let root = dir.join("textures");
     textures(&root.join("hair"), "x", false);
-    let toml = entries("hair/", "x", false);
-    let mut m = open(d.path(), &root, &toml);
+    let mut m = open(dir, &root, &entries("hair/", "x", false));
     export(&mut m);
     check(&m, X_N, false, None);
     px(&root.join("hair/x_flow.png"), [255, 128, 0]);
     m.replan();
     idle_long(&mut m);
-    retype_and_block(&mut m, d.path(), "msn");
+    retype_and_block(&mut m, dir, "msn");
+    m
+}
+
+/// `blocked_msn`, saved: its texture root.
+pub(crate) fn blocked_msn_with_a_new_flow(dir: &Path) -> PathBuf {
+    crate::command_check::saved(blocked_msn(dir))
+}
+
+/// D135: a normal planned as model-space but blocked keeps its ordinary file, so a flow map added since is named.
+#[test]
+fn review_lists_the_json_of_a_blocked_msn_that_is_ordinary_on_disk() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = blocked_msn(d.path());
     let listed = lines(&m);
     export_as_listed(&mut m, d.path());
     check(&m, X_N, false, Some(&x_flow_map()));
@@ -1871,4 +1882,22 @@ fn a_stale_flag_without_a_record_is_told_once() {
         export(&mut m);
         assert!(!notes(&m).contains(STALE), "{}", notes(&m));
     }
+}
+
+/// D137: a JSON Tessalith has a record of is kept and listed as any edited one, without the note.
+#[test]
+fn a_recorded_json_that_says_true_gets_no_note() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("wigs"), "x", true);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+    export(&mut m);
+    let n = "textures/wigs/x_n.dds";
+    let edited = "{\n  \"normal_flow\": true,\n  \"mine\": 1\n}\n";
+    std::fs::write(out(&m, n).with_extension("json"), edited).unwrap();
+    remove_x(&mut m, &root.join("wigs"), &["x_flow.png"]);
+    export(&mut m);
+    check(&m, n, false, Some(edited));
+    assert_eq!(m.export.not_written.len(), 1, "{}", notes(&m));
+    assert!(!notes(&m).contains(STALE), "{}", notes(&m));
 }

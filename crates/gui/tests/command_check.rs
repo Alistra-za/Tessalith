@@ -2339,3 +2339,14 @@ fn the_owners_of_a_shared_xpmf_name_are_listed_once() {
     let (few, many) = (owner_lists_of(20), owner_lists_of(40));
     assert_eq!((few, many), (1, 1));
 }
+
+/// PX31: the inventory holds what Review lists, here a flow map added beside a blocked model-space normal, which only the
+/// run puts on disk.
+#[test]
+fn a_hair_json_the_run_gives_a_flow_map_is_looked_at() {
+    let d = tempfile::tempdir().unwrap();
+    let root = crate::hair_json::blocked_msn_with_a_new_flow(d.path());
+    let (seen, _) = look(d.path(), &root, Some(&d.path().join("export")));
+    let hair = seen.json.iter().filter(|f| f.kind == FileKind::Hair);
+    assert_eq!(hair.count(), 1, "{seen:#?}");
+}
