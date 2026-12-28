@@ -569,9 +569,7 @@ fn match_pill(
                 }),
                 Mode::Contains => known(ui, model, "any", || model.known_textures(None)),
             };
-            if let Some(p) =
-                path_picker::list(ui, ("json-pick", owner.salt(), mode.key()), &list, false)
-            {
+            if let Some(p) = path_picker::list(ui, ("json-pick", owner.salt(), mode.key()), &list) {
                 let (k, v) = picked(owner, mode, &p, derived);
                 acts.push(Act::Edit(owner.clone(), k, v));
                 ui.close();
@@ -604,7 +602,7 @@ fn nif_pill(ui: &mut egui::Ui, model: &AppModel, owner: &Owner, value: &str, act
         path_picker::menu(ui, "▾", |ui| {
             // The list's search reads `\` as `/`, so the rows keep `/`; the pick is stored with `\`.
             let dirs = model.known_mesh_dirs();
-            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), dirs, false) {
+            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), dirs) {
                 acts.push(Act::Edit(
                     owner.clone(),
                     "nif_filter".into(),

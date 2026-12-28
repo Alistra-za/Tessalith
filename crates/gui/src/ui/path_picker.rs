@@ -9,14 +9,13 @@ pub const LIMIT: usize = 200;
 /// The width of the filter box.
 pub const WIDTH: f32 = 360.0;
 
-/// A filter box over `paths`, the matches, and (with `typed`) a "Use" row for the text as typed. Returns the pick.
+/// A filter box over `paths` and the matches. Returns the pick.
 pub fn list(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     paths: &[String],
-    typed: bool,
 ) -> Option<String> {
-    list_at(ui, salt, paths, typed).0
+    list_at(ui, salt, paths).0
 }
 
 /// `list`, and the row the user is at: the one under the pointer or the one with the keyboard focus, whichever they
@@ -25,7 +24,6 @@ pub fn list_at<'a>(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
     paths: &'a [String],
-    typed: bool,
 ) -> (Option<String>, Option<(&'a str, egui::Response)>) {
     let id = egui::Id::unique(("path-picker", salt));
     let mut q = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
@@ -51,9 +49,6 @@ pub fn list_at<'a>(
         ));
     } else {
         ui.weak(format!("{} of {} paths", hits.len(), paths.len()));
-    }
-    if typed && !q.trim().is_empty() && ui.button(format!("Use “{}”", q.trim())).clicked() {
-        picked = Some(q.trim().to_string());
     }
     // Note FC12: a list that grows inside an open menu (All slots ticked over a short slot list) asks for its rows'
     // height; otherwise it keeps the menu's last, smaller height and rows below it are clipped and take no click.
