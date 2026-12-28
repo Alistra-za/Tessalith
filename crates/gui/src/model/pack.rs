@@ -199,6 +199,11 @@ impl PackModel {
         self.running() && self.cancel.load(Ordering::Relaxed)
     }
 
+    /// Stopping, with the window closing once it has ended.
+    pub(crate) fn stops_for_close(&self) -> bool {
+        self.stopping() && self.close_after
+    }
+
     /// Tests: the worker has returned, so its result (its last send) waits in the channel for the next poll.
     #[cfg(feature = "test-hooks")]
     pub fn result_queued(&self) -> bool {
