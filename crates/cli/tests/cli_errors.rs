@@ -599,7 +599,7 @@ fn also_cm(dir: &Path, width: u32) -> std::process::Command {
     c
 }
 
-/// A `[files]` key may name a file of one folder only, so the text waits for every plan. The events do not change.
+/// A `[files]` key may name a file of one folder only, so the text waits for every plan. The events are the PBR plan's.
 #[test]
 fn also_export_names_a_key_only_when_no_folder_has_it() {
     let d = tempfile::tempdir().unwrap();
@@ -717,7 +717,7 @@ fn also_export_knows_the_names_of_the_sets_it_leaves_out() {
     assert_eq!(unmatched_keys(&o), ["textures/pbr/a/zink_m"], "{e}");
 }
 
-/// The key of a packed output that could not be planned is right; the event says otherwise, and does not change.
+/// The key of a packed output that could not be planned is right, and neither the text nor the event calls it unmatched.
 #[test]
 fn the_text_does_not_call_the_key_of_a_failed_packed_output_unmatched() {
     let d = tempfile::tempdir().unwrap();
@@ -751,9 +751,9 @@ fn the_text_does_not_call_the_key_of_a_failed_packed_output_unmatched() {
     image::RgbImage::from_pixel(16, 8, image::Rgb([90, 90, 90]))
         .save(&rough)
         .unwrap();
-    check(&["gone.png"], 2);
+    check(&["gone.png"], 1);
     std::fs::write(&rough, b"x").unwrap();
-    check(&[], 2);
+    check(&[], 0);
 }
 
 /// Only the names the outputs of a left-out set would have had count: its diffuse and `_n` without `pbr`, and one `_m`

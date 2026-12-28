@@ -5275,7 +5275,7 @@ impl Engine {
             crate::bake::plan::plan_gloss_bakes_in(&bake_cx, all, &by_set);
         }
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
-        // DECISIONS N2: a [files] key that names nothing planned is reported once (it stays in the file).
+        // DECISIONS N2, Note PT8: a [files] key that names nothing planned is reported once (it stays in the file).
         // Batch-wide: a partial keeps the full plan's verdict (a value edit never changes which keys match).
         let mut keys: BTreeSet<&String> = BTreeSet::new();
         if scope.is_none() {
@@ -5286,9 +5286,7 @@ impl Engine {
             }));
         }
         let mut rels: Vec<String> = vec![];
-        // A derived `_m` under the name on disk of its albedo, which policy reads under the alias alone (`key_stem`):
-        // enough for the event, not for the list below.
-        let mut disk_names: Vec<String> = vec![];
+
         let derived_m =
             |j: &ResolvedJob| (j.derive.as_ref()).is_some_and(|d| d.kind.suffix() == Some("m"));
         // No key to check (the usual plan, and every partial one): no match forms are built.
@@ -5311,6 +5309,9 @@ impl Engine {
                 // stem (e.g. `rock01_rmaos`; a packed output's own name, Note HS2, whatever output path it has),
                 // compared with the extension-less key. A packed output's raw sources count too.
                 match crate::pack::plan::matched_stem(j) {
+                    // A derived `_m` under the name on disk of its albedo: policy reads it under the alias alone
+                    // (`key_stem`), which is added below.
+                    Some(_) if derived_m(j) => {}
                     Some(stem) => {
                         if let Some(r) = rel_of_path(crate::pack::plan::name_path(j)) {
                             let dir = r
@@ -5319,11 +5320,7 @@ impl Engine {
                             // The output's file name too, in the first source's extension (`virtual_input_as`).
                             let ext = Path::new(&r).extension().and_then(|e| e.to_str());
                             // `KeyForms` takes the extension off: the bare stem would lose what follows a dot in it.
-                            let names = match derived_m(j) {
-                                true => &mut disk_names,
-                                false => &mut rels,
-                            };
-                            names.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
+                            rels.push(format!("{dir}{stem}.{}", ext.unwrap_or("png")));
                         }
                     }
                     None => rels.extend(rel_of_path(&j.input)),
@@ -5365,25 +5362,11 @@ impl Engine {
                 })
                 .collect()
         };
-        let (matched, disk_names) = (forms(rels), forms(disk_names));
-        let mut unmatched_keys: Vec<String> = vec![];
-        for key in keys {
-            let low = key.to_lowercase();
-            if matched.contains(&low) {
-                continue;
-            }
-            unmatched_keys.push(key.clone());
-            if !disk_names.contains(&low) {
-                rep.emit(
-                    None,
-                    None,
-                    EventKind::Warning(
-                        Warning::new(Code::CfgFileUnmatched, unmatched_key(key))
-                            .with_data(serde_json::json!({ "key": key })),
-                    ),
-                );
-            }
-        }
+        let matched = forms(rels);
+        let mut unmatched_keys: Vec<String> = (keys.into_iter())
+            .filter(|key| !matched.contains(&key.to_lowercase()))
+            .cloned()
+            .collect();
         // Note PT: a set with a map that could not be read is not derived, and its shader may be another one: its outputs
         // have no name here, so nothing is said to match nothing.
         let unsure = cancel.is_cancelled() || (req.derive.is_some() && !failed.is_empty());
@@ -5417,6 +5400,16 @@ impl Engine {
                 })
                 .collect();
             unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
+        }
+        for key in &unmatched_keys {
+            rep.emit(
+                None,
+                None,
+                EventKind::Warning(
+                    Warning::new(Code::CfgFileUnmatched, unmatched_key(key))
+                        .with_data(serde_json::json!({ "key": key })),
+                ),
+            );
         }
         // Lines for stderr, never events, so the event stream stays as it is.
         let mut notices: Vec<String> = match &file_scopes.globs {

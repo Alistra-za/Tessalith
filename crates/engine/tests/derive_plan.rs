@@ -1297,6 +1297,33 @@ fn a_files_key_for_a_derived_m_applies_and_matches() {
     );
 }
 
+/// Note PT8: the event names the keys the text names, so the key of an `[inputs]`-renamed albedo's derived `_m` is in
+/// neither, and the name on disk, which policy does not read, is in both.
+#[test]
+fn a_renamed_albedos_derived_m_key_is_in_no_unmatched_event() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let rmaos = Some([128, 255, 255, 255]);
+    steel(&inputs, "textures/pbr/arm", rmaos, false);
+    let arm = inputs.join("textures/pbr/arm");
+    std::fs::rename(arm.join("steel.png"), arm.join("source.png")).unwrap();
+    let toml = "[inputs.\"textures/pbr/arm/source.png\"]\nas = \"textures/pbr/arm/steel.png\"\n\
+        [files.\"textures/pbr/arm/steel_m\"]\nalpha.threshold = 150\n\
+        [files.\"textures/pbr/arm/source_m\"]\nalpha.threshold = 150\n";
+    std::fs::write(inputs.join("sdc.toml"), toml).unwrap();
+    let (p, ev) = cs_then(DeriveMode::Cm, &inputs, d.path(), no_tweak);
+    let m = out_job(&p, "textures/arm/steel_m.dds").unwrap();
+    assert_eq!(m.profile.alpha.threshold, 150);
+    let in_events: Vec<&str> = (ev.iter())
+        .filter_map(|e| match &e.kind {
+            EventKind::Warning(w) if w.code == Code::CfgFileUnmatched => w.data["key"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(p.unmatched_keys, ["textures/pbr/arm/source_m"]);
+    assert_eq!(in_events, ["textures/pbr/arm/source_m"]);
+}
+
 /// Note PU: a derived complex `_m` that is switched on still has no normal to bake: its CM plan holds no `_n` job.
 #[test]
 fn a_derived_m_switched_on_has_no_bake() {
