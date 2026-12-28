@@ -4348,10 +4348,11 @@ impl Engine {
             // that does not keeps the default BC7 and only adds the block (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
+            let blue_read = req.blue_read_normals.contains(&old.input);
             let read_as_stored = read_elsewhere
+                || blue_read
                 || unpicked_sets.contains(&old.set_key)
-                || unpicked_inputs.contains(old.input.as_path())
-                || req.blue_read_normals.contains(&old.input);
+                || unpicked_inputs.contains(old.input.as_path());
             let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
                 && picks.get(&old.set_key).is_some_and(|p| {
                     let rebuilds = p.shader.rebuilds_bc5_normal_z();
@@ -4376,7 +4377,7 @@ impl Engine {
                 && !with_f
                 && !bc5_depends_on_picks
             {
-                if read_elsewhere || crate::policy::may_retype(&ctx, &old) {
+                if read_elsewhere || blue_read || crate::policy::may_retype(&ctx, &old) {
                     let facts = FileFacts {
                         input: f,
                         suffix: own_split.suffix.as_deref(),
@@ -4387,6 +4388,8 @@ impl Engine {
                     };
                     if read_elsewhere {
                         crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut old);
+                    } else if blue_read {
+                        crate::policy::block_bc5_read_as_stored(&ctx, &facts, &mut old);
                     }
                     crate::policy::judge_retype(&ctx, &facts, &mut old);
                 }
@@ -4417,6 +4420,8 @@ impl Engine {
                 job.keeps_blue = read_as_stored;
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
+                } else if blue_read {
+                    crate::policy::block_bc5_read_as_stored(&ctx, &facts, &mut job);
                 }
                 crate::policy::judge_retype(&ctx, &facts, &mut job);
                 job
