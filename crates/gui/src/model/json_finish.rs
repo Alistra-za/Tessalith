@@ -937,7 +937,7 @@ mod kept_note_tests {
     use std::path::Path;
 
     #[test]
-    fn only_a_changed_file_is_called_edited() {
+    fn a_gone_file_or_a_link_is_not_called_edited() {
         let said = |why| kept_note(Path::new("a.json"), &why);
         assert!(said(Why::Changed).contains("kept as edited outside Tessalith"));
         for why in [Why::ChangedSinceApproved, Why::Link] {

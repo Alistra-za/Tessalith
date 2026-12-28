@@ -1512,6 +1512,33 @@ mod tests {
         assert_eq!(merged(absent.clone()), absent);
     }
 
+    /// Note HF9: an Also folder's name is cut from the keys of its own phase alone, so a primary key that starts
+    /// with the same name keeps its row, which a Cancel before the file starts still needs.
+    #[test]
+    fn a_primary_discovery_is_never_cut_by_an_also_folder_name() {
+        let mut m = ExportModel {
+            outside_run: ["iron/x.dds".to_string()].into(),
+            also_prefixes: vec!["armor".into()],
+            ..Default::default()
+        };
+        for batch in ["first", "also"] {
+            m.on_event(EngineEvent {
+                schema: engine::events::EVENT_SCHEMA,
+                seq: 0,
+                ts: String::new(),
+                batch: batch.into(),
+                job: Some("armor/iron/x.dds".into()),
+                set: None,
+                path: Some("in/x.png".into()),
+                kind: EventKind::FileDiscovered {
+                    output: "out/x.dds".into(),
+                },
+            });
+        }
+        let rows: Vec<_> = m.rows.iter().map(|r| r.also).collect();
+        assert_eq!(rows, [false], "the later phase's x is outside the run");
+    }
+
     /// Note HF9 (review round 1, Minor 2): only queued rows of textures outside the run go; a queued row of one in
     /// the run stays to end as "not run".
     #[test]
