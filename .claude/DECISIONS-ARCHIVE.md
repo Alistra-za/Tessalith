@@ -2724,6 +2724,7 @@ ARCHIVED (wording before the edit; superseded in part by Note RH, 2026-12-25)
 ARCHIVED (wording before the edit; superseded in part by Note RQ, 2026-12-26)
 - **JY14 Folder picker starts (3c-149, 150).** The Export folder worker takes the first existing directory among the chosen project destination, the last accepted export pick (`gui.toml`'s `last_export_folder`) and the project root or most recent project's parent. Dispatch passes unchecked candidates. A current accepted pick wins even if equal to this instance's baseline, preserving unrelated concurrent settings edits. Cancelled, stale, refused and programmatic choices leave last-pick memory alone. Also location, Target mod and Save report start at the project or recent parent. Save report retains its filename and filters. Open folder keeps FI10. The app-wide destination still serves GH8. Test `export_folder::the_export_picker_starts_in_the_last_export_folder_then_the_project`.
 
+
 ## Note JT — Checks for rules that were prose only (main team, 2026-11-18)
 
 ARCHIVED (superseded by Note LH, 2026-11-22)
@@ -3354,6 +3355,7 @@ ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **IO4 After an Empty recovery is discarded, the same load looks at the next older one.** The migration can make a newest sets recovery equal to the loaded document; it is discarded alone (FS-C105) and discovery then looks at the next older candidate under the same rules in that load, and stops at the first edit to offer, so a Save in that session does not delete that edit unseen. A candidate that could not be removed is skipped for the load, and a held document's age exemption covers only the recovery its banner named (NP2). A newest recovery equal to disk with no retired key takes the same loop. A load that could not read a recovery keeps Save from cleaning that document's recoveries (NP1).
+
 
 ## Note NH - BC3 with alpha removed is stored as BC1 (owner, 2026-12-02)
 
@@ -4361,6 +4363,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OE, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note SH, 2026-12-26)
 - **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window (test `app_shell::keeping_the_window_brings_back_the_form_the_question_covered`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
+
+ARCHIVED (wording before the edit; superseded in part by Note SY, 2026-12-27)
+- **RN3 Closing the window asks before it drops a preset draft.** A new or duplicated preset that was never saved, or an edited one, raises `PresetUnsaved`: **Close without saving** or **Keep open**, which Enter and Esc press. It comes after the export, Pack, project and NIF questions. **Close without saving** drops nothing: it lets the next close check pass for that draft as it is then, and the yes is void when another question holds that close or the draft changed, so a draft is never lost for a window that stays. A Rename or Pack form that a close question covers comes back when the answer keeps the window, and also after a **Save** there that can't write, once no question about it is left; a reload of the documents drops the Rename, and another folder both (tests `app_shell::{keeping_the_window_brings_back_the_form_the_question_covered, a_failed_save_at_close_gives_the_covered_form_back, a_covered_form_does_not_follow_into_another_folder}`). A lost graphics device or a crash still drops the draft without a question. (agent ruling) Tests `app_shell::a_close_with_an_unsaved_preset_asks_first`, `app_shell::a_preset_yes_never_drops_a_draft_for_a_window_that_stays`, `nif_edit::the_preset_question_comes_after_the_nif_question`.
 
 ## Note RS - Hand-written text in sdc-project.toml (main team, 2026-12-26)
 
