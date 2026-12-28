@@ -273,6 +273,32 @@ fn a_blocked_subsurface_tick_is_greyed_while_off_and_can_be_unticked_while_on() 
     }
 }
 
+/// Note TA6: a Foliage set excludes what a Standard one does.
+#[test]
+fn either_subsurface_type_greys_hair_and_multilayer() {
+    for key in ["subsurface", "subsurface_foliage"] {
+        for label in ["Hair", "Multilayer (coat)"] {
+            let d = tempfile::tempdir().unwrap();
+            let mut h = panel(model(d.path(), &[(key, json!(true))]));
+            let tick = h.get_by_role_and_label(Role::CheckBox, label);
+            assert!(tick.accesskit_node().is_disabled(), "{key}: {label}");
+            tick.hover();
+            h.run();
+            h.get_by_label("off: subsurface is on");
+        }
+    }
+    // A feature that is on can still be unticked beside a Foliage.
+    for (by, label) in [("hair", "Hair"), ("multilayer", "Multilayer (coat)")] {
+        let d = tempfile::tempdir().unwrap();
+        let h = panel(model(
+            d.path(),
+            &[(by, json!(true)), ("subsurface_foliage", json!(true))],
+        ));
+        let tick = h.get_by_role_and_label(Role::CheckBox, label);
+        assert!(!tick.accesskit_node().is_disabled(), "{label}");
+    }
+}
+
 #[test]
 fn a_subsurface_conflict_is_ticked_and_either_type_solves_it() {
     let both = [
