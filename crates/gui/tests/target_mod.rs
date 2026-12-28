@@ -1572,8 +1572,8 @@ fn no_texture_set_uses_this_is_info() {
     assert!(c.iter().all(|c| *c != sdc_gui::ui::status::AMBER), "{c:?}");
 }
 
-/// A scan running, cancelled or failed leaves every origin disabled: an empty answer then says nothing about the
-/// meshes or texture sets that use a diffuse.
+/// A scan running, cancelled or failed leaves every origin disabled, so no mesh is listed; one that failed late has
+/// emptied the record winners too. An empty answer then says nothing about what uses a diffuse.
 #[test]
 fn an_unsettled_scan_does_not_say_nothing_uses_the_diffuse() {
     use sdc_gui::model::cs_pbr::{statics_text, NO_TXST_USES};

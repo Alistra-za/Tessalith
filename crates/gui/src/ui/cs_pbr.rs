@@ -527,6 +527,7 @@ fn edids(
     let suggestions: Vec<(String, String)> = match kind {
         Kind::Txst => match frame.key.map(|k| m.scan_facts(k)) {
             Some(Ok(f)) => {
+                // A scan that fails late empties the record winners (`Store::unload_plugins`).
                 if f.txst_edids.is_empty() && !m.scan_store_unsettled {
                     ui.weak(NO_TXST_USES);
                 }
