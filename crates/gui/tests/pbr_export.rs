@@ -1686,3 +1686,36 @@ fn a_borrowed_copy_replaces_the_sets_own_earlier_file() {
     assert!(copy != own, "{:?}", m.export.notes);
     assert!(copy == std::fs::read(out(&m, "u_n.dds")).unwrap());
 }
+
+/// The same, but the file was edited outside Tessalith since: the copy leaves it.
+#[test]
+fn a_borrowed_copy_keeps_an_own_file_that_was_edited() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let g = d.path().join("textures/g");
+    for (set, tint) in [("a", 40), ("u", 90)] {
+        colour(&g.join(format!("{set}.png")), tint);
+        colour(&g.join(format!("{set}_n.png")), tint + 100);
+    }
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.set_target(engine::config::Target::Vanilla);
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    let at = m.output_root().join("textures/g/a_n.dds");
+    assert!(at.is_file(), "premise: exported");
+    std::fs::write(&at, b"edited").unwrap();
+    let set = "g/a".to_string();
+    match m.drop_choice("g/u_n.png", &set, DropChoice::Share) {
+        DropOutcome::AskReplace { kind, existing } => m
+            .drop_replace("g/u_n.png", &set, DropChoice::Share, kind, &existing)
+            .unwrap(),
+        other => panic!("{other:?}"),
+    }
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    assert_eq!(std::fs::read(&at).unwrap(), b"edited");
+    let kept = |n: &String| n.contains("a_n.dds kept as edited outside Tessalith");
+    assert!(m.export.notes.iter().any(kept), "{:?}", m.export.notes);
+}
