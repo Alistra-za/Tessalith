@@ -794,6 +794,22 @@ fn export_without_review_is_saved_at_once_beside_the_listing_alone() {
     assert!(saved.contains("export_without_review = true"), "{saved}");
 }
 
+/// SY4: the pick saves the listing alone, and with it the retired keys the load dropped (IO1).
+#[test]
+fn export_without_review_saves_the_dropped_keys_with_the_listing() {
+    let d = tempfile::tempdir().unwrap();
+    wall(d.path());
+    let file = d.path().join("textures/sdc-project.toml");
+    std::fs::write(&file, "[[sets]]\nid = 'test/wall'\nlock_cubemap = true\n").unwrap();
+    let mut m = opened_without_export(d.path());
+    assert!(m.is_dirty() && !m.unsaved(), "premise: the listing alone");
+    m.set_export_without_review(true);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains("export_without_review = true"), "{saved}");
+    assert!(saved.contains("auto_normal"), "{saved}");
+    assert!(!saved.contains("lock_cubemap"), "{saved}");
+}
+
 /// An edit of the user's in `sdc-project.toml` still waits for **Save**.
 #[test]
 fn export_without_review_waits_beside_an_unsaved_edit() {
