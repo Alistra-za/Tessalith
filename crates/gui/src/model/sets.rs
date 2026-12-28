@@ -4420,92 +4420,29 @@ impl AppModel {
     }
 
     /// `own_slot_numbers` after a failed plan: `line_wait` lets a Clear through then, and the sets of the last plan can be
-    /// older than the documents.
+    /// older than the documents. The files of that plan are grouped again, as the documents now name and place them.
     // shortcut: a file whose type changed since that plan counts with its old slot; upgrade if a plan that fails after a
     // type change turns up.
     fn owns_by_documents(&self, v: &SetView, n: u8) -> bool {
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return false;
+        let Ok(now) = self.regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[]) else {
+            return self.own_slot_numbers(v).contains(&n);
         };
-        let (now, entries) = (membership_edits(Some(doc)), doc.entries());
-        // The edit that decides a file's set is the last one that names it.
-        let said = |edits: &[SetEdit], k: &str| {
-            let names = |e: &&SetEdit| match e {
-                SetEdit::Move { file, .. } | SetEdit::Remove { file } | SetEdit::NoSet { file } => {
-                    path_key_matches(file, k)
-                }
-                _ => false,
-            };
-            edits.iter().rfind(names).cloned()
-        };
-        let entry = entry_of(&entries, &v.id);
-        let own_name = entry.and_then(|e| e.renamed_from.as_ref()).unwrap_or(&v.id);
-        // The names the files are read as now. An `[inputs]` edit moves a file to another set with no membership edit.
-        let named = DefaultOutputs::new(self);
-        let read = |i: &TextureItem| {
-            let file = named.as_ref().and_then(|d| d.files.get(&i.key));
-            file.map_or_else(
-                || i.key.clone(),
-                |f| f.rel.to_string_lossy().replace('\\', "/"),
-            )
-        };
-        let automatic = |i: &TextureItem| {
-            let read = read(i);
-            let bare = super::input_name::no_ext(&read);
-            let stem = bare.rsplit('/').next().unwrap_or(bare);
-            let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
-            same_id(&bare[..bare.len() - tail.len()], own_name)
-        };
-        // Two names can differ in the mod folder in front of `textures` alone (BQ8), which a game path does not show.
-        let mod_folder = |p: &Path| {
-            let mut parts: Vec<String> = p
-                .components()
-                .map(|c| super::rename::lower(&c.as_os_str().to_string_lossy()))
-                .collect();
-            let n = parts.iter().position(|c| c == "textures").unwrap_or(0);
-            parts.truncate(n);
-            parts
-        };
-        // The whole game path of the name now, against the landed one: a shorter name can end a longer one.
-        let same_name = |i: &TextureItem| {
-            let Some((d, job)) = named.as_ref().zip(i.job.as_ref()) else {
-                return true;
-            };
-            let Some(f) = d.files.get(&i.key) else {
-                return true;
-            };
-            // The landed name's folders are those of the output the plan gave it.
-            let landed = job.output.strip_prefix(d.out_root);
-            if landed.is_ok_and(|o| mod_folder(o) != mod_folder(&f.rel)) {
-                return false;
-            }
-            let unaliased = f.game_path.is_empty();
-            let at = unaliased.then(|| engine::discover::game_path(&f.path, &f.rel));
-            let at = at.as_deref().unwrap_or(&f.game_path);
-            super::rename::lower(at) == super::rename::lower(&job.game_path)
-        };
-        let in_set = |i: &TextureItem| {
-            let said_now = said(&now, &i.key);
-            let as_landed = said_now == said(&self.landed_membership, &i.key)
-                && (said_now.is_some() || same_name(i));
-            match said_now {
-                _ if as_landed => v.members.contains(&i.key),
-                Some(SetEdit::Move { to, .. }) => same_id(&to, &v.id),
-                Some(_) => false,
-                None => automatic(i),
-            }
-        };
+        let set = now.sets.iter().find(|(id, _)| same_id(id, &v.id));
+        let grouped: HashSet<&str> = set
+            .into_iter()
+            .flat_map(|(_, s)| s.members.iter().map(|&i| now.files[i].as_str()))
+            .collect();
         (self.items.iter())
             .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
             .any(|i| {
-                if i.kind == ItemKind::Packed {
+                // A packed output and a kept DDS are in no grouping.
+                if matches!(i.kind, ItemKind::Packed | ItemKind::Dds) {
                     v.members.contains(&i.key)
                 } else {
-                    in_set(i)
+                    grouped.contains(i.key.as_str())
                 }
             })
     }
-
     /// The set that set `id`'s own share line for slot `n` names.
     fn borrow_line(&self, id: &str, n: u8) -> Option<String> {
         entry_of(&self.sets_doc.as_ref()?.entries(), id)?

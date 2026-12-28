@@ -6991,3 +6991,71 @@ fn a_refused_set_edit_says_why_the_sets_file_is_read_only() {
     assert!(why.starts_with("sdc-project.toml is read-only: "), "{why}");
     assert!(why.contains("[[sets]]"), "{why}");
 }
+
+/// Note JN4: `textures` at the project root and no `textures` folder at all, which share a game path: **Clear input
+/// alias** takes the normal out of rock01, so a Clear after a failed plan passes leaf on.
+#[test]
+fn a_clear_after_a_failed_plan_sees_a_cleared_alias_outside_every_textures_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let file = "a/rock01_n.png";
+    let files = [
+        "textures/a/leaf.png",
+        "textures/a/rock01.png",
+        file,
+        "textures/a/rock02.png",
+        "textures/a/rock02_n.png",
+    ];
+    let toml = format!("[inputs.\"{file}\"]\nas = \"textures/{file}\"\n");
+    let m = textures_fixture(d.path(), &files, &toml);
+    clear_alias_then_borrow(m, file, "textures/a/rock02");
+}
+
+/// The same the other way, where the landed output stood under `textures/pbr`: the file comes back to rock01.
+#[test]
+fn a_clear_after_a_failed_plan_sees_a_cleared_alias_bring_the_file_back() {
+    let d = tempfile::tempdir().unwrap();
+    let file = "textures/a/rock01_n.png";
+    let files = [
+        "textures/a/leaf.png",
+        "textures/a/rock01.png",
+        file,
+        "textures/a/rock02.png",
+        "textures/a/rock02_n.png",
+        "mod/textures/a/rock01.png",
+    ];
+    let toml = format!("[inputs.\"{file}\"]\nas = \"mod/{file}\"\n");
+    let mut m = textures_fixture(d.path(), &files, &toml);
+    m.set_shader("mod/textures/a/rock01", Some(engine::shader::Shader::Pbr));
+    idle(&mut m);
+    clear_alias_then_borrow(m, file, "textures/a/rock01");
+}
+
+/// The chain leaf → rock01 → rock02 on the normal; the alias of `file` is cleared, that plan fails, and rock01's line
+/// is cleared: leaf borrows from `lender`, also once a plan lands.
+fn clear_alias_then_borrow(mut m: sdc_gui::model::AppModel, file: &str, lender: &str) {
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("textures/a/leaf", 2, Some("textures/a/rock01"));
+        s.set_borrow("textures/a/rock01", 2, Some("textures/a/rock02"));
+    });
+    idle(&mut m);
+    m.hold_plan_results = true;
+    assert!(
+        m.clear_input_alias(&[file.to_string()]),
+        "{}",
+        m.status_line
+    );
+    fail_the_plan(&mut m);
+    m.set_slot_command("textures/a/rock01", 2, SlotCommand::Clear)
+        .unwrap();
+    let leaf = borrow_of(&m, "textures/a/leaf", 2);
+    assert_eq!(leaf.as_deref(), Some(lender));
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    let views = set_views(&m);
+    let lent = view(&views, "textures/a/leaf").slots.get(&SlotKind::Normal);
+    assert!(
+        matches!(lent, Some(SlotFill::Borrowed { from, .. }) if from == lender),
+        "{lent:?}"
+    );
+}
