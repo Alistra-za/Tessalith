@@ -874,3 +874,40 @@ fn files_of_an_old_layout_are_listed() {
     look_again(&mut h);
     assert_eq!(rows(&h), want);
 }
+
+/// Each Also folder has its own manifest, and the plan knows the paths of the PBR folder alone. One of them is named
+/// `textures`, the case of Note SK5.
+#[test]
+fn files_of_an_old_layout_in_also_folders_are_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod/textures/armor");
+    colour(&root.join("teeth.png"), 40);
+    image::ImageBuffer::from_pixel(64, 64, image::Rgb([128u8, 128, 255]))
+        .save(root.join("teeth_n.png"))
+        .unwrap();
+    let out = d.path().join("out");
+    let mut m = opened_as_the_app(root, out.clone());
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    m.set_also_settings(|c| c.names.vanilla = Some("textures".into()));
+    let run = |m: &mut AppModel| {
+        idle_long(m);
+        export_through(m);
+        idle_long(m);
+    };
+    run(&mut m);
+    let folders = ["armor PBR", "textures"].map(|f| out.join(f));
+    for folder in &folders {
+        let at = folder.join("textures/armor");
+        for e in std::fs::read_dir(&at).unwrap() {
+            let e = e.unwrap();
+            std::fs::rename(e.path(), folder.join(e.file_name())).unwrap();
+        }
+    }
+    run(&mut m);
+    let h = open(m);
+    let shown = rows(&h);
+    for f in ["armor PBR", "textures"] {
+        let want = format!("{f}/teeth_n.dds: now {f}/textures/armor/teeth_n.dds");
+        assert!(shown.contains(&want), "{shown:?}");
+    }
+}

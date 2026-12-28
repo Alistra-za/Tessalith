@@ -11,8 +11,9 @@ use engine::manifest::Manifest;
 use engine::publish::{observe, path_key, Observation};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 /// One row, its texts built once.
@@ -98,10 +99,13 @@ impl Export {
     }
 }
 
-/// The hash of a file by its size and date, so that a look reads an old file once.
-type Hashes = HashMap<PathBuf, (u64, Option<SystemTime>, String)>;
+/// The hash of a file by its size and date, so that a look reads an old file once. Looks share it, so one that a newer
+/// look replaced has not hashed for nothing.
+type Hashes = Arc<Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, String)>>>;
 
-type Answer = (Arc<Copies>, Vec<OldRow>, Hashes);
+/// The bool: whether a later look can find an old file, which takes a copy or two records of one source and type in one
+/// folder.
+type Answer = (Arc<Copies>, Vec<OldRow>, bool);
 
 #[derive(Default)]
 pub struct OldNames {
@@ -112,6 +116,8 @@ pub struct OldNames {
     /// an export of these folders ended, and only then is there anything to list.
     exported: Arc<HashSet<String>>,
     hashes: Hashes,
+    /// Counts the looks: an older one stops.
+    turn: Arc<AtomicU64>,
     place: Place,
     /// `planned` of the plan that shows.
     pub(super) planned: Arc<HashSet<String>>,
@@ -174,6 +180,8 @@ fn game_tail(path: &str) -> String {
     path[at..].to_string()
 }
 
+// shortcut: meshes, plugins, the project folder and `\u` escapes are not read, and a PGPatcher `texture` stem names no
+// file here; ask for those if a file in use is ever listed.
 /// Every quoted text of the JSON files below `folders`, as `game_tail`. The text is cut at its quotes, not parsed: a
 /// file that isn't valid JSON still names what it names.
 fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
@@ -230,11 +238,15 @@ struct Look {
     /// The paths typed into slots, as `game_tail`.
     slots: HashSet<String>,
     hashes: Hashes,
+    /// OldNames::turn, and its value for this look.
+    turn: (Arc<AtomicU64>, u64),
 }
 
 impl Look {
     /// The files the manifests of the output folders say Tessalith wrote, by `path_key`. A record can name any path
     /// (Note PX24), so only one below its folder counts.
+    // shortcut: every look parses the manifests, stats each file in use and walks the JSON files again; keep them by
+    // stamp if a large project's looks are ever slow.
     fn records(&self) -> BTreeMap<String, Record> {
         let mut records = BTreeMap::new();
         for (folder, top) in self.folders.iter().enumerate() {
@@ -315,6 +327,12 @@ impl Look {
             e.join(Arc::make_mut(&mut copies));
         }
         let records = self.records();
+        let mut of = HashSet::new();
+        let hope = !copies.is_empty()
+            || !(records.values()).all(|r| {
+                r.subtype
+                    .is_none_or(|s| of.insert((r.folder, r.source.as_str(), s)))
+            });
         let old = self.old_files(&copies, &records);
         let mut named = std::mem::take(&mut self.slots);
         if !old.is_empty() {
@@ -326,9 +344,11 @@ impl Look {
             let below = p.strip_prefix(&self.export).unwrap_or(p);
             below.display().to_string().replace('\\', "/")
         };
-        let mut hashes = std::mem::take(&mut self.hashes);
         let mut rows = vec![];
         for (key, (old, new)) in old {
+            if self.turn.0.load(Ordering::Relaxed) != self.turn.1 {
+                break;
+            }
             let record = &records[key];
             let below = old
                 .strip_prefix(&self.folders[record.folder])
@@ -344,14 +364,16 @@ impl Look {
                 continue;
             };
             let stamp = (disk.len(), disk.modified().ok());
-            let sha = match hashes.get(old) {
-                Some((len, date, sha)) if (*len, *date) == stamp => sha.clone(),
+            let kept = self.hashes.lock().unwrap().get(old).cloned();
+            let sha = match kept {
+                Some((len, date, sha)) if (len, date) == stamp => sha,
                 _ => match observe(old) {
                     Observation::Present { sha256 } => sha256,
                     _ => continue,
                 },
             };
-            hashes.insert(old.to_path_buf(), (stamp.0, stamp.1, sha.clone()));
+            let entry = (stamp.0, stamp.1, sha.clone());
+            self.hashes.lock().unwrap().insert(old.to_path_buf(), entry);
             if sha != record.sha256 {
                 continue;
             }
@@ -382,7 +404,7 @@ impl Look {
                 now: now.join(" · "),
             });
         }
-        (copies, rows, hashes)
+        (copies, rows, hope)
     }
 }
 
@@ -464,9 +486,13 @@ impl AppModel {
         let x = &mut self.old_names;
         match x.look.as_ref().map(Receiver::try_recv) {
             None | Some(Err(TryRecvError::Empty)) => return false,
-            Some(Ok((copies, rows, hashes))) => {
+            Some(Ok((copies, rows, hope))) => {
                 x.exports.clear();
-                (x.copies, x.rows, x.hashes) = (copies, rows, hashes);
+                (x.copies, x.rows) = (copies, rows);
+                // Or every change of the project, and every folder answer after an ordinary export, would look again.
+                if !hope {
+                    x.exported = Default::default();
+                }
             }
             Some(Err(TryRecvError::Disconnected)) => x.rows.clear(),
         }
@@ -534,6 +560,7 @@ impl AppModel {
                 prefixes,
                 slots,
                 hashes: x.hashes.clone(),
+                turn: (x.turn.clone(), x.turn.fetch_add(1, Ordering::Relaxed) + 1),
             };
             let (tx, rx) = channel();
             std::thread::spawn(move || tx.send(look.answer(recorded)));
