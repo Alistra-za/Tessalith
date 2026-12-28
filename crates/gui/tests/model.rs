@@ -587,8 +587,8 @@ fn a_set_view_carries_its_recipes() {
     assert_eq!(v.recipes.len(), set.recipes.len());
 }
 
-/// Note ST1: the return to the window looks at the sources on a thread. A look that has not come back starts no second
-/// one, and an answer from before a plan is dropped.
+/// Note ST1: the return to the window looks at the sources on a thread, and an answer from before a plan marks
+/// nothing.
 #[test]
 fn a_look_at_the_sources_from_before_a_plan_marks_nothing() {
     use std::sync::{mpsc::channel, Mutex};
@@ -608,14 +608,13 @@ fn a_look_at_the_sources_from_before_a_plan_marks_nothing() {
     let ctx = eframe::egui::Context::default();
     m.check_sources_on_focus(&ctx);
     was_read.recv().unwrap();
-    m.check_sources_on_focus(&ctx);
-    assert_eq!(m.source_looks.looks, 1, "one look is out");
     let mut bytes = std::fs::read(&source).unwrap();
     bytes.push(0);
     std::fs::write(&source, bytes).unwrap();
     m.replan();
     idle(&mut m);
-    drop(release);
+    // One answer only: the look that follows stays held, so its fresh one can't hide a mark from the old one.
+    release.send(()).unwrap();
     m.source_looks.settle();
     m.poll();
     assert_eq!(
@@ -649,10 +648,58 @@ fn a_second_return_to_the_window_sees_what_changed_after_the_first_read_it() {
     bytes.push(0);
     std::fs::write(&source, bytes).unwrap();
     m.check_sources_on_focus(&ctx);
+    assert_eq!(m.source_looks.looks, 1, "one look is out");
     drop(release);
     m.source_looks.settle();
     m.poll();
     m.source_looks.settle();
     m.poll();
+    assert_eq!(m.changed_on_disk_count(), 1);
+}
+
+/// Note ST1: a plan that lands while the second return's look is out can have read a file before the change that look
+/// saw, so the look is asked once more.
+#[test]
+fn a_plan_landing_under_a_repeated_look_does_not_swallow_the_return() {
+    use std::sync::{mpsc::channel, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let source = m.item("g/a.png").unwrap().input.clone();
+    let (read, was_read) = channel::<()>();
+    let (release, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let edited = source.clone();
+    m.source_looks.set_look(move |p| {
+        if p == edited {
+            let _ = read.send(());
+            let _ = held.lock().unwrap().recv();
+        }
+    });
+    let ctx = eframe::egui::Context::default();
+    m.check_sources_on_focus(&ctx);
+    was_read.recv().unwrap();
+    m.hold_plan_results = true;
+    m.replan();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !m.holds_plan() {
+        assert!(std::time::Instant::now() < end, "no plan result");
+        m.poll();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes.push(0);
+    std::fs::write(&source, bytes).unwrap();
+    m.check_sources_on_focus(&ctx);
+    release.send(()).unwrap();
+    m.source_looks.settle();
+    m.poll();
+    was_read.recv().unwrap();
+    m.release_held();
+    idle(&mut m);
+    drop(release);
+    for _ in 0..2 {
+        m.source_looks.settle();
+        m.poll();
+    }
     assert_eq!(m.changed_on_disk_count(), 1);
 }

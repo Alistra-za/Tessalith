@@ -234,6 +234,7 @@ struct Sources {
     /// The plan whose files were looked at: `(generation, applied_seq)`.
     plan: (u64, u64),
     stamps: HashMap<PathBuf, Option<SourceStamp>>,
+    ctx: egui::Context,
 }
 
 /// The looks at the source files on a return to the window.
@@ -344,6 +345,7 @@ impl AppModel {
                     root: folder,
                     plan,
                     stamps,
+                    ctx: ctx.clone(),
                 });
                 ctx.request_repaint();
             });
@@ -375,18 +377,20 @@ impl AppModel {
         true
     }
 
-    /// Takes the answers in. One for another folder, or from before a plan, is dropped: that plan read the files anew.
+    /// Takes the answers in. One for another folder is dropped. One from before a plan marks nothing and is asked
+    /// again: that plan can have read a file before the change the look saw.
     pub(super) fn sources_landed(&mut self) {
         while let Ok(a) = self.source_looks.rx.try_recv() {
             let again = self.source_looks.out.remove(&a.root).flatten();
             if self.root.as_ref() != Some(&a.root) {
                 continue;
             }
-            if a.plan == (self.generation, self.applied_seq) {
+            let fits = a.plan == (self.generation, self.applied_seq);
+            if fits {
                 self.flag_changed(|p| a.stamps.get(p).copied());
             }
             // The files can have changed after this look read them.
-            if let Some(ctx) = again {
+            if let Some(ctx) = again.or_else(|| (!fits).then_some(a.ctx)) {
                 self.look_at_sources(&ctx);
             }
         }
