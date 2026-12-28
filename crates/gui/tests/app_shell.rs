@@ -6305,3 +6305,135 @@ fn the_save_question_says_that_dont_save_closes_an_open_rename() {
     h.run_steps(2);
     h.get_by_label("Don't save also closes the open Rename dialog without applying it.");
 }
+
+/// A dialog with typed text that the export question covers is there again when the export ends under the question,
+/// and after **Stop the export and close** when a later question keeps the window.
+#[test]
+fn a_covered_form_outlives_the_export_that_the_close_waits_for() {
+    use engine::api::{BatchSummary, CancelToken};
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    app_data();
+    for stop in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        support::decide_all(&mut m);
+        m.save().unwrap();
+        m.presets_model()
+            .new_preset(engine::config::Target::Vanilla);
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        let m = &mut h.state_mut().model;
+        m.export.running = Some(CancelToken::default());
+        m.dialog = Some(Dialog::Rename(RenameDialog {
+            mode: RenameMode::Inputs,
+            keys: vec!["landscape/leaf.png".into()],
+            typed: [("landscape/leaf.png".into(), "landscape/oak.png".into())].into(),
+            ..RenameDialog::default()
+        }));
+        h.run_steps(3);
+        let typed = h.state().model.dialog.clone();
+        assert_eq!(cancels(&close_pass(&mut h, false)), 1, "held");
+        h.run_steps(2);
+        if stop {
+            h.get_by_label("Stop the export and close").click();
+            h.run_steps(4);
+        }
+        h.state_mut()
+            .model
+            .queue_export_done(Ok(BatchSummary::default()));
+        h.run_steps(if stop { 1 } else { 4 });
+        if stop {
+            // The frame after the export's end is the close the user asked for, at its next question.
+            assert_eq!(
+                cancels(&close_pass(&mut h, false)),
+                1,
+                "the preset holds it"
+            );
+            h.run_steps(2);
+            h.get_by_label("Keep open").click();
+            h.run_steps(4);
+        }
+        assert_eq!(h.state().model.dialog, typed, "stop {stop}");
+    }
+}
+
+/// What was typed or ticked is there after **Keep open**, also after **Don't save** and a later question; a form
+/// about the dropped documents is gone.
+#[test]
+fn typed_values_outlive_dont_save_and_a_later_keep_open() {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::set_json_copy::{JsonGroup, JsonRow};
+    use sdc_gui::model::Dialog;
+    app_data();
+    let row = |key: &str| JsonRow {
+        group: JsonGroup::Pgp,
+        key: key.into(),
+        label: key.into(),
+        value: serde_json::json!(0.5),
+    };
+    let ticks = Dialog::CopySetJson {
+        source: "landscape/rock01".into(),
+        paste: false,
+        to: vec!["landscape/leaf".into()],
+        rows: vec![
+            (row("specular_level"), false),
+            (row("roughness_scale"), true),
+        ],
+    };
+    let rename = Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: vec!["landscape/leaf.png".into()],
+        typed: [("landscape/leaf.png".into(), "landscape/oak.png".into())].into(),
+        ..RenameDialog::default()
+    });
+    for (form, edited, kept) in [
+        (&ticks, false, true),
+        (&Dialog::MakeMarker, true, true),
+        (&rename, true, false),
+        (&ticks, true, false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        support::decide_all(&mut m);
+        m.save().unwrap();
+        if edited {
+            m.set_field("landscape/leaf.png", "format", serde_json::json!("rgba8"));
+            support::idle(&mut m);
+        }
+        let on_disk = std::fs::read_to_string(m.root.clone().unwrap().join("sdc.toml")).unwrap();
+        m.presets_model()
+            .new_preset(engine::config::Target::Vanilla);
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        if *form == Dialog::MakeMarker {
+            h.state_mut().model.open_marker_dialog();
+            h.state_mut().model.marker.rgb = [11, 22, 33];
+            h.state_mut().model.marker.roughness = Some(0.25);
+        }
+        h.state_mut().model.dialog = Some(form.clone());
+        h.run_steps(3);
+        let before = h.state().model.dialog.clone();
+        if edited {
+            close_without_saving(&mut h, false);
+        }
+        assert_eq!(
+            cancels(&close_pass(&mut h, false)),
+            1,
+            "the preset holds it"
+        );
+        h.run_steps(2);
+        h.get_by_label("Keep open").click();
+        h.run_steps(4);
+        support::idle(&mut h.state_mut().model);
+        let m = &h.state().model;
+        assert_eq!(m.dialog, before.filter(|_| kept), "{edited}");
+        assert_eq!(m.project.as_ref().unwrap().text(), on_disk);
+        if *form == Dialog::MakeMarker {
+            assert_eq!(
+                (m.marker.rgb, m.marker.roughness),
+                ([11, 22, 33], Some(0.25))
+            );
+        }
+    }
+}

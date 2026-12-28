@@ -475,8 +475,10 @@ struct Half {
     held: Vec<String>,
     unrestorable: Vec<String>,
     missed: Vec<PathBuf>,
-    /// A recovery left out that a later load can still restore, by path and hash.
-    waits: Option<(PathBuf, String)>,
+    /// `Discovery::seen`.
+    seen: Vec<(String, PathBuf, bool)>,
+    /// The hash of a recovery left out that a later load can still restore.
+    waits: Option<String>,
 }
 
 /// Note SY1: takes out of `halves` each recovery whose partner, the other file's text written with it, is neither
@@ -493,34 +495,39 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
         let Some((_, rec)) = &mine.found else {
             continue;
         };
-        let sha = rec.chosen_sha256().to_string();
-        let Some(partner) = crash_log::partner(&mine.path, &sha) else {
+        // An empty one: the text was also written alone.
+        let partners = &rec.partners;
+        let Some(partner) = partners
+            .last()
+            .filter(|_| !partners.iter().any(String::is_empty))
+        else {
             continue;
         };
-        if other.held.contains(&partner) {
+        let beside = other.found.as_ref().map(|(_, r)| r.chosen_sha256());
+        if partners.iter().any(|p| beside == Some(p)) {
+            continue;
+        }
+        if partners.iter().any(|p| other.held.contains(p)) {
             // An older text isn't put over the newer one the file holds.
             other.found = None;
             continue;
         }
-        let in_file = engine::publish::sha256_hex(other.doc_text.as_bytes()) == partner;
-        let beside = match &other.found {
-            Some((_, r)) => r.chosen_sha256() == partner,
-            None => in_file,
-        };
-        if beside {
+        let in_file = engine::publish::sha256_hex(other.doc_text.as_bytes());
+        if beside.is_none() && partners.contains(&in_file) {
             continue;
         }
-        let file = crash_log::recorded(&other.path, &partner);
+        let sha = rec.chosen_sha256().to_string();
+        let file = other.seen.iter().find(|(s, ..)| s == partner);
         let why = if other.read_only {
             Apart::ReadOnly
         } else if !other.missed.is_empty() {
             Apart::Unread
-        } else if other.unrestorable.contains(&partner) {
+        } else if other.unrestorable.contains(partner) {
             Apart::Unrestorable
         } else {
-            match &file {
-                Some((_, true)) => Apart::Older,
-                Some((_, false)) => Apart::Newer,
+            match file {
+                Some((.., true)) => Apart::Older,
+                Some((.., false)) => Apart::Newer,
                 None => Apart::Missing,
             }
         };
@@ -528,16 +535,16 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
             &mine.path,
             &rec.chosen,
             &other.path,
-            file.as_ref().map(|(p, _)| p.as_path()),
+            file.map(|(_, p, _)| p.as_path()),
             &why,
         ));
         if matches!(why, Apart::ReadOnly | Apart::Unread) || !mine.missed.is_empty() {
-            mine.waits = Some((rec.chosen.clone(), sha));
+            mine.waits = Some(sha);
         } else {
             // Note RS3's way: the files are the user's from now on, so no Save removes them.
             crash_log::release(&mine.path, &sha, notes);
-            if !in_file {
-                crash_log::release(&other.path, &partner, notes);
+            if *partner != in_file {
+                crash_log::release(&other.path, partner, notes);
             }
         }
         mine.found = None;
@@ -6005,7 +6012,7 @@ impl AppModel {
         // A question still unanswered when the export ends by itself is dropped, not assumed to be a yes: the window
         // stays, and the user sees the report.
         if matches!(self.dialog, Some(Dialog::ExportRunning(_))) {
-            self.dialog = None;
+            self.keep_open();
             // An answer to an earlier question goes too: left armed, it would act on the next export.
             self.after_export = None;
             return false;
@@ -7770,14 +7777,14 @@ impl AppModel {
 
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
-    /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
+    /// One with the document's text is discarded (FS-C105, Note SY1); a read-only document is left alone (the banner names its file). The files
     /// themselves go only when the user saves or takes the restore back, and only those (Note SH3).
     /// Export mode neither loads nor deletes one: the window still offers it (Note PX).
     pub fn apply_recovery(&mut self) {
         if self.saves_nothing() {
             return;
         }
-        use crate::crash_log::{self, discard_chosen, discover, Recovery};
+        use crate::crash_log::{self, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
@@ -7818,7 +7825,7 @@ impl AppModel {
                 continue;
             };
             if half.read_only {
-                // Note NP1: nothing is restored here. No warning: the banner names a waiting file. No hold is recorded
+                // Note NP1: nothing is restored here. What is recorded beside it is still looked up (Note SY1). No warning: the banner names a waiting file. No hold is recorded
                 // here: it must come from the discovery that draws the banner, or a later crash's file at the same
                 // name would not move it (Note NP2).
                 continue;
@@ -7828,6 +7835,7 @@ impl AppModel {
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
             half.missed = first.unread;
+            half.seen = first.seen;
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
             // runs again so the next older one is offered in this load.
@@ -7857,11 +7865,8 @@ impl AppModel {
                         crash_log::release(&path, rec.chosen_sha256(), &mut notes);
                     }
                     Recovery::Empty => {
+                        // Removed only by `set_aside`, once the pairs are judged (Note SY1).
                         half.held.push(rec.chosen_sha256().to_string());
-                        // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
-                        for note in discard_chosen(&rec) {
-                            self.messages.log(messages::Severity::Warning, note);
-                        }
                     }
                     Recovery::None => break,
                 }
@@ -7886,10 +7891,10 @@ impl AppModel {
                 .map(|(_, r)| (r.chosen.clone(), r.chosen_sha256().to_string()));
             self.offered_recovery.extend(chosen.clone());
             // Note SH3: after the loop, which restores at most one.
-            let offered = chosen.as_ref().or(half.waits.as_ref());
-            let offered = offered.map(|(p, s)| (p.as_path(), s.as_str()));
+            let offered = chosen.as_ref().map(|(p, s)| (p.as_path(), s.as_str()));
+            let waits = half.waits.as_deref();
             let doc = path.file_name().unwrap_or_default().to_string_lossy();
-            for kept in crash_log::set_aside(&path, offered, &mut notes) {
+            for kept in crash_log::set_aside(&path, offered, waits, &mut notes) {
                 unrestored.push(crash_log::set_aside_note(&doc, &kept));
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
@@ -7901,7 +7906,8 @@ impl AppModel {
                     unread.entry(p).or_insert_with(|| path.clone());
                 }
             }
-            if read_all {
+            // A recovery that waits for its partner keeps the hold that lets it past the age test.
+            if read_all && half.waits.is_none() {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
                 // not offer it.
@@ -7912,8 +7918,12 @@ impl AppModel {
         for note in notes {
             self.messages.log(messages::Severity::Warning, note);
         }
-        for note in crash_log::unread_notes(&unread) {
-            self.messages.notify(messages::Severity::Warning, note);
+        for (note, short) in crash_log::unread_notes(&unread) {
+            let warning = messages::Severity::Warning;
+            match short {
+                Some(short) => self.messages.notify_summed(warning, note, short),
+                None => self.messages.notify(warning, note),
+            }
         }
         for note in unrestored {
             self.messages.notify(messages::Severity::Warning, note);
@@ -9113,9 +9123,12 @@ impl AppModel {
     pub(crate) fn window_kept(&mut self) {
         if self.dialog.is_none() {
             // No question is left that could give the form back, and only a failed Save left without answering it.
-            let form = self.displaced.take();
-            if std::mem::take(&mut self.save_failed_at_close) {
-                self.dialog = form;
+            // While a close the user approved waits for the export, its later questions can still keep the window.
+            if self.after_export != Some(AfterExport::Close) && !self.close_ready {
+                let form = self.displaced.take();
+                if std::mem::take(&mut self.save_failed_at_close) {
+                    self.dialog = form;
+                }
             }
             if std::mem::take(&mut self.plan_if_kept) {
                 self.replan();

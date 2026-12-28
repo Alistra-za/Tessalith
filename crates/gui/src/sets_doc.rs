@@ -1570,8 +1570,8 @@ impl SetsDoc {
 
     /// A recovered `sdc-project.toml` as a restore takes it, and the removed keys it held (Note IO1): without them, and
     /// with the sidecar's hash records in place of its own, which describe the files on disk and may be newer than the
-    /// crash (Note PX). Its text is `None` when it holds nothing to restore: blank, or no value beside those records
-    /// that `own`, this document's text, lacks. `None` when it does not parse.
+    /// crash (Note PX). Its text is `None` when it holds nothing to restore: no value beside those records differs
+    /// from what `own`, this document's text, holds (an empty text beside values is an edit, Note SY1). `None` when it does not parse.
     pub(crate) fn recovered_text(
         &self,
         own: &str,
@@ -1583,7 +1583,7 @@ impl SetsDoc {
         let values = values_beside_records(&self.side, &doc.to_string());
         let own = values_beside_records(&self.side, own);
         let same = values.zip(own).is_some_and(|(a, b)| same_toml(&a, &b));
-        if same || text.trim().is_empty() {
+        if same {
             return Some((None, keys));
         }
         put_side_records(&self.side, &mut doc);

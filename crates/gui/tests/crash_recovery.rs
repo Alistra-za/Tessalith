@@ -396,3 +396,86 @@ fn a_read_only_file_holds_back_its_partners_recovery_until_it_is_fixed() {
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     assert_eq!(texts(&m), [TOML_EDIT, SETS_EDIT]);
 }
+
+/// The two texts a crash leaves after **Clear input alias**: an empty `sdc.toml` is the removal, not nothing.
+#[test]
+fn a_cleared_input_alias_comes_back_with_its_sets_entry() {
+    const ROCK: &str = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let mut m = open(&root);
+    assert!(rename_inputs(
+        &mut m,
+        &[(ROCK, "landscape/steel_rock01.png")]
+    ));
+    idle(&mut m);
+    m.set_json_value(
+        "landscape/steel_rock01",
+        "specular_level",
+        Some(serde_json::json!(0.5)),
+    );
+    idle(&mut m);
+    m.save().unwrap();
+    let saved = texts(&m);
+    assert!(m.clear_input_alias(&[ROCK.to_string()]));
+    idle(&mut m);
+    let cleared = texts(&m);
+    assert_eq!(
+        cleared[0].trim(),
+        "",
+        "premise: nothing is left in sdc.toml"
+    );
+    assert_ne!(cleared[1], saved[1], "premise: the entry moved");
+    crash_log::write_recovery(&m.recovery_snapshot());
+    drop(m);
+    let mut m = open(&root);
+    assert_eq!(texts(&m), cleared);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(texts(&m), saved);
+}
+
+/// A write that stops between the two files leaves what was recorded before it: a pair, or a text on its own.
+#[test]
+fn a_write_that_stops_between_the_two_files_keeps_the_earlier_records() {
+    for together in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, toml, sets) = project(d.path());
+        if together {
+            crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+        } else {
+            crash_log::write_recovery_one(&toml, TOML_EDIT).unwrap();
+        }
+        // Below a file, so it can't be written.
+        let nowhere = toml.join("sdc-project.toml");
+        crash_both(&toml, TOML_EDIT, &nowhere, "# other\n");
+        let sets_now = if together { SETS_EDIT } else { SETS };
+        assert_eq!(texts(&open(&root)), [TOML_EDIT, sets_now], "{together}");
+    }
+}
+
+/// Note NP2: the hold on a recovery that waits for a partner that can't be read is kept for the reopen.
+#[cfg(windows)]
+#[test]
+fn a_repaired_file_whose_partner_is_locked_keeps_both_for_the_reopen() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    std::fs::write(&toml, "target = = broken\n").unwrap();
+    set_age(&toml, 86_400);
+    let mut m = open(&root);
+    std::fs::write(&toml, TOML).unwrap();
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(crash_log::recovery_path(&sets))
+        .unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(texts(&m), [TOML, SETS]);
+    drop(held);
+    m.open_folder(root);
+    idle(&mut m);
+    assert_eq!(texts(&m), [TOML_EDIT, SETS_EDIT]);
+}

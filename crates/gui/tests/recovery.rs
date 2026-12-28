@@ -421,12 +421,10 @@ fn ctrl_z_reverts_but_keeps_the_file() {
     assert_eq!(text(&m), CRASHED);
 }
 
-/// Review Focus 2: nothing to restore means nothing is restored, no toast, and the file goes quietly.
+/// Review Focus 2: a recovery with the file's own text restores nothing, shows no toast, and goes quietly.
 #[test]
 fn empty_or_equal_recovery_files_are_deleted_silently() {
     for (name, rec) in [
-        ("empty", ""),
-        ("whitespace", " \r\n\t\n"),
         ("equal with CRLF", "target = \"vanilla\"\r\n"),
         ("equal", ORIGINAL),
     ] {
@@ -437,6 +435,18 @@ fn empty_or_equal_recovery_files_are_deleted_silently() {
         assert!(!m.is_dirty(), "{name}");
         assert!(!restore_toast(&m), "{name}: no toast");
         assert!(m.undo_label().is_none(), "{name}: no step");
+    }
+}
+
+/// Note SY1: an empty text beside another one is an edit, restored like any other, and its file stays.
+#[test]
+fn an_empty_recovery_beside_a_text_is_restored_and_kept() {
+    for (name, rec) in [("empty", ""), ("whitespace", " \r\n\t\n")] {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _, rec_file) = crashed(d.path(), ORIGINAL, rec);
+        assert!(rec_file.exists(), "{name}: kept");
+        assert_eq!(text(&m).trim(), "", "{name}");
+        assert!(restore_toast(&m), "{name}");
     }
 }
 
@@ -501,10 +511,10 @@ fn a_newest_sets_recovery_that_differs_only_by_a_retired_key_leaves_the_older_ed
             sets(&m)
         );
         assert!(restore_toast(&m), "{save:?}");
-        assert!(
-            !newest.exists(),
-            "the empty newest recovery is discarded alone"
-        );
+        assert!(newest.exists(), "its text is not the file's: kept");
+        let name = newest.file_name().unwrap().to_string_lossy().into_owned();
+        let named = warnings(&m);
+        assert!(named.iter().any(|t| t.starts_with(&name)), "{named:?}");
         let said: Vec<_> = m
             .messages
             .entries()
@@ -1663,7 +1673,6 @@ fn a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit() {
             "and a retired key",
             format!("{hashes}lock_cubemap = true\n"),
         ),
-        ("empty", String::new()),
         ("a nan", hashes.clone()),
     ] {
         // A nan is no other number, itself included.
@@ -1694,7 +1703,7 @@ fn a_newest_sets_recovery_with_only_older_hashes_leaves_the_older_edit() {
             sets_text(&m)
         );
         assert!(restore_toast(&m), "{name}");
-        assert!(!newest.exists(), "{name}: discarded");
+        assert!(newest.exists(), "{name}: not the file's text, so kept");
         edit_sets(&mut m);
         m.save().unwrap();
         drop(m);
@@ -1791,7 +1800,7 @@ fn older_hashes_are_nothing_to_restore_however_the_table_is_spelled() {
                 "{case}: {}",
                 sets_text(&m)
             );
-            assert!(!newest.exists(), "{case}: discarded");
+            assert!(newest.exists(), "{case}: not the file's text, so kept");
             edit_sets(&mut m);
             m.save().unwrap();
             drop(m);
@@ -1838,7 +1847,7 @@ fn a_reordered_set_is_offered() {
 }
 
 /// The window edits no comment and no empty `[project]` header, so a newest backup that differs by those alone is
-/// discarded and the older edit offered. Catches a comparison that counts either.
+/// passed over and the older edit offered. Catches a comparison that counts either.
 #[test]
 fn a_comment_or_an_empty_header_is_nothing_to_restore() {
     for (name, saved, newest, side) in [
@@ -1862,7 +1871,7 @@ fn a_comment_or_an_empty_header_is_nothing_to_restore() {
         );
         std::fs::write(root.join("_sdc/generated.json"), side).unwrap();
         let m = open(root);
-        assert!(!rec.exists(), "{name}: discarded");
+        assert!(rec.exists(), "{name}: not the file's text, so kept");
         assert!(
             sets_text(&m).contains("roughness_scale = 0.5"),
             "{name}: {}",
@@ -2143,7 +2152,25 @@ fn many_unread_recoveries_of_a_file_are_one_message() {
         })
         .collect();
     assert_eq!(held.len(), 10, "premise");
-    let said = warnings(&open(root));
+    let names: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("sdc.toml.recovery") && !n.ends_with(".json"))
+        .collect();
+    let m = open(root);
+    let said = warnings(&m);
+    let toast: Vec<_> = m
+        .messages
+        .toasts()
+        .iter()
+        .map(|t| t.text.as_str())
+        .collect();
+    assert!(
+        toast
+            .iter()
+            .any(|t| t.contains("see Messages") && !t.contains("sdc.toml.recovery.")),
+        "{toast:?}"
+    );
     let unread: Vec<_> = said
         .iter()
         .filter(|t| t.contains("could not be read"))
@@ -2151,6 +2178,10 @@ fn many_unread_recoveries_of_a_file_are_one_message() {
     assert_eq!(unread.len(), 1, "{said:?}");
     assert!(
         unread[0].starts_with("10 recovery files of sdc.toml"),
+        "{said:?}"
+    );
+    assert!(
+        names.iter().all(|n| unread[0].contains(n.as_str())),
         "{said:?}"
     );
 }
@@ -2165,12 +2196,9 @@ fn a_recovery_the_second_look_restored_is_not_reported_unread() {
     let file = root.join("sdc.toml");
     std::fs::write(&file, ORIGINAL).unwrap();
     age(&file, 86_400);
-    crash(&file, ORIGINAL);
+    crash(&file, "target = = broken\n");
     let newest = crash(&file, CRASHED);
-    let older = holding(&root, ORIGINAL)
-        .into_iter()
-        .find(|p| *p != file)
-        .expect("the older recovery");
+    let index = root.join("sdc.toml.recovery.index.json");
     let held = std::sync::Arc::new(std::sync::Mutex::new(Some(
         std::fs::File::options()
             .read(true)
@@ -2179,8 +2207,8 @@ fn a_recovery_the_second_look_restored_is_not_reported_unread() {
             .unwrap(),
     )));
     let h = held.clone();
-    // Let go while the older one, with nothing to restore, is being removed.
-    let _hook = engine::publish::on_after_aside(&older, move || {
+    // Let go while the older one, which can't be restored, leaves the index.
+    let _hook = engine::publish::on_after_publish(&index, move || {
         h.lock().unwrap().take();
     });
     let m = open(root);

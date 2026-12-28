@@ -390,9 +390,9 @@ pub fn write_recovery(files: &[(PathBuf, String)]) {
 fn write_all(files: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<String>) {
     let mut paths = vec![];
     let mut notes = vec![];
+    let sha = |i: usize| engine::publish::sha256_hex(files[i].1.as_bytes());
     for (i, (path, text)) in files.iter().enumerate() {
-        let partner =
-            (files.len() == 2).then(|| engine::publish::sha256_hex(files[1 - i].1.as_bytes()));
+        let partner = (files.len() == 2).then(|| sha(1 - i));
         let (kept, more) = write_recovery_at(path, text, partner, now_secs());
         notes.extend(more);
         match kept {
@@ -404,6 +404,15 @@ fn write_all(files: &[(PathBuf, String)]) -> (Vec<PathBuf>, Vec<String>) {
                 }
             }
             None => notes.push(unwritten(path)),
+        }
+    }
+    // Only now does a text that stood alone depend on the other.
+    if files.len() == 2 && paths.len() == 2 {
+        for (i, (path, _)) in files.iter().enumerate() {
+            if let Some(mut index) = Indexed::load(path) {
+                index.record(Op::Partner(sha(i), sha(1 - i)));
+                notes.extend(index.save(path));
+            }
         }
     }
     (paths, notes)
@@ -453,8 +462,15 @@ fn write_recovery_at(
     let save = |index: &mut Option<Indexed>, notes: &mut Vec<String>| {
         notes.extend(index.as_mut().and_then(|i| i.save(file)));
     };
+    // Note SY1: what the index said of this text before holds until the new write is there. A new text is bound to
+    // its partner before it is published, so a stop between the two writes leaves no half that looks written alone.
+    let (mut new_text, mut bound) = (false, false);
     if let Some(i) = index.as_mut() {
-        i.record(Op::Partner(sha.clone(), partner));
+        new_text = !i.index.entries.iter().any(|(_, s)| *s == sha);
+        bound = i.index.together.iter().any(|(s, _)| *s == sha);
+        if let Some(p) = partner.clone().filter(|_| new_text || bound) {
+            i.record(Op::Partner(sha.clone(), p));
+        }
     }
     // 1. FS-C108: recorded first, so a crash after the publish leaves the text recorded. FS-C112: no cap on the
     // names tried but the counter's.
@@ -532,6 +548,13 @@ fn write_recovery_at(
         }
         _ => new,
     };
+    // Written alone this time, and it was bound to a partner: now it may come back alone too.
+    if let Some(i) = index
+        .as_mut()
+        .filter(|_| partner.is_none() && bound && !new_text)
+    {
+        i.record(Op::Partner(sha.clone(), String::new()));
+    }
     save(&mut index, &mut notes);
     (Some((at, sha)), notes)
 }
@@ -548,8 +571,9 @@ fn index_path(file: &Path) -> PathBuf {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RecoveryIndex {
     pub entries: Vec<(String, String)>,
-    /// Note SY1: a text's SHA-256 with that of the other document's text written with it. A text not listed was
-    /// written alone, as every text of an index without this field was.
+    /// Note SY1: a text's SHA-256 with that of an other document's text written with it, one row for each; an empty
+    /// second hash says it was also written alone. A text not listed was written alone, as every text of an index
+    /// without this field was.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub together: Vec<(String, String)>,
 }
@@ -563,8 +587,8 @@ enum Op {
     Rename(String, String),
     /// A text's record leaves the index.
     Drop(String),
-    /// What a text was written with, at its latest write.
-    Partner(String, Option<String>),
+    /// A text was written with this partner too.
+    Partner(String, String),
 }
 
 impl Op {
@@ -585,8 +609,10 @@ impl Op {
                 together.retain(|(s, _)| s != sha);
             }
             Op::Partner(sha, partner) => {
-                together.retain(|(s, _)| s != sha);
-                together.extend(partner.iter().map(|p| (sha.clone(), p.clone())));
+                let row = (sha.clone(), partner.clone());
+                if !together.contains(&row) {
+                    together.push(row);
+                }
             }
         }
     }
@@ -893,6 +919,8 @@ pub struct RecoveryFound {
     pub text: String,
     pub chosen: PathBuf,
     pub candidates: Vec<(PathBuf, String)>,
+    /// Note SY1: the partners of `chosen`'s text, from the index that chose it.
+    pub partners: Vec<String>,
     file: PathBuf,
 }
 
@@ -901,18 +929,6 @@ pub struct RecoveryFound {
 /// user's from then on. Returns what the user must be told: a file kept under another name, an index not updated.
 pub fn discard_recovery(found: &RecoveryFound) -> Vec<String> {
     discard(&found.file, &found.candidates)
-}
-
-/// FS-C105: [`discard_recovery`] of `found.chosen` alone, for a newest recovery with nothing to restore. Older
-/// backups the user never saw stay, recorded, and may be offered on a later launch.
-pub fn discard_chosen(found: &RecoveryFound) -> Vec<String> {
-    let chosen: Vec<(PathBuf, String)> = found
-        .candidates
-        .iter()
-        .filter(|(p, _)| *p == found.chosen)
-        .cloned()
-        .collect();
-    discard(&found.file, &chosen)
 }
 
 /// Takes the record `sha256` of a recovery of `file` out of the index, for a text that can't be restored (Note RS3): the
@@ -926,25 +942,6 @@ pub fn release(file: &Path, sha256: &str, notes: &mut Vec<String>) -> bool {
     notes.extend(index.save(file));
     // A note can come with a success too.
     index.saved == index.ops.len()
-}
-
-/// Note SY1: the hash of the other document's text that `file`'s recovery text of hash `sha256` was written with.
-pub fn partner(file: &Path, sha256: &str) -> Option<String> {
-    let together = Indexed::load(file)?.index.together;
-    together
-        .into_iter()
-        .find(|(s, _)| s == sha256)
-        .map(|(_, p)| p)
-}
-
-/// The recorded recovery of `file` with this hash, however old: its path, and whether it is older than the document.
-pub fn recorded(file: &Path, sha256: &str) -> Option<(PathBuf, bool)> {
-    let index = Indexed::load(file)?.index;
-    let doc = std::fs::metadata(file).and_then(|m| m.modified()).ok();
-    let found = candidates(file, &index).0;
-    let c = found.into_iter().find(|c| c.sha256 == sha256)?;
-    let older = doc.is_some_and(|d| c.modified.is_none_or(|t| t <= d));
-    Some((c.path, older))
 }
 
 /// Why a load restores neither of two recoveries written together (Note SY1).
@@ -1003,12 +1000,15 @@ pub fn apart_note(
     )
 }
 
-/// Note SH3: after a load. `offered` is the recovery put before the user. Each other recorded one is removed when its
-/// text is the document's or the offered one's; else it is the user's from now on: its record is dropped and it is
-/// returned, to be named. One that can't be read keeps its record.
+/// Note SH3: after a load, which removes a recovery here and nowhere else. `offered` is the recovery restored into the
+/// editor, `waits` the hash of one a later load can still restore, which is left alone. Each other recorded one is
+/// removed when its text is the document's, or the offered one's while that is still at its path (Note SY1); else it is
+/// the user's from now on: its record is dropped and it is returned, to be named. One that can't be read keeps its
+/// record.
 pub fn set_aside(
     file: &Path,
     offered: Option<(&Path, &str)>,
+    waits: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Vec<PathBuf> {
     use engine::publish::Removed;
@@ -1033,14 +1033,19 @@ pub fn set_aside(
     };
     let mut kept = vec![];
     for c in candidates(file, &index.index).0 {
-        if offered.is_some_and(|(p, _)| *p == c.path) || written_here(file, &c.path, &c.sha256) {
+        if offered.is_some_and(|(p, _)| *p == c.path)
+            || waits == Some(c.sha256.as_str())
+            || written_here(file, &c.path, &c.sha256)
+        {
             continue;
         }
         // The record is the text's, so one the offered file shares stays.
         let shared = offered.is_some_and(|(_, s)| s == c.sha256);
-        if !shared
+        // Another window may have rotated the offered file away since: then this is the copy to keep.
+        let copy = shared && offered.is_some_and(|(p, s)| holds(p, s));
+        if !copy
             && doc.as_deref() != Some(c.sha256.as_str())
-            && editor().map(str::as_bytes) != Some(&c.bytes[..])
+            && !holds_text(&c.bytes, [read.as_deref(), editor().map(str::as_bytes)])
         {
             index.record(Op::Drop(c.sha256));
             kept.push(c.path);
@@ -1154,8 +1159,8 @@ fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
 pub enum Recovery {
     /// None found: no file, or only older ones than the document: leave them alone.
     None,
-    /// Nothing to restore (empty, whitespace only, or the same text as the file or the document): discard it alone
-    /// ([`discard_chosen`], FS-C105).
+    /// Nothing to restore: the same text as the file or the document. An empty text beside another one is an edit
+    /// (Note SY1).
     Empty,
     /// Newer than the document (or the document is gone) and different: restore this text.
     Pending(String),
@@ -1175,17 +1180,24 @@ impl RecoveryFound {
     pub fn kind(&self, file: &Path, doc_text: Option<&str>) -> Recovery {
         let on_disk = std::fs::read_to_string(file).ok();
         let norm = lf(&self.text);
-        if norm.trim().is_empty()
-            || [on_disk.as_deref(), doc_text]
-                .into_iter()
-                .flatten()
-                .any(|t| lf(t) == norm)
-        {
+        let held = [on_disk.as_deref(), doc_text];
+        if held.into_iter().flatten().any(|t| lf(t) == norm) {
             Recovery::Empty
         } else {
             Recovery::Pending(self.text.clone())
         }
     }
+}
+
+/// Whether `bytes` are one of `texts`, line endings aside (SH3).
+fn holds_text(bytes: &[u8], texts: [Option<&[u8]>; 2]) -> bool {
+    let lf = |b: &[u8]| std::str::from_utf8(b).ok().map(lf);
+    lf(bytes).is_some_and(|own| {
+        texts
+            .into_iter()
+            .flatten()
+            .any(|t| lf(t).as_ref() == Some(&own))
+    })
 }
 
 /// Line endings as `\n`, so a CRLF copy of the same text compares equal.
@@ -1211,6 +1223,8 @@ pub struct Discovery {
     /// whose look or read failed other than with "not found", the folder when it could not be listed in full, or the
     /// index when it is a plain file that failed to load or a look at it failed.
     pub unread: Vec<PathBuf>,
+    /// Every recorded recovery found, however old: its hash, its path and whether it is older than the document.
+    pub seen: Vec<(String, PathBuf, bool)>,
 }
 
 /// [`recovery_text_held`] without the files in `skip` (the ones a load already examined and could not remove, so the
@@ -1230,6 +1244,7 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
                     Unusable::NotPlain => vec![],
                     Unusable::Unread => vec![index_path(file)],
                 },
+                seen: vec![],
             }
         }
     };
@@ -1238,10 +1253,16 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
         return Discovery {
             found: None,
             unread: vec![],
+            seen: vec![],
         };
     }
     let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let (all, unread) = candidates(file, &index.index);
+    let older = |c: &Candidate| doc_time.is_some_and(|d| c.modified.is_none_or(|t| t <= d));
+    let seen = all
+        .iter()
+        .map(|c| (c.sha256.clone(), c.path.clone(), older(c)))
+        .collect();
     let mut found: Vec<Candidate> = all
         .into_iter()
         .filter(|c| !skip.contains(&c.path))
@@ -1255,13 +1276,29 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
     let chosen = found
         .iter()
         .find_map(|c| Some((c.path.clone(), String::from_utf8(c.bytes.clone()).ok()?)));
+    let partners = |path: &Path| {
+        let sha = found.iter().find(|c| c.path == path).map(|c| &c.sha256);
+        let rows = index.index.together.iter();
+        rows.filter(|(s, _)| Some(s) == sha)
+            .map(|(_, p)| p.clone())
+            .collect()
+    };
+    let partners = chosen
+        .as_ref()
+        .map(|(p, _)| partners(p))
+        .unwrap_or_default();
     let found = chosen.map(|(chosen, text)| RecoveryFound {
+        partners,
         text,
         chosen,
         candidates: found.into_iter().map(|c| (c.path, c.sha256)).collect(),
         file: file.to_path_buf(),
     });
-    Discovery { found, unread }
+    Discovery {
+        found,
+        unread,
+        seen,
+    }
 }
 
 /// The banner line for a read-only document that has crash edits waiting: they are not applied, and come back once
@@ -1321,26 +1358,38 @@ pub fn unread_note(file: &Path, unread: &Path) -> String {
 }
 
 /// The warnings for what a load could not read, each path with the document it was looked for: [`unread_note`] for
-/// each, but one with their number for a document with more than three unread recovery files.
-pub fn unread_notes(unread: &std::collections::BTreeMap<PathBuf, PathBuf>) -> Vec<String> {
+/// each, but one for a document with more than three unread recovery files, which names them all and comes with the
+/// shorter text of its toast.
+pub fn unread_notes(
+    unread: &std::collections::BTreeMap<PathBuf, PathBuf>,
+) -> Vec<(String, Option<String>)> {
     let is_recovery =
         |p: &Path, doc: &Path| p != folder_of(doc) && !name_of(p).ends_with(".recovery.index.json");
     let mut count = std::collections::BTreeMap::<&Path, usize>::new();
     for (p, doc) in unread {
         *count.entry(doc).or_default() += usize::from(is_recovery(p, doc));
     }
-    let mut notes: Vec<String> = unread
+    let mut notes: Vec<(String, Option<String>)> = unread
         .iter()
         .filter(|(p, doc)| count[doc.as_path()] <= 3 || !is_recovery(p, doc))
-        .map(|(p, doc)| unread_note(doc, p))
+        .map(|(p, doc)| (unread_note(doc, p), None))
         .collect();
     for (doc, n) in count.into_iter().filter(|(_, n)| *n > 3) {
+        let names: Vec<String> = unread
+            .iter()
+            .filter(|(p, d)| d.as_path() == doc && is_recovery(p, d))
+            .map(|(p, _)| name_of(p))
+            .collect();
         let doc = name_of(doc);
-        notes.push(format!(
-            "{n} recovery files of {doc} could not be read (another program may have them open), so their crash \
-             edits were not restored. Save keeps {doc}'s recovery files this session. To get them back, close that \
-             program and open the folder again before you save."
-        ));
+        let text = |which: String| {
+            format!(
+                "{n} recovery files of {doc} could not be read (another program may have them open), so their crash \
+                 edits were not restored{which}. Save keeps {doc}'s recovery files this session. To get them back, \
+                 close that program and open the folder again before you save."
+            )
+        };
+        let all = text(format!(". They are {}", names.join(", ")));
+        notes.push((all, Some(text(", see Messages for their names".into()))));
     }
     notes
 }
@@ -1576,7 +1625,13 @@ mod tests {
             Recovery::Pending("a = 2\n".into())
         );
         let (_d, doc) = case(" \r\n\t");
-        assert_eq!(recovery_text(&doc, None), Recovery::Empty, "whitespace");
+        assert_eq!(
+            recovery_text(&doc, None),
+            Recovery::Pending(" \r\n\t".into()),
+            "an empty text beside another one is an edit"
+        );
+        let (_d, doc) = case("");
+        assert_eq!(recovery_text(&doc, Some("")), Recovery::Empty, "as held");
         let (_d, doc) = case("a = 1\r\n");
         assert_eq!(
             recovery_text(&doc, None),
@@ -1613,6 +1668,56 @@ mod tests {
             recovery_note(&doc, "", None, |_| None).map(|(line, _)| line).as_deref(),
             Some("Unsaved edits from a crash are in sdc.toml.recovery; they come back when sdc.toml is fixed and reloaded.")
         );
+    }
+
+    /// Note SY1: a load leaves a recovery that waits for its partner, also when another window has rotated it away
+    /// since the load looked, and never takes a rotated file for a duplicate of the one it restored.
+    #[test]
+    fn a_waiting_or_rotated_recovery_is_never_removed() {
+        for waiting in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let doc = d.path().join("sdc.toml");
+            std::fs::write(&doc, "a = 0\n").unwrap();
+            let (at, sha256) = write_recovery_one(&doc, "a = 1\n").unwrap();
+            write_recovery_one(&doc, "a = 2\n").unwrap();
+            let offered = (!waiting).then_some((at.as_path(), sha256.as_str()));
+            let waits = waiting.then_some(sha256.as_str());
+            let named = set_aside(&doc, offered, waits, &mut vec![]);
+            let held: Vec<_> = std::fs::read_dir(d.path())
+                .unwrap()
+                .filter_map(|e| std::fs::read(e.unwrap().path()).ok())
+                .filter(|b| b == b"a = 1\n")
+                .collect();
+            assert_eq!(held.len(), 1, "waiting {waiting}: {named:?}");
+        }
+    }
+
+    /// Note SY1: what a discovery says of a recovery's partner comes from the index that chose it.
+    #[test]
+    fn partners_come_with_the_chosen_recovery() {
+        let d = tempfile::tempdir().unwrap();
+        let (toml, sets) = (d.path().join("sdc.toml"), d.path().join("sdc-project.toml"));
+        write_recovery(&[(toml.clone(), "a".into()), (sets, "b".into())]);
+        let found = discover(&toml, None, &[]).found.expect("found");
+        std::fs::write(index_path(&toml), "not an index").unwrap();
+        assert_eq!(found.partners, [engine::publish::sha256_hex(b"b")]);
+    }
+
+    /// Note SY1: a stop right after the index learns of a new pair leaves the earlier one standing.
+    #[test]
+    fn a_stop_after_the_index_update_keeps_the_earlier_partner() {
+        let d = tempfile::tempdir().unwrap();
+        let (toml, sets) = (d.path().join("sdc.toml"), d.path().join("sdc-project.toml"));
+        write_recovery(&[(toml.clone(), "a".into()), (sets.clone(), "b".into())]);
+        let next = suffixed(&recovery_path(&toml), ".new-1");
+        let hook = engine::publish::on_before_swap(&next, || panic!("stopped"));
+        let crashed = std::panic::catch_unwind(|| {
+            write_recovery(&[(toml.clone(), "a".into()), (sets.clone(), "c".into())]);
+        });
+        drop(hook);
+        assert!(crashed.is_err(), "the hook stood for a crash");
+        let found = discover(&toml, None, &[]).found.expect("found");
+        assert!(found.partners.contains(&engine::publish::sha256_hex(b"b")));
     }
 
     /// Trace-debug 2026-10-16 #47: a second crash keeps the first crash's unrestored `.recovery` beside the new one.
