@@ -7041,6 +7041,21 @@ fn check_file_subtype(o: &SetOverride) -> Result<(), EngineError> {
     }
 }
 
+/// The first `[files]` entry of each distinct (field, value) that goes into a profile: a repeat gives the same answer,
+/// and its key is only in the error.
+fn distinct_file_values<'a>(
+    ovs: impl IntoIterator<Item = &'a SetOverride>,
+) -> Vec<&'a SetOverride> {
+    let mut seen = BTreeSet::new();
+    ovs.into_iter()
+        .filter(|o| {
+            o.field != "subtype"
+                && !crate::overrides::is_selector(&o.field)
+                && seen.insert((&o.field, o.value.to_string()))
+        })
+        .collect()
+}
+
 /// DECISIONS N2: any other `[files]` value must build `st`'s profile over `doc` ([`chain_doc`]) (`check_up_front`).
 fn check_file_value(
     doc: &serde_json::Value,
@@ -7051,9 +7066,8 @@ fn check_file_value(
     let Scope::Path(key) = &o.scope else {
         return Ok(());
     };
-    if o.field == "subtype" || crate::overrides::is_selector(&o.field) {
-        return Ok(());
-    }
+    #[cfg(feature = "test-hooks")]
+    FILE_VALUES.with(|n| n.set(n.get() + 1));
     let mut d = doc.clone();
     merge_json(&mut d, &to_patch(&o.field, &o.value));
     finish_profile(d, target, st)
@@ -7067,7 +7081,8 @@ pub(crate) fn check_file_overrides(p: &Prepared, ovs: &[&SetOverride]) -> Result
     for o in ovs {
         check_file_subtype(o)?;
     }
-    if ovs.iter().all(|o| o.field == "subtype") {
+    let values = distinct_file_values(ovs.iter().copied());
+    if values.is_empty() {
         return Ok(());
     }
     let chain = p.registry.chain(&p.preset_id).map_err(preset_err)?;
@@ -7079,7 +7094,7 @@ pub(crate) fn check_file_overrides(p: &Prepared, ovs: &[&SetOverride]) -> Result
         .collect();
     for st in Subtype::ALL {
         let doc = chain_doc(&chain, &configs, st);
-        for o in ovs {
+        for o in &values {
             check_file_value(&doc, p.target, st, o)?;
         }
     }
@@ -7169,6 +7184,13 @@ fn resolve_batch(
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static UP_FRONT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FILE_VALUES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: how many profiles this thread built to check `[files]` values up front.
+#[cfg(feature = "test-hooks")]
+pub fn file_value_checks() -> usize {
+    FILE_VALUES.with(std::cell::Cell::get)
 }
 
 /// Tests: how many times this thread ran the up-front checks of a whole request.
@@ -7237,6 +7259,7 @@ fn check_up_front(
         check_chain(c, configs, target)
             .map_err(|e| EngineError::Config(format!("suffix alias preset '{pid}': {e}")))?;
     }
+    let file_values = distinct_file_values(&file_overrides);
     for st in Subtype::ALL {
         let doc = chain_doc(chain, configs, st);
         for o in req.overrides.iter().filter(|o| {
@@ -7249,7 +7272,7 @@ fn check_up_front(
             finish_profile(d, target, st)
                 .map_err(|e| usage(format!("--set {}={}: {e}", o.field, o.value)))?;
         }
-        for o in &file_overrides {
+        for o in &file_values {
             check_file_value(&doc, target, st, o)?;
         }
     }
