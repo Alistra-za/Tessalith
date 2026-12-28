@@ -115,6 +115,8 @@ pub struct OldNames {
     /// `path_key` of what the last export planned, wrote or found: with `planned`, the files that are in use. Empty until
     /// an export of these folders ended, and only then is there anything to list.
     exported: Arc<HashSet<String>>,
+    /// Of those, the files the last export wrote or found current: only such a file says another one is old.
+    established: Arc<HashSet<String>>,
     hashes: Hashes,
     /// Counts the looks: an older one stops.
     turn: Arc<AtomicU64>,
@@ -239,6 +241,7 @@ struct Look {
     planned: Arc<HashSet<String>>,
     borrowed: HashSet<String>,
     exported: Arc<HashSet<String>>,
+    established: Arc<HashSet<String>>,
     /// The output folders, the plan's first.
     folders: Vec<PathBuf>,
     /// Where a manifest can lie below one of them: the folder itself, and with the `textures` part of the project's path
@@ -252,6 +255,26 @@ struct Look {
 }
 
 impl Look {
+    /// The hash of the file at `path`, read again only when its size or date changed.
+    fn hashed(&self, path: &Path) -> Option<(std::fs::Metadata, String)> {
+        let disk = std::fs::metadata(path).ok().filter(|d| d.is_file())?;
+        let stamp = (disk.len(), disk.modified().ok());
+        let kept = self.hashes.lock().unwrap().get(path).cloned();
+        let sha = match kept {
+            Some((len, date, sha)) if (len, date) == stamp => sha,
+            _ => match observe(path) {
+                Observation::Present { sha256 } => sha256,
+                _ => return None,
+            },
+        };
+        let entry = (stamp.0, stamp.1, sha.clone());
+        self.hashes
+            .lock()
+            .unwrap()
+            .insert(path.to_path_buf(), entry);
+        Some((disk, sha))
+    }
+
     /// The files the manifests of the output folders say Tessalith wrote, by `path_key`. A record can name any path
     /// (Note PX24), so only one below its folder counts.
     // shortcut: every look parses the manifests, stats each file in use and walks the JSON files again; keep them by
@@ -296,7 +319,9 @@ impl Look {
         let live = |k: &str| self.planned.contains(k) || self.exported.contains(k);
         let mut used: HashMap<(usize, &str, Subtype), Vec<&Path>> = HashMap::new();
         for (key, r) in records {
-            if let Some(subtype) = r.subtype.filter(|_| live(key) && r.path.is_file()) {
+            // A refused or failed destination, or one that isn't the recorded file, says of no file that it is old.
+            let ours = self.established.contains(key);
+            if let Some(subtype) = r.subtype.filter(|_| ours) {
                 let of = (r.folder, r.source.as_str(), subtype);
                 used.entry(of).or_default().push(&r.path);
             }
@@ -310,10 +335,16 @@ impl Look {
                 continue;
             }
             let new = used.get(&(r.folder, r.source.as_str(), subtype));
+            let is_ours = |n: &&Path| {
+                let recorded = records.get(&path_key(n)).map(|r| r.sha256.as_str());
+                self.hashed(n)
+                    .is_some_and(|(_, sha)| recorded == Some(sha.as_str()))
+            };
             // The plan knows every path of its own folder alone, so elsewhere only a file of the same name is one that
             // moved.
             let new: Vec<&Path> = (new.into_iter().flatten().copied())
                 .filter(|n| r.folder == 0 || n.file_name() == r.path.file_name())
+                .filter(is_ours)
                 .collect();
             if !new.is_empty() {
                 old.insert(key.as_str(), (r.path.as_path(), new));
@@ -369,23 +400,9 @@ impl Look {
             if tails.any(|t| named.contains(&t) || named_by_stem(&t, &named)) {
                 continue;
             }
-            let Some(disk) = std::fs::metadata(old).ok().filter(|d| d.is_file()) else {
+            let Some((disk, _)) = self.hashed(old).filter(|(_, sha)| *sha == record.sha256) else {
                 continue;
             };
-            let stamp = (disk.len(), disk.modified().ok());
-            let kept = self.hashes.lock().unwrap().get(old).cloned();
-            let sha = match kept {
-                Some((len, date, sha)) if (len, date) == stamp => sha,
-                _ => match observe(old) {
-                    Observation::Present { sha256 } => sha256,
-                    _ => continue,
-                },
-            };
-            let entry = (stamp.0, stamp.1, sha.clone());
-            self.hashes.lock().unwrap().insert(old.to_path_buf(), entry);
-            if sha != record.sha256 {
-                continue;
-            }
             let name = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
             let new = new.iter().map(|n| match n.parent() == old.parent() {
                 true => name(n),
@@ -454,6 +471,16 @@ impl AppModel {
         let written: HashSet<String> = written.map(path_key).collect();
         if !written.is_empty() {
             self.old_names.exported = Arc::new(written);
+            let x = &self.export;
+            let done = x.rows.iter().filter(|r| {
+                use super::export::RowState::{Copied, Done, UpToDate};
+                matches!(r.state, Done { .. } | Copied(_) | UpToDate)
+            });
+            let outputs = done.filter_map(|r| {
+                let of = if r.also { &x.also_outputs } else { &x.outputs };
+                of.get(&r.job_key).map(|o| path_key(Path::new(o)))
+            });
+            self.old_names.established = Arc::new(outputs.collect());
         }
         self.old_names.exports.push(Arc::new(export));
         // They may name what this export wrote again, which the window's plan doesn't know in the Vanilla and CM folders.
@@ -565,6 +592,7 @@ impl AppModel {
                 planned: x.planned.clone(),
                 borrowed,
                 exported: x.exported.clone(),
+                established: x.established.clone(),
                 folders,
                 prefixes,
                 slots,

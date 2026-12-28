@@ -949,3 +949,18 @@ fn an_old_file_a_stem_names_is_not_listed() {
         }
     }
 }
+
+/// The file at the new place was replaced by another program and the export kept it: the old one may be the only good
+/// copy left.
+#[test]
+fn an_old_file_whose_replacement_is_not_ours_is_not_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, old) = encoded_again(d.path());
+    let new = folder(&m).join("a_n.dds");
+    std::fs::write(&new, b"someone else's").unwrap();
+    export_and_wait(&mut m);
+    assert_eq!(read(&new), b"someone else's", "guard: kept");
+    assert!(old.is_file(), "guard");
+    let h = harness(m);
+    assert!(h.query_by_label_contains("Old names").is_none());
+}
