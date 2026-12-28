@@ -791,17 +791,25 @@ pub(super) fn not_exported(
     let mut lent = p.lent_normals.get(rel).into_iter().flatten();
     lent.find_map(|(t, set)| {
         let set = set.as_ref()?;
-        super::pbr_export::holds_two_channels(&p.root.join(t))
-            .then(|| format!("{t} is still BC5: export {set} too"))
+        match super::pbr_export::holds_two_channels(&p.root.join(t)) {
+            Ok(two) => two.then(|| format!("{t} is still BC5: export {set} too")),
+            Err(why) => Some(why),
+        }
     })
 }
 
 /// After the export: a normal of the run that is still two-channel was kept, not written.
 fn kept_two_channels(p: &PendingXpmf, rel: &str) -> Option<String> {
     let mut read = p.lent_normals.get(rel).into_iter().flatten();
-    let kept = read
-        .find(|(t, set)| set.is_none() && super::pbr_export::holds_two_channels(&p.root.join(t)));
-    kept.map(|(t, _)| format!("{t} is still BC5"))
+    read.find_map(|(t, set)| {
+        if set.is_some() {
+            return None;
+        }
+        match super::pbr_export::holds_two_channels(&p.root.join(t)) {
+            Ok(two) => two.then(|| format!("{t} is still BC5")),
+            Err(why) => Some(why),
+        }
+    })
 }
 
 impl PendingXpmf {

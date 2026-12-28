@@ -1048,3 +1048,23 @@ fn a_profile_waits_for_a_lenders_chosen_bc5() {
     let said = format!("{:?} {}", m.export.files, notes(&m));
     assert!(said.contains("export pbr/landscape/moss too"), "{said}");
 }
+
+/// Note SG: a normal that can't be read may hold no blue, so the profile that names it waits.
+#[test]
+fn a_profile_waits_while_a_lenders_file_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, dds, named) = with_moss(d.path());
+    export(&mut m);
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(named)));
+    idle_long(&mut m);
+    let mut alone = std::fs::OpenOptions::new();
+    let held = alone.read(true).share_mode(0).open(&dds).unwrap();
+    export_only(&mut m, PBR_ID);
+    drop(held);
+    assert!(!profile_path(&m).exists(), "held");
+    let said = format!("{:?} {}", m.export.files, notes(&m));
+    assert!(said.contains("can't be read now"), "{said}");
+}

@@ -922,18 +922,25 @@ pub struct JsonDependency {
     pub needs_blue: Option<String>,
 }
 
-/// Whether the DDS at `path` stores two channels, by its header; false when it can't be read.
-pub(super) fn holds_two_channels(path: &Path) -> bool {
+/// Whether the DDS at `path` stores two channels, by its header; false when there is none. A file that is there and
+/// can't be read is not known to hold blue: the error is why what reads it waits.
+pub(super) fn holds_two_channels(path: &Path) -> Result<bool, String> {
     use engine::dds::DdsPixelFormat as F;
     use std::io::Read as _;
-    let read = || {
-        let mut file = std::fs::File::open(path).ok()?;
-        let len = file.metadata().ok()?.len();
-        let mut head = Vec::new();
-        (&mut file).take(148).read_to_end(&mut head).ok()?;
-        engine::dds::read_dds_header(&head, len).ok()
+    let unread = || format!("{} can't be read now: export again", file_label(path));
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(unread()),
     };
-    read().is_some_and(|d| matches!(d.format, F::Bc5 | F::Rg8))
+    let len = file.metadata().map_err(|_| unread())?.len();
+    let mut head = Vec::new();
+    (&mut file)
+        .take(148)
+        .read_to_end(&mut head)
+        .map_err(|_| unread())?;
+    let dds = engine::dds::read_dds_header(&head, len).map_err(|_| unread())?;
+    Ok(matches!(dds.format, F::Bc5 | F::Rg8))
 }
 
 /// The id of the set of `job` when it is a `pbr_normal` (Note SG).
@@ -1428,13 +1435,14 @@ fn entry_ok(
         dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)?;
         // A file outside the run stays as an earlier export wrote it.
         let outside = || !ran.0.contains_key(&folded_key(&d.job_key));
-        match &d.needs_blue {
-            Some(set) if outside() && holds_two_channels(&d.output) => Err(format!(
-                "{} is still BC5: export {set} too",
-                file_label(&d.output)
-            )),
-            _ => Ok(()),
+        let Some(set) = &d.needs_blue else {
+            return Ok(());
+        };
+        if holds_two_channels(&d.output)? && outside() {
+            let file = file_label(&d.output);
+            return Err(format!("{file} is still BC5: export {set} too"));
         }
+        Ok(())
     })
 }
 

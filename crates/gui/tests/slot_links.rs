@@ -5832,3 +5832,31 @@ fn a_removed_coat_frees_the_normal_at_the_second_export() {
     settle(&mut m);
     assert_eq!(format(), DdsPixelFormat::Bc5);
 }
+
+/// Note SG: a lender whose file can't be read may hold no blue, so the coat entry that names it waits.
+#[test]
+fn a_coat_entry_waits_while_a_lenders_file_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let link = r"textures\pbr\b\cape_n.dds";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    m.move_to_group(
+        &[B.to_string()],
+        sdc_gui::model::set_groups::GroupTarget::New("Lender".into()),
+    )
+    .unwrap();
+    fresh_document(&mut m, "first");
+    m.set_group_excluded("Lender", true).unwrap();
+    m.set_slot_command(E, 7, SlotCommand::Path(link.into()))
+        .unwrap();
+    settle(&mut m);
+    let file = m.export_root().join(link.replace('\\', "/"));
+    let mut alone = std::fs::OpenOptions::new();
+    let held = alone.read(true).share_mode(0).open(&file).unwrap();
+    let doc = fresh_document(&mut m, "held");
+    drop(held);
+    let entries = doc["entries"].as_array().unwrap();
+    assert!(entries.iter().all(|e| e.get("slot7").is_none()), "{doc}");
+    let notes = m.export.notes.join("\n");
+    assert!(notes.contains("can't be read now"), "{notes}");
+}
