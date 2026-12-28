@@ -383,6 +383,11 @@
 - Fixed: after a crash, a Save could delete unsaved edits that Tessalith had never shown you. It now removes only the recovery files it restored; others stay on disk and Messages names them.
 - Fixed: when `sdc.toml` was changed outside Tessalith and read again during an export, **Overwrite** could still replace a hand-edited JSON with text made from the old settings. The file is now kept and listed.
 - Fixed: when the graphics device was lost during an export, Pack or an Archives job, the app did not say that the job may have been interrupted.
+- Fixed: a **Cancel** that landed between two **Also export** folders, or just after the last file, still wrote the JSON files.
+- Fixed: a PGPatcher JSON that was kept because it had been changed outside Tessalith had no line in the export details.
+- Fixed: in a project opened inside `textures`, an export that left some sets out could mistake a converted texture for one of them. **Show in Explorer** then opened its source, and after a **Cancel** it had no row in **Files**.
+- Fixed: a message that appeared after you had not touched the window for a while could vanish at once.
+- Fixed: Tessalith closed when Windows could not start a new thread. It now shows an error.
 
 ## 3.6.0
 
