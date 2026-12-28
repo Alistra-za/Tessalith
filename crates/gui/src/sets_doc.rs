@@ -4531,12 +4531,14 @@ mod tests {
                 if next(2) == 0 {
                     note(&mut text, "\n");
                 }
-                let line = match next(6) {
+                let line = match next(7) {
                     0 => format!("\"{a}.{b}\" = {n}"),
                     1 => format!("{a}.{b} = {n}"),
                     2 => format!("{a} = {{ {b} = {n}, \"{b}.a\" = {} }}", n + 10),
                     3 => format!("{a} = {{ {b} = {{ a = {n} }} }}"),
                     4 => format!("\"{a}\" = {n}"),
+                    // One name, written twice.
+                    5 => format!("\"{a}.{b}\" = {n}\n{a} = {{ {b} = {} }}", n + 20),
                     _ => {
                         write!(headers, "# head{n};\n[sets.{a}]\n{b} = {n}\n").unwrap();
                         continue;

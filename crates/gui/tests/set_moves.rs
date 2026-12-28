@@ -1188,19 +1188,28 @@ fn a_set_looked_up_again_after_a_swap_of_packed_sets_is_found_by_its_files() {
         flat_png(&dir, name, [90, 90, 90]);
     }
     let mut m = a_and_b(d.path());
-    let files = view(&m, A).members.clone();
-    let mut swap = vec![];
-    for (stem, to) in [("rock01", "b"), ("leaf", "a")] {
-        for tail in ["", "_roughness", "_ao"] {
-            swap.push((
-                format!("landscape/{stem}{tail}.png"),
-                format!("landscape/{to}{tail}.png"),
-            ));
+    // Each whole set read under `a` or `b`, so that its pack is named after it.
+    let read_as = |m: &mut AppModel, rock: &str, leaf: &str| {
+        let mut to = vec![];
+        for (stem, name) in [("rock01", rock), ("leaf", leaf)] {
+            for tail in ["", "_roughness", "_ao"] {
+                to.push((
+                    format!("landscape/{stem}{tail}.png"),
+                    format!("landscape/{name}{tail}.png"),
+                ));
+            }
         }
-    }
-    let pairs: Vec<(&str, &str)> = swap.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-    assert!(rename_inputs(&mut m, &pairs));
-    idle_long(&mut m);
+        let pairs: Vec<(&str, &str)> = to.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert!(rename_inputs(m, &pairs));
+        idle_long(m);
+    };
+    read_as(&mut m, "a", "b");
+    let files = view(&m, A).members.clone();
+    assert!(
+        files.len() > 3,
+        "premise: three files and their pack: {files:?}"
+    );
+    read_as(&mut m, "b", "a");
     assert_eq!(shown(&m, ROCK), B, "premise: the ids swapped");
     let held = |id: &str| view(&m, id).members.iter().any(|k| files.contains(k));
     assert!(
