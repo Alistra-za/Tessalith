@@ -447,11 +447,14 @@ pub enum Hot {
     TailWalks,
     /// The JSON files read again for an Also export's walk.
     WalkListReads,
+    /// Not a counter: how many there are. Keep it last.
+    Count,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 27] = const { [const { std::cell::Cell::new(0) }; 27] };
+    static HOT: [std::cell::Cell<u64>; Hot::Count as usize] =
+        const { [const { std::cell::Cell::new(0) }; Hot::Count as usize] };
 }
 
 #[cfg(feature = "test-hooks")]
