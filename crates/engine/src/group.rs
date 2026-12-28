@@ -432,12 +432,8 @@ fn wet_split(stem: &str, set_key: &str) -> Option<SuffixSplit> {
 
 /// `x_<suffix>` -> base `x`, that suffix, whatever set it is in. `suffix` is ASCII lower-case.
 fn tail_split(stem: &str, suffix: &str) -> Option<SuffixSplit> {
-    let tail = format!("_{suffix}");
-    let lower = stem.to_ascii_lowercase();
-    lower.strip_suffix(&tail).filter(|b| !b.is_empty())?;
-    Some(SuffixSplit {
-        // The tail is ASCII, so the cut falls on a char boundary.
-        base: stem[..stem.len() - tail.len()].to_string(),
+    cut_tail(stem, suffix).map(|base| SuffixSplit {
+        base: base.to_string(),
         suffix: Some(suffix.to_string()),
         alias: None,
     })
