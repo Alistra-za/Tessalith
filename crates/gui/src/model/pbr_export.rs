@@ -1506,7 +1506,7 @@ pub fn copy_files(
     fin: &mut Finishing,
 ) -> Vec<std::path::PathBuf> {
     use super::export::{NotWrittenRow, RowKind};
-    use engine::publish::{publish, NotWrittenReason, Outcome};
+    use engine::publish::{publish, Outcome};
     let (ran, mut done) = (Ran::new(rows), vec![]);
     for (src, dst, owner_key, set) in &p.copies {
         let outcome = |state| FileOutcome::new(FileKind::Copy, Some(set), dst, state);
@@ -1553,12 +1553,8 @@ pub fn copy_files(
             Ok(Outcome::NotWritten(entry)) => {
                 fin.files
                     .push(outcome(FileState::Kept).because(entry.reason.to_string()));
-                fin.notes.push(match &entry.reason {
-                    NotWrittenReason::Unreadable(e) => {
-                        format!("{} kept: it could not be read ({e})", dst.display())
-                    }
-                    why => format!("{} kept as edited outside Tessalith ({why})", dst.display()),
-                });
+                fin.notes
+                    .push(super::json_finish::kept_note(dst, &entry.reason));
                 fin.refused.push(NotWrittenRow {
                     kind: RowKind::Copy,
                     entry,

@@ -44,6 +44,11 @@ pub(super) fn kept_note(path: &Path, why: &engine::publish::NotWrittenReason) ->
         engine::publish::NotWrittenReason::Unreadable(e) => {
             format!("{} kept: it could not be read ({e})", path.display())
         }
+        // A file that is gone or a link was not edited by anyone.
+        why @ (engine::publish::NotWrittenReason::ChangedSinceApproved
+        | engine::publish::NotWrittenReason::Link) => {
+            format!("{} not written ({why})", path.display())
+        }
         why => format!(
             "{} kept as edited outside Tessalith ({why})",
             path.display()
@@ -922,5 +927,22 @@ mod tests {
             refused[0].entry.reason,
             NotWrittenReason::ChangedSinceApproved
         );
+    }
+}
+
+#[cfg(test)]
+mod kept_note_tests {
+    use super::kept_note;
+    use engine::publish::NotWrittenReason as Why;
+    use std::path::Path;
+
+    #[test]
+    fn only_a_changed_file_is_called_edited() {
+        let said = |why| kept_note(Path::new("a.json"), &why);
+        assert!(said(Why::Changed).contains("kept as edited outside Tessalith"));
+        for why in [Why::ChangedSinceApproved, Why::Link] {
+            let want = format!("a.json not written ({why})");
+            assert_eq!(said(why), want);
+        }
     }
 }

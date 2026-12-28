@@ -390,6 +390,7 @@
 - Fixed: Tessalith closed when Windows could not start a new thread. It now shows an error.
 - Fixed: with an **Also export** folder named like a folder of your project (for example `pbr`), a file kept in that folder could leave its set out of the PGPatcher JSON.
 - Fixed: **Show in Explorer** on an up-to-date converted file of an **Also export** folder could open its source texture.
+- Fixed: a file that was not written because it was deleted after you approved it, or because it is a link, was called edited outside Tessalith.
 
 ## 3.6.0
 
