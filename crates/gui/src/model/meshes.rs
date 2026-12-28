@@ -2507,7 +2507,8 @@ pub(crate) fn add_skin_files<E>(
         let Some(src) = find(&path)? else { continue };
         // render3d reads it again and reports what is wrong with it.
         let file = (reader.read(&src).ok()).and_then(|b| render3d::skin_file::parse(&b).ok());
-        map.insert(path, FileSource::Optional(Box::new(src)));
+        // Not optional: the resolver lists a read error (the scan has the file).
+        map.insert(path, src);
         for t in file.into_iter().flat_map(|f| f.textures).flatten() {
             if map.contains_key(&t) {
                 continue;

@@ -1,6 +1,7 @@
 //! CS's Advanced Skin material file, `<texture>.csskin.json` beside a skin's normal or diffuse (Note ON; CS
 //! `Skin/Material/Material.cpp`, `Library.cpp`, `Runtime/Renderer.cpp`).
 use nif::material::MaterialState;
+use nif::text::label;
 use serde_json::{Map, Value};
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC2_UNORM,
@@ -153,7 +154,7 @@ pub fn parse(bytes: &[u8]) -> Result<SkinFile, String> {
         let &(_, key, min, max, two_state) = PARAMETERS
             .iter()
             .find(|p| p.0 == name)
-            .ok_or_else(|| format!("unknown parameter: {name}"))?;
+            .ok_or_else(|| format!("unknown parameter: {}", label(name)))?;
         let n = match value {
             Value::Bool(b) if two_state => Some(f32::from(u8::from(*b))),
             v => v.as_f64().map(|n| n as f32),
@@ -166,7 +167,7 @@ pub fn parse(bytes: &[u8]) -> Result<SkinFile, String> {
         let i = ["controls", "wet", "detail"]
             .iter()
             .position(|t| t == name)
-            .ok_or_else(|| format!("unknown texture input: {name}"))?;
+            .ok_or_else(|| format!("unknown texture input: {}", label(name)))?;
         let path = value
             .as_str()
             .ok_or_else(|| format!("{name} must be a resource path"))?;
@@ -212,7 +213,10 @@ fn texture_path(path: &str) -> Result<Option<String>, String> {
     {
         Ok(Some(p))
     } else {
-        Err(format!("not a DDS resource inside textures/: {path}"))
+        Err(format!(
+            "not a DDS resource inside textures/: {}",
+            label(path)
+        ))
     }
 }
 

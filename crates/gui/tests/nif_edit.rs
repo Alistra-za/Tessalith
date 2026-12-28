@@ -1385,6 +1385,11 @@ fn a_skin_material_file_and_its_textures_are_in_the_mesh_texture_map() {
     for p in ["textures/a/head.csskin.json", "textures/b/body_rfaos.dds"] {
         assert!(map.contains_key(p), "{p}: {:?}", map.keys());
     }
+    // Not optional: the resolver lists why a file it has cannot be read.
+    assert!(!matches!(
+        map["textures/a/head.csskin.json"],
+        sdc_gui::model::viewport3d::FileSource::Optional(_)
+    ));
     let map = sdc_gui::model::meshes::texture_sources_for_test(&store, &[(0, slots)]).unwrap();
     assert!(!map.contains_key("textures/a/head.csskin.json"));
 }

@@ -148,7 +148,7 @@ fn hover(m: &MeshesModel, s: &ShapeView, map: SkinMap, picked: Option<&str>) -> 
         ),
     };
     format!(
-        "{guess}\nA .csskin.json beside the normal or diffuse texture that names one comes first."
+        "{guess}\nA working .csskin.json beside the normal or diffuse texture decides instead: the texture it names, or none."
     )
 }
 

@@ -4,7 +4,7 @@ use common::{dds_rgba8, dds_rgba8_dx10, renderer};
 use nif::material::{MaterialState, SkinPreview};
 use render3d::cs_settings::CsSettings;
 use render3d::scene::Scene;
-use render3d::{Builtin, LoadReport, Renderer, ShapeId};
+use render3d::{Builtin, LoadReport, ParsedNif, ParsedShape, Renderer, ShapeId};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -59,12 +59,26 @@ fn skin_material(shader_type: u32) -> MaterialState {
 }
 
 fn load_with(r: &mut Renderer, m: MaterialState, files: &Files) -> LoadReport {
-    r.load_builtin(Builtin::Sphere, m, &|p| files.get(p).cloned())
+    // A parsed shape, not a built-in: the Meshes view's path, where wetness compiles its own program.
+    let mesh = render3d::builtin_mesh(Builtin::Sphere);
+    let parsed = ParsedNif {
+        shapes: vec![ParsedShape {
+            id: ID,
+            name: "skin".into(),
+            world: mesh.transform,
+            mesh: mesh.into(),
+            material: m,
+        }],
+        ..Default::default()
+    };
+    r.load_parsed_sync(&parsed, &|p| files.get(p).cloned())
 }
 
 fn load(cache: &Path, shader_type: u32, files: &Files) -> (Renderer, LoadReport) {
     let mut r = renderer(cache, SKIN);
     r.set_settings(settings());
+    // `set_settings` drops CS_SKIN, which the card's wetness compiles under.
+    r.set_features(SKIN.iter().map(|d| d.to_string()).collect());
     let rep = load_with(&mut r, skin_material(shader_type), files);
     assert!(rep.compile_errors.is_empty(), "{rep:?}");
     (r, rep)
@@ -271,14 +285,106 @@ fn a_broken_explicit_texture_disables_its_input() {
     assert!(rep.warnings.iter().any(|w| w.contains(WET)), "{rep:?}");
 }
 
+const WET_GUESS: &str = "textures/s/body_wet.dds";
+
+/// [`textures`] with a `_wet` name guess too, and the card's wetness up so the preview looks for it.
+fn guessable() -> Files {
+    let mut files = textures();
+    files.insert(WET_GUESS, dds_rgba8(1, 1, &[[255, 0, 0, 255]]));
+    files
+}
+
+fn set_preview(r: &mut Renderer, files: &Files, rfaos: Option<&str>, wet_map: Option<&str>) {
+    let p = SkinPreview {
+        rfaos: rfaos.map(String::from),
+        wet_map: wet_map.map(String::from),
+        wet: 0.5,
+    };
+    r.set_skin_preview(ID, p, &|p| files.get(p).cloned())
+        .unwrap();
+}
+
 #[test]
-fn an_empty_or_missing_texture_entry_keeps_the_name_guess() {
+fn a_file_that_names_no_map_leaves_the_slot_empty() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut files = guessable();
+    files.insert(D_FILE, file(r#""Roughness":0.5"#, r#""controls":"""#));
+    let (mut r, _) = load(cache.path(), 5, &files);
+    set_preview(&mut r, &files, None, None);
+    assert!(![71, 72, 74].iter().any(|r_| bound(&r, *r_)), "no guess");
+    assert_eq!(var(&r, "skinMaterialFlags")[..2], [0.0, 0.0]);
+}
+
+#[test]
+fn without_an_active_file_the_name_guesses_stay() {
+    let cache = tempfile::tempdir().unwrap();
+    for (why, bytes) in [
+        ("no file", None),
+        ("faulty", Some(file(r#""Shine":1"#, ""))),
+        ("empty", Some(file("", r#""controls":"""#))),
+    ] {
+        let mut files = guessable();
+        if let Some(b) = bytes {
+            files.insert(D_FILE, b);
+        }
+        let (mut r, _) = load(cache.path(), 5, &files);
+        set_preview(&mut r, &files, None, None);
+        assert!(bound(&r, 71) && bound(&r, 74), "{why}");
+        assert_eq!(var(&r, "skinMaterialFlags")[..2], [1.0, 1.0], "{why}");
+    }
+}
+
+#[test]
+fn a_pick_wins_over_a_file_that_names_no_map_and_over_its_wet() {
+    let cache = tempfile::tempdir().unwrap();
+    let mut files = guessable();
+    files.insert(D_FILE, file(r#""Roughness":0.5"#, ""));
+    let (mut r, _) = load(cache.path(), 5, &files);
+    set_preview(&mut r, &files, Some(CONTROLS), Some(DETAIL));
+    assert!(bound(&r, 71) && bound(&r, 74));
+    // The file's `wet` is BC5 (never bound at t74), so a bound t74 is the pick.
+    files.insert(D_FILE, file("", r#""wet":"textures/x/wet.dds""#));
+    files.insert(WET, bc5());
+    let (mut r, _) = load(cache.path(), 5, &files);
+    set_preview(&mut r, &files, None, None);
+    assert!(!bound(&r, 74));
+    set_preview(&mut r, &files, None, Some(DETAIL));
+    assert!(bound(&r, 74));
+}
+
+/// The entry that reclassifies a flag-only edit: without it the file's textures would stay bound.
+#[test]
+fn turning_decal_on_and_off_drops_and_restores_the_file() {
     let cache = tempfile::tempdir().unwrap();
     let mut files = textures();
-    files.insert(D_FILE, file(r#""Roughness":0.5"#, r#""controls":"""#));
-    let (r, _) = load(cache.path(), 5, &files);
-    assert!(bound(&r, 71), "the _rfaos guess");
-    assert!(!bound(&r, 74) && !bound(&r, 72));
+    files.insert(D_FILE, file(r#""Roughness":0.25"#, ALL));
+    let (mut r, _) = load(cache.path(), 5, &files);
+    let mut m = skin_material(5);
+    for (slsf1, roughness, named) in [(1 << 26, 0.9, false), (0, 0.25, true)] {
+        m.slsf1 = skin_material(5).slsf1 | slsf1;
+        r.set_material(ID, m.clone(), &|p| files.get(p).cloned())
+            .unwrap();
+        assert_eq!(profile(&r, "skinParams")[0], roughness, "{slsf1:#x}");
+        assert_eq!(bound(&r, 72), named, "{slsf1:#x}");
+        assert_eq!(bound(&r, 74), named, "{slsf1:#x}");
+    }
+}
+
+#[test]
+fn a_long_name_from_the_file_is_shortened_in_the_message() {
+    let long = "x".repeat(10_000);
+    let cache = tempfile::tempdir().unwrap();
+    for bad in [
+        file(&format!(r#""{long}":1"#), ""),
+        file("", &format!(r#""{long}":"""#)),
+        file("", &format!(r#""controls":"textures/{long}""#)),
+    ] {
+        let mut files = textures();
+        files.insert(D_FILE, bad);
+        let (_, rep) = load(cache.path(), 5, &files);
+        assert_eq!(rep.errors.len(), 1, "{rep:?}");
+        assert!(rep.errors[0].len() < 500, "{}", rep.errors[0].len());
+    }
 }
 
 #[test]
@@ -340,7 +446,7 @@ fn other_shapes_and_cs_exclusions_read_no_file() {
     }
 }
 
-/// A build without `skinPerGeometryProfile` (older CS) keeps the name guess and reads no file.
+/// A build without `skinPerGeometryProfile` (older CS) keeps the name guess, whatever the file names.
 #[test]
 fn an_older_build_stays_as_it_is() {
     let cache = tempfile::tempdir().unwrap();
@@ -356,4 +462,11 @@ fn an_older_build_stays_as_it_is() {
     load_with(&mut r, skin_material(5), &files);
     assert!(bound(&r, 71));
     assert_eq!(var(&r, "skinMaterialFlags")[0], 1.0);
+    files.insert(D_FILE, file(r#""Roughness":0.5"#, ""));
+    let rep = load_with(&mut r, skin_material(5), &files);
+    assert!(bound(&r, 71), "{rep:?}");
+    assert!(
+        rep.errors.is_empty() && rep.missing_textures.is_empty(),
+        "{rep:?}"
+    );
 }

@@ -548,25 +548,26 @@ fn is_head(m: &MaterialState, head_part: bool) -> bool {
     head_part || m.shader_type == 4
 }
 
-/// The t71 candidates: the skin card's pick (Note GN), else the material file's `controls` (Note ON), else
-/// [`textures::rfaos_candidates`] of the material (slot 1 normal, slot 7 specular).
+/// The t71 candidates: the skin card's pick (Note GN); else, with a material file, only its `controls` (Note ON);
+/// else [`textures::rfaos_candidates`] of the material (slot 1 normal, slot 7 specular).
 fn rfaos_candidates(m: &MaterialState, file: Option<&skin_file::SkinFile>) -> Vec<String> {
     let norm = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
-    match (&m.skin().rfaos, file.and_then(|f| f.textures[0].as_ref())) {
+    match (&m.skin().rfaos, file) {
         (Some(p), _) if matches!(m.shader_type, 4 | 5) => vec![p.clone()],
-        (_, Some(p)) => vec![p.clone()],
+        (_, Some(f)) => f.textures[0].iter().cloned().collect(),
         _ => textures::rfaos_candidates(m.shader_type, norm(1), norm(7)),
     }
 }
 
-/// The t74 wetness map candidates: the card's pick (Note GN), else the material file's `wet` (Note ON), else, with
-/// the card's wetness on, [`textures::wet_candidates`] (a dry shape without a file draws as loaded).
+/// The t74 wetness map candidates: the card's pick (Note GN); else, with a material file, only its `wet`
+/// (Note ON); else, with the card's wetness on, [`textures::wet_candidates`] (a dry shape draws as loaded).
 fn wet_candidates(m: &MaterialState, file: Option<&skin_file::SkinFile>) -> Vec<String> {
     let norm = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
     let p = m.skin();
-    match (&p.wet_map, file.and_then(|f| f.textures[1].as_ref())) {
+    match (&p.wet_map, file) {
         _ if !matches!(m.shader_type, 4 | 5) => vec![],
-        (Some(w), _) | (None, Some(w)) => vec![w.clone()],
+        (Some(w), _) => vec![w.clone()],
+        (None, Some(f)) => f.textures[1].iter().cloned().collect(),
         (None, None) if p.wet_on() => textures::wet_candidates(m.shader_type, norm(1), norm(7)),
         (None, None) => vec![],
     }
@@ -1883,6 +1884,7 @@ impl Renderer {
                 .get(&data_key(path))
                 .and_then(TexEntry::current);
             if format.is_some_and(|t| !skin_file::usable(t.format, i == 2)) {
+                let path = nif::text::label(path);
                 rep.warnings
                     .push(format!("{path}: CS does not load this format; not bound"));
             }
