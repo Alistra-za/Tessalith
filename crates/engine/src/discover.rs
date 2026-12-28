@@ -248,10 +248,17 @@ pub struct Found {
 impl Found {
     /// The text of each entry that could not be read, once: overlapping inputs meet one under two spellings.
     pub fn unreadable(&self) -> Vec<String> {
+        (self.unreadable_entries().into_iter())
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    /// [`Found::unreadable`], each with its absolute path.
+    pub(crate) fn unreadable_entries(&self) -> Vec<(PathBuf, String)> {
         let mut seen = BTreeSet::new();
         (self.unread.iter())
             .filter(|(path, _)| seen.insert(path))
-            .map(|(_, text)| text.clone())
+            .cloned()
             .collect()
     }
 }
@@ -346,7 +353,7 @@ pub(crate) fn find(
                         let absolute = crate::overrides::absolute_or_same;
                         // `<path>: <reason>`, the shape the Problems row's Open folder fix parses (Note FM5);
                         // walkdir's own text puts "IO error for operation on" before the path.
-                        unread.push(match err.path() {
+                        match err.path() {
                             Some(p) => {
                                 let text = match (err.loop_ancestor(), err.io_error()) {
                                     (Some(a), _) => {
@@ -359,20 +366,21 @@ pub(crate) fn find(
                                     (None, Some(io)) => format!("{}: {io}", p.display()),
                                     (None, None) => err.to_string(),
                                 };
-                                (absolute(p), text)
+                                unread.push((absolute(p), text));
                             }
                             None => {
                                 let v = dirs.borrow();
                                 let parent = &v[err.depth().saturating_sub(1).min(v.len() - 1)];
-                                let bad = unreadable_children(parent);
-                                let absolutes: Vec<PathBuf> =
-                                    bad.iter().map(|p| absolute(p)).collect();
-                                (
-                                    joined(&absolutes).into(),
-                                    format!("{}: {err}", joined(&bad)),
-                                )
+                                // Each bad child is an entry with its own path. walkdir fails once for each, and
+                                // each time all of them are found.
+                                for bad in unreadable_children(parent) {
+                                    let abs = absolute(&bad);
+                                    if !unread.iter().any(|(seen, _)| *seen == abs) {
+                                        unread.push((abs, format!("{}: {err}", bad.display())));
+                                    }
+                                }
                             }
-                        });
+                        }
                         continue;
                     }
                 };
@@ -418,11 +426,6 @@ fn unreadable_children(parent: &Path) -> Vec<PathBuf> {
     } else {
         bad
     }
-}
-
-fn joined(paths: &[PathBuf]) -> String {
-    let texts: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-    texts.join(", ")
 }
 
 /// M6 Track F3b: apply the project's `[inputs]` aliases. A file whose project-relative path matches a key (as a

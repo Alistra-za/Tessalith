@@ -766,6 +766,8 @@ pub struct Plan {
     /// Note PT: what the plan knows is not made and no other field of it holds: the entries discovery could not read,
     /// the outputs of recipes a source stopped, and the other sources of a recipe refused for its sizes or its path.
     pub unmade: Vec<Unmade>,
+    /// Path and discovery's text of each entry of `unmade` that could not be read.
+    pub(crate) unread: Vec<(PathBuf, String)>,
     /// Note PT: the sets of the run this plan does not derive because a file they read failed, or derives without the
     /// colour map their albedo would give. The Also export takes them.
     pub lost_sets: Vec<crate::also::SetNote>,
@@ -852,6 +854,7 @@ impl Plan {
             notices: vec![],
             unmatched_keys: vec![],
             unmade: vec![],
+            unread: vec![],
             lost_sets: vec![],
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
@@ -2802,7 +2805,7 @@ pub(crate) struct Prepared {
     /// Note RL9: the output each file of `BatchRequest::prefixed_outputs` has without its explicit path, by input path.
     own_names: Arc<BTreeMap<PathBuf, PathBuf>>,
     /// The entries discovery could not read. `plan_full` moves them to its plan, so no skeleton copies them.
-    unreadable: Vec<String>,
+    unreadable: Vec<(PathBuf, String)>,
 }
 
 impl Prepared {
@@ -3524,7 +3527,8 @@ impl Engine {
         let _span = profile::span(Timing::Plan);
         let mut p = self.prepare(req, setup, found, rep, cancel)?;
         let (mut plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
-        let unreadable = std::mem::take(&mut p.unreadable).into_iter();
+        plan.unread = std::mem::take(&mut p.unreadable);
+        let unreadable = plan.unread.iter().map(|(_, text)| text.clone());
         plan.unmade.extend(unreadable.map(Unmade::unreadable));
         if let Some(t) = &mut timing {
             t.limit = budget_limit(req);
@@ -3576,7 +3580,7 @@ impl Engine {
             }
         }
         let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
-        let unreadable = found.unreadable();
+        let unreadable = found.unreadable_entries();
         let Found { mut files, unread } = found;
         // F3b: `[inputs]` aliases rename files before anything reads their names.
         let read_as_warnings = match (&project_config, project_root(req)) {
@@ -5660,6 +5664,7 @@ impl Engine {
             notices,
             unmatched_keys,
             unmade,
+            unread: vec![],
             lost_sets,
             lost_cubes,
             lost_details,
