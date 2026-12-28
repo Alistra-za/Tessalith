@@ -599,6 +599,8 @@ pub struct ExportModel {
     /// Note HF9: job keys (lower case) of textures outside this run. The plan still discovers them, but they get no
     /// row: the engine's `write_only` never runs them, so a row would end as "not run".
     pub(crate) outside_run: std::collections::HashSet<String>,
+    /// The Vanilla and CM folder names (lower case) of an Also export, which start the job keys of those phases.
+    pub(super) also_prefixes: Vec<String>,
     /// Note LY: the files this export did not write because they were not Tessalith's, after the `Sidecar` rows carried
     /// from the list before it (FS-C57: they stay until resolved). Note RD: each row is here once its producer reported
     /// it, in that order; sorted by path when the last producer is done (`AppModel::finish_export_result`). A NIF export
@@ -1089,8 +1091,9 @@ impl ExportModel {
     fn outside(&self, k: &str) -> bool {
         let k = k.to_lowercase();
         self.outside_run.contains(&k)
-            || k.split_once('/')
-                .is_some_and(|(_, rest)| self.outside_run.contains(rest))
+            || k.split_once('/').is_some_and(|(folder, rest)| {
+                self.also_prefixes.iter().any(|p| p == folder) && self.outside_run.contains(rest)
+            })
     }
 
     /// Note HF9: drop the rows that never started whose texture is outside the run. A queued row of a texture in the
@@ -1495,6 +1498,7 @@ mod tests {
         let mut m = ExportModel {
             rows: vec![row("g/A"), row("g/b"), row("Mod Vanilla/g/a")],
             outside_run: ["g/a".to_string()].into(),
+            also_prefixes: vec!["mod vanilla".into()],
             ..Default::default()
         };
         // The discovered rows use the same rule (final review M6): an Also phase's row gets none either.

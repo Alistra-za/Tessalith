@@ -5281,6 +5281,12 @@ impl AppModel {
             pace: Some(export::Pace::new(Instant::now())),
             validated: req.validate,
             outside_run,
+            also_prefixes: match also {
+                true => (self.also_folders()[1..].iter())
+                    .filter_map(|f| Some(f.file_name()?.to_string_lossy().to_lowercase()))
+                    .collect(),
+                false => vec![],
+            },
             scope: self.export_scope.clone(),
             guard: req.folder_guard.clone(),
             approvals,
