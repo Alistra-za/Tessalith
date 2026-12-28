@@ -1965,3 +1965,14 @@ pub fn full_rows(dir: &Path, matches: u8) -> AppModel {
     idle(&mut m);
     m
 }
+
+/// A PNG that no longer decodes, with its size and time kept: the run's plan still takes it from the cache, so it
+/// fails in the run and differs from no plan shown before it (Note SQ).
+pub fn break_keeping_stamp(path: &Path) {
+    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes[..8].copy_from_slice(b"notapng!");
+    std::fs::write(path, &bytes).unwrap();
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(mtime).unwrap();
+}

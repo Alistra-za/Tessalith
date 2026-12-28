@@ -13,6 +13,7 @@ use sdc_gui::model::review::DiskState;
 use sdc_gui::model::{AppModel, SetTarget};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use support::break_keeping_stamp;
 use support::idle_long;
 use support::projects::also::png;
 pub(crate) use support::projects::also::project;
@@ -384,6 +385,19 @@ fn an_also_file_row_reveals_its_file_instead_of_selecting() {
     assert!(!rows
         .iter()
         .any(|p| p.code == Some(Code::DeriveNotConverted)));
+    // Note SQ: a press that is refused hands back the rows of this export with what their files are found by.
+    let revealed = m.also_file(key);
+    m.open_review();
+    idle_long(&mut m);
+    support::colour(&m.root.clone().unwrap().join("arm/late.png"), 20);
+    m.export_from_review();
+    idle_long(&mut m);
+    assert!(
+        m.status_note.is_some() && m.export.summary.is_some(),
+        "premise: refused: {}",
+        m.status_line
+    );
+    assert_eq!(m.also_file(key), revealed);
 }
 
 #[test]
@@ -2343,7 +2357,7 @@ fn an_excluded_keyless_set_is_no_failure() {
     let good = std::fs::read(&lender).unwrap();
     m.before_export_worker = Some(|m| {
         let lender = m.root.as_ref().unwrap().join("textures/pbr/arm/steel.png");
-        std::fs::write(lender, b"bad").unwrap();
+        break_keeping_stamp(&lender);
     });
     let o = by_name(&mut m);
     assert!(

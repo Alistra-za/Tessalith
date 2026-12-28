@@ -58,9 +58,11 @@ pub enum Row {
     Discoveries,
     /// `derive::plan::plan_derived`: owners of a kept height examined for a packed job.
     HeightOwners,
+    /// `print::PlanPrint::of`: jobs hashed.
+    PrintedJobs,
 }
 
-const ROWS: usize = Row::HeightOwners as usize + 1;
+const ROWS: usize = Row::PrintedJobs as usize + 1;
 
 thread_local! {
     static HERE: [Cell<u64>; ROWS] = const { [const { Cell::new(0) }; ROWS] };

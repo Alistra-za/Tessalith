@@ -65,7 +65,10 @@ fn a_file_at_the_saved_export_path_disables_both_buttons() {
         "A file already exists at {}. Choose another export folder.",
         out.display()
     );
-    assert_eq!(m.open_export_folder().unwrap_err(), why);
+    let ctx = egui::Context::default();
+    m.export_folder_state(&ctx);
+    m.folder_looks.borrow_mut().settle();
+    assert_eq!(m.open_export_folder(&ctx).unwrap_err(), why);
     assert!(m.take_shell().is_empty());
     assert_export_folder_buttons(m, "Open export folder (a file uses this path)", Some(&why));
 }
@@ -75,6 +78,8 @@ fn assert_export_folder_buttons(mut m: AppModel, label: &str, why: Option<&str>)
     let mut h = harness(m);
     h.run();
     h.get_by_label_contains("Export to: ").click();
+    h.run();
+    h.state().folder_looks.borrow_mut().settle();
     h.run();
     for name in [label.to_owned(), format!("Files: {label}")] {
         let row = h.get_by_role_and_label(Role::Button, &name);

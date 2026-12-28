@@ -694,6 +694,24 @@ fn the_crafted_export_refuses_an_existing_folder() {
     assert!(fresh.join("bsa").join("clean.bsa").is_file());
 }
 
+/// L174: a real `.BSA` is copied like a `.bsa`, and one with a generated file's name stops the fixture instead of being
+/// written over.
+#[test]
+fn real_archives_are_copied_in_any_case_and_never_written_over() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("src");
+    std::fs::create_dir(&src).unwrap();
+    std::fs::write(src.join("UPPER.BSA"), b"upper").unwrap();
+    let out = d.path().join("out");
+    fixtures::export_with(&out, Some(&src)).unwrap();
+    assert_eq!(
+        std::fs::read(out.join("bsa").join("UPPER.BSA")).unwrap(),
+        b"upper"
+    );
+    std::fs::write(src.join("clean.bsa"), b"mine").unwrap();
+    assert!(fixtures::export_with(&d.path().join("clash"), Some(&src)).is_err());
+}
+
 #[test]
 fn a_failed_export_removes_the_folder_it_made_but_not_a_taken_one() {
     let d = tempfile::tempdir().unwrap();

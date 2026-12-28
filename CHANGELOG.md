@@ -13,6 +13,7 @@
 - Fixed: the refusal under a set's slots stayed after you unpinned the slot elsewhere or undid the pin.
 - Fixed: the JSON editor's mesh folder picker found nothing when the search held a slash.
 - Fixed: the JSON editor hid a hand-written key that only starts with `match`, or one that ends in `_on`.
+- Fixed: **Export** in Review could write a file that Review did not list, or write a listed one differently, when a source was added or a preset was edited on disk while Review was open. No DDS, JSON or mesh is written now: Messages name what changed, and Review shows the new list for another press.
 - Fixed: the set preview did not look for meshes and textures again after a mod scan.
 - Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
 - Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.
@@ -23,6 +24,11 @@
 - Fixed: sets and files left out of an export still gave Problems rows that stopped **Export without review**.
 - Fixed: the set preview kept the old picture when a file dated before 1970 was replaced by one of the same size.
 - Fixed: an out-of-range setting was not named and opened no group.
+- Fixed: a network share that no longer answers could freeze the window while the **Export to** menu, **Settings** or the **Files** tab looked up the export folder, and on a return to the window while it looked at the source files, the old files or the export folder. **Open export folder** and **Pack…** now stay off until the folder has answered.
+- Fixed: in **Archives**, a report of old archives that had to be moved aside counted as seen while it was scrolled out of view, so the next close could end the app without showing it. The close now scrolls to it.
+- Fixed: in **Archives**, the extract details grew past their room in a short window, **Shift+Tab** flashed a focus ring on **Extract**, and a screen reader's focus on it could jump to the button beside it.
+- Fixed: **Pack** and **Create** could hold the window while the sizes of an archive open in **Archives** were still being read.
+- Fixed: when a `gui.toml` that could not be read was kept as `gui.toml.bad` and the save then failed, the message did not say so.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
 - Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.
@@ -283,6 +289,8 @@
 - Fixed: in the preset editor, a suffix branch that a preset file writes as two rules took a pick into the first, where the second still won, and ↺ cleared the first alone.
 - Fixed: removing a suffix alias, or duplicating a preset, deleted rules that the preset editor lists as read-only when they named the alias's files.
 - Fixed: **Save preset** turned a preset file with Windows line ends into one with LF line ends.
+- Fixed: **Save** turned `sdc.toml` and `sdc-project.toml` with Windows line ends into files with LF line ends.
+- Fixed: a set edit refused because `sdc-project.toml` is read-only did not say why it is read-only.
 - Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
 - Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
 - Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.
