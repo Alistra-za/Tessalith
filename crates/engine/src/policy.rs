@@ -910,6 +910,15 @@ pub fn layered_profile_placeholder(
     layered_profile_with(ctx, f, st, true, Inherit::Own).map(|(p, prov, ..)| (p, prov))
 }
 
+/// [`layered_profile_placeholder`] as it reads once no `[files]` entry says `packing.recipe`.
+pub(crate) fn placeholder_without_file_recipe(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    st: Subtype,
+) -> Result<Profile, PresetError> {
+    layered_profile_with(ctx, f, st, true, Inherit::NoFileRecipe).map(|(p, ..)| p)
+}
+
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
 /// for which `kaiser_range_falls_back` used tent, if it did, whether the preset chain chose the format (Note NC5),
 /// the layered BC1 alpha flag when a BC3 request was stored as BC1 (Note NH6), and the key that supplied
@@ -964,6 +973,8 @@ enum Inherit<'a> {
     /// written for the plain normal ([`without_refused`]), whose own job this is: it says what the source image is
     /// ([`take_source_normal`]).
     Filled(&'a ResolvedJob),
+    /// The job's own type, without what [files] writes as `packing.recipe`: what is left when a pick takes it away.
+    NoFileRecipe,
 }
 
 /// Note PP: `patch` without what the packed hair type `st` refuses: `channels.swizzle`, an `alpha.*` other than the type's
@@ -1276,6 +1287,11 @@ fn layered_profile_with(
     let overrides: Vec<&SetOverride> = ranked
         .into_iter()
         .filter(|o| o.field != "subtype" && !crate::overrides::is_selector(&o.field))
+        .filter(|o| {
+            !(matches!(inherit, Inherit::NoFileRecipe)
+                && matches!(o.scope, Scope::Path(_))
+                && o.field == crate::overrides::RECIPE_FIELD)
+        })
         .collect();
     // Note IP2: a derived job reads its source's per-file entries, whose format is the source type's (a BC5
     // `pbr_normal`'s), so one this job's own type forbids is not inherited, and neither is a tag the preset's format
@@ -1290,7 +1306,7 @@ fn layered_profile_with(
             analysis: f.analysis,
             info: f.info,
         }),
-        Inherit::Own | Inherit::Filled(_) => None,
+        Inherit::Own | Inherit::Filled(_) | Inherit::NoFileRecipe => None,
     };
     let from_source = |o: &SetOverride| {
         own_scope(o)

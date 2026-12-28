@@ -47,6 +47,7 @@ pub mod pack_fills;
 pub mod panel_groups;
 pub mod pbr_export;
 mod pbr_follow;
+pub(crate) use pbr_follow::recipes_written;
 pub mod picker;
 pub mod presets;
 pub mod preview;
@@ -1557,6 +1558,8 @@ pub struct AppModel {
     /// Note FC3: `history.pushes` when `dropped_fills` and `encoding_note` were written: their rows offer Undo
     /// while it still is.
     pub(crate) dropped_fills_step: u64,
+    /// What the plans that gave the packed items were asked about their recipes (Note SN2).
+    recipes_landed: items::Recipes,
     pub(crate) encoding_note_step: u64,
     /// Note NC5 (P1): the textures a preset switch kept on their format, as (key, "{name} stays on {format}: {reason}",
     /// pinned (format, tag)) lines, and `history.pushes` when they were written (their Problems rows offer Undo while it
@@ -2086,6 +2089,7 @@ impl AppModel {
             undo_note_at: None,
             dropped_fills: Default::default(),
             dropped_fills_step: 0,
+            recipes_landed: Default::default(),
             encoding_note_step: 0,
             pin_note: None,
             kept_banner: None,
@@ -3140,6 +3144,7 @@ impl AppModel {
                     && !shared
                 {
                     self.applied_seq = seq;
+                    self.land_recipes_of(&view.items, &view.recipes);
                     self.apply_partial(view, &scope, &new);
                 }
             }
@@ -5859,7 +5864,8 @@ impl AppModel {
         true
     }
 
-    fn apply_plan(&mut self, view: PlanView) {
+    fn apply_plan(&mut self, mut view: PlanView) {
+        self.recipes_landed = std::mem::take(&mut view.recipes);
         self.keep_type_base();
         // Look the expanded item's set up before the items are replaced: if the item vanishes, its set is the
         // fallback selection (Review Focus 1).
@@ -6981,6 +6987,7 @@ impl AppModel {
             follow,
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
+            set_left: Vec::new(),
             id: 0,
         });
         self.auto_replans = 0;
@@ -9019,26 +9026,42 @@ impl AppModel {
             return vec![];
         };
         // Newest first: each step's state on the far side, and its moves towards the present.
-        let since =
-            |steps: &mut dyn Iterator<Item = (&history::Snapshot, crate::sets_doc::SetMoves)>| {
-                let mut moves = vec![];
-                for (state, m) in steps {
-                    moves.push(m);
-                    if names(&state.sdc_toml) == saved {
-                        return Some(moves);
-                    }
+        type Moves = crate::sets_doc::SetMoves;
+        let since = |steps: &mut dyn Iterator<Item = (&history::Snapshot, (Moves, Moves))>| {
+            let mut moves = vec![];
+            for (state, m) in steps {
+                moves.push(m);
+                if names(&state.sdc_toml) == saved {
+                    return Some(moves);
                 }
-                None
-            };
+            }
+            None
+        };
         let (undo, redo) = (
             self.history.undo.iter().rev(),
             self.history.redo.iter().rev(),
         );
-        let steps = since(&mut undo.map(|c| (&c.before, c.set_moves.clone())))
-            .or_else(|| since(&mut redo.map(|c| (&c.after, input_name::reversed(&c.set_moves)))));
+        let steps =
+            since(&mut undo.map(|c| (&c.before, (c.set_moves.clone(), c.set_left.clone()))))
+                .or_else(|| {
+                    let back = |c: &history::Command| {
+                        // Saved after the step, a set that stayed has its old id, and the id it was merged into.
+                        let mut left = input_name::reversed(&c.set_left);
+                        left.extend(c.set_left.iter().cloned());
+                        (input_name::reversed(&c.set_moves), left)
+                    };
+                    since(&mut redo.map(|c| (&c.after, back(c))))
+                });
         // By the folded id a set has after each step, the one it was saved under.
         let mut saved_as: HashMap<String, String> = HashMap::new();
-        for moves in steps.unwrap_or_default().into_iter().rev() {
+        // Those whose settings stayed: what another window adds under them is not to be left alone either.
+        let mut left = vec![];
+        for (moves, stayed) in steps.unwrap_or_default().into_iter().rev() {
+            left.extend(
+                stayed
+                    .into_iter()
+                    .map(|(from, _)| saved_as.get(&fold_id(&from)).cloned().unwrap_or(from)),
+            );
             let step: Vec<_> = moves
                 .into_iter()
                 .map(|(from, to)| {
@@ -9051,7 +9074,7 @@ impl AppModel {
             saved_as.extend(step);
         }
         saved_as.retain(|now, was| *now != fold_id(was));
-        saved_as.into_values().collect()
+        saved_as.into_values().chain(left).collect()
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).

@@ -4,7 +4,7 @@ use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;
-use sdc_gui::model::bottom::{reason_scans, set_ready, ProblemsFilter};
+use sdc_gui::model::bottom::{problems, reason_scans, set_ready, ProblemsFilter};
 use sdc_gui::model::input_name::MatchPick;
 use sdc_gui::model::pbr_export::json_entries;
 use sdc_gui::model::sets::{
@@ -3308,5 +3308,253 @@ fn a_name_refused_after_enter_says_why() {
         h.run();
         assert!(h.query_by_label_contains(why).is_some(), "{why}");
         assert_eq!(documents(&h), docs, "{why}");
+    }
+}
+
+const SEVERAL: &str = "mod_a/textures/x/cape";
+
+fn several_mods(dir: &Path) -> AppModel {
+    crate::slot_links::cape_project(dir, &[(SEVERAL, &["", "_n"], "")])
+}
+
+/// BQ8: in a folder of several mods the file path is longer than the game path.
+#[test]
+fn an_input_name_works_in_a_folder_of_several_mods() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = several_mods(d.path());
+    assert_eq!(
+        m.input_name_of(SEVERAL).as_deref(),
+        Some("textures/x/cape"),
+        "premise"
+    );
+    let p = m.input_name_plan(SEVERAL, "textures/x/hood");
+    let rows: Vec<_> = p.map(|p| p.rows).unwrap_or_else(|e| panic!("{e}"));
+    let mut new: Vec<_> = rows.iter().map(|r| r.new.as_str()).collect();
+    new.sort();
+    assert_eq!(
+        new,
+        ["mod_a/textures/x/hood.png", "mod_a/textures/x/hood_n.png"]
+    );
+    m.set_input_name(SEVERAL, "textures/x/hood").unwrap();
+    idle(&mut m);
+    let id = "mod_a/textures/x/hood";
+    assert_eq!(
+        m.read_as_of("mod_a/textures/x/cape.png").as_deref(),
+        Some("mod_a/textures/x/hood.png")
+    );
+    assert_eq!(m.input_name_of(id).as_deref(), Some("textures/x/hood"));
+    assert_eq!(
+        view(&m, id).derived_match.as_deref(),
+        Some(r"mod_a\textures\x\hood")
+    );
+    m.set_input_name(id, "textures/x/cowl").unwrap();
+    idle(&mut m);
+    assert_eq!(
+        m.input_name_of("mod_a/textures/x/cowl").as_deref(),
+        Some("textures/x/cowl")
+    );
+}
+
+#[test]
+fn a_match_pick_names_a_set_in_a_folder_of_several_mods() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = several_mods(d.path());
+    m.pick_match(SEVERAL, 2, "textures/x/hood_n").unwrap();
+    idle(&mut m);
+    assert!(view(&m, "mod_a/textures/x/hood")
+        .settings
+        .contains_key("match2"));
+    assert_eq!(
+        m.read_as_of("mod_a/textures/x/cape.png").as_deref(),
+        Some("mod_a/textures/x/hood.png")
+    );
+}
+
+#[test]
+fn a_name_outside_textures_is_refused_in_a_folder_of_several_mods() {
+    let d = tempfile::tempdir().unwrap();
+    let m = several_mods(d.path());
+    let why = m.input_name_plan(SEVERAL, "meshes/hood").unwrap_err();
+    assert!(why.contains("pick a path under textures/"), "{why}");
+}
+
+/// LY19: the folder above the game path keeps its own case.
+#[test]
+fn a_mod_folder_keeps_its_case_under_a_new_name() {
+    let d = tempfile::tempdir().unwrap();
+    let m = crate::slot_links::cape_project(d.path(), &[("Mod_A/textures/x/cape", &[""], "")]);
+    let id = views(&m)[0].id.clone();
+    let p = m
+        .input_name_plan(&id, "textures/x/hood")
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(p.rows[0].new, "Mod_A/textures/x/hood.png");
+}
+
+/// The list's refusal is about that click: closing the list drops it.
+#[test]
+fn a_refusal_in_the_name_list_goes_when_the_list_closes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = with_rock(d.path(), "rock.png", &[]);
+    known(&mut m, &[("textures/arch/ash_g", 2)]);
+    let mut h = harness(m, ARCH);
+    menu_to(&mut h, ARCH, 3);
+    h.state_mut().0.hold_plan_results = true;
+    h.state_mut().0.replan();
+    h.run();
+    open_list(&mut h);
+    h.get_by_role_and_label(Role::Button, "textures/arch/ash_g")
+        .click();
+    h.run();
+    let why = "Tessalith is still planning. Try again in a moment.";
+    assert!(h.query_by_label(why).is_some(), "premise: the refusal");
+    h.key_press(Key::Escape);
+    h.run();
+    let m = &mut h.state_mut().0;
+    m.hold_plan_results = false;
+    m.take_held();
+    m.replan();
+    settle(&mut h);
+    open_list(&mut h);
+    assert!(h.query_by_label(why).is_none());
+}
+
+/// L263: the mark of a packed file's row goes where its settings go.
+#[test]
+fn a_mark_on_a_packed_files_row_follows_a_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.edit_docs("t", None, true, |p, _| {
+        for (file, recipe) in [("rmaos", "rmaos"), ("rfaos", "rfaos")] {
+            let key = format!("landscape/rock01_{file}");
+            p.set_exact_file_value(&key, "packing.recipe", &json!(recipe));
+        }
+    });
+    idle(&mut m);
+    let row = |m: &AppModel, key: &str| {
+        let rows = problems(m);
+        let of = |p: &&sdc_gui::model::bottom::Problem| {
+            matches!(&p.at, sdc_gui::model::bottom::At::Texture(k) if k == key) && p.mark.is_some()
+        };
+        let found = rows.iter().find(of).map(|p| (p.mark.clone(), p.intended));
+        found.unwrap_or_else(|| panic!("no row on {key}: {rows:?}"))
+    };
+    let (mark, _) = row(&m, "landscape/rock01_rfaos");
+    m.mark_intended(mark.unwrap(), true, "the recipes");
+    idle(&mut m);
+    assert!(row(&m, "landscape/rock01_rfaos").1, "premise: marked");
+    m.pick_match(ROCK, 2, "textures/landscape/rock02_n")
+        .unwrap();
+    idle(&mut m);
+    assert!(row(&m, "landscape/rock02_rfaos").1);
+    let marks = m.sets_doc.as_ref().unwrap().intended();
+    assert_eq!(marks.len(), 1, "{marks:?}");
+    m.undo();
+    idle(&mut m);
+    assert!(row(&m, "landscape/rock01_rfaos").1, "undone");
+}
+
+/// What a hand wrote into a mark's line stays where the mark goes.
+#[test]
+fn a_moved_mark_keeps_its_own_fields_and_comments() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(d.path());
+    m.edit_docs("t", None, true, |p, _| {
+        for (file, recipe) in [("rmaos", "rmaos"), ("rfaos", "rfaos")] {
+            let key = format!("landscape/rock01_{file}");
+            p.set_exact_file_value(&key, "packing.recipe", &json!(recipe));
+        }
+    });
+    idle(&mut m);
+    let mark = problems(&m)
+        .iter()
+        .find(|p| {
+            matches!(&p.at, sdc_gui::model::bottom::At::Texture(k) if k == "landscape/rock01_rfaos")
+                && p.mark.is_some()
+        })
+        .and_then(|p| p.mark.clone())
+        .expect("a row");
+    m.mark_intended(mark, true, "the recipes");
+    idle(&mut m);
+    m.save().unwrap();
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let hand = text.replace("{ code = ", "# ours\n{ note = \"artist approved\", code = ");
+    assert_ne!(hand, text, "premise: {text}");
+    std::fs::write(&file, hand).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    m.pick_match(ROCK, 2, "textures/landscape/rock02_n")
+        .unwrap();
+    idle(&mut m);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    assert!(text.contains("rock02_rfaos"), "premise: moved: {text}");
+    assert!(text.contains("note = \"artist approved\""), "{text}");
+    assert!(text.contains("# ours"), "{text}");
+}
+
+/// SL2: each file keeps its own mod's folder, also one that came from another mod.
+#[test]
+fn each_member_keeps_its_own_mod_folder() {
+    const OWN: &str = "mod_a/textures/x/cape";
+    const THEIRS: &str = "mod_b/textures/x/cape";
+    let d = tempfile::tempdir().unwrap();
+    let mut m =
+        crate::slot_links::cape_project(d.path(), &[(OWN, &[""], ""), (THEIRS, &["_n"], "")]);
+    let normal = format!("{THEIRS}_n.png");
+    let moved = m.drop_choice(&normal, OWN, DropChoice::Move);
+    assert_eq!(moved, DropOutcome::Joined, "premise");
+    idle(&mut m);
+    let want = ["mod_a/textures/x/hood.png", "mod_b/textures/x/hood_n.png"];
+    let new = |m: &AppModel| {
+        let p = m
+            .input_name_plan(OWN, "textures/x/hood")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let mut new: Vec<String> = p.rows.into_iter().map(|r| r.new).collect();
+        new.sort();
+        new
+    };
+    assert_eq!(new(&m), want, "the box");
+    m.pick_match(OWN, 2, "textures/x/hood_n").unwrap();
+    idle(&mut m);
+    assert_eq!(
+        m.read_as_of(&format!("{OWN}.png")).as_deref(),
+        Some(want[0]),
+        "the pick"
+    );
+    assert_eq!(m.read_as_of(&normal).as_deref(), Some(want[1]), "the pick");
+}
+
+/// SL2: a file at the project's root has no mod folder, beside one that has.
+#[test]
+fn a_file_at_the_root_and_one_in_a_mod_each_keep_their_place() {
+    for (own, theirs) in [
+        ("textures/x/cape", "mod_b/textures/x/cape"),
+        ("mod_a/textures/x/cape", "textures/x/cape"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m =
+            crate::slot_links::cape_project(d.path(), &[(own, &[""], ""), (theirs, &["_n"], "")]);
+        let normal = format!("{theirs}_n.png");
+        let moved = m.drop_choice(&normal, own, DropChoice::Move);
+        assert_eq!(moved, DropOutcome::Joined, "premise {own}");
+        idle(&mut m);
+        let diffuse = format!("{}.png", own.replace("cape", "hood"));
+        let want = [
+            diffuse.clone(),
+            format!("{}_n.png", theirs.replace("cape", "hood")),
+        ];
+        let p = m
+            .input_name_plan(own, "textures/x/hood")
+            .unwrap_or_else(|e| panic!("{own}: {e}"));
+        let mut new: Vec<String> = p.rows.into_iter().map(|r| r.new).collect();
+        new.sort();
+        let mut sorted = want.clone();
+        sorted.sort();
+        assert_eq!(new, sorted, "the box, {own}");
+        m.pick_match(own, 2, "textures/x/hood_n").unwrap();
+        idle(&mut m);
+        let read = |k: &str| m.read_as_of(k).unwrap_or_else(|| k.to_string());
+        assert_eq!(read(&format!("{own}.png")), want[0], "the pick, {own}");
+        assert_eq!(read(&normal), want[1], "the pick, {own}");
     }
 }

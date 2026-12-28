@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Fixed: the set preview did not look for meshes and textures again after a mod scan.
+- Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
+- Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.
+- Fixed: a change to or from Skin albedo right after **Clear recipe**, or a Redo of it, could end in another packed output.
+- Fixed: an extra-map row could not tell a kept DDS from another file of its output name, and offered only **Change shader…**.
+- Fixed: Enter or Space on a note row of an undecided texture confirmed its alpha question.
+- Fixed: a blocker of a set with no files of its own stood under Project, and the set read as ready or empty.
+- Fixed: sets and files left out of an export still gave Problems rows that stopped **Export without review**.
+- Fixed: the set preview kept the old picture when a file dated before 1970 was replaced by one of the same size.
+- Fixed: an out-of-range setting was not named and opened no group.
 - Fixed: in **Archives**, a report of old archives that had to be moved aside counted as seen while it was scrolled out of view, so the next close could end the app without showing it. The close now scrolls to it.
 - Fixed: in **Archives**, the extract details grew past their room in a short window, **Shift+Tab** flashed a focus ring on **Extract**, and a screen reader's focus on it could jump to the button beside it.
 - Fixed: **Pack** and **Create** could hold the window while the sizes of an archive open in **Archives** were still being read.
@@ -41,6 +51,13 @@
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
 - Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
 - Fixed: **Create** now says that the game still loads an archive it keeps, and names every other pack that lists a file.
+- Fixed: a DDS you keep beside its source, such as `rock.dds` beside `rock.png`, stopped the set from taking a new input name.
+- Fixed: **Rename inputs** and **Clear input alias** left the set's settings behind, such as its shader, slot paths and output name, for a set without a diffuse of its own.
+- Fixed: in a project folder that holds several mods, the **Input name** box and the Match picks refused every name. Such a project that already has input names now takes its PBR match key and `textures\pbr\` folder from them: the next export writes there, and the old files stay on disk.
+- Fixed: **Rename outputs** and **Rename inputs** on hundreds of sets spent much of their time searching `sdc-project.toml` for each set in turn.
+- Fixed: a new input name that moved a set's settings dropped the comments beside its `id` and `renamed_from` lines in `sdc-project.toml`.
+- Fixed: a set made by a drop while the Sets column was filtered disappeared when you renamed it.
+- Fixed: the input name list kept showing an old refusal each time it was opened.
 - New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.

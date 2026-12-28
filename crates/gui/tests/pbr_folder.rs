@@ -4,6 +4,7 @@ use crate::support::*;
 use engine::codes::Code;
 use engine::config::{GreenConvention, Subtype, Target};
 use engine::presets::AlsoTarget;
+use engine::sets::fold_id;
 use engine::shader::Shader;
 use sdc_gui::model::bottom::problems;
 use sdc_gui::model::bulk::MenuAction;
@@ -11,10 +12,11 @@ use sdc_gui::model::cs_pbr::{Kind, Statics};
 use sdc_gui::model::known_paths::TxstRecord;
 use sdc_gui::model::pbr_export::export_blocks;
 use sdc_gui::model::rename::RenameMode;
+use sdc_gui::model::set_groups::GroupTarget;
 use sdc_gui::model::sets::{
     engine_inputs, views, DropChoice, DropOutcome, SetView, SlotCommand, SlotFill, SlotKind,
 };
-use sdc_gui::model::{Answer, AppModel};
+use sdc_gui::model::{Answer, AppModel, Dialog, Selection, SetTarget};
 use sdc_gui::sets_doc::TxstMap;
 use sdc_gui::worker::WorkerMsg;
 use serde_json::{json, Value};
@@ -1308,4 +1310,774 @@ fn a_stored_name_changes_the_name_alone() {
             "{dir}"
         );
     }
+}
+
+/// The names that read GATE's `tails` as `name`.
+fn read_gate_as(m: &mut AppModel, name: &str, tails: &[&str]) -> Vec<String> {
+    let names: Vec<_> = tails
+        .iter()
+        .map(|t| (format!("{GATE}{t}.png"), format!("{name}{t}.png")))
+        .collect();
+    let pairs: Vec<_> = names.iter().map(|(a, b)| (&**a, &**b)).collect();
+    assert!(
+        crate::support::rename_inputs(m, &pairs),
+        "{}",
+        m.status_line
+    );
+    settle(m);
+    names.into_iter().map(|(key, _)| key).collect()
+}
+
+#[test]
+fn a_set_without_a_diffuse_takes_its_settings_along_under_a_new_input_name() {
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "slot1 = \"black.dds\"");
+    m.set_skip_also(GATE, true);
+    settle(&mut m);
+    let at = |m: &AppModel, id: &str, when: &str| {
+        let doc = m.sets_doc.as_ref().unwrap();
+        let e = doc.entries();
+        assert_eq!(e.len(), 1, "{when}");
+        assert!(e[0].id.eq_ignore_ascii_case(id), "{when}: {}", e[0].id);
+        assert_eq!(e[0].shader, Some(Shader::Pbr), "{when}");
+        assert!(doc.text().contains("slot1 = \"black.dds\""), "{when}");
+        assert!(!view(m, id).members.is_empty(), "{when}");
+        assert_eq!(views(m).len(), 1, "{when}: no empty card stays");
+        assert!(m.also_skipped(id), "{when}");
+    };
+    at(&m, GATE, "premise");
+    let steps = m.history.undo.len();
+    let keys = read_gate_as(&mut m, PORTAL, PARTS);
+    assert_eq!(m.history.undo.len(), steps + 1);
+    at(&m, PORTAL, "renamed");
+    m.undo();
+    settle(&mut m);
+    at(&m, GATE, "undone");
+    m.redo();
+    settle(&mut m);
+    at(&m, PORTAL, "redone");
+    assert!(m.clear_input_alias(&keys), "{}", m.status_line);
+    settle(&mut m);
+    at(&m, GATE, "cleared");
+}
+
+#[test]
+fn a_set_that_borrows_its_diffuse_takes_the_borrow_along() {
+    const LENDER: &str = "textures/arch/wall";
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let borrow = format!("[sets.borrow]\nslot1 = \"{LENDER}\"");
+    let mut m = cape_project(
+        d.path(),
+        &[(LENDER, &["", "_n"], ""), (GATE, PARTS, &borrow)],
+    );
+    let lent = |m: &AppModel, id: &str| {
+        matches!(
+            view(m, id).slots[&SlotKind::Diffuse],
+            SlotFill::Borrowed { .. }
+        )
+    };
+    assert!(lent(&m, GATE), "premise");
+    read_gate_as(&mut m, PORTAL, PARTS);
+    assert!(lent(&m, PORTAL));
+}
+
+/// A lone map read into a set that keeps its files leaves its own settings behind.
+#[test]
+fn a_lone_map_read_into_another_set_leaves_its_settings_behind() {
+    const WALL: &str = "textures/arch/gate/wall";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, &["_n"], "slot1 = \"black.dds\"")]);
+    paint(&d.path().join(format!("{WALL}.png")), [90, 90, 90]);
+    m.replan();
+    settle(&mut m);
+    read_gate_as(&mut m, WALL, &["_n"]);
+    let e = m.sets_doc.as_ref().unwrap().entries();
+    assert_eq!(e.len(), 1);
+    assert!(e[0].id.eq_ignore_ascii_case(GATE), "{}", e[0].id);
+    let wall = view(&m, WALL);
+    assert!(
+        wall.members.iter().any(|k| k.contains("Gate_n")),
+        "{wall:?}"
+    );
+}
+
+#[test]
+fn the_set_with_the_diffuse_wins_a_shared_new_name() {
+    const WALL: &str = "textures/arch/gate/wall";
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (GATE, &["_n"], "slot1 = \"black.dds\""),
+            (WALL, &["", "_roughness"], "slot1 = \"white.dds\""),
+        ],
+    );
+    let names: Vec<(String, String)> = [(GATE, "_n"), (WALL, ""), (WALL, "_roughness")]
+        .iter()
+        .map(|(id, t)| (format!("{id}{t}.png"), format!("{PORTAL}{t}.png")))
+        .collect();
+    let pairs: Vec<_> = names.iter().map(|(a, b)| (&**a, &**b)).collect();
+    assert!(
+        crate::support::rename_inputs(&mut m, &pairs),
+        "{}",
+        m.status_line
+    );
+    settle(&mut m);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    let e = m.sets_doc.as_ref().unwrap().entries();
+    let ids: Vec<&str> = e.iter().map(|e| e.id.as_str()).collect();
+    assert!(ids.iter().any(|i| i.eq_ignore_ascii_case(GATE)), "{text}");
+    assert!(ids.iter().any(|i| i.eq_ignore_ascii_case(PORTAL)), "{text}");
+    let portal = view(&m, PORTAL);
+    assert_eq!(
+        portal.settings.get("slot1"),
+        Some(&json!("white.dds")),
+        "{text}"
+    );
+}
+
+const WALL: &str = "textures/arch/gate/wall";
+
+fn sets_text(m: &AppModel) -> String {
+    m.sets_doc.as_ref().unwrap().text()
+}
+
+/// No two entries share an id or a `renamed_from`.
+#[track_caller]
+fn one_entry_per_id(m: &AppModel, what: &str) {
+    let entries = m.sets_doc.as_ref().unwrap().entries();
+    let mut ids = std::collections::HashSet::new();
+    let mut from = std::collections::HashSet::new();
+    for e in entries.iter() {
+        let claimed = e.renamed_from.as_ref().is_some_and(|r| {
+            entries
+                .iter()
+                .any(|x| fold_id(&x.id) == fold_id(r) && fold_id(&x.id) != fold_id(&e.id))
+        });
+        assert!(!claimed, "{what}: {}", sets_text(m));
+        assert!(ids.insert(fold_id(&e.id)), "{what}: {}", sets_text(m));
+        let new = e.renamed_from.as_ref();
+        assert!(
+            new.is_none_or(|r| from.insert(fold_id(r))),
+            "{what}: {}",
+            sets_text(m)
+        );
+    }
+}
+
+/// Saves, rewrites `sdc-project.toml` through `edit` and reads it again.
+fn by_hand_sets(m: &mut AppModel, edit: impl Fn(&str) -> String) {
+    m.save().unwrap();
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, edit(&text)).unwrap();
+    m.reload_documents();
+    settle(m);
+}
+
+/// A comment beside every `id` and `renamed_from`, naming its value.
+fn commented(text: &str) -> String {
+    let line = |l: &str| {
+        let key = l.split(' ').next().unwrap_or_default();
+        match key {
+            "id" | "renamed_from" => format!("{l} # keep {key} {}\n", l.len()),
+            _ => format!("{l}\n"),
+        }
+    };
+    text.lines().map(line).collect()
+}
+
+fn comments(text: &str) -> Vec<String> {
+    let found = text
+        .split('\n')
+        .filter_map(|l| l.find("# keep").map(|i| l[i..].trim().into()));
+    let mut out: Vec<String> = found.collect();
+    out.sort();
+    out
+}
+
+fn read_as(m: &mut AppModel, files: &[(String, String)]) -> bool {
+    let pairs: Vec<_> = files.iter().map(|(a, b)| (&**a, &**b)).collect();
+    let done = crate::support::rename_inputs(m, &pairs);
+    settle(m);
+    done
+}
+
+fn pairs_of(sets: &[(&str, &str, &str)]) -> Vec<(String, String)> {
+    let pair = |(old, tail, new): &(&str, &str, &str)| {
+        (format!("{old}{tail}.png"), format!("{new}{tail}.png"))
+    };
+    sets.iter().map(pair).collect()
+}
+
+#[test]
+fn a_retarget_keeps_the_comments_on_the_id_and_the_old_name() {
+    const TRIM: &str = "textures/arch/gate/trim";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(GATE, &["_n"], "slot1 = \"black.dds\"")]);
+    m.rename_set(GATE, TRIM).unwrap();
+    settle(&mut m);
+    by_hand_sets(&mut m, commented);
+    let first = comments(&sets_text(&m));
+    assert_eq!(first.len(), 2, "premise: {}", sets_text(&m));
+    // The set's files take the name the user gave it: `renamed_from` goes.
+    let files = pairs_of(&[(GATE, "_n", TRIM)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    assert!(
+        !sets_text(&m).contains("renamed_from ="),
+        "{}",
+        sets_text(&m)
+    );
+    assert_eq!(
+        comments(&sets_text(&m)),
+        first,
+        "renamed: {}",
+        sets_text(&m)
+    );
+    let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
+    assert!(m.clear_input_alias(&keys), "{}", m.status_line);
+    settle(&mut m);
+    assert_eq!(
+        comments(&sets_text(&m)),
+        first,
+        "cleared: {}",
+        sets_text(&m)
+    );
+    m.undo();
+    settle(&mut m);
+    assert_eq!(comments(&sets_text(&m)), first, "undone: {}", sets_text(&m));
+    m.redo();
+    settle(&mut m);
+    m.save().unwrap();
+    m.reload_documents();
+    assert_eq!(
+        comments(&sets_text(&m)),
+        first,
+        "reopened: {}",
+        sets_text(&m)
+    );
+}
+
+/// A named set is a claimant like any other: the set with its own diffuse wins the new name.
+#[test]
+fn a_named_set_without_a_diffuse_leaves_a_contested_name_alone() {
+    const TRIM: &str = "textures/arch/gate/trim";
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (WALL, &["", "_roughness"], "slot1 = \"white.dds\""),
+            (GATE, &["_n"], "slot1 = \"black.dds\""),
+        ],
+    );
+    m.rename_set(GATE, TRIM).unwrap();
+    settle(&mut m);
+    let first = sets_text(&m);
+    let files = pairs_of(&[
+        (WALL, "", PORTAL),
+        (WALL, "_roughness", PORTAL),
+        (GATE, "_n", PORTAL),
+    ]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    one_entry_per_id(&m, "renamed");
+    assert_eq!(
+        view(&m, PORTAL).settings.get("slot1"),
+        Some(&json!("white.dds"))
+    );
+    let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
+    assert!(m.clear_input_alias(&keys), "{}", m.status_line);
+    settle(&mut m);
+    assert_eq!(sets_text(&m), first);
+}
+
+/// Two sets without a diffuse read into one name both keep their entries, so Clear finds them where they were.
+#[test]
+fn two_sets_without_a_diffuse_keep_their_entries_when_they_merge() {
+    const A: &str = "textures/arch/gate/aaa";
+    const B: &str = "textures/arch/gate/bbb";
+    const X: &str = "textures/arch/gate/x";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[
+            (B, &["_p"], "slot1 = \"b.dds\""),
+            (A, &["_n"], "slot1 = \"a.dds\""),
+        ],
+    );
+    m.set_skip_also(B, true);
+    settle(&mut m);
+    let first = sets_text(&m);
+    let files = pairs_of(&[(A, "_n", X), (B, "_p", X)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    assert_eq!(sets_text(&m), first, "both entries stay");
+    assert!(!m.also_skipped(X));
+    let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
+    assert!(m.clear_input_alias(&keys), "{}", m.status_line);
+    settle(&mut m);
+    assert_eq!(sets_text(&m), first);
+    assert!(m.also_skipped(B) && !m.also_skipped(A));
+}
+
+/// The step keeps the one pair that moved: the selection stays with the set that has the diffuse, both ways.
+#[test]
+fn undo_and_redo_of_a_merge_follow_the_set_that_moved() {
+    const PORTAL: &str = "textures/arch/gate/portal";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        d.path(),
+        &[(GATE, &["_n"], ""), (WALL, &["", "_roughness"], "")],
+    );
+    let files = pairs_of(&[
+        (GATE, "_n", PORTAL),
+        (WALL, "", PORTAL),
+        (WALL, "_roughness", PORTAL),
+    ]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    m.select_target(SetTarget::view(&view(&m, PORTAL)));
+    let selected = |m: &AppModel| match &m.selection {
+        Selection::Set(k) => views(m)
+            .iter()
+            .find(|v| v.key == *k)
+            .map(|v| fold_id(&v.id)),
+        Selection::SetId(id) => Some(fold_id(id)),
+        _ => None,
+    };
+    assert_eq!(selected(&m), Some(fold_id(PORTAL)), "premise");
+    m.undo();
+    settle(&mut m);
+    assert_eq!(selected(&m), Some(fold_id(WALL)), "undone");
+    m.redo();
+    settle(&mut m);
+    assert_eq!(selected(&m), Some(fold_id(PORTAL)), "redone");
+}
+
+/// Another window gives a set of an unsaved merge settings under its old id: the save asks, for the winner and for the
+/// loser.
+#[test]
+fn a_merge_asks_when_another_window_saved_settings_under_an_old_id() {
+    const PORTAL: &str = "textures/arch/gate/portal";
+    // Taken back, the saved file knows the winner by the new id.
+    for (theirs, taken_back) in [(WALL, false), (GATE, false), (PORTAL, true), (GATE, true)] {
+        let d = tempfile::tempdir().unwrap();
+        for (file, c) in [(WALL, ""), (WALL, "_roughness"), (GATE, "_n")] {
+            paint(&d.path().join(format!("{file}{c}.png")), [128, 128, 255]);
+        }
+        let mut m = cape_project(d.path(), &[]);
+        m.decide(&format!("{WALL}.png"), Answer::Subtype(Subtype::PbrAlbedo));
+        settle(&mut m);
+        m.save().unwrap();
+        let files = pairs_of(&[
+            (WALL, "", PORTAL),
+            (WALL, "_roughness", PORTAL),
+            (GATE, "_n", PORTAL),
+        ]);
+        assert!(read_as(&mut m, &files), "{}", m.status_line);
+        if taken_back {
+            m.save().unwrap();
+            // A follow-up step can lie above the rename.
+            while !m.project.as_ref().unwrap().read_as_all().is_empty() {
+                m.undo();
+                settle(&mut m);
+            }
+        }
+        let mut other = sdc_gui::sets_doc::SetsDoc::open(&m.root.clone().unwrap());
+        other.set_value(theirs, "specular_level", Some(json!(0.5)));
+        other.save(false).unwrap();
+        assert!(m.save().is_err(), "{theirs} {taken_back}");
+        assert_eq!(
+            m.dialog,
+            Some(Dialog::RenameConflict),
+            "{theirs} {taken_back}"
+        );
+    }
+}
+
+/// An alias the engine refuses names no output, also when it would end like the game path.
+#[test]
+fn a_refused_alias_of_another_mod_reaches_neither_the_json_nor_a_path() {
+    const CAPE: &str = "mod_a/textures/x/cape";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(CAPE, &["", "_n"], "")]);
+    m.edit_docs("t", None, true, |p, _| {
+        p.set_read_as(&format!("{CAPE}.png"), Some("mod_b/textures/x/cape.tga"));
+    });
+    settle(&mut m);
+    assert_eq!(
+        view(&m, CAPE).derived_match.as_deref(),
+        Some(r"mod_a\textures\x\cape")
+    );
+    export(&mut m);
+    let json = json_doc(&m).to_string();
+    assert!(!json.contains("mod_b"), "{json}");
+    let written = dds_in(&m.output_root());
+    assert!(written.iter().all(|f| !f.contains("mod_b")), "{written:?}");
+}
+
+/// Without `[project] auto_normal`, the record of a normal's type: Clear does not move it back, and it is no entry.
+fn entries_text(m: &AppModel) -> String {
+    let text = sets_text(m);
+    let kept = text.split_inclusive('\n');
+    kept.filter(|l| !l.starts_with("auto_normal")).collect()
+}
+
+/// Random sets, a random batch, then Clear, Undo and Redo: no entry or comment is lost, no two entries share a name,
+/// and Clear gives the first text again.
+#[test]
+fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
+    let (mut applied, mut kept) = (0, 0);
+    for seed in 1u64..=200 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut roll = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % n
+        };
+        let ids: Vec<String> = (0..4).map(|i| format!("textures/a/s{i}")).collect();
+        let diffuse: Vec<bool> = (0..4).map(|_| roll(2) == 0).collect();
+        let maps: Vec<usize> = (0..4).map(|_| roll(3) as usize).collect();
+        let tails = |i: usize| -> &'static [&'static str] {
+            if diffuse[i] {
+                return &["", "_n"];
+            }
+            match maps[i] {
+                0 => &["_n"],
+                1 => &["_p"],
+                _ => &["_n", "_p"],
+            }
+        };
+        let entries: Vec<bool> = (0..4).map(|_| roll(4) != 0).collect();
+        let settings: Vec<String> = (0..4)
+            .map(|i| {
+                let lender = (0..4).find(|&j| j != i && diffuse[j] && entries[j]);
+                match lender.filter(|_| !diffuse[i] && roll(3) == 0) {
+                    Some(j) => {
+                        format!("slot2 = \"{i}.dds\"\n[sets.borrow]\nslot1 = \"{}\"", ids[j])
+                    }
+                    None => format!("slot2 = \"{i}.dds\""),
+                }
+            })
+            .collect();
+        let sets: Vec<(&str, &[&str], &str)> = (0..4)
+            .filter(|&i| entries[i])
+            .map(|i| (ids[i].as_str(), tails(i), settings[i].as_str()))
+            .collect();
+        let d = tempfile::tempdir().unwrap();
+        for i in (0..4).filter(|&i| !entries[i]) {
+            for t in tails(i) {
+                paint(
+                    &d.path().join(format!("{}{t}.png", ids[i])),
+                    [128, 128, 255],
+                );
+            }
+        }
+        let mut m = cape_project(d.path(), &sets);
+        for i in (0..4).filter(|&i| entries[i]) {
+            if roll(4) == 0 {
+                m.rename_set(&ids[i], &format!("textures/a/n{i}")).unwrap();
+                settle(&mut m);
+            }
+        }
+        // A saved order, opt-outs and a group, by the ids the sets show.
+        let shown: Vec<String> = views(&m).iter().map(|v| v.id.clone()).collect();
+        for id in &shown {
+            if roll(3) == 0 {
+                m.reorder_set(id, roll(shown.len() as u64) as usize);
+                settle(&mut m);
+            }
+            if roll(3) == 0 {
+                m.set_skip_also(id, true);
+                settle(&mut m);
+            }
+            if roll(4) == 0 {
+                let group = GroupTarget::New("g".into());
+                let _ = m.move_to_group(std::slice::from_ref(id), group);
+                settle(&mut m);
+            }
+        }
+        by_hand_sets(&mut m, commented);
+        let first = entries_text(&m);
+        let first_skips = skipped(&m);
+        let bases = [
+            "textures/a/x0",
+            "textures/a/x1",
+            "textures/a/s0",
+            "textures/a/s1",
+            "textures/a/n2",
+        ];
+        let mut files = vec![];
+        for (i, id) in ids.iter().enumerate() {
+            if roll(4) == 0 {
+                continue;
+            }
+            let base = bases[roll(bases.len() as u64) as usize];
+            let one = roll(4) == 0;
+            for t in tails(i).iter().skip(usize::from(one)) {
+                files.push((format!("{id}{t}.png"), format!("{base}{t}.png")));
+            }
+        }
+        files.retain(|(a, b)| a != b);
+        if files.is_empty() || !read_as(&mut m, &files) {
+            continue;
+        }
+        applied += 1;
+        let what = format!("seed {seed}, {files:?}, first:\n{first}");
+        let renamed = entries_text(&m);
+        let count = |t: &str| t.matches("[[sets]]").count();
+        assert_eq!(count(&renamed), count(&first), "{what}");
+        // A set that stayed: an entry still under an id whose files were renamed.
+        kept += usize::from((0..4).any(|i| {
+            let line = format!("id = \"textures/a/s{i}\"");
+            let moved = files
+                .iter()
+                .any(|(a, _)| a.starts_with(&format!("{}_", ids[i])));
+            moved && renamed.contains(&line)
+        }));
+        assert_eq!(comments(&renamed), comments(&first), "{what}");
+        one_entry_per_id(&m, &what);
+        once_each(&saved_order(&m), &what);
+        once_each(&skipped(&m), &what);
+        assert_eq!(skipped(&m).len(), first_skips.len(), "{what}");
+        // NW2: where a diffuse joins a set whose other files stay, Clear takes that set's entry with the diffuse.
+        let joined = (0..4).any(|j| {
+            let to = format!("{}.png", ids[j]);
+            let stays = tails(j).iter().any(|t| {
+                !files
+                    .iter()
+                    .any(|(a, _)| *a == format!("{}{t}.png", ids[j]))
+            });
+            stays && files.iter().any(|(_, b)| *b == to)
+        });
+        if joined {
+            continue;
+        }
+        let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
+        assert!(m.clear_input_alias(&keys), "{what}: {}", m.status_line);
+        settle(&mut m);
+        let cleared = entries_text(&m);
+        // A named set whose files took its name has no `renamed_from` any more, so Clear can't know the name was the
+        // user's: the entry goes to the automatic id, and the comment of the old line stays above `id`.
+        let mut expected = first.clone();
+        let mut dropped = false;
+        for k in 0..4 {
+            let line = format!("renamed_from = \"textures/a/s{k}\"");
+            let id = format!("id = \"textures/a/n{k}\"");
+            let bare = renamed.split("[[sets]]").any(|block| {
+                block.lines().any(|l| l.starts_with(&id)) && !block.contains("renamed_from =")
+            });
+            if first.contains(&line) && bare {
+                dropped = true;
+                let lines = expected.split_inclusive('\n');
+                expected = lines.filter(|l| !l.starts_with(&line)).collect();
+                let (own, auto) = (format!("textures/a/n{k}\""), format!("textures/a/s{k}\""));
+                expected = expected.replace(&own, &auto);
+            }
+        }
+        // Comments move then, so they are compared apart, all of them.
+        let compared = |t: &str| {
+            if !dropped {
+                return t.to_string();
+            }
+            let lines = t.lines().filter(|l| !l.starts_with('#'));
+            let bare: Vec<&str> = lines.map(|l| l.split(" # keep").next().unwrap()).collect();
+            bare.join("\n")
+        };
+        assert_eq!(
+            compared(&cleared),
+            compared(&expected),
+            "{what}\nrenamed:\n{renamed}"
+        );
+        assert_eq!(comments(&cleared), comments(&first), "{what}");
+        let mut skips = first_skips.clone();
+        for k in 0..4 {
+            let (own, auto) = (format!("textures/a/n{k}"), format!("textures/a/s{k}"));
+            if expected.contains(&format!("\"{auto}\""))
+                && !expected.contains(&format!("\"{own}\""))
+            {
+                skips
+                    .iter_mut()
+                    .filter(|s| **s == own)
+                    .for_each(|s| s.clone_from(&auto));
+            }
+        }
+        skips.sort();
+        assert_eq!(skipped(&m), skips, "{what}\nrenamed:\n{renamed}");
+        m.undo();
+        settle(&mut m);
+        assert_eq!(entries_text(&m), renamed, "{what}: undone");
+        m.redo();
+        settle(&mut m);
+        assert_eq!(entries_text(&m), cleared, "{what}: redone");
+    }
+    assert!(applied >= 30 && kept >= 3, "{applied} {kept}");
+}
+
+fn skipped(m: &AppModel) -> Vec<String> {
+    let skip = m.project.as_ref().unwrap().export_config().skip;
+    let mut out: Vec<String> = skip.iter().map(|id| fold_id(id)).collect();
+    out.sort();
+    out
+}
+
+fn saved_order(m: &AppModel) -> Vec<String> {
+    let order = m.sets_doc.as_ref().unwrap().order();
+    order.iter().map(|id| fold_id(id)).collect()
+}
+
+/// No set is listed twice in the order.
+#[track_caller]
+fn once_each(ids: &[String], what: &str) {
+    let unique: std::collections::HashSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{what}: {ids:?}");
+}
+
+/// Gate has no diffuse, loses Portal to Wall and keeps its id, so Door, whose files are read as Gate, can't take it: not
+/// in the saved order or the opt-outs, and not when the user named Gate (its `renamed_from` holds the id).
+#[test]
+fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
+    const A: &str = "textures/a/gate";
+    const B: &str = "textures/a/wall";
+    const C: &str = "textures/a/door";
+    const P: &str = "textures/a/portal";
+    // Also as two batches: Gate's files have left before Door's are read under its name.
+    for (named, split) in [(false, false), (true, false), (false, true), (true, true)] {
+        let d = tempfile::tempdir().unwrap();
+        for file in [format!("{A}_n"), B.into(), C.into()] {
+            paint(&d.path().join(format!("{file}.png")), [128, 128, 255]);
+        }
+        let mut m = cape_project(d.path(), &[]);
+        for file in [B, C] {
+            m.decide(&format!("{file}.png"), Answer::Subtype(Subtype::PbrAlbedo));
+        }
+        settle(&mut m);
+        let gate = if named { "textures/a/trim" } else { A };
+        if named {
+            m.rename_set(A, gate).unwrap();
+            settle(&mut m);
+            m.set_json_value(C, "specular_level", Some(json!(0.5)));
+        }
+        m.set_skip_also(gate, true);
+        m.reorder_set(C, 0);
+        m.reorder_set(gate, 0);
+        settle(&mut m);
+        m.save().unwrap();
+        let first = (entries_text(&m), saved_order(&m), skipped(&m));
+        assert_eq!(first.1.len(), 3, "premise: {first:?}");
+        let pair = |a: &str, b: &str| (format!("{a}.png"), format!("{b}.png"));
+        let files = [
+            pair(&format!("{A}_n"), &format!("{P}_n")),
+            pair(B, P),
+            pair(C, A),
+        ];
+        let (before, after) = files.split_at(if split { 2 } else { 3 });
+        assert!(read_as(&mut m, before), "{}", m.status_line);
+        assert!(
+            after.is_empty() || read_as(&mut m, after),
+            "{}",
+            m.status_line
+        );
+        let what = format!("named {named}, split {split}, renamed: {}", sets_text(&m));
+        once_each(&saved_order(&m), &what);
+        assert_eq!(saved_order(&m).len(), 3, "{what}");
+        assert_eq!(skipped(&m), first.2, "{what}");
+        one_entry_per_id(&m, &what);
+        let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
+        assert!(m.clear_input_alias(&keys), "{}", m.status_line);
+        settle(&mut m);
+        m.save().unwrap();
+        m.reload_documents();
+        settle(&mut m);
+        assert_eq!(
+            (entries_text(&m), saved_order(&m), skipped(&m)),
+            first,
+            "named {named}, split {split}"
+        );
+    }
+}
+
+/// A set without settings that joins a set which stays is displaced too: what another window then saves under its id is
+/// asked about, before either file is written.
+#[test]
+fn a_set_that_joins_a_staying_one_asks_about_its_old_id() {
+    let d = tempfile::tempdir().unwrap();
+    for file in [format!("{WALL}.png"), format!("{GATE}_n.png")] {
+        paint(&d.path().join(file), [128, 128, 255]);
+    }
+    let mut m = cape_project(d.path(), &[]);
+    m.decide(&format!("{WALL}.png"), Answer::Subtype(Subtype::PbrAlbedo));
+    settle(&mut m);
+    m.save().unwrap();
+    let files = pairs_of(&[(GATE, "_n", WALL)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    asks_about(&mut m, GATE);
+}
+
+/// Two sets without a diffuse merged, saved and taken back: the saved names know the merged id.
+#[test]
+fn a_taken_back_merge_without_a_winner_asks_about_the_merged_id() {
+    const A: &str = "textures/a/aaa";
+    const B: &str = "textures/a/bbb";
+    const X: &str = "textures/a/x";
+    let d = tempfile::tempdir().unwrap();
+    for file in [format!("{A}_n.png"), format!("{B}_p.png")] {
+        paint(&d.path().join(file), [128, 128, 255]);
+    }
+    let mut m = cape_project(d.path(), &[]);
+    m.save().unwrap();
+    let files = pairs_of(&[(A, "_n", X), (B, "_p", X)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    m.save().unwrap();
+    while !m.project.as_ref().unwrap().read_as_all().is_empty() {
+        m.undo();
+        settle(&mut m);
+    }
+    asks_about(&mut m, X);
+}
+
+/// Another window saves a setting of set `id`: the save asks and writes neither file.
+#[track_caller]
+fn asks_about(m: &mut AppModel, id: &str) {
+    let root = m.root.clone().unwrap();
+    let mut other = sdc_gui::sets_doc::SetsDoc::open(&root);
+    other.set_value(id, "specular_level", Some(json!(0.5)));
+    other.save(false).unwrap();
+    let files = || {
+        ["sdc.toml", "sdc-project.toml"].map(|f| std::fs::read(root.join(f)).unwrap_or_default())
+    };
+    let before = files();
+    assert!(m.save().is_err(), "{id}");
+    assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{id}");
+    assert_eq!(files(), before, "{id}");
+}
+
+/// A deleted set's id that only the saved order and an opt-out still name, and that no file has on disk, is free: the set
+/// whose diffuse takes it keeps its settings (NW2), and the order lists the id once.
+#[test]
+fn a_deleted_sets_id_stops_no_set() {
+    const A: &str = "textures/a/wall";
+    const OLD: &str = "textures/a/old";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(A, &["", "_n"], "slot1 = \"white.dds\"")]);
+    by_hand_sets(&mut m, |t| {
+        let order = format!("[project]\norder = [\"{OLD}\", \"{A}\"]");
+        t.replace("[project]", &order)
+    });
+    m.set_skip_also(OLD, true);
+    settle(&mut m);
+    assert_eq!(saved_order(&m).len(), 2, "premise: {}", sets_text(&m));
+    let files = pairs_of(&[(A, "", OLD), (A, "_n", OLD)]);
+    assert!(read_as(&mut m, &files), "{}", m.status_line);
+    assert_eq!(
+        view(&m, OLD).settings.get("slot1"),
+        Some(&json!("white.dds")),
+        "{}",
+        sets_text(&m)
+    );
+    assert_eq!(saved_order(&m), [OLD], "{}", sets_text(&m));
+    // As in 3.6.0: the opt-out names an id, so the set that takes the id is left out.
+    assert_eq!(skipped(&m), [OLD]);
 }

@@ -849,6 +849,7 @@ fn value(pairs: &[(&str, Value)]) -> Value {
 fn fp_of(entry: Option<EntryInput>, sig: &str) -> SetFingerprint {
     SetFingerprint {
         set_key: "k".into(),
+        scans: 0,
         label: "x/rock".into(),
         landscape: false,
         grass: false,
@@ -1624,6 +1625,32 @@ fn bsa_db(dir: &Path) -> PathBuf {
     s.set_textures(&[(pid, (bsa, 1))].into_iter().collect())
         .unwrap();
     db
+}
+
+/// A scan that finishes with the set still selected: the mesh list and the texture lookups are read again.
+#[test]
+fn a_finished_scan_queries_the_meshes_and_textures_again() {
+    const VANILLA: &str = r"textures\clutter\vanilla_m.dds";
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(dir.path());
+    let key = rock(&m).0.key;
+    m.select_set(&key);
+    // The path bsa_db writes to; there is no file yet.
+    let mut s = SetPreview::new(Some(dir.path().join("scan.db")), DEFAULT_CAP);
+    run(&mut s, &m);
+    assert_eq!(s.candidates, Candidates::NoStore(NO_SCAN.into()), "premise");
+    assert!(!s.exists(VANILLA), "premise: the miss is cached");
+    let ids = shown_ids(&s);
+
+    bsa_db(dir.path());
+    m.scan_finished(true, false);
+    run(&mut s, &m);
+    let Candidates::Ready(list) = &s.candidates else {
+        panic!("{:?}", s.candidates)
+    };
+    assert_eq!(list.len(), 1);
+    assert!(s.exists(VANILLA), "the old miss is forgotten");
+    assert_eq!(shown_ids(&s), ids, "a scan encodes nothing again");
 }
 
 #[test]
@@ -3389,4 +3416,94 @@ fn a_packed_normal_linked_into_another_slot_has_its_blue_rebuilt() {
             assert!(near(&px, LEAF), "{mode:?}: {:?}", px[0]);
         }
     }
+}
+
+/// A file dated before 1970 has no `SourceStamp`; another of its size still is another source.
+#[test]
+fn replacing_a_file_dated_before_1970_changes_the_signature() {
+    use std::time::UNIX_EPOCH;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(d.path(), &["wall.png"], "");
+    let path = d.path().join("textures/wall.png");
+    let dated = |m: &mut AppModel, years: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH - Duration::from_secs(years * 31_536_000))
+            .unwrap();
+        m.replan();
+        idle(m);
+        signature(m.item("wall.png").unwrap())
+    };
+    let first = dated(&mut m, 9);
+    assert!(
+        m.item("wall.png")
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .source
+            .is_none(),
+        "premise: no stamp"
+    );
+    assert_ne!(dated(&mut m, 8), first);
+}
+
+/// I5: a hair flow is a source of the normal it is packed into; one dated before 1970 has no `SourceStamp` either.
+#[test]
+fn replacing_a_flow_map_dated_before_1970_changes_the_signature() {
+    use std::time::UNIX_EPOCH;
+    let d = tempfile::tempdir().unwrap();
+    let flow = d.path().join("x_flow.png");
+    image::RgbImage::from_pixel(64, 64, image::Rgb([20, 200, 0]))
+        .save(&flow)
+        .unwrap();
+    let toml = "[files.\"x_flow.png\"]\nhelper.role = \"hairflow\"\n";
+    let mut m = flat_fixture(d.path(), &["x.png", "x_n.png"], toml);
+    let dated = |m: &mut AppModel, years: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(&flow)
+            .unwrap()
+            .set_modified(UNIX_EPOCH - Duration::from_secs(years * 31_536_000))
+            .unwrap();
+        m.replan();
+        idle(m);
+        signature(m.item("x_n.png").unwrap())
+    };
+    let first = dated(&mut m, 9);
+    let job = m.item("x_n.png").unwrap().job.as_ref().unwrap();
+    assert!(job.fill.is_some(), "premise: the flow is packed in");
+    assert_ne!(dated(&mut m, 8), first);
+}
+
+/// M4: a query or a mesh read of before a scan that answers after the new ones changes nothing.
+#[test]
+fn answers_from_before_a_scan_change_nothing_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened_plain(dir.path());
+    let key = rock(&m).0.key;
+    m.select_set(&key);
+    let mut s = SetPreview::new(Some(bsa_db(dir.path())), DEFAULT_CAP);
+    s.shown = true;
+    s.poll(&m);
+    m.scan_finished(true, false);
+    run(&mut s, &m);
+    let new = (s.candidates.clone(), shown_ids(&s));
+    assert!(
+        matches!(new.0, Candidates::Ready(_)),
+        "premise: {:?}",
+        new.0
+    );
+    for token in 0..32 {
+        s.inject_stale(token, "stale boom");
+    }
+    run(&mut s, &m);
+    assert_eq!((s.candidates.clone(), shown_ids(&s)), new);
+    assert!(
+        !s.notices.iter().any(|n| n.contains("stale boom")),
+        "{:?}",
+        s.notices
+    );
 }

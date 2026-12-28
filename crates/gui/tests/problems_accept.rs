@@ -5,7 +5,7 @@ use eframe::egui;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use engine::config::Subtype;
-use sdc_gui::model::bottom::{filtered, problems, At, Level, Problem, ProblemsFilter};
+use sdc_gui::model::bottom::{filtered, problems, At, Fix, Level, Problem, ProblemsFilter};
 use sdc_gui::model::{Answer, AppModel};
 use sdc_gui::ui::problems::row_id;
 use serde_json::json;
@@ -674,4 +674,46 @@ fn marks_are_off_when_project_is_not_a_table() {
     h.run();
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert!(!h.state().can_undo());
+}
+
+/// Note FM35: only the row that asks answers. The Info row of an undecided texture takes focus, and Enter or Space on it
+/// writes nothing.
+#[test]
+fn enter_on_an_info_row_of_an_undecided_texture_answers_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("exrmod");
+    let path = root.join("textures/sky/glow.exr");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    image::Rgba32FImage::from_fn(16, 16, |x, _| {
+        image::Rgba([0.4, 0.3, 0.2, if x < 8 { 0.5 } else { 1.0 }])
+    })
+    .save(path)
+    .unwrap();
+    let mut m = opened_as_the_app(root, d.path().join("out"));
+    idle_long(&mut m);
+    let key = "textures/sky/glow.exr";
+    m.decide(key, Answer::Subtype(Subtype::Diffuse));
+    idle_long(&mut m);
+    let asks = problems(&m)
+        .iter()
+        .any(|p| p.level == Level::Decide && p.text.starts_with("Alpha"));
+    assert!(asks, "premise: {:?}", problems(&m));
+    m.open_problems(None);
+    let info = problems(&m)
+        .iter()
+        .find(|p| p.level == Level::Info && matches!(p.fix, Some(Fix::StraightAlpha(_))))
+        .cloned()
+        .expect("premise: the EXR row");
+    let mut h = harness(m);
+    h.run();
+    h.ctx.memory_mut(|m| m.request_focus(row_id(&info)));
+    h.run();
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(row_id(&info)));
+    for k in [egui::Key::Enter, egui::Key::Space] {
+        h.key_press(k);
+        h.run();
+        assert!(!h.state().busy(), "{k:?} started a plan");
+        let doc = h.state().project.as_ref().unwrap();
+        assert_eq!(doc.file_value(key, "alpha.policy"), None, "{k:?}");
+    }
 }
