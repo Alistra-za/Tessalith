@@ -67,6 +67,30 @@ A fifth round was cut after outside I/O spoiled its base run twice; every round 
 - A noop run on T10K takes 37.5 s, of which 27.7 s is the plan phase. Its work is 38.2 % `plan_analyse`, 32.9 % `plan_load` and 23.8 % `currency_hash`.
 - MIX disk counters. MIX inputs and outputs share one drive, so its disk columns do not separate reads of inputs from reads of outputs. A MIX warm-fresh run read 0.6 to 1.75 GB from that drive and wrote 2.82 to 2.83 GB.
 
+## Loading a new texture
+
+Measured on 2026-12-28 on the Linux test VM (6 cores of an i9-13900K, the Windows program under Wine), built as the release is. Each file is decoded, analysed with the GUI's checks and given its thumbnail (`crates/engine/examples/analyse_bench.rs`). SMALL is 400 PNGs of 1024² from T10K on 6 threads, LARGE is 22 PNGs of 2K to 8K, mostly 16-bit, on 2 threads.
+
+| Thread-seconds | SMALL before | SMALL after | LARGE before | LARGE after |
+|---|---|---|---|---|
+| Decode to float | 5.5 | 5.5 | 3.6 | 3.3 |
+| `analyse_with` | 5.6 | 2.9 | 3.6 | 1.8 |
+| Thumbnail | 0.4 | 0.4 | 0.2 | 0.2 |
+| Wall | 1.96 s | 1.51 s | 4.24 s | 3.08 s |
+
+The SMALL columns come from a build without LTO. The analysis and thumbnail of every file hash the same before and after.
+
+PNG decoders compared, thread-seconds, all with equal pixels. `zlib-rs` and `libdeflate` unpack the whole image at once and use the `png` crate's own unfilter.
+
+| Decoder | SMALL | LARGE |
+|---|---|---|
+| `image` with `fdeflate` (in use) | 4.0 | 2.0 |
+| `zune-png` 0.5.2 | 7.1 | fails on 2 of 22 files |
+| `zlib-rs` 0.6.10 | 6.6 | 2.6 |
+| `libdeflate` 1.27.1 (C) | 5.8 | 2.1 |
+
+The decoder in use stays: none of the others is faster on both, and `libdeflate` would bring C into `texcore`.
+
 ## Findings for later plans
 
 Nothing here is adopted, and no gain is measured: every gain is an `upper bound`, the thread-seconds of the work a fix would remove. A fix that could move a byte or a verdict, or that touches ruled behaviour, needs an owner ruling before it is planned.

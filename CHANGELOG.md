@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tessalith analyses new and changed textures faster: the first load of a folder waits about a quarter less. The results are the same.
+
 ## 3.7.0
 
 ### Main

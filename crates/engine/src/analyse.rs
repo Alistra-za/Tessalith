@@ -190,8 +190,15 @@ pub const CS_COMPLEX_GATE_CODE: u8 = 251;
 
 /// Round a stored value to the nearest 8-bit code, clamping to `[0, 1]` first.
 /// NaN maps to 0.
+#[inline]
 pub fn code8(v: f32) -> u8 {
-    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    // `f32::round` is a library call on baseline x86-64, and `as` checks for overflow. Adding 2^23 leaves the nearest
+    // whole number, ties to even, in the low mantissa bits; a tie that went down is moved up. Exact for 0..=255.
+    const SHIFT: f32 = 8_388_608.0;
+    let x = if v > 0.0 { v } else { 0.0 };
+    let x = if x < 1.0 { x } else { 1.0 } * 255.0;
+    let shifted = x + SHIFT;
+    (shifted.to_bits() + u32::from(x - (shifted - SHIFT) >= 0.5)) as u8
 }
 
 /// The widest spread, in 8-bit codes, that still counts as one value: R, G and B within it are grey
@@ -201,6 +208,16 @@ pub const FLAT_CODES: i32 = 4;
 /// Whether a channel that stores `min..=max` holds one value, to [`FLAT_CODES`].
 pub fn is_flat(min: f32, max: f32) -> bool {
     i32::from(code8(max)) - i32::from(code8(min)) <= FLAT_CODES
+}
+
+/// Texels per block of [`analyse_with`]'s passes: 4 KB of pixels.
+const BLOCK: usize = 256;
+
+/// `|length - 1|` of RGB decoded as `*2 - 1`.
+#[inline]
+fn unit_deviation(p: &[f32; 4]) -> f32 {
+    let v = [p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0, p[2] * 2.0 - 1.0];
+    ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs()
 }
 
 /// Compute the §5.1 statistics for `img`. `info` says whether the source file
@@ -213,57 +230,102 @@ pub fn analyse(img: &Rgba32F, info: &SourceInfo) -> Analysis {
 pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> Analysis {
     let count = img.px.len();
     let n = count.max(1) as f64;
-    let mut ch = [ChannelStats {
-        min: f32::MAX,
-        max: f32::MIN,
-        mean: 0.0,
-    }; 4];
-    let mut hist = AlphaHistogram::default();
     let mut low_alpha = 0u64;
     let mut nonfinite = [0u64; 4];
     let mut inf255 = 0u64;
-    let mut finite = [0u64; 4];
     let mut len_n = 0u64;
     let (mut gray, mut len_err, mut peak) = (true, 0.0f64, 0f32);
     let mut codes = hints.bands.then(|| Box::new([[0u64; 256]; 4]));
-    for p in &img.px {
-        for (c, (s, &v)) in ch.iter_mut().zip(p).enumerate() {
-            if !v.is_finite() {
-                nonfinite[c] += 1;
-                continue;
+    let mut alpha_codes = [0u64; 256];
+    // One simple pass per statistic over a block that stays in the L1 cache: the compiler turns each into vector code,
+    // which it does not do for one loop with everything in it. Every sum still adds its texels in image order.
+    let (mut min, mut max, mut sum) = ([f32::MAX; 4], [f32::MIN; 4], [0f64; 4]);
+    let mut code = [[0u8; 4]; BLOCK];
+    let mut len_dev = [0f32; BLOCK];
+    let mut luma = [0f32; BLOCK];
+    for px in img.px.chunks(BLOCK) {
+        let code = &mut code[..px.len()];
+        for (o, &v) in code.as_flattened_mut().iter_mut().zip(px.as_flattened()) {
+            *o = code8(v);
+        }
+        match &mut codes {
+            Some(h) => {
+                for &c in code.iter() {
+                    CheckStats::hist_add(h, c);
+                }
             }
-            s.min = s.min.min(v);
-            s.max = s.max.max(v);
-            s.mean += f64::from(v);
-            finite[c] += 1;
+            None => {
+                for c in code.iter() {
+                    alpha_codes[usize::from(c[3])] += 1;
+                }
+            }
         }
-        let a = code8(p[3]);
-        inf255 += u64::from(p[3] == f32::INFINITY);
-        match a {
-            255 => hist.eq255 += 1,
-            0 => hist.eq0 += 1,
-            _ => {}
+        gray = gray
+            && code
+                .iter()
+                .all(|c| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]) <= FLAT_CODES as u8);
+        low_alpha += px
+            .iter()
+            .map(|p| u64::from(is_low_alpha(p[3])))
+            .sum::<u64>();
+        let all_finite = px
+            .as_flattened()
+            .iter()
+            .fold(true, |ok, v| ok & v.is_finite());
+        if !all_finite {
+            for p in px {
+                for c in 0..4 {
+                    if p[c].is_finite() {
+                        min[c] = min[c].min(p[c]);
+                        max[c] = max[c].max(p[c]);
+                        sum[c] += f64::from(p[c]);
+                    } else {
+                        nonfinite[c] += 1;
+                    }
+                }
+                inf255 += u64::from(p[3] == f32::INFINITY);
+                if p[..3].iter().all(|v| v.is_finite()) {
+                    len_err += f64::from(unit_deviation(p));
+                    len_n += 1;
+                    peak = peak.max(crate::image::luma(p));
+                }
+            }
+            continue;
         }
-        hist.le5 += u64::from(a <= 5);
-        hist.ge250 += u64::from(a >= 250);
-        low_alpha += u64::from(is_low_alpha(p[3]));
-        let (r, g, b) = (
-            i32::from(code8(p[0])),
-            i32::from(code8(p[1])),
-            i32::from(code8(p[2])),
-        );
-        gray &= r.max(g).max(b) - r.min(g).min(b) <= FLAT_CODES;
-        if let Some(h) = &mut codes {
-            CheckStats::hist_add(h, [r as u8, g as u8, b as u8, a]);
+        for p in px {
+            for c in 0..4 {
+                min[c] = if p[c] < min[c] { p[c] } else { min[c] };
+                max[c] = if p[c] > max[c] { p[c] } else { max[c] };
+            }
         }
-        if p[..3].iter().all(|v| v.is_finite()) {
-            let v = [p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0, p[2] * 2.0 - 1.0];
-            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-            len_err += f64::from((len - 1.0).abs());
-            len_n += 1;
-            peak = peak.max(crate::image::luma_rgb(p[0], p[1], p[2]));
+        for p in px {
+            for c in 0..4 {
+                sum[c] += f64::from(p[c]);
+            }
         }
+        for ((d, l), p) in len_dev.iter_mut().zip(&mut luma).zip(px) {
+            *d = unit_deviation(p);
+            *l = crate::image::luma(p);
+        }
+        for (&d, &l) in len_dev.iter().zip(&luma).take(px.len()) {
+            len_err += f64::from(d);
+            peak = if l > peak { l } else { peak };
+        }
+        len_n += px.len() as u64;
     }
+    let alpha_codes = codes.as_ref().map_or(alpha_codes, |h| h[3]);
+    let hist = AlphaHistogram {
+        eq255: alpha_codes[255],
+        eq0: alpha_codes[0],
+        le5: alpha_codes[..=5].iter().sum(),
+        ge250: alpha_codes[250..].iter().sum(),
+    };
+    let finite = nonfinite.map(|n| count as u64 - n);
+    let mut ch: [ChannelStats; 4] = std::array::from_fn(|c| ChannelStats {
+        min: min[c],
+        max: max[c],
+        mean: sum[c],
+    });
     for (c, s) in ch.iter_mut().enumerate() {
         if finite[c] == 0 {
             // No finite sample: report zeros rather than the fold identities.
@@ -445,6 +507,32 @@ mod tests {
         assert!((analyse(&short, &RGBA8).normal_len_err - 0.5).abs() < 1e-6);
     }
 
+    /// `code8` against the plain formula: every 16-bit code, and the floats around every code and every half.
+    #[test]
+    fn code8_equals_round_of_the_clamped_value() {
+        let check = |v: f32| {
+            let want = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            assert_eq!(code8(v), want, "{v} ({:#x})", v.to_bits());
+        };
+        (0..=65535u16).for_each(|c| check(f32::from(c) / 65535.0));
+        for half in 0..=512u32 {
+            let mid = (half as f32 / 2.0 / 255.0).to_bits();
+            (mid.saturating_sub(300)..=mid + 300).for_each(|b| check(f32::from_bits(b)));
+        }
+        [
+            f32::NAN,
+            -f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::MAX,
+            f32::MIN,
+            -0.0,
+            1e-40,
+        ]
+        .into_iter()
+        .for_each(check);
+    }
+
     #[test]
     fn code8_rounds_and_clamps() {
         assert_eq!(code8(0.0), 0);
@@ -474,6 +562,52 @@ mod tests {
         // Only the fully finite pixel (index 3) is measured: (0, 0, 1) has unit length.
         assert!(a.normal_len_err < 1e-6);
         assert!(a.peak_luminance.is_finite());
+    }
+
+    /// An image over several blocks, one of them with values that are not finite, gives what a per-texel count gives.
+    #[test]
+    fn the_blocks_add_up_to_the_whole_image() {
+        let mut img = Rgba32F::new(100, 9, [0.0; 4]);
+        for (i, p) in img.px.iter_mut().enumerate() {
+            *p = [
+                i as f32 * 0.37 % 1.0,
+                i as f32 * 0.11 % 1.0,
+                0.9,
+                i as f32 % 7.0 / 6.0,
+            ];
+        }
+        img.px[300] = [f32::NAN, 0.5, 9.0, f32::INFINITY];
+        img.px[301] = [0.5, f32::NEG_INFINITY, 0.5, 0.25];
+        for hints in [false, true].map(|bands| AnalyseHints {
+            bands,
+            ..Default::default()
+        }) {
+            let a = analyse_with(&img, &RGBA8, hints);
+            for (c, s) in a.channels.iter().enumerate() {
+                let v = || img.px.iter().map(|p| p[c]).filter(|v| v.is_finite());
+                assert_eq!(s.min, v().fold(f32::MAX, f32::min));
+                assert_eq!(s.max, v().fold(f32::MIN, f32::max));
+                assert_eq!(s.mean, v().map(f64::from).sum::<f64>() / v().count() as f64);
+                assert_eq!(a.nonfinite[c], (900 - v().count()) as u64);
+            }
+            let alpha =
+                |f: &dyn Fn(u8) -> bool| img.px.iter().filter(|p| f(code8(p[3]))).count() as u64;
+            assert_eq!(a.alpha_hist.eq255, alpha(&|c| c == 255));
+            assert_eq!(a.alpha_hist.eq0, alpha(&|c| c == 0));
+            assert_eq!(a.alpha_hist.le5, alpha(&|c| c <= 5));
+            assert_eq!(a.alpha_hist.ge250, alpha(&|c| c >= 250));
+            let finite = || {
+                img.px
+                    .iter()
+                    .filter(|p| p[..3].iter().all(|v| v.is_finite()))
+            };
+            let err: f64 = finite().map(|p| f64::from(unit_deviation(p))).sum();
+            assert_eq!(a.normal_len_err, err / 898.0);
+            assert_eq!(
+                a.peak_luminance,
+                finite().map(crate::image::luma).fold(0.0, f32::max)
+            );
+        }
     }
 
     fn alpha_of(a: [f32; 2]) -> AlphaContent {
