@@ -122,3 +122,44 @@ fn the_section_shows_the_block_template_refusals_and_checks() {
     h.run();
     assert!(h.state().cs_block(id, Kind::Mato).is_some());
 }
+
+/// Backlog D33, D30: the CS PBR card's boxes. A visit writes nothing, neither a long value nor one outside the range,
+/// `inf` and `nan` are no numbers, and a typed number is clamped to the range.
+#[test]
+fn a_cs_pbr_number_box_writes_only_a_typed_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let id = "landscape/rock01";
+    m.set_shader(id, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(id, Kind::Txst);
+    for (k, v) in [
+        ("roughnessScale", serde_json::json!(0.123456789)),
+        ("specularLevel", serde_json::json!(7.0)),
+    ] {
+        m.set_cs_value(id, Kind::Txst, k, Some(v));
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let key = set_views(&m).into_iter().find(|v| v.id == id).unwrap().key;
+    m.select_set(&key);
+    let mut h = tall(m);
+    h.run();
+    h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+    h.run();
+    let now = |h: &Harness<'static, AppModel>| {
+        (
+            h.state().history.undo.len(),
+            h.state().sets_doc.as_ref().unwrap().rev(),
+        )
+    };
+    let name = |k| format!("{} value", sdc_gui::model::cs_pbr::field_label(k));
+    let before = now(&h);
+    for k in ["roughnessScale", "specularLevel"] {
+        for text in ["", "inf", "nan"] {
+            leave_number_box(&mut h, &name(k), text);
+            assert_eq!(now(&h), before, "{k} {text:?}");
+        }
+    }
+    leave_number_box(&mut h, &name("roughnessScale"), "99");
+    let b = h.state().cs_block(id, Kind::Txst).unwrap();
+    assert_eq!(b.values["roughnessScale"], serde_json::json!(3.0));
+}

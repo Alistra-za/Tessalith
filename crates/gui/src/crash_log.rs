@@ -918,9 +918,22 @@ pub fn set_aside(
     let Some(mut index) = Indexed::load(file) else {
         return vec![];
     };
-    let doc = std::fs::read(file)
-        .ok()
-        .map(|b| engine::publish::sha256_hex(&b));
+    // Most projects have never crashed: their documents are not read for this.
+    if index.index.entries.is_empty() {
+        return vec![];
+    }
+    let read = std::fs::read(file).ok();
+    let doc = read.as_deref().map(engine::publish::sha256_hex);
+    // A recovery holds the editor's text, which the file may spell with other line ends, a byte order mark or no last
+    // line end. From the same read, and only for a candidate that needs it.
+    let text = std::cell::OnceCell::new();
+    let editor = || {
+        let parse = || {
+            let doc = std::str::from_utf8(read.as_deref()?).ok()?;
+            Some(doc.parse::<toml_edit::DocumentMut>().ok()?.to_string())
+        };
+        text.get_or_init(parse).as_deref()
+    };
     let mut kept = vec![];
     for c in candidates(file, &index.index).0 {
         if offered.is_some_and(|(p, _)| *p == c.path) || written_here(file, &c.path, &c.sha256) {
@@ -928,7 +941,10 @@ pub fn set_aside(
         }
         // The record is the text's, so one the offered file shares stays.
         let shared = offered.is_some_and(|(_, s)| s == c.sha256);
-        if !shared && doc.as_deref() != Some(c.sha256.as_str()) {
+        if !shared
+            && doc.as_deref() != Some(c.sha256.as_str())
+            && editor().map(str::as_bytes) != Some(&c.bytes[..])
+        {
             index.record(Op::Drop(c.sha256));
             kept.push(c.path);
             continue;

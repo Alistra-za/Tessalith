@@ -299,7 +299,7 @@ fn a_copy_without_its_source_is_a_failure() {
     assert!(copy.is_file());
     m.before_export_worker = Some(|m| {
         let owner = m.root.as_ref().unwrap().join("landscape/rock01_normal.png");
-        std::fs::write(owner, b"bad").unwrap();
+        break_keeping_stamp(&owner);
     });
     export(&mut m);
     let (_, _, state, why) = said(&m, &copy);
@@ -382,9 +382,15 @@ fn two_entries(dir: &Path) -> AppModel {
 fn a_written_pgpatcher_json_still_names_the_set_it_lacks() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_entries(d.path());
+    // Ready, so that the run is what fails it.
+    m.decide(
+        "landscape/leaf.png",
+        sdc_gui::model::Answer::Alpha(engine::config::AlphaPolicy::Cutout),
+    );
+    idle_long(&mut m);
     m.before_export_worker = Some(|m| {
         let leaf = m.root.as_ref().unwrap().join("landscape/leaf.png");
-        std::fs::write(leaf, b"bad").unwrap();
+        break_keeping_stamp(&leaf);
     });
     export(&mut m);
     let path = pgp_json_path(&m);
@@ -404,7 +410,7 @@ fn a_pgpatcher_json_without_any_entry_is_a_failure() {
     let mut m = pbr_ready(d.path());
     m.before_export_worker = Some(|m| {
         let rock = m.root.as_ref().unwrap().join("landscape/rock01.png");
-        std::fs::write(rock, b"bad").unwrap();
+        break_keeping_stamp(&rock);
     });
     export(&mut m);
     let (_, _, state, why) = said(&m, &pgp_json_path(&m));

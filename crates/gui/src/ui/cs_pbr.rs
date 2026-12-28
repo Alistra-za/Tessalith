@@ -310,15 +310,21 @@ fn mirrored_glint(name: &str) -> Option<f64> {
 }
 
 /// A number box for `f`; the caller names it (E28).
-fn drag(ui: &mut egui::Ui, x: &mut f64, f: &Field) -> egui::Response {
-    ui.add(
+fn drag(ui: &mut egui::Ui, x: &mut f64, f: &Field) -> (egui::Response, bool) {
+    let was = *x;
+    // No egui range: it would clamp a stored value the box was only visited over (Note FO3).
+    let (r, typed) = super::number_input::add_box(
+        ui,
         egui::DragValue::new(x)
-            .range(f.range.0..=f.range.1)
-            // Note FO3 (V6): a stored value is shown as it is; the default clamp would rewrite it on draw.
-            // shortcut: an AccessKit SetValue then skips the range, upgrade by clamping what is written.
-            .clamp_existing_to_range(false)
-            .speed(0.01),
-    )
+            .speed(0.01)
+            .custom_formatter(super::number_input::exact_text::<f64>)
+            .custom_parser(super::number_input::parse_number)
+            .update_while_editing(false),
+    );
+    if typed {
+        *x = x.clamp(f.range.0, f.range.1);
+    }
+    (r, typed && *x != was)
 }
 
 /// What a texture-set field's block mirrors of the set's PGPatcher entry (Note NA7).
@@ -389,9 +395,9 @@ fn field_row(
             FieldKind::Num => {
                 let mut x = cur.as_f64().unwrap_or(f.default);
                 // The tick beside it carries the field's name, so the box is its value (rule 8.4).
-                let r = drag(ui, &mut x, f);
-                let name = format!("{} value", field_label(f.name));
-                if super::name_input(r, &name).changed() {
+                let (r, changed) = drag(ui, &mut x, f);
+                super::name_input(r, &format!("{} value", field_label(f.name)));
+                if changed {
                     acts.push(Act::Value(kind, f.name.into(), Some(json!(x))));
                 }
             }
@@ -403,7 +409,9 @@ fn field_row(
                 let mut changed = false;
                 for (x, channel) in c.iter_mut().zip(["red", "green", "blue"]) {
                     let name = format!("{} {channel}", field_label(f.name));
-                    changed |= super::name_input(drag(ui, x, f), &name).changed();
+                    let (r, typed) = drag(ui, x, f);
+                    super::name_input(r, &name);
+                    changed |= typed;
                 }
                 if changed {
                     acts.push(Act::Value(kind, f.name.into(), Some(json!(c))));
@@ -428,7 +436,9 @@ fn field_row(
                     let l = ui
                         .label(field_label(g.name))
                         .on_hover_text(format!("JSON key: {}.{}", f.name, g.name));
-                    if drag(ui, &mut x, g).labelled_by(l.id).changed() {
+                    let (r, typed) = drag(ui, &mut x, g);
+                    r.labelled_by(l.id);
+                    if typed {
                         acts.push(Act::Value(
                             kind,
                             format!("{}.{}", f.name, g.name),

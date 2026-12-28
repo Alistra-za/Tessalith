@@ -45,7 +45,7 @@ fn rock_with_emissive(dir: &std::path::Path) -> AppModel {
     m.set_json_value(
         "landscape/rock01",
         "emissive_color",
-        Some(json!([10, 20, 30])),
+        Some(json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0])),
     );
     m.set_json_value("landscape/rock01", "emissive", Some(json!(true)));
     m
@@ -125,7 +125,11 @@ fn hex_commit_is_one_undo_step_and_reset_works() {
         Some(json!([26.0 / 255.0, 43.0 / 255.0, 60.0 / 255.0]))
     );
     h.state_mut().undo();
-    assert_eq!(colour(&h), Some(json!([10, 20, 30])), "one step");
+    assert_eq!(
+        colour(&h),
+        Some(json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0])),
+        "one step"
+    );
     h.run();
     // The reset button on the emissive_color row: the one level with its hex box.
     let hex_y = h
@@ -152,11 +156,17 @@ fn invalid_hex_commits_nothing_and_reverts() {
     let mut h = panel(rock_with_emissive(d.path()));
     h.run();
     type_hex(&mut h, "#0A141E", "#1A2B3");
-    assert_eq!(colour(&h), Some(json!([10, 20, 30])));
+    assert_eq!(
+        colour(&h),
+        Some(json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0]))
+    );
     assert!(hex_box_shows(&h, "#0A141E"), "the box text reverts");
     // No step was added: the one undo reverts the "emissive" toggle, which was the last real step.
     h.state_mut().undo();
-    assert_eq!(colour(&h), Some(json!([10, 20, 30])));
+    assert_eq!(
+        colour(&h),
+        Some(json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0]))
+    );
     assert!(!h
         .state()
         .sets_doc
@@ -204,7 +214,11 @@ fn esc_cancels_a_hex_edit() {
     let mut h = panel(rock_with_emissive(d.path()));
     h.run();
     type_hex_then(&mut h, "#0A141E", "#1A2B3C", eframe::egui::Key::Escape);
-    assert_eq!(colour(&h), Some(json!([10, 20, 30])), "nothing committed");
+    assert_eq!(
+        colour(&h),
+        Some(json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0])),
+        "nothing committed"
+    );
     assert!(hex_box_shows(&h, "#0A141E"), "the box text reverts");
 }
 

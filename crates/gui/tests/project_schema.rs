@@ -312,7 +312,7 @@ fn samples() -> Vec<Json> {
         json!([0.1, 0.2, 0.3]),
         json!([255, 0, 10]),
         json!([1, 1]),
-        json!([1, 1, 1, 1]),
+        json!([1, 0, 1, 1]),
         json!(["x", "y", "z"]),
         json!({ "a": 1 }),
         json!({ "enabled": true }),

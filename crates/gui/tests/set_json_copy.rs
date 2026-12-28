@@ -2016,3 +2016,21 @@ fn an_inline_table_at_a_quoted_key_is_in_the_way() {
     )];
     skipped_everywhere(&mut m, LEAF, &rows, "has a hand-edited value in the way");
 }
+
+/// LJ1: a copy of emissive takes the writer's value, like the other colours.
+#[test]
+fn a_copied_emissive_colour_is_the_writers_value() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = three_sets(d.path());
+    set(&mut m, ROCK, "emissive", json!(true));
+    set(&mut m, ROCK, "emissive_color", json!([255, 0.5, 0]));
+    idle(&mut m);
+    let rows = m.json_rows(ROCK);
+    m.apply_copy_set_json("rock", false, &[LEAF.to_string()], &rows);
+    idle(&mut m);
+    let leaf = entry(&m, LEAF).unwrap();
+    assert_eq!(
+        leaf.settings.get("emissive_color"),
+        Some(&json!([10.0, 0.5, 0.0, 1.0]))
+    );
+}

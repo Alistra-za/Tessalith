@@ -333,3 +333,249 @@ fn another_target_offers_no_delete_section_button() {
     h.get_by_label_contains("written in cs mode only");
     assert!(h.query_by_label("+ Add a delete section").is_none());
 }
+
+/// Backlog D29: **Show** waits a frame; a plan that changes the set's key, a rename or a removal meanwhile takes it to
+/// that set, or says that it is gone. It never opens another set.
+#[test]
+fn show_follows_its_set_or_says_it_is_gone() {
+    for change in ["key", "rename", "delete"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = two_sets(d.path(), Subtype::PbrAlbedo);
+        m.open_json_editor();
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(egui::vec2(1400.0, 900.0))
+            .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+        h.run();
+        // Entries are listed by name: the leaf, then the rock.
+        h.query_all_by_label("Show").nth(1).unwrap().focus();
+        h.run();
+        press_in_one_frame(&mut h, Key::Enter);
+        let m = h.state_mut();
+        let id = match change {
+            "key" => {
+                choose_export(m, d.path().join("elsewhere"));
+                ROCK
+            }
+            "rename" => {
+                m.rename_set(ROCK, "landscape/granite").unwrap();
+                "landscape/granite"
+            }
+            _ => {
+                assert!(m.delete_set(ROCK));
+                ""
+            }
+        };
+        h.run_steps(8);
+        assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
+        h.run_steps(4);
+        let now = h.state().resolved_selection();
+        let shown = now.view().map(|v| v.id.clone());
+        if id.is_empty() {
+            assert_eq!(shown, None, "{change}");
+            let said = |e: &sdc_gui::model::messages::Entry| e.text == "landscape/rock01 is gone";
+            assert!(h.state().messages.entries().any(said), "{change}");
+        } else {
+            assert_eq!(shown.as_deref(), Some(id), "{change}");
+        }
+    }
+}
+
+/// Q197: the mesh-folder picker finds a folder by a search with a slash, and stores the pick with `\`.
+#[test]
+fn the_mesh_folder_picker_searches_with_a_slash() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_sets(d.path(), Subtype::PbrAlbedo);
+    m.set_json_value(ROCK, "nif_filter", Some(json!("x")));
+    m.set_known(sdc_gui::model::known_paths::KnownPaths {
+        mesh_dirs: vec!["armor/iron".into(), "clutter".into()],
+        ..Default::default()
+    });
+    let mut h = harness(m);
+    let row = h.get_by_label("mesh path contains").rect().center().y;
+    let x = h.get_by_label("mesh path contains").rect().right();
+    h.query_all_by_label("▾")
+        .filter(|n| (n.rect().center().y - row).abs() < 8.0 && n.rect().left() > x)
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("the folder picker")
+        .click();
+    h.run();
+    h.get_by_role_and_label(Role::TextInput, "Filter paths")
+        .focus();
+    h.run();
+    h.event(egui::Event::Text("armor/iron".into()));
+    h.run();
+    assert!(
+        h.query_by_label("clutter").is_none(),
+        "the search took the text"
+    );
+    h.get_by_label("armor/iron").click();
+    h.run();
+    let stored = &h.state().sets_doc.as_ref().unwrap().entries();
+    let e = stored.iter().find(|e| e.id == ROCK).unwrap();
+    assert_eq!(e.settings["nif_filter"], json!("armor\\iron"));
+}
+
+/// Q116: a hand-written key that only starts with `match` is shown, as any unknown key is.
+#[test]
+fn a_key_that_only_starts_with_match_has_a_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = two_sets(d.path(), Subtype::PbrAlbedo);
+    m.set_json_value(ROCK, "matching_x", Some(json!(1)));
+    // Only `glint_on` and `fuzz_on` are switches of their own.
+    m.set_json_value(ROCK, "matching_on", Some(json!(true)));
+    let h = harness(m);
+    h.get_by_label("matching_x: 1");
+    h.get_by_label("matching_on: true");
+}
+
+/// The two sets with `lines` written by hand into the rock's table.
+fn rock_with(dir: &std::path::Path, lines: &str) -> AppModel {
+    let mut m = two_sets(dir, Subtype::PbrAlbedo);
+    m.set_json_value(ROCK, "specular_level", Some(json!(0.5)));
+    m.save().unwrap();
+    let path = m.root.as_ref().unwrap().join("sdc-project.toml");
+    drop(m);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(text.matches("specular_level = 0.5").count(), 1, "{text}");
+    let text = text.replace(
+        "specular_level = 0.5",
+        &format!("specular_level = 0.5\n{lines}"),
+    );
+    std::fs::write(&path, text).unwrap();
+    two_sets(dir, Subtype::PbrAlbedo)
+}
+
+/// Presses the `×` of the pill `label`.
+fn remove_pill(h: &mut Harness<'static, AppModel>, label: &str) {
+    let row = h.get_by_label(label).rect();
+    h.query_all_by_label("×")
+        .filter(|n| (n.rect().center().y - row.center().y).abs() < 8.0)
+        .filter(|n| n.rect().left() >= row.right())
+        .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
+        .expect("the pill's remove button")
+        .click();
+    h.run();
+}
+
+/// The text of the project before and after Remove on the pill `label`, both as saved.
+fn removed_from(lines: &str, label: &str) -> (String, String, AppModelState) {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(rock_with(d.path(), lines));
+    let path = h.state().root.as_ref().unwrap().join("sdc-project.toml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let undo = h.state().history.undo.len();
+    remove_pill(&mut h, label);
+    h.state_mut().save().unwrap();
+    let after = std::fs::read_to_string(&path).unwrap();
+    let said = |e: &sdc_gui::model::messages::Entry| {
+        e.text.contains("stands more than once in sdc-project.toml")
+    };
+    let state = AppModelState {
+        steps: h.state().history.undo.len() - undo,
+        refused: h.state().messages.entries().any(said),
+    };
+    (before, after, state)
+}
+
+struct AppModelState {
+    steps: usize,
+    refused: bool,
+}
+
+/// Q116: Remove takes the one value the row shows, and its own line alone goes from the file.
+#[test]
+fn removing_an_unknown_key_takes_only_that_row() {
+    for (lines, label, gone, left) in [
+        ("plain_extra = 3", "plain_extra: 3", "plain_extra = 3", ""),
+        (
+            "matching = { x = { keep = 9 } }\n\"matching.x\" = 1",
+            "matching.x: 1",
+            "\"matching.x\" = 1",
+            "",
+        ),
+        (
+            "matching = { x = { keep = 9 } }",
+            "matching.x.keep: 9",
+            "matching = { x = { keep = 9 } }",
+            "",
+        ),
+        (
+            "\"a.b\" = { c = 1, d = 2 }",
+            "a.b.c: 1",
+            "\"a.b\" = { c = 1, d = 2 }",
+            "\"a.b\" = { d = 2 }",
+        ),
+        (
+            "skin = { extra_on = { keep = 9 } }\n\"skin.extra_on\" = 1",
+            "skin.extra_on: 1",
+            "\"skin.extra_on\" = 1",
+            "",
+        ),
+    ] {
+        let (before, after, state) = removed_from(lines, label);
+        let gone = format!("{gone}\n");
+        let left = if left.is_empty() {
+            String::new()
+        } else {
+            format!("{left}\n")
+        };
+        assert_eq!(after, before.replacen(&gone, &left, 1), "{lines}");
+        assert_eq!((state.steps, state.refused), (1, false), "{lines}");
+    }
+}
+
+/// Q116: a name that stands twice, or in a block beside another, is left for the user.
+#[test]
+fn an_unknown_name_that_stands_twice_is_refused() {
+    for (lines, label) in [
+        (
+            "\"matching.x_on\" = 1\nmatching = { x_on = 2 }",
+            "matching.x_on: 2",
+        ),
+        (
+            "matching = { x_on = 2 }\n\"matching.x_on\" = 1",
+            "matching.x_on: 1",
+        ),
+        (
+            "\"cm.glossiness\" = 1\ncm = { glossiness = 80 }",
+            "cm.glossiness: 1",
+        ),
+    ] {
+        let (before, after, state) = removed_from(lines, label);
+        assert_eq!(after, before, "{lines}");
+        assert_eq!((state.steps, state.refused), (0, true), "{lines}");
+    }
+}
+
+/// Q116: the comments of what goes, and of a table that goes with it, stay in the file.
+#[test]
+fn removing_an_unknown_key_keeps_its_comments() {
+    for (lines, label, key) in [
+        (
+            "# above\n\"matching.extra_on\" = 1 # beside",
+            "matching.extra_on: 1",
+            "matching.extra_on",
+        ),
+        (
+            "# above\nmatching.extra_on = 1 # beside",
+            "matching.extra_on: 1",
+            "extra_on",
+        ),
+        (
+            "# above\nmatching = { extra_on = 1 } # beside",
+            "matching.extra_on: 1",
+            "extra_on",
+        ),
+    ] {
+        let (_, after, state) = removed_from(lines, label);
+        assert_eq!(state.steps, 1, "{lines}");
+        assert!(!after.contains(key), "{after}");
+        assert!(
+            after.contains("# above") && after.contains("# beside"),
+            "{after}"
+        );
+    }
+}
