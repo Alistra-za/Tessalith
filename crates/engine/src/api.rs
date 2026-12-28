@@ -7049,7 +7049,9 @@ fn distinct_file_values<'a>(
     let mut seen = BTreeSet::new();
     ovs.into_iter()
         .filter(|o| {
-            o.field != "subtype"
+            // Only a `[files]` entry is checked, so no other may stand for its value.
+            matches!(o.scope, Scope::Path(_))
+                && o.field != "subtype"
                 && !crate::overrides::is_selector(&o.field)
                 && seen.insert((&o.field, o.value.to_string()))
         })

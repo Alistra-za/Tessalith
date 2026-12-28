@@ -411,6 +411,8 @@ fn a_large_batch_reads_recipe_sources_without_scanning_every_file() {
     assert_eq!(plan.candidates.len(), n);
     // One index over every file, built once, and one lookup per recipe source.
     assert_eq!(visits::get(Row::PackBuilds), 1);
+    // No explicit packed path: no index of writers.
+    assert_eq!(visits::get(Row::PackOutputs), 0);
     let seen = visits::get(Row::PackImages);
     let files = files.len() as u64;
     assert_eq!(seen, 2 * files, "{seen} file visits for {files} files");
