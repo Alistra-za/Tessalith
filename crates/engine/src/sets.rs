@@ -2,7 +2,7 @@
 //! first (set keys are fixed from then on), output paths second, then outputs are compared for duplicates again.
 //! The CLI never sets either.
 use crate::discover::InputFile;
-use crate::group::{fold, member_split, TextureSet};
+use crate::group::{fold, join_key, member_split, TextureSet};
 use crate::overrides::KeyIndex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,8 +89,7 @@ pub fn same_id(a: &str, b: &str) -> bool {
 /// The key of the set with id `id`: lower-case, '/'-separated, under the output root (as `group_sets_with` builds
 /// keys).
 pub fn set_key(output_root: &Path, id: &str) -> String {
-    let root = fold(output_root);
-    format!("{}/{}", root.trim_end_matches('/'), fold_id(id))
+    join_key(&fold(output_root), &fold_id(id))
 }
 
 fn stem_lower(f: &InputFile) -> String {
@@ -182,7 +181,7 @@ pub fn apply_set_edits(
                         }
                     }
                     let dir = files[f].output.parent().map(fold).unwrap_or_default();
-                    let base = format!("{}/{}", dir.trim_end_matches('/'), stem_lower(&files[f]));
+                    let base = join_key(&dir, &stem_lower(&files[f]));
                     let mut key = base.clone();
                     let mut n = 2;
                     while sets.iter().any(|s| s.key == key) {
