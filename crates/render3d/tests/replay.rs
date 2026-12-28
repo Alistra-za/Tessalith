@@ -11,8 +11,8 @@ use std::fs;
 use std::path::Path;
 
 const SUBJECTS: &[&str] = &[
-    "A1_frame38591/ev29778_Coffin",
-    "A4_frame49609/ev22073_Arch_Head",
+    "A1_frame22275/ev33192_Coffin",
+    "A4_frame31351/ev23630_Arch_Head",
 ];
 
 const STANDIN: &[&str] = &["STANDIN_OPAQUE_OK", "STANDIN_FLAT", "STANDIN_REPLAY"];
@@ -712,7 +712,7 @@ fn replay_real_fixture_smoke() {
     let cache = tempfile::tempdir().unwrap();
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(&root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
+    let noise = Noise::load(&root.join("noise_A1_frame22275_A1_frame22276.json")).unwrap();
     for (s, deferred) in SUBJECTS.iter().flat_map(|s| [(s, false), (s, true)]) {
         let dir = root.join(s);
         let r = load_fixture(&dir).unwrap();
@@ -860,6 +860,75 @@ fn slices(t: &render3d::textures::Texture) -> u32 {
         t.srv.GetDesc(&mut d);
         d.Anonymous.Texture2DArray.ArraySize
     }
+}
+
+/// A draw reads the game's D24S8 depth copy (t17, hair self-shadow); RenderDoc saves it with its own format, 45.
+#[test]
+fn replay_binds_a_captured_d24s8_texture() {
+    let d = tempfile::tempdir().unwrap();
+    write_fixture(
+        d.path(),
+        &[
+            "STANDIN_OPAQUE_OK",
+            "STANDIN_FLAT",
+            "STANDIN_REPLAY",
+            "STANDIN_DEPTH",
+        ],
+    );
+    edit_json(d.path(), "tex.json", &|v| {
+        v.as_array_mut()
+            .unwrap()
+            .push(json!({"bind": 17, "type": "Texture2D", "file": "tex/t17.dds", "saved": true}))
+    });
+    // Depth 0x400000 of 0xFFFFFF; the stencil byte above it must not leak into the value.
+    let texel = 0xAB40_0000u32.to_le_bytes();
+    fs::write(
+        d.path().join("tex/t17.dds"),
+        cube_dds(8, 1, 45, 0, 1, &texel.repeat(64)),
+    )
+    .unwrap();
+    let r = load_fixture(d.path()).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut ren = common::renderer(cache.path(), &[]);
+    let out = ren.render_replay(&r, false).unwrap();
+    for px in out.mrt[0].chunks(4) {
+        assert!((px[0] - 1.0).abs() < 1e-3, "{px:?}: {:?}", out.warnings);
+    }
+}
+
+/// A decal draw is biased towards the camera (the captured rasterizer state): without it, pixels that lie on the
+/// surface below fail the captured depth test.
+#[test]
+fn replay_applies_the_captured_depth_bias() {
+    let d = tempfile::tempdir().unwrap();
+    write_fixture(d.path(), STANDIN);
+    write_depth(d.path(), equal_no_write());
+    // The triangle's own z = 0.5 again (write_depth zeroes it), over a D24 depth 8 steps in front of it.
+    let mut vs = fs::read(d.path().join("cb_vs_b2.bin")).unwrap();
+    vs[88..92].copy_from_slice(&1.0f32.to_le_bytes());
+    fs::write(d.path().join("cb_vs_b2.bin"), vs).unwrap();
+    edit_json(d.path(), "extras.json", &|v| {
+        v["depthStencil"]["depthFunc"] = json!("LessEqual")
+    });
+    fs::write(
+        d.path().join("depth_before.d24s8"),
+        8_388_600u32.to_le_bytes().repeat(16),
+    )
+    .unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut ren = common::renderer(cache.path(), &[]);
+    let mut red = |dir: &Path| {
+        ren.render_replay(&load_fixture(dir).unwrap(), false)
+            .unwrap()
+            .mrt[0][0]
+    };
+    assert_eq!(red(d.path()), 0.0, "no bias: behind the surface");
+    edit_json(d.path(), "extras.json", &|v| {
+        v["rasterizer"]["depthBias"] = json!(-16);
+        v["rasterizer"]["depthBiasClamp"] = json!(-100.0);
+        v["rasterizer"]["slopeScaledDepthBias"] = json!(-0.65);
+    });
+    assert_eq!(red(d.path()), 0.75, "biased in front of it");
 }
 
 /// The game's height pyramids (t24) are one array of slices, and a draw picks its slice.
