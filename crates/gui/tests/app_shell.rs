@@ -5487,6 +5487,47 @@ fn a_recovery_report_under_its_unanswered_question_is_shown() {
     );
 }
 
+/// L208: an export ended by Cancel and close, and a Create that ends in a recovery report, in the same drawn frame:
+/// the export's close doesn't run past the report.
+#[test]
+fn an_export_close_does_not_pass_a_report_landing_in_its_frame() {
+    use sdc_gui::model::AfterExport;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut h = app_harness::plain_harness(model());
+    let release = held_moved_create(&mut h, d.path());
+    {
+        let m = &mut h.state_mut().model;
+        m.export.running = Some(Default::default());
+        m.resolve_export_running(AfterExport::Close, true);
+    }
+    release.send(()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h.state().archives.job_result_queued() {
+        assert!(Instant::now() < end, "the job did not end within 30 s");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.state_mut()
+        .model
+        .queue_export_done(Ok(Default::default()));
+    let mut closes = 0;
+    for _ in 0..4 {
+        h.run_steps(1);
+        closes += viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+    }
+    assert!(h.state().model.export.running.is_none(), "premise");
+    assert_eq!(closes, 0, "the report keeps the window open");
+    assert!(archives_on(&h));
+    h.get_by_label_contains("Run the same create again to finish.");
+    close_event(&mut h);
+    h.run_steps(1);
+    assert_eq!(
+        cancels(viewport_commands(&h)),
+        0,
+        "the next close goes ahead"
+    );
+}
+
 /// Ruling C11 (review r2 finding 3): a recovery report shown on Browse is seen only once the Create tab has drawn it.
 /// A close on the frame right after the click that selects Create, which drew Browse, is held once and shows it.
 #[test]

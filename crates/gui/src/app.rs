@@ -620,11 +620,6 @@ impl eframe::App for SdcApp {
             ctx.request_repaint_after(left);
         }
 
-        // The export that was in the way of a close has ended; close again (unsaved edits still ask).
-        if self.model.take_close_ready() {
-            self.close_wanted = false;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         // Folders (or files, which stand for their folder) dropped on the Meshes view open like Open folder (spec
         // §5.1). The Textures view handles its drops in `ui::draw_with_scan` (a slot card may take them, item 17).
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
@@ -831,6 +826,14 @@ impl eframe::App for SdcApp {
             .set_recent(&self.model.settings.archives.recent);
         for row in &mut self.archives.recent {
             row.answered = self.model.recent_archives.answered(&row.path);
+        }
+        // The export or Pack that was in the way of a close has ended; close again (unsaved edits still ask). After the
+        // Archives poll: a recovery report that landed in this frame holds this close too (Note IQ5).
+        if self.model.take_close_ready() {
+            self.close_wanted = false;
+            if self.archives.job_running() || !self.archives.blocks_close() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
         }
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
         // or a Pack still asks.
