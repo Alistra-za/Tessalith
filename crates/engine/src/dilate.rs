@@ -173,11 +173,15 @@ mod tests {
 
     #[test]
     fn an_image_with_nothing_to_fill_builds_no_pyramid() {
-        let mut img = Rgba32F::new(8, 4, [0.2, 0.3, 0.4, 1.0]);
-        let before = img.clone();
         LEVELS.set(0);
-        dilate_under_zero_alpha(&mut img);
-        assert_eq!((LEVELS.get(), img == before), (0, true));
+        // Code 1 is visible too, not only full alpha.
+        for a in [1.0 / 255.0, 1.0] {
+            let mut img = Rgba32F::new(8, 4, [0.2, 0.3, 0.4, a]);
+            let before = img.clone();
+            dilate_under_zero_alpha(&mut img);
+            assert_eq!((LEVELS.get(), img == before), (0, true), "alpha {a}");
+        }
+        let mut img = Rgba32F::new(8, 4, [0.2, 0.3, 0.4, 1.0]);
         img.at_mut(0, 0)[3] = 0.0;
         dilate_under_zero_alpha(&mut img);
         assert_eq!(LEVELS.get(), 3);

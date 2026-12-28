@@ -294,12 +294,12 @@ fn negative_count_survives_a_missing_global_mask_length() {
 #[test]
 fn named_resources_are_skipped_to_the_version_info() {
     let d = tempfile::tempdir().unwrap();
-    for name in ["a", "ab"] {
+    for (name, size) in [("a", 5), ("a", 6), ("ab", 5), ("ab", 6)] {
         let mut psd = Psd::rgb(1, 1, 8, vec![vec![1], vec![2], vec![3]]);
         psd.res_name = name;
-        psd.res = vec![(1005, vec![0; 5]), (1057, vec![0, 0, 0, 1, 0])];
+        psd.res = vec![(1005, vec![0; size]), (1057, vec![0, 0, 0, 1, 0])];
         let msg = decode_msg(&psd.write(d.path(), "named.psd"));
-        assert!(msg.contains("without a composite"), "{name}: {msg}");
+        assert!(msg.contains("without a composite"), "{name}, {size}: {msg}");
     }
 }
 
@@ -314,7 +314,7 @@ fn a_block_after_a_padded_block_is_found() {
             32,
             vec![f32s(&[0.6]), f32s(&[1.0]), f32s(&[0.5]), f32s(&[0.5])],
         );
-        psd.blocks = vec![(b"Patt", vec![0; 5]), (b"Mt32", vec![0; 4])];
+        psd.blocks = vec![(b"Patt", vec![0; 6]), (b"Mt32", vec![0; 4])];
         psd.pad = pad;
         let p = psd.write(d.path(), "padded.psd");
         let red = load_image(&p).unwrap().0.at(0, 0)[0];
