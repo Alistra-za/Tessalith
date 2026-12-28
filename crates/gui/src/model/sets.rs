@@ -6334,10 +6334,15 @@ impl AppModel {
     /// Note FN5: turn feature `f` of set `set` off as a step of its own, named for what it does, so one undo brings the
     /// feature back.
     pub fn turn_feature_off(&mut self, set: &str, f: crate::pgp::settings::Feature) {
-        let key = crate::pgp::settings::feature_key(f);
+        use crate::pgp::settings::{feature_key, Feature, FOLIAGE_KEY};
+        let key = feature_key(f);
         let label = format!("Turn off {}", key.trim_end_matches("_on"));
         self.batch_edit(&label, |m| {
-            m.set_json_value(set, key, Some(Value::Bool(false)))
+            m.set_json_value(set, key, Some(Value::Bool(false)));
+            // Subsurface is either key (Note TA7).
+            if f == Feature::Subsurface {
+                m.set_json_value(set, FOLIAGE_KEY, None);
+            }
         });
     }
 
