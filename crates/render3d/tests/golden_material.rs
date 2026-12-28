@@ -40,14 +40,14 @@ const NIFS: &[(&str, &str)] = &[
 ];
 
 const EXTRACTION: &[&str] = &[
-    "A1_frame38591/ev29778_Coffin",
-    "A1_frame38591/ev30537_Object174",
+    "A1_frame22275/ev33192_Coffin",
+    "A1_frame22275/ev34182_Object174",
     // Added: the frame's other Object174, the one whose textures are the NobleTableLow02 winner's (D6c report).
-    "A1_frame38591/ev30763_Object174",
-    "A1_frame38591/ev30890_dibella_L.004_3",
-    "A2_frame41023/ev34869_BlackreachCrystalL01_10",
-    "A2_frame41023/ev35014_NorRubblePiece01_0",
-    "A2S_frame43482/ev37950_SOVStairsPiece01_6",
+    "A1_frame22275/ev34276_Object174",
+    "A1_frame22275/ev34419_dibella_L.004_3",
+    "A2_frame23962/ev34812_BlackreachCrystalL01_10",
+    "A2_frame23962/ev35239_NorRubblePiece01_0",
+    "A2S_frame26124/ev44608_SOVStairsPiece01_6",
 ];
 
 /// Material defines compared (VC is VS-only in sdc and the geometry is the capture's).
@@ -495,7 +495,7 @@ fn extraction_matches_capture() {
     let Some(env) = env() else { return };
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, env.cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(&env.root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
+    let noise = Noise::load(&env.root.join("noise_A1_frame22275_A1_frame22276.json")).unwrap();
     let mut t = String::new();
     let (mut reached, mut nonfinite, mut define_mismatch) = (0usize, Vec::new(), 0usize);
     let mut firsts: Vec<String> = Vec::new();

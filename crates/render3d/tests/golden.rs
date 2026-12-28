@@ -1,17 +1,20 @@
-//! Golden replay (v2 Phase D, D6b): every profile-A subject replayed deferred and compared per MRT and on the
+//! Golden replay (v2 Phase D, D6b): every captured subject replayed deferred and compared per MRT and on the
 //! composite MainRW. Thresholds (D-P18): over == 0 on RT0-RT7 and on main over the clean sub-mask; the subject
-//! classes must match tests/fixtures/golden-baseline.txt (D-P20). D5 adds the Dynamic Cubemaps profiles A_DC and
-//! A_DC_N (A_DC_LOG is a define-log capture, R8): their composite reads the captured env cube (X3e); a subject whose
-//! capture saved none is class `no-env-cube` (MRTs asserted, composite not compared).
-//! The 2.1.5 set has Linear Lighting off, so no `ENABLE_LL` code, which the 3D view draws with, is compared (Note OG2).
-//! The defines of its A_DC captures (A1_frame8953, A1_frame8954, A2_frame10852, A2S_frame13228) are inferred (OG4).
+//! classes must match tests/fixtures/golden-baseline.txt (D-P20). Profile LL draws with ENABLE_LL, CS_SKIN, CS_HAIR,
+//! EXTENDED_MATERIALS and EXTENDED_TRANSLUCENCY; ALL adds DYNAMIC_CUBEMAPS, ENABLESSR and SSS. Their composite reads the
+//! captured env cube (X3e); a subject whose capture saved none is class `no-env-cube` (MRTs asserted, composite not
+//! compared). The subsurface scattering and screen-space reflection passes are not replayed (Note OM1).
 use render3d::golden::{self, Diff, Noise};
 use render3d::{load_fixture, Renderer};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-const PROFILES: &[&str] = &["A", "A_RT", "A_RT2", "A_DC", "A_DC_N"];
+/// Profile, and the noise floor measured on its own two consecutive frames of scene A1.
+const PROFILES: &[(&str, &str)] = &[
+    ("LL", "noise_A1_frame22275_A1_frame22276.json"),
+    ("ALL", "noise_A1_frame38037_A1_frame38038.json"),
+];
 const TWO_SIDED: &str = "two-sided alpha-tested: no captured depth (capture not kept)";
 
 fn bits(v: &[f32]) -> Vec<u32> {
@@ -85,8 +88,12 @@ fn replay_matches_capture_per_mrt() {
     let cache = tempfile::tempdir().unwrap();
     let fp = render3d::ShaderSource::Bundled;
     let mut ren = Renderer::with_source(fp, cache.path().to_path_buf()).unwrap();
-    let noise = Noise::load(&root.join("noise_A1_frame8953_A1_frame8954.json")).unwrap();
-    let subjects = golden::subjects(root, PROFILES).unwrap();
+    let noise: BTreeMap<&str, Noise> = PROFILES
+        .iter()
+        .map(|(p, f)| (*p, Noise::load(&root.join(f)).unwrap()))
+        .collect();
+    let profiles: Vec<&str> = PROFILES.iter().map(|p| p.0).collect();
+    let subjects = golden::subjects(root, &profiles).unwrap();
 
     let mut table = String::from(
         "capture | subject | profile | masked px | RT0..RT7 over%/max (bit-identical%, evidence px) | main [mask] | main [clean] (px) | warnings\n",
@@ -154,6 +161,7 @@ fn replay_matches_capture_per_mrt() {
         };
         // D6c: captured depth stands in for the game's prepass, so only subjects without it are skipped (D-P19).
         let two_sided = r.two_sided_alpha_tested() && r.depth.is_none();
+        let noise = &noise[s.profile.as_str()];
         let mut clean_px = None;
         let mut fails = Vec::new();
         let mut row = format!("{} | {} | {} | {masked} |", s.capture, name, s.profile);
@@ -274,7 +282,7 @@ fn replay_matches_capture_per_mrt() {
     }
 
     let mut summary = format!(
-        "\nsubjects {} (profiles {PROFILES:?}): run {run}, skipped {}\n",
+        "\nsubjects {} (profiles {profiles:?}): run {run}, skipped {}\n",
         subjects.len(),
         skipped.values().map(Vec::len).sum::<usize>()
     );
