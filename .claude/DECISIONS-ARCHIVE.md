@@ -446,6 +446,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 
   - **The feature.** `sdc-gui` has a `test-hooks` feature, off by default; it also turns on the `render3d`, `modscan` and `pgpsim` hooks (Note GJ2). Its own dev-dependency (`sdc-gui = { path = ".", features = ["test-hooks"] }`, the engine's pattern, Note K) turns it on for `cargo test` and `--all-targets`; `cargo build --release` never enables it (resolver 2). `#[doc(hidden)]` is not used in `crates/gui/src`.
 
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+  - **Subsurface and NiAlphaProperty stay listed.** Both hold their own switch: Subsurface's Off / Standard / Foliage selector and NiAlphaProperty's flag, threshold, create and delete boxes are inside the group, and the Features group has no tick for either, so hiding them would leave no way to turn them on. Neither expands into nothing while off (the selector and the boxes show). Subsurface follows the kept rule for its colour and opacity (open, "kept, not used"); NiAlphaProperty's keys are its own switches, so a stored key is always in use and the group reads "set". Hair has no group.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -810,6 +813,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG, RT, RO, RS, RZ, SI, SM, SO, SR, SN
 
 ## Digest
 
@@ -1379,6 +1385,12 @@ ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
 
 - `extraction_matches_capture` prints, never asserts; `trace_values_match_unit_functions` counts a trace only where replay depth is within 2 D24 steps of SV_POSITION.z. The perf gate uses fresh frames; the GUI cannot see which permutation was drawn. [CJ13, CJ14, CJ20]
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- A group header carries a value only where the state shows nowhere else (JR6): Coat, Emissive, Glint and Fuzz say no on/off (their tick shows the state when Features is open and the key is available); Subsurface says its mode (Off / Standard / Foliage) only while closed; NiAlphaProperty set/off, closed at start; an enabled but blocked feature's group reads `{state}, blocked by {feature}` in amber whether it is open or closed. Off-state title "PGPatcher JSON settings (not written)"; titles "Coat", "Subsurface", "CS PBR records". [CC8, CC10, CC11, CC22, CC13, JR6, LQ3]
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- Subsurface mode selector with an auto mode that can be pinned. [AG101, AG102, AG110]
 
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
@@ -4489,12 +4501,3 @@ ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note ON, 2026-12-27)
 - **OM3 The preview uploads 1.0 for `linearLightingSettings.directionalLightMult`, as the game does with Physical Sky.** CS uploads the setting times 1.0 when Physical Sky renders and drives the directional light with Sky Sync on, else times π (`LinearLighting.cpp`, read at v2.1.0 and dev 18ac13d0): a vanilla light colour stands for what a white surface sends back, Physical Sky's is already in working units. Both golden sets had Physical Sky and Sky Sync off, so they show π; capture 11178 had Physical Sky loaded and shows 1.0. The preview's sun has a colour of its own, chosen with 1.0, so this is not a fault. **No code change, and do not change it to π:** that only makes every picture's sun 3.14 times brighter. The other compared constants of Linear Lighting, Hair Specular, Extended Materials, Extended Translucency and the skin profile of a face are equal. Open for skin (`backlog.md`): the preview reads no `.csskin.json` (the body of A4 has one) and binds a flat detail normal instead of CS's `skin_detail_n.dds`.
-
-ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
-- A group header carries a value only where the state shows nowhere else (JR6): Coat, Emissive, Glint and Fuzz say no on/off (their tick shows the state when Features is open and the key is available); Subsurface says its mode (Off / Standard / Foliage) only while closed; NiAlphaProperty set/off, closed at start; an enabled but blocked feature's group reads `{state}, blocked by {feature}` in amber whether it is open or closed. Off-state title "PGPatcher JSON settings (not written)"; titles "Coat", "Subsurface", "CS PBR records". [CC8, CC10, CC11, CC22, CC13, JR6, LQ3]
-
-ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
-- Subsurface mode selector with an auto mode that can be pinned. [AG101, AG102, AG110]
-
-ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
-- GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG, RT, RO, RS, RZ, SI, SM, SO, SR, SN

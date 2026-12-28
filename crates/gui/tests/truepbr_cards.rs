@@ -239,6 +239,15 @@ fn an_auto_subsurface_tick_unticks_to_an_explicit_off() {
     h.run();
     assert_eq!(keys(&h), (None, None));
     assert!(ticked(&h));
+    // The tick row's reset removes a Foliage choice too.
+    pick_type(&mut h, "Foliage");
+    let row = tick_of(&h).rect().center().y;
+    h.query_all_by_label("reset")
+        .find(|n| (n.rect().center().y - row).abs() < 2.0)
+        .expect("a reset beside the tick")
+        .click();
+    h.run();
+    assert_eq!(keys(&h), (None, None));
 }
 
 #[test]
@@ -277,6 +286,7 @@ fn a_subsurface_conflict_is_ticked_and_either_type_solves_it() {
         type_combo(&h).as_deref(),
         Some("Standard + Foliage (conflict)")
     );
+    h.get_by_label_contains("are both on");
     pick_type(&mut h, "Standard");
     assert_eq!(keys(&h), (Some(json!(true)), None));
     let d = tempfile::tempdir().unwrap();
@@ -293,6 +303,7 @@ fn a_pbr_grass_set_has_the_subsurface_tick() {
     m.set_shader(SET, Some(engine::shader::Shader::PbrGrass));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let mut h = panel(m);
+    assert!(!has(&h, "Emissive"), "a grass panel");
     click_tick(&mut h);
     assert_eq!(keys(&h), (Some(json!(true)), None));
     pick_type(&mut h, "Foliage");

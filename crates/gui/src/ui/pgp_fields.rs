@@ -583,12 +583,12 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, room: Room, edits: &mut Vec<Edit
     let same = |a: &str| if sub { is_sub_key(a) } else { a == key };
     let auto = c.auto.iter().find(|(a, _)| same(a)).map(|(_, why)| *why);
     let by_hand = c.own.keys().any(|a| same(a));
-    let shown = if sub {
-        (by_hand || auto.is_some()).then(|| json!(sub_mode(&c.eff) != SubMode::Off))
+    let ticked = json!(!sub || sub_mode(&c.eff) != SubMode::Off);
+    let own = if sub {
+        (by_hand || auto.is_some()).then_some(&ticked)
     } else {
-        c.own.get(key).cloned().or(auto.map(|_| json!(true)))
+        c.own.get(key).or(auto.map(|_| &ticked))
     };
-    let own = shown.as_ref();
     let at = edits.len();
     if matches!(k.kind, KeyKind::OnlyTrue | KeyKind::Object) {
         // The checkbox carries the label, so the label is the clickable part.
