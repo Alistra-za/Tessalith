@@ -2093,7 +2093,9 @@ fn windows_line_ends_survive_save_restart_and_recovery() {
     m.save().unwrap();
     assert!(windows(&file).contains("target = \"vanilla\""));
     assert!(!rec.exists());
+    m.set_target(engine::config::Target::Cs);
     m.save().unwrap();
+    assert!(windows(&file).contains("target = \"cs\""));
 }
 
 /// Note SH3: a recovery that holds the document's text is removed, whatever line ends the document has.
