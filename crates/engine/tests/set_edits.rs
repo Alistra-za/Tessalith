@@ -607,6 +607,13 @@ fn a_recipe_that_writes_nothing_is_not_a_duplicate_of_an_explicit_path() {
 fn a_packed_path_beside_a_replaced_pre_packed_image() {
     let pre_path = "file:**/rock01_rmaos.png.packing.prefer=raw";
     let stone_path = "file:**/stone_rmaos.png.packing.prefer=raw";
+    // A specular beside a flat-alpha image (Note HC1): the recipe reads the image, so its own job is removed (CO104).
+    let channel_source = (
+        Some(("landscape/rock01_rmaos.png", "")),
+        Some("landscape/moved_rmaos.dds"),
+        "landscape/rock01_rmaos.dds",
+        &[][..],
+    );
     // (pre-packed image, its override, rock01's explicit path, stone's, the writers named by each duplicate)
     let cases = [
         (
@@ -628,15 +635,22 @@ fn a_packed_path_beside_a_replaced_pre_packed_image() {
             "stone/stone_rmaos.dds",
             &["stone_rmaos.png", "rock01_roughness.png"][..],
         ),
+        channel_source,
     ];
     for (i, (pre, rock, stone, named)) in cases.into_iter().enumerate() {
         let d = fixture();
         let r_in = d.path().join("in");
-        gray(&r_in, "landscape/rock01_roughness.png", 90);
         let mut r = req(&d);
+        // No override: the image is a channel source beside the specular. Otherwise it is replaced by the raw maps.
+        let read = pre.is_some_and(|(_, set)| set.is_empty());
+        let beside = if read { "specular" } else { "roughness" };
+        gray(&r_in, &format!("landscape/rock01_{beside}.png"), 90);
         if let Some((image, set)) = pre {
             rgb(&r_in, image, [90, 60, 30]);
-            r.overrides = vec![engine::overrides::parse_set(set).unwrap()];
+            r.overrides = (!set.is_empty())
+                .then(|| engine::overrides::parse_set(set).unwrap())
+                .into_iter()
+                .collect();
         }
         let mut paths = vec![("stone/stone", stone)];
         paths.extend(rock.map(|p| ("landscape/rock01", p)));
@@ -655,6 +669,17 @@ fn a_packed_path_beside_a_replaced_pre_packed_image() {
             .map(|s| s.reason.as_str())
             .collect();
         assert_eq!(reasons.len(), named.len(), "case {i}: {:?}", p.skipped);
+        if read {
+            let of = |end: &str| (p.jobs.iter()).filter(|j| j.input.ends_with(end)).count();
+            assert_eq!(of("rock01_rmaos.png"), 1, "one packed job reads the image");
+            let packed = packed_outputs_of(&p);
+            for path in ["landscape/moved_rmaos.dds", stone] {
+                assert!(
+                    packed.iter().any(|o| o.ends_with(path)),
+                    "{path}: {packed:?}"
+                );
+            }
+        }
         for (reason, name) in reasons.iter().zip(named) {
             assert!(reason.contains(name), "case {i}: {reason}");
         }

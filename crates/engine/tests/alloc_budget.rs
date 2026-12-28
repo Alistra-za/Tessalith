@@ -557,7 +557,7 @@ fn the_unmatched_key_check_builds_nothing_without_keys() {
     assert_eq!(without, 0);
 }
 
-/// Planning reads each recipe source's header once, also when an explicit packed path has every recipe checked before
+/// Packing's size checks read each recipe source's header once while planning, also when an explicit packed path has every recipe checked before
 /// any is planned (DECISIONS AF7).
 #[test]
 fn a_plan_reads_each_recipe_source_header_once() {
@@ -579,17 +579,15 @@ fn a_plan_reads_each_recipe_source_header_once() {
         .find(|j| j.pack.is_some())
         .expect("a packed job");
     let key = OutputKey::Packed {
-        set: packed.set_key.clone(),
+        set: engine::sets::set_id(&req.output_root, &packed.set_key),
         suffix: packed.pack.as_ref().unwrap().kind.suffix().to_string(),
     };
-    let rel = packed
-        .output
-        .strip_prefix(&req.output_root)
-        .unwrap()
-        .to_path_buf();
+    let rel = std::path::PathBuf::from("moved/packed.dds");
     let mut explicit = req;
-    explicit.output_paths.insert(key, rel);
-    let (_, some) = plan(explicit);
+    explicit.output_paths.insert(key, rel.clone());
+    let (moved, some) = plan(explicit);
+    // The key matched: a job writes the explicit path.
+    assert!(moved.jobs.iter().any(|j| j.output.ends_with(&rel)));
     eprintln!("recipe header reads: {none} with no explicit path, {some} with one");
     assert_eq!(none, 8);
     // The fixture plans 5 recipes over 8 sources (one recipe writes no job; the jobs hold the other 4 and 7).

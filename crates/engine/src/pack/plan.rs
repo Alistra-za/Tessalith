@@ -1785,7 +1785,9 @@ pub fn plan_packing(
                     kept = Some(format!("{} is kept", name(&own.path)));
                 } else {
                     jobs.retain(|j| j.input != own.path);
-                    replaced.insert(own.path.clone());
+                    if !packed_outputs.is_empty() {
+                        replaced.insert(own.path.clone());
+                    }
                 }
             } else if let Some(pre) = pre {
                 let pre_output = pre.output.clone();
@@ -1826,7 +1828,9 @@ pub fn plan_packing(
                     report.reason =
                         Some(format!("{} is replaced (packing.prefer = raw)", name(&pre)));
                     jobs.retain(|j| j.input != pre);
-                    replaced.insert(pre.clone());
+                    if !packed_outputs.is_empty() {
+                        replaced.insert(pre.clone());
+                    }
                     skipped.push(SkippedFile {
                         path: pre.clone(),
                         output: pre_output,

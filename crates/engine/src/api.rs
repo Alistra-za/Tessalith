@@ -40,7 +40,7 @@ use crate::unmade::{outcome, FailedRecipe, Unmade, CANCELLED};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -7053,14 +7053,14 @@ fn check_file_subtype(o: &SetOverride) -> Result<(), EngineError> {
 fn distinct_file_values<'a>(
     ovs: impl IntoIterator<Item = &'a SetOverride>,
 ) -> Vec<&'a SetOverride> {
-    let mut seen = BTreeSet::new();
+    let mut seen = HashSet::new();
     ovs.into_iter()
         .filter(|o| {
             // Only a `[files]` entry is checked, so no other may stand for its value.
             matches!(o.scope, Scope::Path(_))
                 && o.field != "subtype"
                 && !crate::overrides::is_selector(&o.field)
-                && seen.insert((&o.field, o.value.to_string()))
+                && seen.insert((o.field.as_str(), &o.value))
         })
         .collect()
 }
