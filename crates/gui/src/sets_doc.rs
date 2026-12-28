@@ -134,7 +134,7 @@ fn put_project(doc: &mut toml_edit::DocumentMut, key: &str, v: Option<Value>) ->
                 }
             }
         }
-        None => take_out(doc, "project", key),
+        None => take_out(doc, &["project"], key),
     }
     true
 }
@@ -162,23 +162,31 @@ pub(crate) fn unrestorable(text: &str) -> Option<String> {
     crate::project::not_toml(text).or_else(|| unusable(&text.parse().ok()?))
 }
 
-/// `key` goes from the table `up` of `doc`, or from its top level with `""`. The comments above, beside and in it stay
-/// where it stood.
-fn take_out(doc: &mut toml_edit::DocumentMut, up: &str, key: &str) {
-    fn table<'a>(doc: &'a mut toml_edit::DocumentMut, up: &str) -> Option<&'a mut dyn TableLike> {
-        if up.is_empty() {
-            return Some(doc.as_table_mut());
+/// The table the keys `up` lead to from the top of `doc`; after [`SETS`] comes the entry's number.
+fn table_at<'a>(doc: &'a mut toml_edit::DocumentMut, up: &[&str]) -> Option<&'a mut dyn TableLike> {
+    let (mut t, rest): (&mut dyn TableLike, _) = match up {
+        [SETS, i, rest @ ..] => {
+            let sets = doc.get_mut(SETS)?.as_array_of_tables_mut()?;
+            (sets.get_mut(i.parse().ok()?)?, rest)
         }
-        doc.get_mut(up)?.as_table_like_mut()
+        _ => (doc.as_table_mut(), up),
+    };
+    for key in rest {
+        t = t.get_mut(key)?.as_table_like_mut()?;
     }
-    // A table can have the name `""` too.
-    let inline = doc.get_mut(up).filter(|_| !up.is_empty());
-    let inline = inline.and_then(Item::as_inline_table_mut);
+    Some(t)
+}
+
+/// `key` goes from the table of `doc` that `up` leads to. The comments above, beside and in it stay where it stood.
+fn take_out(doc: &mut toml_edit::DocumentMut, up: &[&str], key: &str) {
+    let inline = up
+        .split_last()
+        .and_then(|(last, rest)| table_at(doc, rest)?.get_mut(last)?.as_inline_table_mut());
     if let Some(t) = inline {
         remove_key(t, key);
         return;
     }
-    let Some(t) = table(doc, up) else {
+    let Some(t) = table_at(doc, up) else {
         return;
     };
     if !noted(t, key) {
@@ -186,14 +194,14 @@ fn take_out(doc: &mut toml_edit::DocumentMut, up: &str, key: &str) {
         return;
     }
     let mark = free_mark(doc);
-    let Some(t) = table(doc, up) else {
+    let Some(t) = table_at(doc, up) else {
         return;
     };
     set_value(t, key, Value::from(mark.as_str()));
     match cut_marked(doc, &mark) {
         Some(cut) => *doc = cut,
         None => {
-            table(doc, up).and_then(|t| t.remove(key));
+            table_at(doc, up).and_then(|t| t.remove(key));
         }
     }
 }
@@ -2994,7 +3002,7 @@ impl SetsDoc {
         let doc = &mut self.f.doc;
         if !doc.get(name).is_some_and(Item::is_array_of_tables) {
             if doc.contains_key(name) {
-                take_out(doc, "", name);
+                take_out(doc, &[], name);
             }
             doc.insert(name, Item::ArrayOfTables(ArrayOfTables::new()));
         }
@@ -3720,20 +3728,45 @@ impl SetsDoc {
         self.write_value(id, key, v, false);
     }
 
-    /// Q116: false where `key` shows a row that is only part of what is written (`"a.b" = { c = 1 }` shows `a.b.c`), so
-    /// removing it would take nothing, or more than the row.
-    pub(crate) fn can_remove(&self, id: &str, key: &str) -> bool {
-        let Some(t) = self.table(id) else {
-            return true;
+    /// Where the row `name` of set `id` stands, as the real keys that lead there. `None` unless exactly one value in the
+    /// table reads as that name, and it stands outside the blocks ([`RESERVED`]), which are no rows.
+    fn unknown_path(&self, id: &str, name: &str) -> Option<Vec<String>> {
+        let mut found = vec![];
+        named(self.table(id)?, name, &mut vec![], &mut found);
+        let [(path, true)] = found.as_slice() else {
+            return None;
         };
-        let parts: Vec<&str> = key.split('.').collect();
-        if !unknown(&parts, key) || t.get(key).is_some_and(plain) {
-            return true;
+        let block = path.len() > 1 && RESERVED.contains(&path[0].as_str());
+        (!block).then(|| path.clone())
+    }
+
+    /// Q116: whether [`Self::remove_unknown`] takes the row `name`.
+    pub(crate) fn can_remove_unknown(&self, id: &str, name: &str) -> bool {
+        self.unknown_path(id, name).is_some()
+    }
+
+    /// Takes the one value behind the unknown row `name` out of set `id`, and each table it leaves empty; their comments
+    /// stay.
+    pub(crate) fn remove_unknown(&mut self, id: &str, name: &str) {
+        let Some(path) = self.unknown_path(id, name).filter(|_| !self.read_only()) else {
+            return;
+        };
+        let lower = fold_id(id);
+        let sets = self.f.doc.get(SETS).and_then(Item::as_array_of_tables);
+        let Some(i) = sets.and_then(|s| s.iter().position(|t| is_id(t, &lower))) else {
+            return;
+        };
+        let i = i.to_string();
+        let mut up = vec![SETS, i.as_str()];
+        up.extend(path.iter().map(String::as_str));
+        while let Some(key) = up.pop() {
+            take_out(&mut self.f.doc, &up, key);
+            // Gone already where it was a table of dotted keys alone.
+            if up.len() == 2 || table_at(&mut self.f.doc, &up).is_some_and(|t| !t.is_empty()) {
+                break;
+            }
         }
-        match nested(t, &parts) {
-            Some(item) => plain(item),
-            None => entry_of(t).is_none_or(|e| !e.settings.contains_key(key)),
-        }
+        self.f.touch();
     }
 
     /// `set_value` for a value a tick brings along (`fillable`): where the block holds one, the setting beside it is the
@@ -3759,8 +3792,7 @@ impl SetsDoc {
                     let b = kind.and_then(|k| t.get_mut(k.key())?.as_table_like_mut());
                     hit |= b.is_some_and(|b| match &cv {
                         Some(x) => write_json(b, cs, x),
-                        // A block field is no unknown key.
-                        None => remove_path(b, &cs.split('.').collect::<Vec<_>>()),
+                        None => write_path(b, cs, None),
                     });
                 }
                 if hit {
@@ -4151,9 +4183,28 @@ fn plain(item: &Item) -> bool {
     item.is_value() && item.as_inline_table().is_none()
 }
 
-/// A dotted key of a set's table that no reader of Tessalith's takes.
-fn unknown(parts: &[&str], path: &str) -> bool {
-    parts.len() > 1 && !RESERVED.contains(&parts[0]) && crate::pgp::schema::spec(path).is_none()
+/// Every value in `t` and the tables under it that reads as `name`, with the keys that lead there and whether it is a
+/// plain value.
+fn named(
+    t: &dyn TableLike,
+    name: &str,
+    path: &mut Vec<String>,
+    found: &mut Vec<(Vec<String>, bool)>,
+) {
+    for (key, item) in t.iter() {
+        let Some(rest) = name.strip_prefix(key) else {
+            continue;
+        };
+        path.push(key.to_string());
+        if let Some(sub) = item.as_table_like() {
+            if let Some(rest) = rest.strip_prefix('.') {
+                named(sub, rest, path, found);
+            }
+        } else if rest.is_empty() && !item.is_none() {
+            found.push((path.clone(), plain(item)));
+        }
+        path.pop();
+    }
 }
 
 /// The item at `parts` under the tables of `t`.
@@ -4229,15 +4280,6 @@ fn write_path(t: &mut dyn TableLike, path: &str, v: Option<Json>) -> bool {
             true
         }
         None => {
-            // Q116: an unknown key's row is one value. A quoted key of that name goes alone, a table of that name stays.
-            if unknown(&parts, path) {
-                if t.get(path).is_some_and(plain) {
-                    return t.remove(path).is_some();
-                }
-                if nested(t, &parts).is_some_and(|i| !plain(i)) {
-                    return false;
-                }
-            }
             // Beside a quoted setting, a table at `a.b` is some other line of the user's.
             let other =
                 quoted_setting(t, path).is_some() && nested(t, &parts).is_some_and(|i| !plain(i));
@@ -4371,6 +4413,121 @@ fn is_id(t: &Table, lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fmt::Write as _;
+
+    /// Each value of `t` and the tables under it: the keys to it and its text.
+    fn leaves(t: &dyn TableLike, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, String)>) {
+        for (k, item) in t.iter() {
+            path.push(k.to_string());
+            match item.as_table_like() {
+                Some(sub) => leaves(sub, path, out),
+                None => out.extend(toml_to_json(item).map(|v| (path.clone(), v.to_string()))),
+            }
+            path.pop();
+        }
+    }
+
+    fn set_leaves(text: &str) -> Vec<(Vec<String>, String)> {
+        let doc: toml_edit::DocumentMut = text.parse().unwrap();
+        let mut out = vec![];
+        let t = doc[SETS].as_array_of_tables().unwrap().get(0).unwrap();
+        leaves(t, &mut vec![], &mut out);
+        out.sort();
+        out
+    }
+
+    /// Q116, over random set tables of quoted, dotted, inline, header and block keys: Remove of any unknown row leaves
+    /// the text as it was, or takes exactly that one value and no comment.
+    #[test]
+    fn remove_of_an_unknown_row_takes_its_value_or_nothing() {
+        const WORDS: [&str; 5] = ["a", "b", "x_on", "skin", "cm"];
+        // A fixed seed: the same tables on every run.
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        let (mut tables, mut removed, mut refused) = (0, 0, 0);
+        for _ in 0..4000 {
+            let mut text = String::from("[[sets]]\nid = \"s\"\n");
+            let mut notes = 0;
+            let mut note = |text: &mut String, end: &str| {
+                notes += 1;
+                write!(text, "# note{notes};{end}").unwrap();
+            };
+            let mut headers = String::new();
+            for n in 0..2 + next(4) {
+                let (a, b) = (WORDS[next(5)], WORDS[next(5)]);
+                if next(2) == 0 {
+                    note(&mut text, "\n");
+                }
+                let line = match next(6) {
+                    0 => format!("\"{a}.{b}\" = {n}"),
+                    1 => format!("{a}.{b} = {n}"),
+                    2 => format!("{a} = {{ {b} = {n}, \"{b}.a\" = {} }}", n + 10),
+                    3 => format!("{a} = {{ {b} = {{ a = {n} }} }}"),
+                    4 => format!("\"{a}\" = {n}"),
+                    _ => {
+                        write!(headers, "# head{n};\n[sets.{a}]\n{b} = {n}\n").unwrap();
+                        continue;
+                    }
+                };
+                text.push_str(&line);
+                text.push(' ');
+                if next(2) == 0 {
+                    note(&mut text, "");
+                }
+                text.push('\n');
+            }
+            text.push_str(&headers);
+            // Words drawn twice make a table no TOML reader takes.
+            let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+                continue;
+            };
+            tables += 1;
+            let before = set_leaves(&text);
+            // What the text reads as with no edit: toml_edit prints dotted keys of a table together.
+            let untouched = SetsDoc::of(TomlFile::trial(doc.clone())).text();
+            let t = doc[SETS].as_array_of_tables().unwrap().get(0).unwrap();
+            let rows = entry_of(t).unwrap().settings;
+            for name in rows.keys() {
+                let mut d = SetsDoc::of(TomlFile::trial(text.parse().unwrap()));
+                let can = d.can_remove_unknown("s", name);
+                d.remove_unknown("s", name);
+                let after = d.text();
+                let same: Vec<_> = before
+                    .iter()
+                    .filter(|(p, _)| p.join(".") == *name)
+                    .collect();
+                let one = same.len() == 1
+                    && !(same[0].0.len() > 1 && RESERVED.contains(&same[0].0[0].as_str()));
+                assert_eq!(can, one, "{name}\n{text}");
+                if !one {
+                    refused += 1;
+                    assert_eq!(after, untouched, "{name}");
+                    continue;
+                }
+                removed += 1;
+                let mut left = before.clone();
+                left.retain(|l| l != same[0]);
+                assert_eq!(set_leaves(&after), left, "{name}\n{text}\n{after}");
+                for line in text.split('#').skip(1) {
+                    let comment = line.split(';').next().unwrap();
+                    assert!(
+                        after.contains(comment),
+                        "{name}: {comment}\n{text}\n{after}"
+                    );
+                }
+            }
+        }
+        // Premise: the tables reach both outcomes often.
+        assert!(
+            tables > 500 && removed > 500 && refused > 100,
+            "{tables} {removed} {refused}"
+        );
+    }
 
     #[test]
     fn a_nan_is_the_same_value_and_nothing_else_is_looser() {

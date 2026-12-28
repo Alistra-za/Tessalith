@@ -460,49 +460,122 @@ fn remove_pill(h: &mut Harness<'static, AppModel>, label: &str) {
     h.run();
 }
 
-fn saved_rock(h: &mut Harness<'static, AppModel>) -> Vec<(String, serde_json::Value)> {
+/// The text of the project before and after Remove on the pill `label`, both as saved.
+fn removed_from(lines: &str, label: &str) -> (String, String, AppModelState) {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(rock_with(d.path(), lines));
+    let path = h.state().root.as_ref().unwrap().join("sdc-project.toml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let undo = h.state().history.undo.len();
+    remove_pill(&mut h, label);
     h.state_mut().save().unwrap();
-    let doc = sdc_gui::sets_doc::SetsDoc::open(h.state().root.as_ref().unwrap());
-    let entry = doc.entries().iter().find(|e| e.id == ROCK).unwrap().clone();
-    let ours = |k: &String| k.starts_with("matching") || k.starts_with("a.");
-    entry
-        .settings
-        .into_iter()
-        .filter(|(k, _)| ours(k))
-        .collect()
+    let after = std::fs::read_to_string(&path).unwrap();
+    let said = |e: &sdc_gui::model::messages::Entry| {
+        e.text.contains("stands more than once in sdc-project.toml")
+    };
+    let state = AppModelState {
+        steps: h.state().history.undo.len() - undo,
+        refused: h.state().messages.entries().any(said),
+    };
+    (before, after, state)
 }
 
-/// Q116: Remove takes the key the row shows, never a table that happens to share its spelling.
+struct AppModelState {
+    steps: usize,
+    refused: bool,
+}
+
+/// Q116: Remove takes the one value the row shows, and its own line alone goes from the file.
 #[test]
 fn removing_an_unknown_key_takes_only_that_row() {
-    for (lines, label, left) in [
+    for (lines, label, gone, left) in [
+        ("plain_extra = 3", "plain_extra: 3", "plain_extra = 3", ""),
         (
             "matching = { x = { keep = 9 } }\n\"matching.x\" = 1",
             "matching.x: 1",
-            vec![("matching.x.keep".to_string(), json!(9))],
+            "\"matching.x\" = 1",
+            "",
         ),
         (
             "matching = { x = { keep = 9 } }",
             "matching.x.keep: 9",
-            vec![],
+            "matching = { x = { keep = 9 } }",
+            "",
+        ),
+        (
+            "\"a.b\" = { c = 1, d = 2 }",
+            "a.b.c: 1",
+            "\"a.b\" = { c = 1, d = 2 }",
+            "\"a.b\" = { d = 2 }",
+        ),
+        (
+            "skin = { extra_on = { keep = 9 } }\n\"skin.extra_on\" = 1",
+            "skin.extra_on: 1",
+            "\"skin.extra_on\" = 1",
+            "",
         ),
     ] {
-        let d = tempfile::tempdir().unwrap();
-        let mut h = harness(rock_with(d.path(), lines));
-        remove_pill(&mut h, label);
-        assert_eq!(saved_rock(&mut h), left, "{label}");
+        let (before, after, state) = removed_from(lines, label);
+        let gone = format!("{gone}\n");
+        let left = if left.is_empty() {
+            String::new()
+        } else {
+            format!("{left}\n")
+        };
+        assert_eq!(after, before.replacen(&gone, &left, 1), "{lines}");
+        assert_eq!((state.steps, state.refused), (1, false), "{lines}");
     }
 }
 
-/// Q116: a row that is part of a table written under a quoted key is not removed by itself, and says so.
+/// Q116: a name that stands twice, or in a block beside another, is left for the user.
 #[test]
-fn an_unknown_key_inside_a_quoted_table_is_refused_with_a_sentence() {
-    let d = tempfile::tempdir().unwrap();
-    let mut h = harness(rock_with(d.path(), "\"a.b\" = { c = 1 }"));
-    let undo = h.state().history.undo.len();
-    remove_pill(&mut h, "a.b.c: 1");
-    assert_eq!(h.state().history.undo.len(), undo);
-    let said = |e: &sdc_gui::model::messages::Entry| e.text.starts_with("a.b.c was not removed");
-    assert!(h.state().messages.entries().any(said));
-    assert_eq!(saved_rock(&mut h), vec![("a.b.c".to_string(), json!(1))]);
+fn an_unknown_name_that_stands_twice_is_refused() {
+    for (lines, label) in [
+        (
+            "\"matching.x_on\" = 1\nmatching = { x_on = 2 }",
+            "matching.x_on: 2",
+        ),
+        (
+            "matching = { x_on = 2 }\n\"matching.x_on\" = 1",
+            "matching.x_on: 1",
+        ),
+        (
+            "\"cm.glossiness\" = 1\ncm = { glossiness = 80 }",
+            "cm.glossiness: 1",
+        ),
+    ] {
+        let (before, after, state) = removed_from(lines, label);
+        assert_eq!(after, before, "{lines}");
+        assert_eq!((state.steps, state.refused), (0, true), "{lines}");
+    }
+}
+
+/// Q116: the comments of what goes, and of a table that goes with it, stay in the file.
+#[test]
+fn removing_an_unknown_key_keeps_its_comments() {
+    for (lines, label, key) in [
+        (
+            "# above\n\"matching.extra_on\" = 1 # beside",
+            "matching.extra_on: 1",
+            "matching.extra_on",
+        ),
+        (
+            "# above\nmatching.extra_on = 1 # beside",
+            "matching.extra_on: 1",
+            "extra_on",
+        ),
+        (
+            "# above\nmatching = { extra_on = 1 } # beside",
+            "matching.extra_on: 1",
+            "extra_on",
+        ),
+    ] {
+        let (_, after, state) = removed_from(lines, label);
+        assert_eq!(state.steps, 1, "{lines}");
+        assert!(!after.contains(key), "{after}");
+        assert!(
+            after.contains("# above") && after.contains("# beside"),
+            "{after}"
+        );
+    }
 }

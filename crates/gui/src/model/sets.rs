@@ -6472,13 +6472,35 @@ impl AppModel {
         Ok(())
     }
 
+    /// Q116: the × of a key Tessalith does not know.
+    pub fn remove_unknown_key(&mut self, set: &str, key: &str) {
+        if !self.sets_editable() {
+            return;
+        }
+        let doc = self.sets_doc.as_ref();
+        if !doc.is_some_and(|d| d.can_remove_unknown(set, key)) {
+            let why = format!(
+                "{key} was not removed: the name stands more than once in sdc-project.toml. Remove it there by hand."
+            );
+            self.messages
+                .notify(super::messages::Severity::Warning, why);
+            return;
+        }
+        let (set, k) = (set.to_string(), key.to_string());
+        self.edit_docs(&format!("Change {key}"), None, replans(key), move |_, d| {
+            d.remove_unknown(&set, &k)
+        });
+    }
+
     /// The card a set is by now, from the id and files it had: the one card that holds its files, whatever its id (a swap
     /// gives an id to another set); with no such card, the card with the id. Never by key, which a plan can give another.
     pub fn set_again(&self, id: &str, files: &[String]) -> Option<super::SetTarget> {
         let views = views(self);
-        let mut holding = views
-            .iter()
-            .filter(|v| files.iter().any(|f| v.members.contains(f)));
+        // A packed output is no file: its key follows its sources' names, so after a swap another set's pack has it.
+        let mut holding = views.iter().filter(|v| {
+            let mut sources = files.iter().filter(|f| self.is_file(f));
+            sources.any(|f| v.members.contains(f))
+        });
         let only = match (holding.next(), holding.next()) {
             (Some(one), None) => Some(one),
             _ => None,
@@ -6501,15 +6523,6 @@ impl AppModel {
         // DECISIONS AF6: a locked slot's command is changed by nothing, the JSON editor's x on its pill included.
         let slot = key.strip_prefix("slot").and_then(|n| n.parse::<u8>().ok());
         if slot.is_some_and(|n| self.slot_locked(set, n)) {
-            return;
-        }
-        let doc = self.sets_doc.as_ref();
-        if v.is_none() && doc.is_some_and(|d| !d.can_remove(set, key)) {
-            let why = format!(
-                "{key} was not removed: it is part of a table in sdc-project.toml. Edit the file to remove it."
-            );
-            self.messages
-                .notify(super::messages::Severity::Warning, why);
             return;
         }
         let replan = replans(key);

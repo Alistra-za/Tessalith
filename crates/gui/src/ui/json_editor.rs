@@ -90,6 +90,8 @@ enum Act {
     /// Fold or unfold a set's entry.
     Fold(String),
     Edit(Owner, String, Option<Value>),
+    /// Set id and the name of a row no reader takes.
+    RemoveUnknown(String, String),
     /// Several keys as one undo step (trace-debug #56).
     Edits(Owner, Vec<(String, Option<Value>)>),
     AddSection,
@@ -269,6 +271,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
             // Note NA2: a switch turned on here brings its companion values, as in the set editor.
             Act::Edit(Owner::Set(id), k, v) => model.set_json_from_control(&id, vec![(k, v)]),
             Act::Edit(Owner::Section(i), k, v) => model.set_section_value(i, &k, v),
+            Act::RemoveUnknown(id, k) => model.remove_unknown_key(&id, &k),
             Act::Edits(Owner::Set(id), e) => model.set_json_from_control(&id, e),
             Act::Edits(Owner::Section(i), e) => model.set_section_values(i, e),
             Act::AddSection => model.add_section(""),
@@ -856,7 +859,7 @@ fn set_entry(
                     )
                     .on_hover_text("A key Tessalith does not know; it is kept as written");
                     if remove_button(ui) {
-                        acts.push(Act::Edit(owner.clone(), k.clone(), None));
+                        acts.push(Act::RemoveUnknown(v.id.clone(), k.clone()));
                     }
                 });
             }
