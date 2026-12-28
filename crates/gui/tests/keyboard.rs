@@ -1010,6 +1010,26 @@ fn the_palette_exports_nif_edits_without_a_folder() {
     assert!(h.state().review.is_some(), "Review opened");
 }
 
+/// Q158: with no folder open, a pending NIF edit in Meshes gives the Messages tab its bar, so the row is on.
+#[test]
+fn the_palette_opens_messages_over_nif_edits_without_a_folder() {
+    let mut m = AppModel::new(GuiSettings::default(), None, session());
+    m.set_nif_review_rows(vec![nif_row("meshes/a.nif", None)]);
+    let mut h = app_harness(m);
+    sdc_gui::ui::header::set_meshes_view(&h.ctx, true);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    h.run();
+    h.state_mut().nav.palette.as_mut().unwrap().query = "messages".into();
+    h.run();
+    h.run();
+    assert_eq!(palette_rows_selected(&h), 1, "Messages is on");
+    h.key_press(Key::Enter);
+    h.run();
+    h.run();
+    assert!(h.state().messages.is_open(), "Messages opened");
+}
+
 /// Note RH2: a query with no result to pick yet takes its first match once an action comes on, but not for an Enter of
 /// that same frame.
 #[test]
