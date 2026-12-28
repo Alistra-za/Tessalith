@@ -3451,6 +3451,32 @@ fn refuse_links(sdc: &Path) -> Result<(), PackError> {
     Ok(())
 }
 
+/// The files `<dest>\_sdc\pack-<name>.json` lists, read and checked as [`pack`] does it, for a question asked before
+/// packing: `None` without a record, and the error [`pack`] will end in for one that is a link, unreadable or not
+/// valid. A link at `_sdc` itself is the caller's to check.
+pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<String>>, PackError> {
+    let path = dest
+        .join("_sdc")
+        .join(format!("pack-{}.json", name.to_ascii_lowercase()));
+    let bad = |why: String| PackError::BadRecord(path.clone(), why);
+    let mut bytes = Vec::new();
+    match record::open_entry(&path).map_err(io_at(&path))? {
+        record::Opened::Nothing => return Ok(None),
+        record::Opened::LinkOrFolder => {
+            let link = std::fs::symlink_metadata(&path).is_ok_and(|m| is_link(&m));
+            return Err(bad(match link {
+                true => LINKED_RECORD.into(),
+                false => "it is a folder".into(),
+            }));
+        }
+        record::Opened::File(mut file, _) => {
+            file.read_to_end(&mut bytes).map_err(io_at(&path))?;
+        }
+    }
+    let record = record::validate(&bytes, name).map_err(bad)?;
+    Ok(Some(record.files.into_iter().map(|f| f.file).collect()))
+}
+
 /// Why a record that is a link is refused (`BadRecord`).
 const LINKED_RECORD: &str =
     "it is a link (a symlink or junction); Pack reads and replaces only a real file";

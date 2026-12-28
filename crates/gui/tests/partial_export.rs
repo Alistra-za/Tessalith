@@ -62,7 +62,7 @@ fn id_ending(m: &AppModel, end: &str) -> String {
         .clone()
 }
 
-fn keys(m: &AppModel, ids: &[&str]) -> BTreeSet<String> {
+pub(crate) fn keys(m: &AppModel, ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|i| key(m, i)).collect()
 }
 
@@ -73,7 +73,7 @@ fn group(m: &mut AppModel, name: &str, ids: &[&str]) {
 }
 
 /// Share `item` into set `to`, replacing its own occupant.
-fn share(m: &mut AppModel, item: &str, to: &str) {
+pub(crate) fn share(m: &mut AppModel, item: &str, to: &str) {
     if let DropOutcome::AskReplace { kind, existing } = m.drop_choice(item, to, DropChoice::Share) {
         m.drop_replace(item, to, DropChoice::Share, kind, &existing)
             .unwrap();

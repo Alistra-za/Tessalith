@@ -246,6 +246,8 @@ pub struct PlanView {
     pub output_root: PathBuf,
     /// `old_names::planned` of a full plan; empty in a partial one, which moves no path.
     pub planned: std::sync::Arc<std::collections::HashSet<String>>,
+    /// Note SQ: of a full plan; `None` in a partial one.
+    pub print: Option<std::sync::Arc<engine::print::PlanPrint>>,
 }
 
 /// The `[files]` key of a path under `root` (DECISIONS N2).
@@ -718,6 +720,7 @@ impl PlanView {
             ignored_keys,
             output_root: out_root.clone(),
             planned: Default::default(),
+            print: None,
         }
     }
 }

@@ -484,6 +484,37 @@ pub(crate) fn tuple_of(bytes: &[u8]) -> Tuple {
 mod tests {
     use super::*;
 
+    /// The three answers of `recorded_files`: none, the names, and why Pack will refuse.
+    #[test]
+    fn recorded_files_tells_no_record_from_one_pack_refuses() {
+        use crate::pack::{recorded_files, PackError};
+        let d = tempfile::tempdir().unwrap();
+        assert!(matches!(recorded_files(d.path(), "X"), Ok(None)));
+        let sdc = d.path().join("_sdc");
+        std::fs::create_dir(&sdc).unwrap();
+        let entry = FileEntry {
+            file: "X - Textures.bsa".into(),
+            accepted: vec![Tuple {
+                sha256: "a".repeat(64),
+                size: 1,
+            }],
+            pending_removal: false,
+        };
+        let path = sdc.join("pack-x.json");
+        std::fs::write(&path, Record::new("X", vec![entry]).to_bytes()).unwrap();
+        let names = recorded_files(d.path(), "X").unwrap().unwrap();
+        assert_eq!(names, ["X - Textures.bsa"]);
+        let refused = || match recorded_files(d.path(), "X") {
+            Err(e @ (PackError::BadRecord(..) | PackError::Io { .. })) => e.to_string(),
+            other => panic!("{other:?}"),
+        };
+        std::fs::write(&path, Record::new("X1", vec![]).to_bytes()).unwrap();
+        assert!(refused().contains("it is the record of"));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(refused().contains("it is a folder"));
+    }
+
     /// L203: a peer that lists another name of the same file is named beside the one that lists this name, and is
     /// named when the peer scan is incomplete.
     #[test]

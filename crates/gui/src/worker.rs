@@ -94,6 +94,8 @@ pub enum WorkerMsg {
     },
     Event(EngineEvent),
     ExportDone(Result<BatchSummary, String>),
+    /// Note SQ: the export's plan differs from the shown one at these output paths. Instead of `ExportDone`.
+    PlanChanged(Vec<String>),
     /// Note PX: the ended run's whole answer; sent just before its `ExportDone`.
     ExportDetail(Box<ExportDetail>),
     /// Note CN: an Also export's phases' summary; sent just before its `ExportDone`. The worker then waits on the
@@ -419,6 +421,11 @@ fn send_end(tx: &Sender<WorkerMsg>, detail: ExportDetail, done: Result<BatchSumm
 
 /// [`send_end`] for a run an engine error stopped.
 fn send_stopped(tx: &Sender<WorkerMsg>, stopped: Stopped) {
+    // Note SQ: not an export's end: nothing ran, and the model puts back what the start took.
+    if let EngineError::PlanChanged(changed) = stopped.error {
+        let _ = tx.send(WorkerMsg::PlanChanged(changed));
+        return;
+    }
     let failure = RunFailure::from(stopped);
     let message = failure.message.clone();
     let detail = ExportDetail {
@@ -548,6 +555,7 @@ pub fn spawn_plan(
                 .plan_and_keep(req, &rep, &cancel)
                 .map(|plan| PlanView {
                     planned: crate::model::old_names::planned(&plan),
+                    print: Some(Arc::new(engine::print::PlanPrint::of(&plan))),
                     recipes,
                     ..PlanView::build(&plan, &events.take(), &session, &root)
                 })

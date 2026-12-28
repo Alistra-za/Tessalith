@@ -3,6 +3,7 @@
 //! Explorer. The command line is built by a pure function with no shell involved.
 use super::export::Row;
 use super::AppModel;
+use eframe::egui;
 use std::ffi::OsString;
 use std::fs::FileType;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -106,6 +107,12 @@ fn file_type(p: &Path) -> Option<FileType> {
     p.metadata().ok().map(|m| m.file_type())
 }
 
+/// Why the export folder's buttons are off until its first look has answered.
+pub const CHECKING_FOLDER: &str = "Checking the export folder…";
+
+/// The longest of the button's texts: `ui::header::open_folder_button` takes its width.
+pub const NOT_CREATED_LABEL: &str = "Open export folder (not created yet: export creates it)";
+
 impl AppModel {
     /// The requests queued since the last call; the app starts Explorer for each.
     pub fn take_shell(&mut self) -> Vec<ShellRequest> {
@@ -113,14 +120,15 @@ impl AppModel {
     }
 
     /// The export folder, or why "Open export folder" is off: Explorer would show some other folder instead.
-    pub fn export_folder_state(&self) -> ExportFolderState {
-        self.export_folder_check(file_type)
+    /// For drawing: the last answer of a look on a thread (Note ST1), never a look of its own.
+    pub fn export_folder_state(&self, ctx: &egui::Context) -> ExportFolderState {
+        self.export_folder_with(|p| self.folder_looks.borrow_mut().ask(ctx, p))
     }
 
-    /// The drawer supplies its cached stat here; the Explorer command checks the path again.
-    pub fn export_folder_check(
+    /// `look` answers `None` while the folder has not been looked at.
+    fn export_folder_with(
         &self,
-        stat: impl FnOnce(&Path) -> Option<FileType>,
+        look: impl FnOnce(&Path) -> Option<Option<FileType>>,
     ) -> ExportFolderState {
         let Some(p) = self.export_folder_chosen() else {
             return ExportFolderState {
@@ -128,7 +136,13 @@ impl AppModel {
                 folder: Err("No export folder chosen yet".into()),
             };
         };
-        match stat(&p) {
+        let Some(found) = look(&p) else {
+            return ExportFolderState {
+                label: "Open export folder",
+                folder: Err(CHECKING_FOLDER.into()),
+            };
+        };
+        match found {
             Some(kind) if kind.is_dir() => ExportFolderState {
                 label: "Open export folder",
                 folder: Ok(p),
@@ -141,7 +155,7 @@ impl AppModel {
                 )),
             },
             None => ExportFolderState {
-                label: "Open export folder (not created yet: export creates it)",
+                label: NOT_CREATED_LABEL,
                 folder: Err(format!(
                     "The export folder does not exist yet: {}. Export creates it.",
                     p.display()
@@ -151,10 +165,23 @@ impl AppModel {
     }
 
     /// Open the export folder in Explorer; the reason when it cannot.
-    pub fn open_export_folder(&mut self) -> Result<(), String> {
-        self.export_folder_state()
+    /// The kept answer only refuses: the path is looked at again on a thread, and `open_click_landed` queues Explorer.
+    pub fn open_export_folder(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let asked = self
+            .export_folder_with(|p| self.folder_looks.borrow_mut().last(p))
             .folder
-            .map(|p| self.shell.push(ShellRequest::Open(p)))
+            .and_then(|p| {
+                self.folder_looks
+                    .get_mut()
+                    .look_for_click(ctx, &p)
+                    .map_err(|e| format!("could not look at {}: {e}", p.display()))
+            });
+        // The button was drawn enabled: an answer that arrived since must not make the click do nothing.
+        if let Err(why) = &asked {
+            self.messages
+                .notify(super::messages::Severity::Warning, why.clone());
+        }
+        asked
     }
 
     /// Select `file` in Explorer; the reason when it is not on disk.

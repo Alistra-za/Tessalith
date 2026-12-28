@@ -196,7 +196,10 @@ impl AppModel {
                 continue;
             }
             if fault != Some(Fault::Gone) {
-                self.recent_archives.answered.insert(p);
+                // A look that couldn't start (no thread) says nothing about the drive.
+                if fault.is_none() {
+                    self.recent_archives.answered.insert(p);
+                }
                 continue;
             }
             // A save that merges another window's list can bring it back: it is looked at again then.
@@ -261,5 +264,26 @@ impl AppModel {
             recent.retain(|r| r != p);
         }
         self.save_settings();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_look_that_failed_to_start_is_no_answer() {
+        let p = PathBuf::from(r"Q:\gone\X - Textures.bsa");
+        let mut settings = crate::settings::GuiSettings::default();
+        settings.archives.recent = vec![p.clone()];
+        let session = Arc::new(engine::session::Session::new().unwrap());
+        let mut m = AppModel::new(settings, None, session);
+        // What `look_into` sends when the thread can't be started.
+        m.recent_archives.asked.insert(p.clone(), 1);
+        let fault = Some(Fault::Other("no thread".into()));
+        m.recent_archives.tx.send((1, p.clone(), fault)).unwrap();
+        m.drop_gone_archives(&egui::Context::default());
+        assert!(!m.recent_archives.answered(&p), "the link waits");
+        assert_eq!(m.settings.archives.recent, [p]);
     }
 }

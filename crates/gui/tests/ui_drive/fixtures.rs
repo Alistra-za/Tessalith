@@ -12,6 +12,7 @@ use sdc_gui::model::picker::{PickerBackend, PickerKind, PickerSpec};
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::GuiSettings;
 use std::collections::VecDeque;
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -47,7 +48,7 @@ pub fn set_real_archives(dir: PathBuf) {
 /// Writes the `archives` fixture's generated files (not the demo project) into a new folder `dir`, for the CLI.
 /// Fails when `dir` already exists, so it never writes over a file and two runs never share a folder.
 pub fn export_crafted(dir: &Path) -> std::io::Result<()> {
-    export_with(dir, REAL_ARCHIVES.get().map(PathBuf::as_path))
+    export_with(dir, None)
 }
 
 pub fn export_with(dir: &Path, real: Option<&Path>) -> std::io::Result<()> {
@@ -97,8 +98,10 @@ fn archives_files(dir: &Path, real: Option<&Path>) -> std::io::Result<()> {
             return;
         }
         let p = dir.join(rel);
+        // Never over a copied real archive of the same name.
         let r = std::fs::create_dir_all(p.parent().expect("a relative path with a folder"))
-            .and_then(|()| std::fs::write(&p, bytes));
+            .and_then(|()| std::fs::File::create_new(&p))
+            .and_then(|mut f| f.write_all(bytes));
         if let Err(e) = r {
             *failed.borrow_mut() = Some(std::io::Error::new(
                 e.kind(),
@@ -112,7 +115,10 @@ fn archives_files(dir: &Path, real: Option<&Path>) -> std::io::Result<()> {
             .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", src.display())))?
             .flatten()
         {
-            if e.path().extension().is_some_and(|x| x == "bsa") {
+            if e.path()
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("bsa"))
+            {
                 std::fs::copy(e.path(), dir.join("bsa").join(e.file_name())).map_err(|x| {
                     std::io::Error::new(x.kind(), format!("{}: {x}", e.path().display()))
                 })?;

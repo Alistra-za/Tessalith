@@ -178,8 +178,8 @@ fn cs_mapped(name: &str) -> bool {
 }
 
 /// A colour as the PGPatcher writer emits it (clamped to its range); a value it cannot read stays as it is.
-fn writer_colour(v: &Value) -> Value {
-    colour(v, false).map_or_else(|| v.clone(), |n| n.to_value())
+fn writer_colour(v: &Value, alpha: bool) -> Value {
+    colour(v, alpha).map_or_else(|| v.clone(), |n| n.to_value())
 }
 
 fn numbers(v: &Value, lens: &[usize]) -> bool {
@@ -222,10 +222,16 @@ fn pgp_rows(e: &SetEntry) -> Vec<JsonRow> {
                 if mapped && block {
                     v.clone()
                 } else {
-                    writer_colour(v)
+                    writer_colour(v, false)
                 }
             }),
-            KeyKind::Rgba => numbers(v, &[3, 4]).then(|| v.clone()),
+            KeyKind::Rgba => numbers(v, &[3, 4]).then(|| {
+                if mapped && block {
+                    v.clone()
+                } else {
+                    writer_colour(v, true)
+                }
+            }),
             KeyKind::Text | KeyKind::Slot => None,
         };
         if let Some(value) = value {
@@ -651,7 +657,8 @@ impl AppModel {
                 let spec = KEYS.iter().find(|s| edit_key(s.key) == key);
                 let v = match spec.map(|s| s.kind) {
                     Some(KeyKind::Number(range)) if v.is_number() => clamped(&v, range),
-                    Some(KeyKind::Rgb) if numbers(&v, &[3]) => writer_colour(&v),
+                    Some(KeyKind::Rgb) if numbers(&v, &[3]) => writer_colour(&v, false),
+                    Some(KeyKind::Rgba) if numbers(&v, &[3, 4]) => writer_colour(&v, true),
                     _ => v,
                 };
                 self.set_json_value(id, key, Some(v));

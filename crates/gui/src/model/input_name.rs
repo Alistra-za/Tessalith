@@ -928,7 +928,7 @@ impl AppModel {
 
     /// The sets the engine would make of the planned files with the aliases of `p` and the sets of `d`, where each set of
     /// `moves` has its new id. It reads no disk.
-    fn regrouped(
+    pub(super) fn regrouped(
         &self,
         p: Option<&ProjectDoc>,
         d: Option<&SetsDoc>,

@@ -8,7 +8,7 @@ use crate::device::{Gpu, Target, MRT_FORMATS};
 use crate::draw::create_program;
 use crate::golden;
 use crate::mesh::buffer;
-use crate::textures::{cube_bpp, cube_srv, load_dds, load_dds_array, read_cube_dds};
+use crate::textures::{cube_bpp, cube_srv, load_dds, load_dds_array, read_cube_dds, Texture};
 use crate::Renderer;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -20,14 +20,15 @@ use windows::Win32::Graphics::Direct3D::{
     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_INDEX_BUFFER,
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_COMPARISON_FUNC,
-    D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_DEPTH_STENCIL_DESC,
+    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11RasterizerState, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, D3D11_BIND_CONSTANT_BUFFER,
+    D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND_DESC, D3D11_COMPARISON_FUNC, D3D11_CPU_ACCESS_READ,
+    D3D11_CPU_ACCESS_WRITE, D3D11_CULL_BACK, D3D11_CULL_NONE, D3D11_DEPTH_STENCIL_DESC,
     D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO,
-    D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_FILTER, D3D11_FILTER_ANISOTROPIC,
+    D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_FILL_SOLID, D3D11_FILTER, D3D11_FILTER_ANISOTROPIC,
     D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_MAP_READ, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_MAP_READ, D3D11_RASTERIZER_DESC, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
     D3D11_SHADER_RESOURCE_VIEW_DESC_0, D3D11_SUBRESOURCE_DATA, D3D11_TEX2D_SRV,
     D3D11_TEXTURE2D_DESC, D3D11_TEXTURE_ADDRESS_MODE, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
     D3D11_VIEWPORT,
@@ -65,6 +66,8 @@ pub struct Replay {
     pub samplers: Vec<(u32, Sampler)>,
     /// extras.json rasterizer cull == Back (front faces CCW).
     pub cull_back: bool,
+    /// The captured DepthBias, DepthBiasClamp and SlopeScaledDepthBias (decal draws); zero when not captured.
+    pub depth_bias: (i32, f32, f32),
     /// extras.json viewports[0]: x, y, w, h, minDepth, maxDepth.
     pub viewport: [f32; 6],
     /// state.json stageB.blend[i].writeMask.
@@ -798,6 +801,17 @@ pub fn load_fixture(dir: &Path) -> Result<Replay, String> {
             r.get("frontCCW")
         )));
     }
+    let bias = |k: &str| match r.get(k) {
+        None => Ok(0.0),
+        Some(v) => v
+            .as_f64()
+            .ok_or_else(|| eerr(&format!("rasterizer: bad {k}"))),
+    };
+    let depth_bias = (
+        bias("depthBias")? as i32,
+        bias("depthBiasClamp")? as f32,
+        bias("slopeScaledDepthBias")? as f32,
+    );
     let vp = extras
         .pointer("/viewports/0")
         .ok_or_else(|| eerr("no viewport"))?;
@@ -825,6 +839,7 @@ pub fn load_fixture(dir: &Path) -> Result<Replay, String> {
         mesh: load_mesh(dir)?,
         samplers,
         cull_back: cull == "Back",
+        depth_bias,
         viewport,
         write_masks,
         blended,
@@ -908,6 +923,96 @@ fn sampler_state(gpu: &Gpu, s: &Sampler) -> Result<ID3D11SamplerState, String> {
     out.ok_or_else(|| "no sampler".into())
 }
 
+fn rasterizer_state(gpu: &Gpu, r: &Replay) -> Result<ID3D11RasterizerState, String> {
+    let d = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: if r.cull_back {
+            D3D11_CULL_BACK
+        } else {
+            D3D11_CULL_NONE
+        },
+        FrontCounterClockwise: true.into(),
+        DepthBias: r.depth_bias.0,
+        DepthBiasClamp: r.depth_bias.1,
+        SlopeScaledDepthBias: r.depth_bias.2,
+        DepthClipEnable: true.into(),
+        ..Default::default()
+    };
+    let mut out = None;
+    // SAFETY: descriptor and out-pointer are locals.
+    unsafe { gpu.device.CreateRasterizerState(&d, Some(&mut out)) }
+        .map_err(|e| gpu.fail("CreateRasterizerState", e))?;
+    out.ok_or_else(|| "no rasterizer state".into())
+}
+
+/// (width, height, texels) of a D24S8 copy as RenderDoc saves it: a DX10 DDS of format 45 with one 4-byte texel per
+/// pixel, the game's `SharedData::DepthTexture` (t17). None for anything else.
+fn depth_copy(b: &[u8]) -> Option<(u32, u32, &[u8])> {
+    let u = |o: usize| Some(u32::from_le_bytes(b.get(o..o + 4)?.try_into().ok()?));
+    if b.get(84..88)? != b"DX10" || u(128)? != DXGI_FORMAT_D24_UNORM_S8_UINT.0 as u32 {
+        return None;
+    }
+    let (h, w) = (u(12)?, u(16)?);
+    let len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    Some((w, h, b.get(148..148usize.checked_add(len)?)?))
+}
+
+/// An R24_UNORM_X8 view of `data` (D24S8 texels).
+fn depth_srv(gpu: &Gpu, w: u32, h: u32, data: &[u8]) -> Result<ID3D11ShaderResourceView, String> {
+    if w == 0 || h == 0 || w > 16384 || h > 16384 {
+        return Err(format!("D24S8 copy of {w}x{h}"));
+    }
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w,
+        Height: h,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R24G8_TYPELESS,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: data.as_ptr() as _,
+        SysMemPitch: w * 4,
+        SysMemSlicePitch: 0,
+    };
+    let (mut tex, mut srv) = (None, None);
+    // SAFETY: `data` holds w*h texels (`depth_copy`); descriptors and out-pointers are live locals.
+    unsafe {
+        gpu.device
+            .CreateTexture2D(&desc, Some(&init), Some(&mut tex))
+            .map_err(|e| gpu.fail("CreateTexture2D (depth copy)", e))?;
+        gpu.device
+            .CreateShaderResourceView(
+                &tex.ok_or("no depth copy texture")?,
+                Some(&depth_view_desc()),
+                Some(&mut srv),
+            )
+            .map_err(|e| gpu.fail("CreateShaderResourceView (depth copy)", e))?;
+    }
+    srv.ok_or_else(|| "no depth copy SRV".into())
+}
+
+/// The view a shader reads a D24S8 resource's depth through.
+fn depth_view_desc() -> D3D11_SHADER_RESOURCE_VIEW_DESC {
+    D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+        Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
+            Texture2D: D3D11_TEX2D_SRV {
+                MostDetailedMip: 0,
+                MipLevels: 1,
+            },
+        },
+    }
+}
+
 /// A full-size D24S8 depth buffer: 0x00FFFFFF (depth 1, stencil 0) with the crop rows from `d`, its DSV, the
 /// captured depth state (stencil off) and an R24_UNORM_X8 SRV (the composite's DepthTexture, as the game binds it).
 /// STAGING with initial data, then CopyResource: depth-stencil resources take neither UpdateSubresource nor
@@ -980,18 +1085,8 @@ fn seeded_depth(
         gpu.device
             .CreateDepthStencilView(&tex, Some(&vd), Some(&mut dsv))
             .map_err(|e| gpu.fail("CreateDepthStencilView (depth)", e))?;
-        let sd = D3D11_SHADER_RESOURCE_VIEW_DESC {
-            Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
-            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_SRV {
-                    MostDetailedMip: 0,
-                    MipLevels: 1,
-                },
-            },
-        };
         gpu.device
-            .CreateShaderResourceView(&tex, Some(&sd), Some(&mut srv))
+            .CreateShaderResourceView(&tex, Some(&depth_view_desc()), Some(&mut srv))
             .map_err(|e| gpu.fail("CreateShaderResourceView (depth)", e))?;
         let sd = D3D11_DEPTH_STENCIL_DESC {
             DepthEnable: true.into(),
@@ -1216,7 +1311,14 @@ impl Renderer {
             };
             let loaded = match kind {
                 crate::compile::SrvKind::Tex2DArray => load_dds_array(gpu, bytes),
-                _ => load_dds(gpu, bytes),
+                _ => match depth_copy(bytes) {
+                    Some((w, h, data)) => depth_srv(gpu, w, h, data).map(|srv| Texture {
+                        srv,
+                        kind: crate::compile::SrvKind::Tex2D,
+                        format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+                    }),
+                    None => load_dds(gpu, bytes),
+                },
             };
             match loaded {
                 Ok(t) if t.kind == *kind => srvs.push((*reg, t.srv)),
@@ -1273,6 +1375,7 @@ impl Renderer {
             .map(|d| seeded_depth(gpu, r.size, r.crop, d))
             .transpose()?;
         let dsv = seeded.as_ref().map_or(&target.dsv, |s| &s.0);
+        let raster = rasterizer_state(gpu, r)?;
         let v = r.viewport;
         // SAFETY: every bound object belongs to `gpu.device`; slices outlive the calls.
         unsafe {
@@ -1288,11 +1391,7 @@ impl Renderer {
                 MinDepth: v[4],
                 MaxDepth: v[5],
             }]));
-            ctx.RSSetState(if r.cull_back {
-                &self.raster_back
-            } else {
-                &self.raster
-            });
+            ctx.RSSetState(&raster);
             match &seeded {
                 Some((_, state, _, _)) => ctx.OMSetDepthStencilState(state, 0),
                 // LessEqual + write: the fixture's Equal/no-write is a post-prepass state, and there is no prepass.
