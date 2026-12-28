@@ -4,7 +4,7 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
-- One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. `tools/index-lint.py` checks it.
+- One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
 - Next number: bug-150
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.

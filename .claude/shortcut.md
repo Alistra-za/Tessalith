@@ -4,7 +4,7 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 
 - The key comes from the file and the comment's whole text: reword a comment and its row no longer fits. After adding, rewording or removing one, run `py -3.13 -I tools/index-lint.py --fix` and fill the empty cells. CI and the gate fail while a comment has no row or a row has an empty cell.
 - What a good reason is: "A shortcut earns its place" in `CODING_STANDARDS.md`. A reviewer fails a new or reworded shortcut without one.
-- "not stated" marks a comment from before that rule (2026-12-28) that names no reason or no event. Whoever changes the code around it states one or fixes the limit.
+- "not stated" marks a comment from before that rule (2026-12-28) that names no reason or no event. It fails no review until the comment itself is reworded; then it needs both, like a new one.
 
 | Key | File | Limit | Why that is fine for now | Upgrade when |
 |---|---|---|---|---|
@@ -13,13 +13,13 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 13186a60 | .claude/workflows/golden-capture-lib.mjs | Z is added to SetAngle as is, which is exact only while the X and Y angles are 0. | All plan angles have X and Y at 0. | A plan uses an angle with X or Y not 0. |
 | f1279f3f | .claude/workflows/golden-capture.js | The feature check proves a feature is loaded, not that it stays on under its own or another setting. | not stated | A capture is lost. |
 | 0ef7f0f1 | .githooks/pre-commit | A staged text file holding a NUL byte is treated as binary and skipped by the line-ending check. | not stated | One such file appears. |
-| 49b12d05 | .githooks/pre-commit | A comment-only line is skipped by the case-operator check, but a string-literal operator on such a line still counts. | Comment text does not run, so skipping it is intended. | not stated |
+| 49b12d05 | .githooks/pre-commit | An operator inside a string literal on a code line still counts, so the check can fail a harmless line. | The line can be marked with the case-insensitive comment, and the hook says so. | not stated |
 | 2f678b34 | crates/bcenc/tests/support/bc1_classes.rs | Only one known block, with jitter, covers the all-on-one-selector arm of the test generator. | It is the task 3 review's block, which reaches that arm. | Initial rounds or rounding change, or the class stops taking Hist16Sel0. |
 | c6c4771b | crates/cli/src/dilate.rs | Float images, such as a 32-bit TIFF, are refused rather than dilated. | Dilate reads only 8- and 16-bit images, and the file is skipped with a message. | A float push-pull is wanted. |
 | 05bed040 | crates/cli/src/not_written.rs | The identity is read after the write returns, so a file put there in between is taken as the one written. | not stated | A writer here returns its own handle. |
 | 96d0389a | crates/cli/src/not_written.rs | A deleted file's id can be reused at an alias, so the new file passes as the one written. | Described as best effort under FS-T1, with no reason given. | not stated |
 | 20ed8f89 | crates/cli/src/uv.rs | Each texel of a huge triangle is tested, so a triangle at 16384 is slow. | The cost is only time; the mask stays correct. | Big atlases make sdc uv slow. |
-| 1b0aa1fc | crates/cli/src/uv.rs | A triangle repeating more than 16 times marks its whole UV box, not its exact shape. | The cap keeps the work bounded, and only trim sheets need the exact shape. | Trim sheets need the exact shape. |
+| 1b0aa1fc | crates/cli/src/uv.rs | A triangle repeating more than 16 times along an axis marks its whole UV box, not its exact shape. | not stated | Trim sheets need the exact shape. |
 | 67bacfa7 | crates/cli/src/uv.rs | An island across the 0/1 edge of a tiling texture counts as two islands. | The padding window is not wrapped either, so the two stay consistent. | Wrapped layouts need it. |
 | 10bb9317 | crates/cli/src/uv.rs | Mask, labels and pixels cost about 12 bytes per texel, several GB at 16384 by 16384. | The cost is memory only; the output is unchanged. | Largest sizes are wanted on small machines. |
 | 0963c5d6 | crates/cli/src/uv.rs | Each texture re-reads and re-parses its NIFs, with no parse cache. | The cost is time only; the output is the same. | A recursive run over many textures proves slow. |
@@ -31,10 +31,10 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | cb531256 | crates/engine/src/api.rs | Later input folders share the first folder's output prefix. | not stated | Multi-root CLI runs need their own prefix. |
 | e29cbf75 | crates/engine/src/api.rs | Gap builds labelled 3.4.0 can still emit legacy fast routes. | not stated | Such a build is known to have reached users. |
 | df272be1 | crates/engine/src/api.rs | 3.0.1 builds from before Note LI also wrote max for radius 10. | not stated | Such a build is known to have reached users. |
-| ff3157d7 | crates/engine/src/api.rs | A sub-type named by a rule is not seen, because rules need the analysis. | Rules need the analysis, which runs later. | A rule names a skin sub-type. |
+| ff3157d7 | crates/engine/src/api.rs | A fuzz map that a rule types pbr_fuzz counts as untyped: beside a glow map the set picks Glow, and the written fuzz file is unused and not listed. | Rules need the analysis, which runs later. | A rule needs the pre-pass to see it. |
 | c2d81436 | crates/engine/src/api.rs | A file typed by a rule is invisible to this check. | The BV2 writer dedupe catches duplicates, so none writes twice. | A rule needs the pre-pass to see it. |
 | d3c90748 | crates/engine/src/api.rs | A fuzz map read as PBR fuzz counts by its raw name, though it writes <base>_f.dds. | Two that would write the same file are left to the BV2 writer dedupe. | The pre-pass must see the reading. |
-| 33ba17df | crates/engine/src/api.rs | A fuzz map a rule types pbr_fuzz counts as untyped, so a set may pick Glow and leave the map unlisted. | not stated | A rule needs the pre-pass to see it. |
+| 33ba17df | crates/engine/src/api.rs | A fuzz map that a rule types pbr_fuzz counts as untyped: beside a glow map the set picks Glow, and the written fuzz file is unused and not listed. | Rules need the analysis, which runs later. | A rule needs the pre-pass to see it. |
 | 9522b585 | crates/engine/src/api.rs | A set whose only fuzz map is shared in gets neither Fuzz-1a nor the f output. | not stated | The shared fuzz map follow-up F10 lands. |
 | 40e78a38 | crates/engine/src/api.rs | Rule-named sub-types are not seen here. | Rules need the analysis, which runs later. | A rule names one. |
 | 5e0c2507 | crates/engine/src/api.rs | A set skinned only by its chosen shader is not seen, so its _wet is not joined. | not stated | A project needs its _wet joined. |
@@ -86,7 +86,7 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 165b3b7e | crates/engine/src/session.rs | A different mips.edge on the two types costs two loads per re-plan. | The cost is speed only; the output is the same. | A real project does that. |
 | fdfddd68 | crates/engine/src/shader.rs | A GUI output-path override that renames the colour member moves its vote key away from the mesh texture path. | not stated | The votes are looked up by the mesh-side path if that bites. |
 | bb827804 | crates/engine/src/skeleton.rs | The [files] documents and request are copied whole on every patch. | The cost is time and memory only. | A re-plan with a large [files] table shows it in the profile. |
-| 878fe0e6 | crates/esp/src/records.rs | NAM2 and NAM3 skin-texture swap lists are not read. | Only not needed yet; they are read if a preview needs them. | A preview needs them. |
+| 878fe0e6 | crates/esp/src/records.rs | NAM2 and NAM3 skin-texture swap lists are not read. | not stated | A preview needs them. |
 | d570640b | crates/gui/src/crash_log.rs | A .new file swapped for a link before the move is moved as it is. | not stated | Rename through a checked handle as publish does. |
 | 6cfd3a0e | crates/gui/src/crash_log.rs | A link put at the index between the check and the read is read through. | not stated | Read through a handle opened on the entry, as publish does. |
 | 489d3532 | crates/gui/src/crash_log.rs | A link put between the look and the read is read through. | not stated | Read through a handle opened on the entry, as publish does. |
@@ -142,8 +142,8 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | beffbadd | crates/gui/src/model/normal_follow.rs | Renamed list keys are not renamed with the files, so a renamed file reads as the user's own. | not stated | A rename that matters is seen in a user report. |
 | 69d4d917 | crates/gui/src/model/old_names.rs | Two names that differ only in a sigma share one key, so one of them has no row. | not stated | That is ever reported. |
 | 3864432e | crates/gui/src/model/old_names.rs | An old file in the Vanilla or CM folders stays listed until the export that writes it again. | not stated | The engine gives a plan of those folders. |
-| 7af9c272 | crates/gui/src/model/old_names.rs | Meshes, plugins and the project folder are not read, so a file in use there is not listed. | not stated | A file in use is ever listed. |
-| fa7194af | crates/gui/src/model/old_names.rs | Each look re-parses the manifests, re-stats files and re-walks JSON files. | not stated | Looks are ever slow on a large project. |
+| 9475d79b | crates/gui/src/model/old_names.rs | Meshes, plugins and the project folder are not read, so a file still in use there can be listed as old. | not stated | A file in use is ever listed. |
+| 3f3d18af | crates/gui/src/model/old_names.rs | Each look re-parses the manifests, re-stats files and re-walks JSON files. | not stated | Looks are ever slow on a large project. |
 | a11edfa7 | crates/gui/src/model/pack.rs | Archives another window packs in between the two looks are replaced without a question. | not stated | vfs::pack takes a question, as Create does. |
 | 4009f7b3 | crates/gui/src/model/panel_groups.rs | Option labels come from one representative texture's profile, so mixed PBR and other maps may name slots wrongly. | The bulk rows' editors already read labels the same way. | A selection mixing PBR and other maps must name slots per texture. |
 | 9704af9f | crates/gui/src/model/panel_groups.rs | The problem's field is found by parsing the engine message text. | not stated | The engine puts the field in Warning::data. |
@@ -198,8 +198,8 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | bd5a5ac4 | crates/gui/src/ui/meshes/edit_fields.rs | A warning that appears later on a closed flag list stays hidden inside it. | The Export footer still names the blocking warning. | users miss a new warning in a closed list |
 | 3b740fa9 | crates/gui/src/ui/meshes/edit_panel.rs | Below about 300 px of panel height the editor's lower part is cut off. | The footer stays whole and clickable, so Export still works. | a window that small must work |
 | 076df880 | crates/gui/src/ui/meshes/edit_panel.rs | The idle dot is a hand-drawn copy of status::dot, with no Idle status. | Only this view needs an idle dot, so the copy stays here. | another view needs an idle dot; then add Status::Idle |
-| d6004fac | crates/gui/src/ui/meshes/edit_panel.rs | The diff lines are read at the click and can be stale after a later edit. | not stated | not stated |
-| 667d3420 | crates/gui/src/ui/messages.rs | A new toast's first frame draws the stack one toast too low. | A fix needs a second full UI pass, and egui allows only one per frame. | egui sizes anchored Areas in the same pass |
+| d6004fac | crates/gui/src/ui/meshes/edit_panel.rs | The diff lines are read at the click and go stale after a later edit. | Diff… again reads them anew. | not stated |
+| 667d3420 | crates/gui/src/ui/messages.rs | A new toast's first frame draws the stack one toast too low. | A fix costs a second pass of the whole UI, and egui allows one such pass per frame, which another measure may already take. | egui sizes anchored Areas in the same pass. |
 | 68daace3 | crates/gui/src/ui/pgp_fields.rs | Accessibility value changes skip the drag range, so a value can go out of range. | not stated | not stated |
 | ca1a83dc | crates/gui/src/ui/rename_dialog.rs | The rename table has no New column, so one row is renamed by unticking the others. | In this fixed-size dialog a New column was too narrow to read. | the rename dialog becomes resizable |
 | baf8455a | crates/gui/src/ui/set_preview.rs | The saved window width uses an excess measured once, so a dragged width is saved slightly narrower. | A saved width never passes the widest content's minimum, so it stays bounded. | a saved width passes the widest minimum, or a drag must return exactly |
@@ -208,11 +208,11 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | e40208c6 | crates/gui/src/ui/settings_panel.rs | Only a few rows give their reset button a screen-reader name. | not stated | name every row's reset button, with tests |
 | 379d4bc2 | crates/gui/src/worker.rs | Thumbnails read each whole DDS file, so a folder of 4K files reads every byte once per session. | The cost is one read per session, so it only matters for large folders. | open time shows it |
 | 59687d14 | crates/gui/tests/it/main.rs | Module scan is line by line, so inline mods, macros and cfg_attr paths are not followed. | not stated | a test file declares modules that way |
-| 30fc4ef0 | crates/gui/tests/it/main.rs | The directory walk follows links, so a link cycle would recurse without end. | not stated | a link appears under a scanned root |
+| 1453ad1e | crates/gui/tests/it/main.rs | The directory walk follows links, so a link cycle would recurse without end. | not stated | a link appears under a scanned root |
 | c12573ce | crates/gui/tests/it/main.rs | The source scan is line by line, so a call split across lines or behind a helper is missed. | not stated | a harness builder is wrapped |
 | a022590d | crates/gui/tests/it/return_scan.rs | Return scan miscounts braces in multi-line strings, comments, closures and match arms. | not stated | a test does any of these |
 | 6b866114 | crates/gui/tests/it/return_scan.rs | Positional checks pass some guard shapes that hide a return with no reason. | not stated | a test writes any of these shapes |
-| 7de426a1 | crates/gui/tests/ui_drive/checks.rs | A lettered tile among bare tiles is flagged only when bare tiles are the majority. | not stated | not stated |
+| 7de426a1 | crates/gui/tests/ui_drive/checks.rs | Bare tiles are flagged only when most tiles have text, so one lettered tile among bare ones is missed. | not stated | not stated |
 | a3f4451c | crates/gui/tests/ui_drive/checks.rs | A node only has to touch the text's rect, so a nearby wrong node can pass. | Rotated or right-aligned text has a wider rect than its glyphs. | a stray neighbour hides a miss |
 | 12e25a40 | crates/gui/tests/ui_proof/invariants.rs | The scroll bar check covers vertical bars only; horizontal bars are not read. | Every bar of the shipped screens is vertical. | the app gets its first horizontal bar |
 | 81c18b3d | crates/gui/tests/ui_proof/invariants.rs | A status circle is judged by tree nodes, so an unlabelled painted widget counts as no node. | not stated | a status circle sits in a widget the tree does not list |
@@ -256,9 +256,9 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 3c0c4b39 | crates/vfs/src/pack.rs | Consent to replace a file uses size and time, so an edit that keeps both can be replaced. | not stated | users must tell edits apart by content |
 | be02215a | crates/vfs/src/pack.rs | A kill or failed repair can leave a provisional record that accepts a planted archive. | not stated | the publisher can record claims only after installing files |
 | cbb783fa | crates/vfs/src/pack.rs | Stale loaders can stay live while their old archives are moved aside. | not stated | publishing can coordinate removal without weakening recovery |
-| fac957d9 | crates/vfs/src/pack.rs | Re-linking _sdc between checks is not guarded, so writes could go elsewhere. | not stated | a user reports another tool doing this during a pack |
+| b08fb722 | crates/vfs/src/pack.rs | Re-linking _sdc between checks is not guarded, so writes could go elsewhere. | not stated | a user reports another tool doing this during a pack |
 | 5bb7f79c | crates/vfs/src/pack/publish.rs | Directory entries are not flushed, so power loss can lose the last rename or record write. | not stated | a user reports a damaged record after a power cut |
-| 9c3a3879 | crates/vfs/src/pack/publish.rs | Off Windows the delete goes by name after the check, so a replaced file can be deleted. | not stated | a user reports a lost edit |
+| 6c620d62 | crates/vfs/src/pack/publish.rs | Off Windows the delete goes by name after the check, so a replaced file can be deleted. | not stated | a user reports a lost edit |
 | 78724457 | crates/vfs/src/pack/publish.rs | Another program writing inside _sdc while the lock is held is not covered. | not stated | a user reports another tool writing there |
 | f4c42fa4 | crates/vfs/src/pack/publish.rs | Off Windows the move is a check then a rename, so a file created between them can be replaced. | not stated | Pack is used outside Windows |
 | 38f25e60 | crates/vfs/src/pack/publish.rs | Off Windows the file is deleted by name after the check. | not stated | Pack is used outside Windows |

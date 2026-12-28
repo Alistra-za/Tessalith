@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python -I tools/doc-dupes.py
       - run: python -I tools/doc-lint.py
+      - run: python -I tools/index-lint.py --self-test
       - run: python -I tools/index-lint.py
       - run: tools/doc-markers.ps1
       # Keep in step with tools/gate.ps1: every tools/*.tests.ps1 but regen-ispc.tests.ps1 (needs ISPC 1.32.0).
@@ -71,6 +72,8 @@ jobs:
         with:
           key: ${{ matrix.part }}
           save-if: ${{ !startsWith(github.ref, 'refs/heads/test/') }}
+      # render3d's dependency test asks cargo about the whole workspace offline, the window's packages included.
+      - run: cargo fetch --locked --target x86_64-pc-windows-msvc
       # No ISPC compiler is needed: the encoder objects are vendored (crates/encoders-sys/vendor).
       # Tests that need owner data are #[ignore]d or skip without SDC_BENCH_ROOT and similar variables.
       # The render3d and gui GPU tests use the WARP software adapter or skip when no adapter is found,

@@ -9,11 +9,10 @@ profile name without `.gz`). Samples are attributed by stack frame only: the rec
 share no epoch. Prints self and inclusive sample counts of spec 7.5's fixed frames, the top 30 functions by self
 time, and the fixed frames never seen. EP-R3: --out is opened with mode "x" (it fails when the file exists); the
 inputs are only read.
-
+"""
 # shortcut: the sidecar layout is read from the field names samply 0.13.1 embeds (string_table; data[] with
 # debug_name, debug_id, code_id, symbol_table[] of {rva, size, symbol}, known_addresses[] of [rva, symbol_table
 # index]); no sample was on disk to confirm it. A missing key stops with a message; upgrade when a real run is seen.
-"""
 import argparse
 import gzip
 import json
