@@ -1,5 +1,7 @@
+#[path = "../../esp/tests/common/mod.rs"]
+mod b;
 mod common;
-use common::instance_fixture;
+use common::{bsa, instance_fixture};
 use modscan::store::TexResolution::*;
 
 fn put(d: &tempfile::TempDir, m: &str, f: &str) {
@@ -57,6 +59,59 @@ fn slot_textures_resolve_to_winning_origin_or_missing() {
             .resolve_texture("textures/actors/character/facegendata/facegeom/x/y.dds")
             .unwrap(),
         Missing
+    );
+}
+
+/// Note ON: a `.csskin.json` wins as a texture does; it is no texture for the picker, and other JSON is not indexed.
+#[test]
+fn a_skin_material_file_resolves_by_the_texture_winner_rules() {
+    let d = instance_fixture("+B\n+A\n");
+    for (m, f) in [
+        ("A", "textures/a.csskin.json"),
+        ("B", "textures/a.csskin.json"),
+        ("A", "textures/other.json"),
+        ("A", "textures/a.dds"),
+    ] {
+        put(&d, m, f);
+    }
+    let store = scan(&d);
+    let (_, root) = store
+        .texture_location("textures/a.csskin.json")
+        .unwrap()
+        .expect("indexed");
+    assert_eq!(std::path::Path::new(&root), d.path().join("mods").join("B"));
+    assert!(store
+        .texture_location("textures/other.json")
+        .unwrap()
+        .is_none());
+    assert_eq!(store.texture_paths("", 10).unwrap(), ["textures/a.dds"]);
+}
+
+/// Note ON: an archive's `.csskin.json` is indexed, and a loose copy in a lower mod beats it, as with a texture.
+#[test]
+fn a_skin_material_file_in_a_bsa_is_found_and_loses_to_a_loose_one() {
+    let d = instance_fixture("+A\n+B\n");
+    let r = d.path();
+    common::put(
+        r,
+        "mods/A/A.bsa",
+        &bsa(&[
+            ("textures\\s", "both.csskin.json", b"{}"),
+            ("textures\\s", "packed.csskin.json", b"{}"),
+        ]),
+    );
+    common::put(r, "mods/A/A.esp", &b::plugin(0, &[], &[]));
+    common::put(r, "profiles/Default/plugins.txt", b"*A.esp\n");
+    put(&d, "B", "textures/s/both.csskin.json");
+    let store = scan(&d);
+    let kind = |p| store.texture_location(p).unwrap().expect(p).0;
+    assert_eq!(
+        kind("textures/s/packed.csskin.json"),
+        modscan::store::KIND_BSA
+    );
+    assert_eq!(
+        kind("textures/s/both.csskin.json"),
+        modscan::store::KIND_MOD
     );
 }
 

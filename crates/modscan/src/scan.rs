@@ -583,6 +583,11 @@ fn enable_run(store: &mut Store, loose: &[i64], bsa: &[i64]) -> Result<(), ScanE
 /// NIF copies, where each one's bytes are, the opened archives, and the texture copies.
 type Walked = (Vec<Copy>, Vec<Loc>, Vec<Bsa>, Vec<Copy>);
 
+/// Textures, and the Advanced Skin material files that lie beside them and win by the same rules (Note ON).
+fn in_tex_winner(norm: &str) -> bool {
+    norm.ends_with(".dds") || norm.ends_with(".csskin.json")
+}
+
 /// Step 3: loose NIFs per origin and NIF entries per BSA (FaceGen excluded), one copy per (path, origin).
 fn walk(
     loose: &[LooseOrigin],
@@ -635,14 +640,14 @@ fn walk(
             locs.push(Loc::Loose(f.abs));
         }
         // Textures: directory-entry stat only, never the bytes. Distinct paths per origin by construction.
-        let (files, errs) = vfs::loose::walk(&o.root, &["textures"], &["dds"]);
+        let (files, errs) = vfs::loose::walk(&o.root, &["textures"], &["dds", "json"]);
         for e in errs {
             // the mesh and texture walks of one root report the same root failure
             if !report.problems.contains(&e) {
                 report.problems.push(e);
             }
         }
-        for f in files {
+        for f in files.into_iter().filter(|f| in_tex_winner(&f.norm)) {
             tex.push(Copy {
                 path: f.norm,
                 origin: OriginRef::Loose(i),
@@ -672,7 +677,7 @@ fn walk(
         let mtime = file_mtime(&b.path);
         let bi = opened.len();
         for e in &bsa.entries {
-            if e.norm.starts_with("textures/") && e.norm.ends_with(".dds") && !is_facegen(&e.norm) {
+            if e.norm.starts_with("textures/") && in_tex_winner(&e.norm) && !is_facegen(&e.norm) {
                 tex.push(Copy {
                     path: e.norm.clone(),
                     origin: OriginRef::Bsa(i),
