@@ -67,6 +67,54 @@ fn an_unreadable_entry_is_a_row_with_open_folder() {
     assert_eq!(h.state().shell, vec![ShellRequest::Open(folder)]);
 }
 
+/// Each unreadable entry has its own mark: one the user accepted never hides another.
+#[test]
+fn marking_one_unreadable_entry_leaves_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    decide_all(&mut m);
+    // The model's own spelling of the root: a temp folder can have an 8.3 one.
+    let folder = m.root.clone().unwrap().join("textures").join("landscape");
+    let warn = |name: &str, why: &str| {
+        Warning::new(
+            Code::InUnreadable,
+            format!("skipped: {}: {why}", folder.join(name).display()),
+        )
+    };
+    let row = |m: &AppModel, name: &str| {
+        problems(m)
+            .iter()
+            .find(|p| p.code == Some(Code::InUnreadable) && p.text.contains(name))
+            .cloned()
+            .unwrap()
+    };
+    // Only the dead link is there when the user marks it.
+    m.unreadable = vec![warn(
+        "dead_link",
+        "The system cannot find the file specified. (os error 2)",
+    )];
+    m.invalidate_views();
+    let key = row(&m, "dead_link").mark.unwrap();
+    m.mark_intended(key.clone(), true, "row");
+    // A later plan meets a second entry; the first now fails for another reason.
+    m.unreadable = vec![
+        warn("dead_link", "Access is denied. (os error 5)"),
+        warn("locked", "Access is denied. (os error 5)"),
+    ];
+    m.invalidate_views();
+    assert!(
+        row(&m, "dead_link").intended,
+        "the marked entry stays marked"
+    );
+    let locked = row(&m, "locked");
+    assert!(!locked.intended && locked.in_worklist());
+    assert!(bottom::counts_as_ready_problem(&locked));
+    assert!(
+        key.sentence.ends_with("textures/landscape/dead_link") && !key.sentence.contains(':'),
+        "the stored mark names the entry below the project, not this PC's path: {key:?}"
+    );
+}
+
 /// CN67 (Note FM: no report any more): DERIVE-NIF-SUGGEST is an engine Info; in the GUI it is a Warning row with no
 /// fix, whose hover holds the suggested values. Other Info results of the last export stay off the list.
 #[test]
@@ -429,7 +477,13 @@ fn fix_path_on_a_key_less_set_opens_that_set_and_its_field() {
     let rows = problems(&m);
     let row = rows
         .iter()
-        .find(|p| p.at == At::Project && p.text == issue.text)
+        .find(|p| {
+            let set = At::Set {
+                key: String::new(),
+                id: id.into(),
+            };
+            p.at == set && p.text == issue.text
+        })
         .expect("the target's issue in unfiltered Problems");
     assert_eq!(
         row.fix,
@@ -1297,4 +1351,213 @@ fn fmt_bc6h_source_still_goes_to_format() {
     assert!(h
         .get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format")
         .is_focused());
+}
+
+/// Two members write `wall_msn.dds` and one is a DDS kept as it is, which the engine judges by its name. The row's fix
+/// is for the other one.
+#[test]
+fn an_extra_map_beside_a_kept_dds_of_its_name_names_the_other_file() {
+    use sdc_gui::model::nav::SlotTarget;
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let kept = d.path().join("textures/a/wall_msn.dds");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let level = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 1.0, 1.0]);
+    let dds = sdc_gui::model::set_preview::uncompressed_dds(&[level], false, false).unwrap();
+    std::fs::write(kept, dds).unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a/wall.png", "b/wall_msn.png"],
+        "[files.\"b/wall_msn.png\"]\nsubtype = \"normal\"\n",
+    );
+    accept_drop(&mut m, "b/wall_msn.png", "a/wall", DropChoice::Move).unwrap();
+    support::idle(&mut m);
+    m.set_shader("a/wall", Some(engine::shader::Shader::Eye));
+    support::idle(&mut m);
+    let rows = problems(&m);
+    let row = rows
+        .iter()
+        .find(|p| p.code == Some(Code::ShaderExtraMap) && p.text.contains("wall_msn"))
+        .unwrap_or_else(|| panic!("premise: {rows:?}"));
+    assert_eq!(
+        row.target,
+        Some(SlotTarget::Item("b/wall_msn.png".into())),
+        "{row:?}"
+    );
+}
+
+/// Note HF10: a set the export leaves out stops nothing. Its broken file, its missing map and its check rows count
+/// nowhere.
+#[test]
+fn a_set_outside_the_export_gives_no_row_that_counts() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project_with(d.path(), &["a", "b"], &[]);
+    std::fs::write(d.path().join("textures/g/b_n.png"), b"not a png").unwrap();
+    m.replan();
+    m.set_shader("g/b", Some(engine::shader::Shader::Glow));
+    idle_long(&mut m);
+    let counted = |m: &AppModel| -> Vec<String> {
+        problems(m)
+            .iter()
+            .filter(|p| bottom::counts_as_ready_problem(p))
+            .map(|p| format!("{:?} {}", p.at, p.text))
+            .collect()
+    };
+    let before = counted(&m);
+    assert!(
+        before.iter().any(|r| r.contains("Failed")) && before.iter().any(|r| r.contains("g/b")),
+        "premise: {before:?}"
+    );
+    m.move_to_group(&["g/b".into()], GroupTarget::New("Out".into()))
+        .expect("grouped");
+    m.set_group_excluded("Out", true).unwrap();
+    idle_long(&mut m);
+    assert_eq!(counted(&m), Vec::<String>::new());
+}
+
+/// I1: a failed recipe belongs to the set that makes it, whatever its first source's own set is. Both ways: it stops the
+/// export its set takes part in, and no other.
+#[test]
+fn a_failed_recipe_counts_with_its_set_not_with_its_first_source() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    use sdc_gui::model::sets::DropChoice;
+    const ROUGH: &str = "a/rock_roughness.png";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a/rock.png", ROUGH, "b/stone.png", "b/stone_ao.png"],
+        "",
+    );
+    image::GrayImage::from_pixel(64, 32, image::Luma([200]))
+        .save(d.path().join("textures/b/stone_ao.png"))
+        .unwrap();
+    m.replan();
+    support::idle(&mut m);
+    m.remove_member("a/rock", ROUGH).expect("removed");
+    support::idle(&mut m);
+    m.drop_choice(ROUGH, "b/stone", DropChoice::Share);
+    support::idle(&mut m);
+    assert!(m.is_no_set(ROUGH), "premise");
+    let failed = |m: &AppModel| {
+        let rows = problems(m);
+        let mut rows = rows.iter().filter(|p| p.text.contains("aspect ratio"));
+        rows.any(bottom::counts_as_ready_problem)
+    };
+    assert!(failed(&m), "{:?}", problems(&m));
+    m.move_to_group(&["b/stone".into()], GroupTarget::New("Out".into()))
+        .expect("grouped");
+    m.set_group_excluded("Out", true).unwrap();
+    support::idle(&mut m);
+    assert!(!failed(&m), "{:?}", problems(&m));
+    // The helper's own row still goes by the helper: it is in no set.
+    let own = m
+        .items
+        .iter()
+        .position(|i| i.key == ROUGH && i.helper.is_some())
+        .expect("the helper");
+    m.items[own].status = sdc_gui::model::items::ItemStatus::Failed("boom".into());
+    m.invalidate_views();
+    assert!(problems(&m).iter().all(|p| !p.text.contains("boom")));
+}
+
+/// I4: the engine reads a kept DDS's type from its game path, which a project opened at `textures/pbr` leaves out of the
+/// item's key.
+#[test]
+fn a_kept_dds_under_a_pbr_root_is_judged_by_its_game_path() {
+    use sdc_gui::model::nav::SlotTarget;
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures/pbr");
+    let kept = root.join("a/wall_g.dds");
+    std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    let level = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
+    let dds = sdc_gui::model::set_preview::uncompressed_dds(&[level], false, false).unwrap();
+    std::fs::write(kept, dds).unwrap();
+    for f in ["a/wall.png", "b/wall_g.png"] {
+        support::flat(&root.join(f));
+    }
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"b/wall_g.png\"]\nsubtype = \"glow\"\n",
+    )
+    .unwrap();
+    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    support::idle(&mut m);
+    accept_drop(&mut m, "b/wall_g.png", "a/wall", DropChoice::Move).unwrap();
+    support::idle(&mut m);
+    m.set_shader("a/wall", Some(engine::shader::Shader::Pbr));
+    support::idle(&mut m);
+    let rows = problems(&m);
+    let row = rows
+        .iter()
+        .find(|p| p.code == Some(Code::ShaderExtraMap) && p.text.contains("wall_g"))
+        .unwrap_or_else(|| panic!("premise: {rows:?}"));
+    assert_eq!(
+        row.target,
+        Some(SlotTarget::Item("b/wall_g.png".into())),
+        "{row:?}"
+    );
+}
+
+/// M1: every setting the engine ranges is named by its exact key, a config-only one with no row to mark.
+#[test]
+fn an_invalid_setting_is_found_by_its_exact_key() {
+    use sdc_gui::model::panel_groups::{panel_group, problem_field, PanelGroup};
+    let found = |text: &str| problem_field("CFG-INVALID", text);
+    for (text, key) in [
+        ("cubemap.yaw 361 outside -360.0..=360.0", "cubemap.yaw"),
+        (
+            "cubemap.face_size 3 is not a power of two in 4..=4096",
+            "cubemap.face_size",
+        ),
+        (
+            "packing.roughness_default 2 outside 0..=1",
+            "packing.roughness_default",
+        ),
+        ("mips.kaiser_width 9 outside 3..=8", "mips.kaiser_width"),
+        ("resize_floor 0 outside 1..=16384", "resize_floor"),
+    ] {
+        assert_eq!(found(text), Some(key), "{text}");
+    }
+    assert_eq!(found("cubemap.yawning 1"), None);
+    let group = |k| panel_group(k);
+    assert_eq!(group("cubemap.yaw"), Some(PanelGroup::Cubemap));
+    assert_eq!(group("mips.kaiser_width"), None, "no row is invented");
+}
+
+/// M2: Review offers Go to set for a set without files of its own, as Problems does.
+#[test]
+fn review_goes_to_a_key_less_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = key_less_json_sets(d.path());
+    m.set_json_value(
+        "landscape/other",
+        "rename",
+        Some(serde_json::json!("..\\name")),
+    );
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let blocks = sdc_gui::model::pbr_export::export_blocks(&m);
+    assert!(
+        blocks
+            .iter()
+            .all(|b| b.set_key.is_empty() && !b.set_id.is_empty()),
+        "premise: {}",
+        blocks.len()
+    );
+    m.open_review();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(|ui, m: &mut AppModel| sdc_gui::ui::draw(ui, m), m);
+    h.run_steps(5);
+    h.query_all_by_label("Go to set")
+        .next()
+        .expect("the button")
+        .click();
+    h.run_steps(5);
+    let gone = sdc_gui::model::Selection::SetId("landscape/other".into());
+    assert_eq!(h.state().selection, gone);
 }

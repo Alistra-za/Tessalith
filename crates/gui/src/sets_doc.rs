@@ -9,8 +9,8 @@ use crate::model::sets::{slot_kind, SlotKind};
 use crate::model::txst_map::slot_path_key;
 use crate::pgp::settings::Settings;
 use crate::project::{
-    dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element, remove_key,
-    set_key, set_value, sub_table, toml_to_json, SaveError, TomlFile,
+    add_above, dotted_table, insert_element, item_json, json_to_toml, list_beside, remove_element,
+    remove_key, set_key, set_value, sub_table, take_comments, toml_to_json, SaveError, TomlFile,
 };
 use crate::project_clean::{self, Cleaned};
 use engine::config::Subtype;
@@ -2601,6 +2601,53 @@ impl SetsDoc {
         });
     }
 
+    /// Each mark `moved` gives a new key for takes it in its own line, so what else the line holds stays; with `true`
+    /// the old line stays too (a copy). One array edit.
+    pub(crate) fn move_intended(
+        &mut self,
+        moved: impl Fn(&IntendedKey) -> Option<(IntendedKey, bool)>,
+    ) {
+        let of = |v: &Value| intended_of(v).and_then(|k| moved(&k));
+        if !(self.intended_array()).is_some_and(|a| a.iter().any(|v| of(v).is_some())) {
+            return;
+        }
+        // The marks that are still there afterwards: a copy makes none of them twice.
+        let mut there: BTreeSet<IntendedKey> = (self.intended_array().into_iter())
+            .flat_map(|a| a.iter().filter_map(intended_of))
+            .filter(|k| moved(k).is_none_or(|(_, copy)| copy))
+            .map(|k| folded(&k))
+            .collect();
+        let write = |line: &mut Value, new: &IntendedKey| {
+            let Some(t) = line.as_inline_table_mut() else {
+                return;
+            };
+            for (field, text) in [("subject", &new.subject), ("sentence", &new.sentence)] {
+                let Some(v) = t.get_mut(field).filter(|v| v.as_str() != Some(text)) else {
+                    continue;
+                };
+                let decor = v.decor().clone();
+                *v = Value::from(text.as_str());
+                *v.decor_mut() = decor;
+            }
+        };
+        self.edit_intended(|arr| {
+            let mut i = 0;
+            while i < arr.len() {
+                match arr.get(i).and_then(of) {
+                    Some((new, true)) if there.insert(folded(&new)) => {
+                        let mut line = arr.get(i).expect("index in range").clone();
+                        write(&mut line, &new);
+                        i += 1;
+                        insert_element(arr, i, line);
+                    }
+                    Some((new, false)) => write(arr.get_mut(i).expect("index in range"), &new),
+                    Some((_, true)) | None => {}
+                }
+                i += 1;
+            }
+        });
+    }
+
     /// Whether `[project]` is absent or a table. A scalar `project = "x"` parses, but nothing can be written under it.
     pub fn project_is_table(&self) -> bool {
         self.f.doc.get("project").is_none_or(|p| p.is_table_like())
@@ -3200,7 +3247,7 @@ impl SetsDoc {
             return vec![];
         }
         let pair = vec![(from.to_string(), to.to_string())];
-        if self.retarget_moves(&pair) == [Retarget::Stays] {
+        if self.retarget_moves(&pair, &[]) == [Retarget::Stays] {
             self.rename_refs(&pair);
             pair
         } else {
@@ -3220,7 +3267,7 @@ impl SetsDoc {
         if self.read_only() {
             return vec![];
         }
-        let moves = self.retarget_moves(pairs);
+        let moves = self.retarget_moves(pairs, &[]);
         // Every table is found by its id before any id changes.
         let mut writes: Vec<(usize, &Retarget, &str)> = vec![];
         if let Some(tables) = self.f.doc.get("sets").and_then(Item::as_array_of_tables) {
@@ -3253,15 +3300,15 @@ impl SetsDoc {
         for (i, m, to) in writes {
             let t = self.tables_mut(SETS).get_mut(i).expect("index in range");
             match m {
-                Retarget::Named(id) if !same_id(id, to) => {
-                    t.insert("renamed_from", toml_edit::value(to));
-                }
+                Retarget::Named(id) if !same_id(id, to) => set_value(t, "renamed_from", to.into()),
                 Retarget::Named(_) => {
+                    // The line goes; its comments go above `id`.
+                    let mut comments = String::new();
+                    take_comments(t, "renamed_from", &mut comments);
                     t.remove("renamed_from");
+                    add_above(t, "id", &comments);
                 }
-                _ => {
-                    t.insert("id", toml_edit::value(to));
-                }
+                _ => set_value(t, "id", to.into()),
             }
         }
         self.f.touch();
@@ -3271,8 +3318,13 @@ impl SetsDoc {
     /// Note NW2: `pairs` split into those `retarget_autos` moves and those it keeps, each in order. A set is kept, with
     /// an entry of its own or without, when an entry holds its new id, unless that entry leaves it in this batch, or
     /// when an earlier moving pair takes the id. The id of a kept set stays taken, so a set moving onto it is kept too.
-    pub(crate) fn split_retargets(&self, pairs: SetMoves) -> (SetMoves, SetMoves) {
-        let moves = self.retarget_moves(&pairs);
+    /// The sets of `stayed` were settled as staying before (Note SL1): their ids are held, and neither list has them.
+    pub(crate) fn split_retargets(
+        &self,
+        pairs: SetMoves,
+        stayed: &[(String, String)],
+    ) -> (SetMoves, SetMoves) {
+        let moves = self.retarget_moves(&pairs, stayed);
         let (kept, moving): (Vec<_>, Vec<_>) = pairs
             .into_iter()
             .zip(moves)
@@ -3282,7 +3334,11 @@ impl SetsDoc {
     }
 
     /// What each of `pairs` does to the document as it is now (`split_retargets`, `retarget_autos`).
-    fn retarget_moves(&self, pairs: &[(String, String)]) -> Vec<Retarget> {
+    fn retarget_moves(
+        &self,
+        pairs: &[(String, String)],
+        stayed: &[(String, String)],
+    ) -> Vec<Retarget> {
         let entries = self.parse_entries();
         let mut named: HashMap<String, &SetEntry> = HashMap::new();
         let mut by_id: HashMap<String, &SetEntry> = HashMap::new();
@@ -3294,6 +3350,7 @@ impl SetsDoc {
         }
         let folded: Vec<(String, String)> = pairs
             .iter()
+            .chain(stayed)
             .map(|(from, to)| (fold_id(from), fold_id(to)))
             .collect();
         let leaves: HashMap<&str, usize> = folded
@@ -3311,6 +3368,7 @@ impl SetsDoc {
                 (None, Some(_)) => Retarget::Entry,
             })
             .collect();
+        moves[pairs.len()..].fill(Retarget::Stays);
         // Keeping one pair can take the id another pair moves onto, so this repeats until no more are kept.
         loop {
             let mut claimed = HashSet::new();
@@ -3322,9 +3380,18 @@ impl SetsDoc {
                     Retarget::Stays => continue,
                     Retarget::Entry | Retarget::References => {
                         held || (by_id.contains_key(to) && holder != Some(&Retarget::Entry))
+                            || (named.contains_key(to) && holder.is_none())
                             || claimed.contains(to.as_str())
                     }
-                    Retarget::Named(_) | Retarget::Nothing => false,
+                    // Note SL1: a named set takes a claimed or held name only when it is its own.
+                    Retarget::Named(id) => {
+                        !same_id(id, to)
+                            && (held
+                                || (by_id.contains_key(to) && holder != Some(&Retarget::Entry))
+                                || (named.contains_key(to) && holder.is_none())
+                                || claimed.contains(to.as_str()))
+                    }
+                    Retarget::Nothing => false,
                 };
                 if keep {
                     moves[i] = Retarget::Stays;
@@ -3334,6 +3401,7 @@ impl SetsDoc {
                 }
             }
             if !kept_one {
+                moves.truncate(pairs.len());
                 return moves;
             }
         }

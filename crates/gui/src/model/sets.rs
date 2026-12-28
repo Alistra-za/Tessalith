@@ -524,6 +524,8 @@ pub struct SetView {
     pub(crate) shows_cm_card: bool,
     /// The engine's recipe reports for this set (`SetItem::recipes`), read by the Sets column pill.
     pub recipes: Vec<engine::events::RecipeReport>,
+    /// The set's `_rfaos` keeps `rfaos` with no `[files]` entry saying so.
+    pub rfaos_inherited: bool,
     /// The id's last parts that tell it from every other set (see [`short_names`]). Set by `build_views`; a view
     /// `splice_views` rebuilds keeps its old value.
     pub short: String,
@@ -934,6 +936,7 @@ impl SetView {
             cs_mato: None,
             shows_cm_card: false,
             recipes: vec![],
+            rfaos_inherited: false,
             short: String::new(),
             linked: BTreeMap::new(),
             slot_refs: BTreeMap::new(),
@@ -1539,10 +1542,9 @@ fn is_fuzz_member(key: &str) -> bool {
 }
 
 /// Note JH1: the path texture `item` is read as: its `[inputs]` alias when the plan applied it (the job's game path
-/// ends with it, as `input_name_plan` checks), else its key. A refused alias (IN-ALIAS-INVALID) leaves the key.
+/// ends with it, or it ends with the game path below a mod's folder, as `input_name_plan` checks), else its key. A refused alias (IN-ALIAS-INVALID) leaves the key.
 fn read_name(m: &AppModel, item: &TextureItem) -> String {
-    let alias = m.read_as_of(&item.key).map(|a| a.replace('\\', "/"));
-    alias
+    m.applied_name(&item.key)
         .filter(|a| planned_as(item, a))
         .unwrap_or_else(|| item.key.clone())
 }
@@ -1555,7 +1557,9 @@ fn planned_as(item: &TextureItem, name: &str) -> bool {
         )),
         super::rename::lower(super::input_name::no_ext(name)),
     );
-    game == name || game.ends_with(&format!("/{name}"))
+    game == name
+        || game.ends_with(&format!("/{name}"))
+        || super::input_name::mod_folder(&name, &game).is_some()
 }
 
 /// The stem the diffuse's output has when it mirrors its source (DECISIONS N2): the stem of the name it is read as
@@ -1991,6 +1995,7 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
     v.shader.clone_from(&s.shader);
     v.set_warnings.clone_from(&s.warnings);
     v.recipes.clone_from(&s.recipes);
+    v.rfaos_inherited = s.rfaos_inherited;
     v.slots = own_fills(m, &s.members);
     drop_supplied_missing_maps(m, &mut v);
     drop_unreadable_maps(m, &mut v);
@@ -5450,7 +5455,7 @@ impl AppModel {
         }
         let (a, b) = (v.id, new_id);
         let label = format!("Rename {a}");
-        self.rename_edit(&label, vec![(a.clone(), b.clone())], |m| {
+        self.rename_edit(&label, vec![(a.clone(), b.clone())], vec![], |m| {
             // TA31: the Also export opt-out (`[export] skip`, set ids) follows, in the same step.
             m.edit_docs(&label, None, true, |p, s| {
                 s.rename_set(&a, &b);

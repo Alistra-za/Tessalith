@@ -989,7 +989,11 @@ pub fn picker(
             ui.data_mut(|d| d.insert_temp(full_id, true));
             ui.ctx().request_repaint();
         } else if !egui::Popup::is_id_open(ui.ctx(), popup) {
-            ui.data_mut(|d| d.remove::<bool>(full_id));
+            ui.data_mut(|d| {
+                d.remove::<bool>(full_id);
+                // A refusal is about the click that got it.
+                d.remove::<String>(err_id);
+            });
         }
         menu.response.on_hover_text(
             "Pick the game path this set's textures are read as. Each texture keeps its own suffix; files on \

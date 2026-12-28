@@ -14,14 +14,16 @@ use super::{AppModel, Dialog, Selection};
 use crate::pgp::prefix::{
     active_matches, match_toggle, name_without_suffix, slot_suffixes, stored_set_match,
 };
-use crate::project::{EntryMove, ProjectDoc};
-use crate::sets_doc::SetsDoc;
+use crate::project::{without_ext, EntryMove, ProjectDoc};
+use crate::sets_doc::{SetEntry, SetsDoc};
+use engine::discover::is_input_ext;
 use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
 use engine::skeleton::Regrouped;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// Why nothing of a set is edited while its new id waits for the plan (`AppModel::renaming`).
 const RENAMING: &str = "Tessalith is still renaming this set. One moment.";
@@ -41,6 +43,25 @@ pub struct InputNamePlan {
 pub(super) fn no_ext(p: &str) -> &str {
     let (dir, name) = split_path(p);
     &p[..dir.len() + split_ext(name).0.len()]
+}
+
+/// The folder of `read` above its game path `game` (`mod_a/` in a project folder that holds several mods, BQ8). Both
+/// are lower case, without extension.
+pub(super) fn mod_folder<'a>(read: &'a str, game: &str) -> Option<&'a str> {
+    let folder = read.strip_suffix(game)?;
+    (game.starts_with("textures/") && folder.ends_with('/')).then_some(folder)
+}
+
+/// What stands in front of the first `textures/` of the project path `p`, as the engine finds a game path (BQ8).
+fn mod_dir(p: &str) -> Option<&str> {
+    let mut at = 0;
+    for part in p.split_inclusive('/') {
+        if part.eq_ignore_ascii_case("textures/") {
+            return Some(&p[..at]);
+        }
+        at += part.len();
+    }
+    None
 }
 
 /// Note DO: `list` (the scan's `textures/...` paths) in the form of input name `current`. A project with no
@@ -99,6 +120,8 @@ fn names_of(rows: &[RenameRow]) -> HashMap<&str, &str> {
 struct AutoIds<'a> {
     now: HashMap<&'a str, &'a str>,
     then: HashMap<&'a str, &'a str>,
+    /// The folded ids that keep a file: a set without its own diffuse takes nothing into one (Note SL1).
+    staying: HashSet<String>,
 }
 
 impl<'a> AutoIds<'a> {
@@ -112,10 +135,12 @@ impl<'a> AutoIds<'a> {
             })
             .collect()
         };
-        Self {
-            now: ids(now),
-            then: ids(then),
-        }
+        let (now, then): (HashMap<_, _>, HashMap<_, _>) = (ids(now), ids(then));
+        let kept = now
+            .iter()
+            .filter(|(file, id)| then.get(*file).is_some_and(|to| same_id(id, to)));
+        let staying = kept.map(|(_, id)| fold_id(id)).collect();
+        Self { now, then, staying }
     }
 }
 
@@ -145,6 +170,51 @@ fn in_the_way<'a>(now: &Regrouped, then: &'a Regrouped, own: &str) -> Result<&'a
     }
 }
 
+/// The settings entries by folded id, and the user's own by the automatic id they were renamed from; the first of each
+/// wins. Built once for all the sets of a batch.
+#[derive(Default)]
+struct EntryIndex<'a> {
+    by_id: HashMap<String, &'a SetEntry>,
+    by_auto: HashMap<String, &'a SetEntry>,
+}
+
+impl<'a> EntryIndex<'a> {
+    fn of(entries: &'a [SetEntry]) -> Self {
+        let mut index = Self::default();
+        for e in entries {
+            entry_read();
+            index.by_id.entry(fold_id(&e.id)).or_insert(e);
+            if let Some(auto) = e.renamed_from.as_ref().filter(|_| !e.created) {
+                index.by_auto.entry(fold_id(auto)).or_insert(e);
+            }
+        }
+        index
+    }
+}
+
+/// The **That's intended** marks on the rows of packed files whose settings move (`moves`) go to the new name: their
+/// subject, and the old names in their sentence.
+fn move_marks(d: &mut SetsDoc, moves: &[EntryMove]) {
+    // Only an input's extension: a set's name can hold a dot.
+    let stem = |k: &str| {
+        let ext_at = without_ext(k).filter(|s| is_input_ext(&k[s.len() + 1..].to_lowercase()));
+        ext_at.unwrap_or(k).to_string()
+    };
+    let names: Vec<(String, String)> = moves.iter().map(|m| (stem(&m.from), stem(&m.to))).collect();
+    d.move_intended(|old| {
+        let key = stem(old.subject.strip_prefix("texture:")?);
+        let at = names.iter().position(|(from, _)| same_id(from, &key))?;
+        let mut new = old.clone();
+        new.subject = format!("texture:{}", names[at].1);
+        // The whole key first, then the file name, as an output is named.
+        for (from, to) in &names {
+            new.sentence = new.sentence.replace(from.as_str(), to);
+            new.sentence = new.sentence.replace(split_path(from).1, split_path(to).1);
+        }
+        Some((new, moves[at].copy))
+    });
+}
+
 /// What picking a texture for one of the matches 2 to 8 does (`AppModel::match_pick`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatchPick {
@@ -163,6 +233,18 @@ pub enum MatchPick {
 thread_local! {
     static PICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static TRIALS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ENTRY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The settings entries this thread looked at for the sets a batch rename moves (`auto_retarget`, `id_moves`).
+#[cfg(feature = "test-hooks")]
+pub fn entry_reads() -> usize {
+    ENTRY_READS.get()
+}
+
+fn entry_read() {
+    #[cfg(feature = "test-hooks")]
+    ENTRY_READS.set(ENTRY_READS.get() + 1);
 }
 
 /// The picks this thread tried on the engine's grouping (`AppModel::match_pick`).
@@ -282,6 +364,7 @@ impl AppModel {
         &mut self,
         label: &str,
         moves: SetMoves,
+        left: SetMoves,
         edit: impl FnOnce(&mut Self),
     ) -> bool {
         let recorded = self.batch_edit(label, |m| {
@@ -293,6 +376,7 @@ impl AppModel {
             self.move_sets(reversed(&moves));
         } else if let Some(step) = self.history.undo.last_mut() {
             step.set_moves = moves;
+            step.set_left = left;
         }
         recorded
     }
@@ -449,6 +533,12 @@ impl AppModel {
             }
         }
         self.map_scope(move_key);
+        // FC13: a set made by a drop under a filter stays shown under its new id.
+        for id in self.new_sets.iter_mut().flat_map(|(_, ids)| ids) {
+            if let Some(to) = to_of(id) {
+                *id = to.to_string();
+            }
+        }
         self.pending_diffuse = std::mem::take(&mut self.pending_diffuse)
             .into_iter()
             .map(|id| to_of(&id).map_or(id, str::to_string))
@@ -503,30 +593,29 @@ impl AppModel {
         }
     }
 
+    fn entries(&self) -> Arc<Vec<SetEntry>> {
+        let doc = self.sets_doc.as_ref();
+        doc.map(SetsDoc::entries).unwrap_or_default()
+    }
+
     /// The sets whose visible id changes when the engine's automatic ids move by `retargets`, each with its id before and
     /// after. A created set and one the user named keep theirs.
     pub(super) fn id_moves(&self, retargets: &[(String, String)]) -> SetMoves {
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return vec![];
-        };
-        let entries = doc.entries();
-        let named = |auto: &str| {
-            entries.iter().find(|e| {
-                let from = e.renamed_from.as_deref().filter(|_| !e.created);
-                from.is_some_and(|f| same_id(f, auto))
-            })
-        };
+        let entries = self.entries();
+        let index = EntryIndex::of(&entries);
+        let leaving: HashSet<String> = retargets.iter().map(|(f, _)| fold_id(f)).collect();
         retargets
             .iter()
             .filter_map(|(from, to)| {
-                let own = entries.iter().find(|e| same_id(&e.id, from));
-                if named(from).is_some()
+                let own = index.by_id.get(&fold_id(from));
+                if index.by_auto.contains_key(&fold_id(from))
                     || own.is_some_and(|e| e.created || e.renamed_from.is_some())
                 {
                     return None;
                 }
                 // The user's name for the new automatic id, unless its set leaves that id in the same edit.
-                let taken = named(to).filter(|_| !retargets.iter().any(|(f, _)| same_id(f, to)));
+                let taken = index.by_auto.get(&fold_id(to));
+                let taken = taken.filter(|_| !leaving.contains(&fold_id(to)));
                 let to = taken.map_or(to, |e| &e.id);
                 Some((from.clone(), to.clone()))
             })
@@ -648,7 +737,9 @@ impl AppModel {
         let rows = self.name_rows(v, chosen)?;
         let names = names_of(&rows);
         let (now, then) = self.regrouped_under(&names)?;
-        let retarget = self.auto_retarget(v, &names, &AutoIds::of(&now, &then));
+        let entries = self.entries();
+        let index = EntryIndex::of(&entries);
+        let retarget = self.auto_retarget(v, &names, &AutoIds::of(&now, &then), &index);
         let follow = retarget
             .as_ref()
             .map(|(from, to)| move |d: &mut SetsDoc| d.retarget_auto(from, to));
@@ -670,10 +761,8 @@ impl AppModel {
         let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
             return Err("the set has no diffuse of its own to name it by".into());
         };
-        let current = |k: &str| {
-            self.read_as_of(k)
-                .map_or_else(|| k.to_string(), |a| a.replace('\\', "/"))
-        };
+        // The name the engine reads the file under: a refused alias names nothing (JH1).
+        let current = |k: &str| self.applied_name(k).unwrap_or_else(|| k.to_string());
         let d_item = self.item(diffuse).ok_or("the diffuse is gone")?;
         let game = lower(no_ext(
             &d_item
@@ -684,12 +773,22 @@ impl AppModel {
         ));
         let d_cur = current(diffuse);
         let d_cur_l = lower(no_ext(&d_cur));
-        // The part of the game path above the folder holding sdc.toml (`textures/` when the project is a mod's
-        // `textures` folder's parent… or more).
-        let prefix = game
-            .strip_suffix(&d_cur_l)
-            .ok_or("the diffuse's game path does not end with its file path")?
-            .to_string();
+        // The part of the game path above the project folder (`textures/` in a project at a mod's `textures` folder),
+        // which a new name starts with. In a folder of several mods the file path is the longer one (SL2): the name
+        // starts at `textures/`, and each file's own mod folder stays in front, in its own case (LY19).
+        let (prefix, folder) = match (game.strip_suffix(&d_cur_l), mod_folder(&d_cur_l, &game)) {
+            (Some(prefix), _) => (prefix, String::new()),
+            (None, Some(folder)) => {
+                let depth = folder.matches('/').count();
+                (
+                    "textures/",
+                    d_cur.split_inclusive('/').take(depth).collect(),
+                )
+            }
+            (None, None) => {
+                return Err("the diffuse's game path does not end with its file path".into())
+            }
+        };
         let chosen = lower(chosen.trim()).replace('\\', "/");
         let chosen = super::known_paths::strip_dds(&chosen).trim_matches('/');
         // Note HC3: the diffuse keeps its suffix, so a name typed with it must not double it.
@@ -707,7 +806,7 @@ impl AppModel {
         if format!("{chosen}{tail}") == game {
             return Err(NameRefusal::Same);
         }
-        let Some(new_base) = chosen.strip_prefix(prefix.as_str()) else {
+        let Some(below) = chosen.strip_prefix(prefix) else {
             return Err(NameRefusal::Refused(format!(
                 "pick a path under {prefix}: the project folder is read from there"
             )));
@@ -722,6 +821,15 @@ impl AppModel {
                 continue;
             }
             let cur = current(k);
+            // A name from `textures/` on goes into each file's own mod folder, the empty one of a file at the root too.
+            let dir = mod_dir(&cur).filter(|_| {
+                (prefix.is_empty() || !folder.is_empty()) && chosen.starts_with("textures/")
+            });
+            let new_base = match dir {
+                Some(dir) => format!("{dir}{chosen}"),
+                None if folder.is_empty() => below.to_string(),
+                None => format!("{folder}{chosen}"),
+            };
             let (_, name) = split_path(&cur);
             let (stem, ext) = split_ext(name);
             let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
@@ -784,13 +892,38 @@ impl AppModel {
     pub(crate) fn split_kept_entries(
         &mut self,
         retargets: Vec<(String, String)>,
-    ) -> Vec<(String, String)> {
+        stayed: &[(String, String)],
+    ) -> (SetMoves, SetMoves) {
         let Some(d) = self.sets_doc.as_ref() else {
-            return retargets;
+            return (retargets, vec![]);
         };
-        let (moving, kept) = d.split_retargets(retargets);
+        let (moving, kept) = d.split_retargets(retargets, &self.holding(stayed));
         self.warn_kept(&kept);
-        moving
+        (moving, kept)
+    }
+
+    /// The folded ids that settings name: an entry, the saved order, a group or an Also opt-out.
+    fn referenced(&self) -> HashSet<String> {
+        let mut out: Vec<String> = vec![];
+        if let Some(d) = self.sets_doc.as_ref() {
+            for e in d.entries().iter() {
+                out.push(e.id.clone());
+                out.extend(e.renamed_from.clone());
+            }
+            out.extend(d.order());
+            out.extend(d.groups().into_iter().flat_map(|g| g.sets));
+        }
+        if let Some(p) = self.project.as_ref() {
+            out.extend(p.export_config().skip);
+        }
+        out.iter().map(|id| fold_id(id)).collect()
+    }
+
+    /// The pairs of `stayed` whose old id settings name: it stays held. An id nothing names is free for another set.
+    fn holding(&self, stayed: &[(String, String)]) -> SetMoves {
+        let named = self.referenced();
+        let held = stayed.iter().filter(|(f, _)| named.contains(&fold_id(f)));
+        held.cloned().collect()
     }
 
     /// The sets the engine would make of the planned files with the aliases of `p` and the sets of `d`, where each set of
@@ -839,25 +972,109 @@ impl AppModel {
 
     /// `auto_retarget` of every set, and where the settings of the packed outputs go.
     pub(super) fn auto_retargets(
-        &self,
+        &mut self,
         names: &HashMap<&str, &str>,
-    ) -> Result<(SetMoves, Vec<EntryMove>), String> {
+    ) -> Result<Retargets, String> {
         let (now, then) = self.regrouped_under(names)?;
         let ids = AutoIds::of(&now, &then);
         let all = views(self);
-        let moves = all
+        let entries = self.entries();
+        let index = EntryIndex::of(&entries);
+        let own =
+            |v: &SetView| matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { .. }));
+        let mut found: Vec<((String, String), bool)> = all
             .iter()
-            .filter_map(|v| self.auto_retarget(v, names, &ids));
-        let moves: SetMoves = moves.collect();
+            .filter_map(|v| Some((self.auto_retarget(v, names, &ids, &index)?, own(v))))
+            .collect();
+        // Note SL1: a set without a diffuse of its own moves only to a name that no other set takes or holds.
+        let mut takers: HashMap<String, usize> = HashMap::new();
+        for ((_, to), _) in &found {
+            *takers.entry(fold_id(to)).or_default() += 1;
+        }
+        // An id without files that settings still name belongs to a set that stayed there, if a file has it by its name
+        // on disk; else it is stale (a deleted set's). Nothing moves onto it, except the named set whose own name it is
+        // (Note SL1).
+        let named = self.referenced();
+        let disk = self.regrouped(None, self.sets_doc.as_ref(), &[])?;
+        let disk: HashSet<String> = disk.auto.iter().map(|(id, _)| fold_id(id)).collect();
+        let filled: HashSet<String> = ids.now.values().map(|id| fold_id(id)).collect();
+        let retained = |from: &str, to: &str, leaving: &HashSet<String>| {
+            let own = index.by_auto.get(from).is_some_and(|e| same_id(&e.id, to));
+            // Where an entry holds the id, the settlement keeps the pair and says so.
+            let entry = index.by_id.contains_key(to) || index.by_auto.contains_key(to);
+            let stayed = named.contains(to) && disk.contains(to) && !filled.contains(to);
+            !own && !entry && stayed && !leaving.contains(to)
+        };
+        let mut dropped = vec![];
+        loop {
+            let leaving: HashSet<String> = found.iter().map(|((f, _), _)| fold_id(f)).collect();
+            let held = |to: &str| {
+                let holders = [index.by_id.get(to), index.by_auto.get(to)];
+                holders.into_iter().flatten().any(|e| {
+                    let auto = e.renamed_from.as_ref().unwrap_or(&e.id);
+                    !leaving.contains(&fold_id(auto))
+                })
+            };
+            let before = found.len();
+            found.retain(|(pair, own)| {
+                let to = fold_id(&pair.1);
+                if retained(&fold_id(&pair.0), &to, &leaving) {
+                    return false;
+                }
+                let stays = !own && (takers[&to] > 1 || held(&to));
+                if stays {
+                    dropped.push(pair.clone());
+                }
+                !stays
+            });
+            if found.len() == before {
+                break;
+            }
+        }
+        let with_entry: Vec<(String, String)> = dropped
+            .iter()
+            .filter(|(from, _)| {
+                let from = fold_id(from);
+                index.by_id.contains_key(&from) || index.by_auto.contains_key(&from)
+            })
+            .cloned()
+            .collect();
+        let moves: SetMoves = found.into_iter().map(|(pair, _)| pair).collect();
+        // Every other automatic id that loses its files to another, too: it stays held, and the save check asks for it.
+        let mut displaced: BTreeMap<String, String> = BTreeMap::new();
+        for file in names.keys() {
+            if let (Some(now), Some(then)) = (ids.now.get(file), ids.then.get(file)) {
+                let (now, then) = (fold_id(now), fold_id(then));
+                if now != then && !ids.staying.contains(&now) {
+                    displaced.insert(now, then);
+                }
+            }
+        }
+        for (from, _) in moves.iter().chain(&dropped) {
+            displaced.remove(&fold_id(from));
+        }
+        dropped.extend(displaced);
         let follow = (!moves.is_empty()).then(|| {
-            let moves = moves.clone();
-            |d: &mut SetsDoc| {
-                let (moving, _) = d.split_retargets(moves);
+            let (moves, stayed) = (moves.clone(), self.holding(&dropped));
+            move |d: &mut SetsDoc| {
+                let (moving, _) = d.split_retargets(moves, &stayed);
                 d.retarget_autos(&moving)
             }
         });
         let packed = self.packed_moves(names, &now, then, follow)?;
-        Ok((moves, packed))
+        for (from, to) in with_entry {
+            self.messages.notify(
+                super::messages::Severity::Warning,
+                format!(
+                    "{from}: its sdc-project.toml settings were kept under the old id, because {to} is another set's too"
+                ),
+            );
+        }
+        Ok(Retargets {
+            moves,
+            packed,
+            left: dropped,
+        })
     }
 
     /// `packed_entry_moves` once the files of `names` are read under those names, which makes the sets `auto`, and `follow`
@@ -892,7 +1109,8 @@ impl AppModel {
         let Ok(edits) = self.alias_edits(&names.collect()) else {
             return;
         };
-        self.edit_docs(label, None, true, |p, _| {
+        self.edit_docs(label, None, true, |p, d| {
+            move_marks(d, packed);
             p.move_file_entries(packed);
             p.edit_aliases(&edits);
         });
@@ -900,27 +1118,26 @@ impl AppModel {
 
     /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.
     /// The set goes where its own diffuse does; with a diffuse moved in by hand, where the files that make the set go,
-    /// and nowhere while one of them stays. `None` too for a set without a diffuse of its own and a created set, whose
-    /// id is the user's.
+    /// and nowhere while one of them stays. A set without a diffuse of its own goes where its files go, but not into a
+    /// set that keeps files (Note SL1). `None` for a created set, whose id is the user's.
     fn auto_retarget(
         &self,
         v: &SetView,
         names: &HashMap<&str, &str>,
         ids: &AutoIds,
+        index: &EntryIndex,
     ) -> Option<(String, String)> {
-        let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
-            return None;
+        let diffuse = match v.slots.get(&SlotKind::Diffuse) {
+            Some(SlotFill::Own { item }) => Some(item),
+            _ => None,
         };
         if v.created || !v.members.iter().any(|k| names.contains_key(k.as_str())) {
             return None;
         }
         // A renamed set's automatic id is its `renamed_from`, not the user's name (Note FO1).
-        let renamed = self.sets_doc.as_ref().and_then(|d| {
-            let entries = d.entries();
-            let own = entries.iter().find(|e| same_id(&e.id, &v.id))?;
-            own.renamed_from.clone()
-        });
-        let old = fold_id(renamed.as_deref().unwrap_or(&v.id));
+        let own = index.by_id.get(&fold_id(&v.id));
+        let renamed = own.and_then(|e| e.renamed_from.as_deref());
+        let old = fold_id(renamed.unwrap_or(&v.id));
         let mut to = None;
         for k in &v.members {
             let id = |ids: &HashMap<&str, &str>| ids.get(k.as_str()).map(|id| fold_id(id));
@@ -930,13 +1147,13 @@ impl AppModel {
             if now != old {
                 continue;
             }
-            if k == diffuse {
+            if Some(k) == diffuse {
                 to = Some(then);
                 break;
             }
             if then == old {
                 to = Some(then);
-            } else {
+            } else if diffuse.is_some() || !ids.staying.contains(&then) {
                 to = to.or(Some(then));
             }
         }
@@ -970,7 +1187,7 @@ impl AppModel {
     fn name_set(&mut self, label: &str, plan: &InputNamePlan, first: impl FnOnce(&mut Self)) {
         self.note_kept_entries(plan.retarget.as_slice());
         let moves = self.id_moves(plan.retarget.as_slice());
-        self.rename_edit(label, moves, |m| {
+        self.rename_edit(label, moves, vec![], |m| {
             first(m);
             let names = plan.rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
             m.read_files_as(label, names, &plan.packed);
@@ -1059,7 +1276,8 @@ impl AppModel {
         let names = names_of(&rows);
         let (now, auto) = self.regrouped_under(&names)?;
         let ids = AutoIds::of(&now, &auto);
-        let retarget = self.auto_retarget(v, &names, &ids);
+        let entries = self.entries();
+        let retarget = self.auto_retarget(v, &names, &ids, &EntryIndex::of(&entries));
         let id = |ids: &HashMap<&str, &str>| ids.get(diffuse).map(|id| id.to_string());
         let made = id(&ids.then).filter(|to| id(&ids.now).as_ref() != Some(to));
 
@@ -1129,6 +1347,14 @@ impl AppModel {
         }
         Ok(())
     }
+}
+
+/// What a batch of new names does to the sets' automatic ids (`AppModel::auto_retargets`).
+pub(super) struct Retargets {
+    pub moves: SetMoves,
+    pub packed: Vec<EntryMove>,
+    /// The ids that changed too, whose settings stay under the old one.
+    pub left: SetMoves,
 }
 
 /// Pairs of a set's id before and after a rename. The pairs of one edit happen at once (a chain, a swap).
@@ -1461,6 +1687,55 @@ mod tests {
         assert_eq!(c[1].value, "apron");
     }
 
+    /// L263: a dot in a set's name is not an extension.
+    #[test]
+    fn a_mark_follows_a_packed_file_with_a_dot_in_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let mut doc = SetsDoc::open(d.path());
+        let key = |file: &str| crate::sets_doc::IntendedKey {
+            code: "PACK-CONFLICT".into(),
+            subject: format!("texture:{file}"),
+            sentence: format!("{file}.dds: kept"),
+        };
+        doc.set_intended(&key("a/rock.v2_rmaos"), true);
+        let entry = |from: &str, to: &str| EntryMove {
+            from: from.into(),
+            to: to.into(),
+            copy: false,
+        };
+        move_marks(
+            &mut doc,
+            &[entry("a/rock.v2_rmaos.dds", "a/stone.v2_rmaos.dds")],
+        );
+        assert_eq!(doc.intended(), [key("a/stone.v2_rmaos")]);
+    }
+
+    /// A copied mark keeps what its line holds, and is not made where the file has that mark already.
+    #[test]
+    fn a_copied_mark_keeps_its_fields_and_is_never_doubled() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc-project.toml"),
+            "[project]\nintended = [{ code = \"PACK-CONFLICT\", subject = \"texture:a/rock_rmaos\", sentence = \"s\", note = \"n\" }]\n",
+        )
+        .unwrap();
+        let mut doc = SetsDoc::open(d.path());
+        let copy = [EntryMove {
+            from: "a/rock_rmaos.dds".into(),
+            to: "a/stone_rmaos.dds".into(),
+            copy: true,
+        }];
+        move_marks(&mut doc, &copy);
+        move_marks(&mut doc, &copy);
+        assert_eq!(doc.intended().len(), 2, "{}", doc.text());
+        assert_eq!(
+            doc.text().matches("note = \"n\"").count(),
+            2,
+            "{}",
+            doc.text()
+        );
+    }
+
     /// Note NW2: two sets returning to one vacant id: the first moves, the second is kept and warned; a set whose
     /// target already has an entry is kept too.
     #[test]
@@ -1476,11 +1751,14 @@ mod tests {
         let mut m = AppModel::new(crate::settings::GuiSettings::default(), None, session);
         m.sets_doc = Some(crate::sets_doc::SetsDoc::open(d.path()));
         let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
-        let moving = m.split_kept_entries(vec![
-            pair("a/x", "q/new"),
-            pair("b/y", "q/new"),
-            pair("d/z", "c/t"),
-        ]);
+        let (moving, _) = m.split_kept_entries(
+            vec![
+                pair("a/x", "q/new"),
+                pair("b/y", "q/new"),
+                pair("d/z", "c/t"),
+            ],
+            &[],
+        );
         assert_eq!(moving, vec![pair("a/x", "q/new")]);
         let warned: Vec<String> = m.messages.entries().map(|e| e.text.clone()).collect();
         assert_eq!(warned.len(), 2, "{warned:?}");

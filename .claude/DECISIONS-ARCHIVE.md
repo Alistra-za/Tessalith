@@ -2052,6 +2052,11 @@ ARCHIVED (wording before the edit; superseded in part by Note SS, 2026-12-27)
 
   - **"+k more in Problems"** shows the hidden kinds of the rows counted in the editor's resolved view, including slot reasons. It then opens the ordinary set filter using JP5's scope key and JR11's lookup order (JV5).
 
+ARCHIVED (wording before the edit; superseded in part by Note SN, 2026-12-27)
+
+- **JO4 Mark as intended.**
+  - **Storage.** `[project] intended` in `sdc-project.toml`: an array of inline tables `{ code, subject, sentence }`. The subject is `texture:{item key}`, `set:{set id}`, `file:{job key}`, `nif:{path}` or `project`; the sentence is the row's shown sentence after `sets_doc::normalise_sentence` (trimmed, whitespace runs made one space, and on a `set:` subject a leading `"{set id}: "` naming that set left out, so the PGPatcher pitfall rows' marks follow a rename too). The key part of a `texture:` or `file:` subject is folded as `[files]` keys are (Note BF, Unicode case folding) on store and on lookup; the sentence is kept verbatim (final fix wave R4). A changed sentence shows the row again (spec 7a, correction 3).
+
 ## Note JE — Advanced Skin re-types untouched recorded members (owner, 2026-11-15)
 
 ARCHIVED (wording before the edit; superseded in part by Note JQ, 2026-11-18)
@@ -4063,6 +4068,10 @@ ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
   - **A regular shader on a PBR set** makes the albedo a plain `diffuse`, so the set leaves `textures\pbr` and gets no PGPatcher entry until the pick is taken back. Its settings stay in `sdc-project.toml`.
   - The other members keep their rules: normals Note JS, the rest R5 and Note JQ. JQ16's and JQ59's limit to sets with a fuzz map holds for them alone.
 
+ARCHIVED (wording before the edit; superseded in part by Note SN, 2026-12-27)
+
+- **PW2 The SHADER-EXTRA-MAP row offers the type (amends JO15, JR10).** Where the shader reads exactly one type in the slot the file's own type fills, and the file has another, the first button is **Change type to {type}**, which does what the Texture type row does (`sets::expected_type`, `Fix::ChangeType`), and is off with that row's reason where the recipe can't follow. Then come **Change shader…** and **Go to set**. Where the table names no type or several (a model-space normal under Default), and for a kept DDS, a normal with a packed flow or an inner layer (`_i`), **Remove from set** stays the first button. It is always in the member's own menu. The warning names a member by its output's file name: of several with that name the row means the one the shader doesn't read, and where that leaves more than one, or one of them is a kept DDS (its type is not known there), it can have **Change shader…** alone.
+
 ## Note LW - Engine stage profile (main team, provisional, 2026-11-26)
 
 ARCHIVED (wording before the edit; superseded in part by Note PV, 2026-12-24)
@@ -4327,6 +4336,12 @@ ARCHIVED (wording before the edit; superseded in part by Note OD, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OC, 2026-12-27)
 
 The owner asked for collision making and approved the plans. The details are agent rulings; the numbers come from the 8,188 compressed meshes in vanilla. Nothing made here was tried in the game yet, and only that shows whether the engine reads it as this code does.
+
+## Note JH — A PBR set's match key follows the albedo's input name (main team, 2026-11-15)
+
+ARCHIVED (wording before the edit; superseded in part by Note SL, 2026-12-27)
+
+- **JH1 The albedo's match key is built from the name it is read as (agent ruling, on the owner's report).** `sets::read_name` takes the diffuse's `[inputs]` alias when the plan applied it (the job's `game_path` without extension ends with the alias without extension, as `input_name_plan` checks), else its key; `set_match` and `mirrored_stem` read that. So `derived_match`, `match1` / `match_diffuse` (with a Key-form `rename`, HJ4), the set preview's mesh query and the default prefix follow the alias, and the set's outputs under `textures\pbr\` move with the prefix (`rock02.dds` for a set named `landscape/rock02`), as the alias moves every other output (AA1). A refused alias (IN-ALIAS-INVALID) leaves the file name (`a_refused_alias_leaves_the_match_key_on_the_file_name`). The key takes the alias's case; the input name box writes lower case. Cost if wrong: an existing project whose PBR albedo has an input name writes its outputs and entry under the new name on the next export, and the old outputs stay on disk. Tests `set_preview_model::an_input_name_moves_the_match_key_and_the_meshes_follow`, `a_key_form_rename_of_an_input_named_set_matches_the_input_name`.
 
 ## Note KF - Meshes and Archives views: the smaller faults of the UI break run (owner, 2026-12-24)
 

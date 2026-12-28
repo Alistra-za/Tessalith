@@ -40,6 +40,9 @@ pub const RFAOS_UNBUILDABLE: &str = "RFAOS needs a roughness, glossiness or AO s
 /// The same for RMAOS, which the engine leaves unbuilt without a word.
 const RMAOS_UNBUILDABLE: &str = "RMAOS needs a roughness, glossiness, AO or metallic source";
 
+/// Why RMAOS is off where the set inherits `rfaos`.
+pub const RFAOS_INHERITED: &str = "A preset or the project's own settings give this set packing.recipe = rfaos, which is read before a choice of RMAOS. Change it there.";
+
 /// Why a recipe change is off where the one name every first source gives the output is another texture's too (Note PU11).
 const NAME_TAKEN: &str = "A packing recipe change is written under the texture's name without a file extension, and that name also belongs to another texture.";
 
@@ -620,6 +623,21 @@ impl AppModel {
     /// fills never move to a key whose output is not planned (final review I2), so the key a note goes on (`to`) is
     /// always the key of the card shown after the re-plan.
     pub fn set_packing_recipe(&mut self, packed_key: &str, choice: PackRecipe) -> Option<String> {
+        if choice == PackRecipe::Rmaos {
+            let index = self.view_index();
+            if (index.of_member(packed_key)).is_some_and(|v| v.rfaos_inherited) {
+                return Some(RFAOS_INHERITED.to_string());
+            }
+        }
+        self.write_packing_recipe(packed_key, choice)
+    }
+
+    /// [`Self::set_packing_recipe`] for a caller that already knows no inherited `rfaos` stands in the way.
+    pub(super) fn write_packing_recipe(
+        &mut self,
+        packed_key: &str,
+        choice: PackRecipe,
+    ) -> Option<String> {
         let (Some(new), Some((base, current))) = (kind_of(choice), split_packed_key(packed_key))
         else {
             return None;

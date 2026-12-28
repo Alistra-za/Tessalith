@@ -829,3 +829,22 @@ fn every_count_is_what_its_click_shows() {
     }
     assert_ne!(seen[0], seen[1], "the search changes the counts");
 }
+
+/// FC13: a set made by a drop under a filter stays shown until the filter changes, a rename or not.
+#[test]
+fn a_set_made_under_a_filter_stays_shown_after_a_rename() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.sets_filter.search = "rock".into();
+    m.poll();
+    let new = m.drop_new_set("landscape/leaf.png").unwrap();
+    idle(&mut m);
+    let shown = |m: &AppModel, id: &str| visible_ids(m).iter().any(|i| i.eq_ignore_ascii_case(id));
+    assert!(shown(&m, &new), "premise: {new}");
+    m.rename_set(&new, "Landscape/Foliage_Big").unwrap();
+    idle(&mut m);
+    assert!(shown(&m, "Landscape/Foliage_Big"), "{:?}", visible_ids(&m));
+    m.undo();
+    idle(&mut m);
+    assert!(shown(&m, &new), "undone: {:?}", visible_ids(&m));
+}
