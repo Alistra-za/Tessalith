@@ -89,7 +89,7 @@ fn finish(m: &mut AppModel) {
     idle_long(m);
 }
 
-fn export_sets(m: &mut AppModel, ids: &[&str], label: &str) {
+pub(crate) fn export_sets(m: &mut AppModel, ids: &[&str], label: &str) {
     let k = keys(m, ids);
     m.export_sets(k, label.into());
     finish(m);

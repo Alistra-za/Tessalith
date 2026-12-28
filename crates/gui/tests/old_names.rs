@@ -1048,3 +1048,15 @@ fn a_json_that_cannot_be_read_holds_the_list_back() {
 
     assert_eq!(rows(&h), [OLD]);
 }
+
+/// An export of one set says nothing of the others: their old files stay listed.
+#[test]
+fn an_export_of_another_set_keeps_the_old_file_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = encoded_again(d.path());
+    let mut h = open(m);
+    assert_eq!(rows(&h), [OLD], "guard");
+    crate::partial_export::export_sets(&mut h.state_mut().0, &["g/u"], "Export set g/u");
+    settle(&mut h);
+    assert_eq!(rows(&h), [OLD]);
+}

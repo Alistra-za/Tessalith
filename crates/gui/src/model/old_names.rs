@@ -64,8 +64,9 @@ struct Export {
     done: Vec<(String, Option<String>)>,
     /// What the project writes, in the Vanilla and CM folders too: no old names, whatever was copied from them.
     current: Vec<PathBuf>,
-    /// The outputs written or found current.
+    /// The outputs written or found current, and those the export had and did not.
     established: Vec<String>,
+    unestablished: Vec<String>,
 }
 
 impl Export {
@@ -120,7 +121,8 @@ pub struct OldNames {
     /// `path_key` of what the last export planned, wrote or found: with `planned`, the files that are in use. Empty until
     /// an export of these folders ended, and only then is there anything to list.
     exported: Arc<HashSet<String>>,
-    /// Of those, the files the last export wrote or found current: only such a file says another one is old.
+    /// The files an export of these folders wrote or found current, and no later one refused or failed: only such a file
+    /// says another one is old.
     established: Arc<HashSet<String>>,
     hashes: Hashes,
     /// Counts the looks: an older one stops.
@@ -389,7 +391,7 @@ impl Look {
         let mut used: HashMap<(usize, &str, Subtype), Vec<&Path>> = HashMap::new();
         for (key, r) in records {
             // A refused or failed destination, or one that isn't the recorded file, says of no file that it is old.
-            let ours = self.established.contains(key);
+            let ours = live(key) && self.established.contains(key);
             if let Some(subtype) = r.subtype.filter(|_| ours) {
                 let of = (r.folder, r.source.as_str(), subtype);
                 used.entry(of).or_default().push(&r.path);
@@ -442,8 +444,15 @@ impl Look {
             let done = e.done.iter().map(|(output, _)| Path::new(output));
             let all = done.chain(e.current.iter().map(PathBuf::as_path));
             self.exported = Arc::new(all.map(path_key).collect());
-            let ours = e.established.iter().map(|o| path_key(Path::new(o)));
-            self.established = Arc::new(ours.collect());
+        }
+        // An export of some sets says nothing of the others' files.
+        let established = Arc::make_mut(&mut self.established);
+        let key = |o: &String| path_key(Path::new(o));
+        for e in &self.exports {
+            established.extend(e.established.iter().map(key));
+            for gone in e.unestablished.iter().map(key) {
+                established.remove(&gone);
+            }
         }
         let (records, all) = self.records();
         let mut of = HashSet::new();
@@ -552,16 +561,17 @@ impl AppModel {
             }
         }
         let x = &self.export;
-        let done = x.rows.iter().filter(|r| {
+        for r in &x.rows {
             use super::export::RowState::{Copied, Done, UpToDate};
-            matches!(r.state, Done { .. } | Copied(_) | UpToDate)
-        });
-        export.established = done
-            .filter_map(|r| {
-                let of = if r.also { &x.also_outputs } else { &x.outputs };
-                of.get(&r.job_key).cloned()
-            })
-            .collect();
+            let of = if r.also { &x.also_outputs } else { &x.outputs };
+            let Some(output) = of.get(&r.job_key).cloned() else {
+                continue;
+            };
+            match r.state {
+                Done { .. } | Copied(_) | UpToDate => export.established.push(output),
+                _ => export.unestablished.push(output),
+            }
+        }
         self.old_names.exports.push(Arc::new(export));
         // They may name what this export wrote again, which the window's plan doesn't know in the Vanilla and CM folders.
         self.old_names.rows.clear();
