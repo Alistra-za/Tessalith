@@ -64,6 +64,8 @@ struct Export {
     done: Vec<(String, Option<String>)>,
     /// What the project writes, in the Vanilla and CM folders too: no old names, whatever was copied from them.
     current: Vec<PathBuf>,
+    /// The outputs written or found current.
+    established: Vec<String>,
 }
 
 impl Export {
@@ -105,7 +107,10 @@ type Hashes = Arc<Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, String)>>>;
 
 /// The bool: whether a later look can find an old file, which takes a copy, two records of one source and type in one
 /// folder, or a manifest this look could not read.
-type Answer = (Arc<Copies>, Vec<OldRow>, bool);
+type Answer = (Arc<Copies>, Vec<OldRow>, bool, InUse);
+
+/// `exported` and `established`.
+type InUse = (Arc<HashSet<String>>, Arc<HashSet<String>>);
 
 #[derive(Default)]
 pub struct OldNames {
@@ -150,7 +155,7 @@ pub(crate) fn planned(plan: &engine::api::Plan) -> Arc<HashSet<String>> {
             .pack
             .iter()
             .flat_map(|p| p.sources.iter().map(|s| &s.path));
-        sources.chain([&j.input, &j.output])
+        sources.filter(|s| **s != j.input).chain([&j.output])
     });
     let skipped = plan.skipped.iter().flat_map(|s| [&s.path, &s.output]);
     let failed = plan.failed.iter().flat_map(|f| [&f.path, &f.output]);
@@ -159,9 +164,11 @@ pub(crate) fn planned(plan: &engine::api::Plan) -> Arc<HashSet<String>> {
     let mut planned: HashSet<String> = paths.map(|p| path_key(p)).collect();
     let mut seen = HashSet::new();
     for j in &plan.jobs {
-        let of = shared(j.profile.subtype, &path_key(&j.input));
-        if !seen.insert(of.clone()) {
-            planned.insert(of);
+        let input = path_key(&j.input);
+        let of = shared(j.profile.subtype, &input);
+        planned.insert(input);
+        if let Some(twice) = seen.replace(of) {
+            planned.insert(twice);
         }
     }
     Arc::new(planned)
@@ -411,6 +418,15 @@ impl Look {
         for e in &self.exports {
             e.join(Arc::make_mut(&mut copies));
         }
+        // The newest export that wrote or found anything.
+        let written = |e: &&Arc<Export>| !e.done.is_empty() || !e.current.is_empty();
+        if let Some(e) = self.exports.iter().rev().find(written) {
+            let done = e.done.iter().map(|(output, _)| Path::new(output));
+            let all = done.chain(e.current.iter().map(PathBuf::as_path));
+            self.exported = Arc::new(all.map(path_key).collect());
+            let ours = e.established.iter().map(|o| path_key(Path::new(o)));
+            self.established = Arc::new(ours.collect());
+        }
         let (records, all) = self.records();
         let mut of = HashSet::new();
         let hope = !all
@@ -477,7 +493,7 @@ impl Look {
                 now: now.join(" · "),
             });
         }
-        (copies, rows, hope)
+        (copies, rows, hope, (self.exported, self.established))
     }
 }
 
@@ -513,22 +529,17 @@ impl AppModel {
                 _ => {}
             }
         }
-        let written = export.done.iter().map(|(output, _)| Path::new(output));
-        let written = written.chain(export.current.iter().map(PathBuf::as_path));
-        let written: HashSet<String> = written.map(path_key).collect();
-        if !written.is_empty() {
-            self.old_names.exported = Arc::new(written);
-            let x = &self.export;
-            let done = x.rows.iter().filter(|r| {
-                use super::export::RowState::{Copied, Done, UpToDate};
-                matches!(r.state, Done { .. } | Copied(_) | UpToDate)
-            });
-            let outputs = done.filter_map(|r| {
+        let x = &self.export;
+        let done = x.rows.iter().filter(|r| {
+            use super::export::RowState::{Copied, Done, UpToDate};
+            matches!(r.state, Done { .. } | Copied(_) | UpToDate)
+        });
+        export.established = done
+            .filter_map(|r| {
                 let of = if r.also { &x.also_outputs } else { &x.outputs };
-                of.get(&r.job_key).map(|o| path_key(Path::new(o)))
-            });
-            self.old_names.established = Arc::new(outputs.collect());
-        }
+                of.get(&r.job_key).cloned()
+            })
+            .collect();
         self.old_names.exports.push(Arc::new(export));
         // They may name what this export wrote again, which the window's plan doesn't know in the Vanilla and CM folders.
         self.old_names.rows.clear();
@@ -573,9 +584,10 @@ impl AppModel {
                 (x.look, x.seen) = (None, None);
                 return false;
             }
-            Some(Ok((copies, rows, hope))) => {
+            Some(Ok((copies, rows, hope, in_use))) => {
                 x.exports.clear();
                 (x.copies, x.rows) = (copies, rows);
+                (x.exported, x.established) = in_use;
                 // Or every change of the project, and every folder answer after an ordinary export, would look again.
                 if !hope {
                     x.exported = Default::default();
