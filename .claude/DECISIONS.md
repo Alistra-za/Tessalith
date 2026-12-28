@@ -4984,5 +4984,5 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TA4 The header.** Closed, it says the type, or in amber "{type}, blocked by {feature}" (that open or closed, CC10); never on or off (JR6).
 - **TA5 Scope.** PBR grass keeps the tick and both types (grass ignores neither key). Stored keys, the writer and the JSON editor are unchanged.
 - **TA6 Foliage excludes what Standard does (review).** In the set editor an off **Hair** or **Multilayer** tick is greyed with "off: subsurface is on" while either key is on; a read-only reason comes first, and a ticked one can be unticked. The JSON editor's controls are unchanged.
-- **TA7 Turn off subsurface (review).** The clash row's button (FN5) stores `subsurface: false` and removes `subsurface_foliage`, in its one undo step.
+- **TA7 Turn off subsurface (review).** The clash row's button (FN5) stores `subsurface: false` and removes `subsurface_foliage`, in its one undo step; no Subsurface edit writes or removes either key where the file holds a table there.
 - Supersedes: In part: AG101 (the Off / Standard / Foliage selector), FM33 (Subsurface always listed) and JR6 (the mode selector and its Off header).

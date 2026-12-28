@@ -301,6 +301,42 @@ fn either_subsurface_type_greys_hair_and_multilayer() {
     }
 }
 
+/// Note TA7: unticking keeps a hand-written table under either Subsurface key.
+#[test]
+fn unticking_subsurface_keeps_a_hand_written_table() {
+    for (on, table) in [
+        ("subsurface", "subsurface_foliage"),
+        ("subsurface_foliage", "subsurface"),
+    ] {
+        let table = format!("{table} = {{ tint = [0.2, 0.4, 0.1] }}");
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path(), &[(on, json!(true)), ("hair", json!(true))]);
+        assert!(m.save().is_ok());
+        let file = m.root.clone().unwrap().join("sdc-project.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let line = format!("{on} = true");
+        let hand = text.replacen(&line, &format!("{line}\n{table}"), 1);
+        assert_ne!(hand, text);
+        std::fs::write(&file, hand).unwrap();
+        m.reload_documents();
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        let mut h = panel(m);
+        click_tick(&mut h);
+        assert_eq!(stored(&h, on), None, "{table}");
+        h.state_mut().undo();
+        h.run();
+        assert_eq!(stored(&h, on), Some(json!(true)), "one step: {table}");
+        click_tick(&mut h);
+        assert!(h.state_mut().save().is_ok());
+        h.state_mut().reload_documents();
+        assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+        h.run();
+        assert!(!ticked(&h), "{table}");
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains(&table), "{saved}");
+    }
+}
+
 #[test]
 fn a_subsurface_conflict_is_ticked_and_either_type_solves_it() {
     let both = [
