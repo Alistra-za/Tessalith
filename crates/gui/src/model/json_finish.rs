@@ -38,6 +38,19 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
         .map(|(_, sha)| sha.as_str())
 }
 
+/// The Export details line of a JSON that was kept.
+pub(super) fn kept_note(path: &Path, why: &engine::publish::NotWrittenReason) -> String {
+    match why {
+        engine::publish::NotWrittenReason::Unreadable(e) => {
+            format!("{} kept: it could not be read ({e})", path.display())
+        }
+        why => format!(
+            "{} kept as edited outside Tessalith ({why})",
+            path.display()
+        ),
+    }
+}
+
 /// One guarded JSON write, for every kind (Note LY): `publish` writes `text` when the file is absent, holds these
 /// bytes, hashes to the record written for this very file in `out` (spec C1, FS-C31: `history::record_for`) or to
 /// `approved`, which alone decides; the record then gets the hash of `text` under the exact path (C3). A file kept
@@ -55,7 +68,7 @@ pub(super) fn guarded_write(
     fin: &mut Finishing,
 ) -> FileOutcome {
     use super::history::{case_twin, fix_case, put_record, record_for};
-    use engine::publish::{publish, Claim, NotWrittenReason, Outcome};
+    use engine::publish::{publish, Claim, Outcome};
     // FS-C31: only a record written for this very file is a claim.
     let last = record_for(out, path).map(str::to_owned);
     let twin = case_twin(path);
@@ -86,15 +99,7 @@ pub(super) fn guarded_write(
             outcome(how.into())
         }
         Ok(Outcome::NotWritten(entry)) => {
-            fin.notes.push(match &entry.reason {
-                NotWrittenReason::Unreadable(e) => {
-                    format!("{} kept: it could not be read ({e})", path.display())
-                }
-                why => format!(
-                    "{} kept as edited outside Tessalith ({why})",
-                    path.display()
-                ),
-            });
+            fin.notes.push(kept_note(path, &entry.reason));
             let kept = outcome(FileState::Kept).because(entry.reason.to_string());
             fin.refused.push(NotWrittenRow {
                 kind: RowKind::Json { kind },

@@ -1680,7 +1680,11 @@ pub fn finish(
             ));
             Finish::Written(sha256, kind.into())
         }
-        Ok(Outcome::NotWritten(nw)) => Finish::Refused(nw),
+        Ok(Outcome::NotWritten(nw)) => {
+            fin.notes
+                .push(super::json_finish::kept_note(&p.path, &nw.reason));
+            Finish::Refused(nw)
+        }
         Err(e) => {
             fin.notes.push(format!("PGPatcher JSON not written: {e}"));
             Finish::Failed(e.to_string())
