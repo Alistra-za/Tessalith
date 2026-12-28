@@ -4909,4 +4909,4 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 
 ## Note SU - A project file keeps its line ends (builder, 2026-12-27)
 
-- **SU1 Save writes `sdc.toml` and `sdc-project.toml` as SE2 writes a preset:** the line end that most lines of the file have, so a mixed file gets one kind; a new or empty file is written with LF. The recorded hash is that of the bytes written. A recovery file holds LF, so it counts as the document's text whichever line ends the document has (SH3). Tests `recovery::windows_line_ends_survive_save_restart_and_recovery`, `project::a_save_gives_a_mixed_file_the_line_end_of_most_lines`.
+- **SU1 Save writes `sdc.toml` and `sdc-project.toml` as SE2 writes a preset:** the line end that most lines of the file have, so a mixed file gets one kind; a new or empty file is written with LF. The recorded hash is that of the bytes written. A recovery file holds the editor's text, so it counts as the document's text whatever line ends, byte order mark or last line end the file has (SH3). Tests `recovery::windows_line_ends_survive_save_restart_and_recovery`, `project::a_save_gives_a_mixed_file_the_line_end_of_most_lines`.

@@ -2063,15 +2063,9 @@ fn windows_line_ends_survive_save_restart_and_recovery() {
     let sets = root.join("sdc-project.toml");
     std::fs::write(&file, "target = \"vanilla\"\r\n").unwrap();
     std::fs::write(&sets, "# mine\r\n[project]\r\n").unwrap();
-    let windows = |p: &Path| {
-        let text = std::fs::read_to_string(p).unwrap();
-        assert_eq!(
-            text.matches("\r\n").count(),
-            text.matches('\n').count(),
-            "{text:?}"
-        );
-        text
-    };
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+    let toml = |target: &str| format!("target = \"{target}\"\r\n");
+    let project = "# mine\r\n[project]\r\ntarget_mod = \"a\"\r\n";
 
     let mut m = open(root.clone());
     m.edit_docs("t", None, true, |p, s| {
@@ -2079,8 +2073,8 @@ fn windows_line_ends_survive_save_restart_and_recovery() {
         s.set_target_mod(Some(Path::new("a")));
     });
     m.save().unwrap();
-    assert!(windows(&file).contains("target = \"cs\""));
-    assert!(windows(&sets).contains("target_mod = \"a\""));
+    assert_eq!(read(&file), toml("cs"));
+    assert_eq!(read(&sets), project);
     assert!(!m.is_dirty());
 
     let mut m = open(root.clone());
@@ -2091,23 +2085,30 @@ fn windows_line_ends_survive_save_restart_and_recovery() {
     m = open(root);
     assert!(restore_toast(&m), "{:?}", warnings(&m));
     m.save().unwrap();
-    assert!(windows(&file).contains("target = \"vanilla\""));
+    assert_eq!(read(&file), toml("vanilla"));
+    assert_eq!(read(&sets), project);
     assert!(!rec.exists());
     m.set_target(engine::config::Target::Cs);
     m.save().unwrap();
-    assert!(windows(&file).contains("target = \"cs\""));
+    assert_eq!(read(&file), toml("cs"));
 }
 
-/// Note SH3: a recovery that holds the document's text is removed, whatever line ends the document has.
+/// Note SH3: a recovery that holds the document's text is removed, however the file spells that text.
 #[test]
 fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
-    let d = tempfile::tempdir().unwrap();
-    let root = mod_folder(d.path());
-    let file = root.join("sdc.toml");
-    let rec = crash(&file, "target = \"cs\"\n");
-    age(&rec, 1000);
-    std::fs::write(&file, "target = \"cs\"\r\n").unwrap();
-    let m = open(root);
-    assert!(!m.is_dirty() && !restore_toast(&m));
-    assert!(!rec.exists(), "{:?}", warnings(&m));
+    for doc in [
+        "target = \"cs\"\r\n",
+        "target = \"cs\"",
+        "\u{feff}target = \"cs\"\n",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let file = root.join("sdc.toml");
+        let rec = crash(&file, "target = \"cs\"\n");
+        age(&rec, 1000);
+        std::fs::write(&file, doc).unwrap();
+        let m = open(root);
+        assert!(!m.is_dirty() && !restore_toast(&m), "{doc:?}");
+        assert!(!rec.exists(), "{doc:?}: {:?}", warnings(&m));
+    }
 }
