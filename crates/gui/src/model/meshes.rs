@@ -643,7 +643,8 @@ pub struct MeshesModel {
     /// The latest scan to end returned a result (`report`). False after a pause, cancel, failure or panic: the
     /// store's origins may be outside the readable run, so the app does not re-read its mesh evidence.
     pub scan_completed: bool,
-    /// The latest scan failed before `begin_scan` because PGPatcher is running: the store is as it was. Not for Busy: another scan is mid-flight.
+    /// The latest scan stopped before `begin_scan` (PGPatcher running, say): the store is as it was. Not for Busy:
+    /// another scan is mid-flight.
     pub store_untouched: bool,
     /// (phase, done, total) of the running scan.
     pub progress: Option<(&'static str, usize, usize)>,
