@@ -1121,6 +1121,23 @@ pub(crate) fn export_folder_off(model: &AppModel) -> Option<&'static str> {
     }
 }
 
+/// The button that opens the export folder, as wide as its longest text from the first frame, so nothing moves when
+/// the folder's answer comes (Note ST1).
+pub(super) fn open_folder_button(ui: &mut egui::Ui, on: bool, label: &str) -> egui::Response {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let longest = ui.fonts_mut(|f| {
+        let text = crate::model::shell::NOT_CREATED_LABEL.to_owned();
+        f.layout_no_wrap(text, font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+    });
+    let width = longest + 2.0 * ui.spacing().button_padding.x;
+    ui.add_enabled(
+        on,
+        egui::Button::new(label).min_size(egui::vec2(width, 0.0)),
+    )
+}
+
 /// Export to ▾ (A4): `text` shows the folder cut in the middle; the hover and the accessible name keep all of it (K8).
 /// With no project the button reads "More ▾" and also offers the standalone marker tool.
 fn export_to_menu(ui: &mut egui::Ui, model: &mut AppModel, text: String, full: Option<String>) {
@@ -1136,7 +1153,7 @@ fn export_to_menu(ui: &mut egui::Ui, model: &mut AppModel, text: String, full: O
         choose = r.clicked();
         // A2: asked only while the menu is open.
         let state = model.export_folder_state(ui.ctx());
-        let r = ui.add_enabled(state.folder.is_ok(), egui::Button::new(state.label));
+        let r = open_folder_button(ui, state.folder.is_ok(), state.label);
         open = match &state.folder {
             Ok(p) => r.on_hover_text(format!("Show {} in Explorer", p.display())),
             Err(why) => super::disabled_reason(r, why),

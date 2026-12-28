@@ -110,6 +110,9 @@ fn file_type(p: &Path) -> Option<FileType> {
 /// Why the export folder's buttons are off until its first look has answered.
 pub const CHECKING_FOLDER: &str = "Checking the export folder…";
 
+/// The longest of the button's texts: `ui::header::open_folder_button` takes its width.
+pub const NOT_CREATED_LABEL: &str = "Open export folder (not created yet: export creates it)";
+
 impl AppModel {
     /// The requests queued since the last call; the app starts Explorer for each.
     pub fn take_shell(&mut self) -> Vec<ShellRequest> {
@@ -152,7 +155,7 @@ impl AppModel {
                 )),
             },
             None => ExportFolderState {
-                label: "Open export folder (not created yet: export creates it)",
+                label: NOT_CREATED_LABEL,
                 folder: Err(format!(
                     "The export folder does not exist yet: {}. Export creates it.",
                     p.display()

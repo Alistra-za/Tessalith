@@ -154,7 +154,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel) {
                 "The command that reproduces this export from the saved sdc.toml. Set edits in sdc-project.toml and mesh evidence are not carried",
             )
             .clicked();
-        let r = ui.add_enabled(state.folder.is_ok(), egui::Button::new(state.label))
+        let r = super::header::open_folder_button(ui, state.folder.is_ok(), state.label)
             .accessible_name(format!("Files: {}", state.label));
         open = match &state.folder {
             Ok(p) => r.on_hover_text(p.display().to_string()).clicked(),
