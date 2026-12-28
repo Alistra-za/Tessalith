@@ -2712,7 +2712,15 @@ fn a_removed_export_folder_leaves_the_draft_alone() {
     std::fs::remove_dir_all(&export).unwrap();
     h.input_mut().focused = false;
     h.run_steps(1);
+    let release = hold_folder_look(&mut h);
     h.input_mut().focused = true;
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(USE_EXPORT).is_some(),
+        "the recheck waits for the export folder's answer"
+    );
+    drop(release);
+    h.state().model.folder_looks.borrow_mut().settle();
     h.run_steps(2);
     assert!(
         h.query_by_label(USE_EXPORT).is_none(),
@@ -2720,9 +2728,23 @@ fn a_removed_export_folder_leaves_the_draft_alone() {
     );
 }
 
+/// The export folder's looks wait until the sender is dropped, as on a drive that doesn't answer.
+fn hold_folder_look(h: &mut app_harness::H) -> std::sync::mpsc::Sender<()> {
+    let looks = h.state_mut().model.folder_looks.get_mut();
+    looks.settle();
+    let (release, held) = std::sync::mpsc::channel();
+    let held = std::sync::Mutex::new(held);
+    looks.set_look(move |p| {
+        let _ = held.lock().unwrap().recv();
+        p.metadata().ok().map(|m| m.file_type())
+    });
+    release
+}
+
 /// Note RF: an old file deleted in Explorer leaves the Files tab's list when the window has the focus again.
 #[test]
 fn a_focus_regain_looks_at_the_old_files_again() {
+    use sdc_gui::model::{hot_calls, Hot};
     app_data();
     let d = tempfile::tempdir().unwrap();
     let mut m = support::ready_project(d.path(), &["a"]);
@@ -2747,9 +2769,65 @@ fn a_focus_regain_looks_at_the_old_files_again() {
     h.get_by_label("Old names (2)");
     h.input_mut().focused = false;
     h.run_steps(1);
+    let release = hold_folder_look(&mut h);
+    let looked = hot_calls(Hot::OldNameChecks);
     h.input_mut().focused = true;
     app_harness::settle(&mut h, 3);
+    assert_eq!(
+        hot_calls(Hot::OldNameChecks),
+        looked,
+        "the old files wait for the export folder's answer"
+    );
+    h.get_by_label("Old names (2)");
+    drop(release);
+    h.state().model.folder_looks.borrow_mut().settle();
+    app_harness::settle(&mut h, 3);
+    assert_eq!(hot_calls(Hot::OldNameChecks), looked + 1, "once");
     h.get_by_label("Old names (1)");
+}
+
+/// Note ST1: Archives rechecks the destination of the project that is open, not the one it held before the switch.
+#[test]
+fn a_return_right_after_a_switch_rechecks_no_old_destination() {
+    use sdc_gui::model::{hot_calls, Hot};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::opened(&d.path().join("a"));
+    assert!(m.export_folder_chosen().is_some());
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    let other = d.path().join("b");
+    std::fs::create_dir(&other).unwrap();
+    h.state_mut().model.open_folder(other);
+    assert!(h.state().model.export_folder_chosen().is_none());
+    let asked = hot_calls(Hot::ExportDirChecks);
+    h.input_mut().focused = true;
+    app_harness::settle(&mut h, 3);
+    assert_eq!(hot_calls(Hot::ExportDirChecks), asked);
+}
+
+/// Note ST1: a return to the window reads no source file on the window's thread, and marks what changed once the
+/// look has answered.
+#[test]
+fn a_focus_regain_looks_at_the_sources_off_the_window_thread() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let source = m.item("g/a.png").unwrap().input.clone();
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes.push(0);
+    std::fs::write(&source, bytes).unwrap();
+    h.input_mut().focused = false;
+    h.run_steps(1);
+    let before = sdc_gui::model::source_reads();
+    h.input_mut().focused = true;
+    h.step();
+    assert_eq!(sdc_gui::model::source_reads(), before);
+    step_until(&mut h, "the mark", |a| a.model.changed_on_disk_count() == 1);
 }
 
 /// Note IN16: while a Choose… dialog is open a drop and the link do nothing, so its answer is not undone by them

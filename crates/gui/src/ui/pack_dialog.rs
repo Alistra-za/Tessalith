@@ -306,15 +306,17 @@ fn question_body<'a>(
     ui.scope(|ui| {
         // ui-rules 3.2: a bar drawn without hover.
         ui.spacing_mut().scroll = crate::look::thin_scroll();
+        // One line each, so only the rows in view are built; a cut one has all of it on hover.
+        let (n, line) = (rows.len(), ui.text_style_height(&egui::TextStyle::Body));
         egui::ScrollArea::vertical()
             .id_salt("pack-question")
             .max_height(height)
             // As in `result_body`: the area does not grow over the next frames.
             .min_scrolled_height(height)
             .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for row in rows {
-                    ui.label(row);
+            .show_rows(ui, line, n, |ui, shown| {
+                for row in rows.skip(shown.start).take(shown.len()) {
+                    ui.add(egui::Label::new(row).truncate());
                 }
             });
     });
