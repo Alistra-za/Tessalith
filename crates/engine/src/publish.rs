@@ -75,15 +75,18 @@ pub(crate) fn link_count(file: &File) -> io::Result<u64> {
 /// Read and hash `path` once. A missing file (or folder on its way) is `Absent`; any other error is `Unreadable`.
 pub fn observe(path: &Path) -> Observation {
     reading(path);
-    match File::open(path).and_then(hash_reader) {
+    let hashed = File::open(path).and_then(|file| {
+        count_hash();
+        hash_reader(file)
+    });
+    match hashed {
         Ok(sha256) => Observation::Present { sha256 },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Observation::Absent,
         Err(e) => Observation::Unreadable(e.to_string()),
     }
 }
 
-fn hash_reader(mut r: impl Read) -> io::Result<String> {
-    count_hash();
+pub(crate) fn hash_reader(mut r: impl Read) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
@@ -427,10 +430,13 @@ fn open_stamp(path: &Path) -> io::Result<File> {
 /// with no handle, so a stamp is left out (FS-C7).
 fn prove(path: &Path) -> (Observation, Option<File>) {
     match open_stamp(path) {
-        Ok(file) => match hash_reader(&file) {
-            Ok(sha256) => (Observation::Present { sha256 }, Some(file)),
-            Err(e) => (Observation::Unreadable(e.to_string()), None),
-        },
+        Ok(file) => {
+            count_hash();
+            match hash_reader(&file) {
+                Ok(sha256) => (Observation::Present { sha256 }, Some(file)),
+                Err(e) => (Observation::Unreadable(e.to_string()), None),
+            }
+        }
         Err(e) if sharing_violation(&e) => (observe(path), None),
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Observation::Absent, None),
         Err(e) => (Observation::Unreadable(e.to_string()), None),
@@ -583,6 +589,7 @@ fn recheck(
         Ok(true) => return Err((NotWrittenReason::Link, None)),
         Err(e) => return Err(unreadable(e)),
     }
+    count_hash();
     let now = hash_reader(&held);
     run_hook(Kind::DuringRecheck, path);
     match now {
@@ -1295,6 +1302,7 @@ pub fn remove_if(path: &Path, sha256: &str) -> io::Result<Removed> {
         let disk = if is_link(&file, &aside)? {
             None
         } else {
+            count_hash();
             Some(hash_reader(&file)?)
         };
         Ok((file, disk))

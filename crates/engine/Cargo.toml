@@ -39,9 +39,10 @@ tempfile.workspace = true
 # The analysis cache's thumbnails are stored deflated (Note HV); already in the lock through esp.
 flate2.workspace = true
 
-# engine::publish's no-replace move and delete-through-handle (Note LY); 0.61.2 is already in the lock through tempfile.
+# engine::publish's no-replace move and delete-through-handle (Note LY) and sysmem's counters; 0.61.2 is already in
+# the lock through tempfile.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [features]
 # Env-driven test hooks (SDC_TEST_PANIC_ON, SDC_TEST_PANIC_ON_PLAN, SDC_TEST_FAIL_VALIDATION, SDC_TEST_CANCEL_ON, SDC_TEST_ENCODE_INPUT_DIR), engine::publish's race hooks (Note LY) and the encoders' AVX2 cap. Off by default and never enabled by a

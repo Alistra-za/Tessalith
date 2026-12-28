@@ -1104,10 +1104,7 @@ fn with_locks<T>(dir: &Path, wait: Duration, f: impl FnOnce() -> T) -> io::Resul
 
 pub fn sha256_file(path: &Path) -> io::Result<String> {
     crate::publish::hashing(path);
-    let mut f = std::fs::File::open(path)?;
-    let mut h = Sha256::new();
-    io::copy(&mut f, &mut h)?;
-    Ok(hex::encode(h.finalize()))
+    crate::publish::hash_reader(std::fs::File::open(path)?)
 }
 
 /// SHA-256 of the value's compact JSON. Struct fields serialise in declaration order and maps are ordered, so the

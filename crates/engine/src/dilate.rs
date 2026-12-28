@@ -87,6 +87,8 @@ fn fill_pyramid<const N: usize>(
             }
         }
         levels.push(Level { w, h, px, filled });
+        #[cfg(test)]
+        tests::LEVELS.with(|n| n.set(n.get() + 1));
         (pw, ph) = (w, h);
     }
 
@@ -116,7 +118,7 @@ fn fill_pyramid<const N: usize>(
 /// Memory: level 0 is read and written in place in `img`; only the coarser levels (about a
 /// third of the image, 13 bytes per texel) are allocated.
 pub fn dilate_under_zero_alpha(img: &mut Rgba32F) {
-    if !img.px.iter().any(|p| visible(p[3])) {
+    if !img.px.iter().any(|p| visible(p[3])) || img.px.iter().all(|p| visible(p[3])) {
         return;
     }
     let (w0, h0) = (img.width as usize, img.height as usize);
@@ -124,7 +126,6 @@ pub fn dilate_under_zero_alpha(img: &mut Rgba32F) {
         let p = img.px[i];
         visible(p[3]).then_some([p[0], p[1], p[2]])
     });
-    // A 1x1 image has no pyramid: its single texel is visible here, so there is nothing to fill.
     if let Some(first) = levels.first() {
         for y in 0..h0 {
             for x in 0..w0 {
@@ -164,6 +165,27 @@ pub fn push_pull_fill(img: &mut Rgba32F, valid: &[bool]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    std::thread_local! {
+        /// Pyramid levels built on this thread.
+        pub(super) static LEVELS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn an_image_with_nothing_to_fill_builds_no_pyramid() {
+        LEVELS.set(0);
+        // Code 1 is visible too, not only full alpha.
+        for a in [1.0 / 255.0, 1.0] {
+            let mut img = Rgba32F::new(8, 4, [0.2, 0.3, 0.4, a]);
+            let before = img.clone();
+            dilate_under_zero_alpha(&mut img);
+            assert_eq!((LEVELS.get(), img == before), (0, true), "alpha {a}");
+        }
+        let mut img = Rgba32F::new(8, 4, [0.2, 0.3, 0.4, 1.0]);
+        img.at_mut(0, 0)[3] = 0.0;
+        dilate_under_zero_alpha(&mut img);
+        assert_eq!(LEVELS.get(), 3);
+    }
 
     fn mask_where(img: &Rgba32F, f: impl Fn(usize, usize) -> bool) -> Vec<bool> {
         (0..img.height as usize)

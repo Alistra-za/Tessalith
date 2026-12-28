@@ -1473,10 +1473,10 @@ fn a_source_above_the_half_float_limit_keeps_its_energy_into_the_blur() {
         img
     });
     let src = Cube { size: n, faces };
-    let want = engine::cube::sample::blur(&src, 0.35);
+    let want = engine::cube::sample::blur(src.clone(), 0.35);
     let mut got = src.clone();
     filter::colour(&mut got, &CubemapSpec::default());
-    let got = engine::cube::sample::blur(&got, 0.35);
+    let got = engine::cube::sample::blur(got, 0.35);
     assert!(want.faces[0].at(9, 8)[0] > 1.0, "the neighbour is lit");
     assert_bits(&got, &want, "blur 0.35 of a 1e6 texel");
 }

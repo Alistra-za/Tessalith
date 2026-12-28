@@ -2,8 +2,9 @@
 //! b943862, MIT or public domain) with Tessalith's `BC4_SDC_SEARCH` and `BC4_SDC_GUARD128` patches, which are the
 //! measured additions (6-value search on the inner range, least-squares refits, trimmed inner ranges, a local search).
 //! Everything starts from the upstream result and replaces it only on a strictly lower SSE, so ties keep its bytes.
-//! The vendored C++ is patched to equal [`search`] byte for byte, so the tie rules here are the contract: the first
-//! minimum per texel, a strict `<` to replace the best, and candidates tried in the order written.
+//! Pinned hashes of the patched rgbcx's output hold [`search`] to it byte for byte (Note NE), so the tie rules here are
+//! the contract: the first minimum per texel, a strict `<` to replace the best, and candidates tried in the order
+//! written.
 //! The test inputs `Rng` and `blocks` live in `tests/support/gen.rs`.
 //!
 //! Paths: [`search_on`] runs the search on the path it is given. `Base` runs it as plain code; `Avx2` runs it inside
