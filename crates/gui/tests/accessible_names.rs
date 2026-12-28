@@ -65,9 +65,10 @@ fn a_file_at_the_saved_export_path_disables_both_buttons() {
         "A file already exists at {}. Choose another export folder.",
         out.display()
     );
-    m.export_folder_state(&egui::Context::default());
+    let ctx = egui::Context::default();
+    m.export_folder_state(&ctx);
     m.folder_looks.borrow_mut().settle();
-    assert_eq!(m.open_export_folder().unwrap_err(), why);
+    assert_eq!(m.open_export_folder(&ctx).unwrap_err(), why);
     assert!(m.take_shell().is_empty());
     assert_export_folder_buttons(m, "Open export folder (a file uses this path)", Some(&why));
 }

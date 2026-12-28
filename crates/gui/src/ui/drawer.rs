@@ -187,7 +187,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel) {
         model.collapse_bottom();
     }
     if open {
-        let _ = model.open_export_folder();
+        let _ = model.open_export_folder(ui.ctx());
     }
     if copy {
         if let Some(root) = &model.root {

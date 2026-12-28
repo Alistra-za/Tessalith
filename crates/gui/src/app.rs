@@ -663,7 +663,7 @@ impl eframe::App for SdcApp {
             self.focus_regained(&ctx);
         }
         self.was_focused = focused;
-        if self.model.take_due_rechecks() {
+        if self.model.take_due_rechecks(&ctx) {
             self.archives.recheck_project_export();
         }
 

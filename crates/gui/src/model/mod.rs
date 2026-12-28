@@ -1636,8 +1636,8 @@ pub struct AppModel {
     /// Note ST1: the export folder as drawing reads it, and the looks at the sources on a return to the window.
     pub folder_looks: std::cell::RefCell<looks::FolderLooks>,
     pub source_looks: looks::SourceLooks,
-    /// A return to the window whose rechecks have not run yet (`take_due_rechecks`).
-    rechecks_due: bool,
+    /// The project and export folder of a return to the window whose rechecks have not run (`take_due_rechecks`).
+    rechecks_due: Option<(Option<PathBuf>, Option<PathBuf>)>,
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::run_deferred`.
     pub after_commit: Vec<AfterCommit>,
@@ -2172,7 +2172,7 @@ impl AppModel {
             stats: Default::default(),
             folder_looks: Default::default(),
             source_looks: Default::default(),
-            rechecks_due: false,
+            rechecks_due: None,
             after_commit: Vec::new(),
             follow: Vec::new(),
             held_pins: Vec::new(),
@@ -3370,6 +3370,7 @@ impl AppModel {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         self.sources_landed();
+        self.open_click_landed();
         // Note FC13 (CD16): a changed filter ends the "new set stays shown" record for good.
         if self
             .new_sets

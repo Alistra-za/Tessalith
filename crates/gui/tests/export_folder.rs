@@ -841,7 +841,7 @@ fn the_export_folder_is_looked_at_on_a_thread_once_for_each_path() {
         assert_eq!(state.label, "Open export folder");
         assert_eq!(state.folder.unwrap_err(), CHECKING_FOLDER);
     }
-    assert!(m.open_export_folder().is_err() && m.take_shell().is_empty());
+    assert!(m.open_export_folder(&ctx).is_err() && m.take_shell().is_empty());
     assert_eq!(m.folder_looks.borrow().looks, 1, "one look is out");
     assert!(m.request_close(), "a look that is out holds no close");
     release.send(()).unwrap();
@@ -857,4 +857,135 @@ fn the_export_folder_is_looked_at_on_a_thread_once_for_each_path() {
     m.folder_looks.borrow_mut().settle();
     let why = m.export_folder_state(&ctx).folder.unwrap_err();
     assert!(why.contains("does not exist yet"), "{why}");
+}
+
+/// Note ST1: the rechecks a return to the window asks for are that project's. Another one opened while the export
+/// folder's look is out drops them.
+#[test]
+fn a_return_to_one_projects_window_rechecks_nothing_of_another() {
+    use std::sync::{mpsc::channel, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut m = fresh(&d.path().join("a"));
+    m.set_export_folder(out);
+    idle(&mut m);
+    let (release, held) = channel::<()>();
+    let held = Mutex::new(held);
+    m.folder_looks.get_mut().set_look(move |p| {
+        let _ = held.lock().unwrap().recv();
+        p.metadata().ok().map(|x| x.file_type())
+    });
+    let ctx = eframe::egui::Context::default();
+    m.check_sources_on_focus(&ctx);
+    assert!(!m.take_due_rechecks(&ctx), "the look is held");
+    m.open_folder(mod_folder(&d.path().join("b")));
+    idle(&mut m);
+    assert!(!m.take_due_rechecks(&ctx), "another project");
+    drop(release);
+    m.folder_looks.borrow_mut().settle();
+    assert!(!m.take_due_rechecks(&ctx), "dropped for good");
+}
+
+/// Note ST1: a look that could not start is no answer, so the rechecks wait for the next return.
+#[test]
+fn a_look_that_could_not_start_runs_no_recheck() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fresh(d.path());
+    m.set_export_folder(d.path().join("out"));
+    idle(&mut m);
+    let ctx = eframe::egui::Context::default();
+    m.folder_looks.get_mut().fail_starts = true;
+    m.check_sources_on_focus(&ctx);
+    assert!(!m.take_due_rechecks(&ctx));
+    assert!(!m.take_due_rechecks(&ctx));
+    m.folder_looks.get_mut().fail_starts = false;
+    m.check_sources_on_focus(&ctx);
+    m.folder_looks.borrow_mut().settle();
+    assert!(m.take_due_rechecks(&ctx));
+}
+
+/// Note ST1: an answer from before the disk was said to have changed stays due for another look.
+#[test]
+fn an_answer_from_before_a_change_is_looked_up_again() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fresh(d.path());
+    m.set_export_folder(d.path().join("out"));
+    idle(&mut m);
+    let ctx = eframe::egui::Context::default();
+    m.export_folder_state(&ctx);
+    m.folder_looks.borrow_mut().stale();
+    m.folder_looks.borrow_mut().settle();
+    m.export_folder_state(&ctx);
+    assert_eq!(m.folder_looks.borrow().looks, 2);
+}
+
+/// Note ST1: Open export folder looks at the path again, so Explorer is never handed a file or a folder that is gone.
+#[test]
+fn open_export_folder_opens_only_a_folder_that_is_still_there() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut m = fresh(d.path());
+    m.set_export_folder(out.clone());
+    idle(&mut m);
+    let ctx = eframe::egui::Context::default();
+    m.export_folder_state(&ctx);
+    m.folder_looks.borrow_mut().settle();
+    let click = |m: &mut AppModel| {
+        m.open_export_folder(&ctx).unwrap();
+        m.folder_looks.borrow_mut().settle();
+        m.poll();
+        m.take_shell()
+    };
+    let warned = |m: &AppModel| {
+        let said = "is not a folder any more, so it was not opened";
+        m.messages
+            .entries()
+            .filter(|e| e.text.contains(said))
+            .count()
+    };
+    std::fs::remove_dir(&out).unwrap();
+    std::fs::write(&out, "").unwrap();
+    assert_eq!(click(&mut m), [], "a file in its place");
+    assert_eq!(warned(&m), 1);
+    std::fs::remove_file(&out).unwrap();
+    assert_eq!(click(&mut m), [], "gone");
+    assert_eq!(warned(&m), 2);
+    std::fs::create_dir(&out).unwrap();
+    assert_eq!(
+        click(&mut m),
+        [sdc_gui::model::shell::ShellRequest::Open(out)]
+    );
+}
+
+/// Note ST1: a second click while the first one's look is out starts none.
+#[test]
+fn a_second_click_on_open_export_folder_waits_for_the_first() {
+    use std::sync::{mpsc::channel, Arc, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut m = fresh(d.path());
+    m.set_export_folder(out);
+    idle(&mut m);
+    let ctx = eframe::egui::Context::default();
+    m.export_folder_state(&ctx);
+    m.folder_looks.borrow_mut().settle();
+    let (release, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let calls = Arc::new(Mutex::new(0));
+    let seen = calls.clone();
+    m.folder_looks.get_mut().set_look(move |p| {
+        *seen.lock().unwrap() += 1;
+        let _ = held.lock().unwrap().recv();
+        p.metadata().ok().map(|x| x.file_type())
+    });
+    m.open_export_folder(&ctx).unwrap();
+    m.open_export_folder(&ctx).unwrap();
+    drop(release);
+    m.folder_looks.borrow_mut().settle();
+    m.poll();
+    assert_eq!(*calls.lock().unwrap(), 1);
+    assert_eq!(m.take_shell().len(), 1);
 }

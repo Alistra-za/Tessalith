@@ -1194,7 +1194,7 @@ fn export_to_menu(ui: &mut egui::Ui, model: &mut AppModel, text: String, full: O
     }
     if open {
         // As the Files tab's: the entry is enabled only when the folder is there.
-        let _ = model.open_export_folder();
+        let _ = model.open_export_folder(ui.ctx());
     }
     if let Some((t, on)) = tick {
         model.set_also_tick(t, on);

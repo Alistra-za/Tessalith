@@ -598,9 +598,12 @@ fn a_look_at_the_sources_from_before_a_plan_marks_nothing() {
     let (read, was_read) = channel::<()>();
     let (release, held) = channel::<()>();
     let held = Mutex::new(held);
-    m.source_looks.set_look(move |_| {
-        let _ = read.send(());
-        let _ = held.lock().unwrap().recv();
+    let edited = source.clone();
+    m.source_looks.set_look(move |p| {
+        if p == edited {
+            let _ = read.send(());
+            let _ = held.lock().unwrap().recv();
+        }
     });
     let ctx = eframe::egui::Context::default();
     m.check_sources_on_focus(&ctx);
@@ -620,4 +623,36 @@ fn a_look_at_the_sources_from_before_a_plan_marks_nothing() {
         0,
         "the plan read the file after the look"
     );
+}
+
+/// Note ST1: a return while the last one's look is out is not lost: another look follows it.
+#[test]
+fn a_second_return_to_the_window_sees_what_changed_after_the_first_read_it() {
+    use std::sync::{mpsc::channel, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    let source = m.item("g/a.png").unwrap().input.clone();
+    let (read, was_read) = channel::<()>();
+    let (release, held) = channel::<()>();
+    let held = Mutex::new(held);
+    let edited = source.clone();
+    m.source_looks.set_look(move |p| {
+        if p == edited {
+            let _ = read.send(());
+            let _ = held.lock().unwrap().recv();
+        }
+    });
+    let ctx = eframe::egui::Context::default();
+    m.check_sources_on_focus(&ctx);
+    was_read.recv().unwrap();
+    let mut bytes = std::fs::read(&source).unwrap();
+    bytes.push(0);
+    std::fs::write(&source, bytes).unwrap();
+    m.check_sources_on_focus(&ctx);
+    drop(release);
+    m.source_looks.settle();
+    m.poll();
+    m.source_looks.settle();
+    m.poll();
+    assert_eq!(m.changed_on_disk_count(), 1);
 }

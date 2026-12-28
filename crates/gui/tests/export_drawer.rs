@@ -380,6 +380,8 @@ fn open_export_folder_is_disabled_until_the_folder_exists() {
         .is_disabled());
     h.get_by_label("Files: Open export folder").click();
     h.run();
+    h.state().0.folder_looks.borrow_mut().settle();
+    h.state_mut().0.poll();
     assert_eq!(h.state_mut().0.take_shell(), vec![ShellRequest::Open(out)]);
 }
 

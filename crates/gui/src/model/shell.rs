@@ -165,10 +165,20 @@ impl AppModel {
     }
 
     /// Open the export folder in Explorer; the reason when it cannot.
-    pub fn open_export_folder(&mut self) -> Result<(), String> {
-        self.export_folder_with(|p| self.folder_looks.borrow_mut().last(p))
-            .folder
-            .map(|p| self.shell.push(ShellRequest::Open(p)))
+    /// The kept answer only refuses: the path is looked at again on a thread, and `open_click_landed` queues Explorer.
+    pub fn open_export_folder(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let p = self
+            .export_folder_with(|p| self.folder_looks.borrow_mut().last(p))
+            .folder?;
+        self.folder_looks
+            .get_mut()
+            .look_for_click(ctx, &p)
+            .map_err(|e| {
+                let why = format!("could not look at {}: {e}", p.display());
+                self.messages
+                    .notify(super::messages::Severity::Warning, why.clone());
+                why
+            })
     }
 
     /// Select `file` in Explorer; the reason when it is not on disk.

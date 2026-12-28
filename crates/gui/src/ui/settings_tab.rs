@@ -73,7 +73,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
             }
             Act::OpenExport => {
                 // As Export to ▾'s: the button is enabled only when the folder is there.
-                let _ = model.open_export_folder();
+                let _ = model.open_export_folder(ui.ctx());
             }
             Act::ExportWithoutReview(on) => model.set_export_without_review(on),
             Act::Live(on) => model.set_live(on),

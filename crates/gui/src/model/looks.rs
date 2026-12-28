@@ -3,7 +3,9 @@
 //! is never joined, so one that never comes back does not hold up a close; while it is out no second one starts for
 //! the same path.
 //! Nothing that decides what is written reads these answers.
-use super::{planned_sources, shell::STAT_TTL, AppModel, SourceStamp};
+use super::messages::Severity;
+use super::shell::{ShellRequest, STAT_TTL};
+use super::{planned_sources, AppModel, SourceStamp};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::fs::FileType;
@@ -21,8 +23,11 @@ struct Kept {
     /// The last answer; `None` until the first one.
     answer: Option<Option<FileType>>,
     /// When it came (or a look failed to start).
+    /// `None` while the answer is from before the last [`FolderLooks::stale`].
     at: Option<Instant>,
     out: bool,
+    /// The last look couldn't start: no answer.
+    failed: bool,
     /// The look that is out wakes the window when it answers, whatever it finds.
     wake: Arc<AtomicBool>,
 }
@@ -30,9 +35,18 @@ struct Kept {
 /// The export folder as drawing reads it.
 pub struct FolderLooks {
     kept: HashMap<PathBuf, Kept>,
-    tx: Sender<(PathBuf, Option<FileType>)>,
-    rx: Receiver<(PathBuf, Option<FileType>)>,
+    tx: Sender<(PathBuf, u32, Option<FileType>)>,
+    rx: Receiver<(PathBuf, u32, Option<FileType>)>,
+    /// Moves on every [`Self::stale`]; a look carries the one it started under.
+    generation: u32,
+    /// The paths a click waits on: one look each at most.
+    clicks_out: HashSet<PathBuf>,
+    click_tx: Sender<(PathBuf, Option<FileType>)>,
+    click_rx: Receiver<(PathBuf, Option<FileType>)>,
     look: FolderLook,
+    /// Tests: no look for drawing can be started.
+    #[cfg(feature = "test-hooks")]
+    pub fail_starts: bool,
     /// How many looks were started.
     pub looks: u32,
 }
@@ -40,10 +54,17 @@ pub struct FolderLooks {
 impl Default for FolderLooks {
     fn default() -> Self {
         let (tx, rx) = channel();
+        let (click_tx, click_rx) = channel();
         FolderLooks {
             kept: HashMap::new(),
             tx,
             rx,
+            generation: 0,
+            clicks_out: HashSet::new(),
+            click_tx,
+            click_rx,
+            #[cfg(feature = "test-hooks")]
+            fail_starts: false,
             look: Arc::new(|p| p.metadata().ok().map(|m| m.file_type())),
             looks: 0,
         }
@@ -51,17 +72,18 @@ impl Default for FolderLooks {
 }
 
 impl FolderLooks {
-    fn keep(&mut self, p: &Path, answer: Option<FileType>) {
+    fn keep(&mut self, p: &Path, generation: u32, answer: Option<FileType>) {
+        let current = generation == self.generation;
         if let Some(k) = self.kept.get_mut(p) {
             k.answer = Some(answer);
-            k.at = Some(Instant::now());
+            k.at = current.then(Instant::now);
             k.out = false;
         }
     }
 
     fn take(&mut self) {
-        while let Ok((p, answer)) = self.rx.try_recv() {
-            self.keep(&p, answer);
+        while let Ok((p, generation, answer)) = self.rx.try_recv() {
+            self.keep(&p, generation, answer);
         }
     }
 
@@ -90,15 +112,61 @@ impl FolderLooks {
         }
     }
 
-    pub fn is_out(&mut self, p: &Path) -> bool {
+    /// Whether a look started since the last [`Self::stale`] has answered about `p`. A look that couldn't start is no
+    /// answer; one from before the `stale` has a new look started for it.
+    pub fn answered(&mut self, ctx: &egui::Context, p: &Path) -> bool {
         self.take();
-        self.kept.get(p).is_some_and(|k| k.out)
+        let Some(k) = self.kept.get(p) else {
+            return false;
+        };
+        if k.out || k.failed {
+            return false;
+        }
+        if k.at.is_none() {
+            self.start(ctx, p, None);
+            return false;
+        }
+        true
+    }
+
+    /// A click's own look: what is at `p` now. A second click while it is out starts nothing.
+    pub fn look_for_click(&mut self, ctx: &egui::Context, p: &Path) -> std::io::Result<()> {
+        if self.clicks_out.contains(p) {
+            return Ok(());
+        }
+        let (tx, ctx, look, path) = (
+            self.click_tx.clone(),
+            ctx.clone(),
+            self.look.clone(),
+            p.to_path_buf(),
+        );
+        std::thread::Builder::new()
+            .name("folder look".into())
+            .spawn(move || {
+                let answer = look(&path);
+                let _ = tx.send((path, answer));
+                ctx.request_repaint();
+            })?;
+        self.clicks_out.insert(p.to_path_buf());
+        Ok(())
+    }
+
+    fn click_answer(&mut self) -> Option<(PathBuf, Option<FileType>)> {
+        let answer = self.click_rx.try_recv().ok()?;
+        self.clicks_out.remove(&answer.0);
+        Some(answer)
     }
 
     /// The new look wakes the window when its answer differs from `last`.
     fn start(&mut self, ctx: &egui::Context, p: &Path, last: Option<Option<FileType>>) {
         self.looks += 1;
         let k = self.kept.entry(p.to_path_buf()).or_default();
+        #[cfg(feature = "test-hooks")]
+        if self.fail_starts {
+            (k.failed, k.out, k.at) = (true, false, Some(Instant::now()));
+            return;
+        }
+        let generation = self.generation;
         k.wake = Arc::default();
         let wake = k.wake.clone();
         let (tx, ctx, look, path) = (
@@ -111,13 +179,14 @@ impl FolderLooks {
             .name("folder look".into())
             .spawn(move || {
                 let answer = look(&path);
-                let _ = tx.send((path, answer));
+                let _ = tx.send((path, generation, answer));
                 // Read after the send: a `look_again` that sets it later finds the answer in the channel.
                 if last != Some(answer) || wake.load(Ordering::SeqCst) {
                     ctx.request_repaint();
                 }
             });
         k.out = started.is_ok();
+        k.failed = started.is_err();
         k.at = started.is_err().then(Instant::now);
     }
 
@@ -129,6 +198,7 @@ impl FolderLooks {
 
     /// The disk has changed: the next drawing looks again, and shows the last answer until then.
     pub fn stale(&mut self) {
+        self.generation += 1;
         for k in self.kept.values_mut() {
             k.at = None;
         }
@@ -139,13 +209,19 @@ impl FolderLooks {
         self.look = Arc::new(look);
     }
 
-    /// Tests: waits until every look that is out has answered.
+    /// Tests: waits until every look that is out has answered; a click's answer is left for the next poll.
     #[cfg(feature = "test-hooks")]
     pub fn settle(&mut self) {
+        let wait = std::time::Duration::from_secs(60);
         while self.kept.values().any(|k| k.out) {
-            let wait = std::time::Duration::from_secs(60);
-            let (p, answer) = self.rx.recv_timeout(wait).expect("an answer");
-            self.keep(&p, answer);
+            let (p, generation, answer) = self.rx.recv_timeout(wait).expect("an answer");
+            self.keep(&p, generation, answer);
+        }
+        let clicks: Vec<_> = (0..self.clicks_out.len())
+            .map(|_| self.click_rx.recv_timeout(wait).expect("an answer"))
+            .collect();
+        for c in clicks {
+            self.click_tx.send(c).expect("the receiver is in self");
         }
     }
 }
@@ -162,8 +238,9 @@ struct Sources {
 
 /// The looks at the source files on a return to the window.
 pub struct SourceLooks {
-    /// The folders whose look has not answered: one each at most.
-    out: HashSet<PathBuf>,
+    /// The folders whose look has not answered: one each at most. `Some` holds a window to wake: it was returned to
+    /// while the look was out, so another follows it.
+    out: HashMap<PathBuf, Option<egui::Context>>,
     tx: Sender<Sources>,
     rx: Receiver<Sources>,
     look: SourceLook,
@@ -175,7 +252,7 @@ impl Default for SourceLooks {
     fn default() -> Self {
         let (tx, rx) = channel();
         SourceLooks {
-            out: HashSet::new(),
+            out: HashMap::new(),
             tx,
             rx,
             look: Arc::new(SourceStamp::of),
@@ -220,14 +297,22 @@ impl AppModel {
         let export = self.export_folder_chosen();
         let looks = self.folder_looks.get_mut();
         looks.stale();
-        if let Some(p) = export {
-            looks.look_again(ctx, &p);
+        if let Some(p) = &export {
+            looks.look_again(ctx, p);
         }
-        self.rechecks_due = true;
+        self.rechecks_due = Some((self.root.clone(), export));
+        self.look_at_sources(ctx);
+    }
+
+    fn look_at_sources(&mut self, ctx: &egui::Context) {
         let Some(root) = self.root.clone() else {
             return;
         };
-        if self.items.is_empty() || self.source_looks.out.contains(&root) {
+        if self.items.is_empty() {
+            return;
+        }
+        if let Some(again) = self.source_looks.out.get_mut(&root) {
+            *again = Some(ctx.clone());
             return;
         }
         let paths: HashSet<PathBuf> = self
@@ -265,21 +350,27 @@ impl AppModel {
         // A thread that can't start leaves the marks as they are; the next return tries again.
         if started.is_ok() {
             self.source_looks.looks += 1;
-            self.source_looks.out.insert(root);
+            self.source_looks.out.insert(root, None);
         }
     }
 
-    /// True once after a return to the window, as soon as no look at the export folder is out: then the caller runs
-    /// its own rechecks, after this one's.
-    pub fn take_due_rechecks(&mut self) -> bool {
-        let out = self.rechecks_due
-            && self
-                .export_folder_chosen()
-                .is_some_and(|p| self.folder_looks.get_mut().is_out(&p));
-        if !self.rechecks_due || out {
+    /// True once after a return to the window, as soon as the look at the export folder it started has answered: then
+    /// the caller runs its own rechecks, after this one's. Another project or export folder meanwhile drops them; a
+    /// look that couldn't start leaves them for the next return.
+    pub fn take_due_rechecks(&mut self, ctx: &egui::Context) -> bool {
+        let Some((root, export)) = &self.rechecks_due else {
+            return false;
+        };
+        if *root != self.root || *export != self.export_folder_chosen() {
+            self.rechecks_due = None;
             return false;
         }
-        self.rechecks_due = false;
+        if let Some(p) = export {
+            if !self.folder_looks.get_mut().answered(ctx, p) {
+                return false;
+            }
+        }
+        self.rechecks_due = None;
         self.recheck_old_names();
         true
     }
@@ -287,10 +378,34 @@ impl AppModel {
     /// Takes the answers in. One for another folder, or from before a plan, is dropped: that plan read the files anew.
     pub(super) fn sources_landed(&mut self) {
         while let Ok(a) = self.source_looks.rx.try_recv() {
-            self.source_looks.out.remove(&a.root);
-            if self.root.as_ref() == Some(&a.root) && a.plan == (self.generation, self.applied_seq)
-            {
+            let again = self.source_looks.out.remove(&a.root).flatten();
+            if self.root.as_ref() != Some(&a.root) {
+                continue;
+            }
+            if a.plan == (self.generation, self.applied_seq) {
                 self.flag_changed(|p| a.stamps.get(p).copied());
+            }
+            // The files can have changed after this look read them.
+            if let Some(ctx) = again {
+                self.look_at_sources(&ctx);
+            }
+        }
+    }
+
+    /// Explorer opens the export folder a click asked for once it is confirmed to be one: it would launch a file
+    /// (Note IY4).
+    pub(super) fn open_click_landed(&mut self) {
+        while let Some((p, found)) = self.folder_looks.get_mut().click_answer() {
+            if self.export_folder_chosen().as_ref() != Some(&p) {
+                continue;
+            }
+            self.folder_looks.get_mut().stale();
+            if found.is_some_and(|k| k.is_dir()) {
+                self.shell.push(ShellRequest::Open(p));
+            } else {
+                let p = p.display();
+                let why = format!("{p} is not a folder any more, so it was not opened.");
+                self.messages.notify(Severity::Warning, why);
             }
         }
     }
