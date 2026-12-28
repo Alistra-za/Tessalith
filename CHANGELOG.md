@@ -4,7 +4,8 @@
 
 - Fixed: in **Archives**, a report of old archives that had to be moved aside counted as seen while it was scrolled out of view, so the next close could end the app without showing it. The close now scrolls to it.
 - Fixed: in **Archives**, the extract details grew past their room in a short window, **Shift+Tab** flashed a focus ring on **Extract**, and a screen reader's focus on it could jump to the button beside it.
-- Fixed: **Pack** and **Create** could hold the window while an archive open in **Archives** was still being read.
+- Fixed: **Pack** and **Create** could hold the window while the sizes of an archive open in **Archives** were still being read.
+- Fixed: when a `gui.toml` that could not be read was kept as `gui.toml.bad` and the save then failed, the message did not say so.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
 - Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.
