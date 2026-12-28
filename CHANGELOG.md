@@ -5,6 +5,9 @@
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
 - Fixed: the result of **Pack…** gives archive sizes as **Create** and `sdc pack` do (1.5 GiB, not 1536.0 MiB).
 - Fixed: the Ctrl+K palette no longer lists a **Messages** row that does nothing while the Messages tab is unavailable.
+- **Subsurface** is now a tick under **Features**, like the other features. Its group shows only while it is on (or still holds a colour or opacity), with **Type**: Standard or Foliage.
+- With **Subsurface** set to Foliage, **Hair** and **Multilayer** are now greyed out, as they are with Standard.
+- **Turn off subsurface** in Problems now turns off Foliage too.
 
 ## 3.7.0
 

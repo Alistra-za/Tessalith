@@ -14,15 +14,15 @@ This page is for mod authors making a PBR mod that PGPatcher patches: how to set
 | Group | What you set |
 |---|---|
 | Material | Specular level ([F0 by material](PBR-Reference.md#setting-f0-on-a-true-pbr-set)), Roughness scale, and Displacement scale while Parallax is on. |
-| Features | Emissive, Parallax, Hair, Multilayer (coat), Glint, Fuzz. |
+| Features | Emissive, Parallax, Subsurface, Hair, Multilayer (coat), Glint, Fuzz. |
 | Coat | Coat colour, specular level, roughness, strength, diffuse, normal, parallax and inner UV scale. Shown while Multilayer is on. |
-| Subsurface | **Off / Standard / Foliage**, then colour and opacity. |
+| Subsurface | **Type** (Standard or Foliage), then colour and opacity. Shown while Subsurface is on. <!-- D:TA3 --> |
 | Emissive, Glint, Fuzz settings | Their own values. Shown while the feature is on. |
 | NiAlphaProperty | The `alphaprop_*` keys ([below](#nialphaproperty)). |
 | CS PBR records | Community Shaders' records ([PBR Landscape](PBR-Landscape.md#cs-pbr-records)). |
 | Advanced TruePBR settings | Mesh path contains, [Rename](#rename), UV, vertex colours and depth, texture locks. Path contains shows only on a set that already has one: PGPatcher deprecates it, and `match1` to `match8` name a set's textures exactly. <!-- D:IZ2 --> |
 
-A feature's state shows once. Coat, Emissive, Glint and Fuzz have no on or off word of their own in their header: the **Features** tick says it. Subsurface shows its mode, like "Standard", in its header while the group is closed. A feature that is on but blocked gives the reason in amber, like "on, blocked by hair". <!-- D:JR6 --> Hover a plain-named key ("SSS width") to see its JSON key.
+A feature's state shows once. Coat, Subsurface, Emissive, Glint and Fuzz have no on or off word of their own in their header: the **Features** tick says it. Subsurface also shows its type, like "Standard", in its header while the group is closed. A feature that is on but blocked gives the reason in amber, like "on, blocked by hair". <!-- D:JR6 --> Hover a plain-named key ("SSS width") to see its JSON key.
 
 ## Your textures turn features on
 
@@ -34,7 +34,7 @@ You rarely tick features by hand. Tessalith reads the set's files:
 | `_f` | Fuzz |
 | `_p` | Parallax |
 | `_g` | Emissive |
-| `_s` | Subsurface: Foliage for Tree Anim meshes (or a trees/plants folder with no scan), Coat diffuse while Multilayer is on, Standard otherwise |
+| `_s` | Subsurface: Foliage for Tree Anim meshes (or, with no scan, under `textures\trees\`, `landscape\trees\` or a `plants` folder), Coat diffuse while Multilayer is on, Standard otherwise |
 
 These read "(auto)", with the reason on hover, and go into the JSON. Untick one to store an explicit off, which wins over the file; ↺ removes your choice again. Remove the texture and its auto value goes with it.
 
@@ -52,19 +52,19 @@ A feature that's on without its texture blocks export, so add the texture or tur
 
 ## Values you turned off are kept
 
-Turn Coat, Emissive, Glint or Fuzz off and its values stay. While it has values to keep, the group stays, with "kept, not used" inside it, and you can still edit or reset them; with nothing kept it goes. They aren't written to the JSON until you turn the feature back on. Displacement scale works the same way with Parallax.
+Turn Coat, Subsurface, Emissive, Glint or Fuzz off and its values stay. While it has values to keep, the group stays, with "kept, not used" inside it, and you can still edit or reset them; with nothing kept it goes. They aren't written to the JSON until you turn the feature back on. Displacement scale works the same way with Parallax.
 
 ## Numbers and colours
 
 - Numbers can't go below 0, and strengths, weights and opacities stay within 0–1. A value outside that is clamped, and the box tells you.
 - Colour swatches take a `#RRGGBB` (the `#` is optional). Beside each TruePBR colour (unless it uses the mesh's) are three boxes, one per channel, from 0 to 10. <!-- D:AG133 --> Values above 1.0 are real: a fuzz colour of 1.25 is common, and opening the swatch won't clamp a stored 1.25.
 - While Subsurface or Multilayer is on, a subsurface or coat colour, opacity, strength or roughness you haven't set is written as white or 1, and coat specular level as 0.04; the card shows it greyed. Left out, PGPatcher would take the mesh's specular colour, soft lighting and multilayer values, which the mesh stores for other jobs. <!-- D:NA5 -->
-- While Emissive is on, an emissive colour or scale you haven't set is written as white (with alpha 1) and 1. PBR emissive works differently from vanilla, and many meshes store a black emissive colour because their vanilla shader can't use one. **Use the mesh's** beside either leaves that key out of the JSON so PGPatcher keeps the mesh's value; the row then reads "the mesh's own colour", and ↺ brings the default back. <!-- D:NA6 --> Picking a **Subsurface** mode, or ticking **Emissive** or **Multilayer**, also stores those defaults where the value is unset or zero; a coat roughness or coat specular level of 0 stays. <!-- D:NS13 --> A number with no default of its own that you haven't set reads "not set" and moves from its start value. <!-- D:NA2,NA4 --> A number added from **+ key** starts where it does something, not at 0: **Emissive scale**, **Subsurface opacity**, **Coat strength**, **Coat roughness**, **UV scale**, **Inner UV scale** and **Auto UV** at 1, **Coat specular level** at 0.04, **Smooth angle** at 75. <!-- D:NA1 -->
+- While Emissive is on, an emissive colour or scale you haven't set is written as white (with alpha 1) and 1. PBR emissive works differently from vanilla, and many meshes store a black emissive colour because their vanilla shader can't use one. **Use the mesh's** beside either leaves that key out of the JSON so PGPatcher keeps the mesh's value; the row then reads "the mesh's own colour", and ↺ brings the default back. <!-- D:NA6 --> Ticking **Subsurface**, **Emissive** or **Multilayer**, or picking a Subsurface **Type**, also stores those defaults where the value is unset or zero; a coat roughness or coat specular level of 0 stays. <!-- D:NS13 --> A number with no default of its own that you haven't set reads "not set" and moves from its start value. <!-- D:NA2,NA4 --> A number added from **+ key** starts where it does something, not at 0: **Emissive scale**, **Subsurface opacity**, **Coat strength**, **Coat roughness**, **UV scale**, **Inner UV scale** and **Auto UV** at 1, **Coat specular level** at 0.04, **Smooth angle** at 75. <!-- D:NA1 -->
 - ↺ resets one field. There's no whole-set reset. The defaults themselves are fixed ([why](#quick-qa)).
 
 ## Subsurface
 
-Pick one mode: Standard writes `subsurface`, Foliage writes `subsurface_foliage`, Off writes neither. Both modes need an `_s`. Export asks first if you pick Foliage for meshes that aren't Tree Anim, or Standard for meshes that are (that check needs a scan).
+Tick **Subsurface** under Features. It starts as Foliage for Tree Anim meshes (or, with no scan, under those trees and plants folders), else Standard, and **Type** in the group changes it: Standard writes `subsurface`, Foliage writes `subsurface_foliage`. Unticked, neither is written. <!-- D:TA2 --> Both types need an `_s`. Export asks first if you pick Foliage for meshes that aren't Tree Anim, or Standard for meshes that are (that check needs a scan).
 
 ## A PBR set with no PBR albedo
 
