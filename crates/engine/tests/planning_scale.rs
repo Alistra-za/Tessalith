@@ -151,6 +151,7 @@ fn sharing_sets_are_found_in_key_order_and_once() {
             &jobs,
             &FillPlan::default(),
             &Default::default(),
+            &Default::default(),
         )
     });
     assert_eq!(rep.len(), 1, "{rep:?}");
@@ -188,6 +189,7 @@ fn a_large_batch_finds_sharers_without_visiting_every_set_per_file() {
             &files,
             &jobs,
             &FillPlan::default(),
+            &Default::default(),
             &Default::default(),
         )
     });

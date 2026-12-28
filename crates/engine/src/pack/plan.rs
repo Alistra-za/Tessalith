@@ -481,6 +481,8 @@ pub struct PackPlan {
     pub rfaos_inherited: BTreeSet<String>,
     /// Per set with a raw input, the packed map a hand-set fill would build: `_rmaos` or `_rfaos`.
     pub cs_kinds: BTreeMap<String, RecipeKind>,
+    /// (set key, fuzz map) where packing would refuse a hand-set `rfaos.g` of that map.
+    pub refused_green: BTreeSet<(String, PathBuf)>,
 }
 
 /// One entry of [`PackPlan::skipped_targets`].
@@ -1264,6 +1266,7 @@ pub fn plan_packing(
         skipped_targets: vec![],
         rfaos_inherited: BTreeSet::new(),
         cs_kinds: BTreeMap::new(),
+        refused_green: BTreeSet::new(),
     };
     let mut consumed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut heads = vec![];
@@ -1483,6 +1486,22 @@ pub fn plan_packing(
             kind.filter(|k| matches!(k, RecipeKind::Rmaos | RecipeKind::Rfaos))
                 .map(|k| (set.key.clone(), k)),
         );
+        // A fuzz map given a hand fill no longer counts as the set's fuzz source, which can turn `auto` from `_rfaos`
+        // to `_rmaos`: its green is asked of the set as it would be with that fill.
+        let fuzz = raw.iter().filter(|r| r.role == RawMap::Fuzz);
+        for r in fuzz.filter(|_| ctx.target == Target::Cs) {
+            let mut with = sel.clone();
+            with.entry(r.path.clone()).or_default().fills =
+                Some(vec![crate::helper::FillTarget::Packed {
+                    suffix: RecipeKind::Rfaos.suffix(),
+                    channel: 1,
+                }]);
+            let (pick, _) = chosen_recipe(ctx, set, &named, &raw, &with, None);
+            let built = super::set_recipes(ctx.target, &raw, pick, false, &with, false).recipes;
+            if !built.iter().any(|x| x.kind == RecipeKind::Rfaos) {
+                out.refused_green.insert((set.key.clone(), r.path.clone()));
+            }
+        }
         // Note AZ: a vanilla set whose shader pick is complex material packs the complex `_m`.
         let complex = ctx
             .shaders

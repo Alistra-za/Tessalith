@@ -5285,8 +5285,15 @@ impl Engine {
         for j in &mut jobs {
             j.shader = picks.get(&j.set_key).cloned();
         }
-        let helpers =
-            crate::helper::report::reports(&ctx, &sets, files, &jobs, &fills, &packed.cs_kinds);
+        let helpers = crate::helper::report::reports(
+            &ctx,
+            &sets,
+            files,
+            &jobs,
+            &fills,
+            &packed.cs_kinds,
+            &packed.refused_green,
+        );
         let bake_cx = crate::bake::plan::BakeCtx {
             target,
             sets: &sets,

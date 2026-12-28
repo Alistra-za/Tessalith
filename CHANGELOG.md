@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
+- Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
 
 ## 3.7.0
 

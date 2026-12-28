@@ -113,6 +113,7 @@ pub fn reports(
     jobs: &[ResolvedJob],
     fills: &FillPlan,
     cs_kinds: &std::collections::BTreeMap<String, RecipeKind>,
+    refused_green: &std::collections::BTreeSet<(String, PathBuf)>,
 ) -> Vec<HelperReport> {
     let index = crate::shader::JobIndex::new(jobs);
     let mut out = vec![];
@@ -219,11 +220,16 @@ pub fn reports(
             // A fuzz map is never offered the green of `_rmaos`, its metallic.
             let fuzz = role == HelperRole::Raw(RawMap::Fuzz);
             let packing = cs_kinds.get(&set.key).copied();
+            let refused = fuzz && refused_green.contains(&(set.key.clone(), f.path.clone()));
             let packed = packed_kinds(ctx, set, f, &planned, packing)
                 .into_iter()
                 .flat_map(|k| {
                     channels(k)
-                        .filter(move |&c| !(fuzz && k == RecipeKind::Rmaos && c == 1))
+                        .filter(move |&c| {
+                            let green = c == 1 && fuzz;
+                            !(green
+                                && (k == RecipeKind::Rmaos || refused && k == RecipeKind::Rfaos))
+                        })
                         .map(move |channel| FillTarget::Packed {
                             suffix: k.suffix(),
                             channel,
