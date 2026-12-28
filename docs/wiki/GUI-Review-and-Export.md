@@ -22,7 +22,7 @@ When the export opens Review, follow these steps.
 
 Export can't write into the folder it reads. With no export folder chosen, Review blocks the write. [Choose the destination](GUI-Main-Window.md#export-to).
 
-**IMPORTANT:** files an earlier export wrote that the project no longer produces stay in the export folder. Tessalith never deletes them. When an export copied a file to its new name, the Files tab lists the old one under **Old names (n)**. <!-- D:RF1 -->
+**IMPORTANT:** files an earlier export wrote that the project no longer produces stay in the export folder. Tessalith never deletes them. After an export, the Files tab lists under **Old names (n)** the old files whose new one has another name or place, unless a slot path or a JSON file of the mod names them. <!-- D:RF1 -->
 
 Discarding edits, a crash or a read-only `sdc-project.toml` never makes the next export take Tessalith's own JSON for one edited outside Tessalith. <!-- D:FC11 -->
 

@@ -1,16 +1,19 @@
-//! Note RF: the old files the exports of this session copied to new names (Note RE), as the Files tab lists them. Nothing
-//! here says whether a file is still needed, and nothing moves or deletes one. No egui types.
+//! Notes RF and SZ: the old files of the project's exports, as the Files tab lists them after an export: copied to a new
+//! name (Note RE), or still recorded beside a file of the same source that lies elsewhere now. Nothing moves or deletes
+//! one. No egui types.
 use super::bottom::BottomTab;
 use super::history::exact_key;
 use super::{pbr_export, sets, AppModel};
 use crate::sets_doc::HashTable;
-use engine::config::Target;
-use engine::events::{EngineEvent, EventKind};
+use engine::config::{Subtype, Target};
+use engine::events::EventKind;
+use engine::manifest::Manifest;
 use engine::publish::{observe, path_key, Observation};
-use std::collections::{BTreeMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// One row, its texts built once.
 #[derive(Debug, Clone)]
@@ -95,13 +98,20 @@ impl Export {
     }
 }
 
-type Answer = (Arc<Copies>, Vec<OldRow>);
+/// The hash of a file by its size and date, so that a look reads an old file once.
+type Hashes = HashMap<PathBuf, (u64, Option<SystemTime>, String)>;
+
+type Answer = (Arc<Copies>, Vec<OldRow>, Hashes);
 
 #[derive(Default)]
 pub struct OldNames {
     copies: Arc<Copies>,
     /// The exports `copies` doesn't hold yet, oldest first: the next answer brings them in.
     exports: Vec<Arc<Export>>,
+    /// `path_key` of what the last export planned, wrote or found: with `planned`, the files that are in use. Empty until
+    /// an export of these folders ended, and only then is there anything to list.
+    exported: Arc<HashSet<String>>,
+    hashes: Hashes,
     place: Place,
     /// `planned` of the plan that shows.
     pub(super) planned: Arc<HashSet<String>>,
@@ -136,7 +146,72 @@ pub(crate) fn planned(plan: &engine::api::Plan) -> Arc<HashSet<String>> {
     let failed = plan.failed.iter().flat_map(|f| [&f.path, &f.output]);
     let paths = jobs.chain(skipped).chain(failed);
     let paths = paths.chain(plan.helpers.iter().map(|h| &h.path));
-    Arc::new(paths.map(|p| path_key(p)).collect())
+    let mut planned: HashSet<String> = paths.map(|p| path_key(p)).collect();
+    let mut seen = HashSet::new();
+    for j in &plan.jobs {
+        let of = shared(j.profile.subtype, &path_key(&j.input));
+        if !seen.insert(of.clone()) {
+            planned.insert(of);
+        }
+    }
+    Arc::new(planned)
+}
+
+/// In `planned`, beside the paths: a source that more than one file of this type is made from. Which of them a file
+/// elsewhere came before can't be told.
+fn shared(subtype: Subtype, source: &str) -> String {
+    format!("\u{1}{subtype:?}\u{1}{source}")
+}
+
+/// A path as a slot or a JSON file names it: what follows its last `textures` folder, `/`-separated, lower case.
+fn game_tail(path: &str) -> String {
+    let path = path.replace('\\', "/").to_lowercase();
+    let at = match path.rfind("/textures/") {
+        Some(i) => i + "/textures/".len(),
+        None if path.starts_with("textures/") => "textures/".len(),
+        None => 0,
+    };
+    path[at..].to_string()
+}
+
+/// Every quoted text of the JSON files below `folders`, as `game_tail`. The text is cut at its quotes, not parsed: a
+/// file that isn't valid JSON still names what it names.
+fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
+    let mut left: Vec<PathBuf> = folders.to_vec();
+    let mut seen = HashSet::new();
+    while let Some(dir) = left.pop() {
+        if !seen.insert(path_key(&dir)) {
+            continue;
+        }
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let (Ok(kind), path) = (e.file_type(), e.path()) else {
+                continue;
+            };
+            let json = path
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("json"));
+            if kind.is_dir() && !e.file_name().eq_ignore_ascii_case("_sdc") {
+                left.push(path);
+            } else if kind.is_file() && json {
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&bytes).replace("\\\\", "/");
+                let text = text.replace("\\/", "/");
+                names.extend(text.split('"').map(game_tail));
+            }
+        }
+    }
+}
+
+/// What the manifest of an output folder says of one file.
+struct Record {
+    /// In `Look::folders`.
+    folder: usize,
+    path: PathBuf,
+    sha256: String,
+    source: String,
+    subtype: Option<Subtype>,
 }
 
 /// What a look reads beside the disk.
@@ -146,26 +221,142 @@ struct Look {
     export: PathBuf,
     planned: Arc<HashSet<String>>,
     borrowed: HashSet<String>,
+    exported: Arc<HashSet<String>>,
+    /// The output folders, the plan's first.
+    folders: Vec<PathBuf>,
+    /// Where a manifest can lie below one of them: the folder itself, and with the `textures` part of the project's path
+    /// (Note SK5 changed which).
+    prefixes: Vec<PathBuf>,
+    /// The paths typed into slots, as `game_tail`.
+    slots: HashSet<String>,
+    hashes: Hashes,
 }
 
 impl Look {
+    /// The files the manifests of the output folders say Tessalith wrote, by `path_key`. A record can name any path
+    /// (Note PX24), so only one below its folder counts.
+    fn records(&self) -> BTreeMap<String, Record> {
+        let mut records = BTreeMap::new();
+        for (folder, top) in self.folders.iter().enumerate() {
+            for at in self.prefixes.iter().map(|p| top.join(p)) {
+                let written = Manifest::at(&at).read().unwrap_or_default();
+                for e in written.into_values() {
+                    let path = at.join(&e.output);
+                    let below = path.strip_prefix(top).is_ok_and(|below| {
+                        below
+                            .components()
+                            .all(|c| matches!(c, Component::Normal(_)))
+                    });
+                    let (Some(sha256), true) = (e.output_sha256.clone(), below) else {
+                        continue;
+                    };
+                    let source = e.raw.get("source").and_then(|s| s.as_str());
+                    let record = Record {
+                        folder,
+                        sha256,
+                        source: path_key(Path::new(source.unwrap_or_default())),
+                        subtype: e.subtype(),
+                        path: path.clone(),
+                    };
+                    records.insert(path_key(&path), record);
+                }
+            }
+        }
+        records
+    }
+
+    /// The old files by `path_key`, each with what it is now: those the copies know, and those whose record has the source
+    /// and type of a file in use.
+    fn old_files<'a>(
+        &self,
+        copies: &'a Copies,
+        records: &'a BTreeMap<String, Record>,
+    ) -> BTreeMap<&'a str, (&'a Path, Vec<&'a Path>)> {
+        let live = |k: &str| self.planned.contains(k) || self.exported.contains(k);
+        let mut used: HashMap<(usize, &str, Subtype), Vec<&Path>> = HashMap::new();
+        for (key, r) in records {
+            if let Some(subtype) = r.subtype.filter(|_| live(key) && r.path.is_file()) {
+                let of = (r.folder, r.source.as_str(), subtype);
+                used.entry(of).or_default().push(&r.path);
+            }
+        }
+        let mut old = BTreeMap::new();
+        for (key, r) in records {
+            let Some(subtype) = r.subtype.filter(|_| !live(key)) else {
+                continue;
+            };
+            if self.planned.contains(&shared(subtype, &r.source)) {
+                continue;
+            }
+            let new = used.get(&(r.folder, r.source.as_str(), subtype));
+            // The plan knows every path of its own folder alone, so elsewhere only a file of the same name is one that
+            // moved.
+            let new: Vec<&Path> = (new.into_iter().flatten().copied())
+                .filter(|n| r.folder == 0 || n.file_name() == r.path.file_name())
+                .collect();
+            if !new.is_empty() {
+                old.insert(key.as_str(), (r.path.as_path(), new));
+            }
+        }
+        for (key, (path, new)) in copies {
+            if records.contains_key(key) {
+                let new = new.keys().map(PathBuf::as_path).collect();
+                old.insert(key.as_str(), (path.as_path(), new));
+            }
+        }
+        old.retain(|key, _| !self.planned.contains(*key) && !self.borrowed.contains(*key));
+        old
+    }
+
     /// `recorded`: whether a hash is the one recorded for a JSON file of that exact path.
-    fn answer(self, recorded: Option<impl Fn(&str, &str) -> bool>) -> Answer {
-        let mut copies = self.copies;
+    fn answer(mut self, recorded: Option<impl Fn(&str, &str) -> bool>) -> Answer {
+        let mut copies = std::mem::take(&mut self.copies);
         for e in &self.exports {
             e.join(Arc::make_mut(&mut copies));
         }
+        let records = self.records();
+        let old = self.old_files(&copies, &records);
+        let mut named = std::mem::take(&mut self.slots);
+        if !old.is_empty() {
+            let mut folders = self.folders.clone();
+            folders.push(self.export.clone());
+            named_in_json(&folders, &mut named);
+        }
         let shown = |p: &Path| {
             let below = p.strip_prefix(&self.export).unwrap_or(p);
-            below.display().to_string()
+            below.display().to_string().replace('\\', "/")
         };
-        let row = |(key, (old, new)): (&String, &(PathBuf, BTreeMap<PathBuf, bool>))| {
-            if self.planned.contains(key) || self.borrowed.contains(key) {
-                return None;
+        let mut hashes = std::mem::take(&mut self.hashes);
+        let mut rows = vec![];
+        for (key, (old, new)) in old {
+            let record = &records[key];
+            let below = old
+                .strip_prefix(&self.folders[record.folder])
+                .unwrap_or(old);
+            let spelled = self.prefixes.iter().map(|p| p.join(below));
+            let mut tails = spelled
+                .chain([old.to_path_buf()])
+                .map(|p| game_tail(&p.to_string_lossy()));
+            if tails.any(|t| named.contains(&t)) {
+                continue;
             }
-            let disk = std::fs::metadata(old).ok().filter(|d| d.is_file())?;
+            let Some(disk) = std::fs::metadata(old).ok().filter(|d| d.is_file()) else {
+                continue;
+            };
+            let stamp = (disk.len(), disk.modified().ok());
+            let sha = match hashes.get(old) {
+                Some((len, date, sha)) if (*len, *date) == stamp => sha.clone(),
+                _ => match observe(old) {
+                    Observation::Present { sha256 } => sha256,
+                    _ => continue,
+                },
+            };
+            hashes.insert(old.to_path_buf(), (stamp.0, stamp.1, sha.clone()));
+            if sha != record.sha256 {
+                continue;
+            }
             let name = |p: &Path| p.file_name().unwrap_or_default().display().to_string();
-            let new = new.keys().map(|n| match n.parent() == old.parent() {
+            let new = new.iter().map(|n| match n.parent() == old.parent() {
                 true => name(n),
                 false => shown(n),
             });
@@ -183,16 +374,15 @@ impl Look {
             }
             now.push(super::out_size::human(disk.len()));
             let shown = shown(old);
-            Some(OldRow {
-                key: key.clone(),
-                path: old.clone(),
+            rows.push(OldRow {
+                key: key.to_string(),
+                path: old.to_path_buf(),
                 button: format!("Show in Explorer: {shown}"),
                 shown,
                 now: now.join(" · "),
-            })
-        };
-        let rows = copies.iter().filter_map(row).collect();
-        (copies, rows)
+            });
+        }
+        (copies, rows, hashes)
     }
 }
 
@@ -205,15 +395,11 @@ impl AppModel {
         }
     }
 
-    /// An export ended, on whichever way: the files it copied from old names join those known.
+    /// An export ended, on whichever way: what it wrote and what it copied join what is known.
     pub(super) fn old_names_exported(&mut self) {
-        let copied = |e: &EngineEvent| {
-            let kind = &e.kind;
-            matches!(kind, EventKind::FileDone { copied_from, .. } if copied_from.is_some())
-        };
-        let nothing = !self.has_old_names() && !self.export.events.iter().any(copied);
-        // The export wrote where it started, not where the project points now.
-        if nothing || self.old_names.place != Place::of(self) {
+        // The export wrote where it started, not where the project points now. `sdc export` shows no list, so it
+        // reads no manifest for one.
+        if self.saves_nothing() || self.old_names.place != Place::of(self) {
             return;
         }
         let mut export = Export::default();
@@ -232,6 +418,12 @@ impl AppModel {
                 _ => {}
             }
         }
+        let written = export.done.iter().map(|(output, _)| Path::new(output));
+        let written = written.chain(export.current.iter().map(PathBuf::as_path));
+        let written: HashSet<String> = written.map(path_key).collect();
+        if !written.is_empty() {
+            self.old_names.exported = Arc::new(written);
+        }
         self.old_names.exports.push(Arc::new(export));
         // They may name what this export wrote again, which the window's plan doesn't know in the Vanilla and CM folders.
         self.old_names.rows.clear();
@@ -239,7 +431,7 @@ impl AppModel {
     }
 
     fn has_old_names(&self) -> bool {
-        !self.old_names.copies.is_empty() || !self.old_names.exports.is_empty()
+        !self.old_names.exported.is_empty() || !self.old_names.exports.is_empty()
     }
 
     /// The next poll looks at the disk again.
@@ -272,9 +464,9 @@ impl AppModel {
         let x = &mut self.old_names;
         match x.look.as_ref().map(Receiver::try_recv) {
             None | Some(Err(TryRecvError::Empty)) => return false,
-            Some(Ok((copies, rows))) => {
+            Some(Ok((copies, rows, hashes))) => {
                 x.exports.clear();
-                (x.copies, x.rows) = (copies, rows);
+                (x.copies, x.rows, x.hashes) = (copies, rows, hashes);
             }
             Some(Err(TryRecvError::Disconnected)) => x.rows.clear(),
         }
@@ -294,9 +486,14 @@ impl AppModel {
             self.old_names.forget(place);
             return true;
         }
+        let views = sets::views(self);
+        let slots = (views.iter())
+            .flat_map(|v| (1..=sets::LAST_SLOT).filter_map(|n| sets::slot_string(&v.settings, n)))
+            .map(game_tail)
+            .collect();
         let borrowed: HashSet<String> = match self.target {
             Target::Cs => HashSet::new(),
-            _ => (sets::views(self).iter())
+            _ => (views.iter())
                 .flat_map(|v| pbr_export::borrowed_copies(self, v))
                 .map(|(_, copy, _)| path_key(&copy))
                 .collect(),
@@ -306,6 +503,18 @@ impl AppModel {
             HashTable::Hair,
             HashTable::CsSkin,
         ];
+        let mut prefixes = vec![PathBuf::new(), self.plan_prefix()];
+        let from = self.root.as_deref().into_iter().flat_map(Path::components);
+        let from: Vec<Component> = from.collect();
+        for (i, c) in from.iter().enumerate() {
+            if c.as_os_str().eq_ignore_ascii_case("textures") {
+                prefixes.push(from[i..].iter().collect());
+            }
+        }
+        prefixes.sort();
+        prefixes.dedup_by_key(|p| path_key(p));
+        let mut folders = vec![place.output.clone()];
+        folders.extend(place.also.iter().filter(|f| **f != place.output).cloned());
         let doc = self.sets_doc.as_ref();
         let recorded = doc.map(|d| d.shared_shas(tables));
         let x = &mut self.old_names;
@@ -320,6 +529,11 @@ impl AppModel {
                 export: place.export,
                 planned: x.planned.clone(),
                 borrowed,
+                exported: x.exported.clone(),
+                folders,
+                prefixes,
+                slots,
+                hashes: x.hashes.clone(),
             };
             let (tx, rx) = channel();
             std::thread::spawn(move || tx.send(look.answer(recorded)));

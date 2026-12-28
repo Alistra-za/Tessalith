@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: an XPMF profile of a project whose folder holds mod folders named textures as `MyMod/textures/...`, which the game has no file at. It now names them from `textures/`, and existing profiles are written anew at the next export.
+- Fixed: the advice for two files on one path named a `rename` that a set with a stored output name doesn't use.
 - Fixed: **Export** in Review could write a file that Review did not list, or write a listed one differently, when a source was added or a preset was edited on disk while Review was open. No DDS, JSON or mesh is written now: Messages name what changed, and Review shows the new list for another press.
 - Fixed: the set preview did not look for meshes and textures again after a mod scan.
 - Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
@@ -144,7 +146,7 @@
 - Fixed: with **Also export as Vanilla** on, **Export set**, **Export n sets** and **Export group** no longer rewrite the landscape (XPMF) profile in the Vanilla folder.
 - Fixed: **Also export** from the GUI put the Vanilla and Complex material files of a PBR set under `textures\pbr\` when its sources are elsewhere, and no vanilla mesh reads them there. They now go to the source's folder under its base name, as `sdc` writes them, and the landscape (XPMF) profile in the Vanilla folder names them there. [Where the files lie](docs/wiki/Set-Shaders.md#what-you-get)
   - A **Rename > Outputs** name or a match you typed holds in all three folders, also for the `_m` files, and the Vanilla and Complex material folders leave out `pbr`: a match of `armor\steel` gives `textures\armor\steel.dds` there.
-  - The next export copies unchanged files from the old place. The old files stay there: the export notes name them, and **Old names** in the **Files** tab lists the ones it copied. Delete them before you pack the folders.
+  - The next export copies unchanged files from the old place. The old files stay there: the export notes name them, and **Old names** in the **Files** tab lists them. Delete them before you pack the folders.
 - Fixed: with **Also export**, a set that isn't PBR lost its packed `_m` in the Vanilla folder without a message when it shared a map of a PBR set.
 - Fixed: **Also export as Complex material** says so when a PBR grass set gets no complex-grass texture because it has no `_n`.
 - Fixed: a map whose role you set by hand, shared to another set, was reported in its own set as a second map its shader doesn't use. It happened when the other set's packing failed because its maps have different shapes.
@@ -251,7 +253,7 @@
 - Selecting a set no longer moves or narrows the **Textures** and **Sets** columns: they change only when you drag or collapse them or resize the window. The set editor fits the room it has instead: file names are cut in the middle, then the file goes under the slot's name, then the dropdowns go to a second line, and an empty slot takes one line. From the smallest window up, nothing in it scrolls sideways. In a small window the bottom panel always leaves it room.
 - Fixed: a **Textures** or **Sets** column dragged narrower than 200 px went back to its default width after a restart.
 - Fixed: in **Advanced TruePBR settings** the **Mesh path contains** and **Rename** boxes were too narrow to read a path in.
-- After an export that copied files to new names, the **Files** tab lists the old files under **Old names**, each with its new name, its size and **Show in Explorer**. Tessalith doesn't move or delete them: another mod or mesh may still use one.
+- After an export, the **Files** tab lists the old files that have a new name or place under **Old names**, each with its new name, its size and **Show in Explorer**: copied ones, and ones encoded again, such as a PBR normal that moved and is now BC5. A file you edited, or one that a slot path or a JSON file of the mod still names, is not listed. Tessalith doesn't move or delete them: another mod or mesh may still use one.
 - Fixed: a click on a button that only a click can press (a red dialog button such as **Discard and reload**, a fix in **Problems** such as **Remove match**, or **Overwrite** and **Keep** under **Not written**) did nothing when Enter or Space was pressed at the same moment. Enter and Space alone still do nothing on these buttons.
 - Fixed: after a mod scan, **Problems** and the set editor could go on showing what the scan before it had found, until the next scan or a restart.
 - A PBR set without a diffuse writes its files into `textures\pbr\`, like every other PBR set, and its PGPatcher entry names them there. The first export copies a file to the new place when it is up to date and its record from the last export matches it. It encodes the others again: changed ones, and those last exported with 3.2.0 or earlier. The old files stay. Meshes you edited by hand to the old paths keep using the old files. To keep such a set where it was, use **Rename > Outputs** with *Whole path*, which works on these sets too. A set with an output name from an older version moves too and keeps the name. **Old names** in the **Files** tab lists the old files it copied from.

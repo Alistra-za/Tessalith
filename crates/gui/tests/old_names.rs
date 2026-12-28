@@ -736,3 +736,141 @@ fn shots() {
             .expect("save png");
     }
 }
+
+const OLD: &str = "textures/old/a_n.dds: now textures/g/a_n.dds";
+
+/// Sets `a` and `u` exported, then `a_n.dds` made as 3.6 left it: at another path, with a record of an older encode. The
+/// next export encodes it at its path again (Note RE copies no such record). The old file is `textures/old/a_n.dds`.
+fn encoded_again(dir: &Path) -> (AppModel, PathBuf) {
+    sources(dir, "a", 40);
+    sources(dir, "u", 90);
+    let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
+    export_and_wait(&mut m);
+    let at = folder(&m);
+    let root = at.parent().unwrap();
+    let old = root.join("old/a_n.dds");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::rename(at.join("a_n.dds"), &old).unwrap();
+    let manifest = root.join("_sdc/manifest.jsonl");
+    let lines = String::from_utf8(read(&manifest)).unwrap();
+    let lines: Vec<String> = lines
+        .lines()
+        .map(|l| {
+            let mut r: serde_json::Value = serde_json::from_str(l).unwrap();
+            if r["output"] == "g/a_n.dds" {
+                r["output"] = "old/a_n.dds".into();
+                r["engine_version"] = "3.6.0".into();
+                r["encode_version"] = "3.6.0".into();
+            }
+            format!("{r}\n")
+        })
+        .collect();
+    std::fs::write(&manifest, lines.concat()).unwrap();
+    assert_eq!(export_and_wait(&mut m).copied, 0, "guard: encoded");
+    assert!(at.join("a_n.dds").is_file(), "guard: written");
+    (m, old)
+}
+
+/// Note SZ. Also the second look after the user removed the file.
+#[test]
+fn a_file_encoded_again_at_another_path_is_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, old) = encoded_again(d.path());
+    let bytes = read(&old);
+    let mut h = open(m);
+    assert_eq!(rows(&h), [OLD]);
+    assert!(read(&old) == bytes, "untouched");
+    look_again(&mut h);
+    assert_eq!(rows(&h), [OLD], "it stays listed");
+    std::fs::remove_file(&old).unwrap();
+    look_again(&mut h);
+    assert!(h.query_by_label_contains("Old names").is_none());
+}
+
+#[test]
+fn an_edited_old_file_is_not_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, old) = encoded_again(d.path());
+    let mut h = open(m);
+    assert_eq!(rows(&h), [OLD], "guard");
+    let mut bytes = read(&old);
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&old, bytes).unwrap();
+    look_again(&mut h);
+    assert!(h.query_by_label_contains("Old names").is_none());
+}
+
+/// A file another set writes by now, and the place of a source that is read but not converted.
+#[test]
+fn an_old_file_the_plan_uses_is_not_listed() {
+    for dds in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (m, old) = encoded_again(d.path());
+        let mut h = open(m);
+        assert_eq!(rows(&h), [OLD], "guard");
+        let at = d.path().join("textures/old");
+        if dds {
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::copy(&old, at.join("a_n.dds")).unwrap();
+        } else {
+            sources(d.path(), "u", 90);
+            colour(&at.join("a.png"), 200);
+            std::fs::copy(d.path().join("textures/g/u_n.png"), at.join("a_n.png")).unwrap();
+        }
+        h.state_mut().0.replan();
+        settle(&mut h);
+        assert!(h.query_by_label_contains("Old names").is_none(), "{dds}");
+    }
+}
+
+/// A slot path typed for another set, and a JSON file of the mod's own.
+#[test]
+fn an_old_file_something_names_is_not_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let (m, _) = encoded_again(d.path());
+    let mut h = open(m);
+    assert_eq!(rows(&h), [OLD], "guard");
+    let json = d.path().join("export/PBRNIFPatcher/mine.json");
+    std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+    std::fs::write(&json, r#"[{"slot2": "Textures\\old\\A_n.dds"}]"#).unwrap();
+    look_again(&mut h);
+    assert!(h.query_by_label_contains("Old names").is_none(), "JSON");
+    std::fs::remove_file(&json).unwrap();
+    look_again(&mut h);
+    assert_eq!(rows(&h), [OLD], "guard");
+    let m = &mut h.state_mut().0;
+    let views = sdc_gui::model::sets::views(m);
+    let id = views.iter().find(|v| v.key.ends_with("g/u")).unwrap();
+    let id = id.id.clone();
+    crate::slot_follow::type_path(m, &id, 3, "textures\\old\\a_n.dds");
+    settle(&mut h);
+    assert!(
+        h.query_by_label_contains("Old names").is_none(),
+        "slot path"
+    );
+}
+
+/// The files of an export folder below the project, moved to where an export without the `textures` part would have put
+/// them: what Note SK5 changed. Their records stand in the manifest there.
+fn old_layout(folder: &Path) {
+    for e in std::fs::read_dir(folder.join("textures")).unwrap() {
+        let e = e.unwrap();
+        std::fs::rename(e.path(), folder.join(e.file_name())).unwrap();
+    }
+}
+
+#[test]
+fn files_of_an_old_layout_are_listed() {
+    let d = tempfile::tempdir().unwrap();
+    sources(d.path(), "a", 40);
+    let export = d.path().join("textures/build");
+    let mut m = opened_as_the_app(d.path().join("textures"), export.clone());
+    export_and_wait(&mut m);
+    old_layout(&export);
+    export_and_wait(&mut m);
+    let mut h = open(m);
+    let want = ["a", "a_n"].map(|f| format!("g/{f}.dds: now textures/g/{f}.dds"));
+    assert_eq!(rows(&h), want);
+    look_again(&mut h);
+    assert_eq!(rows(&h), want);
+}
