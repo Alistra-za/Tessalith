@@ -127,6 +127,9 @@ pub struct Messages {
     /// The toasts hovered at the last `tick`. A resting pointer sends no frames, so the frame it leaves on has the
     /// whole rest as its `dt`; that frame charges these nothing.
     hovered_last: HashSet<u64>,
+    /// The newest toast on screen at the last `tick` (they join in id order). One that joined since is not charged for
+    /// the time before it, which can be a long pause without frames.
+    counted: u64,
     /// Gives the entry its time text; tests replace it.
     pub clock: fn() -> String,
 }
@@ -142,6 +145,7 @@ impl Default for Messages {
             next_id: 0,
             last_tick: None,
             hovered_last: HashSet::new(),
+            counted: 0,
             clock: local_time,
         }
     }
@@ -224,7 +228,8 @@ impl Messages {
         if let Some(last) = self.last_tick {
             let dt = now.saturating_duration_since(last);
             for t in self.shown.iter_mut() {
-                if !hovered.contains(&t.id) && !self.hovered_last.contains(&t.id) {
+                let held = hovered.contains(&t.id) || self.hovered_last.contains(&t.id);
+                if !held && t.id <= self.counted {
                     t.left = t.left.saturating_sub(dt);
                 }
             }
@@ -232,6 +237,7 @@ impl Messages {
         }
         self.hovered_last.clone_from(hovered);
         self.fill();
+        self.counted = self.shown.last().map_or(0, |t| t.id);
         self.last_tick = (!self.shown.is_empty()).then_some(now);
         self.last_tick.is_some()
     }

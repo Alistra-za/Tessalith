@@ -66,6 +66,13 @@ fn a_toast_with_a_button_stays_long_enough_to_answer() {
 
 #[test]
 fn a_toast_that_waited_for_the_first_tick_still_gets_its_full_time() {
+    // Also one raised after a pause beside an older toast: it counts from the frame after it joined.
+    let (mut late, t0) = (store(), Instant::now());
+    late.notify(Severity::Warning, "older");
+    late.tick(t0, &none());
+    late.notify(Severity::Info, "Undid: x");
+    late.tick(secs(t0, 5.0), &none());
+    assert_eq!(late.toasts().len(), 2, "charged for the pause");
     let (mut m, t0) = (store(), Instant::now());
     m.notify(Severity::Info, "a");
     // The first frame comes long after the notice; the time counts from it.
