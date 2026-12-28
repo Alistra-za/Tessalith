@@ -16,7 +16,7 @@ This page is for mod authors making a PBR mod that PGPatcher patches: how to set
 | Material | Specular level ([F0 by material](PBR-Reference.md#setting-f0-on-a-true-pbr-set)), Roughness scale, and Displacement scale while Parallax is on. |
 | Features | Emissive, Parallax, Subsurface, Hair, Multilayer (coat), Glint, Fuzz. |
 | Coat | Coat colour, specular level, roughness, strength, diffuse, normal, parallax and inner UV scale. Shown while Multilayer is on. |
-| Subsurface | **Type** (Standard or Foliage), then colour and opacity. Shown while Subsurface is on. |
+| Subsurface | **Type** (Standard or Foliage), then colour and opacity. Shown while Subsurface is on. <!-- D:TA3 --> |
 | Emissive, Glint, Fuzz settings | Their own values. Shown while the feature is on. |
 | NiAlphaProperty | The `alphaprop_*` keys ([below](#nialphaproperty)). |
 | CS PBR records | Community Shaders' records ([PBR Landscape](PBR-Landscape.md#cs-pbr-records)). |
@@ -64,7 +64,7 @@ Turn Coat, Subsurface, Emissive, Glint or Fuzz off and its values stay. While it
 
 ## Subsurface
 
-Tick **Subsurface** under Features. It starts as Foliage for Tree Anim meshes (or a trees/plants folder with no scan), else Standard, and **Type** in the group changes it: Standard writes `subsurface`, Foliage writes `subsurface_foliage`. Unticked, neither is written. Both types need an `_s`. Export asks first if you pick Foliage for meshes that aren't Tree Anim, or Standard for meshes that are (that check needs a scan).
+Tick **Subsurface** under Features. It starts as Foliage for Tree Anim meshes (or a trees/plants folder with no scan), else Standard, and **Type** in the group changes it: Standard writes `subsurface`, Foliage writes `subsurface_foliage`. Unticked, neither is written. <!-- D:TA2 --> Both types need an `_s`. Export asks first if you pick Foliage for meshes that aren't Tree Anim, or Standard for meshes that are (that check needs a scan).
 
 ## A PBR set with no PBR albedo
 
