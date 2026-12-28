@@ -557,7 +557,7 @@ fn the_unmatched_key_check_builds_nothing_without_keys() {
     assert_eq!(without, 0);
 }
 
-/// Packing's size checks read each recipe source's header once while planning, also when an explicit packed path has every recipe checked before
+/// Packing's size checks read each source's header once while planning a recipe with no pre-packed file, also when an explicit packed path has every recipe checked before
 /// any is planned (DECISIONS AF7).
 #[test]
 fn a_plan_reads_each_recipe_source_header_once() {
