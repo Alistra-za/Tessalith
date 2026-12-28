@@ -2081,3 +2081,26 @@ fn a_deleted_sets_id_stops_no_set() {
     // As in 3.6.0: the opt-out names an id, so the set that takes the id is left out.
     assert_eq!(skipped(&m), [OLD]);
 }
+
+/// The update from 3.6 as it really goes (Note SG): the normal was BC7 at the normal path, and is encoded as BC5 under
+/// `textures\pbr\`. **Old names** offers the file left behind.
+#[test]
+fn the_old_bc7_normal_is_listed_after_the_update() {
+    use engine::dds::DdsPixelFormat as F;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = gate(d.path(), "");
+    export_at_the_old_place(&mut m);
+    let format = |p: &Path| {
+        engine::dds::read_dds(&std::fs::read(p).unwrap())
+            .unwrap()
+            .format
+    };
+    let old = m.export_root().join(OLD[0]);
+    let before = std::fs::read(&old).unwrap();
+    assert_eq!(format(&old), F::Bc7 { srgb: false }, "premise");
+    export(&mut m);
+    assert_eq!(format(&m.export_root().join(NEW[0])), F::Bc5, "premise");
+    let shown: Vec<&str> = m.old_names.rows.iter().map(|r| r.shown.as_str()).collect();
+    assert!(shown.contains(&OLD[0]), "{shown:?}");
+    assert!(std::fs::read(&old).unwrap() == before, "untouched");
+}
