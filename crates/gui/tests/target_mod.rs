@@ -1,3 +1,15 @@
+#[allow(
+    clippy::allow_attributes_without_reason,
+    reason = "the NIF team's test helper; its own allows are theirs, and their crates do not opt in to the workspace lints"
+)]
+#[path = "../../esp/tests/common/mod.rs"]
+mod b;
+#[allow(
+    clippy::allow_attributes_without_reason,
+    reason = "the NIF team's test helper; its own allows are theirs, and their crates do not opt in to the workspace lints"
+)]
+#[path = "../../modscan/tests/common/mod.rs"]
+mod scan_fixture;
 use crate::support;
 use engine::config::{GreenConvention, Subtype, Target};
 use image::{ImageBuffer, Rgb};
@@ -2321,4 +2333,114 @@ fn a_pbr_normal_mapped_outside_textures_pbr_keeps_bc7() {
     m.replan();
     idle(&mut m);
     assert_eq!(format(&m), Format::Bc7, "a scan is running");
+}
+
+/// Scans the MO2 instance at `root` into `root/scan.db`, cancelled once the plugin pass begins: the NIF lists are
+/// whole, the record winners empty.
+pub(crate) fn cancelled_plugin_scan(root: &Path) -> PathBuf {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let r = run_scan(root, &cancel, &|p| {
+        if p.phase == "plugins" {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n == modscan::scan::PLUGINS_CANCELLED),
+        "premise: {:?}",
+        r.notes
+    );
+    root.join("scan.db")
+}
+
+fn run_scan(
+    root: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &dyn Fn(modscan::scan::Progress),
+) -> modscan::scan::Report {
+    let mut st = modscan::store::Store::open(&root.join("scan.db")).unwrap();
+    let inst = modscan::mo2::Instance::load(root, None).unwrap();
+    let src = modscan::scan::Source::Mo2(inst);
+    modscan::scan::run(&src, &mut st, cancel, progress, &|| vec![]).unwrap()
+}
+
+/// The rock set with a texture-set block, its scan facts read from the store at `db` as a window opened now reads them.
+fn rock_on(dir: &Path, db: &Path) -> AppModel {
+    let mut m = support::pbr_opened_plain(dir);
+    m.scan_db = Some(db.to_path_buf());
+    m.poll();
+    m.add_cs_block(ROCK, Kind::Txst);
+    m.apply_cs_template(ROCK, Kind::Txst, "LandscapeMountainSlab")
+        .unwrap();
+    m.set_cs_edids(ROCK, Kind::Txst, &["LandscapeRock01".into()]);
+    idle(&mut m);
+    m
+}
+
+/// Whether Problems and the set's card say no texture set uses the diffuse; the two must agree.
+fn says_no_texture_set(mut m: AppModel, case: &str) -> bool {
+    use sdc_gui::model::cs_pbr::NO_TXST_USES;
+    let listed = problems(&m).iter().any(|p| p.text == NO_TXST_USES);
+    let key = view_of(&m, ROCK).key;
+    m.select_set(&key);
+    let mut h = tall(m);
+    h.run();
+    // The section stays open from one window to the next.
+    if h.query_by_label("EDIDs (the file names, exact case):")
+        .is_none()
+    {
+        h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+        h.run();
+    }
+    let card = h.query_by_label(NO_TXST_USES).is_some();
+    if card != listed {
+        eprintln!("DBG {:#?}", h.root());
+    }
+    assert_eq!(card, listed, "card and Problems: {case}");
+    listed
+}
+
+#[test]
+fn a_scan_cancelled_while_it_reads_the_plugins_claims_no_missing_record() {
+    let inst = scan_fixture::instance_fixture("+A\n");
+    scan_fixture::put(
+        inst.path(),
+        "Game/Data/Skyrim.esm",
+        &b::plugin(esp::FLAG_ESM, &[], &[]),
+    );
+    scan_fixture::put(inst.path(), "profiles/Default/plugins.txt", b"");
+    let db = cancelled_plugin_scan(inst.path());
+
+    let d = tempfile::tempdir().unwrap();
+    assert!(!says_no_texture_set(rock_on(d.path(), &db), "cancelled"));
+
+    // A finished plugin pass and a Folder scan, which has no load order, say what they said.
+    let off = std::sync::atomic::AtomicBool::new(false);
+    run_scan(inst.path(), &off, &|_| {});
+    let d = tempfile::tempdir().unwrap();
+    assert!(says_no_texture_set(rock_on(d.path(), &db), "finished"));
+    modscan::scan::run(
+        &modscan::scan::Source::Folder(inst.path().join("mods/A")),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &off,
+        &|_| {},
+        &|| vec![],
+    )
+    .unwrap();
+    let d = tempfile::tempdir().unwrap();
+    assert!(says_no_texture_set(rock_on(d.path(), &db), "folder"));
+}
+
+#[test]
+fn the_mapping_dialog_of_a_cancelled_plugin_pass_does_not_say_the_mod_is_absent() {
+    let inst = scan_fixture::instance_fixture("+A\n");
+    let db = cancelled_plugin_scan(inst.path());
+
+    // The mapping dialog's line about the target mod.
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, id) = with_target(d.path(), vec![]);
+    m.set_known(sdc_gui::model::known_paths::read(&db).unwrap());
+    let h = open_dialog(m, &id, 1280.0);
+    assert!(h.query_by_label(RECORDS_NOT_IN_SCAN).is_none());
 }

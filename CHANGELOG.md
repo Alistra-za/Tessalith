@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
+- After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, or that the target mod isn't in the scan. Scan again to get the records.
 
 ## 3.7.0
 

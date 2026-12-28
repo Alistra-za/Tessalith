@@ -1660,7 +1660,11 @@ fn open_button(ui: &mut egui::Ui, m: &MeshesModel, path: &str, open: &mut Option
 /// (Note GJ7: no inert filtering). Information only.
 fn plugin_overrides(ui: &mut egui::Ui, m: &MeshesModel) {
     let shown = &m.plugin_uses;
-    egui::CollapsingHeader::new(format!("Plugin overrides ({})", shown.len()))
+    let title = match m.plugins_unread {
+        false => format!("Plugin overrides ({})", shown.len()),
+        true => "Plugin overrides".to_string(),
+    };
+    egui::CollapsingHeader::new(title)
         .id_salt("meshes-plugin-overrides")
         .show(ui, |ui| {
             egui::ScrollArea::vertical()
@@ -1668,7 +1672,10 @@ fn plugin_overrides(ui: &mut egui::Ui, m: &MeshesModel) {
                 .max_height(240.0)
                 .show(ui, |ui| {
                     if shown.is_empty() {
-                        ui.label("No plugin record of the latest scan uses this mesh.");
+                        ui.label(match m.plugins_unread {
+                            false => "No plugin record of the latest scan uses this mesh.",
+                            true => crate::model::known_paths::PLUGINS_UNREAD,
+                        });
                     }
                     for (i, u) in shown.iter().take(MAX_LISTED).enumerate() {
                         ui.label(format!(

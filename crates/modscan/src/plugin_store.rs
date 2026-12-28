@@ -1,6 +1,6 @@
 //! Plugin tables of the scan store (esp scanner spec §2.3): the per-plugin cache rows and the load-order resolution.
 use crate::plugins::{clamp_local, is_light};
-use crate::store::{intern_path, tex_query, Store, TexKey};
+use crate::store::{intern_path, tex_query, Store, TexKey, KIND_DATA};
 use crate::ScanError;
 use esp::PluginFacts;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -284,6 +284,18 @@ impl Store {
         tx.execute_batch("UPDATE plugin SET lo_index = NULL; DELETE FROM rec_winner;")?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// A game was scanned but its plugin pass did not finish (cancelled, failed, or PGPatcher ran): the record
+    /// winners are empty for that reason, not because no record exists. False after a Folder scan, which has no
+    /// load order.
+    pub fn plugins_unread(&self) -> Result<bool, ScanError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM origin WHERE kind = ?1 AND enabled = 1)
+               AND NOT EXISTS(SELECT 1 FROM plugin WHERE lo_index IS NOT NULL)",
+            [KIND_DATA],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn plugin_record_count(&self) -> Result<usize, ScanError> {
