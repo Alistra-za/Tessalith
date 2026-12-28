@@ -7867,7 +7867,8 @@ impl AppModel {
                 // Note NP1: nothing is restored here. What is recorded beside it is still looked up (Note SY2). No warning: the banner names a waiting file. No hold is recorded
                 // here: it must come from the discovery that draws the banner, or a later crash's file at the same
                 // name would not move it (Note NP2).
-                half.seen = discover(&half.path, None, &[]).seen;
+                let there = discover(&half.path, None, &[]);
+                (half.seen, half.missed) = (there.seen, there.unread);
                 continue;
             }
             let path = half.path.clone();

@@ -612,3 +612,30 @@ fn an_index_released_before_the_cleanup_keeps_its_recoveries() {
     drop((m, hook));
     assert_eq!(texts(&open(&root)), [TOML_EDIT, SETS_EDIT]);
 }
+
+/// The same for a recovery beside a read-only file that another program holds: its partner stays.
+#[cfg(windows)]
+#[test]
+fn a_locked_recovery_beside_a_read_only_file_keeps_its_partner() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    let commented = format!("# a comment\n{SETS}");
+    crash_both(&toml, TOML_EDIT, &sets, &commented);
+    std::fs::write(&toml, "target = = broken\n").unwrap();
+    set_age(&toml, 86_400);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(crash_log::recovery_path(&toml))
+        .unwrap();
+    let mut m = open(&root);
+    drop(held);
+    assert_eq!(holding(&root, &commented), 1, "{}", warned(&m));
+    m.reload_documents();
+    idle(&mut m);
+    std::fs::write(&toml, TOML).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(texts(&m), [TOML_EDIT, SETS], "{}", warned(&m));
+}
