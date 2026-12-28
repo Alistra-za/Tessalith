@@ -229,6 +229,13 @@ fn was_packed(recorded: Option<&str>) -> bool {
     recorded == Some(&sha256_hex(sidecar_text(&HairState::Packed).as_bytes()))
 }
 
+/// Note SX2: whether the JSON at `json` says its normal holds the flow. Read for a note only (PP10).
+fn says_packed(json: &Path) -> bool {
+    let text = std::fs::read(json).ok();
+    let doc = text.and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok());
+    doc.is_some_and(|d| d["normal_flow"] == true)
+}
+
 /// Whether `p` is a path under `root` without `..`.
 fn below(root: &Path, p: &Path) -> bool {
     p.strip_prefix(root)
@@ -289,6 +296,8 @@ pub struct PendingHair {
     partial: bool,
     /// The JSON files Review lists; an export has none.
     listed: Vec<PathBuf>,
+    /// The normals the manifest had as packed when the export began (`stale_flag`).
+    packed_before: Vec<PathBuf>,
 }
 
 /// A recorded JSON whose name differs from its writer's output only in the fold takes the writer's spelling, which the
@@ -307,6 +316,42 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
         }
     }
     r
+}
+
+/// [`prepare`] for a run that writes: it notes what the manifest says before the run changes it.
+pub(super) fn prepare_export(m: &AppModel) -> Option<PendingHair> {
+    let mut p = prepare(m, true);
+    // Without a row to look at (vanilla), a packed normal of an earlier export still counts.
+    let root = m.output_root();
+    let manifest_root = m.planned_root(&root)?;
+    let before: Vec<PathBuf> = Manifest::at(&manifest_root)
+        .read()
+        .unwrap_or_default()
+        .values()
+        .filter(|e| e.subtype() == Some(Subtype::HairNormalFlow))
+        .map(|e| {
+            manifest_root
+                .join(&e.output)
+                .components()
+                .collect::<PathBuf>()
+        })
+        .filter(|n| below(&root, n))
+        .collect();
+    if p.is_none() && !before.is_empty() {
+        p = m.sets_doc.as_ref().map(|_| PendingHair {
+            root: root.clone(),
+            manifest_root,
+            rows: vec![],
+            left_out: Alike::default(),
+            partial: !m.reports_orphans(),
+            listed: vec![],
+            packed_before: vec![],
+        });
+    }
+    if let Some(p) = &mut p {
+        p.packed_before = before;
+    }
+    p
 }
 
 /// `None` when the export can neither write nor meet a hair normal's JSON, and for Review (`for_export` false), which asks
@@ -360,6 +405,7 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         left_out,
         partial,
         listed: vec![],
+        packed_before: vec![],
         root,
     };
     if !for_export {
@@ -744,6 +790,22 @@ impl super::json_finish::Guarded for PendingHair {
             let set = r.set.as_deref();
             let file = guarded_write(&r.json, &text, kind, set, approved, &mut out, fin);
             fin.add(file, done);
+        }
+        // After the writes: a JSON just written has its record. Told once, since the next export finds no packed normal
+        // in the manifest.
+        for normal in &self.packed_before {
+            let json = normal.with_extension("json");
+            let ordinary = matches!(
+                on_disk(normal),
+                Ok(Some(st)) if st != Subtype::HairNormalFlow && slot_kind(st) == Some(SlotKind::Normal)
+            );
+            if ordinary && record_for(&out, &json).is_none() && says_packed(&json) {
+                fin.notes.push(format!(
+                    "{}: it says normal_flow, but {} no longer holds the flow. Tessalith has no record of writing it, so it is left as it is",
+                    json.display(),
+                    normal.display()
+                ));
+            }
         }
         let written = done.len() - before;
         if written > 0 {

@@ -5229,7 +5229,7 @@ impl AppModel {
         self.pending_cm = cm_json::prepare_for(self, true);
         self.pending_xpmf = xpmf_json::prepare_for(self, true);
         self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
-        self.pending_hair = hair_json::prepare(self, true);
+        self.pending_hair = hair_json::prepare_export(self);
         req.folder_guard = command::check::folder_guard(self, || self.files_after_run());
         let mut omissions = json_finish::left_out(self);
         let refused = [

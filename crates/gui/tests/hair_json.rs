@@ -1834,3 +1834,41 @@ fn moved(m: AppModel, dir: &Path) -> AppModel {
     assert_eq!(m.target, Target::Cs);
     m
 }
+
+const STALE: &str = "it says normal_flow";
+
+/// D137: a JSON without a record that says `true` beside a normal this export made ordinary is told once, never written.
+/// The record is lost with a moved export folder, or was never stored.
+#[test]
+fn a_stale_flag_without_a_record_is_told_once() {
+    for (folder_moved, text, told) in [
+        (true, PACKED, true),
+        (true, CLEARED, false),
+        (false, PACKED, true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        if folder_moved {
+            m = moved(m, d.path());
+        } else {
+            let doc = m.sets_doc.as_mut().unwrap();
+            let none = Default::default();
+            doc.record_table(HashTable::Hair, &none, &Default::default())
+                .unwrap();
+            assert!(doc.hair_shas().is_empty(), "guard");
+        }
+        std::fs::write(out(&m, n).with_extension("json"), text).unwrap();
+        remove_x(&mut m, &root.join("wigs"), &["x_flow.png"]);
+        export(&mut m);
+        check(&m, n, false, Some(text));
+        assert_eq!(notes(&m).contains(STALE), told, "{}", notes(&m));
+        assert!(m.export.files.is_empty(), "{:?}", m.export.files);
+        assert!(m.export.not_written.is_empty(), "{}", notes(&m));
+        export(&mut m);
+        assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+    }
+}
