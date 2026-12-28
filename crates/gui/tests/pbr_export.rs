@@ -1653,3 +1653,36 @@ fn no_orphan_note_when_the_export_writes_no_json() {
         m.export.notes
     );
 }
+
+/// A borrowed copy replaces the file the export itself wrote at that name before (the DDS manifest has its hash).
+#[test]
+fn a_borrowed_copy_replaces_the_sets_own_earlier_file() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let g = d.path().join("textures/g");
+    for (set, tint) in [("a", 40), ("u", 90)] {
+        colour(&g.join(format!("{set}.png")), tint);
+        colour(&g.join(format!("{set}_n.png")), tint + 100);
+    }
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    m.set_target(engine::config::Target::Vanilla);
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    let out =
+        |m: &sdc_gui::model::AppModel, name: &str| m.output_root().join("textures/g").join(name);
+    let own = std::fs::read(out(&m, "a_n.dds")).expect("premise: exported");
+    let at = "g/a".to_string();
+    match m.drop_choice("g/u_n.png", &at, DropChoice::Share) {
+        DropOutcome::AskReplace { kind, existing } => m
+            .drop_replace("g/u_n.png", &at, DropChoice::Share, kind, &existing)
+            .unwrap(),
+        other => panic!("{other:?}"),
+    }
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    let copy = std::fs::read(out(&m, "a_n.dds")).unwrap();
+    assert!(copy != own, "{:?}", m.export.notes);
+    assert!(copy == std::fs::read(out(&m, "u_n.dds")).unwrap());
+}

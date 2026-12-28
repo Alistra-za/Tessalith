@@ -882,8 +882,9 @@ impl AppModel {
         let mut run_copy_destination = false;
         if let Some(p) = &prep.pgp {
             // `finish_json`: `copy_files` first, against the copy record, normalized as there (FS-C60).
+            let dsts = p.copies.iter().map(|(_, dst, ..)| dst.as_path());
             let old = doc
-                .map(|d| normalized_records(&d.copy_shas()))
+                .map(|d| self.copy_records(normalized_records(&d.copy_shas()), dsts))
                 .unwrap_or_default();
             let mut shas = old.clone();
             // FS-C63: the copies decided before the run that `copy_files` writes or adopts (its `done`).

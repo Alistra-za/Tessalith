@@ -5608,6 +5608,37 @@ impl AppModel {
         engine::sources::Sources::new(dds.map(|i| (i.input.as_path(), i.job.is_some())))
     }
 
+    /// The hashes a borrowed copy at `dsts` may replace: the copy record's in `shas`, and the DDS manifest's where the
+    /// file is the very one the export wrote there as the set's own (LY1).
+    pub(super) fn copy_records<'a>(
+        &self,
+        mut shas: BTreeMap<String, String>,
+        dsts: impl Iterator<Item = &'a Path>,
+    ) -> BTreeMap<String, String> {
+        let root = self.sets_root();
+        let written = std::cell::OnceCell::new();
+        for dst in dsts {
+            let Some(sha) = history::sha256_of(dst) else {
+                continue;
+            };
+            if history::record_for(&shas, dst) == Some(sha.as_str()) {
+                continue;
+            }
+            // shortcut: Review comes here again until the export records the copy; keep the manifest by stamp if a
+            // large project's Review gets slow.
+            let written = written.get_or_init(|| {
+                engine::manifest::Manifest::at(&root)
+                    .read()
+                    .unwrap_or_default()
+            });
+            let ours = engine::manifest::written_subtype(written, &root, dst);
+            if ours.is_ok_and(|s| s.is_some()) {
+                history::put_record(&mut shas, dst, sha);
+            }
+        }
+        shas
+    }
+
     /// The vanilla borrowed-slot copies, and their hash records (Note BV3).
     fn copy_files(&mut self, p: &pbr_export::PendingJson) {
         if p.copies.is_empty() {
@@ -5637,7 +5668,8 @@ impl AppModel {
         };
         // FS-C60: the table is normalized before the copies change it, as the guarded finishers' (`normalized_records`),
         // so a legacy key the run left alone is no change and never puts back a hash another instance removed.
-        let old = history::normalized_records(&d.copy_shas());
+        let dsts = p.copies.iter().map(|(_, dst, ..)| dst.as_path());
+        let old = self.copy_records(history::normalized_records(&d.copy_shas()), dsts);
         let mut shas = old.clone();
         let done = pbr_export::copy_files(
             p,

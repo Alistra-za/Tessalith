@@ -135,8 +135,10 @@ fn json(
             let files = vec![(None, p.path)];
             look.files(FileKind::PgPatcher, &d.pgp_json_shas(), files)?;
         }
+        let dsts = p.copies.iter().map(|(_, to, ..)| to.as_path());
+        let recorded = m.copy_records(d.copy_shas(), dsts);
         let copies = p.copies.into_iter().map(|(_, to, _, set)| (Some(set), to));
-        look.files(FileKind::Copy, &d.copy_shas(), copies.collect())?;
+        look.files(FileKind::Copy, &recorded, copies.collect())?;
     }
     look.go_on()?;
     if let Some(p) = cs_pbr_export::prepare_for(m, true) {
