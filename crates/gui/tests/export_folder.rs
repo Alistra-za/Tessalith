@@ -959,6 +959,20 @@ fn open_export_folder_opens_only_a_folder_that_is_still_there() {
     );
 }
 
+/// Note ST1: the button was drawn enabled; an answer that arrives before the click is handled still gets a word.
+#[test]
+fn a_click_refused_by_a_newer_answer_says_why() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fresh(d.path());
+    m.set_export_folder(d.path().join("gone"));
+    idle(&mut m);
+    let ctx = eframe::egui::Context::default();
+    m.export_folder_state(&ctx);
+    m.folder_looks.borrow_mut().settle();
+    let why = m.open_export_folder(&ctx).unwrap_err();
+    assert!(m.messages.entries().any(|e| e.text == why), "{why}");
+}
+
 /// Note ST1: a second click while the first one's look is out starts none.
 #[test]
 fn a_second_click_on_open_export_folder_waits_for_the_first() {
