@@ -5687,6 +5687,12 @@ fn a_normal_a_coat_slot_takes_keeps_bc7() {
     assert_eq!(format(&m, B), Format::Bc5, "multilayer off");
     m.undo();
     settle(&mut m);
+    // Slot 7 that fuzz uses is no coat normal.
+    m.set_json_value(E, "fuzz_on", Some(json!(true)));
+    settle(&mut m);
+    assert_eq!(format(&m, B), Format::Bc5, "fuzz takes slot 7");
+    m.undo();
+    settle(&mut m);
     m.undo();
     settle(&mut m);
     assert_eq!(format(&m, B), Format::Bc5, "undone");

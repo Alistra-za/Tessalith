@@ -4306,7 +4306,11 @@ fn a_fill_target_the_vanilla_phase_skips_is_named() {
 /// A second export writes nothing and lists no file of its own as a leftover.
 #[test]
 fn a_second_export_lists_no_file_of_its_own() {
-    let (_d, m, loc) = project(steel);
+    // `cup` is copied between folders, `steel` derived.
+    let (_d, m, loc) = project(|m| {
+        steel(m);
+        cup(m);
+    });
     also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
     let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
     let own = |n: &&String| n.contains(engine::also::NOT_WRITTEN);
