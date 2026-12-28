@@ -4939,4 +4939,4 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 
 - **SW1 A chosen BC5 or RG8 blocks where the default stays BC7 for an XPMF profile or a coat slot** (`FMT-BC5-NORMAL`, lowered by `--allow`; owner's rule for BC5 normals). The pickers stay open, unlike beside a borrower (NP3).
 - **SW2 Also derives no set that lost a map its derivation reads or keeps to `IN-DUPLICATE`,** as none with a failed map: a default value would stand in the map's place. An emissive, coat, subsurface or fuzz map is none of these (coordinator, 2026-12-27).
-- **SW3 An export scope decides the readers of a normal the run writes (SG5);** one outside the run keeps the whole project's answer. A scope change plans again only when that list differs, and an export clicked then waits for the plan (coordinator, 2026-12-27).
+- **SW3 The export scope and the excluded groups decide the readers of a normal the run writes (SG5);** one outside the run keeps the answer of a run of every set. A change of either plans again only when that list differs, and an export clicked then waits for the plan (coordinator, 2026-12-27).
