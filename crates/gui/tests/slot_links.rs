@@ -5681,13 +5681,19 @@ fn a_normal_a_coat_slot_takes_keeps_bc7() {
         .unwrap();
     settle(&mut m);
     assert_eq!(format(&m, B), Format::Bc7, "linked");
+    // A coat the entry does not switch on reads nothing.
+    m.set_json_value(E, "multilayer", Some(json!(false)));
+    settle(&mut m);
+    assert_eq!(format(&m, B), Format::Bc5, "multilayer off");
+    m.undo();
+    settle(&mut m);
     m.undo();
     settle(&mut m);
     assert_eq!(format(&m, B), Format::Bc5, "undone");
 }
 
 /// Note SG (review C2): a lender outside the run keeps the DDS an earlier export wrote. While that is still BC5 and a
-/// coat slot would read it, the entry waits and names the set to export; a BC5 the user chose does not wait.
+/// coat slot would read it, chosen or not, the entry waits and names the set to export.
 #[test]
 fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
     use engine::config::{ColorTag, Format};
@@ -5727,11 +5733,7 @@ fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
         settle(&mut m);
         let doc = fresh_document(&mut m, "excluded");
         assert_eq!(format(&m), DdsPixelFormat::Bc5, "not in the run");
-        if chosen {
-            assert_eq!(coat(&doc), Some(json!(link)), "a chosen BC5");
-            continue;
-        }
-        assert_eq!(coat(&doc), None, "{doc}");
+        assert_eq!(coat(&doc), None, "chosen {chosen}: {doc}");
         held(&m);
         // The one set, by name: the excluded lender is not brought in.
         m.set_json_name("one");
@@ -5743,9 +5745,39 @@ fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
         }
         settle(&mut m);
         held(&m);
+        if chosen {
+            continue;
+        }
         m.set_group_excluded("Lender", false).unwrap();
         let doc = fresh_document(&mut m, "lender");
         assert_eq!(coat(&doc), Some(json!(link)));
         assert_eq!(format(&m), DdsPixelFormat::Bc7 { srgb: false });
     }
+}
+
+/// Note SG: an edited PGPatcher JSON is kept, so the coat normal it names keeps its blue after the link is gone.
+#[test]
+fn a_coat_entry_in_a_kept_json_keeps_its_normal_bc7() {
+    use engine::config::Format;
+    let format = |m: &AppModel| {
+        let key = format!("{B}_n.png");
+        m.item(&key).unwrap().job.as_ref().unwrap().profile.format
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    m.set_slot_command(E, 7, SlotCommand::Path(r"textures\pbr\b\cape_n.dds".into()))
+        .unwrap();
+    settle(&mut m);
+    fresh_document(&mut m, "kept");
+    let path = pgp_json_path(&m);
+    let mut text = std::fs::read(&path).unwrap();
+    text.push(b'\n');
+    std::fs::write(&path, &text).unwrap();
+    m.set_slot_command(E, 7, SlotCommand::RemoveSlotKey)
+        .unwrap();
+    settle(&mut m);
+    export_through(&mut m);
+    settle(&mut m);
+    assert_eq!(std::fs::read(&path).unwrap(), text, "premise: kept");
+    assert_eq!(format(&m), Format::Bc7);
 }

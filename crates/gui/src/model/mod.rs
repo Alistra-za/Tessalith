@@ -1749,6 +1749,8 @@ pub struct AppModel {
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
     /// Note SG: the recorded XPMF profiles on disk (`refresh_left_profiles`).
     left_profiles: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
+    /// The same for the recorded PGPatcher JSONs.
+    left_jsons: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
     /// Note PP: the hair JSON files the running export writes or corrects afterwards.
@@ -2165,6 +2167,7 @@ impl AppModel {
             pending_cm: None,
             pending_xpmf: None,
             left_profiles: Default::default(),
+            left_jsons: Default::default(),
             pending_cs_skin: None,
             pending_hair: None,
             nif_rows: vec![],
@@ -4663,10 +4666,10 @@ impl AppModel {
         if self.refuse_failed_export_plan() {
             return;
         }
-        // Note SG: a profile deleted since the last look plans again, and this export waits for that plan.
-        if self.refresh_left_profiles() {
-            self.replan_if_unsettled();
-        }
+        // Note SG: a profile deleted since the last look, or a scope dropped by this click, plans again, and this export
+        // waits for that plan.
+        self.refresh_left_profiles();
+        self.replan_if_readers_changed();
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
         if self.full_plan_pending() {
@@ -4783,6 +4786,17 @@ impl AppModel {
         if !self.batch && self.inputs_unsettled() {
             self.replan();
         }
+    }
+
+    /// Note SG: an export scope moves the readers of a normal; plan again only when they differ.
+    pub(super) fn replan_if_readers_changed(&mut self) -> bool {
+        let last = self.last_inputs.as_ref();
+        let changed = !self.batch
+            && last.is_some_and(|l| l.blue_read_normals != txst_map::blue_read_normals(self));
+        if changed {
+            self.replan();
+        }
+        changed
     }
 
     /// Ruling 3b-F21: why a From another set pick may not store a member's path now, or `None`. It waits on what Export

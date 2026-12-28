@@ -15,7 +15,7 @@ use crate::pgp::prefix::{
 };
 use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
 use crate::pgp::validate::validate;
-use crate::pgp::writer::{document, to_text, EntryInput};
+use crate::pgp::writer::{document, live, to_text, EntryInput};
 use crate::project::toml_text;
 use crate::sets_doc::{intended_line, SetEntry};
 use engine::config::{Subtype, Target};
@@ -918,7 +918,7 @@ pub struct JsonDependency {
     pub refused: bool,
     /// The set names it with this `slotN` of its own, not by a borrow.
     pub command: Option<u8>,
-    /// Note SG: the set of a normal a coat slot reads here, when the plan stores all three of its channels.
+    /// Note SG: the set of a `pbr_normal` that an active coat slot reads here.
     pub needs_blue: Option<String>,
 }
 
@@ -936,11 +936,69 @@ pub(super) fn holds_two_channels(path: &Path) -> bool {
     read().is_some_and(|d| matches!(d.format, F::Bc5 | F::Rg8))
 }
 
-/// The id of the set of `job` when it is a `pbr_normal` the plan stores with its blue (Note SG).
-pub(super) fn stores_blue(m: &AppModel, job: &engine::policy::ResolvedJob) -> Option<String> {
-    let normal = job.profile.subtype == Subtype::PbrNormal
-        && !engine::config::stores_two_channels(job.profile.format);
+/// The id of the set of `job` when it is a `pbr_normal` (Note SG).
+pub(super) fn normal_set(m: &AppModel, job: &engine::policy::ResolvedJob) -> Option<String> {
+    let normal = job.profile.subtype == Subtype::PbrNormal;
     normal.then(|| engine::sets::set_id(&m.sets_root(), &job.set_key))
+}
+
+/// Whether the entry with settings `s` reads slot 7 as a coat normal, with its stored blue.
+fn coat_flags(s: &Settings) -> bool {
+    live(s, Feature::Multilayer) && s.get("coat_normal") == Some(&Value::Bool(true))
+}
+
+/// [`coat_flags`] of set `v`'s entry, the keys its members switch on included.
+pub(super) fn coat_read(m: &AppModel, v: &SetView) -> bool {
+    coat_flags(&crate::model::auto_flags::resolved_for(
+        v.json,
+        feature_slots(v),
+        &v.settings,
+        &crate::model::auto_flags::hint(m, v),
+    ))
+}
+
+fn pgp_json_path(m: &AppModel, root: &Path) -> PathBuf {
+    root.join("PBRNIFPatcher")
+        .join(format!("{}.json", json_name(m)))
+}
+
+/// The coat normals of the recorded PGPatcher JSONs on disk that an export of `scope` leaves: edited since, under an
+/// earlier name, or no set in the run has an entry to write.
+pub(super) fn kept_coat_normals(
+    m: &AppModel,
+    views: &[SetView],
+    scope: Option<&super::export_scope::ExportScope>,
+) -> Vec<String> {
+    let rewritten = (views.iter()).any(|v| m.in_run_of(&m.run_key(v), scope) && writes_entry(m, v));
+    let [root, _] = super::sets::output_roots(m);
+    let written = super::history::record_key(&pgp_json_path(m, &root));
+    let left = (m.left_jsons.iter()).filter(|(path, p)| {
+        !(rewritten && !p.edited && path.to_string_lossy().eq_ignore_ascii_case(&written))
+    });
+    left.flat_map(|(_, p)| p.normals.iter().cloned()).collect()
+}
+
+/// The coat normals the PGPatcher JSON at `path` names; `None` when it can't be read.
+pub(super) fn read_coat_normals(path: &Path) -> Option<Vec<String>> {
+    let mut out = vec![];
+    coat_paths(
+        &serde_json::from_slice(&std::fs::read(path).ok()?).ok()?,
+        &mut out,
+    );
+    Some(out)
+}
+
+fn coat_paths(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            if o.get("coat_normal") == Some(&Value::Bool(true)) {
+                out.extend(o.get("slot7").and_then(Value::as_str).map(str::to_string));
+            }
+            o.values().for_each(|v| coat_paths(v, out));
+        }
+        Value::Array(a) => a.iter().for_each(|v| coat_paths(v, out)),
+        _ => {}
+    }
 }
 
 fn dependency(
@@ -994,11 +1052,11 @@ fn dependency(
         broken: None,
         refused: engine::pack::plan::refused_name(job).is_some(),
         command: number.filter(|_| matches!(f, JsonFile::Linked(..))),
-        needs_blue: matches!(
+        needs_blue: (matches!(
             f,
             JsonFile::Fill(SlotKind::Coat, _) | JsonFile::Linked(7, _)
-        )
-        .then(|| stores_blue(m, job))
+        ) && coat_flags(&entry.settings))
+        .then(|| normal_set(m, job))
         .flatten(),
     })
 }
@@ -1264,9 +1322,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
     }
     let [root, _] = roots;
     Some(PendingJson {
-        path: root
-            .join("PBRNIFPatcher")
-            .join(format!("{}.json", json_name(m))),
+        path: pgp_json_path(m, &root),
         entries,
         copies: vec![],
         root,
