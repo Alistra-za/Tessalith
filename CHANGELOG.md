@@ -11,55 +11,59 @@
 ### Engine
 
 - **After you update.** The first open of a project analyses every source once more.
-  - A plain export writes again: PBR and Advanced Skin normals that move to BC5, XPMF profiles with mod folders in them, and the files named as written again below.
-  - Roughness, gloss, menu and sky art and RDO outputs of 3.6 are kept until you ask with `--ev` (the commands are below), or use **Re-encode every output**.
-  - Some files get a new name or place, and the old ones stay: PBR sets lie under `textures\pbr\` unless **Rename > Outputs** gives a *Whole path*; see also the packed, several-mods, **Also export** and `textures` folder entries below. **Old names** in the **Files** tab lists those it can tell; delete them before you pack.
+  - A plain export writes again: PBR and Advanced Skin normals that move to BC5, and the files named as written again below.
+  - Roughness, gloss, menu and sky art and RDO outputs of 3.6 are kept at their paths until you ask for them.
+  - For a project saved in the GUI, use **Re-encode every output**, or run `sdc export <project> --ev` (with `-o <folder>` if no export folder is saved; with **Also export**, the folder the three folders go in).
+  - If you made the files with `sdc convert`, repeat your own command and, for this one run, give it `--on-existing if-changed --ev` in place of its `--on-existing`, `--ev` (or `--encoder-version`) and `--property` options.
+  - Some files get a new name or place, and the old ones stay: see the PBR, packed, several-mods, **Also export** and `textures` folder entries below. Before you pack, check **Old names** in the **Files** tab and the old folders, and delete only what you're sure no mesh, plugin or other mod uses: the list can miss files.
   - Check by hand: a colour typed as 0 to 255, rows marked for an **unreadable file**, and the settings listed under Common as skipped or ignored. Scan your mods once more for `.csskin.json` files.
 - **A PBR normal under Community Shaders is BC5 by default, and needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black.** This holds in an Advanced Skin set, and in a PBR set for a file under `textures\pbr\`.
   - Normals that move to BC5 are written again at the next export; a format you chose stays. To go back, set **Format** to BC7 for the type in your project or preset.
   - It stays BC7 where something that reads the normal needs blue (another set's shader, an XPMF profile or a coat slot), where **Alpha** keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep.
-  - A normal switches to BC5 one export after its last blue reader is gone: the first export after you remove the reader still writes BC7. An XPMF profile file left on disk keeps counting until you delete it.
+  - The default can switch to BC5 at the next export once nothing needs blue. If an XPMF profile or PGPatcher JSON on disk still reads blue, export its set to replace that file, then export the normal again. A file left in place keeps the normal at BC7.
   - A BC5 or RG8 you picked for a PBR normal that an XPMF profile or a coat slot also reads is now blocked: those shaders take blue as stored.
 - **New texture type Hair normal + flow** (`hair_normal_flow`): one `_n.dds` with the normal in red and green and the flow in blue and alpha. It needs Community Shaders with PR 3538 and PGPatcher with PR 905, neither released yet.
   - Tick **Helper** on the `_flow` of a Hair set and pick **Hair flow** (`helper.role = "hairflow"`); the `_flow` then gets no DDS. [How to pack one](docs/wiki/Texture-Packing.md#pack-a-hair-flow-into-its-normal)
-  - A GUI export writes `foo_n.json` beside a Hair set's `foo_n.dds` that has a flow; that PGPatcher then replaces the mesh's slot 7 texture and turns on Back Lighting.
+  - The GUI and `sdc export` write `foo_n.json` beside a Hair set's normal, once Tessalith has written the DDS files and they still match its records. With a packed flow, `normal_flow: true` makes that PGPatcher take a `_flow` map out of slot 7 and turn Back Lighting off; with a separate flow (a relative ASCII `.dds` path), `flow_map` makes it replace slot 7 and turn Back Lighting on.
+  - When you pack a flow or drop it, an old `foo_flow.dds` in the mod can still be found by name: see the rule on old files under **After you update**.
 - **Roughness and gloss are rougher in smaller mips; mip 0 is unchanged.** The roughness gained from bumpy normal maps is stronger (up to `mips.bake_clamp`), on `_rmaos`, `_rfaos`, `_cnr` and a complex `_m` with **Variance bake** on.
   - A `_cnr` averages coat roughness, and complex `_m` gloss keeps mixes of shiny and rough areas rougher. The smallest mip of an `_m` is unchanged.
-  - Older files are kept. To encode them again, take your usual `sdc convert` command (same folders, `--recursive`, `--output` and settings) and, for this one run, give it `--on-existing if-changed --ev --property rmaos,mips --property skin_rfaos,mips --property coat_normal,mips --property complex_material,mips`, in place of any `--on-existing`, `--ev` (or `--encoder-version`) and `--property` it already has. This covers every older file of these four types with more than one mip or no recorded mip count, also where its bytes stay the same.
-- RDO prices textures with the archives' new compression. An older RDO output is kept: `sdc convert <project> --recursive --on-existing if-changed --ev --property rdo` encodes it again.
+  - Older files still at their paths are kept. A project saved in the GUI: see **After you update**. For `sdc convert`, take your usual `sdc convert` command (same folders, `--recursive`, `--output` and settings) and, for this one run, give it `--on-existing if-changed --ev --property rmaos,mips --property skin_rfaos,mips --property coat_normal,mips --property complex_material,mips`, in place of any `--on-existing`, `--ev` (or `--encoder-version`) and `--property` it already has. This covers every older file of these four types with more than one mip or no recorded mip count, also where its bytes stay the same.
+- RDO prices textures with the archives' new compression. An older RDO output is kept: see **After you update**; for RDO alone, add `--property rdo` to your own `sdc convert ... --ev` command.
 - A block-compressed texture without mips (menu and sky art) is written at a multiple of 4, such as 1004x604 for 1002x602; Direct3D 11 can't load other sizes. `format = "rgba8"` keeps the exact size.
-  - Older `ui_sky` and `hdr_sky` files are kept: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date: if its size isn't a multiple of 4, delete the DDS and export again.
-- A JPEG or TIFF with an orientation tag (a phone photo, say) is now turned as the tag says, and its size follows. Its outputs are written again.
-- Fixed: a TIFF with premultiplied alpha was read as straight alpha, so soft edges came out dark. Its outputs are written again.
-- Fixed: a folder named `Sky` or `Interface` above `textures` took the mipmaps from every texture in it. Those files are written again.
+  - Older `ui_sky` and `hdr_sky` files are kept: see **After you update**; for them alone, add `--property ui_sky --property hdr_sky` to your own `sdc convert ... --ev` command. A file of another type without mips counts as up to date: if its size isn't a multiple of 4, delete the DDS and export again.
+- A JPEG or TIFF with an orientation tag (a phone photo, say) is now turned as the tag says, and its size follows. A turned normal map has its pixels turned only, not its vectors.
+- Fixed: a TIFF with premultiplied alpha was read as straight alpha, so soft edges came out dark.
+- Fixed: a folder named `Sky` or `Interface` above `textures` took the mipmaps from every texture in it.
+- A plain export writes these three again: orientation 2 to 8, premultiplied TIFFs with partly transparent pixels, and files whose mip settings change. If the picture only fills a helper channel or is a face of a six-file cubemap, use **Re-encode every output**.
 - Fixed: a texture under a second `textures` folder took the edge setting of the meshes of another texture. Where that changes it, the file is written again.
-- An alpha made by `channels.swizzle` on a source without alpha was dropped silently; `LOSS-ALPHA-SWIZZLE` now warns. The files are the same.
+- `LOSS-ALPHA-SWIZZLE` warns when Tessalith removes on its own a non-opaque alpha made by `channels.swizzle`, not for a PBR normal or a grayscale map taking alpha as data. The files are the same.
 - Fixed in the roughness bake:
   - with **Straight alpha** on for an EXR normal, roughness got rougher in the distance where alpha was below 1; those files are written again;
-  - a roughness map or baked `_m` gloss is written again when `mips.levels = "none"` on its normal map changes the map's size, once for a normal map that isn't a power of two;
-  - if you set such a normal map back to `full` before your first 3.7 export, the old baked file is kept: delete that `.dds` and export again;
+  - a bake is written again once if `mips.levels = "none"` changes the normal map's size and that map has to be stretched to fit the baked file at either size;
+  - if you set such a normal map back to `full` before your first 3.7 export, the old bake is kept: use **Re-encode every output**;
   - a complex `_m` with `mips.bake_clamp` of 0 or less, or above 1, fails with `CFG-INVALID`, as the other baked types do.
 - **A packed file is named after its own set's diffuse.** A set whose first map was moved in from another folder wrote its `_rmaos`, `_rfaos` or `_m` under that map's name; it now goes beside the diffuse (`south/old_ear_rfaos.dds`).
   - Only a set you changed in the GUI can get a new name: one with a map or another diffuse moved into it, or whose diffuse `[inputs]` reads under another name.
-  - The `[files]` entry moves with the name (`a/slab_rmaos` can become `c/slab_rmaos`). Tessalith reports the old entry as unmatched: move its settings to the new name.
+  - Check the `[files]` entries of these sets before you export, also where none is reported as unmatched: the key follows the diffuse's folder and input name (`a/slab_rmaos` can become `c/slab_rmaos`). Move the renamed file's settings to its new key; another set may now use the old key or write the old DDS.
   - If two sets' packed files now read one `[files]` name with settings (or in a project whose sets you changed in the GUI), one fails with `IN-DUPLICATE` (exit 1). Give one set another name with **Rename inputs**.
-  - The old DDS stays, and `sdc pack` packs what is in the folder: delete it first.
-- A PBR set without a diffuse writes its files under `textures\pbr\`, as every PBR set does, and its PGPatcher entry names them there.
-  - The first export copies an up-to-date file that matches its record and encodes the rest again (changed ones, and those last exported by 3.2.0 or earlier). The old files stay, and meshes you edited by hand keep reading them.
-  - To keep such a set where it was, use **Rename > Outputs** with *Whole path*. A PBR set with an output name saved by an older version moves under `textures\pbr\` too and keeps the name.
+  - The old DDS stays, and `sdc pack` packs what is in the folder: see the rule on old files under **After you update**.
+- Under Community Shaders, a PBR set without a PBR albedo now writes its own maps under `textures\pbr\`, when it writes a PGPatcher entry and no mapping places them. An ordinary diffuse stays where it was.
+  - The first export copies a file it can verify as current and encodes the others again. The old files stay, and meshes you edited by hand keep reading them.
+  - To choose the place yourself, use **Rename > Outputs** with *Whole path*. A PBR set with an output name saved by an older version moves under `textures\pbr\` too and keeps the name.
 - A project folder that holds several mods refused every name in the **Input name** box and the Match picks. Such a project with input names now takes its PBR match key and `textures\pbr\` folder from them: the next export writes there, and the old files stay.
 - **Also export** from the GUI writes the Vanilla and Complex material files of a PBR set to the source's folder, as `sdc` does, not under `textures\pbr\`, where no vanilla mesh reads them. The XPMF profile there names them there. [Where the files lie](docs/wiki/Set-Shaders.md#what-you-get)
   - A **Rename > Outputs** name or a match you typed holds in all three folders, also for `_m` files; the Vanilla and Complex material folders leave out `pbr`.
-  - The next export copies unchanged files. The old files stay, listed under **Old names**: delete them before you pack the folders.
+  - The next export copies the files it can verify as current. The old files stay, listed under **Old names** (the rule is under **After you update**).
 - A project inside a `textures` folder whose export or Also folder makes another `textures` folder in the project keeps one layout. The old files stay.
   - Example: project `MyMod\textures\armor`, export folder `textures\armor\textures\build`: `build\x.dds` of a later export is written at `build\textures\armor\x.dds` again.
   - With `armor\textures` as export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`.
-- An output that only got a new name (a renamed set or source) is copied from its old file, not encoded again; the old file stays. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
+- Under `if-changed`, a renamed output is copied from its old file when Tessalith can verify that one as current, and encoded again otherwise; the old file stays. An edited or unrecorded file at the new path is kept and listed. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
 - BSAs that Tessalith packs use a new compression: files unpack about 10 % faster, are about 0.8 % larger and take about 1.5x as long to compress. Older archives of its own are still recognised, while unchanged and with the `_sdc` folder beside them.
 - Fixed in which files an export writes and keeps:
   - an export could write into the target mod through a link or junction on the way; it now stops and names the folder, also when the target mod can't be resolved;
   - it could replace a DDS of your own project through a folder link back into it, after you chose to overwrite; that file now fails;
-  - with a relative export folder inside `textures`, it could replace a file that isn't Tessalith's, by another file's old record; both are now kept;
+  - in a project opened inside `textures`, a record of 3.6 or earlier with a `textures` folder in its relative path can name two files; both are now kept under **Not written**, also if the export folder is now absolute, so check each file before **Overwrite**;
   - a folder named `manifest.lock` in `_sdc` made it replace a DDS it couldn't record; it now stops first;
   - a hard-linked copy of an export folder shared its record file; each folder now gets its own;
   - in a project on a folder inside `textures`, **Rename > Outputs** paths to another folder were listed under **Not written** at every later export;
@@ -87,8 +91,8 @@
   - a PBR grass set without `_n` now says it gets no complex-grass texture;
   - a PBR landscape set that was left out still got a `_p` in the Vanilla folder when it used another landscape's height map, and that set could lose its own;
   - **Export set**, **Export n sets** and **Export group** rewrote the XPMF profile in the Vanilla folder.
-- Fixed: an XPMF profile of a project whose folder holds mod folders (`MyMod/textures/...`) named paths the game has no file at. Existing profiles are written anew at the next export.
-- Fixed: a cubemap in one cross-shaped image with light, uneven unused corners failed as "looks like a picture, not a cross"; dark uneven ones are now refused.
+- Fixed: an XPMF profile of a project whose folder holds mod folders (`MyMod/textures/...`) named paths the game has no file at. Export the affected sets again to correct the paths Tessalith fills in; correct typed paths yourself, and check **Not written** for edited profiles.
+- Fixed: a cubemap in one cross-shaped image with light, uneven unused corners failed as "looks like a picture, not a cross". A guessed cross is now checked as stored; an old cubemap counted as up to date stays unchecked (**Re-encode every output** checks it). `cubemap.layout` still says it is a cross.
 - Fixed: with the export folder on a drive or share root, textures at the top of the project ignored a move to another set, a rename or a packed output path.
 - Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black. Write colours as 0 to 1, and divide a hand-written 0 to 255 colour by 255.
 
@@ -99,19 +103,20 @@
   - Effect shader shapes (smoke, glow, flame) and particles are drawn; particles move on **Play**, ribbon trails are not drawn. **Effects** in **View ▾** turns both off.
   - **Collision** in **View ▾** shows it: blue stands still, orange follows a moving part, green is moved by physics, purple is a trigger.
   - Skin shows Community Shaders' Subsurface Scattering, and the view uses its 2.1.5 shaders (metal shinier, PBR snow darker). The mesh editor names the PBR flags **Thin surface** and **Foliage**.
-  - A face or body skin is drawn with its `.csskin.json` (Advanced Skin): the values and only the textures it names, so a `_rfaos` or `_wet` beside it isn't picked up by name. Scan your mods once more.
-- **A slot path that names one of your project's textures now follows it** when the file moves or is renamed. Paths stored by an earlier version stay; **Unlink** and pick again to make one follow.
-  - A slot path that names a file nobody has stops the export until you answer, because PGPatcher leaves out the whole shape. Problems offers **Mark as intended**, and **Use {path}** when the project writes one file of that name in another folder; with no mod scan it only warns.
+  - A face or body skin is drawn with its `.csskin.json` (Advanced Skin): its values and texture paths, instead of looking for a `_rfaos` or `_wet` beside the skin. Maps you pick on the skin card still win. Scan your mods once more.
+- **A new slot path that names one of your project's textures follows it** when the file moves or is renamed. For an older path, **Unlink** and pick it again.
+  - If the project writes just one file of that name elsewhere and nothing is found at the path, Problems offers **Use {path}**; where a mod scan confirms it, Tessalith asks before writing the PGPatcher entry. Without a scan it only warns.
+  - If a linked texture stops being written, **Unlink** it or choose another: the set stays out of the PGPatcher JSON, and `sdc export` stops even with `--accept-questions`.
   - **Link to a file in this set** links slots 1 to 8 to any file the set writes; a slot takes a path once the plan has finished.
 - **Matching, preview and old files have one place each.**
-  - One **Match** row under the name box replaces the **Matching** group and the match mark; **+** adds a match on any of the eight slots. The JSON is the same.
-  - A pick under **Match 2** to **Match 8** now also names the set after the texture, without the slot's suffix; the **Match** row sets the match alone.
+  - One **Match** row under the name box replaces the **Matching** group and the match mark; **+** adds a match on any of the eight slots. On the next export, a renamed set's entry keeps `match1` to `match8` and names the renamed files in slot commands, not `match_diffuse` and `rename`. A PBR set offers no new `path_contains`.
+  - A pick under **Match 2** to **Match 8** also names the set when a name is left without the slot's suffix (not for the cubemap, **Match 5**). If another set has that name, nothing changes. The **Match** row sets the match alone.
   - **That's intended** marks a set that matches nothing as ready, outside the PGPatcher JSON.
   - One **Preview** button replaces the **2D | 3D** switch and **✕ Close**; **Esc** turns it off. On a set's mesh, a click on a card's picture opens that texture's settings window.
   - After an export, the **Files** tab lists old files that have a new name or place under **Old names**. Tessalith doesn't move or delete them.
 - **Not written** files can be marked for **Overwrite** while the export runs; **Undo** takes it back.
-- A set's shader pick now always sets the diffuse's **Texture type** (and `_rmaos` or `_rfaos` follows); **Auto** brings back the type from before. A pinned or shared diffuse stays. A PBR set you give a regular shader leaves `textures\pbr` and the PGPatcher JSON.
-- Problems: *{file} isn't read by the {shader} shader* offers **Change type to {type}** first.
+- A set's shader pick sets the type of the set's own diffuse unless it's pinned or its `[files]` entry is shared; a borrowed one stays as it was. **Auto** restores the previous type unless you've changed it since. A PBR set you give a regular shader leaves `textures\pbr` and the PGPatcher JSON.
+- Problems: *{file} isn't read by the {shader} shader* offers **Change type to {type}** first, where there is one type to choose and the file's type can change.
 - With **Also export** on, the target mod can't be a folder the export writes, lie in one or hold one.
 - A type the target lacks is refused by single edits, bulk edits and **Copy settings**, with the reason.
 - Every normal map but a model-space one has a **Green direction** row (DirectX or OpenGL).
@@ -133,8 +138,8 @@
   - **Save** turned `sdc.toml` and `sdc-project.toml` with Windows line ends into LF ones;
   - after a crash, a backup that differed only in Tessalith's own records could hide real edits, and the next Save deleted both;
   - unsaved edits that can't be restored were deleted by the next Save; they now stay, with the reason;
-  - a crash could lead to a Save that deleted unsaved edits you never saw; only restored recovery files are removed;
-  - a crash could bring back one project file's unsaved edits without the other's;
+  - a crash could lead to a Save that deleted unsaved edits you never saw; **Save** now removes recoveries this session offered or wrote;
+  - a crash could bring back one project file's unsaved edits without the other's; new ones come back together, but check both files for a crash in 3.6;
   - **Cancel** while a folder opened after a crash left an **Undo** that deleted your backup;
   - unreadable recovery files each gave a message of their own;
   - **Keep open** lost an open dialog's ticks or values, and **Export without review** waited for a Save over one recorded type;
@@ -142,7 +147,7 @@
 - Fixed in `sdc-project.toml`:
   - unreadable values in its lists of what Tessalith wrote were replaced; they now stay;
   - a value leaving `[project]` took its comments along;
-  - `sets`, `groups` or `pgp_sections` in another form were ignored and could be replaced; the file is now read-only until fixed;
+  - `sets`, `groups` or `pgp_sections` not written as `[[...]]` tables, or a `no_set` or `order` that is no list, were ignored; the file is now read-only until fixed (empty lists are fine);
   - a set listed twice in a group lost the second listing; two `[[sets]]` entries for one set: the first now counts everywhere;
   - hand-written quoted keys or tables could be hidden or deleted by an edit, a reset or a Community Shaders block;
   - a set edit refused because the file is read-only didn't say why;
@@ -254,7 +259,7 @@
   - **Create** read every archive whole and couldn't be cancelled, and now names the packs that list a file and that the game still loads kept archives;
   - a Unix socket in the folder stopped **Create**, or was listed as left loose;
   - **Pack** stopped part way on a read-only file, missed loose copies, and reported odd sizes and names;
-  - **Pack…** kept the first folder's **Name** and **Destination**, and replaced an earlier pack without asking;
+  - **Pack…** now takes **Name** and **Destination** from the folder you picked, and asks before replacing earlier archives if you change either. With both defaults it can still replace that folder's own archives without asking;
   - a Pack window hid behind a recovery report, and **Stop the export and close** could close past one.
 - Fixed in mod scans and Meshes:
   - a failed, stopped or cancelled scan left stale or "no mesh uses" answers, also in a second window;
@@ -296,23 +301,23 @@
 
 ### CLI
 
-- **`sdc export <folder>` exports a whole project as the GUI's Export does**, JSON files included, from the sets as you saved them; `sdc.toml` and `sdc-project.toml` stay as they are, and so does `sdc convert`. [How to use it](docs/wiki/CLI-Reference.md#sdc-export)
-  - Open questions stop the export; `--accept-questions` goes on without the answers. Also `--dry-run`, `-o`, `--overwrite-foreign`, `--ev`, `--verbose` and `--json`.
+- **`sdc export <folder>` writes a saved project's textures and JSON files**, as the GUI's **Export** does; `sdc.toml` and `sdc-project.toml` stay as they are, and so does `sdc convert`. Mesh edits are not exported, and a project inside its target mod is refused: use the GUI for both. [How to use it](docs/wiki/CLI-Reference.md#sdc-export)
+  - Open questions stop the export. With `--accept-questions`, undecided textures are left out (exit 1), and a set that matches nothing stays out of the PGPatcher JSON. Also `-o`, `--dry-run`, `--overwrite-foreign`, `--ev`, `--verbose` and `--json`.
   - Keep `sdc.exe` and `tessalith.exe` of one release together, in a folder only you can write to: `sdc` runs `tessalith.exe` without a window.
 - **`sdc nif` works on meshes**: `info`, `check`, `diff` and `dump` read them, `set` changes fields, `render` draws them, `convert` makes SE meshes from LE ones, `collision` makes collision, and more. It never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - **`sdc png <PATTERN>...` writes the picture in a DDS as a PNG** (EXR for HDR), to check a result by eye; a DDS inside a project needs `--out`. [How to use it](docs/wiki/CLI-Reference.md#sdc-png)
-- **`sdc convert` and `sdc inspect` print a short summary; a script that reads the line per file must add `--verbose`.** `--json` writes the same events as before. [How to read it](docs/wiki/CLI-Reference.md#reading-the-log)
+- **`sdc convert` and `sdc inspect` print a short summary; a script that reads the line per file must add `--verbose`.** [How to read it](docs/wiki/CLI-Reference.md#reading-the-log)
   - `sdc inspect` lists only the DDS files with a problem; name a file, or add `--verbose`, for its full report.
-- **A script that relied on exit 2 for a misspelt setting must look for `CFG-SKIPPED`.** `--set`, `--allow` and the other arguments are as strict as before.
-- Errors name the nearest valid field, type, code or key and list every bad `--set` and `--allow` at once; with `--json` a stopping error is a JSON line.
+- **A script should keep checking exit 2 and also look for `CFG-SKIPPED` on successful runs.** A missing choice such as `target`, `preset` or `[export] also` still stops `sdc convert` with exit 2. `--set`, `--allow` and the other arguments are as strict as before.
+- Errors suggest a spelling when one name is close enough, and list bad `--set` and `--allow` names and values together; a setting the target lacks can still stop at the first. With `--json` a stopping error is a JSON line.
 - `sdc convert` and `sdc inspect` say when a `--set "file:<glob>..."` matches no input; such a pattern in `[files]` belongs in `[[rules]]`.
 - New section [For agents and scripts](docs/wiki/CLI-Reference.md#for-agents-and-scripts).
-- `sdc presets schema project` prints the schema of `sdc-project.toml`; `schema all` writes eight files and keeps a different `project.schema.json` (exit 1) without `--overwrite`.
+- `sdc presets schema project` prints the schema of `sdc-project.toml`; `schema all --out <folder>` writes eight, and without `--overwrite` keeps differing files (exit 1).
 - `--set format=rgba16f` under Vanilla is refused before any work (exit 2).
 - Fixed in `sdc dilate`:
   - with `--overwrite`, `dilate` and `uv` could replace a file the run had just written or refused to replace;
   - `--overwrite` could replace another file for a non-Unicode input name, or a mask it had found beside an input;
-  - an unreadable folder, a `..` after a wildcard, and junctions under `--recursive` were handled wrongly;
+  - if it can't list a folder it still writes new files but replaces none, even with `--overwrite` (exit 1, or 2 if no image matched); an input name that isn't valid Unicode is refused; a `..` after a wildcard and junctions under `--recursive` were handled wrongly;
   - one image named twice gave exit 1, and an existing output was checked only after reading.
 - Fixed in other commands:
   - the `--json` stream of an export could end a shared map twice or not at all, or report a working `[files]` key as unmatched;
@@ -325,7 +330,7 @@
 
 - **Tessalith skips settings it doesn't know or can't use, and lists them (`CFG-SKIPPED`), instead of refusing the file**, in `sdc.toml`, the user config and presets.
   - A setting that decides what is written, where or how much is checked (`target`, `preset`, `[export] also`, and [others](docs/wiki/CLI-Reference.md#settings-that-need-your-choice)) needs your choice first: `sdc convert` exits 2 and says what to write; the GUI shows a red row.
-  - An invalid TOML or a newer schema version stops planning until repaired, also in the GUI. A preset that was refused now loads, and its suffix aliases count, so files can get another type and output name.
+  - An invalid TOML or a newer schema version stops planning until repaired, also in the GUI. Some formerly refused presets now load without the bad settings, so their suffix aliases count and files can get another type and name; one that still can't load is listed as `CFG-PRESET-SKIPPED`.
 - The limit on the roughness that bumpy normal maps add is a row, **Bake limit** (`mips.bake_clamp`), and the switch is **Variance bake** (`mips.variance_bake`) on the map that gets the roughness: on for `_rmaos`, `_rfaos` and `_cnr`, off for a complex `_m`. It replaces **Normal handling**.
   - `mips.normal` is ignored, without a message. If your project set it, check these three cases before your next export:
   - a normal map set not to bake: its `_rmaos` or `_rfaos` bakes again, so turn **Variance bake** off on that texture;
@@ -334,14 +339,14 @@
   - Made before the next export, these keep the files whose bake stays under `if-changed`. Once, any texture that isn't a `_n` or `_cnr` and had `mips.normal = "renormalize_bake"` (also from `[defaults]`, a rule or a preset) is written again.
 - A preset can set defaults for all colour, normal or data maps in `[categories.color]`, `[categories.normal]` and `[categories.data]`, with a preset editor row each.
   - **A preset's `[defaults]` no longer takes `mips`**: an older one loads without it and a message says so. Move it to the categories. `[defaults] mips` in `sdc.toml` works as before.
-  - A preset's mip filter that a texture can't use becomes box, with a message; `cs-max` sets Kaiser for colour maps only, with the same files.
-- `mips` or `mips.alpha_filter` written as a list now counts like the settings by name, so such a project or preset can get other files.
+  - A preset's mip filter that a texture can't use becomes box, with a message; `cs-max` sets Kaiser for colour maps only.
+- If you wrote `mips` as a list, write its settings by name before exporting: the ninth value was `coverage` and is now `variance_bake`, so the old list can be skipped. Valid `mips` and `mips.alpha_filter` lists now count like the settings by name.
 - An export folder or Also folder that is the project's `sdc.toml`, `sdc-project.toml` or `_sdc`, or lies in one, is refused before anything is written.
 - **Cancel** also stops the last step of an export with Also folders, the search for files it didn't write.
 - Planning with many files and `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names.
-- An empty or foreign-version `scan.db` is rebuilt instead of stopping the scan.
+- A `scan.db` of another version is rebuilt instead of stopping the scan; the file is Tessalith's own.
 - Fixed in input names (`[inputs]`):
-  - a spelling with `//` or `/./` could take another file's name; it is now refused with `IN-ALIAS-INVALID`;
+  - `//` and `/./` are read as `/`, and such a name is refused with `IN-ALIAS-INVALID` when it is taken, instead of taking another file's name;
   - a file two entries fit could be shown under another name than it is converted by;
   - **Rename inputs** and **Clear input alias** for one file could rename another, or left settings behind;
   - a held `sdc-project.toml` let a rename write only `sdc.toml`; now neither is written;
