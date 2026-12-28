@@ -2351,6 +2351,30 @@ fn a_refused_recipe_takes_the_question_from_its_own_set_alone() {
     assert_eq!(asks.map(|a| a.set_id).collect::<Vec<_>>(), [E]);
 }
 
+/// As above, for a set whose first map came in with `add`: its own refused recipe takes the question from it too.
+#[test]
+fn a_refused_recipe_in_a_set_filled_with_add_asks_nothing() {
+    use crate::slot_links::B;
+    const PATH: &str = r"textures\kit\helm_f.dds";
+    let d = tempfile::tempdir().unwrap();
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+    let sets = [
+        ("textures/s/cape", &["", "_n", "_roughness"][..], ""),
+        ("textures/s/other", &["", "_n"][..], ""),
+        ("textures/s/stone", &["_roughness"][..], ""),
+        (B, &[][..], "add = [\"textures/s/stone_roughness.png\"]"),
+        (HELM, &["", "_f"][..], ""),
+    ];
+    let mut m = cape_project(d.path(), &sets);
+    type_path(&mut m, B, 8, PATH);
+    store_scan(&mut m, d.path(), true, &[]);
+    assert_eq!(no_file_rows(&m).len(), 1, "{:?}", says(&m));
+    let asks = export_asks(&m).into_iter();
+    let asks = asks.filter(|a| a.text.contains("PGPatcher skips"));
+    assert_eq!(asks.map(|a| a.set_id).collect::<Vec<_>>(), [""; 0]);
+}
+
 /// The rows, the asks and the gate say the same at every step of an edit, its fast plan included.
 #[test]
 fn the_row_and_the_question_agree_while_an_edit_lands() {

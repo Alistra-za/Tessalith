@@ -1046,10 +1046,18 @@ impl<'a> RefusedPacks<'a> {
 /// from is no such case: an export without that set takes the file of an earlier one (`dep_ok`).
 pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
     let refused = RefusedPacks::new(m);
+    let refused_job = |item: &str| {
+        let job = m.item(item).and_then(|i| i.job.as_ref());
+        job.is_some_and(|j| refused_name(j).is_some())
+    };
     move |v| {
         let own = refused.of(std::iter::once(v.id.as_str()));
-        json_files(v).any(|f| matches!(f, JsonFile::Broken(..)))
-            || !refused_dependencies(own, v).is_empty()
+        // A refused pack on a file of its own fills the slot itself (a file moved in with `add`).
+        json_files(v).any(|f| match f {
+            JsonFile::Broken(..) => true,
+            JsonFile::Fill(_, SlotFill::Own { item }) => refused_job(item),
+            _ => false,
+        }) || !refused_dependencies(own, v).is_empty()
     }
 }
 
