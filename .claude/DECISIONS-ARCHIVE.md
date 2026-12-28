@@ -4392,6 +4392,9 @@ ARCHIVED (wording before the edit; superseded in part by Note SR, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note SR, 2026-12-27)
 - **HS8 Copy settings plans each ticked field against the target as the copy's other written fields leave it (agent ruling).** (I13) A skipped field is checked again against a projection of the target's profile with the fields that write (`bulk::projected`), until nothing changes, so a field another copied field unlocks is written (the alpha threshold with a cutout policy, the mip edge with a Tent filter, BC1 1-bit alpha with a BC1 format). A slot lock, a target with no job and an invalid value still skip. A single-field bulk Set keeps Z2. `shortcut:` BC7 weighting is not re-checked, and a copied sub-type projects only `subtype`, not the preset values it brings. Tests `bulk_apply::copy_settings_writes_a_field_that_another_copied_field_unlocks`, `copy_settings_writes_the_edge_with_a_non_box_filter`, `copy_settings_lands_a_whole_unlock_chain`, `copy_settings_lands_a_two_step_unlock_ticked_in_reverse`, `copy_settings_still_skips_a_field_nothing_in_the_copy_unlocks`.
 
+ARCHIVED (wording before the edit; superseded in part by Note SX, 2026-12-27)
+  - **Ownership** is that of every other JSON (`guarded_write`, hash record `hair_json_sha256`). A record names an absolute path, so a JSON in a moved or renamed export folder has none. An edited one is kept, so the normal and its JSON can disagree until the user picks **Overwrite**. Nothing recognises an unrecorded JSON by its text: that could replace a user's file without a choice.
+
 ## Note PB - 3.6 fixes: alpha checks, bulk edits, undo and the set waits (owner and main team, 2026-12-15 and 2026-12-16)
 
 ARCHIVED (wording before the edit; superseded in part by Note SQ, 2026-12-27)
@@ -4409,6 +4412,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OL, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note OL, 2026-12-27)
 - **OL1 A recovery report counts as seen only while its text is on screen,** and the close it holds scrolls to it (amends IQ5).
+
+ARCHIVED (wording before the edit; superseded in part by Note SX, 2026-12-27)
+- **PX31 `command::inventory::inspect` is the one look at the export's files for the checks, the approvals and the dry run.** The dry run reads beside it only the textures its copies and JSON texts are made from (`command::ready`). It holds the engine's inventory and an `ObservedFile` for each JSON file and copy. Its hash is of the bytes its state was judged by, so an approval made from it names what was seen (`review::look_at`). A hair JSON is in it when Review would list it, or when a normal on the disk is one Tessalith wrote with a packed flow, known from the manifest alone or not (`PendingHair::foreseen`). The look reads that manifest once (`PendingHair::records`; one that can't be read is the block it is for the engine), and the plan asks the same records, since a second read can fail with nobody to say so. With `usage` or a failed plan it is empty and opens no file; Review's preview may have read some by then. The command's token is asked before each manifest, each folder of the engine's list, each writer's preparation, each file (a DDS too, whose folder is resolved) and each hair normal, and for each backup and draft, so a cancelled look reads no further one. It is asked once more behind the last file, so a look that was cancelled never ends well.
 
 ## Note OM - The golden tests on the capture with Linear Lighting (agent, 2026-12-27)
 
