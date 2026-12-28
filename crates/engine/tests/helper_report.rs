@@ -492,3 +492,54 @@ fn a_hair_flow_reports_its_target() {
         assert!(got.contains(why), "{got}");
     }
 }
+
+/// Every channel the helper panel offers is one that packing takes: a `packing.recipe = rfaos` set with no `_rfaos`
+/// planned offers its channels, not those of `_rmaos`, whose green is the metallic.
+#[test]
+fn every_offered_packed_channel_is_accepted() {
+    let skin = "set:textures/a/x.shader=advanced_skin";
+    for (maps, sets, helper) in [
+        (
+            &["x_opacity"][..],
+            &[DIFFUSE, "packing.recipe=rfaos"][..],
+            "x_opacity",
+        ),
+        (&["x_opacity"], &[DIFFUSE, skin], "x_opacity"),
+        (&["x_opacity", "x_fuzz"], &[DIFFUSE], "x_opacity"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        rgb(d.path(), "x.png");
+        for m in maps {
+            checker(d.path(), &format!("{m}.png"), 0, 255);
+        }
+        let name = format!("{helper}.png");
+        let options = report(&plan(d.path(), sets), &name).options.clone();
+        for t in options {
+            let FillTarget::Packed { .. } = t else {
+                continue;
+            };
+            let id = t.id();
+            let text = format!("[files.\"textures/a/{helper}\"]\nhelper.fills = [\"{id}\"]\n");
+            toml(d.path(), &text);
+            let h = report(&plan(d.path(), sets), &name).clone();
+            assert!(h.fills.contains(&t), "{maps:?} {sets:?} {id}: {h:#?}");
+            std::fs::remove_file(d.path().join("in/sdc.toml")).unwrap();
+        }
+    }
+}
+
+/// A fuzz map is never offered the green of `_rmaos`, its metallic.
+#[test]
+fn a_fuzz_map_is_not_offered_the_metallic_channel() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x.png");
+    checker(d.path(), "x_mask.png", 0, 255);
+    toml(
+        d.path(),
+        "[files.\"textures/a/x_mask\"]\nhelper.role = \"fuzz\"\n",
+    );
+    let p = plan(d.path(), &[DIFFUSE]);
+    let options = &report(&p, "x_mask.png").options;
+    let at = |suffix, channel| FillTarget::Packed { suffix, channel };
+    assert!(!options.contains(&at("rmaos", 1)), "{options:?}");
+}

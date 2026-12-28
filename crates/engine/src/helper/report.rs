@@ -3,11 +3,11 @@
 use super::plan::{accepts, plain, reads_packed_hair, FillPlan};
 use super::{AlphaTarget, FillTarget, HelperRead, HelperRole};
 use crate::codes::Code;
-use crate::config::{RawMap, Target};
+use crate::config::{PackRecipe, RawMap, Target};
 use crate::discover::{InputFile, InputKind};
 use crate::group::TextureSet;
 use crate::pack::file_name;
-use crate::pack::plan::raw_role;
+use crate::pack::plan::{chosen_skin, raw_role, written_recipes};
 use crate::pack::{ChannelSource, RecipeKind};
 use crate::policy::{helper_requested, JobStatus, ResolveCtx, ResolvedJob};
 use std::collections::HashMap;
@@ -61,20 +61,38 @@ fn channels(kind: RecipeKind) -> impl Iterator<Item = u8> {
 }
 
 /// The cs or vanilla recipes a hand-set fill may name in this set (`packed_target`'s rules), whether planned or not.
-fn packed_kinds(ctx: &ResolveCtx, set: &str, planned: &[RecipeKind]) -> Vec<RecipeKind> {
+/// `first` is a member of the set: the recipe's `[files]` keys are named after it.
+fn packed_kinds(
+    ctx: &ResolveCtx,
+    set: &TextureSet,
+    first: &InputFile,
+    planned: &[RecipeKind],
+) -> Vec<RecipeKind> {
     match ctx.target {
         Target::Cs => {
             let cs = planned
                 .iter()
                 .copied()
-                .find(|k| matches!(k, RecipeKind::Rmaos | RecipeKind::Rfaos))
-                .unwrap_or(RecipeKind::Rmaos);
+                .find(|k| matches!(k, RecipeKind::Rmaos | RecipeKind::Rfaos));
+            // None planned: the one a hand-set fill would build. Its green is another map in each.
+            let cs = cs.unwrap_or_else(|| {
+                let (rfaos, rmaos) = written_recipes(ctx, set, first, None);
+                let auto = rfaos == PackRecipe::Auto && rmaos == PackRecipe::Auto;
+                if rfaos == PackRecipe::Rfaos
+                    || rmaos == PackRecipe::Rfaos
+                    || auto && chosen_skin(ctx, set)
+                {
+                    RecipeKind::Rfaos
+                } else {
+                    RecipeKind::Rmaos
+                }
+            });
             vec![cs, RecipeKind::Parallax]
         }
         Target::Vanilla => {
             let complex = ctx
                 .shaders
-                .get(set)
+                .get(&set.key)
                 .is_some_and(|p| p.shader == crate::shader::Shader::ComplexMaterial);
             vec![if complex {
                 RecipeKind::CpmM
@@ -195,13 +213,17 @@ pub fn reports(
                 .iter()
                 .filter_map(|j| j.pack.as_ref().map(|p| p.kind))
                 .collect();
-            let packed = packed_kinds(ctx, &set.key, &planned)
+            // A fuzz map is never offered the green of `_rmaos`, its metallic.
+            let fuzz = role == HelperRole::Raw(RawMap::Fuzz);
+            let packed = packed_kinds(ctx, set, f, &planned)
                 .into_iter()
                 .flat_map(|k| {
-                    channels(k).map(move |channel| FillTarget::Packed {
-                        suffix: k.suffix(),
-                        channel,
-                    })
+                    channels(k)
+                        .filter(move |&c| !(fuzz && k == RecipeKind::Rmaos && c == 1))
+                        .map(move |channel| FillTarget::Packed {
+                            suffix: k.suffix(),
+                            channel,
+                        })
                 });
             let options: Vec<FillTarget> = if role == HelperRole::Raw(RawMap::HairFlow) {
                 let offered = reads_packed_hair(ctx, &set.key) && offers(AlphaTarget::N);
