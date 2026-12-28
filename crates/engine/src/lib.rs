@@ -58,6 +58,7 @@ pub mod pack;
 pub(crate) mod pipeline;
 pub mod policy;
 pub mod presets;
+pub mod print;
 pub mod profile;
 #[cfg(test)]
 mod profile_fixture;

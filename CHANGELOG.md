@@ -12,6 +12,7 @@
 - Fixed: sets and files left out of an export still gave Problems rows that stopped **Export without review**.
 - Fixed: the set preview kept the old picture when a file dated before 1970 was replaced by one of the same size.
 - Fixed: an out-of-range setting was not named and opened no group.
+- Fixed: **Export** in Review could write a file that Review did not list, or write a listed one differently, when a source was added or a preset was edited on disk while Review was open. No DDS, JSON or mesh is written now: Messages name what changed, and Review shows the new list for another press.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
 - Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.

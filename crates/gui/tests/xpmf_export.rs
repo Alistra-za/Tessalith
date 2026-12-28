@@ -473,6 +473,13 @@ fn a_cancelled_or_failed_export_writes_no_profile() {
         .unwrap()
         .set_modified(mtime)
         .unwrap();
+    // Note SQ: the plan on screen does not know yet, so the first Export asks again.
+    export(&mut m);
+    assert_eq!(
+        m.status_note.as_deref(),
+        Some("The plan changed. Check the list and press Export again."),
+        "the first press is refused"
+    );
     export(&mut m);
     let s = m.export.summary.as_ref().unwrap();
     assert!(

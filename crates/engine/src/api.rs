@@ -260,6 +260,9 @@ pub struct BatchRequest {
     /// NW8), so it can have one that no check before it saw. `None` (`convert`, or no target mod) asks nothing. Left out of
     /// `sig_without_files`.
     pub folder_guard: Option<FolderGuard>,
+    /// Note SQ: the print of the plan Review showed. `Session::export_listed` and the Also export's PBR phase write
+    /// nothing when their own plan differs from it ([`EngineError::PlanChanged`]).
+    pub shown: Option<Arc<crate::print::PlanPrint>>,
 }
 
 /// See [`BatchRequest::folder_guard`]. `Err`: why nothing may be written to the folder; the run stops with exit 2.
@@ -358,6 +361,7 @@ impl BatchRequest {
             overwrite: OverwriteScope::None,
             keep_lost: false,
             folder_guard: None,
+            shown: None,
         };
         r.set_export(export);
         r
@@ -468,6 +472,7 @@ impl BatchRequest {
             overwrite: _,
             keep_lost: _,
             folder_guard: _,
+            shown: _,
         } = self;
         let fields: [&dyn std::fmt::Debug; 41] = [
             inputs,
@@ -772,6 +777,9 @@ pub struct Plan {
     pub(crate) lost_details: Vec<Vec<PathBuf>>,
     /// Note PX53: the DDS sources, which no output may replace. Empty for a `plan_only` request.
     pub(crate) sources: Arc<Sources>,
+    /// Note SQ: when a compared export refused a destination because it is a source file (Note PX53), the jobs as the
+    /// window's plan has them, which refuses none, and where those refusals lie in `failed`.
+    pub(crate) unrefused: Option<(Vec<ResolvedJob>, std::ops::Range<usize>)>,
 }
 
 /// Note NS20: Vanilla output -> its PBR twin's record, which holds an `output_sha256`, and the twin's job with that
@@ -848,6 +856,7 @@ impl Plan {
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
             sources: Arc::default(),
+            unrefused: None,
         }
     }
 
@@ -1019,6 +1028,9 @@ pub enum EngineError {
     /// Output-root I/O, encoder initialisation, internal error (exit 3).
     #[error("{0}")]
     Fatal(String),
+    /// Note SQ: the run's plan would not write what the shown one did, at these output paths. Nothing was written.
+    #[error("the plan changed since it was shown")]
+    PlanChanged(Vec<String>),
 }
 
 impl EngineError {
@@ -1026,6 +1038,7 @@ impl EngineError {
         match self {
             EngineError::Usage(_) | EngineError::Config(_) => 2,
             EngineError::Fatal(_) => 3,
+            EngineError::PlanChanged(_) => 1,
         }
     }
 }
@@ -5036,6 +5049,8 @@ impl Engine {
             false
         });
         // Note PX53.
+        let mut refused: Vec<ResolvedJob> = vec![];
+        let refused_from = failed.len();
         let cm = (req.derive.as_ref()).is_some_and(|d| d.mode == crate::derive::DeriveMode::Cm);
         let records = std::cell::LazyCell::new(|| {
             // An unreadable manifest ends the run, which reads it again.
@@ -5057,6 +5072,7 @@ impl Engine {
                 return true;
             };
             refuse_sources(j, &error, &mut packed, &mut faces);
+            refused.push(j.clone());
             failed.push(FailedFile {
                 path: j.input.clone(),
                 output: j.output.clone(),
@@ -5066,9 +5082,14 @@ impl Engine {
             });
             false
         });
+        // Note SQ: taken before the steps below, which a removed job changes for the jobs that stay.
+        let mut unrefused = (req.shown.is_some() && !refused.is_empty()).then(|| {
+            let all: Vec<ResolvedJob> = jobs.iter().chain(&refused).cloned().collect();
+            (all, refused_from..failed.len())
+        });
+        let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
         // Not run on a partial, as above.
         if scope.is_none() {
-            let writes = |j: &ResolvedJob| !no_set_sets.contains(&j.set_key);
             for (i, other) in pack::plan::key_clashes(req, &jobs, writes) {
                 let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
                 packed.failed_recipes.extend(r);
@@ -5108,10 +5129,14 @@ impl Engine {
         // counts when `read_dds_header` (`read_dds`'s checks on the header and the file length) parses it as decode
         // does and it is no cube or array.
         let (mut has_slot1, mut wants) = (BTreeSet::new(), BTreeSet::new());
-        for j in &jobs {
+        // A refused job still wants its set's kept colour map read, for the unrefused jobs above.
+        let jobs_in_run = jobs.iter().map(|j| (j, true));
+        for (j, in_run) in jobs_in_run.chain(refused.iter().map(|j| (j, false))) {
             let p = &j.profile;
             if p.subtype.txst_slot() == Some(1) {
-                has_slot1.insert(j.set_key.clone());
+                if in_run {
+                    has_slot1.insert(j.set_key.clone());
+                }
             } else if !p.resize.is_none()
                 && p.resize_relative_to.slot() == Some(1)
                 && p.subtype != crate::config::Subtype::Cubemap
@@ -5166,21 +5191,27 @@ impl Engine {
                 .flatten();
             kept_refs.push((k.clone(), dims));
         }
-        for j in &mut jobs {
-            if j.assembled() {
-                j.offer.canvas = canvas(j, known(&j.input), &known);
+        let size_references = |jobs: &mut [ResolvedJob], kept_refs| {
+            for j in jobs.iter_mut() {
+                if j.assembled() {
+                    j.offer.canvas = canvas(j, known(&j.input), &known);
+                }
             }
+            crate::resize::plan_references(jobs, kept_refs, |j| {
+                let own = known(&j.input);
+                match &j.cube {
+                    Some(c) => own.map(|d| {
+                        let s = crate::cube::layout::source_cell(c.layout, d);
+                        (s, s)
+                    }),
+                    None => j.offer.canvas.or(own),
+                }
+            });
+        };
+        if let Some((all, _)) = &mut unrefused {
+            size_references(all, kept_refs.clone());
         }
-        crate::resize::plan_references(&mut jobs, kept_refs, |j| {
-            let own = known(&j.input);
-            match &j.cube {
-                Some(c) => own.map(|d| {
-                    let s = crate::cube::layout::source_cell(c.layout, d);
-                    (s, s)
-                }),
-                None => j.offer.canvas.or(own),
-            }
-        });
+        size_references(&mut jobs, kept_refs);
         let ctx = ResolveCtx {
             shaders: &picks,
             ..base_ctx
@@ -5225,6 +5256,19 @@ impl Engine {
             ));
             baking
         };
+        if let Some((all, _)) = &mut unrefused {
+            if scope.is_none() {
+                for (i, other) in pack::plan::key_clashes(req, all, writes) {
+                    pack::plan::refuse_key(&mut all[i], &other, &mut Default::default());
+                }
+            }
+            for j in all.iter_mut() {
+                j.shader = picks.get(&j.set_key).cloned();
+            }
+            let by_set = crate::bake::plan::jobs_by_set(all);
+            crate::bake::plan::plan_bakes_in(&bake_cx, all, &by_set);
+            crate::bake::plan::plan_gloss_bakes_in(&bake_cx, all, &by_set);
+        }
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
         // DECISIONS N2: a [files] key that names nothing planned is reported once (it stays in the file).
         // Batch-wide: a partial keeps the full plan's verdict (a value edit never changes which keys match).
@@ -5606,6 +5650,7 @@ impl Engine {
             lost_cubes,
             lost_details,
             sources: Arc::new(sources),
+            unrefused,
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))
