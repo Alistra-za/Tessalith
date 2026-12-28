@@ -487,8 +487,16 @@ pub fn to_text(doc: &Map<String, Value>) -> String {
     s
 }
 
-/// A recorded profile on disk: its size and date when it was read (`None`: unreadable), and the normals it names.
-pub(crate) type LeftProfile = (Option<(u64, Option<std::time::SystemTime>)>, Vec<String>);
+/// A recorded profile on disk.
+#[derive(Clone, PartialEq)]
+pub(crate) struct LeftProfile {
+    /// Its size and date when it was read; `None`: unreadable.
+    stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    /// The recorded hash, and whether the file holds other bytes, which no export replaces unasked.
+    sha: String,
+    pub(super) edited: bool,
+    pub(super) normals: Vec<String>,
+}
 
 /// The normals the profile at `path` names; `None` when it can't be read.
 fn read_normals(path: &Path) -> Option<Vec<String>> {
@@ -508,8 +516,8 @@ pub struct PendingXpmf {
     pub sets: BTreeMap<String, String>,
     /// The sets a refusal leaves without a file; the Vanilla folder's are in the main one's list.
     pub omissions: Vec<Omission>,
-    /// (profile path, its normals that a set outside the run lends with their blue, and that set).
-    pub lent_normals: BTreeMap<String, Vec<(String, String)>>,
+    /// (profile path, the `pbr_normal`s it reads, each with its set where that one is outside the run).
+    pub lent_normals: BTreeMap<String, Vec<(String, Option<String>)>>,
     /// The sets of each file name more than one set has; the first is in the run.
     pub clashes: BTreeMap<String, Vec<String>>,
     /// Refused profiles, for the export report.
@@ -636,13 +644,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         None => Places::new(),
     };
     let (own_outputs, vanilla_outputs) = (outputs(None), outputs(Some(&places)));
-    // Note SG: the normals of sets outside the run that the plan stores with their blue, by folded path.
-    let lenders: HashMap<String, String> = (m.items.iter())
-        .filter(|i| !m.item_in_run(i))
+    // Note SG: every `pbr_normal`, by folded path, with its set where that one is outside the run.
+    let lenders: HashMap<String, Option<String>> = (m.items.iter())
         .filter_map(|i| {
             let job = i.job.as_ref()?;
-            let set = super::pbr_export::stores_blue(m, job)?;
-            Some((lower(&texture_rel(&p.root, job, None)?), set))
+            let set = super::pbr_export::normal_set(m, job)?;
+            let outside = (!m.item_in_run(i)).then_some(set);
+            Some((lower(&texture_rel(&p.root, job, None)?), outside))
         })
         .collect();
     for e in &blocks {
@@ -686,7 +694,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         let van = p.vanilla.as_mut().filter(|_| copy);
         match build(None, &own_outputs) {
             Ok((text, own)) => {
-                let lent: Vec<(String, String)> = own
+                let lent: Vec<(String, Option<String>)> = own
                     .iter()
                     .filter_map(|t| Some((t.clone(), lenders.get(&lower(t))?.clone())))
                     .collect();
@@ -781,8 +789,27 @@ pub(super) fn not_exported(
         return Some(format!("{t} was not exported"));
     }
     let mut lent = p.lent_normals.get(rel).into_iter().flatten();
-    let held = lent.find(|(t, _)| super::pbr_export::holds_two_channels(&p.root.join(t)));
-    held.map(|(t, set)| format!("{t} is still BC5: export {set} too"))
+    lent.find_map(|(t, set)| {
+        let set = set.as_ref()?;
+        match super::pbr_export::holds_two_channels(&p.root.join(t)) {
+            Ok(two) => two.then(|| format!("{t} is still BC5: export {set} too")),
+            Err(why) => Some(why),
+        }
+    })
+}
+
+/// After the export: a normal of the run that is still two-channel was kept, not written.
+fn kept_two_channels(p: &PendingXpmf, rel: &str) -> Option<String> {
+    let mut read = p.lent_normals.get(rel).into_iter().flatten();
+    read.find_map(|(t, set)| {
+        if set.is_some() {
+            return None;
+        }
+        match super::pbr_export::holds_two_channels(&p.root.join(t)) {
+            Ok(two) => two.then(|| format!("{t} is still BC5")),
+            Err(why) => Some(why),
+        }
+    })
 }
 
 impl PendingXpmf {
@@ -819,7 +846,8 @@ pub fn finish(
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
         let set = p.sets.get(rel).map(String::as_str);
-        if let Some(why) = not_exported(p, rel, &|t| t.is_file()) {
+        let held = not_exported(p, rel, &|t| t.is_file()).or_else(|| kept_two_channels(p, rel));
+        if let Some(why) = held {
             fin.notes
                 .push(format!("{}: {why}; JSON not written", path.display()));
             fin.files
@@ -865,31 +893,63 @@ impl AppModel {
     /// export is asked for and when one ends, never for a plan or a frame.
     /// Returns whether anything changed since the last look.
     pub(super) fn refresh_left_profiles(&mut self) -> bool {
-        let records = self.sets_doc.as_ref().map(|d| d.xpmf_shas());
-        let mut before = std::mem::take(&mut self.left_profiles);
-        let was = before.clone();
-        for path in records.iter().flat_map(|r| r.keys()).map(PathBuf::from) {
-            let old = before.remove(&path);
-            let stamp = match std::fs::metadata(&path) {
-                Ok(f) => (f.len(), f.modified().ok()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => {
-                    self.left_profiles.extend(old.map(|o| (path, o)));
-                    continue;
-                }
-            };
-            let now = match old {
-                Some(o) if o.0 == Some(stamp) => o,
-                old => match read_normals(&path) {
-                    Some(n) => (Some(stamp), n),
-                    None => (None, old.map(|o| o.1).unwrap_or_default()),
-                },
-            };
-            self.left_profiles.insert(path, now);
-        }
-        self.left_profiles != was
+        let doc = self.sets_doc.as_ref();
+        let records = doc.map(|d| d.xpmf_shas());
+        let jsons = doc.map(|d| d.pgp_json_shas());
+        let profiles = reread(&mut self.left_profiles, records, read_normals);
+        let jsons = reread(
+            &mut self.left_jsons,
+            jsons,
+            super::pbr_export::read_coat_normals,
+        );
+        profiles | jsons
     }
+}
 
+/// Brings `left` up to the files `records` name, each read once for a size, a date and a record; `true` when it moved.
+fn reread(
+    left: &mut std::collections::BTreeMap<PathBuf, LeftProfile>,
+    records: Option<std::collections::BTreeMap<String, String>>,
+    read: fn(&Path) -> Option<Vec<String>>,
+) -> bool {
+    let mut before = std::mem::take(left);
+    let was = before.clone();
+    for (path, sha) in records.iter().flatten() {
+        let path = PathBuf::from(path);
+        let old = before.remove(&path);
+        let stamp = match std::fs::metadata(&path) {
+            Ok(f) => (f.len(), f.modified().ok()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                left.extend(old.map(|o| (path.clone(), o)));
+                continue;
+            }
+        };
+        let now = match old {
+            Some(o) if o.stamp == Some(stamp) && o.sha == *sha => o,
+            old => {
+                let bytes = std::fs::read(&path).ok();
+                let edited = bytes
+                    .as_ref()
+                    .is_some_and(|b| engine::publish::sha256_hex(b) != *sha);
+                let (stamp, normals) = match read(&path) {
+                    Some(n) => (Some(stamp), n),
+                    None => (None, old.map(|o| o.normals).unwrap_or_default()),
+                };
+                LeftProfile {
+                    stamp,
+                    sha: sha.clone(),
+                    edited,
+                    normals,
+                }
+            }
+        };
+        left.insert(path, now);
+    }
+    *left != was
+}
+
+impl AppModel {
     /// The card's toggle (Task 7): an empty `[sets.xpmf]` block, or none. One undo step.
     pub fn set_xpmf_on(&mut self, set: &str, on: bool) {
         if !self.sets_editable() {

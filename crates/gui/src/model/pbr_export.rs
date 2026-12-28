@@ -15,7 +15,7 @@ use crate::pgp::prefix::{
 };
 use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
 use crate::pgp::validate::validate;
-use crate::pgp::writer::{document, to_text, EntryInput};
+use crate::pgp::writer::{document, live, to_text, EntryInput};
 use crate::project::toml_text;
 use crate::sets_doc::{intended_line, SetEntry};
 use engine::config::{Subtype, Target};
@@ -918,29 +918,78 @@ pub struct JsonDependency {
     pub refused: bool,
     /// The set names it with this `slotN` of its own, not by a borrow.
     pub command: Option<u8>,
-    /// Note SG: the set of a normal a coat slot reads here, when the plan stores all three of its channels.
+    /// Note SG: the set of a `pbr_normal` that an active coat slot reads here.
     pub needs_blue: Option<String>,
 }
 
-/// Whether the DDS at `path` stores two channels, by its header; false when it can't be read.
-pub(super) fn holds_two_channels(path: &Path) -> bool {
+/// Whether the DDS at `path` stores two channels, by its header; false when there is none. A file that is there and
+/// can't be read is not known to hold blue: the error is why what reads it waits.
+pub(super) fn holds_two_channels(path: &Path) -> Result<bool, String> {
     use engine::dds::DdsPixelFormat as F;
     use std::io::Read as _;
-    let read = || {
-        let mut file = std::fs::File::open(path).ok()?;
-        let len = file.metadata().ok()?.len();
-        let mut head = Vec::new();
-        (&mut file).take(148).read_to_end(&mut head).ok()?;
-        engine::dds::read_dds_header(&head, len).ok()
+    let unread = || format!("{} can't be read now: export again", file_label(path));
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(unread()),
     };
-    read().is_some_and(|d| matches!(d.format, F::Bc5 | F::Rg8))
+    let len = file.metadata().map_err(|_| unread())?.len();
+    let mut head = Vec::new();
+    (&mut file)
+        .take(148)
+        .read_to_end(&mut head)
+        .map_err(|_| unread())?;
+    let dds = engine::dds::read_dds_header(&head, len).map_err(|_| unread())?;
+    Ok(matches!(dds.format, F::Bc5 | F::Rg8))
 }
 
-/// The id of the set of `job` when it is a `pbr_normal` the plan stores with its blue (Note SG).
-pub(super) fn stores_blue(m: &AppModel, job: &engine::policy::ResolvedJob) -> Option<String> {
-    let normal = job.profile.subtype == Subtype::PbrNormal
-        && !engine::config::stores_two_channels(job.profile.format);
+/// The id of the set of `job` when it is a `pbr_normal` (Note SG).
+pub(super) fn normal_set(m: &AppModel, job: &engine::policy::ResolvedJob) -> Option<String> {
+    let normal = job.profile.subtype == Subtype::PbrNormal;
     normal.then(|| engine::sets::set_id(&m.sets_root(), &job.set_key))
+}
+
+/// Whether the entry with settings `s` reads slot 7 as a coat normal, with its stored blue.
+fn coat_flags(s: &Settings) -> bool {
+    live(s, Feature::Multilayer) && s.get("coat_normal") == Some(&Value::Bool(true))
+}
+
+/// [`coat_flags`] of set `v`'s entry, the keys its members switch on included.
+pub(super) fn coat_read(m: &AppModel, v: &SetView) -> bool {
+    coat_flags(&crate::model::auto_flags::resolved_for(
+        v.json,
+        feature_slots(v),
+        &v.settings,
+        &crate::model::auto_flags::hint(m, v),
+    ))
+}
+
+pub(super) fn pgp_json_path(m: &AppModel, root: &Path) -> PathBuf {
+    root.join("PBRNIFPatcher")
+        .join(format!("{}.json", json_name(m)))
+}
+
+/// The coat normals the PGPatcher JSON at `path` names; `None` when it can't be read.
+pub(super) fn read_coat_normals(path: &Path) -> Option<Vec<String>> {
+    let mut out = vec![];
+    coat_paths(
+        &serde_json::from_slice(&std::fs::read(path).ok()?).ok()?,
+        &mut out,
+    );
+    Some(out)
+}
+
+fn coat_paths(v: &Value, out: &mut Vec<String>) {
+    match v {
+        Value::Object(o) => {
+            if coat_flags(&o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()) {
+                out.extend(o.get("slot7").and_then(Value::as_str).map(str::to_string));
+            }
+            o.values().for_each(|v| coat_paths(v, out));
+        }
+        Value::Array(a) => a.iter().for_each(|v| coat_paths(v, out)),
+        _ => {}
+    }
 }
 
 fn dependency(
@@ -994,11 +1043,11 @@ fn dependency(
         broken: None,
         refused: engine::pack::plan::refused_name(job).is_some(),
         command: number.filter(|_| matches!(f, JsonFile::Linked(..))),
-        needs_blue: matches!(
+        needs_blue: (matches!(
             f,
             JsonFile::Fill(SlotKind::Coat, _) | JsonFile::Linked(7, _)
-        )
-        .then(|| stores_blue(m, job))
+        ) && coat_flags(&entry.settings))
+        .then(|| normal_set(m, job))
         .flatten(),
     })
 }
@@ -1279,9 +1328,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
     }
     let [root, _] = roots;
     Some(PendingJson {
-        path: root
-            .join("PBRNIFPatcher")
-            .join(format!("{}.json", json_name(m))),
+        path: pgp_json_path(m, &root),
         entries,
         copies: vec![],
         root,
@@ -1404,13 +1451,14 @@ fn entry_ok(
         dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)?;
         // A file outside the run stays as an earlier export wrote it.
         let outside = || !ran.0.contains_key(&folded_key(&d.job_key));
-        match &d.needs_blue {
-            Some(set) if outside() && holds_two_channels(&d.output) => Err(format!(
-                "{} is still BC5: export {set} too",
-                file_label(&d.output)
-            )),
-            _ => Ok(()),
+        let Some(set) = &d.needs_blue else {
+            return Ok(());
+        };
+        if holds_two_channels(&d.output)? && outside() {
+            let file = file_label(&d.output);
+            return Err(format!("{file} is still BC5: export {set} too"));
         }
+        Ok(())
     })
 }
 

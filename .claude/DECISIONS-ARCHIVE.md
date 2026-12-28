@@ -4447,6 +4447,17 @@ ARCHIVED (wording before the edit; superseded in part by Note OM, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OM, 2026-12-27)
 - **OG4 The A_DC subjects' defines are inferred:** those of the same draw in profile A plus `DYNAMIC_CUBEMAPS`. That session kept no debug log and its disk cache was rebuilt afterwards. The replay has no pixel over the limit with them.
 
+## Note SG - BC5 is the default format of a PBR normal (owner, 2026-12-26)
+
+ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
+- **SG2 Where it stays BC7.** It never stops an export that BC7 lets run or drops an alpha the user keeps: the set's shader is unknown (pass 1) or reads Z directly; a borrower's shader does, or the borrower has no pick; an XPMF profile names the file as its normal or detail normal, or a coat slot takes it (the window sends these, `BatchRequest::blue_read_normals`, and plans again when one changes); `mips.normal_base` is `keep`; a kept alpha (every `alpha.policy` but `remove`) varies as written; or the tag has no BC5 form. Pass 2 resolves a BC7 `pbr_normal` again when its set's shader rebuilds Z. `inspect` says BC5 where it infers such a set, as an export would write it. A chosen BC5 that an XPMF profile or a coat slot reads is not blocked.
+- **SG5 Files already on disk (review, 2026-12-27).** A recorded XPMF profile (`_sdc/generated.json`) whose set no longer has a block stays on disk and is still read, so the normals it names keep BC7 while the file exists (`AppModel::refresh_left_profiles`: read once for each size and date, when the documents load and when an export is asked for or ends; an unreadable one keeps the normals known from before, and a never-read one is named in the orphan note). A coat slot or a profile that names a normal of a set outside the run waits while that file is still BC5 or RG8 and the plan stores blue, and says which set to export too; a chosen BC5 does not wait. A borrower writes no entry that reads blue: PGPatcher entries are PBR sets', which rebuild it.
+
+## Note PT - The command line for agents: a summary, errors and entries that match nothing (owner and main team, 2026-12-22)
+
+ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
+- **PT8 An entry is said to match nothing only when the run can know.** The text says nothing of unmatched entries after a cancel, or in an Also export with an input that could not be read; an unreadable raw map silences the keys of a plain run. Sets left out on purpose record the names they would have written, so a real typo is still reported. The text reads `Plan::unmatched_keys`, never the `CFG-FILE-UNMATCHED` event, which also names the key of a packed output that failed to plan.
+
 ## Note ON - The 3D view reads a skin's `.csskin.json` (owner, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note ON, 2026-12-27)

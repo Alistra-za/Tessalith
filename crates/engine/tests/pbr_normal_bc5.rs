@@ -476,7 +476,8 @@ fn a_borrower_without_a_pick_turns_the_default_back_to_bc7() {
     }
 }
 
-/// Note SG: a normal an export entry reads with its stored blue keeps BC7 by default, and a chosen BC5 stays.
+/// Note SG: a normal an export entry reads with its stored blue keeps BC7 by default; a chosen BC5 stays as picked and
+/// blocks (SW1).
 #[test]
 fn a_normal_read_with_its_stored_blue_keeps_bc7() {
     for (sets, want) in [
@@ -489,11 +490,52 @@ fn a_normal_read_with_its_stored_blue_keeps_bc7() {
         let mut req = request(d.path(), "out", sets);
         req.set_shaders
             .insert(IRON.into(), engine::shader::Shader::Pbr);
-        req.blue_read_normals.insert(input);
+        req.blue_read_normals.insert(input, None);
         let plan = plan_of(req);
-        let j = planned(&plan, "iron_n.png");
+        let j = (plan.jobs.iter())
+            .find(|j| j.input.ends_with("iron_n.png"))
+            .unwrap();
+        assert_eq!(j.profile.subtype, Subtype::PbrNormal);
         assert_eq!(j.profile.format, want);
+        assert_eq!(j.status == JobStatus::Ready, want == Format::Bc7);
         assert!(!j.read_by_non_pbr);
+    }
+}
+
+/// Note SG: a BC5 or RG8 that was chosen for a normal which an export entry reads with its stored blue (XPMF, a coat
+/// slot) blocks, as beside a borrower that reads Z directly. `allow` lowers it, and the pickers stay open.
+#[test]
+fn a_chosen_two_channel_normal_read_with_its_stored_blue_blocks() {
+    use engine::codes::Code;
+    for format in ["bc5", "rg8"] {
+        let d = tempfile::tempdir().unwrap();
+        let input = source_n(d.path());
+        source_rmaos(d.path());
+        let chosen = format!("file:**/iron_n.png.format={format}");
+        for allow in [false, true] {
+            let mut req = request(d.path(), "out", &[&chosen]);
+            req.set_shaders
+                .insert(IRON.into(), engine::shader::Shader::Pbr);
+            req.blue_read_normals.insert(input.clone(), None);
+            if allow {
+                req.allow.insert(Code::FmtBc5Normal);
+            }
+            let plan = plan_of(req);
+            let j = (plan.jobs.iter())
+                .find(|j| j.input.ends_with("iron_n.png"))
+                .unwrap();
+            let w = (j.warnings.iter()).find(|w| w.code == Code::FmtBc5Normal);
+            let severity = w.map(|w| w.severity);
+            if allow {
+                assert_eq!(severity, Some(Severity::Warning), "{format}");
+                assert_eq!(j.status, JobStatus::Ready, "{format}");
+            } else {
+                assert_eq!(severity, Some(Severity::Blocking), "{format}");
+                let codes = vec![Code::FmtBc5Normal];
+                assert_eq!(j.status, JobStatus::Blocked { codes }, "{format}");
+            }
+            assert!(!j.read_by_non_pbr, "{format}");
+        }
     }
 }
 

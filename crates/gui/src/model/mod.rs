@@ -900,7 +900,7 @@ struct EngineInputs {
     // Note NP3: a plan that changes a type can move the borrow to another file, and the settled plan must block that
     // file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not rely on that.
     borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
-    blue_read_normals: std::collections::BTreeSet<PathBuf>,
+    blue_read_normals: std::collections::BTreeMap<PathBuf, Option<String>>,
     set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
@@ -1881,6 +1881,8 @@ pub struct AppModel {
     pending_xpmf: Option<xpmf_json::PendingXpmf>,
     /// Note SG: the recorded XPMF profiles on disk (`refresh_left_profiles`).
     left_profiles: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
+    /// The same for the recorded PGPatcher JSONs.
+    left_jsons: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
     /// Note PP: the hair JSON files the running export writes or corrects afterwards.
@@ -2299,6 +2301,7 @@ impl AppModel {
             pending_cm: None,
             pending_xpmf: None,
             left_profiles: Default::default(),
+            left_jsons: Default::default(),
             pending_cs_skin: None,
             pending_hair: None,
             nif_rows: vec![],
@@ -3989,6 +3992,8 @@ impl AppModel {
         }
         // Note HF9: an Export set / group ends with its run.
         self.set_scope(None);
+        // Note SG: a profile this run replaced reads other normals now.
+        self.replan_if_unsettled();
         // Note FC5: the run has fully ended (with Also on, after its walk). Opening another folder below clears it.
         // Note LY: the result is final now, or, when NIF edits are due, once they report (`nif_export_result`).
         match self.nif_export_queued.take() {

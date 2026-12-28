@@ -1128,3 +1128,22 @@ fn each_map_of_a_refused_key_ends_once() {
         assert_eq!(ends, 1, "{map}");
     }
 }
+
+/// A cancelled plan's text names no unmatched key; its events still name the genuine one, and not the key of the packed
+/// file the cancel stopped.
+#[test]
+fn a_cancelled_plan_still_sends_the_event_of_a_genuine_key() {
+    let toml =
+        "[files.\"a/rock_rmaos\"]\nformat = \"bc7\"\n[files.\"gone.png\"]\nformat = \"bc7\"\n";
+    let d = project(&[("a/rock.png", 30), ("a/rock_roughness.png", 60)], toml);
+    let sink = std::sync::Arc::new(VecSink::default());
+    let rep = Reporter::new(sink.clone(), "t");
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    let engine = Engine::new().unwrap();
+    let p = engine
+        .plan(request(&d, Target::Cs, &[]), &rep, &cancel)
+        .unwrap();
+    assert!(p.unmatched_keys.is_empty(), "{:?}", p.unmatched_keys);
+    assert_eq!(unmatched(&sink.take()), ["gone.png"]);
+}

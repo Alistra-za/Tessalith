@@ -492,3 +492,97 @@ fn a_hair_flow_reports_its_target() {
         assert!(got.contains(why), "{got}");
     }
 }
+
+/// Every channel the helper panel offers is one that packing takes: a `packing.recipe = rfaos` set with no `_rfaos`
+/// planned offers its channels, not those of `_rmaos`, whose green is the metallic.
+#[test]
+fn every_offered_packed_channel_is_accepted() {
+    let skin = "set:textures/a/x.shader=advanced_skin";
+    for (maps, sets, helper) in [
+        (
+            &["x_opacity"][..],
+            &[DIFFUSE, "packing.recipe=rfaos"][..],
+            "x_opacity",
+        ),
+        (&["x_opacity"], &[DIFFUSE, skin], "x_opacity"),
+        (&["x_opacity", "x_fuzz"], &[DIFFUSE], "x_opacity"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        rgb(d.path(), "x.png");
+        for m in maps {
+            checker(d.path(), &format!("{m}.png"), 0, 255);
+        }
+        let name = format!("{helper}.png");
+        let options = report(&plan(d.path(), sets), &name).options.clone();
+        for t in options {
+            let FillTarget::Packed { .. } = t else {
+                continue;
+            };
+            let id = t.id();
+            let text = format!("[files.\"textures/a/{helper}\"]\nhelper.fills = [\"{id}\"]\n");
+            toml(d.path(), &text);
+            let h = report(&plan(d.path(), sets), &name).clone();
+            assert!(h.fills.contains(&t), "{maps:?} {sets:?} {id}: {h:#?}");
+            std::fs::remove_file(d.path().join("in/sdc.toml")).unwrap();
+        }
+    }
+}
+
+/// A fuzz map is never offered the green of `_rmaos`, its metallic.
+#[test]
+fn a_fuzz_map_is_not_offered_the_metallic_channel() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x.png");
+    checker(d.path(), "x_mask.png", 0, 255);
+    toml(
+        d.path(),
+        "[files.\"textures/a/x_mask\"]\nhelper.role = \"fuzz\"\n",
+    );
+    let p = plan(d.path(), &[DIFFUSE]);
+    let options = &report(&p, "x_mask.png").options;
+    let at = |suffix, channel| FillTarget::Packed { suffix, channel };
+    assert!(!options.contains(&at("rmaos", 1)), "{options:?}");
+}
+
+/// The packed channels a helper is offered are those of the file packing would build: `_rfaos` beside a hand-set fuzz
+/// source, and under the recipe of the set's name for a helper that joined the set.
+#[test]
+fn the_offered_packed_map_is_packings_own() {
+    let at = |suffix, channel| FillTarget::Packed { suffix, channel };
+    let cases = [
+        (
+            // By name after the opacity map, so a hand fill of green is not already taken.
+            &["x_opacity", "x_zmask"][..],
+            "[files.\"textures/a/x_zmask\"]\nhelper.role = \"fuzz\"\n",
+            "x_opacity.png",
+        ),
+        (
+            &["x_mask"],
+            "[files.\"textures/a/x_mask\"]\nhelper.role = \"opacity\"\n\
+             [files.\"textures/a/x_rfaos\"]\npacking.recipe = \"rfaos\"\n",
+            "x_mask.png",
+        ),
+    ];
+    for (maps, text, helper) in cases {
+        let d = tempfile::tempdir().unwrap();
+        rgb(d.path(), "x.png");
+        for m in maps {
+            checker(d.path(), &format!("{m}.png"), 0, 255);
+        }
+        toml(d.path(), text);
+        let options = report(&plan(d.path(), &[DIFFUSE]), helper).options.clone();
+        assert!(options.contains(&at("rfaos", 1)), "{helper}: {options:?}");
+        assert!(!options.contains(&at("rmaos", 1)), "{helper}: {options:?}");
+        // And packing takes it.
+        let stem = helper.strip_suffix(".png").unwrap();
+        let table = format!("[files.\"textures/a/{stem}\"]\n");
+        let fill = "helper.fills = [\"rfaos.g\"]\n";
+        let with = match text.contains(&table) {
+            true => text.replace(&table, &format!("{table}{fill}")),
+            false => format!("{text}{table}{fill}"),
+        };
+        toml(d.path(), &with);
+        let h = report(&plan(d.path(), &[DIFFUSE]), helper).clone();
+        assert!(h.fills.contains(&at("rfaos", 1)), "{helper}: {h:#?}");
+    }
+}

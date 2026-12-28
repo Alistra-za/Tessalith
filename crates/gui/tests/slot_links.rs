@@ -5681,13 +5681,25 @@ fn a_normal_a_coat_slot_takes_keeps_bc7() {
         .unwrap();
     settle(&mut m);
     assert_eq!(format(&m, B), Format::Bc7, "linked");
+    // A coat the entry does not switch on reads nothing.
+    m.set_json_value(E, "multilayer", Some(json!(false)));
+    settle(&mut m);
+    assert_eq!(format(&m, B), Format::Bc5, "multilayer off");
+    m.undo();
+    settle(&mut m);
+    // Slot 7 that fuzz uses is no coat normal.
+    m.set_json_value(E, "fuzz_on", Some(json!(true)));
+    settle(&mut m);
+    assert_eq!(format(&m, B), Format::Bc5, "fuzz takes slot 7");
+    m.undo();
+    settle(&mut m);
     m.undo();
     settle(&mut m);
     assert_eq!(format(&m, B), Format::Bc5, "undone");
 }
 
 /// Note SG (review C2): a lender outside the run keeps the DDS an earlier export wrote. While that is still BC5 and a
-/// coat slot would read it, the entry waits and names the set to export; a BC5 the user chose does not wait.
+/// coat slot would read it, chosen or not, the entry waits and names the set to export.
 #[test]
 fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
     use engine::config::{ColorTag, Format};
@@ -5727,11 +5739,7 @@ fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
         settle(&mut m);
         let doc = fresh_document(&mut m, "excluded");
         assert_eq!(format(&m), DdsPixelFormat::Bc5, "not in the run");
-        if chosen {
-            assert_eq!(coat(&doc), Some(json!(link)), "a chosen BC5");
-            continue;
-        }
-        assert_eq!(coat(&doc), None, "{doc}");
+        assert_eq!(coat(&doc), None, "chosen {chosen}: {doc}");
         held(&m);
         // The one set, by name: the excluded lender is not brought in.
         m.set_json_name("one");
@@ -5743,9 +5751,112 @@ fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
         }
         settle(&mut m);
         held(&m);
+        if chosen {
+            continue;
+        }
         m.set_group_excluded("Lender", false).unwrap();
         let doc = fresh_document(&mut m, "lender");
         assert_eq!(coat(&doc), Some(json!(link)));
         assert_eq!(format(&m), DdsPixelFormat::Bc7 { srgb: false });
     }
+}
+
+/// Note SG: an edited PGPatcher JSON is kept, so the coat normal it names keeps its blue after the link is gone.
+#[test]
+fn a_coat_entry_in_a_kept_json_keeps_its_normal_bc7() {
+    for active in [true, false] {
+        kept_json(active);
+    }
+}
+
+fn kept_json(active: bool) {
+    use engine::config::Format;
+    let format = |m: &AppModel| {
+        let key = format!("{B}_n.png");
+        m.item(&key).unwrap().job.as_ref().unwrap().profile.format
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    m.set_slot_command(E, 7, SlotCommand::Path(r"textures\pbr\b\cape_n.dds".into()))
+        .unwrap();
+    settle(&mut m);
+    fresh_document(&mut m, "kept");
+    let path = pgp_json_path(&m);
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for e in doc["entries"].as_array_mut().unwrap() {
+        if e.get("slot7").is_some() {
+            e["multilayer"] = json!(active);
+        }
+    }
+    let text = serde_json::to_vec(&doc).unwrap();
+    std::fs::write(&path, &text).unwrap();
+    m.set_slot_command(E, 7, SlotCommand::RemoveSlotKey)
+        .unwrap();
+    settle(&mut m);
+    export_through(&mut m);
+    settle(&mut m);
+    assert_eq!(std::fs::read(&path).unwrap(), text, "premise: kept");
+    let want = if active { Format::Bc7 } else { Format::Bc5 };
+    assert_eq!(format(&m), want, "multilayer {active}");
+}
+
+/// Note SG: the export that takes a coat link out of the JSON still keeps the normal it named; the next one is free.
+#[test]
+fn a_removed_coat_frees_the_normal_at_the_second_export() {
+    use engine::dds::DdsPixelFormat;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    let link = r"textures\pbr\b\cape_n.dds";
+    m.set_slot_command(E, 7, SlotCommand::Path(link.into()))
+        .unwrap();
+    settle(&mut m);
+    fresh_document(&mut m, "coat");
+    let file = m.export_root().join(link.replace('\\', "/"));
+    let format = || {
+        engine::dds::read_dds(&std::fs::read(&file).unwrap())
+            .unwrap()
+            .format
+    };
+    assert_eq!(format(), DdsPixelFormat::Bc7 { srgb: false }, "premise");
+    m.set_slot_command(E, 7, SlotCommand::RemoveSlotKey)
+        .unwrap();
+    settle(&mut m);
+    export_through(&mut m);
+    settle(&mut m);
+    assert_eq!(
+        format(),
+        DdsPixelFormat::Bc7 { srgb: false },
+        "the old JSON"
+    );
+    export_through(&mut m);
+    settle(&mut m);
+    assert_eq!(format(), DdsPixelFormat::Bc5);
+}
+
+/// Note SG: a lender whose file can't be read may hold no blue, so the coat entry that names it waits.
+#[test]
+fn a_coat_entry_waits_while_a_lenders_file_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let link = r"textures\pbr\b\cape_n.dds";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    m.move_to_group(
+        &[B.to_string()],
+        sdc_gui::model::set_groups::GroupTarget::New("Lender".into()),
+    )
+    .unwrap();
+    fresh_document(&mut m, "first");
+    m.set_group_excluded("Lender", true).unwrap();
+    m.set_slot_command(E, 7, SlotCommand::Path(link.into()))
+        .unwrap();
+    settle(&mut m);
+    let file = m.export_root().join(link.replace('\\', "/"));
+    let mut alone = std::fs::OpenOptions::new();
+    let held = alone.read(true).share_mode(0).open(&file).unwrap();
+    let doc = fresh_document(&mut m, "held");
+    drop(held);
+    let entries = doc["entries"].as_array().unwrap();
+    assert!(entries.iter().all(|e| e.get("slot7").is_none()), "{doc}");
+    let notes = m.export.notes.join("\n");
+    assert!(notes.contains("can't be read now"), "{notes}");
 }

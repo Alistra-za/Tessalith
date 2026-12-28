@@ -158,8 +158,8 @@ pub fn key_stem(job: &ResolvedJob) -> Option<String> {
     }
 }
 
-/// Note PT: [`key_stem`] as the `CFG-FILE-UNMATCHED` events compare it: an `_m` under its input's name on disk. The text
-/// output knows the difference (`Plan::unmatched_keys`), and the events stay as they are.
+/// Note PT: [`key_stem`] for the `[files]` check of an output named after its source: a packed output, or a derived `_m`
+/// under its input's name on disk.
 pub(crate) fn matched_stem(job: &ResolvedJob) -> Option<String> {
     match (&job.pack, &job.derive) {
         (Some(pk), _) => Some(files_stem(job, pk.kind)),
@@ -510,6 +510,8 @@ pub struct PackPlan {
     pub skipped_targets: Vec<SkippedTargets>,
     /// The sets whose `_rfaos` reads `packing.recipe = rfaos` with no `[files]` entry saying so.
     pub rfaos_inherited: BTreeSet<String>,
+    /// Per set with a raw input, the packed map a hand-set fill would build: `_rmaos` or `_rfaos`.
+    pub cs_kinds: BTreeMap<String, RecipeKind>,
 }
 
 /// One entry of [`PackPlan::skipped_targets`].
@@ -1277,6 +1279,7 @@ pub fn plan_packing(
         failed_recipes: vec![],
         skipped_targets: vec![],
         rfaos_inherited: BTreeSet::new(),
+        cs_kinds: BTreeMap::new(),
     };
     let mut consumed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut heads = vec![];
@@ -1475,6 +1478,26 @@ pub fn plan_packing(
             &raw,
             &sel,
             Some(&mut recipe_entries),
+        );
+        // Note DY: AO is a channel of both, so it asks which one a fill would build and changes neither.
+        let mut probe = raw.clone();
+        probe.push(RawInput {
+            path: PathBuf::new(),
+            role: RawMap::Ao,
+        });
+        let named = |p: &Path| {
+            let m = members.get(p).or_else(|| members.values().next());
+            m.expect("a raw input has a member")
+                .file
+                .clone()
+                .into_owned()
+        };
+        let (would, _) = chosen_recipe(ctx, set, &named, &probe, &sel, None);
+        let built = super::set_recipes(ctx.target, &probe, would, false, &sel, false).recipes;
+        let kind = built.iter().map(|r| r.kind);
+        out.cs_kinds.extend(
+            kind.filter(|k| matches!(k, RecipeKind::Rmaos | RecipeKind::Rfaos))
+                .map(|k| (set.key.clone(), k)),
         );
         // Note AZ: a vanilla set whose shader pick is complex material packs the complex `_m`.
         let complex = ctx
