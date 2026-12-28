@@ -745,6 +745,9 @@ pub struct Plan {
     /// Note HH4: the sets whose jobs `run` never writes (every member is in `no_set`); a set sharing a no-set helper
     /// is not one.
     pub no_set_sets: BTreeSet<String>,
+    /// The sets whose `_rfaos` output keeps `packing.recipe = rfaos` once no `[files]` entry says it: a preset,
+    /// config or rule gives it.
+    pub rfaos_inherited: BTreeSet<String>,
     /// Note LY: refusals an earlier step of the same phase already made (the Also export's Vanilla copies), listed in
     /// this run's `not_written` and `batch_done`. Their counts (`skipped`) stay with the step that made them, so the
     /// run's own `skipped` leaves them out. `plan` leaves it empty.
@@ -843,6 +846,7 @@ impl Plan {
             helpers: vec![],
             no_set: BTreeSet::new(),
             no_set_sets: BTreeSet::new(),
+            rfaos_inherited: BTreeSet::new(),
             carried_not_written: vec![],
             kept_twins: KeptTwins::default(),
             notices: vec![],
@@ -5636,6 +5640,7 @@ impl Engine {
             helpers,
             no_set,
             no_set_sets,
+            rfaos_inherited: packed.rfaos_inherited,
             carried_not_written: Vec::new(),
             kept_twins: KeptTwins::default(),
             notices,

@@ -461,6 +461,7 @@ pub fn spawn_plan(
 ) {
     spawn_guarded(tx, "plan", move |tx| {
         let mut req = req;
+        let recipes = crate::model::recipes_written(&req);
         let progress = PlanProgress::default();
         req.plan_progress = Some(progress.clone());
         let events = Arc::new(VecSink::default());
@@ -485,6 +486,7 @@ pub fn spawn_plan(
                 .map(|plan| PlanView {
                     planned: crate::model::old_names::planned(&plan),
                     print: Some(Arc::new(engine::print::PlanPrint::of(&plan))),
+                    recipes,
                     ..PlanView::build(&plan, &events.take(), &session, &root)
                 })
                 .map_err(PlanFailure::from)
@@ -543,7 +545,10 @@ pub fn spawn_partial(
                     &CancelToken::default(),
                 )
                 .map(|p| {
-                    let view = PlanView::build(&p.plan, &events.take(), &session, &root);
+                    let view = PlanView {
+                        recipes: crate::model::recipes_written(&req),
+                        ..PlanView::build(&p.plan, &events.take(), &session, &root)
+                    };
                     (view, p.scope)
                 })
                 .map_err(|e| e.to_string())

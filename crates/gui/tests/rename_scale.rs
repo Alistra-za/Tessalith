@@ -197,3 +197,55 @@ fn the_names_get_the_note_columns_width_while_no_row_has_a_note() {
         "{alone} without a note, {noted} with one"
     );
 }
+
+/// L252: a batch rename indexes the settings entries once, so the entries it looks at grow with the sets.
+#[test]
+fn a_batch_rename_reads_each_settings_entry_a_fixed_number_of_times() {
+    use sdc_gui::model::input_name::entry_reads;
+    let reads = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let ids: Vec<String> = (0..n).map(|i| format!("textures/a/s{i:03}")).collect();
+        let sets: Vec<(&str, &[&str], &str)> =
+            ids.iter().map(|i| (i.as_str(), &[""][..], "")).collect();
+        let mut m = crate::slot_links::cape_project(d.path(), &sets);
+        let names: Vec<(String, String)> = (0..n)
+            .map(|i| {
+                (
+                    format!("textures/a/s{i:03}.png"),
+                    format!("textures/a/t{i:03}.png"),
+                )
+            })
+            .collect();
+        let pairs: Vec<_> = names.iter().map(|(a, b)| (&**a, &**b)).collect();
+        let before = entry_reads();
+        assert!(rename_inputs(&mut m, &pairs), "{}", m.status_line);
+        let read = entry_reads() - before;
+        let text = m.sets_doc.as_ref().unwrap().text();
+        assert!(
+            !text.contains("textures/a/s0"),
+            "premise: every entry moved"
+        );
+        read
+    };
+    let (small, large) = (reads(50), reads(100));
+    assert!(small > 0 && large <= 2 * small + 10, "{small} then {large}");
+}
+
+/// F24: all new output names are worked out from one build of the views.
+#[test]
+fn rename_outputs_builds_the_views_as_often_for_twice_the_sets() {
+    use sdc_gui::model::sets::view_builds;
+    let builds = |n: usize| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = synthetic(d.path(), n);
+        let dialog = dialog_over(&m, RenameMode::Outputs);
+        m.dialog = Some(Dialog::Rename(dialog));
+        let before = view_builds(&m);
+        assert!(m.apply_rename(), "{}", m.status_line);
+        let built = view_builds(&m) - before;
+        let text = m.sets_doc.as_ref().unwrap().text();
+        assert_eq!(text.matches("rename = \"x_").count(), n, "premise: {text}");
+        built
+    };
+    assert_eq!(builds(50), builds(100));
+}

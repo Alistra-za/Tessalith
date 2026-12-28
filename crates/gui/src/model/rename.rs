@@ -1,18 +1,20 @@
 //! M6 Track F3b (spec §4, §5, §7): the rename dialog's model. Inputs mode gives files an `[inputs]` alias in
 //! `sdc.toml` (the file on disk is never touched); Outputs mode gives CS PBR sets a new output base name or path
 //! (their PGPatcher `rename`, Note HJ). One pure plan, `plan_rename`, feeds both the preview and Apply.
-use super::items::ItemKind;
+use super::items::{ItemKind, TextureItem};
 use super::sets::{
-    item_output_key_in, member_tail, output_candidates, packed_owners, renamed_prefix, slot_of,
-    views, SetView, Tails,
+    item_output_key_in, member_tail, output_candidates, packed_owners, rename_value,
+    renamed_prefix, slot_of, views, SetView, Tails,
 };
 use super::txst_map::record_entries;
 use super::{AppModel, Dialog};
-use crate::pgp::prefix::{check_file_name, prefix_of};
+use crate::pgp::prefix::{check_file_name, prefix_of, strip_lead};
 use crate::project::{keys_of, without_ext, AliasEdit};
+use crate::sets_doc::SetMoves;
 use engine::discover::{canonicalise_outputs, read_as_name, InputFile, InputKind};
 use engine::sets::{fold_id, OutputKey};
 use regex::Regex;
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -455,25 +457,30 @@ fn input_collisions(m: &AppModel, rows: &mut [RenameRow]) {
             }
         }
     }
+    // A raw twin (Note HE7) and a kept DDS write nothing. A duplicate has no job either, but the engine counts its
+    // output.
+    let writes_output = |i: &TextureItem| !i.job_key.is_empty() && !i.kept_dds();
     // #19: outputs of every file this batch leaves alone (an `output_name` can point one anywhere).
     let writes: BTreeMap<String, String> = m
         .items
         .iter()
-        .filter(|i| !i.job_key.is_empty() && !changing.contains(&i.key))
+        .filter(|i| writes_output(i) && !changing.contains(&i.key))
         .map(|i| (lower(&i.job_key.replace('\\', "/")), i.key.clone()))
         .collect();
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
     let mut seen_out: BTreeMap<String, String> = BTreeMap::new();
     for r in rows.iter_mut().filter(|r| r.writes()) {
         let l = lower(&r.new);
+        // A file that writes nothing can have any free name, whoever writes that output.
+        let writer = m.item(&r.key).is_some_and(writes_output);
         if let Some(other) = taken.get(&l).filter(|o| **o != r.key) {
             r.problem = Some(format!("{other} already has this name"));
-        } else if let Some(other) = writes.get(&lower(&r.output)) {
+        } else if let Some(other) = writes.get(&lower(&r.output)).filter(|_| writer) {
             r.problem = Some(format!("{other} already writes {}", r.output));
         } else if let Some(other) = seen.get(&l) {
             r.problem = Some(format!("{other} is renamed to this name too"));
-        } else if !m.item(&r.key).is_some_and(|i| !i.job_key.is_empty()) {
-            // A raw twin writes nothing of its own (Note HE7), so it shares no output.
+        } else if !writer {
+            // Its name is still taken; it shares no output.
             seen.insert(l, r.key.clone());
         } else if let Some(other) = seen_out.get(&lower(&r.output)) {
             // Different names (a.png, b.tga), one output (x.dds).
@@ -862,25 +869,24 @@ impl AppModel {
                 format!("Rename outputs of {n} set{}", if n == 1 { "" } else { "s" })
             }
         };
-        // AB1: each set whose own diffuse is renamed takes its sdc-project.toml entry to its new automatic id.
-        let (retargets, packed) = match d.mode {
+        // AB1, SL1: each set whose files take new names takes its sdc-project.toml entry to its new automatic id.
+        let (retargets, packed, mut left) = match d.mode {
             RenameMode::Inputs => {
                 let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
                 match self.auto_retargets(&names.collect()) {
-                    Ok(follow) => follow,
+                    Ok(f) => (f.moves, f.packed, f.left),
                     Err(why) => {
                         self.status_line = format!("Nothing was renamed: {why}");
                         return false;
                     }
                 }
             }
-            RenameMode::Outputs => (vec![], vec![]),
+            RenameMode::Outputs => (vec![], vec![], vec![]),
         };
         self.dialog = None;
         self.clear_rename_cache();
-        let moves = self.id_moves(&retargets);
-        let retargets = self.split_kept_entries(retargets);
-        self.rename_edit(&label, moves, |m| {
+        let (retargets, moves) = self.settle_retargets(retargets, &mut left);
+        self.rename_edit(&label, moves, left, |m| {
             // In one pass over the whole mapping, so a chain moves each set and Also opt-out once (Notes FT1, NW2).
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
@@ -888,14 +894,57 @@ impl AppModel {
             let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
             match d.mode {
                 RenameMode::Inputs => m.read_files_as(&label, names, &packed),
-                RenameMode::Outputs => {
-                    for (key, new) in names {
-                        // Refused only on a read-only sdc-project.toml, which the batch then leaves as it is.
-                        let _ = m.set_output_name(key, Some(new));
-                    }
-                }
+                RenameMode::Outputs => m.set_output_names(names),
             }
         })
+    }
+
+    /// `set_output_name` for every set of the dialog, from one build of the views: an edit per set would build the
+    /// views of all of them again for each.
+    fn set_output_names<'a>(&mut self, names: impl Iterator<Item = (&'a str, &'a str)>) {
+        // As `set_output_name`: a read-only sdc-project.toml is left as it is.
+        if !self.sets_editable() {
+            return;
+        }
+        let views = views(self);
+        let index = first_by_id(&views);
+        let values: Vec<(String, Value)> = names
+            .filter_map(|(set, name)| {
+                let v = &views[*index.get(&fold_id(set))?];
+                let value = rename_value(v, strip_lead(name)).ok()?;
+                self.renames_outputs(v)
+                    .then(|| (v.id.clone(), Value::String(value)))
+            })
+            .collect();
+        self.edit_docs("Rename outputs", None, true, move |_, d| {
+            for (id, value) in values {
+                d.set_value(&id, "rename", Some(value));
+                d.set_output_name(&id, None);
+            }
+        });
+    }
+
+    /// The pairs of `retargets` that move (`split_kept_entries`, which puts the others in `left`), and the visible ids
+    /// those change.
+    fn settle_retargets(
+        &mut self,
+        retargets: Vec<(String, String)>,
+        left: &mut Vec<(String, String)>,
+    ) -> (SetMoves, SetMoves) {
+        let (moving, kept) = self.split_kept_entries(retargets, left);
+        left.extend(kept);
+        let moves = self.id_moves(&moving);
+        (moving, moves)
+    }
+
+    /// The name the engine reads file `key` under, as `sdc.toml` is now; `None` without an alias it applies.
+    pub(super) fn applied_name(&self, key: &str) -> Option<String> {
+        let p = self.project.as_ref()?;
+        p.read_as_first(key)?;
+        let mut cache = self.own_cache.borrow_mut();
+        cache.sync(self.items_rev(), p.rev());
+        let read = cache.read_names.get_or_init(|| self.read_names());
+        read.get(key).cloned()
     }
 
     /// The files the landed plan read, by the lower-cased `[files]` and `[inputs]` keys that name them.
@@ -1031,8 +1080,8 @@ impl AppModel {
             .then_some("Planning: the alias was not cleared; try again once the plan has finished.")
     }
 
-    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose own diffuse loses its alias
-    /// takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2); a set whose
+    /// Remove the `[inputs]` aliases of `keys`: one undo step and one plan. Each set whose automatic id changes with that
+    /// (Note SL1) takes its sdc-project.toml entry back to the automatic id, as `apply_rename` does (Note NW2); a set whose
     /// original id already has an entry keeps its entry and references (`split_kept_entries`). False, with nothing
     /// changed, while `sdc.toml` or `sdc-project.toml` is read-only or a plan is pending.
     pub fn clear_input_alias(&mut self, keys: &[String]) -> bool {
@@ -1042,16 +1091,15 @@ impl AppModel {
         let n = keys.len();
         let label = format!("Clear {n} input alias{}", if n == 1 { "" } else { "es" });
         let names = keys.iter().map(|k| (k.as_str(), k.as_str())).collect();
-        let (retargets, packed) = match self.auto_retargets(&names) {
-            Ok(follow) => follow,
+        let (retargets, packed, mut left) = match self.auto_retargets(&names) {
+            Ok(f) => (f.moves, f.packed, f.left),
             Err(why) => {
                 self.status_line = format!("The alias was not cleared: {why}");
                 return false;
             }
         };
-        let moves = self.id_moves(&retargets);
-        let retargets = self.split_kept_entries(retargets);
-        self.rename_edit(&label, moves, |m| {
+        let (retargets, moves) = self.settle_retargets(retargets, &mut left);
+        self.rename_edit(&label, moves, left, |m| {
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });

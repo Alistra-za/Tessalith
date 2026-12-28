@@ -289,6 +289,7 @@ impl AppModel {
                 follow,
                 auto_fixed: judged,
                 set_moves: Vec::new(),
+                set_left: Vec::new(),
                 id: 0,
             }),
         }
