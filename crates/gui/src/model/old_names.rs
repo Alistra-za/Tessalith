@@ -120,6 +120,8 @@ pub struct OldNames {
     hashes: Hashes,
     /// Counts the looks: an older one stops.
     turn: Arc<AtomicU64>,
+    /// A change came while a look was out: its answer is dropped, and one more look follows.
+    again: bool,
     place: Place,
     /// `planned` of the plan that shows.
     pub(super) planned: Arc<HashSet<String>>,
@@ -286,6 +288,10 @@ struct Look {
 }
 
 impl Look {
+    fn stale(&self) -> bool {
+        self.turn.0.load(Ordering::Relaxed) != self.turn.1
+    }
+
     /// The hash of the file at `path`, read again only when its size or date changed.
     fn hashed(&self, path: &Path) -> Option<(std::fs::Metadata, String)> {
         let disk = std::fs::metadata(path).ok().filter(|d| d.is_file())?;
@@ -315,6 +321,9 @@ impl Look {
         let (mut records, mut all) = (BTreeMap::new(), true);
         for (folder, top) in self.folders.iter().enumerate() {
             for at in self.prefixes.iter().map(|p| top.join(p)) {
+                if self.stale() {
+                    break;
+                }
                 let written = Manifest::at(&at).read().unwrap_or_else(|_| {
                     all = false;
                     Default::default()
@@ -362,6 +371,7 @@ impl Look {
             }
         }
         let mut old = BTreeMap::new();
+        // Without two records of one source and type, or a copy, there is nothing to hash or to read.
         for (key, r) in records {
             let Some(subtype) = r.subtype.filter(|_| !live(key)) else {
                 continue;
@@ -411,7 +421,7 @@ impl Look {
             });
         let old = self.old_files(&copies, &records);
         let mut named = std::mem::take(&mut self.slots);
-        if !old.is_empty() {
+        if !old.is_empty() && !self.stale() {
             let mut folders = self.folders.clone();
             folders.push(self.export.clone());
             named_in_json(&folders, &mut named);
@@ -422,7 +432,7 @@ impl Look {
         };
         let mut rows = vec![];
         for (key, (old, new)) in old {
-            if self.turn.0.load(Ordering::Relaxed) != self.turn.1 {
+            if self.stale() {
                 break;
             }
             let record = &records[key];
@@ -559,6 +569,10 @@ impl AppModel {
         let x = &mut self.old_names;
         match x.look.as_ref().map(Receiver::try_recv) {
             None | Some(Err(TryRecvError::Empty)) => return false,
+            Some(_) if std::mem::take(&mut x.again) => {
+                (x.look, x.seen) = (None, None);
+                return false;
+            }
             Some(Ok((copies, rows, hope))) => {
                 x.exports.clear();
                 (x.copies, x.rows) = (copies, rows);
@@ -620,7 +634,15 @@ impl AppModel {
         let before = x.rows.len();
         x.rows
             .retain(|r| !x.planned.contains(&r.key) && !borrowed.contains(&r.key));
-        x.look = None;
+        if x.look.is_some() {
+            x.turn.fetch_add(1, Ordering::Relaxed);
+            x.again = true;
+            return x.rows.len() != before;
+        }
+        // Without the landed plan the prefix would be read off the disk here; the plan's arrival asks again.
+        if self.sets_root.is_none() {
+            return x.rows.len() != before;
+        }
         if shown || !x.exports.is_empty() {
             let look = Look {
                 copies: x.copies.clone(),
