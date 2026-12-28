@@ -1091,3 +1091,713 @@ fn a_fast_plan_keeps_the_sources_of_a_pack_the_list_leaves_out() {
         }
     }
 }
+
+const ASKED: &str = "The plan changed. Check the list and press Export again.";
+
+/// Note SQ: a clean project of sets `a` and `u`, four outputs under `<dir>/export`, with Review open over its plan.
+fn shown(dir: &std::path::Path) -> AppModel {
+    let mut m = opened_chosen_decided(dir);
+    m.open_review();
+    idle_long(&mut m);
+    m
+}
+
+fn press_review(m: &mut AppModel) {
+    m.export_from_review();
+    idle_long(m);
+}
+
+/// Note SQ: nothing was written, Review is open again, and Messages name `named`.
+#[track_caller]
+fn asked_again(m: &AppModel, dir: &std::path::Path, named: &str) {
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_eq!(dds_under(&dir.join("export")), 0, "{said:#?}");
+    assert!(
+        m.review.is_some() && m.export.summary.is_none(),
+        "{said:#?}"
+    );
+    assert_eq!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    let changed = "No output was written (no DDS, JSON or mesh). Changed since Review: ";
+    assert!(
+        said.iter()
+            .any(|t| t.starts_with(changed) && t.contains(named)),
+        "{said:#?}"
+    );
+}
+
+/// The press after the question, over the rows now shown, writes.
+#[track_caller]
+fn asks_once(m: &mut AppModel) {
+    press_review(m);
+    let summary = m.export.summary.as_ref().expect("the second press exports");
+    assert_eq!((summary.failed, summary.cancelled.len()), (0, 0));
+    assert!(m.review.is_none());
+}
+
+#[test]
+fn a_source_added_after_the_plan_is_not_written_unasked() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = shown(d.path());
+    colour(&d.path().join("textures/g/late.png"), 20);
+    flat(&d.path().join("textures/g/late_n.png"));
+    press_review(&mut m);
+    asked_again(&m, d.path(), "late.dds");
+    asks_once(&mut m);
+    assert_eq!(dds_under(&d.path().join("export")), 6);
+}
+
+#[test]
+fn a_preset_edited_on_disk_is_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let write = |levels: u32| {
+        let text = format!(
+            "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+             [categories.color.mips]\nlevels = {levels}\n"
+        );
+        std::fs::write(presets.join("mine.toml"), text).unwrap();
+    };
+    write(3);
+    let mut m = opened_chosen_decided(d.path());
+    m.user_presets = Some(presets.clone());
+    m.replan();
+    idle_long(&mut m);
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    let planned = |m: &AppModel| m.item("g/a.png").unwrap().job.clone().unwrap().profile.mips;
+    assert_eq!(
+        planned(&m).levels,
+        engine::config::MipLevels::Count(3),
+        "premise: the preset is on"
+    );
+    m.open_review();
+    idle_long(&mut m);
+    write(2);
+    press_review(&mut m);
+    asked_again(&m, d.path(), "g/a.dds");
+    asks_once(&mut m);
+}
+
+#[test]
+fn a_refused_export_queues_no_nif_write() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    m.set_nif_review_rows(vec![sdc_gui::model::meshes::NifReviewRow {
+        path: r"meshes\a.nif".into(),
+        mod_name: "My Mod".into(),
+        draft: Default::default(),
+        draft_unsaved: false,
+        kept_backup: None,
+        record: d
+            .path()
+            .join(r"export\.sdc\nif-edits\meshes\a.nif.sdc-nifedit.toml"),
+        record_move_aside: None,
+        draft_backup: None,
+        export_note: None,
+        draft_removals: vec![],
+        nif_matches: false,
+        blocked: None,
+        foreign: None,
+        answer: None,
+        compaction: None,
+    }]);
+    m.open_review();
+    idle_long(&mut m);
+    colour(&d.path().join("textures/g/late.png"), 20);
+    press_review(&mut m);
+    asked_again(&m, d.path(), "late.dds");
+    assert!(!m.take_nif_export_due());
+}
+
+/// Note SQ: a source that breaks between the press and the run's plan leaves a file out that Review listed.
+#[test]
+fn a_source_broken_after_the_press_is_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = shown(d.path());
+    m.before_export_worker = Some(|m| {
+        let a = m.root.as_ref().unwrap().join("g/a.png");
+        std::fs::write(a, b"bad").unwrap();
+    });
+    press_review(&mut m);
+    asked_again(&m, d.path(), "g/a.dds");
+}
+
+/// Note SQ: an unchanged plan never asks: a second export, one after a save, one after a scan's read.
+#[test]
+fn an_unchanged_plan_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = shown(d.path());
+    press_review(&mut m);
+    assert_eq!(dds_under(&d.path().join("export")), 4, "{}", m.status_line);
+    for step in ["again", "after a save", "after a scan"] {
+        match step {
+            "after a save" => {
+                m.set_preset(Some("cs-quality".into()));
+                idle_long(&mut m);
+                m.save().unwrap();
+            }
+            "after a scan" => {
+                let _db = scan_read_pending(&mut m);
+                idle_long(&mut m);
+            }
+            _ => {}
+        }
+        m.open_review();
+        idle_long(&mut m);
+        press_review(&mut m);
+        assert!(m.export.summary.is_some(), "{step}: {}", m.status_line);
+        assert_ne!(m.status_note.as_deref(), Some(ASKED), "{step}");
+    }
+}
+
+/// Note SQ: nor do a packed file, two files on one output, a refused recipe, or an export of one set of them.
+#[test]
+fn packed_shared_and_scoped_plans_are_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let g = d.path().join("textures/g");
+    for n in ["a", "u", "twin"] {
+        colour(&g.join(format!("{n}.png")), 90);
+        flat(&g.join(format!("{n}_n.png")));
+    }
+    flat(&g.join("twin.tga"));
+    let gray = |name: &str, side: u32| {
+        image::GrayImage::from_pixel(side, side, image::Luma([90]))
+            .save(g.join(name))
+            .unwrap();
+    };
+    gray("a_roughness.png", 64);
+    gray("a_metallic.png", 64);
+    gray("u_roughness.png", 64);
+    image::GrayImage::from_pixel(64, 32, image::Luma([90]))
+        .save(g.join("u_metallic.png"))
+        .unwrap();
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    assert!(
+        m.items
+            .iter()
+            .any(|i| i.job.as_ref().is_some_and(|j| j.pack.is_some())),
+        "premise: a packed file"
+    );
+    let rows = format!("{:?}", problems(&m));
+    assert!(
+        m.items.iter().any(|i| {
+            use sdc_gui::model::items::ItemStatus;
+            i.key.starts_with("g/twin.") && matches!(i.status, ItemStatus::Skipped(_))
+        }),
+        "premise: two files on one output"
+    );
+    assert!(
+        rows.contains("u_metallic")
+            && !m.items.iter().any(|i| {
+                let job = i.job.as_ref();
+                job.is_some_and(|j| j.output.ends_with("u_rmaos.dds") && j.pack.is_some())
+            }),
+        "premise: a refused recipe: {rows}"
+    );
+    for scope in [None, Some("g/a"), Some("g/u")] {
+        match scope {
+            None => m.open_review(),
+            Some(id) => {
+                let keys = crate::partial_export::keys(&m, &[id]);
+                m.export_sets(keys, "Export set".into());
+            }
+        }
+        idle_long(&mut m);
+        assert!(m.review.is_some(), "{scope:?}: {}", m.status_line);
+        press_review(&mut m);
+        assert!(m.export.summary.is_some(), "{scope:?}: {}", m.status_line);
+        assert_ne!(m.status_note.as_deref(), Some(ASKED), "{scope:?}");
+        m.export.summary = None;
+    }
+    assert!(dds_under(&d.path().join("export")) > 3);
+}
+
+/// Note SQ: a set that reads another set's file, exported by itself.
+#[test]
+fn a_borrower_exported_alone_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    crate::partial_export::share(&mut m, "g/a_n.png", "g/u");
+    for round in 0..2 {
+        let keys = crate::partial_export::keys(&m, &["g/u"]);
+        m.export_sets(keys, "Export set g/u".into());
+        if m.review.is_none() {
+            idle_long(&mut m);
+        } else {
+            press_review(&mut m);
+        }
+        assert!(m.export.summary.is_some(), "{round}: {}", m.status_line);
+        assert_ne!(m.status_note.as_deref(), Some(ASKED), "{round}");
+        m.export.summary = None;
+    }
+}
+
+/// Note SQ: a set outside an Export set changes nothing that export writes.
+#[test]
+fn a_file_added_outside_an_exported_set_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = shown(d.path());
+    m.close_review();
+    let keys = crate::partial_export::keys(&m, &["g/a"]);
+    m.open_review();
+    m.export_sets(keys, "Export set g/a".into());
+    idle_long(&mut m);
+    assert!(m.review.is_some(), "premise: {}", m.status_line);
+    colour(&d.path().join("textures/g/late.png"), 20);
+    flat(&d.path().join("textures/g/late_n.png"));
+    press_review(&mut m);
+    assert_ne!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(dds_under(&d.path().join("export")), 2);
+}
+
+/// Note SQ: a refused Export set stays one, and the next press writes that set alone.
+#[test]
+fn a_refused_export_of_a_set_keeps_its_scope() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    let keys = crate::partial_export::keys(&m, &["g/a"]);
+    m.open_review();
+    m.export_sets(keys, "Export set g/a".into());
+    idle_long(&mut m);
+    for name in ["a_roughness.png", "a_metallic.png"] {
+        image::GrayImage::from_pixel(64, 64, image::Luma([90]))
+            .save(d.path().join("textures/g").join(name))
+            .unwrap();
+    }
+    press_review(&mut m);
+    asked_again(&m, d.path(), "a_rmaos.dds");
+    assert_eq!(
+        m.export_scope().map(|s| s.label.as_str()),
+        Some("Export set g/a")
+    );
+    press_review(&mut m);
+    assert!(m.export.summary.is_some(), "{}", m.status_line);
+    assert_eq!(dds_under(&d.path().join("export")), 3);
+}
+
+/// Note SQ: an overwrite approved in Review goes with the press that is refused: the file keeps its bytes, also on
+/// the next press.
+#[test]
+fn a_refused_export_replaces_no_approved_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    let path = m
+        .item("g/a.png")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .output
+        .clone();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"mine").unwrap();
+    m.open_review();
+    idle_long(&mut m);
+    press_review(&mut m);
+    assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+    for row in &mut m.export.not_written {
+        row.selected = true;
+    }
+    // A NIF row makes the overwrite go through Review.
+    m.set_nif_review_rows(vec![crate::not_written::nif_row(r"meshes\x.nif")]);
+    m.overwrite_not_written().unwrap();
+    idle_long(&mut m);
+    assert!(m.review.is_some(), "premise: {}", m.status_line);
+    colour(&d.path().join("textures/g/late.png"), 20);
+    flat(&d.path().join("textures/g/late_n.png"));
+    press_review(&mut m);
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+    press_review(&mut m);
+    assert!(m.export.summary.is_some(), "{}", m.status_line);
+    assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+}
+
+/// Note SQ: a preset file written again with the same settings changes nothing that is written.
+#[test]
+fn a_preset_rewritten_with_equal_settings_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let text = "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n";
+    std::fs::write(presets.join("mine.toml"), text).unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    m.user_presets = Some(presets.clone());
+    m.replan();
+    idle_long(&mut m);
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    m.open_review();
+    idle_long(&mut m);
+    let edited = format!("# the same settings\n{text}");
+    std::fs::write(presets.join("mine.toml"), edited).unwrap();
+    press_review(&mut m);
+    assert!(m.export.summary.is_some(), "{}", m.status_line);
+    assert_eq!(dds_under(&d.path().join("export")), 4);
+}
+
+/// Note SQ: with Also folders only the PBR folder's plan is compared, and an unchanged one is not asked about.
+#[test]
+fn an_unchanged_also_export_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    m.set_also_location(&d.path().join("mods"));
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    idle_long(&mut m);
+    for round in 0..2 {
+        m.open_review();
+        idle_long(&mut m);
+        press_review(&mut m);
+        assert!(m.export.summary.is_some(), "{round}: {}", m.status_line);
+        assert_ne!(m.status_note.as_deref(), Some(ASKED), "{round}");
+    }
+    let before = bytes_under(&d.path().join("mods"));
+    m.open_review();
+    idle_long(&mut m);
+    colour(&d.path().join("textures/g/late.png"), 20);
+    flat(&d.path().join("textures/g/late_n.png"));
+    press_review(&mut m);
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_eq!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    assert_eq!(
+        bytes_under(&d.path().join("mods")),
+        before,
+        "no folder is written"
+    );
+}
+
+/// The bytes of every file under `root`.
+fn bytes_under(root: &std::path::Path) -> std::collections::BTreeMap<PathBuf, String> {
+    support::tree_hashes(&[root])
+}
+
+/// Note SQ: a refused press writes no output: the DDS files, records and JSON of the export before keep their bytes.
+#[test]
+fn a_refused_press_leaves_the_export_folder_as_it_was() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_ready(d.path());
+    export_through(&mut m);
+    idle_long(&mut m);
+    let out = m.output_root();
+    let before = bytes_under(&out);
+    assert!(
+        before.keys().any(|p| p.ends_with("textures.json")),
+        "premise: a JSON: {before:?}"
+    );
+    m.open_review();
+    idle_long(&mut m);
+    colour(&m.root.clone().unwrap().join("landscape/late.png"), 20);
+    flat(&m.root.clone().unwrap().join("landscape/late_n.png"));
+    press_review(&mut m);
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(bytes_under(&out), before);
+}
+
+/// Note SQ: the project is saved at the press (N4), before the comparison, so a refused press keeps the edits.
+#[test]
+fn a_refused_press_keeps_the_unsaved_edits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_chosen_decided(d.path());
+    m.set_preset(Some("cs-max".into()));
+    idle_long(&mut m);
+    assert!(m.is_dirty(), "premise: an unsaved edit");
+    m.open_review();
+    idle_long(&mut m);
+    colour(&d.path().join("textures/g/late.png"), 20);
+    flat(&d.path().join("textures/g/late_n.png"));
+    press_review(&mut m);
+    asked_again(&m, d.path(), "late.dds");
+    let saved = std::fs::read_to_string(d.path().join("textures/sdc.toml")).unwrap();
+    assert!(saved.contains("cs-max"), "{saved}");
+    assert!(!m.save_pending());
+}
+
+/// Note HH4: the set decides what is written, so a packed file whose first map is a shared no-set one is compared.
+#[test]
+fn a_recipe_that_starts_with_a_shared_no_set_map_is_compared() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let rough = "a/rock_roughness.png";
+    let mut m = support::textures_fixture(d.path(), &["a/rock.png", rough, "c/slab.png"], "");
+    m.remove_member("a/rock", rough).expect("removed");
+    idle_long(&mut m);
+    assert!(m.is_no_set(rough));
+    assert_eq!(
+        m.drop_choice(rough, "c/slab", DropChoice::Share),
+        DropOutcome::Joined
+    );
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    let jobs = m.items.iter().filter_map(|i| i.job.as_ref());
+    let mut outputs = jobs.map(|j| j.output.clone());
+    let dds = outputs
+        .find(|o| o.ends_with("c/slab_rmaos.dds"))
+        .expect("premise: the packed job");
+    let before = std::fs::read(&dds).expect("premise: the packed file");
+    m.open_review();
+    idle_long(&mut m);
+    image::GrayImage::from_pixel(64, 64, image::Luma([200]))
+        .save(m.root.clone().unwrap().join("c/slab_metallic.png"))
+        .unwrap();
+    press_review(&mut m);
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(std::fs::read(&dds).unwrap(), before);
+    press_review(&mut m);
+    assert_ne!(std::fs::read(&dds).unwrap(), before);
+}
+
+/// Note SQ: a `textures` folder made below the project moves every file inside the export folder (HQ8).
+#[test]
+fn a_layout_that_changed_after_the_plan_is_asked_about() {
+    for scoped in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened_chosen_decided(d.path());
+        m.open_review();
+        if scoped {
+            let keys = crate::partial_export::keys(&m, &["g/a"]);
+            m.export_sets(keys, "Export set g/a".into());
+        }
+        idle_long(&mut m);
+        std::fs::create_dir_all(d.path().join("textures/other/textures")).unwrap();
+        press_review(&mut m);
+        asked_again(&m, d.path(), "a.dds");
+        press_review(&mut m);
+        assert!(m.export.summary.is_some(), "{scoped}: {}", m.status_line);
+        let written = dds_under(&d.path().join("export"));
+        assert_eq!(written, if scoped { 2 } else { 4 }, "{scoped}");
+    }
+}
+
+/// Note SQ: a destination that is a source file (PX53) is refused by the run alone, so it is no reason to ask: one
+/// press writes the others and lists that file with its reason.
+#[test]
+fn a_destination_that_is_a_source_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let textures = d.path().join("textures");
+    for set in ["g/a", "h/u"] {
+        colour(&textures.join(format!("{set}.png")), 90);
+        flat(&textures.join(format!("{set}_n.png")));
+    }
+    let source = textures.join("other/a.dds");
+    std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+    std::fs::write(&source, b"a source").unwrap();
+    let link = d.path().join("export").join("textures").join("g");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    link_folder(&link, &textures.join("other"));
+    let mut m = opened_as_the_app(textures, d.path().join("export"));
+    m.open_review();
+    idle_long(&mut m);
+    press_review(&mut m);
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    let summary = m.export.summary.as_ref().expect("one press exports");
+    assert_eq!(summary.failed, 1, "{said:#?}");
+    assert!(m.export.rows.iter().any(|r| r.state.is_failed()));
+    assert!(d.path().join("export/textures/h/u.dds").is_file());
+    assert_eq!(std::fs::read(&source).unwrap(), b"a source");
+}
+
+fn mips_of(dds: &std::path::Path) -> u32 {
+    let bytes = std::fs::read(dds).unwrap();
+    engine::dds::read_dds(&bytes).unwrap().mip_count
+}
+
+/// A colour, flat normal, roughness and metallic map: a PBR set.
+fn pbr_set(folder: &std::path::Path, set: &str) {
+    colour(&folder.join(format!("{set}.png")), 90);
+    flat(&folder.join(format!("{set}_n.png")));
+    for map in ["roughness", "metallic"] {
+        image::GrayImage::from_pixel(64, 64, image::Luma([90]))
+            .save(folder.join(format!("{set}_{map}.png")))
+            .unwrap();
+    }
+}
+
+/// Note SQ: a refused source is no difference, and hides none: the other files of its set are still compared.
+#[test]
+fn a_preset_edit_beside_a_refused_source_is_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let textures = d.path().join("textures");
+    colour(&textures.join("g/a.png"), 90);
+    flat(&textures.join("g/a_n.png"));
+    std::fs::create_dir_all(textures.join("other")).unwrap();
+    std::fs::write(textures.join("other/a_n.dds"), b"a source").unwrap();
+    let link = d.path().join("export").join("textures").join("g");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    link_folder(&link, &textures.join("other"));
+    let presets = d.path().join("presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    let write = |levels: u32| {
+        let text = format!(
+            "schema_version = 1\nid = \"mine\"\nversion = \"1.0.0\"\nbase = \"cs-quality\"\n\n\
+             [categories.color.mips]\nlevels = {levels}\n"
+        );
+        std::fs::write(presets.join("mine.toml"), text).unwrap();
+    };
+    write(3);
+    let mut m = opened_as_the_app(textures, d.path().join("export"));
+    m.user_presets = Some(presets.clone());
+    m.replan();
+    idle_long(&mut m);
+    m.set_preset(Some("mine".into()));
+    idle_long(&mut m);
+    let keys = crate::partial_export::keys(&m, &["g/a"]);
+    m.open_review();
+    m.export_sets(keys, "Export set g/a".into());
+    idle_long(&mut m);
+    write(2);
+    press_review(&mut m);
+    let dds = d.path().join("export/textures/g/a.dds");
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert!(!dds.exists());
+    press_review(&mut m);
+    let summary = m.export.summary.as_ref().expect("the second press exports");
+    assert_eq!(summary.failed, 1);
+    assert_eq!(mips_of(&dds), 2);
+}
+
+/// Note SQ: nor does a refused lender's normal, which the run then can't bake from: one press writes the rest.
+#[test]
+fn a_borrower_of_a_refused_normal_is_not_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    let textures = d.path().join("textures");
+    let g = textures.join("g");
+    for set in ["a", "u"] {
+        pbr_set(&g, set);
+    }
+    std::fs::remove_file(g.join("u_n.png")).unwrap();
+    std::fs::create_dir_all(textures.join("other")).unwrap();
+    std::fs::write(textures.join("other/a_n.dds"), b"a source").unwrap();
+    let mut m = opened_as_the_app(textures.clone(), d.path().join("export"));
+    crate::partial_export::share(&mut m, "g/a_n.png", "g/u");
+    let jobs: Vec<_> = m.items.iter().filter_map(|i| i.job.clone()).collect();
+    let rmaos = jobs
+        .iter()
+        .find(|j| j.output.ends_with("u_rmaos.dds"))
+        .expect("premise: the borrower's packed file");
+    let bake = rmaos.bake.as_ref().expect("premise: it bakes");
+    assert!(bake.normal.ends_with("g/a_n.png"), "{:?}", bake.normal);
+    let normal = jobs
+        .iter()
+        .find(|j| j.input.ends_with("g/a_n.png"))
+        .expect("premise: the lender's normal");
+    // Rebuilt from its components: `mklink` reads a forward slash as a switch.
+    let folder: PathBuf = normal.output.parent().unwrap().components().collect();
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    link_folder(&folder, &textures.join("other"));
+    m.open_review();
+    idle_long(&mut m);
+    press_review(&mut m);
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    let summary = m.export.summary.as_ref().expect("one press exports");
+    assert_eq!(summary.failed, 1, "{said:#?}");
+    let failed: Vec<_> = m
+        .export
+        .rows
+        .iter()
+        .filter(|r| r.state.is_failed())
+        .collect();
+    assert!(
+        format!("{:?}", failed[0].state).contains("would overwrite the source"),
+        "{:?}",
+        failed[0].state
+    );
+    assert!(rmaos.output.is_file(), "{said:#?}");
+}
+
+/// Note SQ: a layout change is asked about also when no output path moves with it: the export folder's records do.
+#[test]
+fn a_layout_change_that_moves_no_output_path_is_asked_about() {
+    let d = tempfile::tempdir().unwrap();
+    // PBR sets alone: every output has an explicit path under `textures\pbr`.
+    let textures = d.path().join("textures");
+    for set in ["a", "u"] {
+        pbr_set(&textures.join("g"), set);
+    }
+    let mut m = opened_as_the_app(textures, d.path().join("export"));
+    export_through(&mut m);
+    idle_long(&mut m);
+    let outputs = |m: &AppModel| {
+        let jobs = m.items.iter().filter_map(|i| i.job.as_ref());
+        jobs.map(|j| j.output.clone()).collect::<Vec<_>>()
+    };
+    let planned = outputs(&m);
+    let before = bytes_under(&d.path().join("export"));
+    let keys = crate::partial_export::keys(&m, &["g/a"]);
+    m.open_review();
+    m.export_sets(keys, "Export set g/a".into());
+    idle_long(&mut m);
+    std::fs::create_dir_all(m.root.clone().unwrap().join("other/textures")).unwrap();
+    press_review(&mut m);
+    assert_eq!(m.status_note.as_deref(), Some(ASKED));
+    assert_eq!(bytes_under(&d.path().join("export")), before);
+    assert_eq!(outputs(&m), planned, "premise: no path moved");
+    assert_eq!(
+        m.export_scope().map(|s| s.label.as_str()),
+        Some("Export set g/a")
+    );
+    press_review(&mut m);
+    let said: Vec<&String> = m.messages.entries().map(|e| &e.text).collect();
+    assert_ne!(m.status_note.as_deref(), Some(ASKED), "{said:#?}");
+    assert!(m.export.summary.is_some(), "{said:#?}");
+    // The scope lives on in the keys of the new output root. The records stay under the old one, so the run lists the
+    // set's own files as unrecorded, as it does when the layout changed before Review opened.
+    let own = ["a.dds", "a_n.dds", "a_rmaos.dds"].map(|n| format!("textures/pbr/g/{n}"));
+    let rows = m.export.rows.iter().map(|r| r.job_key.as_str());
+    let mut ran: Vec<&str> = rows.filter(|k| k.starts_with("textures/")).collect();
+    ran.sort_unstable();
+    assert_eq!(ran, own, "{said:#?}");
+    let listed = m.export.not_written.iter().map(|r| &r.entry.path);
+    let mut listed: Vec<String> = listed
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(listed.len(), 3, "{listed:?}");
+    assert!(
+        listed
+            .iter()
+            .zip(&own)
+            .all(|(l, o)| l.ends_with(o.as_str())),
+        "{listed:?}"
+    );
+}
+
+fn link_folder(link: &std::path::Path, target: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let done = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Note SQ: a refusal ticks Re-encode every output again, but not over a tick the user moved during the run.
+#[test]
+fn a_refused_press_keeps_the_users_last_re_encode_choice() {
+    for touched in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = shown(d.path());
+        m.set_reencode_all(true);
+        idle_long(&mut m);
+        colour(&d.path().join("textures/g/late.png"), 20);
+        flat(&d.path().join("textures/g/late_n.png"));
+        m.export_from_review();
+        assert!(m.export.running.is_some(), "premise: {}", m.status_line);
+        if touched {
+            m.set_reencode_all(true);
+            m.set_reencode_all(false);
+        }
+        idle_long(&mut m);
+        assert_eq!(m.status_note.as_deref(), Some(ASKED));
+        assert_eq!(m.reencode_all, !touched);
+    }
+}

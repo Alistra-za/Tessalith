@@ -627,6 +627,7 @@ impl Session {
             (dir, rec)
         });
         let plan = self.plan(req, rep, cancel)?;
+        plan.check_shown(cancel)?;
         let mut lines = crate::helper::report::skipped_lines(&plan.helpers);
         lines.extend(plan.unmatched_keys.iter().map(|k| unmatched_key_line(k)));
         lines.extend(plan.notices.iter().cloned());

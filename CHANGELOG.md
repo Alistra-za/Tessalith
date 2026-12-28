@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black. Write colours as 0 to 1; a hand-written 0 to 255 colour must be divided by 255.
+- Fixed: **Remove** in the JSON editor, on a hand-written key with a dot, could delete another setting from the project.
+- Fixed: copying an emissive colour to another set now copies the value the PGPatcher JSON gets.
+- Fixed: `12 8` typed over a mixed **Threshold** was read as 128 and written to every selected texture.
+- Fixed: the number boxes of the preset editor and of the complex material, CS PBR, skin and XPMF cards applied each digit as it was typed, and took `inf` as the end of the range.
+- Fixed: clicking into a number box of those cards and leaving it could change the stored value.
+- Fixed: **+1 more in Problems** could open an empty list.
+- Fixed: **Go to set** and the JSON editor's **Show** could find nothing when the set changed at the same moment.
+- Fixed: the refusal under a set's slots stayed after you unpinned the slot elsewhere or undid the pin.
+- Fixed: the JSON editor's mesh folder picker found nothing when the search held a slash.
+- Fixed: the JSON editor hid a hand-written key that only starts with `match`, or one that ends in `_on`.
+- Fixed: **Export** in Review could write a file that Review did not list, or write a listed one differently, when a source was added or a preset was edited on disk while Review was open. No DDS, JSON or mesh is written now: Messages name what changed, and Review shows the new list for another press.
 - Fixed: the set preview did not look for meshes and textures again after a mod scan.
 - Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
 - Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.

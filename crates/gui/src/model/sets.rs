@@ -6427,6 +6427,44 @@ impl AppModel {
         Ok(())
     }
 
+    /// Q116: the × of a key Tessalith does not know.
+    pub fn remove_unknown_key(&mut self, set: &str, key: &str) {
+        if !self.sets_editable() {
+            return;
+        }
+        let doc = self.sets_doc.as_ref();
+        if !doc.is_some_and(|d| d.can_remove_unknown(set, key)) {
+            let why = format!(
+                "{key} was not removed: the name stands more than once in sdc-project.toml. Remove it there by hand."
+            );
+            self.messages
+                .notify(super::messages::Severity::Warning, why);
+            return;
+        }
+        let (set, k) = (set.to_string(), key.to_string());
+        self.edit_docs(&format!("Change {key}"), None, replans(key), move |_, d| {
+            d.remove_unknown(&set, &k)
+        });
+    }
+
+    /// The card a set is by now, from the id and files it had: the one card that holds its files, whatever its id (a swap
+    /// gives an id to another set); with no such card, the card with the id. Never by key, which a plan can give another.
+    pub fn set_again(&self, id: &str, files: &[String]) -> Option<super::SetTarget> {
+        let views = views(self);
+        // A packed output is no file: its key follows its sources' names, so after a swap another set's pack has it.
+        let mut holding = views.iter().filter(|v| {
+            let packed = |f: &str| self.item(f).is_some_and(|i| i.kind == ItemKind::Packed);
+            let mut sources = files.iter().filter(|f| !packed(f));
+            sources.any(|f| v.members.contains(f))
+        });
+        let only = match (holding.next(), holding.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        };
+        only.or_else(|| views.iter().find(|v| same_id(&v.id, id)))
+            .map(super::SetTarget::view)
+    }
+
     /// A JSON value of set `set`. Material values do not plan; match fields do (P7). A game slot's command goes by the
     /// one rule for it (`write_slot`, Note RG4); what the rule refuses changes nothing, with the reason in Messages.
     pub fn set_json_value(&mut self, set: &str, key: &str, v: Option<Value>) {
