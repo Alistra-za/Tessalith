@@ -75,6 +75,34 @@ impl HairRow {
     }
 }
 
+/// Values by path, looked up through the fold and matched by exact name, else by file: two folders the fold joins (the
+/// Greek sigmas) stay two (FS-C31).
+#[derive(Debug, Clone, PartialEq)]
+struct Alike<T>(HashMap<String, Vec<(PathBuf, T)>>);
+
+impl<T> Default for Alike<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T> Alike<T> {
+    fn push(&mut self, p: &Path, value: T) {
+        let same_fold = self.0.entry(path_key(p)).or_default();
+        same_fold.push((p.to_path_buf(), value));
+    }
+
+    fn get(&self, p: &Path) -> Option<&T> {
+        let same_fold = self.0.get(&path_key(p))?;
+        let exact = same_fold.iter().find(|(o, _)| o == p);
+        let file = || {
+            let same = |(o, _): &&(PathBuf, T)| one_regular_file(o, p).unwrap_or(false);
+            same_fold.iter().find(same)
+        };
+        exact.or_else(file).map(|(_, v)| v)
+    }
+}
+
 fn build_plan(m: &AppModel) -> Vec<HairRow> {
     let Some(doc) = m.sets_doc.as_ref() else {
         return vec![];
@@ -89,21 +117,25 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
     if shas.is_empty() {
         return rows;
     }
-    let writers: HashMap<String, (&String, &PathBuf)> = m
-        .items
-        .iter()
-        .filter_map(|i| Some((&i.key, &i.job.as_ref()?.output)))
-        .map(|(k, o)| (path_key(o), (k, o)))
-        .collect();
+    let mut writers: HashMap<String, Vec<(&String, &PathBuf)>> = HashMap::new();
+    for i in &m.items {
+        if let Some(j) = &i.job {
+            let same_fold = writers.entry(path_key(&j.output)).or_default();
+            same_fold.push((&i.key, &j.output));
+        }
+    }
     let under = under_root(&root);
     for json in shas.keys().filter_map(|k| under(k)) {
         // The user can edit the record: a key naming a DDS would have it overwritten with JSON text.
         let names_json = below(&root, &json) && json.extension().is_some_and(|e| e == "json");
-        if !names_json || !seen.insert(path_key(&json)) {
+        if !names_json || !seen.insert(json.clone()) {
             continue;
         }
         let normal = json.with_extension("dds");
-        let writer = writers.get(&path_key(&normal));
+        // Another spelling is only a candidate here: `as_on_disk` asks the disk whether it is the same file.
+        let writer = writers
+            .get(&path_key(&normal))
+            .and_then(|w| w.iter().find(|(_, o)| **o == normal).or_else(|| w.first()));
         rows.push(HairRow {
             set: None,
             gone: writer.is_none(),
@@ -152,7 +184,7 @@ fn set_rows(
     root: &Path,
     shas: &BTreeMap<String, String>,
     rows: &mut Vec<HairRow>,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<PathBuf>,
 ) {
     let job = |k: &str| m.item(k).and_then(|i| i.job.as_ref());
     for v in views(m).iter() {
@@ -172,7 +204,7 @@ fn set_rows(
                 continue;
             }
             let json = j.output.with_extension("json");
-            if !seen.insert(path_key(&json)) {
+            if !seen.insert(json.clone()) {
                 continue;
             }
             let flow = flow.map(|f| (f.output.clone(), flow_path(root, f)));
@@ -250,9 +282,9 @@ pub struct PendingHair {
     /// The folder of the run's manifest: below `root` for a project opened inside `textures`.
     manifest_root: PathBuf,
     rows: Vec<HairRow>,
-    /// `path_key` of the outputs whose JSON stays as it is (`leaves_json`). Only an export has them: the normals it finds
-    /// in the manifest have no texture to ask.
-    left_out: HashSet<String>,
+    /// The outputs whose JSON stays as it is (`leaves_json`). Only an export has them: the normals it finds in the
+    /// manifest have no texture to ask.
+    left_out: Alike<()>,
     /// The run leaves sets out, so a recorded JSON of no texture may belong to one of them.
     partial: bool,
 }
@@ -263,7 +295,9 @@ pub struct PendingHair {
 fn as_on_disk(mut r: HairRow) -> HairRow {
     let named = r.normal.with_extension("json");
     if named != r.json {
-        if one_regular_file(&r.json, &named).unwrap_or(false) {
+        // By the DDS too: the JSON may be deleted.
+        let same = |a: &Path, b: &Path| one_regular_file(a, b).unwrap_or(false);
+        if same(&r.json, &named) || same(&r.json.with_extension("dds"), &r.normal) {
             r.json = named;
         } else {
             r.normal = r.json.with_extension("dds");
@@ -285,13 +319,13 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     let all = !m.leaves_sets_out();
     let leaves_json =
         |i: &TextureItem, j: &ResolvedJob| !is_normal(j) || !(all || m.item_in_run(i));
-    let mut left_out = HashSet::new();
+    let mut left_out = Alike::default();
     if for_export {
         #[cfg(feature = "test-hooks")]
         super::count_item_scans(m.items.len());
         let jobs = (m.items.iter()).filter_map(|i| Some((i, i.job.as_ref()?)));
         let kept = jobs.filter(|(i, j)| leaves_json(i, j));
-        left_out.extend(kept.map(|(_, j)| path_key(&j.output)));
+        kept.for_each(|(_, j)| left_out.push(&j.output, ()));
     }
     let root = m.output_root();
     let partial = !m.reports_orphans();
@@ -305,7 +339,10 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         }
         r
     });
+    // A record under another spelling of a set row's file is that row.
+    let mut seen = HashSet::new();
     let mut rows: Vec<HairRow> = rows
+        .filter(|r| seen.insert(r.json.clone()))
         .filter(|r| {
             let writer = r.writer.as_deref().and_then(|k| m.item(k));
             !writer.is_some_and(|i| i.job.as_ref().is_some_and(|j| leaves_json(i, j)))
@@ -381,10 +418,9 @@ impl PendingHair {
     /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
     /// left beside a set that has no flow any more. Not one that another record of the same file (a name that differs only
     /// in case) calls another type with the same bytes: the hash cannot tell which of the two was written last.
-    // shortcut: two folders whose names only the fold joins count as one file; compare by `one_regular_file` when a
-    // packed normal there lacks its JSON.
     fn recorded_packed(&self, entries: &BTreeMap<String, ManifestEntry>) -> Vec<HairRow> {
-        let known: HashSet<String> = self.rows.iter().map(|r| path_key(&r.normal)).collect();
+        let mut known = Alike::default();
+        self.rows.iter().for_each(|r| known.push(&r.normal, ()));
         let path = |e: &ManifestEntry| self.manifest_root.join(&e.output);
         let packed = |e: &ManifestEntry| e.subtype() == Some(Subtype::HairNormalFlow);
         entries
@@ -392,11 +428,15 @@ impl PendingHair {
             .filter(|e| packed(e))
             .filter_map(|e| {
                 let p: PathBuf = path(e).components().collect();
-                let key = path_key(&p);
-                let looked_at =
-                    below(&self.root, &p) && !known.contains(&key) && !self.left_out.contains(&key);
+                let looked_at = below(&self.root, &p)
+                    && known.get(&p).is_none()
+                    && self.left_out.get(&p).is_none();
                 let other = |o: &ManifestEntry| {
-                    o.output_sha256 == e.output_sha256 && !packed(o) && path_key(&path(o)) == key
+                    let same = || one_regular_file(&path(o), &p).unwrap_or(false);
+                    o.output_sha256 == e.output_sha256
+                        && !packed(o)
+                        && path_key(&path(o)) == path_key(&p)
+                        && (path(o) == p || same())
                 };
                 (looked_at && !entries.values().any(other)).then_some(p)
             })

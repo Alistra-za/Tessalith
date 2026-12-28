@@ -1661,3 +1661,59 @@ fn a_shared_flow_is_hashed_once() {
     }
     assert_eq!(hot_calls(Hot::HairFileReads) - before, 3);
 }
+
+/// Two hair sets in folders that differ only in a Greek sigma, both packed. `None`: the volume folds them into one.
+fn sigma_sets(d: &Path) -> Option<AppModel> {
+    let root = d.join("textures");
+    let folders = ["hair/\u{3c3}", "hair/\u{3c2}"];
+    std::fs::create_dir_all(root.join(folders[0])).unwrap();
+    if root.join(folders[1]).exists() {
+        eprintln!("skipped: this volume folds the two sigmas into one folder");
+        return None;
+    }
+    let mut toml = String::new();
+    for f in folders {
+        textures(&root.join(f), "x", true);
+        toml += &entries(&format!("{f}/"), "x", true);
+    }
+    Some(open(d, &root, &toml))
+}
+
+const SIGMA_N: [&str; 2] = [
+    "textures/hair/\u{3c3}/x_n.dds",
+    "textures/hair/\u{3c2}/x_n.dds",
+];
+
+/// D134.
+#[test]
+fn two_folders_the_fold_joins_each_get_a_json() {
+    let d = tempfile::tempdir().unwrap();
+    let Some(mut m) = sigma_sets(d.path()) else {
+        return;
+    };
+    assert_eq!(lines(&m).len(), 2);
+    export(&mut m);
+    for n in SIGMA_N {
+        check(&m, n, true, Some(PACKED));
+    }
+}
+
+/// D139: with both JSON deleted, a run of one set writes its own and not the other's.
+#[test]
+fn a_scoped_export_leaves_the_fold_twin_alone() {
+    for (end, mine, other) in [("\u{3c3}/x", 0, 1), ("\u{3c2}/x", 1, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let Some(mut m) = sigma_sets(d.path()) else {
+            return;
+        };
+        export(&mut m);
+        for n in SIGMA_N {
+            let _ = std::fs::remove_file(out(&m, n).with_extension("json"));
+        }
+        scope_to(&mut m, end);
+        m.export_from_review();
+        idle_long(&mut m);
+        check(&m, SIGMA_N[mine], true, Some(PACKED));
+        check(&m, SIGMA_N[other], true, None);
+    }
+}
