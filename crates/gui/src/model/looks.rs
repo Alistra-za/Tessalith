@@ -8,6 +8,7 @@ use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::fs::FileType;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
@@ -22,6 +23,8 @@ struct Kept {
     /// When it came (or a look failed to start).
     at: Option<Instant>,
     out: bool,
+    /// The look that is out wakes the window when it answers, whatever it finds.
+    wake: Arc<AtomicBool>,
 }
 
 /// The export folder as drawing reads it.
@@ -50,11 +53,9 @@ impl Default for FolderLooks {
 impl FolderLooks {
     fn keep(&mut self, p: &Path, answer: Option<FileType>) {
         if let Some(k) = self.kept.get_mut(p) {
-            *k = Kept {
-                answer: Some(answer),
-                at: Some(Instant::now()),
-                out: false,
-            };
+            k.answer = Some(answer);
+            k.at = Some(Instant::now());
+            k.out = false;
         }
     }
 
@@ -73,28 +74,51 @@ impl FolderLooks {
             .get(p)
             .is_none_or(|k| !k.out && k.at.is_none_or(|at| at.elapsed() >= STAT_TTL));
         if due {
-            self.looks += 1;
-            let k = self.kept.entry(p.to_path_buf()).or_default();
-            let last = k.answer;
-            let (tx, ctx, look, path) = (
-                self.tx.clone(),
-                ctx.clone(),
-                self.look.clone(),
-                p.to_path_buf(),
-            );
-            let started = std::thread::Builder::new()
-                .name("folder look".into())
-                .spawn(move || {
-                    let answer = look(&path);
-                    let _ = tx.send((path, answer));
-                    if last != Some(answer) {
-                        ctx.request_repaint();
-                    }
-                });
-            k.out = started.is_ok();
-            k.at = started.is_err().then(Instant::now);
+            let last = self.kept.get(p).and_then(|k| k.answer);
+            self.start(ctx, p, last);
         }
         self.kept.get(p).and_then(|k| k.answer)
+    }
+
+    /// Looks at `p` however young the kept answer is, or takes the look that is out: either way the window wakes
+    /// when it answers. [`Self::is_out`] tells when that was.
+    pub fn look_again(&mut self, ctx: &egui::Context, p: &Path) {
+        self.take();
+        match self.kept.get(p).filter(|k| k.out) {
+            Some(k) => k.wake.store(true, Ordering::SeqCst),
+            None => self.start(ctx, p, None),
+        }
+    }
+
+    pub fn is_out(&mut self, p: &Path) -> bool {
+        self.take();
+        self.kept.get(p).is_some_and(|k| k.out)
+    }
+
+    /// The new look wakes the window when its answer differs from `last`.
+    fn start(&mut self, ctx: &egui::Context, p: &Path, last: Option<Option<FileType>>) {
+        self.looks += 1;
+        let k = self.kept.entry(p.to_path_buf()).or_default();
+        k.wake = Arc::default();
+        let wake = k.wake.clone();
+        let (tx, ctx, look, path) = (
+            self.tx.clone(),
+            ctx.clone(),
+            self.look.clone(),
+            p.to_path_buf(),
+        );
+        let started = std::thread::Builder::new()
+            .name("folder look".into())
+            .spawn(move || {
+                let answer = look(&path);
+                let _ = tx.send((path, answer));
+                // Read after the send: a `look_again` that sets it later finds the answer in the channel.
+                if last != Some(answer) || wake.load(Ordering::SeqCst) {
+                    ctx.request_repaint();
+                }
+            });
+        k.out = started.is_ok();
+        k.at = started.is_err().then(Instant::now);
     }
 
     /// As [`Self::ask`], starting nothing: for a click on what was drawn.
@@ -191,8 +215,15 @@ impl AppModel {
         if self.take_hand_edit() {
             self.replan_hand_edit();
         }
-        // The export folder can have come or gone meanwhile.
-        self.folder_looks.get_mut().stale();
+        // The export folder can have come or gone meanwhile, and its drive with it: what looks into it waits for
+        // this answer (`take_due_rechecks`).
+        let export = self.export_folder_chosen();
+        let looks = self.folder_looks.get_mut();
+        looks.stale();
+        if let Some(p) = export {
+            looks.look_again(ctx, &p);
+        }
+        self.rechecks_due = true;
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -236,6 +267,21 @@ impl AppModel {
             self.source_looks.looks += 1;
             self.source_looks.out.insert(root);
         }
+    }
+
+    /// True once after a return to the window, as soon as no look at the export folder is out: then the caller runs
+    /// its own rechecks, after this one's.
+    pub fn take_due_rechecks(&mut self) -> bool {
+        let out = self.rechecks_due
+            && self
+                .export_folder_chosen()
+                .is_some_and(|p| self.folder_looks.get_mut().is_out(&p));
+        if !self.rechecks_due || out {
+            return false;
+        }
+        self.rechecks_due = false;
+        self.recheck_old_names();
+        true
     }
 
     /// Takes the answers in. One for another folder, or from before a plan, is dropped: that plan read the files anew.

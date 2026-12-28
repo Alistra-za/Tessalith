@@ -1636,6 +1636,8 @@ pub struct AppModel {
     /// Note ST1: the export folder as drawing reads it, and the looks at the sources on a return to the window.
     pub folder_looks: std::cell::RefCell<looks::FolderLooks>,
     pub source_looks: looks::SourceLooks,
+    /// A return to the window whose rechecks have not run yet (`take_due_rechecks`).
+    rechecks_due: bool,
     /// Note FC8: clicks and keys that waited one frame for a focused text field to commit (`ui::after_commit`); run
     /// first thing next frame, by `ui::run_deferred`.
     pub after_commit: Vec<AfterCommit>,
@@ -2170,6 +2172,7 @@ impl AppModel {
             stats: Default::default(),
             folder_looks: Default::default(),
             source_looks: Default::default(),
+            rechecks_due: false,
             after_commit: Vec::new(),
             follow: Vec::new(),
             held_pins: Vec::new(),

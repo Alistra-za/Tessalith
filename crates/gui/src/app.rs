@@ -428,8 +428,6 @@ impl SdcApp {
     /// The window regained focus: the place to look for files that changed meanwhile.
     fn focus_regained(&mut self, ctx: &egui::Context) {
         self.model.check_sources_on_focus(ctx);
-        self.model.recheck_old_names();
-        self.archives.recheck_project_export();
     }
 
     /// The jobs whose end a close waits on: the export, Pack, and the Archives job.
@@ -665,6 +663,9 @@ impl eframe::App for SdcApp {
             self.focus_regained(&ctx);
         }
         self.was_focused = focused;
+        if self.model.take_due_rechecks() {
+            self.archives.recheck_project_export();
+        }
 
         // Upload before drawing: the paint callbacks run after this frame's UI and read what is on the GPU.
         self.model.heatmap_frame();
