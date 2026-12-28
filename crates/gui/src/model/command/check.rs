@@ -7,8 +7,9 @@ use super::super::pbr_export::{
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
 use super::super::target_mod::{overlaps_resolved, resolve_review_directory};
-use super::super::{also, cs_pbr, cs_pbr_export, recovery_kind, slot_paths, AppModel};
-use super::inventory::{Inspected, ObservedFile};
+use super::super::{also, cs_pbr, cs_pbr_export, history, recovery_kind, slot_paths, AppModel};
+use super::inventory::{pgp_due, Inspected, ObservedFile};
+use super::ready;
 use crate::crash_log::{discover, Recovery};
 use crate::pgp::prefix::NO_MATCH;
 use crate::project::{toml_list, toml_text};
@@ -141,12 +142,15 @@ pub(crate) fn folder_guard(
     let named = m.sets_doc.as_ref()?.target_mod()?;
     let root = m.root.clone()?;
     let files = files();
+    let window = m.export_mode.is_none();
+    // The command looks at no folder for a PGPatcher file that can't be due, so its run guards none either.
+    let idle = m.pending_json.as_ref().filter(|p| !window && !pgp_due(p));
     let written: BTreeSet<PathBuf> = files
         .iter()
+        .filter(|f| idle.is_none_or(|p| **f != p.path))
         .filter_map(|f| f.parent())
         .map(Path::to_path_buf)
         .collect();
-    let window = m.export_mode.is_none();
     // Resolved at the first question, which the run asks on its worker.
     let resolved = OnceLock::new();
     let own = root.join("_sdc");
@@ -254,10 +258,13 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
 
     let own = root.join("_sdc");
     let folder = |p: &Path| {
-        let Some(file) = file_on_the_way(p) else {
-            return resolve(p);
-        };
         // The project's own stays where it is, whatever folder is chosen.
+        let Some(file) = file_on_the_way(p) else {
+            return resolve(p).map_err(|why| match p == own {
+                true => why.replace(&format!(", or choose another folder: {WHERE}"), ""),
+                false => why,
+            });
+        };
         let other = match p == own {
             true => String::new(),
             false => format!(", or choose another folder: {WHERE}"),
@@ -368,6 +375,10 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
             out.push(general(why, fix));
         }
     }
+    // Last, for the plan it asks needs a look that nothing blocks.
+    if out.is_empty() {
+        out.extend(unrecordable(m, seen));
+    }
     out
 }
 
@@ -438,6 +449,43 @@ fn records(m: &AppModel, seen: &Inspected) -> Option<Issue> {
     Some(general(
         format!("{at} can't take the records of the JSON files: it is a link, can't be read or holds no JSON object"),
         format!("Repair, move or remove {at}"),
+    ))
+}
+
+/// A JSON file or copy that the run writes or takes over, and whose hash it can't record, so that it would end with 1.
+fn unrecordable(m: &AppModel, seen: &Inspected) -> Option<Issue> {
+    let lock = m
+        .sets_doc
+        .as_ref()?
+        .sidecar_path()
+        .with_file_name("generated.lock");
+    let locked = lock.is_dir();
+    let unkeyed = |p: &Path| history::exact_key(p).is_none();
+    if !locked && !seen.json.iter().any(|f| unkeyed(&f.path)) {
+        return None;
+    }
+    let (planned, _) = ready::plan(m, seen, &|| m.command_cancelled())?;
+    // shortcut: a file the run decides about (PX38, CS skin and hair JSON of a texture it writes) is not counted, so a
+    // dry run can end with 0 where the run ends with 1. Count it once the plan can tell which of them are written.
+    let mut recorded = planned.iter().filter(|f| {
+        use OutputState::{Current, WillWrite};
+        f.kind != FileKind::Dds && matches!(f.state, WillWrite { .. } | Current)
+    });
+    if locked {
+        recorded.next()?;
+        let lock = lock.display();
+        return Some(general(
+            format!("{lock} is a folder, so no record of a JSON file can be written"),
+            format!("Move or rename {lock}"),
+        ));
+    }
+    let file = recorded.find(|f| unkeyed(&f.output))?;
+    Some(general(
+        format!(
+            "{} can't be recorded: its path holds a character that is not valid Unicode, or U+FFFD",
+            file.output.display()
+        ),
+        format!("Rename the folder or file with that character, or choose another folder: {WHERE}"),
     ))
 }
 
@@ -603,7 +651,8 @@ fn apart(path: &Path, all: &[Writer]) -> String {
          its remove"
             .into()
     } else if has(Some(FileKind::CsPbr)) {
-        let mato = path.iter().any(|p| p == cs_pbr::Kind::Mato.folder());
+        let folder = path.parent().and_then(Path::file_name);
+        let mato = folder.is_some_and(|f| f == cs_pbr::Kind::Mato.folder());
         let kind = if mato {
             cs_pbr::Kind::Mato
         } else {

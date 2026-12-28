@@ -74,6 +74,10 @@ impl AppModel {
     /// Once a frame: starts the heatmap for the current view when it differs from the one on show and nothing is in
     /// flight. Returns at once; the image lands through `poll`.
     pub fn heatmap_frame(&mut self) {
+        // Off, the one on show would keep its whole result alive (source, decoded mip and image).
+        if !self.view.heatmap {
+            self.preview.heat.shown = None;
+        }
         let Some(want) = self.heat_wanted() else {
             return;
         };

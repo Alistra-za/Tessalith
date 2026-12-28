@@ -441,6 +441,22 @@ impl SdcApp {
         ]
     }
 
+    /// Note SH7: what a lost device, which ends the app at once, leaves about a job it cuts, and returns for the
+    /// Restart dialog. A result already queued ends its job first, as before a close (Note IQ4).
+    pub fn mark_cut_job(&mut self) -> Option<String> {
+        self.model.drop_for_lost_device();
+        drop(self.archives.picker.take());
+        self.poll_model();
+        self.archives.poll();
+        let mut running = self.jobs_running();
+        running[0] |= self.model.nif_writes_owed();
+        let said = crate::crash_log::cut_note(running)?;
+        if let Some(root) = &self.model.root {
+            crate::crash_log::mark_cut(root, &said);
+        }
+        Some(said)
+    }
+
     /// The close guard's checks (IL4's archive job first, then `AppModel::request_close`, then the open NIF edit, Note
     /// KO, then an unsaved preset, Note RN3): true when something holds the close, after raising its question or showing
     /// its report.
@@ -586,7 +602,9 @@ impl eframe::App for SdcApp {
             // Nobody can be asked: the open NIF edit is saved if it can be (Note KO).
             let _ = self.meshes.may_close(None);
             crate::crash_log::close_after_device_loss(folder.as_deref(), || {
-                eframe::App::on_exit(self)
+                let cut = self.mark_cut_job();
+                eframe::App::on_exit(self);
+                cut
             });
         }
         let ctx = ui.ctx().clone();
@@ -639,7 +657,7 @@ impl eframe::App for SdcApp {
                     None => self.archives.drop_folders(&dropped),
                 }
             } else if crate::ui::header::meshes_view_active(&ctx) && !blocked {
-                self.model.dropped(&dropped);
+                self.model.want_dropped(&dropped);
             }
         }
         let focused = ctx.input(|i| i.focused);

@@ -3554,6 +3554,119 @@ fn a_minimized_close_with_an_unsaved_edit_asks_first() {
     );
 }
 
+/// Note SH7: a lost device during a job leaves a mark, which the next open of the folder says once and removes. The
+/// lost device itself ends the process, so the test calls what runs before that.
+#[test]
+fn a_job_cut_by_a_lost_device_is_said_at_the_next_open() {
+    use engine::api::{BatchSummary, CancelToken};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let root = m.root.clone().unwrap();
+    let mark = root.join("sdc.toml.recovery.cut");
+    let mut h = app_harness::plain_harness(m);
+    assert_eq!(h.state_mut().mark_cut_job(), None);
+    assert!(!mark.exists(), "no job, no mark");
+    // A result already queued: the job ended.
+    let m = &mut h.state_mut().model;
+    m.export.running = Some(CancelToken::default());
+    m.queue_export_done(Ok(BatchSummary::default()));
+    assert_eq!(h.state_mut().mark_cut_job(), None);
+    assert!(!mark.exists(), "a queued result, no mark");
+    // An export whose result is taken but whose NIF writes wait for a frame has not ended.
+    h.state_mut().model.owe_nif_writes();
+    let said = h.state_mut().mark_cut_job().expect("the NIFs are owed");
+    assert!(said.contains("an export"), "{said}");
+    std::fs::remove_file(&mark).unwrap();
+    assert!(h.state_mut().model.take_nif_export_due());
+    // An older mark of ours is replaced.
+    std::fs::write(
+        &mark,
+        "The graphics device was lost during Pack, which may have been interrupted: check its output.",
+    )
+    .unwrap();
+    h.state_mut().model.export.running = Some(CancelToken::default());
+    let said = h.state_mut().mark_cut_job().expect("said for the dialog");
+    assert!(
+        said.contains("an export") && !said.contains("Pack"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_to_string(&mark).unwrap(), said);
+    h.state_mut().model.export.running = None;
+    for told in [true, false] {
+        let mut next = AppModel::new(Default::default(), None, support::session());
+        next.open_folder(root.clone());
+        support::idle(&mut next);
+        let shown = next.messages.entries().any(|e| e.text == said);
+        assert_eq!(shown, told);
+        assert!(!mark.exists(), "the mark is taken");
+    }
+    // With no project open there is no mark; the dialog alone says it.
+    let mut h =
+        app_harness::plain_harness(AppModel::new(Default::default(), None, support::session()));
+    h.state_mut().model.export.running = Some(CancelToken::default());
+    assert!(h.state_mut().mark_cut_job().is_some());
+}
+/// Note SH7: a texture export through Review owes no NIF write, so its queued result ends it.
+#[test]
+fn a_finished_review_export_without_nifs_is_not_said_to_be_cut() {
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let mut h = app_harness::plain_harness(m);
+    let m = &mut h.state_mut().model;
+    m.open_review();
+    support::idle(m);
+    m.export_from_review();
+    assert!(m.export.running.is_some(), "premise: the export runs");
+    assert!(m.wait_export_done_queued(Duration::from_secs(60)));
+    assert_eq!(h.state_mut().mark_cut_job(), None);
+}
+
+/// Note SH7: what runs before a lost device ends the app takes a job's result and opens nothing: a folder picked just
+/// before would have its warnings said in a window that is never drawn.
+#[test]
+fn a_lost_device_opens_no_picked_folder() {
+    use sdc_gui::model::picker::{PickerPurpose, PickerSpec};
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let elsewhere = support::ready_project(other.path(), &["b"]).root.unwrap();
+    let m = support::ready_project(d.path(), &["a"]);
+    let root = m.root.clone();
+    let mut h = app_harness::plain_harness(m);
+    let ctx = h.ctx.clone();
+    let m = &mut h.state_mut().model;
+    let (backend, _) = support::recording_picker(Some(elsewhere));
+    m.picker.set_backend(backend);
+    assert!(m
+        .picker
+        .request(&ctx, PickerPurpose::OpenFolder, None, PickerSpec::folder()));
+    let end = Instant::now() + Duration::from_secs(60);
+    while m.picker.busy() {
+        assert!(Instant::now() < end, "the dialog never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.state_mut().mark_cut_job();
+    assert_eq!(h.state().model.root, root);
+    // The Archives view's pick is taken by its own poll.
+    let (backend, _) = support::recording_picker(Some(d.path().to_path_buf()));
+    let picker = &h.state().archives.picker;
+    picker.set_backend(backend);
+    assert!(picker.request(
+        &ctx,
+        PickerPurpose::ArchiveExtractFolder,
+        None,
+        PickerSpec::folder()
+    ));
+    while picker.busy() {
+        assert!(Instant::now() < end, "the dialog never closed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.state_mut().mark_cut_job();
+    assert_eq!(h.state().archives.extract_dest, None);
+}
+
 /// Note RN3: an edited user preset and an untouched duplicate are asked about; Enter, Esc and **Keep open** keep the
 /// edit.
 #[test]
@@ -3651,6 +3764,198 @@ fn a_preset_yes_never_drops_a_draft_for_a_window_that_stays() {
         0,
         "this draft was answered"
     );
+}
+
+/// Note RN3: a `nan` in the draft, which no `==` finds equal to itself, doesn't ask again after **Close without saving**.
+#[test]
+fn a_preset_yes_holds_for_a_draft_with_a_nan() {
+    app_data();
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.presets_model()
+        .new_preset(engine::config::Target::Vanilla);
+    let mut h = app_harness::plain_harness(m);
+    let pm = h.state_mut().model.presets_model();
+    let draft = pm.draft.as_mut().expect("new");
+    draft.table.insert("odd".into(), f64::NAN.into());
+    assert_eq!(
+        cancels(&close_pass(&mut h, false)),
+        1,
+        "the preset holds it"
+    );
+    h.run_steps(2);
+    h.get_by_label("Close without saving").click();
+    h.run_steps(2);
+    assert_eq!(cancels(&close_pass(&mut h, false)), 0, "and closes");
+}
+
+/// Note RN3: **Save** in the close question that can't write keeps the window, and the form the question covered comes
+/// back however the failure is answered; a reload of the documents takes a Rename with them, as Reload does.
+#[test]
+fn a_failed_save_at_close_gives_the_covered_form_back() {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    app_data();
+    let rename = Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: vec!["landscape/leaf.png".into()],
+        exclude: ["landscape/leaf.png".to_string()].into(),
+        typed: [("landscape/leaf.png".into(), "landscape/oak.png".into())].into(),
+        ..RenameDialog::default()
+    });
+    // The buttons pressed after Save; `flag` makes the file read-only, which raises no dialog.
+    for (form, answer, flag) in [
+        (&rename, Some("Cancel"), false),
+        (&rename, Some("Overwrite with my changes"), false),
+        (&rename, Some("Reload from disk"), false),
+        (&Dialog::Pack, Some("Cancel"), false),
+        (&Dialog::Pack, Some("Reload from disk"), false),
+        (&rename, None, true),
+    ] {
+        let what = format!("{answer:?}, flag {flag}, pack {}", *form == Dialog::Pack);
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        support::decide_all(&mut m);
+        m.save().unwrap();
+        m.set_field("landscape/leaf.png", "format", serde_json::json!("rgba8"));
+        support::idle(&mut m);
+        let toml = m.root.clone().unwrap().join("sdc.toml");
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        if *form == Dialog::Pack {
+            h.state_mut().model.open_pack_dialog();
+            h.state_mut().model.pack.draft.name = "mine".into();
+        }
+        h.state_mut().model.dialog = Some(form.clone());
+        h.run_steps(3);
+        let before = h.state().model.dialog.clone();
+        let writable = std::fs::metadata(&toml).unwrap().permissions();
+        if flag {
+            let mut off = writable.clone();
+            off.set_readonly(true);
+            std::fs::set_permissions(&toml, off).unwrap();
+        } else {
+            let text = std::fs::read_to_string(&toml).unwrap();
+            std::fs::write(&toml, format!("# by hand\n{text}")).unwrap();
+        }
+        assert_eq!(cancels(&close_pass(&mut h, false)), 1, "{what}: held");
+        h.run_steps(2);
+        // The header has a Save too.
+        h.get_all_by_label("Save")
+            .find(|n| n.rect().center().y > 200.0)
+            .expect("the question's Save")
+            .click();
+        h.run_steps(3);
+        if let Some(answer) = answer {
+            h.get_by_label(answer).click();
+            h.run_steps(3);
+        }
+        std::fs::set_permissions(&toml, writable).unwrap();
+        let dropped = answer == Some("Reload from disk") && *form == rename;
+        let want = if dropped { None } else { before };
+        assert_eq!(h.state().model.dialog, want, "{what}");
+        if *form == Dialog::Pack {
+            assert_eq!(h.state().model.pack.draft.name, "mine", "{what}");
+        }
+    }
+}
+
+/// Note RN3: the sets file alone is unsaved and `sdc.toml` changes under the save question: the return to the window
+/// reads it, so a Rename the question covers does not come back over the new text. Pack's form does.
+#[test]
+fn a_covered_rename_does_not_outlive_a_hand_edit_of_sdc_toml() {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    app_data();
+    let rename = Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: vec!["landscape/leaf.png".into()],
+        typed: [("landscape/leaf.png".into(), "landscape/oak.png".into())].into(),
+        ..RenameDialog::default()
+    });
+    for form in [&rename, &Dialog::Pack] {
+        let pack = *form == Dialog::Pack;
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        support::decide_all(&mut m);
+        m.save().unwrap();
+        m.set_json_name("mine");
+        support::idle(&mut m);
+        let root = m.root.clone().unwrap();
+        let mut h = app_harness::plain_harness(m);
+        app_harness::settle(&mut h, 3);
+        if pack {
+            h.state_mut().model.open_pack_dialog();
+            h.state_mut().model.pack.draft.name = "mine".into();
+        }
+        h.state_mut().model.dialog = Some(form.clone());
+        h.run_steps(3);
+        let before = h.state().model.dialog.clone();
+        for file in ["sdc-project.toml", "sdc.toml"] {
+            if file == "sdc.toml" {
+                assert_eq!(cancels(&close_pass(&mut h, false)), 1, "held");
+                h.run_steps(2);
+                h.get_all_by_label("Save")
+                    .find(|n| n.rect().center().y > 200.0)
+                    .expect("the question's Save")
+                    .click();
+                h.run_steps(3);
+                assert_eq!(
+                    h.state().model.dialog,
+                    Some(Dialog::ExternalChange(sdc_gui::model::DocKind::Project)),
+                    "premise"
+                );
+            }
+            let path = root.join(file);
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, format!("# by hand\n{text}")).unwrap();
+        }
+        h.state_mut().model.check_sources();
+        support::idle(&mut h.state_mut().model);
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        let want = if pack { before } else { None };
+        assert_eq!(h.state().model.dialog, want, "pack {pack}");
+        if pack {
+            assert_eq!(h.state().model.pack.draft.name, "mine");
+        }
+    }
+}
+/// Note RN3: another folder opened after a **Save** at close that failed gets no form of the folder before.
+#[test]
+fn a_covered_form_does_not_follow_into_another_folder() {
+    use sdc_gui::model::rename::{RenameDialog, RenameMode};
+    use sdc_gui::model::Dialog;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::opened(&d.path().join("one"));
+    support::decide_all(&mut m);
+    m.save().unwrap();
+    m.set_field("landscape/leaf.png", "format", serde_json::json!("rgba8"));
+    support::idle(&mut m);
+    let toml = m.root.clone().unwrap().join("sdc.toml");
+    let other = support::mod_folder(&d.path().join("two"));
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    h.state_mut().model.dialog = Some(Dialog::Rename(RenameDialog {
+        mode: RenameMode::Inputs,
+        keys: vec!["landscape/leaf.png".into()],
+        ..RenameDialog::default()
+    }));
+    h.run_steps(3);
+    let text = std::fs::read_to_string(&toml).unwrap();
+    std::fs::write(&toml, format!("# by hand\n{text}")).unwrap();
+    assert_eq!(cancels(&close_pass(&mut h, false)), 1, "held");
+    h.run_steps(2);
+    // The header has a Save too.
+    h.get_all_by_label("Save")
+        .find(|n| n.rect().center().y > 200.0)
+        .expect("the question's Save")
+        .click();
+    h.run_steps(3);
+    // A folder dropped on the window, then **Don't save**.
+    h.state_mut().model.resolve_open_unsaved(other, false);
+    h.run_steps(4);
+    assert_eq!(h.state().model.dialog, None);
 }
 
 /// Note RN3: a Rename or Pack form that a close question covers comes back, filled in, when the window is kept.
@@ -3762,6 +4067,48 @@ fn the_preset_question_comes_after_the_projects() {
     assert_eq!(m.dialog, None);
     assert!(!m.unsaved(), "the edits are dropped");
     assert_ne!(m.generation(), generation, "planned once the window stays");
+}
+
+/// Note KO2: a mesh scan that ends under the NIF question after **Don't save** plans nothing either: its plan's own
+/// correction would bring the project's question back.
+#[test]
+fn a_scan_that_ends_under_the_nif_question_plans_nothing() {
+    use sdc_gui::model::Dialog;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    std::fs::copy(
+        root.join("landscape/leaf.png"),
+        root.join("landscape/body_sk.png"),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"landscape/body_sk.png\"]\nsubtype = \"skin_sk\"\nformat = \"bc7\"\ncolor.tag = \"unorm\"\n",
+    )
+    .unwrap();
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.open_folder(root);
+    support::idle(&mut m);
+    assert!(m.unsaved(), "premise: the plan corrected the format");
+    let mut h = app_harness::plain_harness(m);
+    app_harness::settle(&mut h, 3);
+    close_without_saving(&mut h, false);
+    h.state_mut().model.dialog = Some(Dialog::NifUnsaved {
+        why: "Could not save the edits.".into(),
+        edit: 1,
+    });
+    h.run_steps(3);
+    let status = h.state().model.status_line.clone();
+    // What a finished scan with new evidence does.
+    h.state_mut().model.replan();
+    support::idle(&mut h.state_mut().model);
+    assert!(!h.state().model.unsaved(), "the edits stay dropped");
+    assert_eq!(h.state().model.status_line, status, "nothing is said of it");
+    h.get_by_label("Keep open").click();
+    h.run_steps(4);
+    support::idle(&mut h.state_mut().model);
+    assert!(h.state().model.unsaved(), "planned once the window stays");
 }
 
 /// Closes the window and answers **Don't save**; the frame that asks for the close again is the last one drawn.
@@ -5802,4 +6149,39 @@ fn a_refusal_left_in_textures_blocks_no_keys_in_archives() {
 #[test]
 fn a_refusal_left_in_textures_blocks_no_keys_in_meshes() {
     refusal_left_in_textures(false);
+}
+
+/// F26: a folder dropped on the Meshes view waits for the field being typed in, then asks about that edit.
+#[test]
+fn a_folder_dropped_on_the_meshes_view_waits_for_the_typed_field() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::Dialog;
+    app_data();
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let other = support::opened(b.path()).root.unwrap();
+    let mut m = support::opened(a.path());
+    m.save().unwrap();
+    let root = m.root.clone();
+    let mut h = app_harness::plain_harness(m);
+    header::set_meshes_view(&h.ctx, true);
+    app_harness::settle(&mut h, 3);
+    h.state_mut().model.open_json_editor();
+    app_harness::settle(&mut h, 3);
+    assert!(header::meshes_view_active(&h.ctx), "premise: over Meshes");
+    h.get_by_role_and_label(Role::TextInput, "JSON file name")
+        .click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "JSON file name")
+        .type_text("My Pack");
+    h.run_steps(3);
+    drop_paths(&mut h, &[&other]);
+    h.run_steps(8);
+    let m = &h.state().model;
+    assert_eq!(m.root, root, "A asks first");
+    assert!(matches!(m.dialog, Some(Dialog::OpenUnsaved(_))));
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().json_name().as_deref(),
+        Some("My Pack")
+    );
 }

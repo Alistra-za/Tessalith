@@ -910,6 +910,33 @@ fn the_card_offers_only_types_every_waiting_texture_is_offered() {
     );
 }
 
+/// The offered types follow a grass context that changes under the same selection (backlog L77).
+#[test]
+fn the_offered_types_follow_a_shader_pick_under_the_same_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = mixed_grass(d.path());
+    let (a, b) = (key_of(&m, "a_bump.png"), key_of(&m, "b_bump.png"));
+    m.click_item(&a, false, false);
+    m.click_item(&b, true, false);
+    let offered = |m: &mut AppModel| {
+        m.bulk_view()
+            .offered_to_all
+            .contains(&Subtype::ComplexGrass)
+    };
+    assert!(!offered(&mut m), "premise: a is no grass file");
+    // As a plan that finds no `textures` folder above the file would give it (`grass_context`).
+    let item = m.items.iter_mut().find(|i| i.key == a).expect("a");
+    let job = item.job.as_mut().expect("a's job");
+    job.game_path = "loose/a_bump.png".into();
+    m.invalidate_views();
+    assert_eq!(
+        m.selected_items(),
+        vec![a, b],
+        "premise: the same selection"
+    );
+    assert!(offered(&mut m));
+}
+
 #[test]
 fn a_locked_texture_that_has_a_type_counts_as_a_peer() {
     let d = tempfile::tempdir().unwrap();
@@ -2164,4 +2191,77 @@ fn a_bulk_type_pick_does_not_come_back_after_the_selection_was_cleared() {
         h.get_by_label("Type for 9 textures").value().as_deref(),
         Some("Choose a type")
     );
+}
+
+/// A cubemap and `x.png`, whose entry in `sdc.toml` takes no edit, both selected.
+fn a_cube_and_a_file_with_no_table(dir: &std::path::Path) -> AppModel {
+    image::RgbImage::from_pixel(384, 64, image::Rgb([90, 90, 90]))
+        .save(dir.join("cube.png"))
+        .unwrap();
+    let toml = "[files]\n\"x.png\" = \"bad\"\n[files.\"cube.png\"]\nsubtype = \"cubemap\"\n";
+    let mut m = flat_fixture(dir, &["x.png"], toml);
+    m.click_item("cube.png", false, false);
+    m.click_item("x.png", true, false);
+    m
+}
+
+/// The bulk Resize note counts only the textures Resize writes (backlog L26).
+#[test]
+fn the_resize_note_counts_only_what_resize_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = a_cube_and_a_file_with_no_table(d.path());
+    let view = m.bulk_view();
+    let resize = view.rows.iter().find(|r| r.field == "resize").unwrap();
+    assert_eq!((resize.applies, resize.total), (1, 2), "premise");
+    let size = view.groups.iter().find(|g| g.0.title() == "Size").unwrap();
+    let said = format!("{} {:?}", size.1.text, size.1.hover);
+    assert!(said.contains("no effect on a cubemap"), "{said}");
+}
+
+/// The bulk Texture type list says how many textures a type reaches where a packing recipe can't follow it, on that
+/// type alone, asked once per opening (backlog L48).
+#[test]
+fn the_type_list_counts_the_textures_that_refuse_a_type() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    // `iron`'s recipe has text that can't be used, so its `_rmaos` can't become the `_rfaos` a skin albedo asks for.
+    let recipe = "[files.\"pbr/iron_rmaos\"]\npacking.recipe = 5\n";
+    let mut m = crate::packed_tables::project(d.path(), recipe);
+    m.click_item("pbr/rock.png", false, false);
+    m.click_item("pbr/iron.png", true, false);
+    let mut h = harness(m);
+    h.run();
+    let before = h.state().bulk_counts().3;
+    h.get_by_role_and_label(Role::ComboBox, "Texture type")
+        .click();
+    h.run_steps(4);
+    let name = sdc_gui::ui::settings_panel::subtype_label;
+    h.get_by_label(&format!("{} (1 of 2)", name(Subtype::SkinAlbedo)));
+    // Both take this one, so its entry has no count.
+    h.get_by_label(&name(Subtype::Glow));
+    assert_eq!(h.state().bulk_counts().3 - before, 1);
+}
+
+/// A type no selected texture can take is off in the list (backlog L48).
+#[test]
+fn a_type_that_no_texture_takes_is_off_in_the_list() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let recipes = "[files.\"pbr/iron_rmaos\"]\npacking.recipe = 5\n[files.\"pbr/rock_rmaos\"]\npacking.recipe = 5\n";
+    let mut m = crate::packed_tables::project(d.path(), recipes);
+    m.click_item("pbr/rock.png", false, false);
+    m.click_item("pbr/iron.png", true, false);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_role_and_label(Role::ComboBox, "Texture type")
+        .click();
+    h.run_steps(4);
+    let name = sdc_gui::ui::settings_panel::subtype_label;
+    let none = format!("{} (0 of 2)", name(Subtype::SkinAlbedo));
+    let entry = h.get_by_label(&none);
+    assert!(entry.accesskit_node().is_disabled());
+    assert!(!h
+        .get_by_label(&name(Subtype::Glow))
+        .accesskit_node()
+        .is_disabled());
 }

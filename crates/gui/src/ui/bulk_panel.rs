@@ -4,11 +4,11 @@ use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{
     column_widths, control_slot, editor, field_label, likely_buttons, offered_groups,
     own_name_after_link, reach_combo, reset_button, reset_name, set_group_open, subtype_label,
-    switch_hover, waiting_button, RowEdit,
+    switch_hover, type_options, waiting_button, RowEdit, NO_REACH_HOVER,
 };
 use crate::look::Combo036 as _;
 use crate::model::bulk::{
-    is_value_dependent, BulkField, BulkOp, BulkView, GreenReach, EFFORT_RUNGS,
+    is_value_dependent, type_reach, BulkField, BulkOp, BulkView, GreenReach, EFFORT_RUNGS,
 };
 use crate::model::fields::{
     effort_field, field_help, FieldView, BULK_FILTER_HELP, EFFORT_FIELDS, VARIANCE_BAKE,
@@ -20,7 +20,9 @@ use crate::model::AppModel;
 use eframe::egui;
 use engine::config::{GreenConvention, Subtype, Target};
 use engine::policy::ResolvedJob;
+use serde::Deserialize as _;
 use serde_json::Value;
+use std::fmt::Write as _;
 
 enum Act {
     /// Note NS9: a rung picked on the Effort row over mixed formats.
@@ -146,47 +148,33 @@ fn undecided_card(
 
 /// Note FI3: re-encode the selection's skipped DDS files (the S6 `reencode` selector, a plan-time field, so not a
 /// `FIELDS` row). Files another input already writes, or whose entry takes no edit, are left out, named on hover.
-fn reencode_row(
-    ui: &mut egui::Ui,
-    model: &AppModel,
-    split: &(Vec<String>, Vec<String>, Vec<String>),
-    acts: &mut Vec<Act>,
-) {
-    let (ok, blocked, refused) = split;
+fn reencode_row(ui: &mut egui::Ui, model: &AppModel, view: &BulkView, acts: &mut Vec<Act>) {
+    let (ok, blocked, refused) = &view.reencode;
+    let (left_out, names) = &view.left_out;
     let (k, j) = (ok.len(), blocked.len() + refused.len());
     if k == 0 && j == 0 {
         return;
     }
     // As the texture panel's button: while the last edit is planned, the split does not know its files.
     let off = model.fix_off();
-    let (left_out, names) = if refused.is_empty() {
-        let text = format!("{j} left out: another file already writes them");
-        (text, blocked.join("\n"))
-    } else {
-        let twins = blocked
-            .iter()
-            .map(|b| format!("{b}: another file already writes it"));
-        let lines: Vec<_> = twins.chain(refused.iter().cloned()).collect();
-        (format!("{j} left out"), lines.join("\n"))
-    };
     ui.horizontal(|ui| {
         let (text, off) = if k == 0 {
             let why = if refused.is_empty() {
-                left_out.clone()
+                left_out
             } else {
-                names.clone()
+                names
             };
-            ("Re-encode DDS files".to_string(), Some(why))
+            ("Re-encode DDS files".to_string(), Some(why.as_str()))
         } else {
             let s = if k == 1 { "" } else { "s" };
-            (format!("Re-encode {k} DDS file{s}"), off)
+            (format!("Re-encode {k} DDS file{s}"), off.as_deref())
         };
         let r = ui
             .add_enabled(off.is_none(), egui::Button::new(text))
             .on_hover_text(
                 "Decode them and encode them again with this project's settings. Block-compressed files lose some quality.",
             );
-        let r = super::off_hover(r, off.as_deref());
+        let r = super::off_hover(r, off);
         if r.clicked() {
             acts.push(Act::Reencode(ok.clone()));
         }
@@ -232,7 +220,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
     if let Some(r) = &model.bulk.report {
         ui.weak(r);
     }
-    reencode_row(ui, model, &view.reencode, &mut acts);
+    reencode_row(ui, model, &view, &mut acts);
     if let Some(a) = undecided_card(
         ui,
         model,
@@ -254,7 +242,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
             if let Some(why) = &read_only {
                 ui.colored_label(ui.visuals().warn_fg_color, why);
             }
-            let (target, busy) = (model.target, model.edit_busy());
+            let target = model.target;
             let rows = &view.rows;
             // Slider state is per selection, not shared by every bulk selection.
             let id = format!(
@@ -290,7 +278,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                 } else {
                     target
                 };
-                match row(ui, &id, job, target, busy, r, &view) {
+                match row(ui, &id, model, job, target, r, &view) {
                     Some(RowEdit::Set(v)) if r.formats_differ => {
                         acts.push(Act::Effort(v.as_str().unwrap_or_default().to_string()));
                     }
@@ -370,10 +358,13 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
 /// texture that takes green, and the reach note with the skip reasons on hover. Drawn only when some texture takes
 /// green; every string comes from the cached view (`GreenReach`).
 fn green_row(ui: &mut egui::Ui, model: &AppModel, green: &GreenReach, acts: &mut Vec<Act>) {
-    if green.takes.is_empty() {
+    if green.label.is_empty() {
         return;
     }
-    let off = model.fix_off();
+    let off = model.fix_off().or_else(|| {
+        let waits = green.wait.filter(|_| green.takes.is_empty());
+        waits.map(String::from)
+    });
     // Wrapped, not a grid row: two long buttons in the first-screen grid would widen its columns past the panel.
     ui.horizontal_wrapped(|ui| {
         ui.label(green.label.as_str());
@@ -392,18 +383,90 @@ fn green_row(ui: &mut egui::Ui, model: &AppModel, green: &GreenReach, acts: &mut
     });
 }
 
+/// The open Texture type list's options, for the view they were counted from.
+type TypeList = (
+    std::sync::Arc<BulkView>,
+    std::sync::Arc<Vec<(Value, String, bool)>>,
+);
+
+/// The bulk Texture type list: `editor`'s, naming on each type that some texture the row writes would refuse how many
+/// take it (backlog L48). Counted when the list opens.
+fn type_combo(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    model: &AppModel,
+    target: Target,
+    bulk: &std::sync::Arc<BulkView>,
+    r: &BulkField,
+    mixed: bool,
+) -> (Option<Value>, egui::Response) {
+    let current = r.value.as_ref().and_then(|v| Subtype::deserialize(v).ok());
+    let shown = match current {
+        Some(st) => egui::RichText::new(subtype_label(st)),
+        None if mixed => egui::RichText::new("— mixed").weak(),
+        None => egui::RichText::new("— not set").weak(),
+    };
+    let mut picked = None;
+    let combo = egui::ComboBox::from_id_salt(id).selected_text(shown);
+    let open = combo.show_ui_036(ui, |ui| {
+        let kept = ui.data(|d| d.get_temp::<TypeList>(id));
+        let kept = kept.filter(|k| std::sync::Arc::ptr_eq(&k.0, bulk));
+        let options = kept.map(|k| k.1).unwrap_or_else(|| {
+            let options = type_options(target, current);
+            let types: Vec<Subtype> = (options.iter())
+                .filter_map(|(v, _)| Subtype::deserialize(v).ok())
+                .collect();
+            let mut reach = type_reach(model, &bulk.keys, &types).into_iter();
+            let options: Vec<(Value, String, bool)> = (options.into_iter())
+                .map(|(v, mut label)| {
+                    let k = (!v.is_null()).then(|| reach.next()).flatten();
+                    if let Some(k) = k.filter(|k| *k < r.applies) {
+                        let _ = write!(label, " ({k} of {})", r.total);
+                    }
+                    (v, label, k != Some(0))
+                })
+                .collect();
+            let options = std::sync::Arc::new(options);
+            ui.data_mut(|d| d.insert_temp(id, (bulk.clone(), options.clone())));
+            options
+        });
+        for (v, label, reached) in options.iter() {
+            // A null value is a group heading.
+            let Ok(st) = Subtype::deserialize(v) else {
+                ui.label(egui::RichText::new(label).weak());
+                continue;
+            };
+            let entry = egui::Button::selectable(current == Some(st), label);
+            let entry = ui
+                .add_enabled(*reached, entry)
+                .on_hover_ui(|ui| {
+                    ui.label(type_hover(st));
+                })
+                .on_disabled_hover_text(NO_REACH_HOVER);
+            if entry.clicked() && current != Some(st) {
+                picked = Some(v.clone());
+            }
+        }
+    });
+    if open.inner.is_none() {
+        ui.data_mut(|d| d.remove::<TypeList>(id));
+    }
+    (picked, open.response)
+}
+
 /// One bulk row: the label; the editor (its mixed state, disabled when the field applies to none); the note, with
 /// the skip reasons on hover; and a reset when some texture sets the field itself.
 fn row(
     ui: &mut egui::Ui,
     id: &str,
+    model: &AppModel,
     job: &ResolvedJob,
     target: Target,
-    busy: bool,
     r: &BulkField,
-    bulk: &BulkView,
+    bulk: &std::sync::Arc<BulkView>,
 ) -> Option<RowEdit> {
     let mut edit = None;
+    let busy = model.edit_busy();
     let rung_hover = |rung: &str| {
         EFFORT_RUNGS
             .iter()
@@ -445,6 +508,10 @@ fn row(
                         r.total,
                         (mixed, busy, Some(&rung_hover)),
                     );
+                }
+                if r.field == "subtype" {
+                    let list = egui::Id::unique((id, r.field));
+                    return type_combo(ui, list, model, target, bulk, r, mixed);
                 }
                 // E14: a value-dependent row lists every option with how many textures a pick reaches.
                 // With no option to list the combo is drawn off, never the editor with one texture's locks.

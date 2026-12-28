@@ -542,17 +542,236 @@ fn the_filter_help_agrees_with_the_locks_under_see_through_alpha() {
     );
 }
 
+/// Note NS17: an enlarge reads the edge whatever the filter, so no filter locks the row.
 #[test]
-fn edge_is_locked_while_the_filter_is_box() {
-    let mut p = REG.base_profile(Target::Cs, Subtype::Diffuse);
-    p.mips.filter = MipFilter::Box;
-    assert_eq!(
-        field_lock(Target::Cs, &p, "mips.edge"),
-        Some("only tent, Mitchell and Kaiser read the edge")
+fn edge_is_open_under_every_filter() {
+    for st in [Subtype::Diffuse, Subtype::Normal, Subtype::GenericData] {
+        let mut p = REG.base_profile(Target::Cs, st);
+        for filter in [MipFilter::Box, MipFilter::Kaiser] {
+            p.mips.filter = filter;
+            assert_eq!(
+                field_lock(Target::Cs, &p, "mips.edge"),
+                None,
+                "{st:?} {filter:?}"
+            );
+        }
+    }
+}
+
+/// Exports the project of `export_matrix` with every edge set to `edge`: the model after its plan, and each written
+/// DDS by its stem.
+fn export_matrix(
+    dir: &std::path::Path,
+    edge: &str,
+) -> (
+    sdc_gui::model::AppModel,
+    std::collections::BTreeMap<String, Vec<u8>>,
+) {
+    use image::{ImageBuffer, Rgb};
+    use std::fmt::Write as _;
+    let root = dir.join("textures");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut toml = String::new();
+    // No edge of an image continues into the opposite one, so wrap and clamp read different texels.
+    let mut file = |name: String, (w, h): (u32, u32), settings: &str| {
+        ImageBuffer::from_fn(w, h, |x, y| {
+            Rgb([(x * 7) as u8, (y * 7) as u8, ((x + 2 * y) * 3) as u8])
+        })
+        .save(root.join(format!("{name}.png")))
+        .unwrap();
+        writeln!(
+            toml,
+            "[files.\"{name}.png\"]\nformat = \"rgba8\"\nmips.edge = \"{edge}\"\n{settings}"
+        )
+        .unwrap();
+    };
+    // 31 grows to 32; 32 keeps its size.
+    for side in [31u32, 32] {
+        for resize in ["none", "half"] {
+            let size = format!("resize = \"{resize}\"\nresize_floor = 4");
+            for filter in ["box", "tent", "mitchell", "kaiser"] {
+                file(
+                    format!("d_{side}_{resize}_{filter}"),
+                    (side, side),
+                    &format!("subtype = \"diffuse\"\nmips.filter = \"{filter}\"\n{size}"),
+                );
+            }
+            file(
+                format!("n_{side}_{resize}"),
+                (side, side),
+                &format!("subtype = \"normal\"\n{size}"),
+            );
+        }
+    }
+    // The XYZ lengths are kept down the chain.
+    file(
+        "nk_32_none".into(),
+        (32, 32),
+        "subtype = \"normal\"\nmips.normal_base = \"keep\"",
     );
-    p.mips.filter = MipFilter::Kaiser;
-    assert_eq!(field_lock(Target::Cs, &p, "mips.edge"), None);
-    assert_eq!(field_lock(Target::Cs, &p, "mips.filter"), None);
+    // The faces, 16 px in the source, enlarged and shrunk.
+    for face in [32, 8] {
+        file(
+            format!("cube_face_{face}"),
+            (64, 48),
+            &format!(
+                "subtype = \"cubemap\"\ncubemap.layout = \"hcross\"\ncubemap.face_size = {face}\ncubemap.blur = 0.35"
+            ),
+        );
+    }
+    for filter in ["box", "tent", "mitchell", "kaiser"] {
+        file(
+            format!("cube_{filter}"),
+            (64, 48),
+            &format!(
+                "subtype = \"cubemap\"\ncubemap.layout = \"hcross\"\nmips.filter = \"{filter}\""
+            ),
+        );
+    }
+    std::fs::write(root.join("sdc.toml"), toml).unwrap();
+    let export = dir.join("export");
+    let mut m = opened_as_the_app(root, export.clone());
+    idle_long(&mut m);
+    m.header_export_clicked();
+    assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
+    idle_long(&mut m);
+    m.export_from_review();
+    assert!(m.wait_idle(std::time::Duration::from_secs(120)));
+    let written = walkdir::WalkDir::new(export)
+        .into_iter()
+        .map(|e| e.unwrap().into_path())
+        .filter(|p| p.extension().is_some_and(|x| x == "dds"))
+        .map(|p| {
+            let stem = p.file_stem().unwrap().to_string_lossy().into_owned();
+            (stem, std::fs::read(&p).unwrap())
+        })
+        .collect();
+    (m, written)
+}
+
+/// Over filter, size, resize and cube: where the panel locks Edge or says it does nothing, both edges write the same
+/// bytes. The reverse is not asked: the panel does not know whether a texture grows.
+#[test]
+fn an_edge_the_panel_calls_idle_changes_no_byte() {
+    let (wrap_dir, clamp_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (m, wrap) = export_matrix(wrap_dir.path(), "wrap");
+    let (_, clamp) = export_matrix(clamp_dir.path(), "clamp");
+    assert_eq!(wrap.len(), 27, "{:?}", wrap.keys());
+    assert!(wrap.keys().eq(clamp.keys()));
+    let mut idle = 0;
+    for (name, bytes) in &wrap {
+        let job = m.item(&format!("{name}.png")).unwrap().job.clone().unwrap();
+        let p = &job.profile;
+        let locked = field_lock(m.target, p, "mips.edge");
+        if let Some(why) = locked.or_else(|| no_effect_reason(p, "mips.edge")) {
+            idle += 1;
+            assert!(
+                *bytes == clamp[name],
+                "{name}: \"{why}\", but the edge changed the file"
+            );
+        }
+    }
+    assert_eq!(idle, 6, "the six cubes");
+    // The edge is read where a side grows (31 to 32; at half size the target is below the source) and by a filter
+    // other than Box.
+    for (name, bytes) in &wrap {
+        let filtered = name.starts_with("d_") && !name.ends_with("_box");
+        let grown = name.contains("_31_none");
+        assert_eq!(*bytes != clamp[name], filtered || grown, "{name}");
+    }
+    // Note LZ2: a cube's mips are built in direction space, so no filter reaches them.
+    for filter in ["tent", "mitchell", "kaiser"] {
+        assert!(
+            wrap[&format!("cube_{filter}")] == wrap["cube_box"],
+            "{filter}"
+        );
+    }
+}
+
+/// A cube's Filter and Edge rows are open and say they do nothing.
+#[test]
+fn a_cubes_filter_and_edge_rows_say_they_do_nothing() {
+    use egui_kittest::kittest::Queryable;
+    const IDLE: &str = "no effect on a cubemap";
+    let mut p = REG.base_profile(Target::Cs, Subtype::Cubemap);
+    for f in ["mips.filter", "mips.edge"] {
+        assert_eq!(no_effect_reason(&p, f), Some(IDLE), "{f}");
+        assert_eq!(field_lock(Target::Cs, &p, f), None, "{f}");
+    }
+    p.subtype = Subtype::Diffuse;
+    for f in ["mips.filter", "mips.edge"] {
+        assert_eq!(no_effect_reason(&p, f), None, "{f}");
+    }
+    const ROCK: &str = "landscape/rock01.png";
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(d.path().join("export")),
+        ..sdc_gui::settings::GuiSettings::default()
+    };
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"landscape/rock01.png\"]\nsubtype = \"cubemap\"\n",
+    )
+    .unwrap();
+    let mut m = sdc_gui::model::AppModel::new(settings, None, session());
+    m.open_folder(root);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.select_item(ROCK);
+    open_texture_groups(&mut m);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, model: &mut sdc_gui::model::AppModel| sdc_gui::ui::draw(ui, model),
+            m,
+        );
+    h.run();
+    assert_eq!(h.query_all_by_label(IDLE).count(), 2, "Filter and Edge");
+
+    // The expanded preview's Settings has no hint column: the controls say it.
+    use sdc_gui::ui::settings_panel::{draw, Surface};
+    let m = std::mem::replace(
+        h.state_mut(),
+        sdc_gui::model::AppModel::placeholder(Default::default()),
+    );
+    let mut strip = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1280.0, 1600.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| draw(ui, m, ROCK, Surface::Strip),
+            m,
+        );
+    instant_tips(&strip.ctx);
+    strip.run();
+    assert_eq!(
+        strip.query_all_by_label_contains(IDLE).count(),
+        0,
+        "premise"
+    );
+    for name in ["Filter", "Edge"] {
+        let at = |h: &egui_kittest::Harness<'_, sdc_gui::model::AppModel>| {
+            h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, name)
+                .rect()
+        };
+        assert!(hover_says(&mut strip, at, IDLE), "{name}");
+        strip.hover_at(eframe::egui::pos2(1.0, 1590.0));
+        strip.run();
+        assert_eq!(strip.query_all_by_label_contains(IDLE).count(), 0);
+    }
+}
+
+/// A cube never gets the sharper result Kaiser's note promises.
+#[test]
+fn a_cube_has_no_note_on_kaiser() {
+    let mut p = REG.base_profile(Target::Cs, Subtype::Cubemap);
+    p.alpha.policy = AlphaPolicy::Blend;
+    assert!(p.alpha_weighted_mips(), "premise");
+    assert_eq!(filter_option_note(&p, MipFilter::Kaiser), None);
 }
 
 /// F5: default `mips.edge` and `resize` are not serialised; the views fall back to their defaults.
@@ -587,10 +806,9 @@ fn a_hand_set_auto_edge_is_shown_and_kept() {
     let d = tempfile::tempdir().unwrap();
     let root = mod_folder(d.path());
     let toml = root.join("sdc.toml");
-    // Kaiser, so the Edge row is not locked (box reads no edge).
     std::fs::write(
         &toml,
-        "[files.\"landscape/rock01.png\"]\nsubtype = \"diffuse\"\nmips.filter = \"kaiser\"\nmips.edge = \"auto\"\n",
+        "[files.\"landscape/rock01.png\"]\nsubtype = \"diffuse\"\nmips.edge = \"auto\"\n",
     )
     .unwrap();
     let before = std::fs::read(&toml).unwrap();

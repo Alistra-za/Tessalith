@@ -743,12 +743,16 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
 /// What the window notes of each PGPatcher file it is done with, one that needed no change included.
 const JSON_WRITTEN: &str = "PGPatcher JSON written: ";
 
-/// Whether the note gives `why` as its reason: behind its colon or in its brackets, and not in a name.
+/// Whether the note gives `why` as its reason, where a note has one: behind a colon, up to its end or a "; ", or in the
+/// brackets it ends with. Anywhere else it is part of a name, of a folder too.
 fn gives(note: &str, why: &str) -> bool {
     let reason = |(at, _): (usize, &str)| {
         let (before, after) = (&note[..at], &note[at + why.len()..]);
-        (before.is_empty() || before.ends_with(": ") || before.ends_with('('))
-            && (after.is_empty() || after.starts_with([')', ';']))
+        if before.ends_with('(') {
+            return after == ")";
+        }
+        (before.is_empty() || before.ends_with(": "))
+            && (after.is_empty() || after.starts_with("; "))
     };
     !why.is_empty() && note.match_indices(why).any(reason)
 }
@@ -2054,6 +2058,47 @@ mod tests {
         let left = left.map(|name| format!("  {}\n", unwritten(name)));
         let notes = format!("\nNotes (3):\n{}\n", left.concat());
         assert!(t.contains(&notes), "{t}");
+    }
+
+    /// D354. Catches a reason found in the name of the export folder.
+    #[test]
+    fn a_folder_named_like_a_reason_keeps_the_notes_about_its_files() {
+        const WHY: &str = "changed since Tessalith wrote it";
+        let out = Path::new(OUT).join(format!("out ({WHY})"));
+        let kept = FileOutcome::new(FileKind::Dds, None, &out.join("a.dds"), FileState::Kept);
+        let note = format!(r"{}\Mod.json: a set has no entry", out.display());
+        let r = ExportResult {
+            exit_code: 1,
+            roots: vec![out],
+            files: vec![kept.because(WHY)],
+            notes: vec![note.clone()],
+            ..ran(plain(nine()))
+        };
+        let t = said(&[], &events(), &r);
+        assert!(t.contains(&note), "{t}");
+    }
+
+    /// D354, an Also export: the PBR folder itself is named like the reason, below the folder the lists are shown from.
+    #[test]
+    fn an_also_folder_named_like_a_reason_keeps_the_notes_about_its_files() {
+        const WHY: &str = "changed since Tessalith wrote it";
+        let pbr = Path::new(OUT).join(format!("PBR ({WHY})"));
+        let kept = FileOutcome::new(FileKind::Dds, None, &pbr.join("a.dds"), FileState::Kept);
+        let json = pbr.join("PBRNIFPatcher");
+        let note = format!(
+            "{}: the PGPatcher JSON is now {}; the old file was left in place and PGPatcher still reads it",
+            json.join("old.json").display(),
+            json.join("new.json").display()
+        );
+        let r = ExportResult {
+            exit_code: 1,
+            roots: vec![pbr, Path::new(OUT).join("Vanilla")],
+            files: vec![kept.because(WHY)],
+            notes: vec![note.clone()],
+            ..ran(plain(nine()))
+        };
+        let t = said(&[], &events(), &r);
+        assert!(t.contains(&note), "{t}");
     }
 
     /// An unchanged JSON file is taken as it is. Catches the window's note, which says it was written.

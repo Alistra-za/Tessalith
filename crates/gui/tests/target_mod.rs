@@ -1943,6 +1943,33 @@ fn a_tick_without_an_export_folder_refuses_no_target() {
     assert!(!blocked_row(&m));
 }
 
+/// b13: a File row's preview names the file Map writes, the one with the set's own ending.
+#[test]
+fn a_file_rows_preview_names_the_file_map_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let tails = [("", Subtype::Diffuse), ("_msn", Subtype::Msn)];
+    let (mut m, id) = rock_at(d.path(), "", &tails);
+    let shipped = [
+        "textures/x/body.dds",
+        "textures/x/body_n.dds",
+        "textures/x/body_msn.dds",
+    ];
+    choose_target(&mut m, d.path(), &shipped);
+    scan(&mut m, vec![]);
+    idle(&mut m);
+    let mut h = open_dialog(m, &id, 1280.0);
+    h.query_all_by_role(Role::Button)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("File "))
+        })
+        .expect("the file row")
+        .click();
+    h.run();
+    h.get_by_label("slot2: textures/x/body_msn.dds");
+}
+
 /// Makes `dir/<at>` a link to `behind`, a folder that is there.
 fn link_at(dir: &Path, at: &str, behind: &Path) {
     let link = dir.join(at);

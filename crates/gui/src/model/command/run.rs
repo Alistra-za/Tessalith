@@ -435,7 +435,10 @@ fn totals(detail: ExportDetail) -> RunTotals {
 /// which the totals name. Only the events say which files were written or were up to date; the engine's lists have the
 /// others. An undecided texture has no row: it is a question.
 fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutcome>, bool) {
-    let mut failed_sets: HashMap<&str, &str> = HashMap::new();
+    // By whether the PBR phase said it: the keys of an Also folder start with its name, which a folder of the
+    // project can have too.
+    let mut failed_sets: HashMap<(bool, &str), &str> = HashMap::new();
+    let pbr_batch = m.export.events.first().map(|e| &e.batch);
     let mut unread = false;
     let mut planned: HashMap<(&str, &str), &Path> = HashMap::new();
     let mut set_keys: HashMap<&Path, &str> = HashMap::new();
@@ -454,7 +457,8 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
             }
             // One that fails before it is planned has no other event with its set.
             EventKind::FileFailed { .. } => {
-                failed_sets.extend(e.set.as_deref().map(|set| (key.as_str(), set)));
+                let at = (Some(&e.batch) == pbr_batch, key.as_str());
+                failed_sets.extend(e.set.as_deref().map(|set| (at, set)));
                 continue;
             }
             EventKind::FileDone { validation, .. } => (FileState::Written, validation.passed),
@@ -491,7 +495,7 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
             let key = output_key(root, path);
             let name = folder.file_name().filter(|_| i > 0);
             let key = name.map_or(key.clone(), |n| format!("{}/{key}", n.to_string_lossy()));
-            failed_sets.get(key.as_str()).copied()
+            failed_sets.get(&(i == 0, key.as_str())).copied()
         })
     };
     let failed = detail.failed.iter().flat_map(|f| &f.unmade);

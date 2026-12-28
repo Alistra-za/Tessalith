@@ -255,6 +255,10 @@ pub fn draw_with_scan(
                 .collect()
         })
     };
+    // A folder drop waits for the focused field as a click does (Note FC8): the field commits as it draws this frame.
+    if !paths.is_empty() {
+        centre_tabs::end_typing(ui.ctx());
+    }
     let previous_strip = state.drops.strip.take();
     state.drops.file = (!paths.is_empty()).then(|| {
         // Note JW2: a release on the previous strip belongs to Sets even if the editor now occupies that space.
@@ -367,7 +371,9 @@ pub fn draw_with_scan(
     // Folders (or files, which stand for their folder) dropped anywhere but on a slot card open like Open folder
     // (spec §5.1).
     if let Some(f) = state.drops.file.take() {
-        model.dropped(&f.paths);
+        after_commit(ui.ctx(), model, move |m| {
+            m.dropped(&f.paths);
+        });
     }
     if let Some(id) = model.rename_set.take() {
         state.drops.pending = Some(sets_column::Pending::Rename {

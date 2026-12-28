@@ -6,7 +6,7 @@ use egui_kittest::Harness;
 use engine::codes::Code;
 use engine::config::{Format, Subtype};
 use engine::policy::SourceStamp;
-use sdc_gui::model::items::{ItemStatus, SetItem};
+use sdc_gui::model::items::{ItemKind, ItemStatus, SetItem};
 use sdc_gui::model::texture_view::{ColumnPrefs, SetFilter, SortKey};
 use sdc_gui::model::AppModel;
 use sdc_gui::settings::*;
@@ -783,4 +783,46 @@ fn a_no_set_texture_sorts_with_the_ready_ones() {
     m.items[n].warnings = vec![engine::codes::Warning::new(Code::ChanNotGray, "w")];
     m.invalidate_views();
     assert_eq!(shown(&m), ["c_mask.png", "a_mask.png", "b.png"]);
+}
+
+/// Each pill's count is the number of rows it lists, also for the packed output of a set whose files are all in no set,
+/// which no pill lists (Note HF1).
+#[test]
+fn each_pill_counts_the_rows_it_lists() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = mixed(d.path());
+    m.edit_docs("No set", None, true, |_, s| {
+        s.set_no_set("t/t00000", true);
+    });
+    idle(&mut m);
+    // t2 becomes the packed output of the set whose only file, t0, is in no set.
+    m.items[0].set_key = Some("s0".into());
+    m.items[2].kind = ItemKind::Packed;
+    m.items[2].set_key = Some("s0".into());
+    m.items[2].status = ItemStatus::Failed("x".into());
+    m.sets = vec![SetItem {
+        key: "s0".into(),
+        members: vec!["t/t00000".into()],
+        recipes: vec![],
+        pbr: false,
+        shader: None,
+        warnings: vec![],
+    }];
+    m.invalidate_views();
+    assert!(m.is_no_set("t/t00000"), "premise");
+    let c = m.filter_counts();
+    let rows = |m: &mut AppModel, on: fn(&mut sdc_gui::model::texture_view::Filter)| {
+        m.clear_filters();
+        on(&mut m.filter);
+        m.visible_items().len() + m.visible_helpers_shared().len()
+    };
+    assert_eq!(c.failed, rows(&mut m, |f| f.failed = true), "Failed");
+    assert_eq!(c.failed, 0);
+    assert_eq!(
+        c.not_in_set,
+        rows(&mut m, |f| f.not_in_set = true),
+        "On its own"
+    );
+    assert_eq!(c.needs_decision, rows(&mut m, |f| f.needs_decision = true));
+    assert_eq!(c.warnings, rows(&mut m, |f| f.warnings = true));
 }

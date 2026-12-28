@@ -135,12 +135,25 @@ pub const SKIN_HEADING: &str = "Advanced skin (Community Shaders)";
 /// The heading of the last group: what no other group claims.
 pub const OTHER_HEADING: &str = "Other";
 
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static GROUP_BUILDS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// `subtype_groups` calls on this thread (tests: a view with no open list builds no groups).
+#[cfg(feature = "test-hooks")]
+pub fn group_builds() -> u32 {
+    GROUP_BUILDS.get()
+}
+
 /// The sub-types `keep` accepts, grouped for a dropdown: the PBR ones first (every `pbr_*`, `rmaos` and
 /// `coat_normal`) under `PBR_HEADING`, then the Advanced skin ones (skin_albedo, skin_rfaos, skin_sk, skin_wet, skin_detail) under `SKIN_HEADING`, then the
 /// rest by category (`hair_normal_flow`, a Normal, right after the plain normal), and `ui_sky` and `cubemap` last under
 /// `OTHER_HEADING`. Empty groups are left out.
 pub fn subtype_groups(keep: impl Fn(Subtype) -> bool) -> Vec<(&'static str, Vec<Subtype>)> {
     use engine::config::Category;
+    #[cfg(feature = "test-hooks")]
+    GROUP_BUILDS.set(GROUP_BUILDS.get() + 1);
     let is_pbr = |s: Subtype| {
         s.id().starts_with("pbr_") || matches!(s, Subtype::Rmaos | Subtype::CoatNormal)
     };
@@ -329,7 +342,7 @@ pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
 ];
 
 /// The types the target has, under their headings, and `current` whatever the target.
-fn type_options(target: Target, current: Option<Subtype>) -> Options {
+pub(super) fn type_options(target: Target, current: Option<Subtype>) -> Options {
     subtype_groups(|s| Some(s) == current || offered(target, s))
         .into_iter()
         .flat_map(|(heading, members)| {
@@ -967,7 +980,7 @@ pub(super) fn weighting_combo(
 pub(super) type RungHover<'a> = Option<&'a dyn Fn(&str) -> String>;
 
 /// Shown on an entry no selected texture can take.
-const NO_REACH_HOVER: &str = "None of the selected textures can take this";
+pub(super) const NO_REACH_HOVER: &str = "None of the selected textures can take this";
 
 /// E14: the bulk combo of a value-dependent row (filter, BC7 weighting, Format, DDS tag). Each entry reads "{option}
 /// ({k} of {total})" and is enabled when a write of it reaches some texture (`BulkField::option_reach`); a pick
@@ -1504,6 +1517,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     let r = own_name_after_link(r, f.field);
     take_field_focus(cx, f.field, &r, actions);
     let r = switch_hover(r, f.field, help);
+    let r = strip_idle(cx, f.field, r);
     if let Some(flow) = packed_flow(cx.job).filter(|_| f.lock == Some(PACKED_LOCK)) {
         r.on_disabled_hover_ui(|ui| {
             ui.label(packed_hover(flow));
@@ -1550,6 +1564,14 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     }
     ui.end_row();
     push_edit(actions, f.field, edit);
+}
+
+/// The strip has no hint column, so a cubemap's idle Filter and Edge say it on the control.
+fn strip_idle(cx: &Ctx, field: &str, r: egui::Response) -> egui::Response {
+    match crate::model::fields::cube_idle(&cx.job.profile, field).filter(|_| cx.compact) {
+        Some(why) => r.on_hover_text(why),
+        None => r,
+    }
 }
 
 /// The Variance bake combo shows its row's help too, on both panels (Note PU); any other control keeps the hover its
@@ -1792,6 +1814,7 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
         Some(why) => r.on_hover_text(why),
         None => r,
     };
+    let r = strip_idle(cx, f.field, r);
     if let Some(why) = f.lock.or(cx.edit_off.as_deref()) {
         r.on_disabled_hover_text(why);
     }
@@ -1804,7 +1827,10 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
         } else if current == MipFilter::Tent && f.provenance == "fallback" {
             // Tent as a fallback is the range rule (Note LZ2): a static text, nothing built per frame.
             hint_label(ui, crate::model::fields::FILTER_RANGE_TEXT);
-        } else if let Some(reason) = f.lock {
+        } else if let Some(reason) = f
+            .lock
+            .or_else(|| crate::model::fields::no_effect_reason(&cx.job.profile, f.field))
+        {
             hint_label(ui, reason);
         } else {
             hint_label(ui, &provenance_text(&f.provenance));

@@ -37,6 +37,21 @@ pub struct TargetMod {
     pub textures: BTreeSet<String>,
     /// One line per file that could not be read; the rest is still listed.
     pub problems: Vec<String>,
+    /// Why the folder itself could not be listed: its plugins are unknown then.
+    pub unread: Option<String>,
+}
+
+impl TargetMod {
+    /// Why the records wanted from this mod are not there.
+    pub fn no_records_text(&self) -> String {
+        if let Some(e) = &self.unread {
+            format!("Records come from the MO2 scan; this folder can't be read: {e}")
+        } else if self.plugins.is_empty() {
+            RECORDS_NO_PLUGIN.into()
+        } else {
+            RECORDS_NOT_IN_SCAN.into()
+        }
+    }
 }
 
 /// One distinct slot-1 path of the target's meshes, with the other slots of the first shape that names it.
@@ -97,9 +112,21 @@ pub fn suffix_slot(suffix: Option<&str>) -> Option<u8> {
     })
 }
 
+/// One entry of a folder listing: its path, and its type if it can be read.
+type Listed = std::io::Result<(PathBuf, std::io::Result<std::fs::FileType>)>;
+
 /// Read `root` once. Pure: no egui, no writes.
 // shortcut: loose files only; a BSA-packed target lists records only. Upgrade by reading the scan's origin rows when owners hit it.
 pub fn read(root: &Path) -> TargetMod {
+    read_listing(root, |dir| {
+        std::fs::read_dir(dir).map(|d| d.map(|e| e.map(|e| (e.path(), e.file_type()))))
+    })
+}
+
+fn read_listing<I: Iterator<Item = Listed>>(
+    root: &Path,
+    list: impl Fn(&Path) -> std::io::Result<I>,
+) -> TargetMod {
     let mut t = TargetMod {
         root: root.to_path_buf(),
         ..Default::default()
@@ -108,18 +135,28 @@ pub fn read(root: &Path) -> TargetMod {
     let mut files: BTreeMap<String, Vec<(u8, String)>> = BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let entries = match std::fs::read_dir(&dir) {
+        // Only the root's own listing says which plugins the folder has.
+        let mut fail = |e: std::io::Error| {
+            if dir == root {
+                t.unread = Some(e.to_string());
+            }
+            t.problems.push(format!("{}: {e}", dir.display()));
+        };
+        let entries = match list(&dir) {
             Ok(e) => e,
             Err(e) => {
-                t.problems.push(format!("{}: {e}", dir.display()));
+                fail(e);
                 continue;
             }
         };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
+        let mut found = vec![];
+        for entry in entries {
+            match entry.and_then(|(path, kind)| Ok((path, kind?))) {
+                Ok(e) => found.push(e),
+                Err(e) => fail(e),
+            }
+        }
+        for (path, kind) in found {
             if kind.is_dir() {
                 stack.push(path);
                 continue;
@@ -353,7 +390,7 @@ impl AppModel {
             self.status_line =
                 "Target mod set; it is saved in sdc-project.toml with the next Save".into();
         } else if let Err(e) = d.save(false) {
-            self.save_failed(super::DocKind::Project, &e);
+            self.auto_save_failed(&e);
         }
         self.refresh_target_mod();
         Ok(())
@@ -452,5 +489,49 @@ impl AppModel {
             .filter(|r| has(&r.slots))
             .count();
         (meshes + records) as u32
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder that can't be read is not said to hold no plugin; one that reads is, whatever one of its meshes does.
+    #[test]
+    fn a_folder_that_cannot_be_read_is_not_called_one_without_a_plugin() {
+        let d = tempfile::tempdir().unwrap();
+        let gone = read(&d.path().join("gone")).no_records_text();
+        assert!(gone.contains("can't be read"), "{gone}");
+        let meshes = d.path().join("meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        std::fs::write(meshes.join("broken.nif"), b"not a nif").unwrap();
+        let t = read(d.path());
+        assert!(!t.problems.is_empty(), "premise: the nif is not read");
+        assert_eq!(t.no_records_text(), RECORDS_NO_PLUGIN);
+        std::fs::write(d.path().join("a.esp"), b"").unwrap();
+        assert_eq!(read(d.path()).no_records_text(), RECORDS_NOT_IN_SCAN);
+    }
+
+    /// An error part way through the root's listing, or an entry without a type, leaves its plugins unknown; a read
+    /// that then succeeds says so no longer.
+    #[test]
+    fn a_root_listing_that_fails_part_way_is_not_called_one_without_a_plugin() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("readme.txt");
+        std::fs::write(&file, b"").unwrap();
+        let kind = || std::fs::metadata(&file).map(|m| m.file_type());
+        let denied = || std::io::Error::other("the drive went away");
+        for bad in [Err(denied()), Ok((d.path().join("a.esp"), Err(denied())))] {
+            let bad = std::cell::Cell::new(Some(bad));
+            let t = read_listing(d.path(), |_| {
+                Ok([Ok((file.clone(), kind())), bad.take().unwrap()].into_iter())
+            });
+            let text = t.no_records_text();
+            assert!(
+                text.contains("can't be read: the drive went away"),
+                "{text}"
+            );
+        }
+        assert_eq!(read(d.path()).no_records_text(), RECORDS_NO_PLUGIN);
     }
 }

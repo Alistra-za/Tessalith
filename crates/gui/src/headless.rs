@@ -89,7 +89,15 @@ fn send(out: &Sender<Vec<u8>>, message: &FromProgram) -> bool {
 
 fn answer(out: &Sender<Vec<u8>>, command: Command) -> CommandResult {
     match command {
-        Command::Export(req) => CommandResult::Export(Box::new(run_export(out, &req))),
+        Command::Export(req) => {
+            // Around the whole command: the run has a catch of its own, the making ready of its result has none.
+            let done = catch_unwind(AssertUnwindSafe(|| run_export(out, &req)));
+            let done = done.unwrap_or_else(|panic| ExportResult {
+                message: Some(format!("Tessalith failed: {}", panic_text(&*panic))),
+                ..nothing_yet(&req)
+            });
+            CommandResult::Export(Box::new(done))
+        }
         Command::Nif(req) => CommandResult::Nif(Box::new(run_nif(out, *req))),
     }
 }
@@ -168,6 +176,10 @@ fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest) -> ExportResult {
         }
         Ok(r)
     }));
+    #[cfg(feature = "test-hooks")]
+    if std::env::var_os("SDC_TEST_PANIC_BEHIND_RUN").is_some() {
+        panic!("SDC_TEST_PANIC_BEHIND_RUN");
+    }
     let failed = |why: String| ExportResult {
         message: Some(why),
         ..nothing_yet(req)

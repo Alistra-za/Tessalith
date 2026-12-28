@@ -185,7 +185,7 @@ fn a_kept_cube_dds_is_a_cube_to_the_controls() {
     let plain = kept_cube(d2.path(), false).state().view.zoom;
     assert_eq!(h.state().view.zoom, plain, "one cross fills the pane");
     assert!(h.state().view.tile, "the stored setting is left alone");
-    for name in ["Heatmap", "Tile 3×3"] {
+    for name in ["Heatmap", "Lens", "Tile 3×3"] {
         let n = h.get_by_label(name);
         assert!(n.accesskit_node().is_disabled(), "{name}");
     }
@@ -306,6 +306,9 @@ fn tile_does_nothing_on_a_cube_from_the_key_or_the_palette() {
         .with_size(eframe::egui::vec2(1500.0, 900.0))
         .build_ui_state(sdc_gui::ui::draw, m);
     h.run();
+    h.key_press(Key::L);
+    h.run();
+    assert!(!h.state().view.lens, "L on a cube");
     h.key_press(Key::T);
     h.run();
     assert!(!h.state().view.tile, "T on a cube");
@@ -332,4 +335,54 @@ fn tile_does_nothing_on_a_cube_from_the_key_or_the_palette() {
     assert!(h.state().view.tile, "T on a texture");
     palette(&mut h);
     assert!(!h.state().view.tile, "the palette on a texture");
+}
+
+/// B22: a kept DDS has no job to say it is a cube before it is read, so Tile 3×3 waits for the first result.
+#[test]
+fn tile_is_off_while_a_kept_cube_loads() {
+    use eframe::egui::Key;
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let dir = root.join("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    cube_dds_file(
+        &dir,
+        "sky_e.dds",
+        (16, 16),
+        engine::dds::ResolvedHeader::Legacy,
+    );
+    let mut m = crate::support::opened_as_the_app(root, d.path().join("export"));
+    // Nothing polls the model here, so the read never lands.
+    m.expand("a/sky_e.dds");
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1500.0, 900.0))
+        .build_ui_state(sdc_gui::ui::draw, m);
+    h.run_steps(4);
+    assert!(
+        h.state().preview.encoded.shown().is_none(),
+        "guard: loading"
+    );
+    h.key_press(Key::T);
+    h.key_press(Key::L);
+    h.run_steps(4);
+    assert!(!h.state().view.tile, "T on a loading cube");
+    assert!(!h.state().view.lens, "L on a loading cube");
+    for name in ["Tile 3×3", "Lens"] {
+        assert!(
+            h.get_by_label(name).accesskit_node().is_disabled(),
+            "{name}"
+        );
+    }
+    h.key_press_modifiers(eframe::egui::Modifiers::COMMAND, Key::K);
+    h.run_steps(4);
+    h.state_mut().nav.palette.as_mut().unwrap().query = "magnifier lens".into();
+    h.run_steps(4);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(!h.state().view.lens, "the palette on a loading cube");
+    h.get_by_label_contains("no picture yet");
 }

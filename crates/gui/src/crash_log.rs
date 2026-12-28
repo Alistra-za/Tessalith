@@ -1,4 +1,5 @@
 //! Panic log: `tessalith.exe` has no console (`windows_subsystem = "windows"`), so a panic message would be lost.
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -197,7 +198,10 @@ pub fn should_relaunch(started_with_flag: bool, uptime: std::time::Duration) -> 
 /// Note FC4 (supersedes DN1's exit): called from the frame after a device loss, before egui-wgpu's paint would
 /// panic. eframe cannot recreate the device, so the app writes the unsaved documents to their recovery files, runs
 /// `on_exit` (the layout save, DN3), starts itself again on the same folder, and exits.
-pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) -> ! {
+pub fn close_after_device_loss(
+    folder: Option<&Path>,
+    on_exit: impl FnOnce() -> Option<String>,
+) -> ! {
     let files = RECOVERY.lock().map(|r| r.clone()).unwrap_or_default();
     // Each text is named where it was kept, which is a fallback name when `.recovery` could not take it.
     let kept: Vec<String> = files
@@ -205,7 +209,7 @@ pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) ->
         .filter_map(|(p, text)| write_recovery_one(p, text))
         .map(|(at, _)| at.display().to_string())
         .collect();
-    on_exit();
+    let cut = on_exit().map_or_else(String::new, |said| format!("\n\n{said}"));
     if let Some(path) = RUN_LOG.get() {
         append(
             path,
@@ -223,11 +227,14 @@ pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) ->
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title(crate::PRODUCT_NAME)
-            .set_description(if kept.is_empty() || folder.is_none() {
-                "The graphics device was lost. Tessalith restarts."
-            } else {
-                "The graphics device was lost. Tessalith restarts and brings your unsaved edits back."
-            })
+            .set_description(format!(
+                "{}{cut}",
+                if kept.is_empty() || folder.is_none() {
+                    "The graphics device was lost. Tessalith restarts."
+                } else {
+                    "The graphics device was lost. Tessalith restarts and brings your unsaved edits back."
+                }
+            ))
             .set_buttons(rfd::MessageButtons::OkCustom("Restart".into()))
             .show();
         let spawned = std::env::current_exe().and_then(|exe| {
@@ -257,6 +264,7 @@ pub fn close_after_device_loss(folder: Option<&Path>, on_exit: impl FnOnce()) ->
     if !kept.is_empty() {
         text += "\n\nUnsaved edits were kept and come back the next time you open the folder.";
     }
+    text += &cut;
     rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Error)
         .set_title(crate::PRODUCT_NAME)
@@ -277,6 +285,59 @@ pub fn set_recovery(files: Vec<(PathBuf, String)>) {
     }
 }
 
+/// What is said about a job a lost device ends the app under (Note SH7), by `[export, Pack, Archives]`.
+const CUT: [&str; 3] = [
+    "The graphics device was lost during an export, which may have been interrupted: check its output.",
+    "The graphics device was lost during Pack, which may have been interrupted: check its output.",
+    "The graphics device was lost during an Archives job, which may have been interrupted: check its output.",
+];
+
+/// A line for each of the `running` jobs.
+pub fn cut_note(running: [bool; 3]) -> Option<String> {
+    let said: Vec<&str> = running
+        .into_iter()
+        .zip(CUT)
+        .filter_map(|(running, said)| running.then_some(said))
+        .collect();
+    (!said.is_empty()).then(|| said.join("\n"))
+}
+
+fn cut_mark(folder: &Path) -> PathBuf {
+    suffixed(&recovery_path(&folder.join("sdc.toml")), ".cut")
+}
+
+/// The note a mark of ours holds, and its hash. A file of another program at the name is none.
+fn read_cut(mark: &Path) -> Option<(String, String)> {
+    let text = String::from_utf8(std::fs::read(mark).ok()?).ok()?;
+    // The whole text, byte for byte: an edited mark is no longer Tessalith's.
+    let ours = (1..8).any(|jobs: u8| {
+        let running = [0, 1, 2].map(|job| jobs & (1 << job) != 0);
+        cut_note(running).as_deref() == Some(&*text)
+    });
+    ours.then(|| {
+        let sha256 = engine::publish::sha256_hex(text.as_bytes());
+        (text, sha256)
+    })
+}
+
+/// Leaves `said` ([`cut_note`]) in the project `folder` for its next open, over an older mark of ours.
+pub fn mark_cut(folder: &Path, said: &str) {
+    let mark = cut_mark(folder);
+    if let Some((_, sha256)) = read_cut(&mark) {
+        let _ = engine::publish::remove_if(&mark, &sha256);
+    }
+    if let Err(e) = engine::publish::publish_new(&mark, said.as_bytes()) {
+        log_line(&e.to_string());
+    }
+}
+
+/// What the mark in `folder` says, removing it. One that can't be removed says it again at the next open.
+pub fn take_cut(folder: &Path) -> Option<String> {
+    let mark = cut_mark(folder);
+    let (said, sha256) = read_cut(&mark)?;
+    let _ = engine::publish::remove_if(&mark, &sha256);
+    Some(said)
+}
 /// `sdc.toml` → `sdc.toml.recovery`, beside it.
 pub fn recovery_path(file: &Path) -> PathBuf {
     suffixed(file, ".recovery")
@@ -330,8 +391,14 @@ fn write_all(files: &[(PathBuf, String)]) -> Vec<String> {
     for (path, text) in files {
         let (kept, more) = write_recovery_at(path, text, now_secs());
         notes.extend(more);
-        if kept.is_none() {
-            notes.push(unwritten(path));
+        match kept {
+            // `try_lock`: the panic hook calls this.
+            Some((at, sha256)) => {
+                if let Ok(mut written) = WRITTEN.try_lock() {
+                    written.push((path.clone(), at, sha256));
+                }
+            }
+            None => notes.push(unwritten(path)),
         }
     }
     notes
@@ -350,6 +417,7 @@ fn write_all(files: &[(PathBuf, String)]) -> Vec<String> {
 /// between a move and the index update loses nothing (FS-C108).
 pub fn write_recovery_one(file: &Path, text: &str) -> Option<(PathBuf, String)> {
     let (kept, notes) = write_recovery_at(file, text, now_secs());
+
     for note in &notes {
         log_line(note);
     }
@@ -838,20 +906,87 @@ pub fn release(file: &Path, sha256: &str, notes: &mut Vec<String>) -> bool {
     index.saved == index.ops.len()
 }
 
-/// What [`discard_on_save`] removes: every candidate of `file`, whatever its age.
-fn saved_candidates(file: &Path) -> Vec<(PathBuf, String)> {
+/// Note SH3: after a load. `offered` is the recovery put before the user. Each other recorded one is removed when its
+/// text is the document's or the offered one's; else it is the user's from now on: its record is dropped and it is
+/// returned, to be named. One that can't be read keeps its record.
+pub fn set_aside(
+    file: &Path,
+    offered: Option<(&Path, &str)>,
+    notes: &mut Vec<String>,
+) -> Vec<PathBuf> {
+    use engine::publish::Removed;
+    let Some(mut index) = Indexed::load(file) else {
+        return vec![];
+    };
+    let doc = std::fs::read(file)
+        .ok()
+        .map(|b| engine::publish::sha256_hex(&b));
+    let mut kept = vec![];
+    for c in candidates(file, &index.index).0 {
+        if offered.is_some_and(|(p, _)| *p == c.path) || written_here(file, &c.path, &c.sha256) {
+            continue;
+        }
+        // The record is the text's, so one the offered file shares stays.
+        let shared = offered.is_some_and(|(_, s)| s == c.sha256);
+        if !shared && doc.as_deref() != Some(c.sha256.as_str()) {
+            index.record(Op::Drop(c.sha256));
+            kept.push(c.path);
+            continue;
+        }
+        match engine::publish::remove_if(&c.path, &c.sha256) {
+            Ok(Removed::Removed | Removed::Absent) => {}
+            Ok(Removed::Different) => kept.push(c.path),
+            Ok(Removed::KeptAs(at)) => kept.push(at),
+            Ok(Removed::Unreadable { .. }) | Err(_) => continue,
+        }
+        if !shared {
+            index.record(Op::Drop(c.sha256));
+        }
+    }
+    notes.extend(index.save(file));
+    kept
+}
+/// The recoveries this process wrote and may live on after (the panic hook's), as `(document, path, sha256)`.
+static WRITTEN: std::sync::Mutex<Vec<(PathBuf, PathBuf, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn written_here(file: &Path, at: &Path, sha256: &str) -> bool {
+    WRITTEN.lock().is_ok_and(|w| {
+        w.iter()
+            .any(|(f, p, s)| f == file && p == at && s == sha256)
+    })
+}
+
+/// Ends the right to remove what this process wrote for `file`: its window has read the document again.
+pub fn forget_written(file: &Path) {
+    if let Ok(mut written) = WRITTEN.lock() {
+        written.retain(|(f, _, _)| f != file);
+    }
+}
+
+/// Whether `at` still holds the recovery text of this hash. The right to remove it ends when it does not: a file
+/// there later is another recovery, also with the same text.
+pub fn holds(at: &Path, sha256: &str) -> bool {
+    std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file())
+        && std::fs::read(at).is_ok_and(|b| engine::publish::sha256_hex(&b) == sha256)
+}
+
+/// What [`discard_on_save`] removes (Note SH3): the recoveries `offered` to the user, each by its path and hash, and
+/// those this process wrote. Never by age, and never because the index lists it.
+fn saved_candidates(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
     Indexed::load(file).map_or_else(Vec::new, |i| {
         candidates(file, &i.index)
             .0
             .into_iter()
             .map(|c| (c.path, c.sha256))
+            .filter(|c| offered.contains(c) || written_here(file, &c.0, &c.1))
             .collect()
     })
 }
 
-/// A saved document's recovery files are stale: [`discard_recovery`] every candidate, whatever its age.
-pub fn discard_on_save(file: &Path) -> Vec<String> {
-    let found = saved_candidates(file);
+/// A saved document's recovery files that the user has seen are stale: [`discard_recovery`] each.
+pub fn discard_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<String> {
+    let found = saved_candidates(file, offered);
     if found.is_empty() {
         return vec![];
     }
@@ -859,10 +994,9 @@ pub fn discard_on_save(file: &Path) -> Vec<String> {
 }
 
 /// Whether [`discard_on_save`] has anything to remove for `file` (Review lists the document then, FS-C95).
-pub fn removed_on_save(file: &Path) -> bool {
-    !saved_candidates(file).is_empty()
+pub fn removed_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> bool {
+    !saved_candidates(file, offered).is_empty()
 }
-
 fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
     use engine::publish::Removed;
     let mut notes = vec![];
@@ -896,6 +1030,9 @@ fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
         }
     }
     notes.extend(index.save(file));
+    if let Ok(mut written) = WRITTEN.lock() {
+        written.retain(|(_, at, sha256)| holds(at, sha256));
+    }
     notes
 }
 
@@ -1070,6 +1207,14 @@ pub fn unread_note(file: &Path, unread: &Path) -> String {
     }
 }
 
+/// Note SH3: a recovery the load did not put before the user, and will not touch again.
+pub fn set_aside_note(doc: &str, kept: &Path) -> String {
+    format!(
+        "{} holds other unsaved edits of {doc} from a crash. Tessalith keeps the file: copy what you need from it by \
+         hand.",
+        name_of(kept)
+    )
+}
 /// The Messages warning and the banner line for `kept`, a recovery of the document `file` that can't be restored for the
 /// reason `why` (a sentence without its full stop). As in [`unread_note`], no `:` before the name.
 pub fn unrestored_note(file: &Path, kept: &Path, why: &str) -> String {
@@ -1248,6 +1393,32 @@ mod tests {
 
     /// Note FB5: only a newer, non-empty, different recovery file is restored; an empty or equal one is deleted
     /// (Review Focus 2); an older one is left alone. Each case has its own folder, so earlier texts are not found.
+    /// Note SH7: only a mark as Tessalith writes it is read, removed or replaced.
+    #[test]
+    fn a_mark_that_was_edited_is_left_alone() {
+        let said = cut_note([true, true, false]).unwrap();
+        let [first, second] = [CUT[0], CUT[1]];
+        for edited in [
+            format!("{said}\n"),
+            said.replace('\n', "\r\n"),
+            format!("{first}\n{first}"),
+            format!("{second}\n{first}"),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let mark = cut_mark(d.path());
+            std::fs::write(&mark, &edited).unwrap();
+            assert_eq!(take_cut(d.path()), None, "{edited:?}");
+            mark_cut(d.path(), &said);
+            assert_eq!(std::fs::read_to_string(&mark).unwrap(), edited);
+        }
+    }
+    /// Every indexed recovery of `doc`, as though each had been shown.
+    fn every(doc: &Path) -> BTreeSet<(PathBuf, String)> {
+        let index = Indexed::load(doc).map(|i| i.index).unwrap_or_default();
+        let all = candidates(doc, &index).0.into_iter();
+        all.map(|c| (c.path, c.sha256)).collect()
+    }
+
     #[test]
     fn recovery_text_sorts_files_into_pending_empty_and_none() {
         let case = |rec: &str| {
@@ -1491,8 +1662,8 @@ mod tests {
         assert_eq!(at, sibling(&doc, ".recovery.new-1"));
         std::fs::write(&at, "edited\n").unwrap();
         assert_eq!(found(&doc), None, "its bytes match no record");
-        assert!(!removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(!removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "edited\n");
         assert_eq!(std::fs::read_to_string(&rec).unwrap(), "theirs\n");
     }
@@ -1572,7 +1743,7 @@ mod tests {
         let rec = recovery_path(&doc);
         write_recovery_one(&doc, "crash\n").unwrap();
         let f = found(&doc).expect("found");
-        discard_on_save(&doc);
+        discard_on_save(&doc, &every(&doc));
         assert!(!rec.exists() && !index_path(&doc).exists(), "precondition");
         std::fs::write(&rec, "crash\n").unwrap();
         discard_recovery(&f);
@@ -1807,11 +1978,14 @@ mod tests {
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
         assert_eq!(found(&doc).map(|f| f.chosen), Some(at.clone()));
-        assert!(removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert!(!at.exists());
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
-        assert!(!removed_on_save(&doc), "nothing left to remove");
+        assert!(
+            !removed_on_save(&doc, &every(&doc)),
+            "nothing left to remove"
+        );
     }
 
     /// Catches a look through the link: a file symlink at an indexed `.recovery` whose target holds the recorded text
@@ -1837,8 +2011,8 @@ mod tests {
         }
         made.unwrap();
         assert_eq!(found(&doc), None);
-        assert!(!removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(!removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert!(std::fs::symlink_metadata(&rec)
             .unwrap()
             .file_type()
@@ -1875,8 +2049,8 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         junction(&rec, &target);
         assert_eq!(found(&doc), None);
-        assert!(!removed_on_save(&doc));
-        discard_on_save(&doc);
+        assert!(!removed_on_save(&doc, &every(&doc)));
+        discard_on_save(&doc, &every(&doc));
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
     }
 
@@ -2138,5 +2312,13 @@ mod tests {
         assert!(should_relaunch(false, Duration::from_secs(600)));
         assert!(!should_relaunch(true, Duration::from_secs(59)));
         assert!(should_relaunch(true, Duration::from_secs(60)));
+    }
+
+    /// Note SH7: every running job is named. Catches one that names the first alone.
+    #[test]
+    fn each_running_job_has_its_line() {
+        let said = cut_note([true, true, true]).unwrap();
+        assert_eq!(said.lines().collect::<Vec<_>>(), CUT);
+        assert_eq!(cut_note([false; 3]), None);
     }
 }
