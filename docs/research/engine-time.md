@@ -91,6 +91,17 @@ PNG decoders compared, thread-seconds, all with equal pixels. `zlib-rs` and `lib
 
 The decoder in use stays: none of the others is faster on both, and `libdeflate` would bring C into `texcore`.
 
+The step from decoded samples to floats, thread-seconds from file to float texels. The PC column matters here: fresh memory costs more under Wine than on Windows. SMALL is 200 of the files on the PC, on 4 threads.
+
+| Variant | SMALL, PC | LARGE, PC | SMALL, VM | LARGE, VM |
+|---|---|---|---|---|
+| `image`, then `into_rgba32f` (in use) | 2.6 | 2.9 | 5.6 | 3.2 |
+| Own conversion after the decode | 2.6 | 2.5 | 5.6 | 3.0 |
+| Each row converted as it is decoded | 2.5 | 2.3 | 5.2 | 2.7 |
+| The same, into a reused buffer | 2.4 | 2.2 | 4.0 | 2.4 |
+
+None is adopted. Row by row would save about a fifth of the loading of large files and the decoded copy of the image, for a PNG path of our own. It must leave grey files to `image`, which converts them through a colour matrix: a 16-bit grey file differs in the last bit of some texels.
+
 ## Findings for later plans
 
 Nothing here is adopted, and no gain is measured: every gain is an `upper bound`, the thread-seconds of the work a fix would remove. A fix that could move a byte or a verdict, or that touches ruled behaviour, needs an owner ruling before it is planned.
