@@ -2350,3 +2350,22 @@ fn a_hair_json_the_run_gives_a_flow_map_is_looked_at() {
     let hair = seen.json.iter().filter(|f| f.kind == FileKind::Hair);
     assert_eq!(hair.count(), 1, "{seen:#?}");
 }
+
+/// A removed set's JSON is gone and its DDS is another program's: the export writes none, so none is looked at.
+#[test]
+fn a_hair_json_beside_a_foreign_normal_of_a_removed_set_is_not_looked_at() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::hair_json::project(d.path(), true);
+    crate::file_outcomes::export(&mut m);
+    let root = saved(m);
+    let json = d.path().join("export/textures/hair/x_n.json");
+    std::fs::remove_file(&json).unwrap();
+    std::fs::write(json.with_extension("dds"), b"another program's").unwrap();
+    for file in ["x.png", "x_n.png", "x_flow.png"] {
+        std::fs::remove_file(root.join("hair").join(file)).unwrap();
+    }
+    support::flat(&root.join("hair/y_n.png"));
+    let (seen, _) = look(d.path(), &root, Some(&d.path().join("export")));
+    let hair = seen.json.iter().filter(|f| f.kind == FileKind::Hair);
+    assert_eq!(hair.count(), 0, "{seen:#?}");
+}

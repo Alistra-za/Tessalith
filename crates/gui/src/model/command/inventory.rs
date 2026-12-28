@@ -166,10 +166,10 @@ fn json(
         match p.records() {
             Ok(records) => {
                 let shas = history::normalized_records(&d.hair_shas());
-                if !p.list(m, &shas, &records, stopped) {
-                    return Err(Halt::Cancelled);
-                }
-                let files = p.foreseen(&records, stopped).ok_or(Halt::Cancelled)?;
+                p.list(m, &shas, &records);
+                let files = p
+                    .foreseen(&records, &shas, stopped)
+                    .ok_or(Halt::Cancelled)?;
                 look.files(FileKind::Hair, &d.hair_shas(), files)?;
                 *hair_records = records;
             }
