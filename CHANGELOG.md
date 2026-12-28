@@ -1,440 +1,357 @@
 # Changelog
 
-## Unreleased
+## 3.7.0
 
-- Fixed: an XPMF profile of a project whose folder holds mod folders named textures as `MyMod/textures/...`, which the game has no file at. It now names them from `textures/`, and existing profiles are written anew at the next export.
-- Fixed: a set that borrows a slot from a set that borrows it from a refused file got a PGPatcher entry; it gets none, like the set between them.
-- Fixed: outside Community Shaders, a borrowed map was not copied over the file Tessalith had itself exported at that name, which was reported as edited outside Tessalith.
-- Fixed: an export with many packed source files slowed the window.
+### Main
+
+- With Community Shaders 2.1.0, PBR and Advanced Skin normals are BC5 by default. Rougher roughness mips, a hair normal that carries its flow, and a fuller 3D view.
+- New commands `sdc export`, `sdc nif` and `sdc png`. Settings Tessalith can't use are skipped and listed, not refused, and many exports and editors are fixed.
+- Before your first export, read **After you update** under Engine, and the skipped settings under Common.
+
+### Engine
+
+- **After you update.** The first open of a project analyses every source once more.
+  - A plain export writes again: PBR and Advanced Skin normals that move to BC5, XPMF profiles with mod folders in them, and the files named as written again below.
+  - Roughness, gloss, menu and sky art and RDO outputs of 3.6 are kept until you ask with `--ev` (the commands are below), or use **Re-encode every output**.
+  - Some files get a new name or place, and the old ones stay: PBR sets lie under `textures\pbr\` unless **Rename > Outputs** gives a *Whole path*; see also the packed, several-mods, **Also export** and `textures` folder entries below. **Old names** in the **Files** tab lists those it can tell; delete them before you pack.
+  - Check by hand: a colour typed as 0 to 255, rows marked for an **unreadable file**, and the settings listed under Common as skipped or ignored. Scan your mods once more for `.csskin.json` files.
+- **A PBR normal under Community Shaders is BC5 by default, and needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black.** This holds in an Advanced Skin set, and in a PBR set for a file under `textures\pbr\`.
+  - Normals that move to BC5 are written again at the next export; a format you chose stays. To go back, set **Format** to BC7 for the type in your project or preset.
+  - It stays BC7 where something that reads the normal needs blue (another set's shader, an XPMF profile or a coat slot), where **Alpha** keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep.
+  - A normal switches to BC5 one export after its last blue reader is gone: the first export after you remove the reader still writes BC7. An XPMF profile file left on disk keeps counting until you delete it.
+  - A BC5 or RG8 you picked for a PBR normal that an XPMF profile or a coat slot also reads is now blocked: those shaders take blue as stored.
+- **New texture type Hair normal + flow** (`hair_normal_flow`): one `_n.dds` with the normal in red and green and the flow in blue and alpha. It needs Community Shaders with PR 3538 and PGPatcher with PR 905, neither released yet.
+  - Tick **Helper** on the `_flow` of a Hair set and pick **Hair flow** (`helper.role = "hairflow"`); the `_flow` then gets no DDS. [How to pack one](docs/wiki/Texture-Packing.md#pack-a-hair-flow-into-its-normal)
+  - A GUI export writes `foo_n.json` beside a Hair set's `foo_n.dds` that has a flow; that PGPatcher then replaces the mesh's slot 7 texture and turns on Back Lighting.
+- **Roughness and gloss are rougher in smaller mips; mip 0 is unchanged.** The roughness gained from bumpy normal maps is stronger (up to `mips.bake_clamp`), on `_rmaos`, `_rfaos`, `_cnr` and a complex `_m` with **Variance bake** on.
+  - A `_cnr` averages coat roughness, and complex `_m` gloss keeps mixes of shiny and rough areas rougher. The smallest mip of an `_m` is unchanged.
+  - Older files are kept. To encode them again, take your usual `sdc convert` command (same folders, `--recursive`, `--output` and settings) and, for this one run, give it `--on-existing if-changed --ev --property rmaos,mips --property skin_rfaos,mips --property coat_normal,mips --property complex_material,mips`, in place of any `--on-existing`, `--ev` (or `--encoder-version`) and `--property` it already has. This covers every older file of these four types with more than one mip or no recorded mip count, also where its bytes stay the same.
+- RDO prices textures with the archives' new compression. An older RDO output is kept: `sdc convert <project> --recursive --on-existing if-changed --ev --property rdo` encodes it again.
+- A block-compressed texture without mips (menu and sky art) is written at a multiple of 4, such as 1004x604 for 1002x602; Direct3D 11 can't load other sizes. `format = "rgba8"` keeps the exact size.
+  - Older `ui_sky` and `hdr_sky` files are kept: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date: if its size isn't a multiple of 4, delete the DDS and export again.
+- A JPEG or TIFF with an orientation tag (a phone photo, say) is now turned as the tag says, and its size follows. Its outputs are written again.
+- Fixed: a TIFF with premultiplied alpha was read as straight alpha, so soft edges came out dark. Its outputs are written again.
+- Fixed: a folder named `Sky` or `Interface` above `textures` took the mipmaps from every texture in it. Those files are written again.
+- Fixed: a texture under a second `textures` folder took the edge setting of the meshes of another texture. Where that changes it, the file is written again.
+- An alpha made by `channels.swizzle` on a source without alpha was dropped silently; `LOSS-ALPHA-SWIZZLE` now warns. The files are the same.
+- Fixed in the roughness bake:
+  - with **Straight alpha** on for an EXR normal, roughness got rougher in the distance where alpha was below 1; those files are written again;
+  - a roughness map or baked `_m` gloss is written again when `mips.levels = "none"` on its normal map changes the map's size, once for a normal map that isn't a power of two;
+  - if you set such a normal map back to `full` before your first 3.7 export, the old baked file is kept: delete that `.dds` and export again;
+  - a complex `_m` with `mips.bake_clamp` of 0 or less, or above 1, fails with `CFG-INVALID`, as the other baked types do.
+- **A packed file is named after its own set's diffuse.** A set whose first map was moved in from another folder wrote its `_rmaos`, `_rfaos` or `_m` under that map's name; it now goes beside the diffuse (`south/old_ear_rfaos.dds`).
+  - Only a set you changed in the GUI can get a new name: one with a map or another diffuse moved into it, or whose diffuse `[inputs]` reads under another name.
+  - The `[files]` entry moves with the name (`a/slab_rmaos` can become `c/slab_rmaos`). Tessalith reports the old entry as unmatched: move its settings to the new name.
+  - If two sets' packed files now read one `[files]` name with settings (or in a project whose sets you changed in the GUI), one fails with `IN-DUPLICATE` (exit 1). Give one set another name with **Rename inputs**.
+  - The old DDS stays, and `sdc pack` packs what is in the folder: delete it first.
+- A PBR set without a diffuse writes its files under `textures\pbr\`, as every PBR set does, and its PGPatcher entry names them there.
+  - The first export copies an up-to-date file that matches its record and encodes the rest again (changed ones, and those last exported by 3.2.0 or earlier). The old files stay, and meshes you edited by hand keep reading them.
+  - To keep such a set where it was, use **Rename > Outputs** with *Whole path*. A PBR set with an output name saved by an older version moves under `textures\pbr\` too and keeps the name.
+- A project folder that holds several mods refused every name in the **Input name** box and the Match picks. Such a project with input names now takes its PBR match key and `textures\pbr\` folder from them: the next export writes there, and the old files stay.
+- **Also export** from the GUI writes the Vanilla and Complex material files of a PBR set to the source's folder, as `sdc` does, not under `textures\pbr\`, where no vanilla mesh reads them. The XPMF profile there names them there. [Where the files lie](docs/wiki/Set-Shaders.md#what-you-get)
+  - A **Rename > Outputs** name or a match you typed holds in all three folders, also for `_m` files; the Vanilla and Complex material folders leave out `pbr`.
+  - The next export copies unchanged files. The old files stay, listed under **Old names**: delete them before you pack the folders.
+- A project inside a `textures` folder whose export or Also folder makes another `textures` folder in the project keeps one layout. The old files stay.
+  - Example: project `MyMod\textures\armor`, export folder `textures\armor\textures\build`: `build\x.dds` of a later export is written at `build\textures\armor\x.dds` again.
+  - With `armor\textures` as export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`.
+- An output that only got a new name (a renamed set or source) is copied from its old file, not encoded again; the old file stays. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
+- BSAs that Tessalith packs use a new compression: files unpack about 10 % faster, are about 0.8 % larger and take about 1.5x as long to compress. Older archives of its own are still recognised, while unchanged and with the `_sdc` folder beside them.
+- Fixed in which files an export writes and keeps:
+  - an export could write into the target mod through a link or junction on the way; it now stops and names the folder, also when the target mod can't be resolved;
+  - it could replace a DDS of your own project through a folder link back into it, after you chose to overwrite; that file now fails;
+  - with a relative export folder inside `textures`, it could replace a file that isn't Tessalith's, by another file's old record; both are now kept;
+  - a folder named `manifest.lock` in `_sdc` made it replace a DDS it couldn't record; it now stops first;
+  - a hard-linked copy of an export folder shared its record file; each folder now gets its own;
+  - in a project on a folder inside `textures`, **Rename > Outputs** paths to another folder were listed under **Not written** at every later export;
+  - `wall_n.png` in a PBR set and a `wall_n.png.tga` beside it: neither was written;
+  - an image saved again during conversion could be recorded as made from the old one; it now fails with `source changed since planning; re-run`;
+  - a map set by hand and shared to another set was reported in its own set as a second map, when the other set's packing failed;
+  - a `no_set` entry that names two files (`rock.png`, `rock.tga`) took out only the first;
+  - a detail map in a numbered set such as `rock_01` could move to the set `rock`.
+- Fixed in packing:
+  - a map set to fill `rmaos.r` was not used when its set packed `_rfaos`, and the other way round; R, B and A now mean the same channel in both;
+  - a type change between `_rmaos` and `_rfaos` could lose the packed texture's fills; **Undo this change** brings back a removed fill;
+  - with `packing.recipe = rfaos`, a type change off Skin albedo moved the fills to an `_rmaos` that was never built;
+  - a change to or from Skin albedo right after **Clear recipe**, or its Redo, could end in another packed output;
+  - `packing.prefer = "raw"` failed in the GUI for a PBR set in `textures\pbr` with a finished `_rmaos` and loose maps;
+  - a texture that follows slot 6 or 4 (`resize_relative_to`) could be written too small when that slot's packing failed;
+  - a set without a diffuse with an old `output_name` wrote a packed file to another folder when a map came from one;
+  - the reason for two aspect ratios could name `packing.prefer = raw` when it was `prepacked`.
+- Fixed in shared slots and borrowed maps:
+  - a set that borrows a slot from a set that borrows it from a refused file got a PGPatcher entry;
+  - outside Community Shaders, a borrowed map was not copied over Tessalith's own file of that name, which was reported as edited outside it.
+- Fixed in **Also export**:
+  - it could make the Vanilla and Complex material files from default values when a map lost its place to another file;
+  - into a relative folder it could list a file it had written as not written;
+  - a set that isn't PBR lost its packed `_m` in the Vanilla folder when it shared a map of a PBR set;
+  - a PBR grass set without `_n` now says it gets no complex-grass texture;
+  - a PBR landscape set that was left out still got a `_p` in the Vanilla folder when it used another landscape's height map, and that set could lose its own;
+  - **Export set**, **Export n sets** and **Export group** rewrote the XPMF profile in the Vanilla folder.
+- Fixed: an XPMF profile of a project whose folder holds mod folders (`MyMod/textures/...`) named paths the game has no file at. Existing profiles are written anew at the next export.
+- Fixed: a cubemap in one cross-shaped image with light, uneven unused corners failed as "looks like a picture, not a cross"; dark uneven ones are now refused.
+- Fixed: with the export folder on a drive or share root, textures at the top of the project ignored a move to another set, a rename or a packed output path.
+- Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black. Write colours as 0 to 1, and divide a hand-written 0 to 255 colour by 255.
+
+### GUI
+
+- **The 3D view shows much more of a mesh, and the NIF editor plays it.**
+  - **Play** in the NIF editor moves doors, levers and lids (pick a clip under **Clips**); a mesh still opens as stored.
+  - Effect shader shapes (smoke, glow, flame) and particles are drawn; particles move on **Play**, ribbon trails are not drawn. **Effects** in **View ▾** turns both off.
+  - **Collision** in **View ▾** shows it: blue stands still, orange follows a moving part, green is moved by physics, purple is a trigger.
+  - Skin shows Community Shaders' Subsurface Scattering, and the view uses its 2.1.5 shaders (metal shinier, PBR snow darker). The mesh editor names the PBR flags **Thin surface** and **Foliage**.
+  - A face or body skin is drawn with its `.csskin.json` (Advanced Skin): the values and only the textures it names, so a `_rfaos` or `_wet` beside it isn't picked up by name. Scan your mods once more.
+- **A slot path that names one of your project's textures now follows it** when the file moves or is renamed. Paths stored by an earlier version stay; **Unlink** and pick again to make one follow.
+  - A slot path that names a file nobody has stops the export until you answer, because PGPatcher leaves out the whole shape. Problems offers **Mark as intended**, and **Use {path}** when the project writes one file of that name in another folder; with no mod scan it only warns.
+  - **Link to a file in this set** links slots 1 to 8 to any file the set writes; a slot takes a path once the plan has finished.
+- **Matching, preview and old files have one place each.**
+  - One **Match** row under the name box replaces the **Matching** group and the match mark; **+** adds a match on any of the eight slots. The JSON is the same.
+  - A pick under **Match 2** to **Match 8** now also names the set after the texture, without the slot's suffix; the **Match** row sets the match alone.
+  - **That's intended** marks a set that matches nothing as ready, outside the PGPatcher JSON.
+  - One **Preview** button replaces the **2D | 3D** switch and **✕ Close**; **Esc** turns it off. On a set's mesh, a click on a card's picture opens that texture's settings window.
+  - After an export, the **Files** tab lists old files that have a new name or place under **Old names**. Tessalith doesn't move or delete them.
+- **Not written** files can be marked for **Overwrite** while the export runs; **Undo** takes it back.
+- A set's shader pick now always sets the diffuse's **Texture type** (and `_rmaos` or `_rfaos` follows); **Auto** brings back the type from before. A pinned or shared diffuse stays. A PBR set you give a regular shader leaves `textures\pbr` and the PGPatcher JSON.
+- Problems: *{file} isn't read by the {shader} shader* offers **Change type to {type}** first.
+- With **Also export** on, the target mod can't be a folder the export writes, lie in one or hold one.
+- A type the target lacks is refused by single edits, bulk edits and **Copy settings**, with the reason.
+- Every normal map but a model-space one has a **Green direction** row (DirectX or OpenGL).
+- The set editor also lists a texture no slot row shows, such as an **Environment Map** mask, and fits the column without scrolling sideways.
+- The command palette (**Ctrl+K**) opens **Textures**, **Meshes**, **Archives**, **Settings…** and **MO2…**, and **Enter** no longer runs a loose letter match.
+- Smaller changes to the window:
+  - the bottom panel keeps one height for all tabs, after a restart too;
+  - **F1** scrolls and lines up; **Failed only** and **Has warnings** show counts;
+  - long texture names are cut in the middle, unreadable textures say **Can't read**, and a missing **Recent** folder is grey;
+  - a folder without textures says which types Tessalith reads; the window is at least 960 x 600;
+  - **Ready** / **Not ready** show counts and turn each other off; long **Not ready** reasons show on hover;
+  - grey, amber, red and link text reads better (at least 4.5:1);
+  - the Textures filter **Not in a set** is now **On its own**;
+  - the large preview keeps your selection; **Left**/**Right** step through textures;
+  - **F2** on a set opens **Rename**; **Resize** stopped by the **Size floor** says so;
+  - **Remove from set** and **Remove member** are grey for packed maps, and the **Deleted set** message goes when the delete is undone;
+  - the menu and hover texts of single textures and unknown suffixes are corrected, and **Esc** closes the MO2 question.
+- Fixed in projects, saving and crash recovery:
+  - **Save** turned `sdc.toml` and `sdc-project.toml` with Windows line ends into LF ones;
+  - after a crash, a backup that differed only in Tessalith's own records could hide real edits, and the next Save deleted both;
+  - unsaved edits that can't be restored were deleted by the next Save; they now stay, with the reason;
+  - a crash could lead to a Save that deleted unsaved edits you never saw; only restored recovery files are removed;
+  - a crash could bring back one project file's unsaved edits without the other's;
+  - **Cancel** while a folder opened after a crash left an **Undo** that deleted your backup;
+  - unreadable recovery files each gave a message of their own;
+  - **Keep open** lost an open dialog's ticks or values, and **Export without review** waited for a Save over one recorded type;
+  - a `gui.toml` kept as `gui.toml.bad` whose save failed didn't say so.
+- Fixed in `sdc-project.toml`:
+  - unreadable values in its lists of what Tessalith wrote were replaced; they now stay;
+  - a value leaving `[project]` took its comments along;
+  - `sets`, `groups` or `pgp_sections` in another form were ignored and could be replaced; the file is now read-only until fixed;
+  - a set listed twice in a group lost the second listing; two `[[sets]]` entries for one set: the first now counts everywhere;
+  - hand-written quoted keys or tables could be hidden or deleted by an edit, a reset or a Community Shaders block;
+  - a set edit refused because the file is read-only didn't say why;
+  - a hand edit of `sdc.toml` while set changes were unsaved is read first, and an export no longer uses old settings;
+  - a momentary lock on `sdc.toml` left the project read-only until **Reload**.
+- Fixed in exports and Review:
+  - Review's **Export** could write a file it didn't list, when a source or preset changed; it now writes nothing and shows the new list;
+  - Review didn't notice a changed source of the second of two packed files with one name, and exported it;
+  - an **Export** waiting for a plan ran after **Reload from disk**;
+  - Review's counts and button (**Will be written (0)**, **Export 0 files**, a kept NIF edit) were wrong;
+  - a press that a just-typed field turned into a new plan did nothing;
+  - **Go to set** led to an empty editor, and a NIF row named the export folder with **Also export** on;
+  - a **Cancel** between **Also export** folders still wrote the JSON files;
+  - a kept PGPatcher JSON had no line in the details, and a deleted or linked file was called edited;
+  - an export could keep its own JSON files or borrowed copies under **Not written**;
+  - a record that neither file could take was reported as saved;
+  - a second export in a project inside `textures` listed its own PBR files under **Not written** and left the sets out of the JSON;
+  - in such a project, **Show in Explorer** could open a source and a cancelled export had no row;
+  - an **Also export** folder named like a project folder could leave a set out of the PGPatcher JSON, or make **Show in Explorer** open a source;
+  - the next export could close the window or open another folder;
+  - an export with many packed sources slowed the window;
+  - with **Export group**, a set with no textures of its own now writes its CS PBR files;
+  - a `sdc-project.toml` that can't be read made **Export** use the app-wide folder; it now waits for **Reload**;
+  - **Export this NIF** waits for it too;
+  - a changed `sdc.toml` during an export could let **Overwrite** replace a hand-edited JSON;
+  - a lost graphics device didn't say the job may have been interrupted;
+  - sets left out of an export still gave Problems rows that stopped **Export without review**.
+- Fixed in sets, names and slots:
+  - a rename through the name box or **Rename inputs** could lose a set's PGPatcher or packed-file settings;
+  - swapping two names could give each set the other's settings; **Save** now asks about both project files at once;
+  - settings saved in another window after a rename were lost; **Save** now asks first;
+  - a new input name that moved settings dropped comments, and a set made by a drop vanished when renamed;
+  - the input name list kept showing an old refusal;
+  - a DDS you keep beside its source stopped a new input name;
+  - a slow press on a suggestion later renamed the set by surprise;
+  - moving a set that isn't its group's first to a place outside took the whole group along; such a move now does nothing, and **Move to group** takes a set out;
+  - dropping a set on its own group made an empty Undo step;
+  - **Clear** on a slot after a failed plan could leave a sharing set without a texture, and **Unlock** did nothing for a hand-written `slot02`;
+  - a **Replace** that another file filled instead now says so; long share chains no longer slow the window;
+  - the refusal line under a slot stayed after you unpinned it or removed the file;
+  - a cleared pinned slot showed no padlock;
+  - blockers of a set with no files stood under Project;
+  - **Map to target…** could write over the wrong file (`_msn` over `_n`), missed `_crn`, `_flow` and `_noise`, and said nothing uses `Ä` paths; map sets mapped before again;
+  - **Map to target…** now says why a target folder can't be read, and lists the new target mod after a reload.
+- Fixed in **Duplicate the source for this set**:
+  - the copy could be another kind of map, or lose a type or input name;
+  - its name could collide with another output or take over settings meant for another file;
+  - Undo left its type recorded, or left the copy in the folder while another program held it.
+- Fixed in per-file settings and undo:
+  - an edit or reset of one texture could change another's settings (dotted set names, a shared `[files]` entry); it is now refused with the reason;
+  - the **Texture type** of a packed texture could be picked or copied; its row is now off;
+  - an edit right after a **Texture type** change could use the old type, and type changes and **Copy settings** were slow right after a preset change;
+  - the bulk **Texture type** list and **Resize** note now show what will be refused or has no effect;
+  - a pick of **Format**, a channel **Source** or **Enable parallax** right after another change could be ignored, and a ticked **Helper** box followed to the next project;
+  - emissive colours copy the value the JSON gets; a mixed **Threshold** typed over is no longer read as 128;
+  - an out-of-range setting was not named and opened no group;
+  - a right-click on another texture no longer writes an unentered number there;
+  - the helper panel offered channels that packing then refused, and a fuzz map the metallic one.
+- Fixed in number boxes and typed text:
+  - preset, complex material, CS PBR, skin and XPMF boxes applied each digit, took `inf` as the maximum, and rewrote values when left;
+  - **Threshold** and **Strength** boxes made an Undo step per digit; **Esc** now keeps the old value, `inf`/`nan` are refused;
+  - a recipe or cubemap number, or the JSON name, changed when you only clicked in and out;
+  - text you had not yet entered was lost on a dropped folder, a popped-out X, or a **Save**;
+  - a NIF editor texture path typed without Enter was lost, and number boxes rounded the value when left.
+- Fixed in the PGPatcher JSON editor:
+  - **Remove** on a hand-written dotted key could delete another setting;
+  - **+1 more in Problems**, **Go to set** and **Show** could open nothing;
+  - the mesh folder picker found nothing with a slash, and keys starting `match` or ending `_on` were hidden;
+  - a glint edit or template left the PBR material object behind, or dropped unknown glint parameters and comments; **Sync Glint parameters** too;
+  - ticking **Multilayer** or a subsurface mode left a zero in the texture set;
+  - an empty colour table got the default colour silently; it is now left out and named;
+  - a delete section: the button did nothing outside cs mode, its warning looked at the wrong textures, and a leading separator matched nothing;
+  - **Copy JSON settings** and unticking a TruePBR or cubemap box did not always do what they showed;
+  - the PBR Landscape card and CS PBR cards now say what they do without a scan or in a read-only file.
+- Fixed in the preset editor:
+  - **Revert** emptied a new preset, and closing the window dropped an unsaved one;
+  - a packing fill of 0 couldn't be typed;
+  - **Mode** picks could be lost, and a preset without **Target** kept the old mode's rows;
+  - a valid **DDS tag** pick in a suffix branch was ignored; a branch of two rules took picks into the wrong one;
+  - removing an alias deleted read-only rules; resets and rule removal dropped comments;
+  - **Save preset** turned Windows line ends into LF; **Where these settings come from** left a setting out.
+- Fixed in the preview, the textures list and the cubemap controls:
+  - a BC5 or RG8 normal showed a white heatmap, a phantom blue channel on `_flow`, or HDR transparency as opaque;
+  - a preview stayed tiny after the small mips, **1:1** was too large above 100 % scale, and **Heatmap** kept its picture in memory;
+  - a kept cubemap DDS could be tiled, and **Lens** did nothing on cubemaps and was squashed near the edge;
+  - cubemap **Filter** listed filters it never uses, and **Edge** was greyed under Box though enlarging uses it;
+  - the set preview missed new meshes after a scan, or kept an old picture of a file dated before 1970;
+  - **Sort: Status**, **Used by** and the **Failed** and **On its own** pills listed the wrong things, **Open in Textures** was missing for a kept DDS, and **Clear filter** scrolled to the old matches.
+- Fixed in keyboard, windows and screen readers:
+  - Ctrl+S, Ctrl+Z, Ctrl+K and other shortcuts did nothing in popped-out windows, and Ctrl+C could copy a label;
+  - a new export folder or dropped folder could act behind a dialog or your current window;
+  - keyboard focus was lost after hiding a column, or in **Search** after a file change;
+  - **Enter** or **Space** confirmed an undecided alpha question, or could swallow a click on a button;
+  - with no folder open, the command palette said **Export** was off while the header offered it;
+  - **Enter** in a fresh **Move to…** moved the set to position 1;
+  - screen readers could not tell the reset or **Show in Explorer** buttons apart;
+  - a message could vanish at once, and Tessalith closed when Windows couldn't start a thread;
+  - the drop line was drawn over the set's own place, and **Clear** looked enabled when it could not work.
+- Fixed in layout and speed:
+  - the bulk panel cut its notes, a narrow column reset its width, and **Mesh path contains** and **Rename** were too narrow;
+  - a long output path widened the set editor;
+  - the window was slow with hundreds of textures in a set, many undecided ones, or meshes of many PBR sets.
+- The hover of **Model-space specular** (`msn_specular`) calls it a specular mask, not glossiness.
+- **Show in Explorer** now selects a file whose path has a space.
+- Fixed in Archives and Pack:
+  - a recovery report scrolled out of view could be missed on close;
+  - extract details overflowed in a short window, and Shift+Tab flashed on **Extract**;
+  - **Pack** and **Create** held the window while sizes were read, and when putting your old file back failed they didn't say why;
+  - **Create** read every archive whole and couldn't be cancelled, and now names the packs that list a file and that the game still loads kept archives;
+  - a Unix socket in the folder stopped **Create**, or was listed as left loose;
+  - **Pack** stopped part way on a read-only file, missed loose copies, and reported odd sizes and names;
+  - **Pack…** kept the first folder's **Name** and **Destination**, and replaced an earlier pack without asking;
+  - a Pack window hid behind a recovery report, and **Stop the export and close** could close past one.
+- Fixed in mod scans and Meshes:
+  - a failed, stopped or cancelled scan left stale or "no mesh uses" answers, also in a second window;
+  - **Problems** and the set editor showed old results after a scan;
+  - a scan missed MO2 folders and mods with non-ASCII names, ranked a missing plugin's archive as active, and dropped unreadable JSON silently;
+  - **Scan a folder…** on a missing folder emptied its results; **Cancel** did nothing, and an unreadable folder lost its results;
+  - the **Browse** filter found nothing for two words, and the scan paused while looking for grass textures;
+  - the Meshes list stayed empty, **Show in Meshes** hid other mods' meshes, and a paused scan showed all textures missing;
+  - a scan that could not start because PGPatcher was running left the answers from the meshes before;
+  - a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app;
+  - failed loads of MO2 instances, skin picks or archives now say why.
+- Fixed in the 3D view:
+  - parts of clothes and armour stood apart, and hidden shapes are no longer shown, as in game;
+  - skinned meshes from mods, heads, eyes, *Projected UV* meshes, *Tree Anim* leaves, and shapes without a skeleton were left out;
+  - vertex colours and alpha were ignored without the *Vertex Colors* flag, and textures repeated despite *Texture wrap*;
+  - decals flickered or vanished, one huge shape blanked the view, and a broken mesh could stall for minutes;
+  - heat haze showed as a solid card;
+  - paths with letters such as `ä` or a doubled separator were not found;
+  - a skin-card map could get the wrong colour space, damaged textures were named by a code word, and a shader failure left shapes out until restart.
+- Fixed in the NIF editor:
+  - closing the window lost a NIF edit that couldn't be saved;
+  - approving NIF edits with no project while minimized could end the app without writing them;
+  - a NIF from a newer version with an unknown step now says so;
+  - editing a controller also changed an effect shader or child node that shared the keys; **Start is after stop** showed on every clip mesh;
+  - **Animated** was locked and ticked wrongly, a bad character wiped your text, and **Fix** changed the wrong shape;
+  - a curve click jumped to the wrong time, and warning buttons opened the wrong shape;
+  - the Advanced Skin preview showed an old picture or no wetness map;
+  - the load order line now names the mod the edit loses to;
+  - a revert could block the next export, and an unsaved edit record stayed listed as not written.
+- Fixed: a network share that no longer answers froze the window; **Open export folder** and **Pack…** wait for it.
+- Fixed: **Open folder…** froze the window, and startup was slow, with a network drive or recent archive that doesn't answer.
+- Fixed: **Open folder** in Problems could open a missing path, and the export summary listed folders twice or not at all.
 - Fixed: the advice for two files on one path named a `rename` that a set with a stored output name doesn't use.
-- Fixed: a BC5 or RG8 picked for a PBR normal that a landscape (XPMF) profile or a coat slot also reads is now blocked: those shaders take blue as stored, so the surface was wrong in game.
-- Fixed: **Also export** could make the Vanilla and Complex material files of a set from default values when one of its maps lost its place to another file.
-- Fixed: **Also export** into a relative folder could list a file it had just written as not written.
-- Fixed: with several folders that could not be read, **Open folder** in Problems could open a path that does not exist, and the summary of an export could list one twice or not at all.
-- Fixed: an `[inputs]`-renamed albedo's `[files]` key for its complex `_m`, which works, was reported as matching nothing in the `--json` stream of an export (an **Also export** still sends the PBR folder's events there). Nor is the key of a packed file that could not be planned.
-- Fixed: in the `--json` stream a shared map of a refused packed file could end twice, not at all, or as skipped a second way.
-- Fixed: **Also export** did not name the helper channels it skipped for the Vanilla and Complex material folders only.
-- Fixed: the helper panel offered channels of a packed output that packing then refused, and offered a fuzz map the metallic channel.
-- The 3D view shows a face or body skin with its `.csskin.json` (Community Shaders' Advanced Skin): the file's values and textures. Scan your mods once more; an older scan doesn't list these files.
-- Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black. Write colours as 0 to 1; a hand-written 0 to 255 colour must be divided by 255.
-- Fixed: **Remove** in the JSON editor, on a hand-written key with a dot, could delete another setting from the project.
-- Fixed: copying an emissive colour to another set now copies the value the PGPatcher JSON gets.
-- Fixed: `12 8` typed over a mixed **Threshold** was read as 128 and written to every selected texture.
-- Fixed: the number boxes of the preset editor and of the complex material, CS PBR, skin and XPMF cards applied each digit as it was typed, and took `inf` as the end of the range.
-- Fixed: clicking into a number box of those cards and leaving it could change the stored value.
-- Fixed: **+1 more in Problems** could open an empty list.
-- Fixed: **Go to set** and the JSON editor's **Show** could find nothing when the set changed at the same moment.
-- Fixed: the refusal under a set's slots stayed after you unpinned the slot elsewhere or undid the pin.
-- Fixed: the JSON editor's mesh folder picker found nothing when the search held a slash.
-- Fixed: the JSON editor hid a hand-written key that only starts with `match`, or one that ends in `_on`.
-- Fixed: **Export** in Review could write a file that Review did not list, or write a listed one differently, when a source was added or a preset was edited on disk while Review was open. No DDS, JSON or mesh is written now: Messages name what changed, and Review shows the new list for another press.
-- Fixed: the set preview did not look for meshes and textures again after a mod scan.
-- Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
-- Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.
-- Fixed: a change to or from Skin albedo right after **Clear recipe**, or a Redo of it, could end in another packed output.
-- Fixed: an extra-map row could not tell a kept DDS from another file of its output name, and offered only **Change shader…**.
-- Fixed: Enter or Space on a note row of an undecided texture confirmed its alpha question.
-- Fixed: a blocker of a set with no files of its own stood under Project, and the set read as ready or empty.
-- Fixed: sets and files left out of an export still gave Problems rows that stopped **Export without review**.
-- Fixed: the set preview kept the old picture when a file dated before 1970 was replaced by one of the same size.
-- Fixed: an out-of-range setting was not named and opened no group.
-- Fixed: a network share that no longer answers could freeze the window while the **Export to** menu, **Settings** or the **Files** tab looked up the export folder, and on a return to the window while it looked at the source files, the old files or the export folder. **Open export folder** and **Pack…** now stay off until the folder has answered.
-- Fixed: in **Archives**, a report of old archives that had to be moved aside counted as seen while it was scrolled out of view, so the next close could end the app without showing it. The close now scrolls to it.
-- Fixed: in **Archives**, the extract details grew past their room in a short window, **Shift+Tab** flashed a focus ring on **Extract**, and a screen reader's focus on it could jump to the button beside it.
-- Fixed: **Pack** and **Create** could hold the window while the sizes of an archive open in **Archives** were still being read.
-- Fixed: when a `gui.toml` that could not be read was kept as `gui.toml.bad` and the save then failed, the message did not say so.
-- Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
-- Fixed: in the **Advanced Skin preview**, a wet amount raised while **Community Shaders features** was off did not show the wetness map when the features were turned on again.
-- Fixed: a Unix socket file in the folder stopped **Create**; it is now skipped, as a link is. **Pack** skips it too: it stopped only on one named like a texture, and otherwise listed it among the files left loose.
-- Fixed: a mesh scan that stopped before it started (the folder gone, or `modlist.txt` not readable) left the Meshes and Textures views treating the earlier scan as unfinished.
-- Fixed: while a mesh scan ran, or after one was cancelled or failed, a set could say that no mesh of the latest scan uses its texture; after a scan that failed while reading the plugins, it could say the same of texture sets.
-- Fixed: after **Stop the pack and close**, the Pack window stayed hidden behind a recovery report until the app closed.
-- Fixed: an export stopped with **Stop the export and close** could close the app past a recovery report that **Create** had just raised.
-- Fixed: closing the window right after approving NIF edits in Review with no project open, while minimized, could end the app without writing them.
-- **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
-- Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.
-- Fixed: a pinned slot that was cleared showed no padlock on its set card.
-- Fixed: **Map to target…** said a target mod folder that cannot be read has no plugin. It now says that the folder cannot be read, and why.
-- Fixed: the **Failed** and **On its own** pills of the Textures view could count a packed file that their list does not show.
-- Fixed: on a cubemap the **Filter** row offered filters such as Kaiser that a cubemap never uses, without saying so.
-- Fixed: **Edge** was greyed out under the Box filter, so also on every normal and data map, although a texture that is enlarged, for example to a power of two, uses it. Set it to **Clamp** for a texture that doesn't tile.
-- Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.
-- A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
-- Fixed: when **Pack** or **Create** could not put your old file back, it did not say why.
-- Fixed: **Create** read every archive already there in full, its own twice, and could not be cancelled until it was done. It now reads only those that have the size of one it wrote, once, and **Cancel** takes effect between two of them. Another archive that cannot be read no longer stops the run.
-- Fixed: a damaged or hostile plugin or BSA could use up all memory during a mod scan and end the app.
-- Fixed: the window could hang while the menu of many selected sets that are in no group was open.
-- Fixed: right after a **Texture type** change, bulk editing, **Green** and Copy settings could write other settings judged by the old type. They now wait for the plan.
-- Fixed: the bulk **Texture type** list did not say which types some of the selected textures would refuse.
-- Fixed: the bulk **Resize** row's "no effect" note counted textures that Resize does not write.
-- Fixed: the mod scan ranked the archive of a plugin that is not on disk as active.
-- Fixed: the mod scan missed the mods folder of an older Mod Organizer when its path has non-ASCII letters, and did not offer a portable one without `portable.txt`.
-- Fixed: the mod scan missed a mod or plugin whose name has a curly quote, a dash or the euro sign when Mod Organizer's text file is not UTF-8.
-- Fixed: **Scan a folder…** on a folder that is not there, such as one on an unplugged drive, emptied its scan results instead of saying so.
-- Fixed: after a mod scan in one Tessalith window, the PBR cards of a second one, and its notes about files at a linked path, could keep the answers from before.
-- Fixed: the **Browse** filter of a texture slot and of the skin card found no scanned texture for two words such as `body rfaos`. It now matches each word, in any order.
-- Fixed: **Cancel** did nothing while a mod scan walked folders and archives.
-- Fixed: a folder that could not be read during a mod scan lost its scan results, so the next scan read them all again.
-- Fixed: after a mod scan failed in the plugin pass, plugin lists could show the load order of the scan before.
-- Fixed: an unreadable `ParallaxGen_Diff.json` in overwrite was dropped without a word.
-- Fixed: the mod scan could pause for a fifth of a second on large setups each time it looked for grass textures.
-- Fixed: the window could freeze for a second or more for each PBR set while it looked up which meshes use its textures.
-- Fixed: the 3D view showed a shape as not patched when its texture path has a doubled separator.
-- Fixed: the 3D view named a damaged texture's fault with a code word such as `Truncated`. It now says it in words.
-- Fixed: **Pack** stopped part way on a read-only file it had written before, and could fail the same way on every later run. It now refuses before changing anything.
-- Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
-- Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
-- Fixed: **Create** now says that the game still loads an archive it keeps, and names every other pack that lists a file.
-- Fixed: a DDS you keep beside its source, such as `rock.dds` beside `rock.png`, stopped the set from taking a new input name.
-- Fixed: **Rename inputs** and **Clear input alias** left the set's settings behind, such as its shader, slot paths and output name, for a set without a diffuse of its own.
-- Fixed: in a project folder that holds several mods, the **Input name** box and the Match picks refused every name. Such a project that already has input names now takes its PBR match key and `textures\pbr\` folder from them: the next export writes there, and the old files stay on disk.
-- Fixed: **Rename outputs** and **Rename inputs** on hundreds of sets spent much of their time searching `sdc-project.toml` for each set in turn.
-- Fixed: a new input name that moved a set's settings dropped the comments beside its `id` and `renamed_from` lines in `sdc-project.toml`.
-- Fixed: a set made by a drop while the Sets column was filtered disappeared when you renamed it.
-- Fixed: the input name list kept showing an old refusal each time it was opened.
-- New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
-- The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
-- **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
-- The NIF editor plays moving parts: a door opens, a lever turns, a chest lid lifts. Pick a clip under **Clips** and press **Play**. A mesh still opens as it is stored.
-- The 3D view draws particles: flames, smoke, sparks. They stand still until you press **Play** under the 3D view of the NIF editor. Ribbon-like trails are not drawn.
-- The 3D view draws shapes with an effect shader: smoke, haze, glow and flame, standing still. Turn them off with **Effects** in **View ▾**; that hides particles too.
-- In the 3D view the point light now also lights effects that the scene lights, not only the surfaces around them.
-- Fixed: in the 3D view the parts of some clothes and armour stood apart, for example a hood above its mask or shoes above the ankles. They now stand together, as in game.
-- The 3D view no longer shows shapes that the mesh file hides (the *Hidden* flag), as in game. A note names them.
-- Fixed: the 3D view showed nothing of a few skinned meshes from mods, which keep an empty copy of their vertices beside the real ones.
-- Fixed: the 3D view left out heads and eyes with the TruePBR flag, and skinned meshes with the *Projected UV* flag.
-- Fixed: the 3D view ignored a mesh's vertex colours and vertex alpha when the *Vertex Colors* flag was off. The game sets that flag itself.
-- Fixed: the 3D view left out eye shapes without a skeleton, and env map, multilayer and hair shapes without a skeleton that have model-space normals.
-- Fixed: in the skin card, a picked map that the mesh also uses as a texture could be drawn with the wrong colour space, in either place.
-- Fixed: one shape with an enormous position or scale left the whole 3D view empty. It is now left out, with a note.
-- Fixed: the 3D view repeated every texture past its edge, whatever the shape's *Texture wrap* said.
-- Fixed: in the 3D view a decal, such as dirt or moss, could flicker or vanish against the surface under it.
-- Fixed: a small broken mesh file could keep a scan or the opening of a mesh busy for many minutes.
-- Fixed: a texture path with letters outside ASCII, such as `ä`, could be taken for another, so the file was not found: in the preview of a set, on the skin card and for PBR patching.
-- Fixed: editing the keys or the value of a controller in the mesh editor also changed the animation of an effect shader or a child node that shared them (particle controllers are not looked at yet).
-- Fixed: after a passing failure to build a shader, the 3D view could leave shapes out until the next edit or, in one case, until Tessalith was closed.
-- Fixed: the 3D view left out most leaves of trees and bushes that sway in the wind (the *Tree Anim* flag).
-- Fixed: the mesh editor warned "Start is after stop" about every mesh with clips.
-- The 3D view no longer shows heat haze as a solid card, for example over a campfire. In game it only bends what is behind it.
-- The 3D view shows Community Shaders' Subsurface Scattering on skin.
-- The 3D view uses the shaders of Community Shaders 2.1.5 (it was 1.9.0). Metal looks shinier, and a PBR snow or ash layer looks darker and is PBR on ordinary meshes too, as in the game with that version. Glass, cobwebs and other blended meshes without a skeleton no longer get the fabric look that Community Shaders gives clothes. The mesh editor names two more PBR flags, **Thin surface** and **Foliage**.
-- An output that only got a new name is copied from its old file instead of being encoded again, for example after you rename a set or its source files. The old file stays where it is. The **Files** tab, the reports, `sdc convert --verbose` and `--json` say which file it was copied from, and the totals say how many were copied. [When](docs/wiki/Validation-and-Output.md#re-runs-and-if-changed)
-- Fixed: closing the window lost a NIF edit that couldn't be saved, without a word, for example with the project folder gone. Tessalith now tries once more and then asks.
-- Fixed: an image saved again while Tessalith was converting it could leave a DDS of the new image recorded as made from the old one. Such a file now fails with `source changed since planning; re-run`, and nothing is written for it.
-- `--set format=rgba16f` under Vanilla is now refused before any work, with exit 2 (it failed each file with exit 1), as `bc6h_uf16` already is.
-- BSAs that Tessalith packs (**Pack…**, Archives **Create**, `sdc pack` and `sdc bsa create`) use a new compression setting. In a benchmark of compressed files from archives, files compressed this way unpacked about 10 % faster (one thread, from memory), were about 0.8 % larger and took about 1.5x as long to compress. Tessalith still recognises an archive that an older version packed, as long as the `_sdc` folder beside it is there and the archive has not been changed since. **Create** asks before it replaces an archive, as before.
-- RDO prices each texture with the archives' new compression. Under `if-changed`, an RDO output from an older version is kept until `--ev --property rdo` re-encodes it.
-- New texture type **Hair normal + flow** (`hair_normal_flow`), for a Community Shaders version with PR 3538: one `_n.dds` with the normal in red and green and the flow in blue and alpha. To make it, tick **Helper** on the `_flow` of a Hair set and pick the role **Hair flow** (`helper.role = "hairflow"`); the `_flow` then gets no DDS of its own. The two halves are averaged separately in every mip. [How to pack one](docs/wiki/Texture-Packing.md#pack-a-hair-flow-into-its-normal)
-- A GUI export writes `foo_n.json` beside the `foo_n.dds` of a Hair set that has a flow, for a PGPatcher version with PR 905. A packed normal gets `normal_flow: true`. A separate flow gets `flow_map` with its path, if Tessalith exported both DDS files and neither has changed since. That makes that PGPatcher replace the mesh's slot 7 texture and turn on Back Lighting.
-- A texture type that the target lacks is refused by single edits, bulk edits and **Copy settings**. The last two report the reason.
-- Roughness and gloss in smaller mips change in three ways. Mip 0 is unchanged.
-  - The roughness gained from bumpy normal maps is stronger, up to the same limit (`mips.bake_clamp`). This applies to `_rmaos`, `_rfaos`, `_cnr` and a complex material `_m` with **Variance bake** on. The smallest mip of that `_m` keeps its value.
-  - A PBR coat normal (`_cnr`) averages coat roughness (alpha) the way `_rmaos` roughness is averaged, so areas that mix rough and smooth stay rougher at a distance.
-  - Complex material gloss (`_m` green) keeps mixes of shiny and rough areas rougher in smaller mips. The smallest mip is unchanged, so Community Shaders still reads the same maps as complex.
-  - Existing files that are otherwise up to date are kept. To encode them again, take the `sdc convert` command you normally use (same folders, `--recursive`, `--output` and settings). For this one run, give it `--on-existing if-changed --ev --property rmaos,mips --property skin_rfaos,mips --property coat_normal,mips --property complex_material,mips`, in place of any `--on-existing`, `--ev` (or `--encoder-version`) and `--property` it already has: the first two may appear only once. This covers every older file of these four types that has more than one mip or no recorded mip count, also where its bytes stay the same.
-- The limit on the roughness that bumpy normal maps add (`mips.bake_clamp`) is now a row in the GUI: **Bake limit**, under **Normal map**, for one texture or in a bulk edit. It shows on the texture that gets the roughness (`_rmaos`, `_rfaos`, `_cnr` and complex material `_m`), and says so when nothing bakes into it. `sdc convert --help` names it too: `--set subtype:rmaos.mips.bake_clamp=0.4`.
-- The switch of that bake is on the texture that gets the roughness: **Variance bake** (`mips.variance_bake`), above **Bake limit**, for one texture or in a bulk edit. It is on for `_rmaos`, `_rfaos` and `_cnr`, and off for a complex material `_m`. It replaces **Normal handling** on the normal map. `mips.normal` is ignored on every texture: a project that sets it still loads, without a message. If your project set it, three things change:
-  - A normal map set to not bake: its `_rmaos` or `_rfaos` bakes again. Turn **Variance bake** off on that texture.
-  - A normal map set to bake into the gloss of its `_m`: the `_m` stops baking. Turn **Variance bake** on on the `_m`.
-  - A `_cnr` set to not bake bakes again. Turn **Variance bake** off on it.
-  - Make these changes before the next export, and `if-changed` keeps the files whose bake stays as it was. One exception, once: any texture that isn't a `_n` or a `_cnr` and had `mips.normal = "renormalize_bake"`, also from `[defaults]`, a rule or a preset, is written again.
-- Fixed: under `if-changed`, a roughness map or a baked `_m` gloss is written again when `mips.levels = "none"` stops its normal map from being resized to a power of two, or when that is undone. Before, the file with the old bake could be kept.
-  - Written again once: a baked file whose normal map has `mips.levels = "none"` and a size that is not a power of two. This happens only when leaving out that resize gives the normal map another size, and the normal map has to be stretched to fit the baked file with either size.
-  - One case isn't repaired: you set `mips.levels` back to `full` on such a normal map before the first export with this version. The baked file is then kept. Delete that `.dds` and export again.
-- A complex material `_m` with a `mips.bake_clamp` of 0 or less, or above 1, now fails with `CFG-INVALID`, as `_rmaos`, `_rfaos` and `_cnr` already did.
-- The hover of **Model-space specular** (`msn_specular`) calls it a specular mask instead of glossiness.
-- `sdc convert` and `sdc inspect` print a short summary: totals, sets by shader, problems with what to do about each, and the files that were not converted. **A script that reads the line per file adds `--verbose`.** `Not written` stops at 20 files; `--verbose` lists them all. A long run prints a line about every 30 seconds. `--json` writes the same events as before. [How to read it](docs/wiki/CLI-Reference.md#reading-the-log)
-- `sdc inspect` counts the DDS files it finds in a folder and lists only those with a problem, which it finds from little more than the header. Name a DDS on the command line, or add `--verbose`, for its full report.
-- Errors of `sdc convert` and `sdc inspect` name the nearest valid field, type, code or config key, and list every `--set` and `--allow` with a wrong name or value at once (a value the target can't use still comes alone). An unknown `--subtype` of `sdc validate` and `sdc presets show` gets the same hint. With `--json`, an error that stops a command is also a JSON object, the last line of stdout.
-- `sdc convert` and `sdc inspect` say when a `--set "file:<glob>..."` matches no input file, and that a pattern in `[files]` belongs in `[[rules]]`.
-- New section [For agents and scripts](docs/wiki/CLI-Reference.md#for-agents-and-scripts) in the CLI reference.
-- New command `sdc export <folder>`: it exports a whole project as the GUI's **Export** does, from the command line. You get the same files: the DDS textures, the PGPatcher JSON and every other JSON file, for all sets as you saved them. `sdc.toml` and `sdc-project.toml` stay as they are, and so does `sdc convert`. [How to use it](docs/wiki/CLI-Reference.md#sdc-export)
-  - `--dry-run` says for each file what would happen. `-o` picks another export folder.
-  - Open questions stop the export; `--accept-questions` goes on without the answers.
-  - `--overwrite-foreign` also replaces files that aren't Tessalith's, and `--ev` encodes the files of older versions again.
-  - `--verbose` lists every file, and `--json` is for scripts.
-  - Keep `sdc.exe` and `tessalith.exe` of one release together, in a folder that only you can write to: `sdc` runs `tessalith.exe` without a window.
-- `sdc presets schema project` prints the JSON Schema of `sdc-project.toml`. `sdc presets schema all` now writes eight files: `project.schema.json` is new. A different file of that name in the folder is kept, with exit 1, unless you add `--overwrite`.
-- An empty `scan.db`, or one from another version that Tessalith doesn't recognise, is rebuilt. The scan used to stop with "is not a Tessalith scan database".
-- Fixed: an export could keep one of Tessalith's own JSON files or borrowed-slot copies and list it under **Not written**. It happened when only `sdc-project.toml` had the record of that file, and an earlier export had started the list for that kind of file in `_sdc\generated.json`.
-- Fixed: after a crash, a backup of `sdc-project.toml` that differed only in Tessalith's own file records counted as unsaved edits. It could hide an older backup with real edits, and the next **Save** deleted both. Such a backup is now skipped, and the older one is restored.
-- Fixed: a list of what Tessalith wrote in `sdc-project.toml` (`auto_pbr`, `auto_normal`, `auto_data` or a table of file hashes) with a value it can't read was replaced by its next automatic write. The text now stays as you wrote it, and so does a single entry that can't be read, also one in `auto_skin` or `auto_type`: a shader pick that would have to replace it is refused with the reason.
-- Fixed: when neither `_sdc\generated.json` nor `sdc-project.toml` could take the hash of a file just exported, the export said it was recorded. It now says why it wasn't, and the record waits under **Not written**. Where another Tessalith window was writing `_sdc\generated.json` for too long, the export says that instead, as before.
-- Fixed: unsaved edits from a crash that can't be restored were deleted by the next **Save**, without a word. The file now stays, and **Messages** names it with the reason. The banner of a project file that can't be read no longer promises that such edits come back.
-- Fixed: a value that leaves `[project]` in `sdc-project.toml` took the comments above, beside and in it along, for example the last entry of `auto_type` when a set's shader goes back to **Auto**. The comments now stay.
-- Fixed: `sets`, `groups` or `pgp_sections` in `sdc-project.toml` in another form than `[[sets]]` tables, or a `no_set` or `order` that is no list, was ignored, and an edit could replace your text. The file is now read-only until you fix it, like one with a TOML error, and the message says how to write the value.
-- Fixed: with an `sdc-project.toml` that can't be read, **Export** could write to the app-wide export folder, with the sets of excluded groups and without your shader picks. It now waits until you correct the file and click **Reload**.
-- Fixed: a PGPatcher colour written as a table without a value in `sdc-project.toml` (`fuzz.color = {}`) got the default colour in the JSON without a word. It is now left out, and the export names it, as with any other value that is no colour.
-- Fixed: dropping a set on the group it is already in made an Undo step that did nothing, marked the project as unsaved and cleared **Redo**.
-- Fixed: a set that `sdc-project.toml` lists twice in a group lost the second listing when another set joined or left the group.
-- Fixed: a glint edit in the PGPatcher settings or the JSON editor, and a template for the PBR texture set, left the PBR material object behind although it shares its glint parameters. It now follows, as with an edit under **Shared**.
-- Fixed: a template for a PBR texture set or material object dropped the glint parameters Tessalith doesn't know, and the comments beside its values. They now stay.
-- Fixed: ticking **Multilayer** or picking a subsurface mode left a zero or black value in the PBR texture set when `sdc-project.toml` had another value for the same setting outside the texture set.
-- Fixed: in a project opened inside a `textures` folder (for example `Mod\textures\armor`), the second export listed Tessalith's own PBR textures under **Not written** and left their sets out of the PGPatcher JSON.
-- Fixed: in such a project, an export with **Also export as Vanilla** or **Also export as Complex material** on said of PBR textures it had just written that they were "not written by this export; kept as it is".
-- Fixed: an export could replace a DDS file of your own project when a folder inside the export folder is a link back into it and you had chosen to overwrite files that aren't Tessalith's. Such a file now fails, with the source named, in the GUI, in `sdc convert` and in `sdc export`.
-- Fixed: with **Also export as Vanilla** on, **Export set**, **Export n sets** and **Export group** no longer rewrite the landscape (XPMF) profile in the Vanilla folder.
-- Fixed: **Also export** from the GUI put the Vanilla and Complex material files of a PBR set under `textures\pbr\` when its sources are elsewhere, and no vanilla mesh reads them there. They now go to the source's folder under its base name, as `sdc` writes them, and the landscape (XPMF) profile in the Vanilla folder names them there. [Where the files lie](docs/wiki/Set-Shaders.md#what-you-get)
-  - A **Rename > Outputs** name or a match you typed holds in all three folders, also for the `_m` files, and the Vanilla and Complex material folders leave out `pbr`: a match of `armor\steel` gives `textures\armor\steel.dds` there.
-  - The next export copies unchanged files from the old place. The old files stay there: the export notes name them, and **Old names** in the **Files** tab lists them. Delete them before you pack the folders.
-- Fixed: with **Also export**, a set that isn't PBR lost its packed `_m` in the Vanilla folder without a message when it shared a map of a PBR set.
-- Fixed: **Also export as Complex material** says so when a PBR grass set gets no complex-grass texture because it has no `_n`.
-- Fixed: a map whose role you set by hand, shared to another set, was reported in its own set as a second map its shader doesn't use. It happened when the other set's packing failed because its maps have different shapes.
-- Fixed: with **Also export as Vanilla** on, a PBR landscape set that was left out or couldn't be converted still got a `_p` in the Vanilla folder when it used the height map of another landscape, and that other set could lose its own `_p`.
+- Fixed: marking one **unreadable file** row as intended hid every other one, later ones too. Make those marks again.
+- Fixed: an extra-map row could not tell a kept DDS from another file of its output name.
+- Fixed: the window hung while the menu of many selected ungrouped sets was open.
+- Fixed: **Re-encode** of several DDS files that make one output wrote neither.
+- Fixed: **Problems** never warned that an output replaces a target mod file in a project inside `textures`.
+
+### CLI
+
+- **`sdc export <folder>` exports a whole project as the GUI's Export does**, JSON files included, from the sets as you saved them; `sdc.toml` and `sdc-project.toml` stay as they are, and so does `sdc convert`. [How to use it](docs/wiki/CLI-Reference.md#sdc-export)
+  - Open questions stop the export; `--accept-questions` goes on without the answers. Also `--dry-run`, `-o`, `--overwrite-foreign`, `--ev`, `--verbose` and `--json`.
+  - Keep `sdc.exe` and `tessalith.exe` of one release together, in a folder only you can write to: `sdc` runs `tessalith.exe` without a window.
+- **`sdc nif` works on meshes**: `info`, `check`, `diff` and `dump` read them, `set` changes fields, `render` draws them, `convert` makes SE meshes from LE ones, `collision` makes collision, and more. It never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
+- **`sdc png <PATTERN>...` writes the picture in a DDS as a PNG** (EXR for HDR), to check a result by eye; a DDS inside a project needs `--out`. [How to use it](docs/wiki/CLI-Reference.md#sdc-png)
+- **`sdc convert` and `sdc inspect` print a short summary; a script that reads the line per file must add `--verbose`.** `--json` writes the same events as before. [How to read it](docs/wiki/CLI-Reference.md#reading-the-log)
+  - `sdc inspect` lists only the DDS files with a problem; name a file, or add `--verbose`, for its full report.
+- **A script that relied on exit 2 for a misspelt setting must look for `CFG-SKIPPED`.** `--set`, `--allow` and the other arguments are as strict as before.
+- Errors name the nearest valid field, type, code or key and list every bad `--set` and `--allow` at once; with `--json` a stopping error is a JSON line.
+- `sdc convert` and `sdc inspect` say when a `--set "file:<glob>..."` matches no input; such a pattern in `[files]` belongs in `[[rules]]`.
+- New section [For agents and scripts](docs/wiki/CLI-Reference.md#for-agents-and-scripts).
+- `sdc presets schema project` prints the schema of `sdc-project.toml`; `schema all` writes eight files and keeps a different `project.schema.json` (exit 1) without `--overwrite`.
+- `--set format=rgba16f` under Vanilla is refused before any work (exit 2).
+- Fixed in `sdc dilate`:
+  - with `--overwrite`, `dilate` and `uv` could replace a file the run had just written or refused to replace;
+  - `--overwrite` could replace another file for a non-Unicode input name, or a mask it had found beside an input;
+  - an unreadable folder, a `..` after a wildcard, and junctions under `--recursive` were handled wrongly;
+  - one image named twice gave exit 1, and an existing output was checked only after reading.
+- Fixed in other commands:
+  - the `--json` stream of an export could end a shared map twice or not at all, or report a working `[files]` key as unmatched;
+  - a packed texture that wasn't written now gets a result for every source in `--json`;
+  - `sdc inspect --json` showed a temporary folder with your user name;
+  - with Also export, Ctrl-C didn't stop the search for files the run had not written;
+  - `sdc pack` wrote "1 files".
+
+### Common
+
+- **Tessalith skips settings it doesn't know or can't use, and lists them (`CFG-SKIPPED`), instead of refusing the file**, in `sdc.toml`, the user config and presets.
+  - A setting that decides what is written, where or how much is checked (`target`, `preset`, `[export] also`, and [others](docs/wiki/CLI-Reference.md#settings-that-need-your-choice)) needs your choice first: `sdc convert` exits 2 and says what to write; the GUI shows a red row.
+  - An invalid TOML or a newer schema version stops planning until repaired, also in the GUI. A preset that was refused now loads, and its suffix aliases count, so files can get another type and output name.
+- The limit on the roughness that bumpy normal maps add is a row, **Bake limit** (`mips.bake_clamp`), and the switch is **Variance bake** (`mips.variance_bake`) on the map that gets the roughness: on for `_rmaos`, `_rfaos` and `_cnr`, off for a complex `_m`. It replaces **Normal handling**.
+  - `mips.normal` is ignored, without a message. If your project set it, check these three cases before your next export:
+  - a normal map set not to bake: its `_rmaos` or `_rfaos` bakes again, so turn **Variance bake** off on that texture;
+  - a normal map set to bake into the gloss of its `_m`: the `_m` stops baking, so turn **Variance bake** on on the `_m`;
+  - a `_cnr` set not to bake bakes again: turn **Variance bake** off on it.
+  - Made before the next export, these keep the files whose bake stays under `if-changed`. Once, any texture that isn't a `_n` or `_cnr` and had `mips.normal = "renormalize_bake"` (also from `[defaults]`, a rule or a preset) is written again.
+- A preset can set defaults for all colour, normal or data maps in `[categories.color]`, `[categories.normal]` and `[categories.data]`, with a preset editor row each.
+  - **A preset's `[defaults]` no longer takes `mips`**: an older one loads without it and a message says so. Move it to the categories. `[defaults] mips` in `sdc.toml` works as before.
+  - A preset's mip filter that a texture can't use becomes box, with a message; `cs-max` sets Kaiser for colour maps only, with the same files.
+- `mips` or `mips.alpha_filter` written as a list now counts like the settings by name, so such a project or preset can get other files.
+- An export folder or Also folder that is the project's `sdc.toml`, `sdc-project.toml` or `_sdc`, or lies in one, is refused before anything is written.
+- **Cancel** also stops the last step of an export with Also folders, the search for files it didn't write.
+- Planning with many files and `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names.
+- An empty or foreign-version `scan.db` is rebuilt instead of stopping the scan.
+- Fixed in input names (`[inputs]`):
+  - a spelling with `//` or `/./` could take another file's name; it is now refused with `IN-ALIAS-INVALID`;
+  - a file two entries fit could be shown under another name than it is converted by;
+  - **Rename inputs** and **Clear input alias** for one file could rename another, or left settings behind;
+  - a held `sdc-project.toml` let a rename write only `sdc.toml`; now neither is written;
+- Fixed: **Rename outputs** and **Rename inputs** on hundreds of sets were slow.
+- Fixed: `CHAN-NOT-GRAY` checked a grayscale map's channels before `channels.swizzle`.
+- Fixed: with `cs-max`, a format set by hand on a 16-bit colour map failed until `color.tag` was set.
+- Fixed: the published schemas of the manifest and of `--json` events now describe `edge_evidence`.
+- Fixed: **Also export** did not name the helper channels it skipped for the Vanilla and Complex material folders.
+- Fixed: a detail map that couldn't be read was counted as failed and skipped when its set had another.
 - Fixed: a normal map whose type was picked by hand had no green check once another map filled its alpha.
-- Fixed: when a packed texture was not written, because its sources had different aspect ratios or another file had its path, not every source got a result in `--json`. Every source gets one now.
-- Fixed: an **Also export** run with `sdc convert --on-existing skip` could say of files it kept that they were "not written by this export", when it kept more than 20 or with `--verbose`.
-- Fixed: a `no_set` entry that names two files (`rock` for `rock.png` and `rock.tga`) took only the first out of its set, and the second was still written.
-- Fixed: a detail map in a set with a numbered name, such as `rock_01`, could move to the set `rock`.
-- Fixed: when a finished `_rmaos` and a loose map had different aspect ratios, the reason could name `packing.prefer = raw`, also when the setting was `prepacked`.
-- Fixed: a detail map that couldn't be read was counted as failed and as skipped when its set had a second one.
-- Fixed: **Export group** also writes the CS PBR files of a set that has no textures of its own, and such a set in an excluded group no longer blocks the export.
-- Fixed: a setting made on a packed texture (`_rmaos`, `_rfaos` and the like) could change another texture. With a dot in the set's name, an edit or a reset of `rock_rmaos.v2_rmaos` changed the `[files]` entry of `rock_rmaos`. An entry spelled with the extension (`iron_rmaos.png`) overrode the edit and stayed after a reset. Every setting now edits the texture's own entry. If `sdc.toml` has no name for that texture alone, or an entry it shares decides the setting, the edit is refused and the reason is shown. A change between `_rmaos` and `_rfaos` is also refused if the texture's name without a file extension belongs to another texture, because the recipe is written under that name.
-- Fixed: an edit or a reset of one texture could change or delete the settings of another. It happened when one `[files]` entry names both, such as `wall` for `wall.png` and `wall.tga`, or `wall_n.png` for `wall_n.png.tga`. The entry still counts for both, but an edit now goes to an entry of the texture's own, and a reset leaves the shared one as it is. Where the shared entry would still decide, the edit is refused with the reason. An alpha setting that Tessalith reads from the meshes isn't written to a shared entry either.
-- Fixed: with `sdc-project.toml` held by another program in a way that keeps it from being replaced, a save of a rename wrote `sdc.toml` and then failed. The names were then new, and the settings still under the old ones. Now neither file is written, and Tessalith says why.
-- Fixed: **Rename inputs** and **Clear input alias** for one file could rename another. Where one `[inputs]` entry renames both (`wall` for `wall.png` and `wall.tga`), the change is now refused and the entry named, unless you change both files together.
-- Fixed: a file that two `[inputs]` entries fit could be shown under another name than the one it is converted by. This happened where the first entry gives it the name of another file. A new name then went to the entry that is not in use.
-- Fixed: a type change that switches a set between `_rmaos` and `_rfaos` could lose the packed texture's fills. It moved them although the helpers' assigned channels couldn't build the other map, and it removed a roughness channel filled through `packing.fill.glossiness`. That channel's row now shows the value the texture gets and can be reset. If only a fuzz map without a role you set could cause the switch, the type changes and the recipe and fills stay where they are. **Undo this change** is offered for a removed fill after a type change too, for one texture or many.
-- Fixed: a map set to fill `rmaos.r` was not used when its set packed `_rfaos`, for example after a change to Advanced Skin, and the other way round. For roughness (R), AO (B) and specular (A) both names now mean the same channel, and such a map is enough to pack either file. The GUI shows the name of the file the set packs. Green stays separate, because it is metallic in one and fuzz in the other. If it can't be filled, the reason is shown even when the map fills another channel.
-- **Changed: a packed file is named after its own set's diffuse.** A set whose first map was moved in from another folder wrote its `_rmaos`, `_rfaos` or `_m` under that map's name, so two sets that used each other's maps wrote each other's files and read each other's settings. Its file now goes beside the diffuse (`south/old_ear_rfaos.dds`).
-  - Only a set you changed in the GUI can get a new file name: one with a map or another diffuse moved into it, or one whose diffuse `[inputs]` reads under another name. All other sets keep theirs.
-  - The `[files]` entry moves with the name, also for a set that shares a map from another folder (`a/slab_rmaos` is now `c/slab_rmaos`) or whose first map `[inputs]` reads from another folder. Tessalith reports the old entry as unmatched. Move its settings to the new name.
-  - **A project can now get an error where it silently wrote wrong values before.** If `[inputs]` names or moved maps make the packed files of two sets read one `[files]` name, the settings under it went into both. Now one of them is not written and counts as failed (`IN-DUPLICATE`, exit code 1), also in `sdc`. Problems names both files, and **Also export** and the PGPatcher JSON leave the set out. Give one of the two another name with **Rename inputs** (`[inputs]`). Two such files without settings under that name are still written, except in a project whose sets you changed in the GUI.
-  - The old DDS stays where it is, and `sdc pack` packs what is in the folder, so delete the old file first.
-- Fixed: a set's new input name lost the settings of its packed file (`_rmaos`, `_rfaos`, `_p`, `_m`), such as a fill. This happened in the name box, with **Rename inputs** and with **Clear input alias**. The settings now go along in the same undo step. A name whose packed file already has settings in `sdc.toml` is refused, with the entry named. Two entries for one packed file that differ only in upper and lower case become one. If they set something differently, the name is refused.
-- Fixed: after **Rename inputs** swapped the names of two sets, each could end up with the other's settings. It happened when one of the two project files was changed outside Tessalith before the save. While a rename is unsaved, **Save** now asks one question for `sdc.toml` and `sdc-project.toml`, **Reload both files** or **Overwrite both files**. It writes both or neither.
-- Fixed: an export could use old settings if you had edited `sdc.toml` by hand while changes to sets weren't saved yet. The hand edit is now read first, and the unsaved changes to sets stay. **Undo** starts afresh then, as after any reload.
-- Fixed: if another program held `sdc.toml` for a moment while Tessalith read it, the project stayed read-only until you clicked **Reload**. It is now read again when you come back to the window.
-- Fixed: **Cancel** while a folder was opening after a crash left the message with **Undo** on screen. That **Undo** deleted the backup of your unsaved edits. The backup now stays, and the edits come back when you open the folder again.
-- Fixed: an **Export** that was still waiting for a plan ran after you chose **Reload from disk** for a project file changed outside Tessalith. It is now dropped with the edits it was for.
-- Fixed: after a reload of `sdc-project.toml` with another target mod in it, **Map to target** went on listing the files of the target mod before.
-- Fixed: the next export could close the window, or open another folder, when it finished. It happened when you had told Tessalith to stop an export and close, then tried to close again and left that second question open until the export ended.
-- Fixed: when a mod scan could not start because PGPatcher was running, Tessalith could go on using what it knew from the meshes before, for example after you had opened another folder.
-- Fixed: when two packed files share one name in the list, Review didn't notice that a source of the second one had changed on disk, and exported it. It now plans again first and shows the new list.
-- Fixed: right after a preset change, a type change of many textures and **Copy settings** were slow in a large project, until the new plan was ready.
-- Fixed: settings saved for a set in one window were lost to the set if another window had renamed it and saved after that. **Save** now asks about both project files first. **Reload both files** keeps those settings and drops your unsaved changes. **Overwrite both files** keeps the rename. The other window's settings then stay under the old name, or are gone if this window had other unsaved changes to write to `sdc-project.toml`, such as the JSON name. If `sdc-project.toml` can't be read at that moment, nothing is saved and the reason is shown.
-- Fixed: a texture whose size follows slot 6 or slot 4 (`resize_relative_to`) could be written too small when the packing of that slot's map failed because its raw maps have different shapes. The failed file no longer gives a size.
-- Fixed: the **Texture type** of a packed texture could be picked and copied to other textures, although what is packed into it decides its type. The row is now off and says so.
-- Picking a set's shader now always changes the type of the set's own diffuse, whatever it was and whoever set it. The type is `skin_albedo` for **Advanced Skin**, `pbr_albedo` for the PBR shaders, `landscape_diffuse` for **Landscape**, `complex_grass` for **Complex grass** and `diffuse` for the others. It used to stay when you had set it, or when a shared fuzz map had changed what Tessalith suggests. **Auto** brings back the type from before your first pick, unless you changed the type since. The packed file (`_rmaos` or `_rfaos`) follows the type, as it does when you change it in the **Texture type** row. A pinned diffuse, one shared from another set and one whose `[files]` entry also matches another texture stay. A pick that has to change the type waits until the plan shows the type you set last: until then it is refused. A PBR set you give a regular shader now leaves `textures\pbr` and the PGPatcher JSON.
-- Problems: the row *{file} isn't read by the {shader} shader* offers **Change type to {type}** first, where the shader reads one other type in that slot. It offers no type for an inner layer (`_i`) or a DDS kept as it is: there **Remove from set** stays first. If several of the set's textures share the file name and the row can't tell which one is meant, it has **Change shader…** alone. The rows for packed files are as before.
-- With **Also export as Vanilla** or **Also export as Complex material** on, the target mod can't be one of the folders the export writes, sit inside one or hold one. Picking such a mod is refused, and an overlap that comes later blocks the export. The folder that holds your mods can still be the Also location.
-- An export folder or Also folder that is the project's own `sdc.toml`, `sdc-project.toml` or `_sdc` folder, or lies in one of them, is refused before anything is written, also by `sdc convert` (exit 2). A folder made in the place of one of the two files kept the project from being opened again.
-- **Cancel** also stops the last step of an export with Also folders, the search for files it did not write. The export notes then list none of those files.
-- `sdc convert` with Also export: Ctrl-C during that search stops it too, and no `not written by this export` line is printed.
-- Tessalith now skips settings it doesn't know or can't use, and lists them, instead of refusing the file. This holds for `sdc.toml`, the user config and presets, so a file from an older version opens and keeps its text. The new code is `CFG-SKIPPED`.
-  - A setting that decides what is written, where, or how much is checked needs your choice before an export, for example `target`, `preset` or `[export] also` ([the list](docs/wiki/CLI-Reference.md#settings-that-need-your-choice)). `sdc convert` then exits 2 and says what to write. The GUI shows a red row; **Use the default** takes the text out.
-  - **A script that relied on exit 2 for a misspelt setting must look for `CFG-SKIPPED`.** `--set`, `--allow` and the other arguments are as strict as before.
-  - An `sdc.toml` that isn't valid TOML, or that has a newer schema version, stops planning until it is repaired. The GUI used to plan the folder with default settings.
-  - A preset that was refused for such a setting now loads, and its suffix aliases count. Files with those suffixes can get another type and output name than before.
-  - An edit of a project leaves other settings that can't be used as they are, with their comments, or says which one is in the way.
-- A preset can set the defaults of all colour, normal or data maps, in `[categories.color]`, `[categories.normal]` and `[categories.data]`. They come after `[defaults]` and before `[subtypes]`, and take the same settings as a type.
-  - **A preset's `[defaults]` no longer takes `mips`.** An older preset that has it still loads, without that one setting, and a message says so. Move it to the categories you want it for. `[defaults] mips` in `sdc.toml` works as before.
-  - A mip filter from a preset never blocks a texture: one that can't use it gets box, with a message. It used to be an error when the preset set the filter for a type or in a rule.
-  - The preset editor has a row for each: **All colour maps**, **All normal maps** and **All data maps**, with their mipmap settings. It also lists what it can't use in a preset, with the reason. **Reset preset** clears these rows too.
-  - `cs-max` sets Kaiser for colour maps only. The files are the same, and normal and data maps no longer say that their filter was ignored.
-- `mips` or `mips.alpha_filter` written as a list, such as `alpha_filter = ["tent"]`, now counts like the same settings by name, so a project or preset that has one can get other files. Before, a file's `mips` list was skipped with a message, and an `alpha_filter` list was ignored without one.
-- The bottom panel has one height for all its tabs, so it no longer jumps when you switch between Problems, Review, Messages and Files. A height you drag it to is kept after a restart.
-- **Show in Explorer** now selects a file whose path has a space. It opened Documents instead.
-- Files listed under **Not written** can be chosen for **Overwrite** while the export still runs. They are overwritten when it has ended, or not at all if it is cancelled, fails or the project changes; Messages says so then. **Undo** takes the choice back.
-- The shortcut list (**F1**) shows a scroll bar, and its descriptions line up in one column.
-- **Failed only** and **Has warnings** in **Files** look like the other filter buttons and show how many files each lists.
-- The hover of a texture with an unknown suffix says to set its type. It named a command-line option.
-- A texture that can't be read shows a warning sign and **Can't read** on its tile, and its set no longer lists that same map as missing.
-- A long texture name on a tile is cut in the middle, so its suffix and extension stay readable, and **Rename** gives the names more room.
-- A folder in **Recent** that is gone or can't be read is grey, and a click on it says why and offers **Remove from Recent**. It opened an empty project with an error.
-- An open folder without textures says so and lists the file types Tessalith reads. **Export** in Review is off there, unless a NIF edit or a JSON file waits.
-- The window can't be made smaller than 960 x 600, the start screen scrolls when **Recent** is long, and column lines no longer run through the bottom panel.
-- The **Deleted set** message goes when the delete is undone, also with **Ctrl+Z**.
-- **Ready** and **Not ready** above the sets turn each other off, and each shows how many sets a click on it lists. With both on, the list was empty.
-- **Remove from set** and **Remove member** are grey for a packed map (`_rmaos` and the like) and say why. They looked usable and did nothing but show an error.
-- The menu of a single texture no longer lists **Copy settings from ... to 0 selected**, and the line under a packed map reads *packed on export* instead of *run*.
-- The reasons after **Not ready:** in the set editor use the room there is before they are cut, and a cut one shows its whole text on hover. They stopped at 60 characters. **Rename** on a set or a group opens with the old name selected.
-- **F2** on a set opens its **Rename** dialog, and says why when it can't. On a PGPatcher PBR set it opened **Rename outputs**, which stays in the set's menu and in the command palette.
-- A **Resize** that the **Size floor** stops says so on its row, for one texture or in a bulk edit: *no effect: 128 px is under the 512 px size floor*.
-- The set editor lists a texture that no slot row shows, such as the mask of an **Environment Map** set, under the rows, with its size and format, and a diffuse with its alpha.
-- Every normal map but a model-space one has a **Green direction** row under **Format**: DirectX, or OpenGL to flip its green. It showed only when Tessalith had something to say about the map.
-- Grey, amber, red and link text is easier to read in both themes: at least 4.5:1 against the window.
-- New `sdc png <PATTERN>...` writes the picture in a DDS as a PNG, to check a finished texture by eye. `--channels split` writes one grey image per channel, `--mip N` another level. BC6H and float formats become an EXR with their real values, or with `--clip` a PNG. A cubemap is one strip of six faces. The images go to a `png` folder beside each DDS, or to `--out`; a DDS inside a project (`sdc.toml`) needs `--out`, so the next export doesn't read the images as textures. [How to use it](docs/wiki/CLI-Reference.md#sdc-png).
-- Fixed: with `--overwrite`, `sdc dilate` and `sdc uv` could replace a file the same run had just written, or had refused to replace, when two inputs reached one output folder by two paths (a junction or a short folder name). The second input is now refused.
-- Fixed: `sdc dilate --overwrite` could replace another file when an input's name wasn't valid Unicode. Such an input is now refused by name, with exit 1.
-- Fixed: `sdc dilate` left out a folder it couldn't read, said nothing and exited 0. It now names the folder and exits 1; the other images are still written, but `--overwrite` replaces nothing until the folder can be read.
-- Fixed: `sdc dilate` with a `..` after a `*` or `?` (`tex\*\..\rock_*.png`) refused a file it reached through two folders as a second input and exited 1, or filled an image in a `dilated` folder.
-- Fixed: `sdc dilate --recursive` walked a folder again for every junction that led to it. One that led back to a folder above it was walked dozens of times, and with two of them the command did not end.
-- The set editor has one **Match** row under the name box, with the texture paths a PGPatcher entry matches. It replaces the **Matching** group and the match mark on the Diffuse and Normal rows. **+** beside the name box adds a match on any of the eight slots, Diffuse and Normal included. The JSON is the same as before.
-- **A pick under Match 2 to Match 8 now also names the set** after the texture, without the slot's suffix: `armor/steel/plate_n` under **Match 2** names the set `armor/steel/plate`. It used to set the match alone; the **Match** row still does that. The list says beforehand what a pick does. If another set has the name, nothing changes and the list says which one.
-- A set that matches nothing has **That's intended** at the top of its editor. It then reads ready and stays out of the PGPatcher JSON; **Undo mark** takes it back.
-- Fixed: after a rename through the name box or **Rename inputs**, a set could lose its PGPatcher settings when its diffuse had a suffix (`rock_d.png`). The renamed set also stays selected, with its Match choice, and an edit made while the rename is still being planned can no longer reach another set.
-- Planning a project with many files and many `[inputs]` names is faster: about 4 seconds less with 10,000 files and 2,000 names, in a test build.
-- **A slot path that names one of your project's own textures now follows it.** Pick it with **From another set**, or type its path: when the file moves, after a rename, a mapping, or a change of match, diffuse or shader, the slot names the new path. Before, it kept the old one. If the texture is no longer written, the slot and **Problems** say so, with **Unlink**, and the set stays out of the PGPatcher JSON. Paths to other files stay as typed.
-  - Paths stored by an earlier version stay as they are. To make one follow, **Unlink** it and pick or type it again.
-- **Link to a file in this set** in a slot's menu links slots 1 to 8 to any file the set writes, for example its own `_rmaos` in slot 8.
-- A slot path that names no file of your project offers **Use {path}** when the project writes one file of that name in another folder. After a mod scan in the same session, **Problems** warns too if the game has no file at the path you typed.
-- A slot takes a file or a path only once the plan has finished. A path applied in **Slot commands…** before that waits in its box and is then written by itself.
-- Fixed: Review said **Will be written (0)** before a first export. It now counts every DDS file it lists, and says *up to* when some of them may turn out to be up to date.
-- The command palette (**Ctrl+K**) has **Textures**, **Meshes**, **Archives**, **Settings…** and **MO2…**. Enter no longer runs a result whose name only holds the typed letters scattered: "settings" used to select every texture. An action that is off is shown greyed with the reason when it matches best.
-- Fixed: Undo of **Duplicate the source for this set** left the deleted copy's recorded type in `sdc.toml`, with a Problems row about a missing file.
-- Fixed: Enter in a fresh **Move to…** moved the set to position 1. The dialog now opens on the set's own place, and Enter waits until you type or press an arrow key.
-- Opening the large preview keeps several selected textures selected: **Enter** opens the tile the keyboard is on, **Left** and **Right** step through the textures, and **Esc** comes back to the same selection.
-- Fixed: the bulk panel cut its notes, such as "applies to 4 of 4", in the middle of free space, and a folded group read "Effort Effort: mixed". Its labels and controls now line up as in the panel of one texture.
-- Fixed: Review counted a NIF edit as written although you chose to keep the file on disk. It is now listed under **NIF edits skipped**.
-- Fixed: Review's button said **Export 0 files** for a project that only writes JSON files. It now says **Export 1 JSON file**.
-- Fixed: with no folder open, the command palette said that **Export** was off while the header offered it for NIF edits.
-- The Textures filter **Not in a set** is now called **On its own**. It lists what it did: textures alone in a one-file set, and textures in no set.
-- Selecting a set no longer moves or narrows the **Textures** and **Sets** columns: they change only when you drag or collapse them or resize the window. The set editor fits the room it has instead: file names are cut in the middle, then the file goes under the slot's name, then the dropdowns go to a second line, and an empty slot takes one line. From the smallest window up, nothing in it scrolls sideways. In a small window the bottom panel always leaves it room.
-- Fixed: a **Textures** or **Sets** column dragged narrower than 200 px went back to its default width after a restart.
-- Fixed: in **Advanced TruePBR settings** the **Mesh path contains** and **Rename** boxes were too narrow to read a path in.
-- After an export, the **Files** tab lists the old files that have a new name or place under **Old names**, each with its new name, its size and **Show in Explorer**: copied ones, and ones encoded again, such as a PBR normal that moved and is now BC5. A file you edited, or one that a slot path or a JSON file of the mod still names, is not listed. Tessalith doesn't move or delete them: another mod or mesh may still use one.
-- Fixed: a click on a button that only a click can press (a red dialog button such as **Discard and reload**, a fix in **Problems** such as **Remove match**, or **Overwrite** and **Keep** under **Not written**) did nothing when Enter or Space was pressed at the same moment. Enter and Space alone still do nothing on these buttons.
-- Fixed: after a mod scan, **Problems** and the set editor could go on showing what the scan before it had found, until the next scan or a restart.
-- A PBR set without a diffuse writes its files into `textures\pbr\`, like every other PBR set, and its PGPatcher entry names them there. The first export copies a file to the new place when it is up to date and its record from the last export matches it. It encodes the others again: changed ones, and those last exported with 3.2.0 or earlier. The old files stay. Meshes you edited by hand to the old paths keep using the old files. To keep such a set where it was, use **Rename > Outputs** with *Whole path*, which works on these sets too. A set with an output name from an older version moves too and keeps the name. **Old names** in the **Files** tab lists the old files it copied from.
-- Fixed: in a project opened on a folder inside `textures`, files that a **Rename > Outputs** path sends to another folder beside it were written once and then listed under **Not written** at every later export.
-- A slot path that names a file nobody has stops the export until you answer. PGPatcher leaves out a whole shape when one of its textures is missing. The row in Problems and Review says which scan knows no such file, also one from an earlier session, and offers **Use {path}** and **Mark as intended**. Tessalith also looks in your mod folders for a file added since that scan. With no scan it only warns.
-- Fixed: with `wall_n.png` in a PBR set and a `wall_n.png.tga` beside it, neither file was written, because both got the PBR set's path. Each now has its own.
-- One **Preview** button, in the upper right corner of the centre, replaces a set's **2D | 3D** switch and **✕ Close** on a texture's preview. On, a set shows on a mesh and a texture as its source beside the encoded result. Off, you get the slots or the settings. It stays as you left it for the next set or texture, and after a restart. **Esc** turns it off, and the arrow keys, **F2** and **Ctrl+A** work while it is on.
-- While a set shows on a mesh, a click on a picture of a set's card keeps the mesh and opens that texture's settings in the settings window. The button of that window names what it opens, such as **eye.png settings…**, and is filled while the window is closed.
-- Fixed: with a relative export folder (`export_folder = "out"`, `-o out`) and a project opened inside a `textures` folder, an export could replace a file that isn't Tessalith's. It took the record of another file, which 3.6 or earlier had written beside the project's own output folder, for the record of that one. Where such an old record can mean two files, both are now kept and listed under **Not written**, and **Overwrite** replaces one that is yours.
-- Fixed: with **Straight alpha** on for an EXR normal map, the roughness (or `_m` gloss) baked from it got rougher in the distance where the map's alpha was below 1. `if-changed` writes those files again.
-- Fixed: `packing.prefer = "raw"` failed in the GUI for a PBR set that already lies in `textures\pbr` and has both a finished `_rmaos` and loose maps. The packed file was refused with `IN-DUPLICATE`, the old `_rmaos` was converted in its place, and **Export** could stop because the sets kept changing. The loose maps are packed now, as `sdc convert` did.
-- Fixed: an input name (`[inputs]`) spelled with `//` or `/./` could take another file's name. The renamed picture was then written as that file's DDS, and the file itself was skipped. Such a name is now read as the plain path and refused with `IN-ALIAS-INVALID` when it is taken.
-- Fixed: with a drive (`E:\`) or a network share itself as the export folder, a texture moved to another set in the GUI, a renamed set and a packed file's output path had no effect for textures at the top of the project folder.
-- Fixed: with the `cs-max` preset, a format set by hand on a 16-bit colour map, such as `format = "bc7"`, failed with `CFG-INVALID` until `color.tag` was set too.
-- Fixed: **Revert** on a new or duplicated preset emptied it, and it could not be saved any more. It now goes back to how the preset began.
-- Fixed: a packing fill of 0 could not be typed in the preset editor. A fill that is not set now reads *not set* instead of 0.
-- Fixed: in **Settings**, picking the old **Mode** again while the plan for the new one was still running did nothing, and the project changed Mode.
-- Fixed: the preset editor ignored a pick of a valid **DDS tag** in a suffix branch whose format differs from the type's.
-- Fixed: with the **Presets** tab open, a preset without a **Target** kept the rows of the old **Mode** after a change of the Mode.
-- Fixed: **Where these settings come from** left out a setting you had put back to Tessalith's own default where `sdc-base` has another value, for example **Size floor** 512 px on a height map.
-- Fixed: with two rules on the same files in a preset, **Save preset** could give the one that was left the text and comments of the one that went.
-- Fixed: a rule taken out of a `rules = [...]` list in a preset left its comment beside the rule before it, and lost the one above it.
-- Fixed: resetting a setting in the preset editor deleted the comments above and beside it from the preset's file.
-- Fixed: in the preset editor, a suffix branch that a preset file writes as two rules took a pick into the first, where the second still won, and ↺ cleared the first alone.
-- Fixed: removing a suffix alias, or duplicating a preset, deleted rules that the preset editor lists as read-only when they named the alias's files.
-- Fixed: **Save preset** turned a preset file with Windows line ends into one with LF line ends.
-- Fixed: **Save** turned `sdc.toml` and `sdc-project.toml` with Windows line ends into files with LF line ends.
-- Fixed: a set edit refused because `sdc-project.toml` is read-only did not say why it is read-only.
-- Fixed: `CHAN-NOT-GRAY` looked at a grayscale map's channels before `channels.swizzle` had moved them. A right remap such as `ggg1` was reported, and a pick of a channel that the swizzle makes constant wasn't.
-- Fixed: a cubemap in one cross-shaped image could fail with "looks like a picture, not a cross" when its unused corners were light and not quite even. The check read them brighter than the file has them. Dark uneven corners are now refused by the same limit; `cubemap.layout` still says that such an image is a cross.
-- Fixed: a texture without mips (menu and sky art) could be written at a size the game can't load. In a block-compressed format Direct3D 11 needs a width and a height that are multiples of 4, and such a texture kept its own, for example 1002x602. Each side is now rounded up, to 1004x604; `format = "rgba8"` keeps the exact size.
-  - An older `ui_sky` or `hdr_sky` file is kept until you ask for it: `sdc convert <project> --recursive --on-existing if-changed --ev --property ui_sky --property hdr_sky`. A file of another type without mips counts as up to date. If its size isn't a multiple of 4, delete the DDS and export again.
-- Fixed: text you were typing in a popped-out window (Presets, PGPatcher JSON or Settings) was left out when you pressed **Save** in the main window, and **Save** stayed grey if it was the only change. A click or a shortcut in any window now keeps what you typed in the others.
-- Fixed: the X of a popped-out window dropped the text you were typing in it. It is now kept, as with **Close**.
-- Fixed: Ctrl+S, Ctrl+Z, Ctrl+K and the other global shortcuts did nothing in a popped-out window.
-- Fixed: in **Meshes**, a folder dropped on the window while a dialog or the command palette was open was opened anyway. It is now ignored, as in the other views.
-- Fixed: a new export folder could bring the selection to the front while you worked in **Presets**, **PGPatcher JSON** or **Settings**.
-- Fixed: Ctrl+C in a text field could copy a label you had selected instead of the field's text.
-- Fixed: Tessalith took long to start when a recent archive was on a network share that is offline. A recent archive that is gone now leaves the list on the **Archives** page instead of at the start.
-- Fixed: the keyboard focus was lost when you hid or showed a column with Space in **Settings**.
-- Fixed: in a texture's preview the heatmap of a normal map in BC5 or RG8 was white everywhere, and the readout gave an error for a channel the file doesn't have. Both now compare only the channels the format stores.
-- Fixed: a texture's preview showed a `_flow` or another two-channel map in BC5 or RG8 with a blue channel it doesn't have. Blue is now rebuilt only for normal maps, as the game's shaders do. For a DDS that is kept as it is, its name decides.
-- Fixed: in a texture's preview, **A** and **α-mask** showed an HDR texture with transparency as opaque.
-- Fixed: a texture's preview stayed tiny after you stepped to the smallest mips and back.
-- Fixed: **1:1** in a texture's preview drew the texture too large at a display scale above 100 %. It is one texel per screen pixel now.
-- Fixed: a cubemap DDS that is kept as it is could be tiled with **Tile 3×3** in its preview, and the names of its faces couldn't be turned off. On any cubemap, **T** and the command palette turned tiling on for the texture you opened next.
-- Fixed: the **Lens** was squashed near the edge of the window and magnified a spot beside the pointer.
-- Fixed: **Search** in the Textures column lost the keyboard when a file changed on disk, and what you typed next worked as shortcuts.
-- Fixed: **Sort: Status** listed textures that are in no set among the undecided ones and those with warnings.
-- Fixed: **Open in Textures** was missing for a DDS of the open folder that is kept as it is.
-- Fixed: after another folder was chosen in the **Pack…** dialog, **Name** and **Destination** stayed those of the first one, so one mod could be packed over another mod's archives. Both now follow the folder, unless you changed them.
-- Fixed: **Pack…** replaced the archives of an earlier pack without a question. It now lists them and asks first when the Name or Destination isn't the folder's own default. Packing the same folder again with both defaults asks nothing, and `sdc pack` works as before.
-- Fixed: **Re-encode** for several DDS files took two that make the same output file, and then neither was written. It now takes the first and lists the other as left out.
-- Fixed: **Open folder…** froze the window, for a minute or more, when the last project was on a network drive that doesn't answer. The window now keeps working, and the file dialog opens after about 2 seconds without that start folder.
-- Fixed: **Used by** kept the list and the alpha marks of a texture's old file name after its output got a new one.
-- Fixed: in a project opened at or inside a `textures` folder, **Problems** never said that an output replaces a file of the target mod.
-- Fixed: **Map to target…** could write a map over the wrong file of the target mod when that has two files for one slot, for example a model-space normal over `_n` where the target has `_n` and `_msn`. Each map now goes to the file with its own ending. A set mapped before keeps its paths: map it again.
-- Fixed: **Map to target…** and the *Replaces* row in **Problems** left out coat normals of the target mod named `_crn`. The row now also lists the flow and noise maps an export replaces (`_flow`, `_noise`).
-- Fixed: **Map to target…** said that nothing uses a file whose path has a capital letter such as `Ä`, although a mesh or a record names it.
-- Fixed: **Duplicate the source for this set** could make a copy that was another kind of map than its source, with **Replace** already done. A `_wet` map came in as a second diffuse. A type you set by hand and a name set with **Rename inputs** were lost too.
-- Fixed: **Duplicate the source for this set** could give the copy a name whose DDS another file already writes (`bar_n.tga` beside `bar_n.png`), so neither was converted.
-- Fixed: Undo of **Duplicate the source for this set** said it was done but left the copy in the folder when another program had it open. It now stops with the reason, and works once the file is free.
-- Fixed: with two `[[sets]]` entries for one set in `sdc-project.toml`, for example after a merge by hand, the export used the shader, the output name or the texture set record of a later one, while the GUI showed and changed the first. The first one now counts everywhere.
-- Fixed: when planning had failed after you moved a texture to another set, **Clear** on the slot it left could leave a set that shares the slot without a texture.
-- Fixed: after **Replace**, nothing said so when another file of the set filled the slot instead of the one you dropped, for example in a set with a `_msn` and a `_n`. A message now names both.
-- Fixed: a long chain of sets that share a slot from each other made the GUI slow after each change.
-- Fixed: in a set without a diffuse that has an old `output_name`, a packed file went to another folder than without the name when one of its maps came from another folder.
-- Fixed: **Unlock** and clearing a shared slot did nothing for a slot written by hand as `slot02`.
-- Fixed: **Reset** did nothing, and an edit could be hidden, for a PGPatcher setting written by hand as a quoted dotted key such as `"glint.screen_space_scale"`.
-- Fixed: adding or removing a Community Shaders block, or setting a value, could delete a table written by hand at that setting's key in `sdc-project.toml`.
-- Fixed: **Duplicate the source for this set** into a set named like a map, such as `steel_b`, made a diffuse that was read as that map.
-- Fixed: **Duplicate the source for this set** could give the copy a name that `sdc.toml` or `sdc-project.toml` already says something about. The copy then took over settings meant for another file, brought a file back that you had put in no set, or undid the name of a renamed set. It now gets the next free number.
-- Fixed: a folder named `Sky` or `Interface` above `textures` (a mod folder, say) took the mipmaps from every texture in it. Those files are written again, with mipmaps.
-- Fixed: a JPEG or TIFF with an orientation tag, for example a phone photo, came out sideways or mirrored. It is now turned as the tag says, and the size follows. Outputs of such files are written again.
-- Fixed: a TIFF with premultiplied (associated) alpha was read as straight alpha, so soft edges came out dark. Outputs of such files are written again.
-- Fixed: an alpha made by `channels.swizzle` was dropped without a word on a source with no alpha, for example `rgb0` on a normal map, which then had full specular. The new warning `LOSS-ALPHA-SWIZZLE` says so; the files are written as before.
-- Fixed: a texture under a second `textures` folder (`textures\mod\textures\a`) took the edge setting of the meshes that use `textures\a`. Where that changes the setting, the file is written again.
-- Fixed: the published schemas of the manifest and of `--json` events now describe `edge_evidence`, which the profile of a texture with a mesh edge hint has; such a line did not validate.
-- Fixed: moving a set that is in a group, but is not its first, to a place outside the group (by dragging or **Move to**) took the whole group there, or left the set at the group's end. Such a move now does nothing; **Move to group** takes a set out.
-- Fixed: in the input name box, a slow or slightly moved press on a suggestion did nothing you could see, but a later Enter, Esc or click elsewhere then renamed the set to that suggestion.
-- Fixed: closing the window dropped a preset you hadn't saved, without a word. Tessalith now asks.
-- Fixed: in the set editor, a pick of **Format**, of a channel's **Source** or of **Enable parallax** made right after another change could be ignored, so a change back was lost. They now wait until that change is planned. A fill number typed at such a moment is kept.
-- Fixed: a number typed into the **Threshold** slider's box, or into the box of **Strength** under **Keep metal brightness**, was saved digit by digit, each digit with its own Undo step. It is now one change, made when you leave the box.
-- Fixed: Esc in a number box, such as a fill or **Bake limit**, saved the typed number. It now keeps the old one.
-- Fixed: `inf` or `nan` typed into a number box, such as a fill, set the largest value the box takes. It now keeps the old one.
-- Fixed: a ticked **Helper** box without a role was also ticked for a file of the same name in the next project you opened.
-- Fixed: **Go to set** in Review could lead to an empty editor when the set's files had just got another path.
-- Fixed: the red line under a set's slots, such as "slot 7 is locked; unlock it first", stayed after the file had been removed.
-- Fixed: **Clear filter** in the Sets column scrolled to the sets that had matched before. It now shows the open set, or the top of the list.
-- Fixed: a long output path without spaces made the set editor wider than its column. It is now cut, with the whole path on hover.
-- Fixed: the window was slow with hundreds of textures in one set, and Review with many undecided textures.
-- Fixed: a screen reader called the reset buttons of **Format** and **Texture type** only "↺". They now have names.
-- Fixed: `sdc inspect --json` and `--verbose` showed a temporary folder, and with it your user name, in the reason for two files writing one output.
-- Fixed: `sdc inspect --verbose` on a folder without images did not name the entries it could not read.
-- Fixed: `sdc dilate` ended with exit 1 when one image was named or found by two paths, although everything was written. It now takes each image once.
-- Fixed: `sdc dilate` read the image and its mask before it saw that the output was already there.
-- Fixed: `sdc pack` wrote "1 files". It now writes "1 file", as `sdc bsa create` does.
-- Fixed: `sdc dilate` could replace a mask it had found beside an input, when an output reached that file by another path, such as a link.
-- Fixed: **Sync Glint parameters** left a glint number that only the material object had, so nothing seemed to happen and the old value kept being exported.
-- Fixed: without a scan, the PBR Landscape card said the PGPatcher entry would be dropped once a scan found no mesh. It is kept, and the card now says so.
-- Fixed: with a mode other than cs, **+ Add a delete section** in the JSON editor did nothing. The button is now not shown there.
-- Fixed: **Copy JSON settings** and **Paste** could skip a feature because of another that the same copy turns off, which left the set with neither.
-- Fixed: unticking a TruePBR feature that the set stored as on, while its texture also turns it on, left it on.
-- Fixed: with a project file that cannot be edited, the CS PBR cards looked enabled, and **Add EDID** threw the typed text away.
-- Fixed: unticking a cubemap box whose value the preset or a rule sets did nothing.
-- Fixed: the "Deletes shapes" warning of a delete section looked at a set's own textures, not at a typed Match path, and missed or misplaced names with a dot.
-- Fixed: a leading separator typed into a delete section’s match path was exported, so the section matched nothing. It is now dropped, a newly typed drive path is not stored, and a stored path that looks wrong is named in the JSON editor.
-- Fixed: with a folder named `manifest.lock` in the export folder's `_sdc`, an export replaced a changed DDS that it couldn't record, and the next export kept it as someone else's. The export now stops before it writes anything.
-- Fixed: an export folder made as a hard-linked copy of another one shares its record file with it, and an export of one made the other keep its own DDS files as changed. An export now gives its folder a record file of its own.
-- Fixed: two exports of one project could put its files at different paths, and the window and `sdc export` at different ones. This happened with a project inside a `textures` folder whose export folder or Also folder made another `textures` folder in the project. Such a project now keeps one layout: with the project `MyMod\textures\armor` and the export folder `textures\armor\textures\build`, a file that a later export put at `build\x.dds` is written at `build\textures\armor\x.dds` again. The same holds for a `textures` folder you had in the project that is its saved export or Also folder: with `armor\textures` as the export folder and an Also export elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The old files stay where they are.
-- Fixed: a right-click on another texture while you had typed a number and not yet entered it, such as **Bake limit**, wrote the number to the texture you clicked.
-- Fixed: a JSON name you had typed and not yet entered in the **PGPatcher JSON** editor could be written into the project of a folder you then dropped on the window.
-- Fixed: text you had typed and not yet entered could be lost when you dropped a folder on the **Meshes** view, or when a folder opened after you stopped an export for it.
-- Fixed: clicking into a recipe number of **Also export** or a cubemap number and leaving it could change a saved value that was out of range or had more decimals than the box shows.
-- Fixed: clicking into the JSON name and leaving it removed a space at its start.
-- Fixed: a press of Review's **Export** that a field you had just typed in turned into a new plan did nothing and said nothing. A line beside the button now asks you to press again.
-- Fixed: the line that shows where a dragged set will land was also drawn over the set's own place and its own group.
-- Fixed: on a cubemap, **Lens** could be switched on and did nothing.
-- Fixed: after **Heatmap** was switched off, the last picture it was made from stayed in memory until you closed the texture.
-- Fixed: with an **Also export** on, a NIF row in **Review** named the export folder instead of the folder the NIF is written to.
-- Fixed: **Clear** beside a set's old output name looked enabled while it could not work.
-- Fixed: a screen reader could not tell the **Show in Explorer** buttons of the **Files** tab apart.
-- Fixed: in the NIF editor a texture path typed without Enter was lost when you clicked another shape or **Root**, or closed the window.
-- Fixed: clicking into a number box of the NIF editor and leaving it rewrote the value with its rounded text. The boxes now show the exact number, apply what you type once, when you leave them (**Esc** keeps the old value), and refuse `inf` and `nan`. A NaN in the file is no longer turned into infinity by a look.
-- Fixed: on the **Extra data** tab of the NIF editor, **Animated** showed as ticked and locked on an animated NIF whose BSXFlags lacked it. It now shows what the file has, and you can tick it.
-- Fixed: a character a NIF string can't hold, typed in an extra data box, wiped what you had typed.
-- Fixed: **Fix** on a texture slot of a shared texture set changed another shape than the one you were editing.
-- Fixed: a click on a curve could move the preview to the wrong time, for a controller that starts late, has a phase or plays backwards.
-- Fixed: a warning's button opened the Shader tab without selecting the shape, and the shader type note stayed under another shape.
-- Fixed: the Meshes list stayed empty until a restart after the scan database could not be opened at start.
-- Fixed: **Show in Meshes** could hide meshes of other mods behind the **This project** filter.
-- Fixed: the paused-scan banner stayed during a retried scan, **Source** / **In game** clicked during a scan showed every texture missing, and a paused scan could select a mesh from old rows.
-- Fixed: the Advanced Skin preview showed the old picture after a file was exported again or the export folder changed.
-- Fixed: the NIF editor's load order line now says which mod the edit loses to, and no longer asks you to drag a mod below **Overwrite**.
-- Fixed: after reopening an exported NIF edit, a revert could block the next export with "holds other edits".
-- Fixed: a NIF that was exported but whose edit record could not be saved stayed in the not-written list.
-- Fixed: after a crash, a Save could delete unsaved edits that Tessalith had never shown you. It now removes only the recovery files it restored; others stay on disk and Messages names them.
-- Fixed: when `sdc.toml` was changed outside Tessalith and read again during an export, **Overwrite** could still replace a hand-edited JSON with text made from the old settings. The file is now kept and listed.
-- Fixed: when the graphics device was lost during an export, Pack or an Archives job, the app did not say that the job may have been interrupted.
-- Fixed: a **Cancel** that landed between two **Also export** folders, or just after the last file, still wrote the JSON files.
-- Fixed: a PGPatcher JSON that was kept because it had been changed outside Tessalith had no line in the export details.
-- Fixed: in a project opened inside `textures`, an export that left some sets out could mistake a converted texture for one of them. **Show in Explorer** then opened its source, and after a **Cancel** it had no row in **Files**.
-- Fixed: a message that appeared after you had not touched the window for a while could vanish at once.
-- Fixed: Tessalith closed when Windows could not start a new thread. It now shows an error.
-- Fixed: with an **Also export** folder named like a folder of your project (for example `pbr`), a file kept in that folder could leave its set out of the PGPatcher JSON.
-- Fixed: **Show in Explorer** on an up-to-date converted file of an **Also export** folder could open its source texture.
-- Fixed: a file that was not written because it was deleted after you approved it, or because it is a link, was called edited outside Tessalith.
-- Fixed: after a crash, opening a project could bring back one project file's unsaved edits without the other's, for example renamed set names without their input names. The two now come back together or not at all, and **Messages** says why. Their files are kept.
-- Fixed: many crash recovery files that could not be read each gave a message of their own, and one that was read after all was reported as not restored.
-- Fixed: **Keep open** lost the ticks or values of an open Copy settings, JSON settings or **Make marker cube…** dialog. The question before **Don't save** now says when an open dialog will close with your edits.
-- Fixed: **Export without review** waited for the next **Save** when only an automatically recorded texture type was unsaved.
 
 ## 3.6.0
 
@@ -950,7 +867,7 @@
 - The bulk panel's option lists count how many selected textures each option writes ("BC7 ({k} of {n})").
 - A packed tile's hover lists its source files, and a source's hover the outputs it is packed into.
 - Every texture type has a plain name and a one-line description, shown on hover and found by the type menu's search.
-- Normal handling, Effort, the DDS tag's UNORM entry and Settings' Mode (**Community Shaders (cs)**, **Base game (vanilla)**) use plain words too. No stored value changes.
+- Effort, the DDS tag's UNORM entry and Settings' Mode (**Community Shaders (cs)**, **Base game (vanilla)**) use plain words too. No stored value changes.
 - The window and the wiki say "type" where they said "sub-type". The `subtype` key in `sdc.toml`, `--subtype` and `--set subtype=` keep their names.
 - When a type you choose makes a new set, Messages says so, with a **Show** button that selects the set.
 - The automatic recording row in Messages names the first three files it typed, and its hover lists each file.
