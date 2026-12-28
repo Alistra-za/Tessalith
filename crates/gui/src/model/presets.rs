@@ -2267,7 +2267,7 @@ fn output(d: &Draft) -> Result<String, String> {
 
 /// `text`, a preset file that `toml_edit` wrote with LF, as the file `source` is written (Note SE2): with the line end
 /// that most of its lines have, its byte order mark, and no last line end where it has none.
-pub(super) fn written_like(source: &str, text: &str) -> String {
+pub(crate) fn written_like(source: &str, text: &str) -> String {
     const BOM: char = '\u{feff}';
     let crlf = source.matches("\r\n").count() * 2 > source.matches('\n').count();
     let mut out = text.trim_start_matches(BOM).replace("\r\n", "\n");

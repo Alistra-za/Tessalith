@@ -1525,6 +1525,8 @@ fn run_phases(
 
     // PBR phase: today's export into folder 0, unprefixed, so the GUI's PGPatcher-JSON rows match.
     let pbr_plan = engine.plan_checked(pbr_checked, rep, cancel, cache)?;
+    // Note SQ: the later folders are made from this one's files, so it alone is compared with what Review showed.
+    pbr_plan.check_shown(cancel)?;
     s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
     let mut unmatched = Unmatched {
         keys: pbr_plan.unmatched_keys.clone(),

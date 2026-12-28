@@ -1,5 +1,5 @@
-//! A set's JSON settings, by schema key path (`glint.screen_space_scale`). Colours are float arrays (AG133;
-//! older 0–255 integer arrays read as value/255, `rgb_of`). Features and their mutual exclusion (spec §5.4).
+//! A set's JSON settings, by schema key path (`glint.screen_space_scale`). Colours are float arrays (AG133).
+//! Features and their mutual exclusion (spec §5.4).
 use serde_json::Value;
 
 pub type Settings = std::collections::BTreeMap<String, Value>;
@@ -198,19 +198,11 @@ pub fn enable_fills(
 /// The largest a colour channel may be (AG133): above 1.0 is real (fuzz.color 1.25 in 39 mod JSONs).
 pub const RGB_MAX: f64 = 10.0;
 
-/// A stored colour's channels as floats (AG133). Colours are stored as floats now; a colour whose channels are all
-/// integers is the 0-255 form older projects stored, and reads as value/255. `None`: not an array of three or more.
+/// A stored colour's channels as floats (AG133), whole numbers included (Note SS1). `None`: not an array of three or
+/// more.
 pub fn rgb_of(v: &Value) -> Option<[f64; 3]> {
     let a = v.as_array().filter(|a| a.len() >= 3)?;
-    let legacy = rgb_is_legacy(v);
-    Some([0, 1, 2].map(|i| {
-        let x = a[i].as_f64().unwrap_or(0.0);
-        if legacy {
-            x / 255.0
-        } else {
-            x
-        }
-    }))
+    Some([0, 1, 2].map(|i| a[i].as_f64().unwrap_or(0.0)))
 }
 
 /// What the writer accepts as a colour: an array whose first three channels are all numbers (NW10).
@@ -231,12 +223,6 @@ pub fn rgb_malformed(own: &Settings, key: &str) -> bool {
                 .is_some_and(|(k, _)| k.starts_with(&child))
         }
     }
-}
-
-/// Every channel is an integer: the 0-255 form of projects before AG133.
-pub fn rgb_is_legacy(v: &Value) -> bool {
-    v.as_array()
-        .is_some_and(|a| a.iter().take(3).all(|c| c.is_i64() || c.is_u64()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

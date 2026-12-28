@@ -687,6 +687,79 @@ fn a_pack_record_that_names_a_path_is_refused_without_a_question() {
     assert!(why.contains("is not a name Pack writes"), "{why}");
 }
 
+/// The question about 200 archives draws only the rows in view.
+#[test]
+fn the_question_builds_only_the_rows_in_view() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let files: Vec<String> = (1..=200).map(|i| format!("X{i}.bsa")).collect();
+    for f in &files {
+        add(&dest, f, b"old");
+    }
+    let listed: Vec<String> = files
+        .iter()
+        .map(|f| {
+            let sha = "a".repeat(64);
+            format!(
+                r#"{{"file":"{f}","accepted":[{{"sha256":"{sha}","size":3}}],"pending_removal":false}}"#
+            )
+        })
+        .collect();
+    let record = format!(
+        r#"{{"version":1,"name":"X","files":[{}]}}"#,
+        listed.join(",")
+    );
+    add(&dest, r"_sdc\pack-x.json", record.as_bytes());
+    let mut m = ready(&input, &dest);
+    m.start_pack();
+    poll_until(&mut m, "the question", |m| !m.pack.running());
+    let PackState::Asking(found) = m.pack_state() else {
+        panic!("{:?}", m.pack_state())
+    };
+    assert_eq!(found.len(), 200);
+    let h = harness(m);
+    let rows = h.query_all_by_label_contains(".bsa").count();
+    assert!(
+        (1..40).contains(&rows),
+        "{rows} rows built for 200 archives"
+    );
+}
+
+/// A record copied from another pack lists archives Pack can't have written under this name: `vfs` refuses it, so
+/// there is nothing to ask.
+#[test]
+fn a_record_that_lists_another_packs_archive_is_refused_without_a_question() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    add(&dest, "Other - Textures.bsa", b"another pack's");
+    add(
+        &dest,
+        r"_sdc\pack-x.json",
+        br#"{"version":1,"name":"X","files":[{"file":"Other - Textures.bsa","accepted":[],"pending_removal":false}]}"#,
+    );
+    let why = refused(&mut ready(&input, &dest));
+    assert!(why.contains("is not a name Pack writes"), "{why}");
+}
+
+/// The record of pack `X1` copied to `X`'s: `X1 - Textures.bsa` is a name `X` could write too, as its archive 1, but
+/// the record is another pack's, so `vfs` refuses it and there is nothing to approve.
+#[test]
+fn another_packs_record_with_a_name_this_one_could_write_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    m.pack.draft.name = "X1".into();
+    assert!(!asks(&mut m), "the first pack");
+    let sdc = dest.join("_sdc");
+    std::fs::copy(sdc.join("pack-x1.json"), sdc.join("pack-x.json")).unwrap();
+    let why = refused(&mut ready(&input, &dest));
+    assert!(why.starts_with("Pack will refuse: "), "{why}");
+    assert!(why.contains(r#"it is the record of "X1""#), "{why}");
+}
+
 /// A cancel that comes before the question lands ends the job; no question comes up after it.
 #[test]
 fn a_cancel_before_the_question_ends_the_pack() {
@@ -1139,7 +1212,10 @@ fn drawer_button_disabled_while_export_runs() {
     };
     // An export folder that is not there yet: off, with export_folder_check's reason.
     let missing = model(&d.path().join("not yet"));
-    let why = missing.export_folder_state().folder.unwrap_err();
+    let ctx = egui::Context::default();
+    missing.export_folder_state(&ctx);
+    missing.folder_looks.borrow_mut().settle();
+    let why = missing.export_folder_state(&ctx).folder.unwrap_err();
     let mut h = files_tab(missing);
     h.run();
     assert!(disabled(&h, "Pack…"), "no export folder on disk");
@@ -1159,6 +1235,8 @@ fn drawer_button_disabled_while_export_runs() {
     assert!(disabled(&h, "Pack…"), "an export is running");
     // Once it ends, the button opens the dialog.
     h.state_mut().export.running = None;
+    h.run();
+    h.state().folder_looks.borrow_mut().settle();
     h.run();
     assert!(!disabled(&h, "Pack…"));
     h.get_by_role_and_label(Role::Button, "Pack…").click();

@@ -88,7 +88,10 @@ fn the_coat_group_keeps_its_values_while_multilayer_is_off() {
         d.path(),
         &[
             ("multilayer", json!(true)),
-            ("coat_color", json!([10, 20, 30])),
+            (
+                "coat_color",
+                json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0]),
+            ),
             ("inner_uv_scale", json!(2.0)),
         ],
     ));
@@ -99,7 +102,10 @@ fn the_coat_group_keeps_its_values_while_multilayer_is_off() {
     widget(&h, Role::SpinButton, "Inner UV scale");
     h.get_by_label("Coat");
     h.get_by_label("kept, not used");
-    assert_eq!(stored(&h, "coat_color"), Some(json!([10, 20, 30])));
+    assert_eq!(
+        stored(&h, "coat_color"),
+        Some(json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0]))
+    );
     assert_eq!(stored(&h, "inner_uv_scale"), Some(json!(2.0)));
     h.get_by_label("Multilayer (coat)").click();
     h.run();
@@ -113,7 +119,10 @@ fn coat_colour_has_a_hex_box_and_a_commit_is_one_undo_step() {
     let mut h = panel(model(
         d.path(),
         &[
-            ("coat_color", json!([10, 20, 30])),
+            (
+                "coat_color",
+                json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0]),
+            ),
             ("multilayer", json!(true)),
         ],
     ));
@@ -139,19 +148,26 @@ fn coat_colour_has_a_hex_box_and_a_commit_is_one_undo_step() {
         Some(json!([26.0 / 255.0, 43.0 / 255.0, 60.0 / 255.0]))
     );
     h.state_mut().undo();
-    assert_eq!(stored(&h, "coat_color"), Some(json!([10, 20, 30])));
+    assert_eq!(
+        stored(&h, "coat_color"),
+        Some(json!([10.0 / 255.0, 20.0 / 255.0, 30.0 / 255.0]))
+    );
 }
 
 #[test]
 fn every_colour_key_gets_the_colour_field() {
     for (on, key, rgb, shown) in [
-        ("emissive", "emissive_color", [10, 20, 30], "#0A141E"),
-        ("subsurface", "subsurface_color", [1, 2, 3], "#010203"),
-        ("multilayer", "coat_color", [4, 5, 6], "#040506"),
-        ("fuzz_on", "fuzz.color", [7, 8, 9], "#070809"),
+        ("emissive", "emissive_color", 0x0A141E, "#0A141E"),
+        ("subsurface", "subsurface_color", 0x010203, "#010203"),
+        ("multilayer", "coat_color", 0x040506, "#040506"),
+        ("fuzz_on", "fuzz.color", 0x070809, "#070809"),
     ] {
         let d = tempfile::tempdir().unwrap();
-        let h = panel(model(d.path(), &[(on, json!(true)), (key, json!(rgb))]));
+        let [_, r, g, b] = u32::to_be_bytes(rgb).map(|c| f64::from(c) / 255.0);
+        let h = panel(model(
+            d.path(),
+            &[(on, json!(true)), (key, json!([r, g, b]))],
+        ));
         assert!(hex_box(&h, shown), "{key} has a hex box");
     }
 }
@@ -256,16 +272,13 @@ fn fuzz_starts_from_its_default_colour_and_weight() {
     assert_eq!(stored(&h, "fuzz.color"), None);
 }
 
-/// AG133: an old 0-255 colour reads as value/255 and is saved back unchanged.
+/// Note SS1: a colour typed as whole numbers reads as written and is saved back as typed.
 #[test]
-fn an_old_integer_colour_loads_equal_and_round_trips() {
+fn a_whole_number_colour_saves_back_as_typed() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(
         d.path(),
-        &[
-            ("fuzz_on", json!(true)),
-            ("fuzz.color", json!([20, 40, 255])),
-        ],
+        &[("fuzz_on", json!(true)), ("fuzz.color", json!([1, 1, 1]))],
     );
     m.save().unwrap();
     let root = m.root.clone().unwrap();
@@ -273,15 +286,14 @@ fn an_old_integer_colour_loads_equal_and_round_trips() {
     again.open_folder(root);
     assert!(again.wait_idle(std::time::Duration::from_secs(60)));
     let h = panel(again);
-    assert_eq!(stored(&h, "fuzz.color"), Some(json!([20, 40, 255])));
-    assert!(hex_box(&h, "#1428FF"));
+    assert_eq!(stored(&h, "fuzz.color"), Some(json!([1, 1, 1])));
+    assert!(hex_box(&h, "#FFFFFF"));
 }
 
-/// AG133: a float colour is saved as floats and reads back the same, 1.0 included (it must not turn into the old
-/// integer form).
+/// AG133: a float colour is saved as floats and reads back the same.
 #[test]
 fn a_float_colour_round_trips_through_save_and_reopen() {
-    use sdc_gui::pgp::settings::{rgb_is_legacy, rgb_of};
+    use sdc_gui::pgp::settings::rgb_of;
     for c in [[1.0, 1.0, 1.0], [1.25, 1.25, 1.25]] {
         let d = tempfile::tempdir().unwrap();
         let mut m = model(
@@ -296,7 +308,6 @@ fn a_float_colour_round_trips_through_save_and_reopen() {
         let h = panel(again);
         let v = stored(&h, "fuzz.color").expect("stored");
         assert_eq!(rgb_of(&v), Some(c), "{v}");
-        assert!(!rgb_is_legacy(&v), "{v} read as the old 0-255 form");
     }
 }
 
@@ -367,7 +378,10 @@ fn a_text_channel_or_a_table_colour_is_malformed() {
 /// Pins: a good colour and an unset one are unchanged, and neither is named.
 #[test]
 fn a_good_or_unset_fuzz_colour_still_writes_and_is_not_named() {
-    let (v, w) = entry_json(&[("fuzz_on", json!(true)), ("fuzz.color", json!([7, 8, 9]))]);
+    let (v, w) = entry_json(&[
+        ("fuzz_on", json!(true)),
+        ("fuzz.color", json!([0.0275, 0.0314, 0.0353])),
+    ]);
     assert_eq!(v["fuzz"]["color"], json!([0.0275, 0.0314, 0.0353]));
     assert!(w.is_empty(), "{w:?}");
     let (v, w) = entry_json(&[("fuzz_on", json!(true))]);

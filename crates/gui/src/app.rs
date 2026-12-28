@@ -426,10 +426,8 @@ impl SdcApp {
     }
 
     /// The window regained focus: the place to look for files that changed meanwhile.
-    fn focus_regained(&mut self) {
-        self.model.check_sources();
-        self.model.recheck_old_names();
-        self.archives.recheck_project_export();
+    fn focus_regained(&mut self, ctx: &egui::Context) {
+        self.model.check_sources_on_focus(ctx);
     }
 
     /// The jobs whose end a close waits on: the export, Pack, and the Archives job.
@@ -662,7 +660,7 @@ impl eframe::App for SdcApp {
         }
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
-            self.focus_regained();
+            self.focus_regained(&ctx);
         }
         self.was_focused = focused;
 
@@ -803,6 +801,10 @@ impl eframe::App for SdcApp {
             .page_shown(crate::ui::header::archives_view_active(&ctx));
         self.archives
             .set_project_export(self.model.project_export_ref());
+        // After the handover: Archives then holds the destination of the project the recheck was asked for.
+        if self.model.take_due_rechecks(&ctx) {
+            self.archives.recheck_project_export();
+        }
         self.archives.poll();
         // Ruling C12: a recovery report also goes to the Messages log once, with the paths it names.
         if let Some(report) = self.archives.take_recovery_log() {

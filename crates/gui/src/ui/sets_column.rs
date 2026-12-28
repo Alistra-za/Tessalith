@@ -187,6 +187,8 @@ pub struct SlotNote {
     pub set: String,
     pub text: String,
     pub error: bool,
+    /// The sets document's revision it was said at: a refusal goes once that moved.
+    pub rev: u64,
 }
 
 #[derive(Debug, Default)]

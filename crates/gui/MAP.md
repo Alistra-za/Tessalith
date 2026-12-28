@@ -181,6 +181,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/sets.rs` - the user's texture sets: views for Sets column and editor, slot kinds, shared-slot ownership, engine inputs (`set_edits`, `output_paths`), drop rules; `SlotKind`, `slot_number`, `game_slot`.
 - `src/model/sets_filter.rs` - Sets column search, filter pills, shader filter (hide only); `SetsFilter`, `SetCounts`, `visible_sets`, `set_counts`.
 - `src/model/shared_alpha.rs` - normal shared into other-shader sets keeps alpha rule; `keep_alpha`, `keep_alpha_shown`.
+- `src/model/looks.rs` - looks on threads of their own (Note ST1): `FolderLooks` (the export folder as drawing reads it), `check_sources_on_focus`, `sources_landed`.
 - `src/model/shell.rs` - Explorer requests and export folder state; `ShellRequest`, `spawn`, `take_shell`, `export_folder_state`, `open_export_folder`.
 - `src/model/skin.rs` - Advanced skin card fields (CS SkinProfile) per set; `SkinField`, `skin_field`, `skin_values`, `set_skin_value`, `bad_skin_values`.
 - `src/model/target_mod.rs` - the target mod folder (read-only: plugins, mesh textures, files); `TargetMod`, `read`, `set_target_mod`, `target_picked`, `overlaps`.

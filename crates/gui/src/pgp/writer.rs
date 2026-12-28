@@ -54,18 +54,10 @@ pub(crate) fn colour(v: &Value, alpha: bool) -> Option<Node> {
         return None;
     }
     let c = super::settings::rgb_of(v)?;
-    // AG133: a float is written as stored (0.08 stays 0.08, 1.25 stays 1.25), within 0..=RGB_MAX; an old 0-255 colour
-    // keeps the 4-place rounding it always had, so its JSON does not change.
-    let legacy = super::settings::rgb_is_legacy(v);
+    // AG133: a channel is written as stored (0.08 stays 0.08, 1.25 stays 1.25), within 0..=RGB_MAX.
     let mut out: Vec<Node> = c
         .iter()
-        .map(|x| {
-            Node::Scalar(if legacy {
-                json!((x * 10_000.0).round() / 10_000.0)
-            } else {
-                json!(x.clamp(0.0, super::settings::RGB_MAX))
-            })
-        })
+        .map(|x| Node::Scalar(json!(x.clamp(0.0, super::settings::RGB_MAX))))
         .collect();
     if alpha {
         out.push(Node::Scalar(json!(1.0)));

@@ -440,23 +440,7 @@ pub fn cs_to_pgp(values: &Map<String, Json>) -> Settings {
 /// A PGPatcher edit of a mapped key in CS form: (dotted block key, value); `None` when `key` is not mapped.
 pub fn pgp_to_cs(key: &str, v: Option<&Json>) -> Option<(&'static str, Option<Json>)> {
     let &(cs, _) = PGP_MAP.iter().find(|(_, p)| *p == key)?;
-    let v = v.map(|v| {
-        // Only the pre-AG133 0-255 int form is scaled; float colours are already the block's form.
-        if cs.ends_with("Color") && crate::pgp::settings::rgb_is_legacy(v) {
-            Json::Array(
-                v.as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|c| {
-                        json!((c.as_f64().unwrap_or(0.0) / 255.0 * 10_000.0).round() / 10_000.0)
-                    })
-                    .collect(),
-            )
-        } else {
-            floats(v)
-        }
-    });
-    Some((cs, v))
+    Some((cs, v.map(floats)))
 }
 
 /// Design §5.1: a texture-set block is the single source of the keys it maps; the set's own copies are dropped.
