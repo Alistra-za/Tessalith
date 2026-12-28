@@ -464,6 +464,10 @@ impl Look {
                     .is_none_or(|s| of.insert((r.folder, r.source.as_str(), s)))
             });
         let mut old = self.old_files(&copies, &records);
+        // A manifest that wasn't read may hold what says a row is wrong.
+        if !all {
+            old.clear();
+        }
         let mut named = std::mem::take(&mut self.slots);
         if !old.is_empty() && !self.stale() {
             let mut folders = self.folders.clone();

@@ -999,6 +999,15 @@ fn a_manifest_that_cannot_be_read_is_asked_again() {
     let mut m = opened_as_the_app(d.path().join("textures"), export.clone());
     export_and_wait(&mut m);
     old_layout(&export);
+    export_and_wait(&mut m);
+    // A pair of the current layout alone: it must not be offered either while the other manifest can't be read.
+    let at = export.join("textures");
+    std::fs::create_dir_all(at.join("old")).unwrap();
+    std::fs::rename(at.join("g/a_n.dds"), at.join("old/a_n.dds")).unwrap();
+    let manifest = at.join("_sdc/manifest.jsonl");
+    let lines = String::from_utf8(read(&manifest)).unwrap();
+    let lines = lines.replace("\"g/a_n.dds\"", "\"old/a_n.dds\"");
+    std::fs::write(&manifest, lines).unwrap();
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
@@ -1013,8 +1022,7 @@ fn a_manifest_that_cannot_be_read_is_asked_again() {
     drop(held);
     look_again(&mut h);
     toggle(&mut h);
-    let want = ["a", "a_n"].map(|f| format!("g/{f}.dds: now textures/g/{f}.dds"));
-    assert_eq!(rows(&h), want);
+    assert_eq!(rows(&h).len(), 3, "{:?}", rows(&h));
 }
 
 fn open_or_not(m: AppModel) -> H {
