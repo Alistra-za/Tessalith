@@ -12,7 +12,7 @@ use engine::api::EngineError;
 use engine::config::{Subtype, Target};
 use engine::manifest::{written_subtype, Manifest, ManifestEntry};
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
-use engine::policy::ResolvedJob;
+use engine::policy::{JobStatus, ResolvedJob};
 use engine::publish::{path_key, sha256_hex};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -287,6 +287,8 @@ pub struct PendingHair {
     left_out: Alike<()>,
     /// The run leaves sets out, so a recorded JSON of no texture may belong to one of them.
     partial: bool,
+    /// The JSON files Review lists; an export has none.
+    listed: Vec<PathBuf>,
 }
 
 /// A recorded JSON whose name differs from its writer's output only in the fold takes the writer's spelling, which the
@@ -312,8 +314,9 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
 pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     m.sets_doc.as_ref()?;
     let plan = plan(m);
-    // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it.
-    if plan.is_empty() && !(for_export && m.target == Target::Cs) {
+    // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it. On cs the
+    // manifest may name a packed one that no row does.
+    if plan.is_empty() && m.target != Target::Cs {
         return None;
     }
     let all = !m.leaves_sets_out();
@@ -351,13 +354,42 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     if for_export {
         name_sets(m, &mut rows);
     }
-    Some(PendingHair {
+    let mut pending = PendingHair {
         manifest_root: m.planned_root(&root)?,
         rows,
         left_out,
         partial,
+        listed: vec![],
         root,
-    })
+    };
+    if !for_export {
+        pending.list(m, &shas);
+    }
+    Some(pending)
+}
+
+/// The manifest's path, length and time, and what it held then.
+pub(super) type RecordsSeen = (
+    (PathBuf, Option<(u64, std::time::SystemTime)>),
+    Arc<BTreeMap<String, ManifestEntry>>,
+);
+
+/// The manifest's records, read again only when the file changed: Review asks each second.
+fn records_seen(m: &AppModel, p: &PendingHair) -> Arc<BTreeMap<String, ManifestEntry>> {
+    let path = Manifest::at(&p.manifest_root).path().to_path_buf();
+    let meta = std::fs::metadata(&path).ok();
+    let stamp = (path, meta.and_then(|d| Some((d.len(), d.modified().ok()?))));
+    if let Some((s, entries)) = &*m.hair_records.borrow() {
+        if *s == stamp {
+            return entries.clone();
+        }
+    }
+    let Ok(entries) = p.records() else {
+        return Default::default();
+    };
+    let entries = Arc::new(entries);
+    *m.hair_records.borrow_mut() = Some((stamp, entries.clone()));
+    entries
 }
 
 /// Files to look at, each with its set where that is known.
@@ -366,8 +398,66 @@ pub(super) type Files = Vec<(Option<String>, PathBuf)>;
 impl PendingHair {
     /// The JSON files Review lists, relative to `root`.
     pub(super) fn expected(&self) -> Vec<String> {
-        let rows = self.rows.iter().filter(|r| r.expected);
-        rows.filter_map(|r| data_rel(&self.root, &r.json)).collect()
+        let listed = self.listed.iter();
+        listed.filter_map(|p| data_rel(&self.root, p)).collect()
+    }
+
+    /// Set `listed`: every row the finisher ([`Self::due`]) would write or fail, asked of the files as the run is to
+    /// leave them. Only a row whose answer can differ from `expected` reads the disk.
+    // shortcut: a foreign DDS the user let the run overwrite counts as kept; ask the approvals when its JSON is missed.
+    fn list(&mut self, m: &AppModel, shas: &BTreeMap<String, String>) {
+        let entries = records_seen(m, self);
+        let certain = |r: &HairRow| r.expected && !r.gone;
+        let mut run = Alike::default();
+        if !self.rows.iter().all(certain) || !self.recorded_packed(&entries).is_empty() {
+            #[cfg(feature = "test-hooks")]
+            super::count_item_scans(m.items.len());
+            let all = !m.leaves_sets_out();
+            for i in &m.items {
+                let Some(j) = &i.job else {
+                    continue;
+                };
+                let in_run = all || m.item_in_run(i);
+                if !(is_normal(j) && in_run) {
+                    self.left_out.push(&j.output, ());
+                }
+                if in_run && matches!(j.status, JobStatus::Ready) {
+                    run.push(&j.output, j.profile.subtype);
+                }
+            }
+        }
+        let mut read = self.reader(&entries);
+        // The run writes a file that is new or Tessalith's; another one it keeps.
+        let mut on_disk = |p: &Path| {
+            let now = read(p)?;
+            match run.get(p) {
+                Some(st) if now.is_some() || !p.exists() => Ok(Some(*st)),
+                _ => Ok(now),
+            }
+        };
+        let mut listed: Vec<PathBuf> = vec![];
+        // By normal: the manifest can hold one file under two spellings.
+        let mut at: Alike<usize> = Alike::default();
+        for r in self.rows.iter().chain(&self.recorded_packed(&entries)) {
+            let recorded = record_for(shas, &r.json);
+            if certain(r)
+                || !matches!(
+                    self.due(&mut on_disk, r, recorded, &mut vec![]),
+                    Due::Nothing
+                )
+            {
+                match at.get(&r.normal) {
+                    Some(&i) => listed[i] = r.json.clone(),
+                    None => {
+                        at.push(&r.normal, listed.len());
+                        listed.push(r.json.clone());
+                    }
+                }
+            }
+        }
+        drop(on_disk);
+        drop(read);
+        self.listed = listed;
     }
 
     /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review lists,
@@ -523,8 +613,10 @@ impl PendingHair {
         match self.state(on_disk, r, recorded, notes) {
             Ok(Some(state)) => Due::Text(sidecar_text(&state)),
             Ok(None) => {
-                // Beside another type of file that a gone texture left, the JSON is another kind's.
-                let other = r.gone && matches!(on_disk(&r.normal), Ok(Some(_)));
+                // Beside another type of file that a gone texture left, the JSON is another kind's; with no JSON there is
+                // nothing left to correct.
+                let other =
+                    r.gone && (matches!(on_disk(&r.normal), Ok(Some(_))) || !r.json.exists());
                 match r.expected && !other {
                     true => Due::Not(WHY.into()),
                     false => Due::Nothing,
@@ -668,9 +760,8 @@ impl super::json_finish::Guarded for PendingHair {
     }
     const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::Hair;
     fn planned(&self, _: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
-        let files = self.rows.iter().filter(|r| r.expected);
         // The run decides every text: it follows what the run leaves on disk.
-        let files = files.map(|r| (r.json.clone(), None)).collect();
+        let files = self.listed.iter().map(|p| (p.clone(), None)).collect();
         vec![(self.root.clone(), files)]
     }
 }

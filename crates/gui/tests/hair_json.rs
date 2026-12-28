@@ -1717,3 +1717,120 @@ fn a_scoped_export_leaves_the_fold_twin_alone() {
         check(&m, SIGMA_N[other], true, None);
     }
 }
+
+/// D135: a normal planned as model-space but blocked keeps its ordinary file, so a flow map added since is named.
+#[test]
+fn review_lists_the_json_of_a_blocked_msn_that_is_ordinary_on_disk() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("hair"), "x", false);
+    let toml = entries("hair/", "x", false);
+    let mut m = open(d.path(), &root, &toml);
+    export(&mut m);
+    check(&m, X_N, false, None);
+    px(&root.join("hair/x_flow.png"), [255, 128, 0]);
+    m.replan();
+    idle_long(&mut m);
+    retype_and_block(&mut m, d.path(), "msn");
+    let listed = lines(&m);
+    export_as_listed(&mut m, d.path());
+    check(&m, X_N, false, Some(&x_flow_map()));
+    assert_eq!(listed.len(), 1, "{listed:?}");
+}
+
+/// D135: a removed set whose JSON is gone and whose DDS another program replaced gets none, so Review promises none.
+#[test]
+fn review_promises_no_json_beside_a_foreign_normal_of_a_removed_set() {
+    for partial in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), true);
+        let hair = d.path().join("textures/hair");
+        textures(&hair, "keep", false);
+        m.replan();
+        export(&mut m);
+        std::fs::remove_file(out(&m, X_N).with_extension("json")).unwrap();
+        std::fs::write(out(&m, X_N), b"another program's").unwrap();
+        remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
+        if partial {
+            scope_to(&mut m, "keep");
+        }
+        let listed = lines(&m);
+        if partial {
+            m.export_from_review();
+            idle_long(&mut m);
+        } else {
+            export(&mut m);
+        }
+        assert_eq!(json_at(&m, X_N), None);
+        assert!(listed.is_empty(), "partial {partial}: {listed:?}");
+        let files = &m.export.files;
+        assert!(files.is_empty(), "partial {partial}: {files:?}");
+    }
+}
+
+/// D135: the removed set's model-space normal. The record says `true` (the JSON was edited while it was retyped), or
+/// what the retype wrote.
+#[test]
+fn review_lists_what_a_removed_model_space_set_gets() {
+    for edited in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = project(d.path(), true);
+        let hair = d.path().join("textures/hair");
+        textures(&hair, "keep", false);
+        m.replan();
+        export(&mut m);
+        let json = out(&m, X_N).with_extension("json");
+        pack(&mut m, X_FLOW, false);
+        m.set_field("hair/x_n.png", "subtype", serde_json::json!("msn"));
+        if edited {
+            std::fs::write(&json, "{}").unwrap();
+        }
+        export(&mut m);
+        std::fs::remove_file(&json).unwrap();
+        remove_x(&mut m, &hair, &["x.png", "x_n.png", "x_flow.png"]);
+        scope_to(&mut m, "keep");
+        let listed = lines(&m).len();
+        m.export_from_review();
+        idle_long(&mut m);
+        // Only a recorded `true` is wrong enough for a run of another set to touch.
+        let want = edited.then_some(CLEARED);
+        assert_eq!(json_at(&m, X_N).as_deref(), want, "edited {edited}");
+        assert_eq!(listed, usize::from(edited), "edited {edited}");
+    }
+}
+
+/// D135: a packed normal only the manifest names (the export folder moved, so its record names the old path) gets its
+/// JSON when its textures are gone, and none when this run makes it an ordinary normal.
+#[test]
+fn review_lists_a_packed_normal_only_the_manifest_names() {
+    for removed in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures");
+        textures(&root.join("wigs"), "x", true);
+        let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+        export(&mut m);
+        let n = "textures/wigs/x_n.dds";
+        let mut m = moved(m, d.path());
+        std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+        textures(&root.join("wigs"), "keep", false);
+        let gone: &[&str] = match removed {
+            true => &["x.png", "x_n.png", "x_flow.png"],
+            false => &["x_flow.png"],
+        };
+        remove_x(&mut m, &root.join("wigs"), gone);
+        let listed = lines(&m).len();
+        export(&mut m);
+        let want = removed.then_some(PACKED);
+        assert_eq!(json_at(&m, n).as_deref(), want, "removed {removed}");
+        assert_eq!(listed, usize::from(removed), "removed {removed}");
+    }
+}
+
+/// The export folder renamed, and the project opened on it: its records name the old paths.
+fn moved(m: AppModel, dir: &Path) -> AppModel {
+    drop(m);
+    std::fs::rename(dir.join("export"), dir.join("moved")).unwrap();
+    let m = support::opened_as_the_app(dir.join("textures"), dir.join("moved"));
+    assert_eq!(m.target, Target::Cs);
+    m
+}

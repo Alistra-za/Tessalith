@@ -1416,6 +1416,7 @@ pub struct AppModel {
     own_cache: std::cell::RefCell<file_tables::OwnCache>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
     review_json_cache: std::cell::RefCell<Option<review::JsonCache>>,
+    hair_records: std::cell::RefCell<Option<hair_json::RecordsSeen>>,
     /// E7: `review_writes` for its key, and when it was built; the footer draws from the `Arc`.
     review_writes_cache: std::cell::RefCell<Option<review::WritesCache>>,
     currency: review::Currency,
@@ -2003,6 +2004,7 @@ impl AppModel {
             retype_cache: Default::default(),
             own_cache: Default::default(),
             review_json_cache: Default::default(),
+            hair_records: Default::default(),
             review_writes_cache: Default::default(),
             currency: Default::default(),
             #[cfg(feature = "test-hooks")]
