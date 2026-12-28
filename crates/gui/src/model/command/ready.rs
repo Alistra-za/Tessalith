@@ -129,6 +129,7 @@ impl<'a> Foretold<'a> {
             }
             if o.phase == Phase::Pbr {
                 run.rows.0.push(Row {
+                    also: false,
                     job_key: output_key(&o.root, &o.output),
                     path: String::new(),
                     state: row_state(&o.state),

@@ -1614,6 +1614,7 @@ fn a_nif_suggestion_row_is_a_problem_with_mark() {
     use sdc_gui::model::bottom::{problems, At, Level};
     let (_d, mut m) = with_warnings(&[]);
     m.export.rows = vec![sdc_gui::model::export::Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -1799,6 +1800,7 @@ fn nif(level: sdc_gui::model::meshes::NifLevel, path: &str) -> sdc_gui::model::m
 /// A last-export File row source: job `job` with `ws`.
 fn export_row(job: &str, ws: Vec<Warning>) -> sdc_gui::model::export::Row {
     sdc_gui::model::export::Row {
+        also: false,
         job_key: job.into(),
         path: job.into(),
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -2126,6 +2128,7 @@ fn the_files_rows_warning_hover_lists_a_marked_warning_under_its_line() {
         Warning::new(Code::ValCoverage, "coverage 0.4"),
     );
     m.export.rows = vec![sdc_gui::model::export::Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -2160,6 +2163,7 @@ fn the_files_hover_reads_the_mark_of_the_textures_row() {
     let job = m.item(&key).unwrap().job_key.clone();
     let file = Warning::new(Code::ValMipError, "mip 3 in the file");
     m.export.rows = vec![sdc_gui::model::export::Row {
+        also: false,
         job_key: job.clone(),
         path: job,
         state: sdc_gui::model::export::RowState::Done { passed: true },
@@ -2186,6 +2190,7 @@ fn a_marked_warning_leaves_the_files_count_and_filter() {
         Warning::new(Code::ValCoverage, "coverage 0.4"),
     );
     m.export.rows = vec![Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: RowState::Done { passed: true },
@@ -2246,6 +2251,7 @@ fn has_warnings_tracks_the_texture_now_owning_an_export_warning() {
     let key = rock01(&m).members[0].clone();
     mark_first(&mut m, warning.code);
     m.export.rows = vec![Row {
+        also: false,
         job_key: "derived/x".into(),
         path: "derived/x".into(),
         state: RowState::Done { passed: true },
@@ -5690,7 +5696,7 @@ fn check_more_unhides_own_kind(mut m: AppModel, id: &str, other_id: &str) {
         !is_hidden(own, &hidden) && is_hidden(other, &hidden),
         "only the selected card's kind should be shown, hidden: {hidden:?}"
     );
-    // The link opens an ordinary filter. Clear it to see both cards' row visibility together.
+    // The link opens the set's filter. Clear it to see both cards' row visibility together.
     h.state_mut().open_problems(None);
     h.run();
     h.get_by_label(own.shown().as_ref());
@@ -6790,4 +6796,79 @@ fn the_stored_mark_kinds_never_change() {
         engine::codes::Code::CfgPresetSkipped.as_str()
     );
     assert_eq!(kind::CFG_SKIPPED, engine::codes::Code::CfgSkipped.as_str());
+}
+
+/// Backlog D29: a row's **Go to set** waits a frame; a new key or a rename meanwhile takes it to that set.
+#[test]
+fn a_problem_rows_go_to_set_follows_its_set() {
+    use engine::codes::{Code, Warning};
+    for change in ["key", "rename"] {
+        let (d, mut m) = with_warnings(&[]);
+        inject_set(&mut m, &[Warning::new(Code::ValMipError, "mip 3")]);
+        m.open_problems(None);
+        let mut h = harness(m);
+        h.run();
+        crate::support::focus_button(&mut h, "Go to set");
+        crate::support::press_in_one_frame(&mut h, egui::Key::Enter);
+        let id = if change == "key" {
+            crate::support::choose_export(h.state_mut(), d.path().join("elsewhere"));
+            "landscape/rock01"
+        } else {
+            h.state_mut()
+                .rename_set("landscape/rock01", "landscape/granite")
+                .unwrap();
+            "landscape/granite"
+        };
+        h.run_steps(8);
+        assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+        h.run_steps(4);
+        let now = h.state().resolved_selection();
+        assert_eq!(now.view().map(|v| v.id.as_str()), Some(id), "{change}");
+    }
+}
+
+/// Backlog D102: a set with no key and no id opens its own rows from **+1 more in Problems**.
+#[test]
+fn more_in_problems_lists_the_rows_of_an_empty_id_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = empty_id_set(d.path());
+    let second = "landscape/a-second-missing-member-with-a-very-long-name-that-fills-the-line.txt";
+    std::fs::write(m.root.as_ref().unwrap().join(second), "notes").unwrap();
+    m.edit_docs("t", None, true, |_, doc| doc.add_member("", second));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    pick_id(&mut m, "");
+    let mut h = harness_at(m, egui::vec2(1100.0, 390.0));
+    h.run();
+    // By keyboard: a pointer click at this height does not reach the link.
+    h.get_by_label("+1 more in Problems").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    // Each Problems row of the set links to it; the editor behind has no such link.
+    let links = h.query_all_by_role_and_label(egui::accesskit::Role::Link, "Unnamed set");
+    assert_eq!(links.count(), 2);
+}
+
+/// D29: **Fix path** finds its set again when the key it was drawn with is gone by the time it acts.
+#[test]
+fn fix_path_follows_its_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::support::pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "rename",
+        Some(serde_json::json!("bad?")),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.open_problems(None);
+    let mut h = harness(m);
+    h.run();
+    crate::support::focus_button(&mut h, "Fix path");
+    crate::support::press_in_one_frame(&mut h, egui::Key::Enter);
+    crate::support::choose_export(h.state_mut(), d.path().join("elsewhere"));
+    h.run_steps(8);
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    h.run_steps(4);
+    let now = h.state().resolved_selection();
+    assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
 }

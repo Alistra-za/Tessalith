@@ -38,6 +38,24 @@ pub(super) fn approved_for<'a>(approvals: &'a Approvals, path: &Path) -> Option<
         .map(|(_, sha)| sha.as_str())
 }
 
+/// The Export details line of a JSON that was kept.
+pub(super) fn kept_note(path: &Path, why: &engine::publish::NotWrittenReason) -> String {
+    match why {
+        engine::publish::NotWrittenReason::Unreadable(e) => {
+            format!("{} kept: it could not be read ({e})", path.display())
+        }
+        // A file that is gone or a link was not edited by anyone.
+        why @ (engine::publish::NotWrittenReason::ChangedSinceApproved
+        | engine::publish::NotWrittenReason::Link) => {
+            format!("{} not written ({why})", path.display())
+        }
+        why => format!(
+            "{} kept as edited outside Tessalith ({why})",
+            path.display()
+        ),
+    }
+}
+
 /// One guarded JSON write, for every kind (Note LY): `publish` writes `text` when the file is absent, holds these
 /// bytes, hashes to the record written for this very file in `out` (spec C1, FS-C31: `history::record_for`) or to
 /// `approved`, which alone decides; the record then gets the hash of `text` under the exact path (C3). A file kept
@@ -55,7 +73,7 @@ pub(super) fn guarded_write(
     fin: &mut Finishing,
 ) -> FileOutcome {
     use super::history::{case_twin, fix_case, put_record, record_for};
-    use engine::publish::{publish, Claim, NotWrittenReason, Outcome};
+    use engine::publish::{publish, Claim, Outcome};
     // FS-C31: only a record written for this very file is a claim.
     let last = record_for(out, path).map(str::to_owned);
     let twin = case_twin(path);
@@ -86,15 +104,7 @@ pub(super) fn guarded_write(
             outcome(how.into())
         }
         Ok(Outcome::NotWritten(entry)) => {
-            fin.notes.push(match &entry.reason {
-                NotWrittenReason::Unreadable(e) => {
-                    format!("{} kept: it could not be read ({e})", path.display())
-                }
-                why => format!(
-                    "{} kept as edited outside Tessalith ({why})",
-                    path.display()
-                ),
-            });
+            fin.notes.push(kept_note(path, &entry.reason));
             let kept = outcome(FileState::Kept).because(entry.reason.to_string());
             fin.refused.push(NotWrittenRow {
                 kind: RowKind::Json { kind },
@@ -381,7 +391,11 @@ impl AppModel {
         let unfinished = |state| Err((state, UNFINISHED.to_string()));
         match summary.filter(|_| self.export.error.is_none()) {
             None => return unfinished(FileState::Failed),
-            Some(s) if !s.cancelled.is_empty() || self.command_cancelled() => {
+            // The token too (`export.cancelled`): a Cancel between two Also folders or after the last file leaves
+            // the summary's list empty.
+            Some(s)
+                if !s.cancelled.is_empty() || self.export.cancelled || self.command_cancelled() =>
+            {
                 return unfinished(FileState::Cancelled)
             }
             Some(_) => {}
@@ -432,8 +446,11 @@ impl AppModel {
         // sidecar is asked whether it holds them (one read under its lock); a record only the document holds is written
         // there. FS-C61: only a publish step's outcome counts, never a file that holds its text but was skipped.
         let touched = super::history::recorded_keys(&shas, &done);
-        self.also_json
-            .extend(if P::AFTER_ANY_END { done } else { p.current() });
+        // Only an Also export walks the list, and `current` reads every file again.
+        if self.also_reply.is_some() {
+            self.also_json
+                .extend(if P::AFTER_ANY_END { done } else { p.current() });
+        }
         let changed = shas != recorded;
         if !changed && touched.is_empty() {
             return;
@@ -910,5 +927,22 @@ mod tests {
             refused[0].entry.reason,
             NotWrittenReason::ChangedSinceApproved
         );
+    }
+}
+
+#[cfg(test)]
+mod kept_note_tests {
+    use super::kept_note;
+    use engine::publish::NotWrittenReason as Why;
+    use std::path::Path;
+
+    #[test]
+    fn a_gone_file_or_a_link_is_not_called_edited() {
+        let said = |why| kept_note(Path::new("a.json"), &why);
+        assert!(said(Why::Changed).contains("kept as edited outside Tessalith"));
+        for why in [Why::ChangedSinceApproved, Why::Link] {
+            let want = format!("a.json not written ({why})");
+            assert_eq!(said(why), want);
+        }
     }
 }

@@ -1111,6 +1111,7 @@ fn checks_summary_mixes_items_sets_and_info_without_miscounting() {
 
 fn done_row(job_key: &str, warnings: Vec<Warning>) -> sdc_gui::model::export::Row {
     sdc_gui::model::export::Row {
+        also: false,
         job_key: job_key.into(),
         path: job_key.into(),
         state: sdc_gui::model::export::RowState::Done { passed: true },

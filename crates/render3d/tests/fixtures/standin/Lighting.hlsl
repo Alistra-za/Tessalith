@@ -39,6 +39,8 @@
 // - DYNAMIC_CUBEMAPS (with STANDIN_FLAT, plain forward main only): the colour adds the level-15 +Z sample of
 //   EnvReflectionsTexture at t30, CS's forward DC register, so the env cube binding shows in pixels (v2 D5). With
 //   STANDIN_ENV_T31 it samples EnvTexture at t31 instead (CS's other forward DC register).
+// - STANDIN_DEPTH (with STANDIN_FLAT): the PS declares CS's SharedData::DepthTexture register (t17) and the flat
+//   colour adds the depth at the pixel to red, so a replay's captured D24S8 copy shows in pixels.
 // - STANDIN_TIMER (with STANDIN_FLAT): the PS declares CS's Timer (b2) and the flat colour adds 0.5 x frac(Timer)
 //   to red, so the clock's time shows in pixels (v2 B3).
 // - STANDIN_PROJECTED (with PROJECTED_UV): the PS declares CS's four projected registers and returns only them:
@@ -157,6 +159,10 @@ Texture2D<float4> TexSkinExtraSampler : register(t71);
 Texture2D<float4> TexSkinWetnessSampler : register(t74);
 #endif
 
+#if defined(STANDIN_DEPTH)
+Texture2D<float4> DepthTexture : register(t17);
+#endif
+
 #if defined(STANDIN_PROJECTED) && defined(PROJECTED_UV)
 Texture2D<float4> TexProjDiffuseSampler : register(t3);
 Texture2D<float4> TexProjNormalSampler : register(t8);
@@ -193,6 +199,9 @@ float4 shade(VsOut i)
 #endif
 #if defined(STANDIN_REPLAY)
     col += DirLightColor.rgb;
+#endif
+#if defined(STANDIN_DEPTH)
+    col.r += DepthTexture.Load(int3(i.Position.xy, 0)).x;
 #endif
 #if defined(STANDIN_TIMER)
     col.r += 0.5 * frac(Timer);

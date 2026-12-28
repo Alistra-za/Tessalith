@@ -179,7 +179,7 @@ fn adding_a_texture_set_block_moves_the_sets_own_mapped_values_into_it() {
 #[test]
 fn removing_a_texture_set_block_moves_its_mapped_values_back() {
     let (_d, mut s) = doc(
-        "[[sets]]\nid = \"a/one\"\nroughness_scale = 0.3\nsubsurface_color = [255, 0, 51]\nglint_on = true\nglint.screen_space_scale = 2.0\nhair = true\n",
+        "[[sets]]\nid = \"a/one\"\nroughness_scale = 0.3\nsubsurface_color = [1.0, 0.0, 0.2]\nglint_on = true\nglint.screen_space_scale = 2.0\nhair = true\n",
     );
     let before = s.entries()[0].settings.clone();
     s.add_cs_block("a/one", Kind::Txst);
@@ -188,7 +188,7 @@ fn removing_a_texture_set_block_moves_its_mapped_values_back() {
     let e = &s.entries()[0];
     assert!(e.cs_txst.is_none());
     assert!(!s.text().contains("cs_txst"), "{}", s.text());
-    // The old 0-255 colour comes back in the float form (AG133); everything else is unchanged.
+    // The colour comes back as it was; everything else too.
     let mut back = e.settings.clone();
     assert_eq!(
         back.remove("subsurface_color"),
@@ -206,7 +206,7 @@ fn a_pgpatcher_edit_of_a_mapped_key_lands_in_the_block() {
     s.set_value(
         "landscape/snow",
         "subsurface_color",
-        Some(json!([255, 0, 51])),
+        Some(json!([1, 0, 0.2])),
     );
     s.set_value("landscape/snow", "glint_on", Some(json!(false)));
     s.set_value("landscape/snow", "hair", Some(json!(true)));
@@ -682,7 +682,7 @@ fn a_float_colour_edit_reaches_the_block_unscaled_and_reads_back_as_floats() {
     s.set_value(
         "landscape/snow",
         "subsurface_color",
-        Some(json!([255, 0, 51])),
+        Some(json!([1, 0, 0.2])),
     );
     let t = s.entries()[0].cs_txst.clone().unwrap();
     assert_eq!(t.values["subsurfaceColor"], json!([1.0, 0.0, 0.2]));

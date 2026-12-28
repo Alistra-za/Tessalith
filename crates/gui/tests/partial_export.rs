@@ -685,6 +685,213 @@ fn whole_export_with_also_skips_excluded_sets() {
     assert!(v.join("textures/arm/steel.dds").is_file());
 }
 
+/// Every DDS under the three Also folders of `m`.
+fn also_dds(m: &AppModel) -> Vec<PathBuf> {
+    let mut todo = m.also_folders().to_vec();
+    let mut found = vec![];
+    while let Some(dir) = todo.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                todo.push(p);
+            } else if p.extension().is_some_and(|x| x == "dds") {
+                found.push(p);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Note FW1: a Cancel that lands after the last file, which leaves the run's list of cancelled files empty, still writes
+/// no JSON. The same end as a Cancel between two Also folders (`cancelled_after`).
+#[test]
+fn a_cancel_after_the_last_file_writes_no_json() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = also_project(d.path());
+    whole(&mut m);
+    let all = also_dds(&m);
+    let json = m.also_folders()[0].join("PBRNIFPatcher");
+    assert!(json.is_dir(), "premise: {}", notes(&m));
+    std::fs::remove_dir_all(d.path().join("out")).unwrap();
+    export_through(&mut m);
+    // No poll until the Cancel, so the run's end is still unread when the token is cancelled.
+    let end = std::time::Instant::now() + Duration::from_secs(120);
+    while also_dds(&m) != all {
+        assert!(std::time::Instant::now() < end, "the files never came");
+        std::thread::yield_now();
+    }
+    m.export.running.as_ref().expect("not polled").cancel();
+    idle_long(&mut m);
+    assert!(!json.exists(), "{}", notes(&m));
+    assert!(
+        notes(&m).contains("PGPatcher JSON not written: the export was cancelled"),
+        "{}",
+        notes(&m)
+    );
+}
+
+/// Note FW1: a Cancel between two Also folders writes no JSON, though no file of the run is cancelled.
+#[test]
+fn a_cancel_between_two_also_folders_writes_no_json() {
+    use sdc_gui::worker::CANCEL_BETWEEN_FOLDERS;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = also_project(d.path());
+    CANCEL_BETWEEN_FOLDERS.set(true);
+    export_through(&mut m);
+    idle_long(&mut m);
+    CANCEL_BETWEEN_FOLDERS.set(false);
+    assert!(
+        !m.also_folders()[1].join("textures").exists(),
+        "premise: cancelled before Vanilla"
+    );
+    let json = m.also_folders()[0].join("PBRNIFPatcher");
+    assert!(!json.exists(), "{}", notes(&m));
+    assert!(
+        notes(&m).contains("PGPatcher JSON not written: the export was cancelled"),
+        "{}",
+        notes(&m)
+    );
+}
+
+/// The JSON files are read again only for the walk of an Also export.
+#[test]
+fn only_an_also_export_reads_its_json_again() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = also_project(d.path());
+    let steel = id_ending(&m, "arm/steel");
+    m.set_cs_value(&steel, Kind::Txst, "specularLevel", Some(json!(0.03)));
+    m.set_cs_edids(&steel, Kind::Txst, &["ArmorSteel".to_string()]);
+    idle_long(&mut m);
+    let before = hot_calls(Hot::WalkListReads);
+    whole(&mut m);
+    assert!(
+        hot_calls(Hot::WalkListReads) > before,
+        "control: {}",
+        notes(&m)
+    );
+    m.set_also_tick(AlsoTarget::Vanilla, false);
+    idle_long(&mut m);
+    let before = hot_calls(Hot::WalkListReads);
+    whole(&mut m);
+    assert!(notes(&m).contains("CS PBR JSON written"), "{}", notes(&m));
+    assert_eq!(hot_calls(Hot::WalkListReads), before);
+}
+
+/// Note HF9: a project opened below `textures`: `armor/iron/x` is in the run while `iron/x` is left out, and its row in
+/// Files stays. Only an Also folder's name is cut from the front of a job key.
+#[test]
+fn a_set_named_like_an_excluded_one_keeps_its_row() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for dir in ["armor/iron", "iron"] {
+        colour(&root.join(dir).join("x.png"), 90);
+        flat(&root.join(dir).join("x_n.png"));
+    }
+    let mut m = opened_as_the_app(root, d.path().join("export"));
+    idle_long(&mut m);
+    group(&mut m, "Out", &["iron/x"]);
+    m.set_group_excluded("Out", true).unwrap();
+    // Twice: a file that is up to date gets its path from its discovery alone.
+    whole(&mut m);
+    whole(&mut m);
+    let rows: Vec<_> = m.export.rows.iter().map(|r| r.job_key.as_str()).collect();
+    let of = |set: &str| rows.iter().filter(|r| r.starts_with(set)).count();
+    assert_eq!(
+        (of("armor/iron/x"), of("iron/x")),
+        (2, 0),
+        "{rows:?} {}",
+        notes(&m)
+    );
+    let paths = m.export.outputs.keys();
+    assert_eq!(
+        paths.filter(|k| k.starts_with("armor/iron/x")).count(),
+        2,
+        "{:?}",
+        m.export.outputs
+    );
+}
+
+/// Note HF9: an Also folder's name cuts no primary key, so a folder of the project may share it.
+#[test]
+fn an_also_folder_named_like_a_project_folder_keeps_the_primary_rows() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for dir in ["armor/iron", "iron"] {
+        colour(&root.join(dir).join("x.png"), 90);
+        flat(&root.join(dir).join("x_n.png"));
+    }
+    let mut m = opened_as_the_app(root, d.path().join("export"));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_settings(|c| c.names.vanilla = Some("armor".into()));
+    idle_long(&mut m);
+    group(&mut m, "Out", &["iron/x"]);
+    m.set_group_excluded("Out", true).unwrap();
+    whole(&mut m);
+    whole(&mut m);
+    for k in ["armor/iron/x.dds", "armor/iron/x_n.dds"] {
+        assert!(
+            m.export.outputs.contains_key(k),
+            "{k}: {:?}",
+            m.export.outputs
+        );
+    }
+}
+
+/// Two phases can give one job key: an Also folder's name in front of its key can spell a primary key.
+#[test]
+fn an_also_folder_named_pbr_leaves_the_primary_rows_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_settings(|c| c.names.vanilla = Some("pbr".into()));
+    idle_long(&mut m);
+    // A file Tessalith did not write refuses Vanilla's steel; its iron is written.
+    let foreign = m.also_folders()[1].join("textures/arm/steel.dds");
+    std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    std::fs::write(&foreign, b"foreign").unwrap();
+    whole(&mut m);
+    let json = m.also_folders()[0].join("PBRNIFPatcher/textures.json");
+    let json = std::fs::read_to_string(json).unwrap_or_default();
+    assert!(
+        json.contains("steel") && json.contains("iron"),
+        "{json} {}",
+        notes(&m)
+    );
+    let rows = |k: &str| m.export.rows.iter().filter(|r| r.job_key == k).count();
+    assert_eq!(rows("pbr/arm/steel.dds"), 2, "{}", notes(&m));
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign");
+}
+
+/// An up-to-date derived output has only its source at discovery; Show in Explorer takes the planned file.
+#[test]
+fn an_up_to_date_also_row_shows_its_output() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = also_project(d.path());
+    whole(&mut m);
+    whole(&mut m);
+    let folder = m.also_folders()[1]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let shown: Vec<_> = (m.export.rows.iter())
+        .filter(|r| r.job_key.starts_with(&format!("{folder}/")))
+        .map(|r| {
+            let p = m.row_reveal_path(r, &mut |p| p.is_file());
+            (r.job_key.clone(), p.map(PathBuf::from))
+        })
+        .collect();
+    assert!(!shown.is_empty(), "{}", notes(&m));
+    assert!(
+        shown.iter().all(|(_, p)| p
+            .as_ref()
+            .is_some_and(|p| p.extension() == Some("dds".as_ref()))),
+        "{shown:?}"
+    );
+}
+
 /// Note HF11: an excluded PBR grass set is in `[export] skip` too, so Review's CM text does not promise its
 /// complex-grass stack.
 #[test]

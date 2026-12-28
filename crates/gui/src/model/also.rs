@@ -569,7 +569,11 @@ pub(super) fn current_files(root: &Path, files: &[(String, String)]) -> Vec<Path
     files
         .iter()
         .map(|(rel, text)| (root.join(rel), text))
-        .filter(|(p, text)| std::fs::read(p).is_ok_and(|b| b == text.as_bytes()))
+        .filter(|(p, text)| {
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::WalkListReads);
+            std::fs::read(p).is_ok_and(|b| b == text.as_bytes())
+        })
         .map(|(p, _)| p)
         .collect()
 }

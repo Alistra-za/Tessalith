@@ -2265,3 +2265,34 @@ fn a_type_that_no_texture_takes_is_off_in_the_list() {
         .accesskit_node()
         .is_disabled());
 }
+
+/// Backlog D34: `12 8` in the mixed **Threshold** box is no number, not 128 for every selected texture.
+#[test]
+fn a_blank_inside_a_mixed_threshold_writes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    for k in [ROCK, LEAF] {
+        m.set_field(k, "alpha.policy", serde_json::json!("cutout"));
+    }
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.set_field(ROCK, "alpha.threshold", serde_json::json!(100));
+    m.set_field(LEAF, "alpha.threshold", serde_json::json!(200));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.click_item(ROCK, false, false);
+    m.click_item(LEAF, true, false);
+    let before = m.bulk_view().rows.clone();
+    let mut h = harness(m);
+    h.run();
+    let at = h.query_all_by_value("— mixed").next().unwrap().rect();
+    h.query_all_by_role(eframe::egui::accesskit::Role::SpinButton)
+        .find(|n| (n.rect().center().y - at.center().y).abs() < 4.0)
+        .expect("the slider's box")
+        .focus();
+    h.run_steps(4);
+    h.event(eframe::egui::Event::Text("12 8".into()));
+    h.run_steps(4);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(h.state_mut().bulk_view().rows, before);
+}

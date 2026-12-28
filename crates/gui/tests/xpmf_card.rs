@@ -637,3 +637,26 @@ fn the_card_header_says_its_state_only_while_closed() {
         assert_eq!(card_header(&h), [word], "closed (on {on})");
     }
 }
+
+/// Backlog D33, D30: the XPMF card's boxes. A visit writes nothing, neither a long value nor one outside the range, and
+/// `inf` and `nan` are no numbers.
+#[test]
+fn an_xpmf_number_box_writes_only_a_typed_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    set_block(
+        &mut m,
+        json!({"shelterFade": 500.0, "specularMult": 0.123456789, "pbr": false}),
+    );
+    let mut h = tall(m);
+    h.run_steps(4);
+    let before = block(h.state());
+    let steps = h.state().history.undo.len();
+    for name in ["Shelter fade", "Specular mult"] {
+        for text in ["", "inf", "nan"] {
+            support::leave_number_box(&mut h, name, text);
+            assert_eq!(block(h.state()), before, "{name} {text:?}");
+            assert_eq!(h.state().history.undo.len(), steps, "{name} {text:?}");
+        }
+    }
+}

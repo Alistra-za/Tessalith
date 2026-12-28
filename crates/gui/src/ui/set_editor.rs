@@ -8,7 +8,7 @@ use super::status::{dot, shared_stroke, Status};
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{
     cached_set_reasons, flagged, hidden_reason_kinds, is_hidden, matches_nothing_row, no_files_yet,
-    scope_key, tile_ready, Problem, ProblemsFilter, Reason, ReasonGo,
+    tile_ready, Problem, Reason, ReasonGo,
 };
 use crate::model::bulk::MenuAction;
 use crate::model::fields::{
@@ -18,6 +18,7 @@ use crate::model::fields::{
 };
 use crate::model::format_rule::Retype;
 use crate::model::items::{self, ItemKind, ItemStatus, TextureItem};
+use crate::model::messages::Severity;
 use crate::model::nav::SlotTarget;
 use crate::model::out_size::{human, SizeEst};
 use crate::model::pack_fills::{
@@ -385,6 +386,46 @@ pub(super) fn target_now(model: &AppModel, id: &str) -> Option<SetTarget> {
     Some(SetTarget::view(v))
 }
 
+/// A set as a **Go to set** was pressed for it.
+#[derive(Clone)]
+pub(super) struct SetRef {
+    id: String,
+    files: Vec<String>,
+}
+
+impl SetRef {
+    pub(super) fn of(v: &SetView) -> Self {
+        Self {
+            id: v.id.clone(),
+            files: v.members.clone(),
+        }
+    }
+
+    pub(super) fn now(&self, model: &AppModel) -> Option<SetTarget> {
+        model.set_again(&self.id, &self.files)
+    }
+}
+
+/// **Go to set** waits a frame for a field to commit, and the set is looked up again then (`set_again`).
+pub(super) fn go_to_set(
+    ctx: &egui::Context,
+    model: &mut AppModel,
+    set: SetRef,
+    slot: Option<SlotTarget>,
+) {
+    super::navigate(ctx, model, move |_, m| {
+        match set.now(m) {
+            Some(target) => m.go_to_target(target, slot),
+            // A toast: the status line is the next plan's.
+            None => {
+                let name = Some(set.id.as_str()).filter(|id| !id.is_empty());
+                let text = format!("{} is gone", name.unwrap_or("Unnamed set"));
+                m.messages.notify(Severity::Info, text);
+            }
+        }
+    });
+}
+
 /// Review E4: what a status line click asks for, applied after drawing.
 fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
     match act {
@@ -409,11 +450,11 @@ fn status_act(ui: &egui::Ui, model: &mut AppModel, v: &SetView, act: Act) {
             super::problems::focus_row(ui.ctx(), super::problems::row_id(&p));
         }
         Act::Problems => {
-            // Show the editor's counted kinds before opening the ordinary JP5 filter.
+            // Show the editor's counted kinds before opening the set's filter.
             for code in hidden_reason_kinds(model, v) {
                 model.set_kind_hidden(code, false);
             }
-            model.open_problems(Some(ProblemsFilter::Set(scope_key(v).to_string())));
+            model.open_set_problems(SetTarget::view(v));
         }
         Act::Mark(key, on, row) => model.mark_intended(key, on, &row),
         // `status_line` makes no other act.
@@ -516,7 +557,7 @@ pub fn draw(
             &sizes,
             rows_w,
         );
-        slot_note(ui, drops, &v.id);
+        slot_note(ui, drops, &v.id, doc_rev(model));
         unslotted(ui, model, (v, &cells), &sizes, rows_w, &mut acts);
         shared_rows(ui, model, v, thumbs, &why, &mut acts);
         ui.add_space(6.0);
@@ -575,11 +616,11 @@ pub fn draw(
             Act::FileDrop(set, slot) => file_drop(model, drops, &set, slot),
             Act::StopSharing(set, item) => {
                 let done = model.stop_sharing(&set, &item);
-                answer(drops, set, done);
+                answer(drops, set, done, doc_rev(model));
             }
             Act::RemoveMember(set, item) => {
                 let done = model.remove_member(&set, &item);
-                answer(drops, set, done);
+                answer(drops, set, done, doc_rev(model));
             }
             a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => status_act(ui, model, v, a),
         }
@@ -884,7 +925,7 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
                 )
                 .clicked()
             {
-                model.open_json_editor();
+                super::navigate(ui.ctx(), model, |_, m| m.open_json_editor());
             }
         }
     });
@@ -896,7 +937,11 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
         row.response.scroll_to_me(Some(egui::Align::TOP));
     }
     if tab != was {
-        ui.data_mut(|d| d.insert_temp(id, tab));
+        // The box being typed in is drawn once more, and commits, before its tab goes.
+        super::navigate(ui.ctx(), model, move |ctx, _| {
+            ctx.data_mut(|d| d.insert_temp(id, tab));
+        });
+        tab = ui.data(|d| d.get_temp::<SetTab>(id)).unwrap_or_default();
     }
     ui.separator();
     if tab == SetTab::AlsoExport {
@@ -940,10 +985,12 @@ fn tabs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f
 fn file_drop(model: &mut AppModel, drops: &mut DropState, set: &str, slot: SlotKind) {
     let Some(f) = drops.file.take() else { return };
     let r = model.drop_file_on_slot(set, slot, &f.paths);
+    let rev = doc_rev(model);
     let line = |text: String, error: bool| SlotNote {
         set: set.to_string(),
         text,
         error,
+        rev,
     };
     drops.slot_note = match r.outcome {
         crate::model::sets::DropOutcome::Refused(why) => Some(line(why, true)),
@@ -965,7 +1012,7 @@ fn file_drop(model: &mut AppModel, drops: &mut DropState, set: &str, slot: SlotK
 }
 
 /// The line under the slot cards after a ✕: why it was refused, or none once it went through.
-fn answer(drops: &mut DropState, set: String, done: Result<(), String>) {
+fn answer(drops: &mut DropState, set: String, done: Result<(), String>, rev: u64) {
     match done {
         Ok(()) => drops.end_note(&set),
         Err(text) => {
@@ -973,14 +1020,24 @@ fn answer(drops: &mut DropState, set: String, done: Result<(), String>) {
                 set,
                 text,
                 error: true,
+                rev,
             });
         }
     }
 }
 
+fn doc_rev(model: &AppModel) -> u64 {
+    model
+        .sets_doc
+        .as_ref()
+        .map_or(0, crate::sets_doc::SetsDoc::rev)
+}
+
 /// Item 17: the last file drop's error or note, or a refused ✕, under the slot cards of the set it was for.
-fn slot_note(ui: &mut egui::Ui, drops: &DropState, set: &str) {
-    if let Some(n) = drops.slot_note.as_ref().filter(|n| n.set == set) {
+fn slot_note(ui: &mut egui::Ui, drops: &DropState, set: &str, rev: u64) {
+    let note = drops.slot_note.as_ref();
+    // A refusal is about the document it was said over: an unpin or an Undo since may have lifted it.
+    if let Some(n) = note.filter(|n| n.set == set && (!n.error || n.rev == rev)) {
         if n.error {
             ui.colored_label(ui.visuals().error_fg_color, &n.text);
         } else {

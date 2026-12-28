@@ -447,6 +447,7 @@ fn an_old_skin_entry_drops_at_the_next_export_under_the_keep_rules() {
         .iter()
         .flat_map(|(_, deps, _)| deps)
         .map(|dep| Row {
+            also: false,
             job_key: dep.job_key.clone(),
             path: String::new(),
             state: RowState::Done { passed: true },
@@ -528,4 +529,27 @@ fn old_skin_keys_are_dropped_on_edit_and_never_exported() {
         .cloned()
         .unwrap();
     assert_eq!(raw.skin.len(), 2, "one undo step restores the old keys");
+}
+
+/// Backlog D33, D30: the skin card's boxes. A visit writes nothing, neither a long value nor one outside the range, and
+/// `inf` and `nan` are no numbers.
+#[test]
+fn a_skin_number_box_writes_only_a_typed_number() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_opened(d.path());
+    m.set_skin_value(SKIN, "Roughness", Some(json!(99.0)));
+    m.set_skin_value(SKIN, "SecondaryRoughness", Some(json!(0.5)));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let k = set_key(&m);
+    m.select_set(&k);
+    let mut h = harness(m);
+    h.run();
+    let before = (h.state().history.undo.len(), h.state().skin_values(SKIN));
+    for name in ["Roughness", "Secondary roughness"] {
+        for text in ["", "inf", "nan"] {
+            leave_number_box(&mut h, name, text);
+            let now = (h.state().history.undo.len(), h.state().skin_values(SKIN));
+            assert_eq!(now, before, "{name} {text:?}");
+        }
+    }
 }
