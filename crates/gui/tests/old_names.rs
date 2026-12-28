@@ -742,13 +742,18 @@ const OLD: &str = "textures/old/a_n.dds: now textures/g/a_n.dds";
 /// Sets `a` and `u` exported, then `a_n.dds` made as 3.6 left it: at another path, with a record of an older encode. The
 /// next export encodes it at its path again (Note RE copies no such record). The old file is `textures/old/a_n.dds`.
 fn encoded_again(dir: &Path) -> (AppModel, PathBuf) {
+    encoded_again_from(dir, "old")
+}
+
+/// `encoded_again` with the old file in folder `was` of the export's `textures`.
+fn encoded_again_from(dir: &Path, was: &str) -> (AppModel, PathBuf) {
     sources(dir, "a", 40);
     sources(dir, "u", 90);
     let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
     export_and_wait(&mut m);
     let at = folder(&m);
     let root = at.parent().unwrap();
-    let old = root.join("old/a_n.dds");
+    let old = root.join(was).join("a_n.dds");
     std::fs::create_dir_all(old.parent().unwrap()).unwrap();
     std::fs::rename(at.join("a_n.dds"), &old).unwrap();
     let manifest = root.join("_sdc/manifest.jsonl");
@@ -758,7 +763,7 @@ fn encoded_again(dir: &Path) -> (AppModel, PathBuf) {
         .map(|l| {
             let mut r: serde_json::Value = serde_json::from_str(l).unwrap();
             if r["output"] == "g/a_n.dds" {
-                r["output"] = "old/a_n.dds".into();
+                r["output"] = format!("{was}/a_n.dds").into();
                 r["engine_version"] = "3.6.0".into();
                 r["encode_version"] = "3.6.0".into();
             }
@@ -909,5 +914,38 @@ fn files_of_an_old_layout_in_also_folders_are_listed() {
     for f in ["armor PBR", "textures"] {
         let want = format!("{f}/teeth_n.dds: now {f}/textures/armor/teeth_n.dds");
         assert!(shown.contains(&want), "{shown:?}");
+    }
+}
+
+/// A PGPatcher entry names a set's textures by the stem, with `pbr\` left out or put in front. Catches a search for
+/// whole paths alone, and one for any text the stem starts with.
+#[test]
+fn an_old_file_a_stem_names_is_not_listed() {
+    for (was, names, others) in [
+        (
+            "old",
+            [r"old\\a", r"pbr\\Old\\A"],
+            [r"old\\ab", r"old\\a_x"],
+        ),
+        (
+            "pbr/old",
+            [r"old\\a", r"textures\\pbr\\old\\a"],
+            [r"old\\ab", "old"],
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let (m, _) = encoded_again_from(d.path(), was);
+        let mut h = open(m);
+        let listed = rows(&h);
+        assert_eq!(listed.len(), 1, "guard: {listed:?}");
+        let json = d.path().join("export/PBRNIFPatcher/mine.json");
+        std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+        for (stem, used) in (names.map(|n| (n, true)).into_iter()).chain(others.map(|n| (n, false)))
+        {
+            std::fs::write(&json, format!(r#"[{{"texture": "{stem}"}}]"#)).unwrap();
+            look_again(&mut h);
+            let now = if used { vec![] } else { listed.clone() };
+            assert_eq!(rows(&h), now, "{was}: {stem}");
+        }
     }
 }

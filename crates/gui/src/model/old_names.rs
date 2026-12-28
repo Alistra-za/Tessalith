@@ -180,8 +180,17 @@ fn game_tail(path: &str) -> String {
     path[at..].to_string()
 }
 
-// shortcut: meshes, plugins, the project folder and `\u` escapes are not read, and a PGPatcher `texture` stem names no
-// file here; ask for those if a file in use is ever listed.
+// shortcut: meshes, plugins, the project folder and `\u` escapes are not read; ask for those if a file in use is ever
+// listed.
+/// PGPatcher names a set's textures by the stem (`armor\iron`), with `pbr\` left out or put in front: whether one of
+/// `names` is the stem of `tail`, a `game_tail` with a known suffix.
+fn named_by_stem(tail: &str, names: &HashSet<String>) -> bool {
+    let file = tail.rsplit_once('.').map_or(tail, |(file, _)| file);
+    let (stem, suffix) = engine::group::split_suffix(file);
+    let bare = stem.strip_prefix("pbr/").unwrap_or(&stem);
+    suffix.is_some() && (names.contains(bare) || names.contains(&format!("pbr/{bare}")))
+}
+
 /// Every quoted text of the JSON files below `folders`, as `game_tail`. The text is cut at its quotes, not parsed: a
 /// file that isn't valid JSON still names what it names.
 fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) {
@@ -357,7 +366,7 @@ impl Look {
             let mut tails = spelled
                 .chain([old.to_path_buf()])
                 .map(|p| game_tail(&p.to_string_lossy()));
-            if tails.any(|t| named.contains(&t)) {
+            if tails.any(|t| named.contains(&t) || named_by_stem(&t, &named)) {
                 continue;
             }
             let Some(disk) = std::fs::metadata(old).ok().filter(|d| d.is_file()) else {
