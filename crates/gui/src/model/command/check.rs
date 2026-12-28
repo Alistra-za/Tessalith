@@ -362,7 +362,15 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     out.extend(records(m, seen));
     let slots = lost_slots(seen);
     out.extend(slot_clashes(m, &slots));
-    out.extend(shared_paths(m, seen, &slots));
+    let shared = shared_paths(m, seen, &slots);
+    // `export_blocks` says a borrowed copy's clash too, for the window; a path listed here is said once.
+    out.retain(|i| {
+        let mut paths = shared
+            .iter()
+            .filter_map(|s| s.text.split_once(" is one path for "));
+        !paths.any(|(path, _)| i.text.contains(&format!(" writes {path}, so ")))
+    });
+    out.extend(shared);
     out.extend(cs_pbr_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
