@@ -442,11 +442,13 @@ pub enum Hot {
     SlotFileStats,
     /// `SetView::tails`, which can walk every member.
     TailWalks,
+    /// The JSON files read again for an Also export's walk.
+    WalkListReads,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 25] = const { [const { std::cell::Cell::new(0) }; 25] };
+    static HOT: [std::cell::Cell<u64>; 26] = const { [const { std::cell::Cell::new(0) }; 26] };
 }
 
 #[cfg(feature = "test-hooks")]

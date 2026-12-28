@@ -441,8 +441,11 @@ impl AppModel {
         // sidecar is asked whether it holds them (one read under its lock); a record only the document holds is written
         // there. FS-C61: only a publish step's outcome counts, never a file that holds its text but was skipped.
         let touched = super::history::recorded_keys(&shas, &done);
-        self.also_json
-            .extend(if P::AFTER_ANY_END { done } else { p.current() });
+        // Only an Also export walks the list, and `current` reads every file again.
+        if self.also_reply.is_some() {
+            self.also_json
+                .extend(if P::AFTER_ANY_END { done } else { p.current() });
+        }
         let changed = shas != recorded;
         if !changed && touched.is_empty() {
             return;
