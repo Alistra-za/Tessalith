@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
+- **Subsurface** is now a tick under **Features**, like the other features. Its group shows only while it is on (or still holds a colour or opacity), with **Type**: Standard or Foliage.
 
 ## 3.7.0
 
