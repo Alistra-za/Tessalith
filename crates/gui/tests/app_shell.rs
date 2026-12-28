@@ -4485,17 +4485,41 @@ fn deferred_close(
     wrong
 }
 
-/// L207: NIF writes still owed (a Review approve with no project queues them for the next frame) hold a close until a
-/// drawn frame has done them, minimized too.
+/// L207: NIF writes still owed (a Review approve or an Overwrite with no project queues them for the next frame) hold
+/// a close until a drawn frame has done them, minimized too.
 #[test]
 fn a_close_waits_for_owed_nif_writes() {
     app_data();
-    let mut h = app_harness::plain_harness(model());
-    app_harness::settle(&mut h, 3);
-    h.state_mut().model.owe_nif_writes();
-    let cmds = close_pass(&mut h, true);
-    let wrong = deferred_close(&mut h, &cmds, true, 1, "owed writes");
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    for overwrite in [false, true] {
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 3);
+        let m = &mut h.state_mut().model;
+        match overwrite {
+            true => m.owe_nif_overwrite(),
+            false => m.owe_nif_writes(),
+        }
+        let cmds = close_pass(&mut h, true);
+        assert_eq!(cancels(&cmds), 1, "{overwrite}: {cmds:?}");
+        assert!(
+            cmds.contains(&ViewportCommand::Minimized(false)),
+            "{overwrite}: {cmds:?}"
+        );
+        assert!(!cmds.iter().any(is_close), "{overwrite}: {cmds:?}");
+        assert!(h.state().model.owes_nif_writes(), "{overwrite}: premise");
+        let mut closes = 0;
+        for _ in 0..3 {
+            h.run_steps(1);
+            let sent = viewport_commands(&h).iter().filter(|c| is_close(c)).count();
+            if sent > 0 {
+                assert!(
+                    !h.state().model.owes_nif_writes(),
+                    "{overwrite}: closed before the write"
+                );
+            }
+            closes += sent;
+        }
+        assert_eq!(closes, 1, "{overwrite}");
+    }
 }
 
 /// Rulings C9, C11: an extract or a Create whose result is already queued when the close comes has ended for that
@@ -5895,6 +5919,69 @@ fn a_stopping_pack_shows_over_a_recovery_report() {
     assert!(h.state().model.pack.stopping(), "premise");
     assert!(archives_on(&h), "premise: the report's view");
     assert!(h.query_by_label(TITLE).is_some(), "Pack's progress shows");
+    drop(pack);
+}
+
+/// Note IQ5: a Pack stopping after a plain Cancel waits under a recovery report like the draft, so the report is not
+/// counted as seen while the Pack window covers it.
+#[test]
+fn a_cancelled_pack_does_not_cover_an_unseen_recovery_report() {
+    use sdc_gui::model::archives::{CreateFailure, Job};
+    use sdc_gui::model::PackState;
+    use sdc_gui::ui::pack_dialog::TITLE;
+    app_data();
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("Mod");
+    for i in 0..3u8 {
+        let p = input.join(format!(r"textures\l\{i}.dds"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![i; 10_000]).unwrap();
+    }
+    let settings = sdc_gui::settings::GuiSettings {
+        export_folder: Some(input),
+        ..Default::default()
+    };
+    let mut h = app_harness::plain_harness(AppModel::new(settings, None, support::session()));
+    let create = held_moved_create(&mut h, d.path());
+    let (pack, hold) = std::sync::mpsc::channel::<()>();
+    {
+        let m = &mut h.state_mut().model;
+        m.open_pack_dialog();
+        m.pack.draft.dest = d.path().join("packed");
+        m.pack.draft.name = "X".into();
+        m.pack.hold_after_first_file = Some(hold);
+        m.start_pack();
+    }
+    step_until(
+        &mut h,
+        "the first packed file",
+        |a| matches!(a.model.pack_state(), PackState::Running { progress, .. } if progress.files_done == 1),
+    );
+    h.state_mut().model.cancel_pack();
+    create.send(()).unwrap();
+    step_until(&mut h, "the recovery result", |a| {
+        matches!(
+            a.archives.job,
+            Job::Created {
+                result: Err(CreateFailure::Moved(_)),
+                ..
+            }
+        )
+    });
+    h.run_steps(2);
+    assert!(h.state().model.pack.stopping(), "premise");
+    assert!(archives_on(&h), "premise: the report's view");
+    assert!(
+        h.query_by_label(TITLE).is_none(),
+        "Pack does not cover the report"
+    );
+    let cmds = close_pass(&mut h, false);
+    assert_eq!(cancels(&cmds), 1, "Pack still ends: {cmds:?}");
+    h.run_steps(2);
+    assert!(
+        h.query_by_label(TITLE).is_some(),
+        "a Pack stopping for the close shows its progress"
+    );
     drop(pack);
 }
 
