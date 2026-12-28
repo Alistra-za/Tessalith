@@ -78,7 +78,7 @@ pub mod xpmf_json;
 use crate::project::{ProjectDoc, SaveError};
 use crate::settings::GuiSettings;
 use crate::worker::{
-    spawn_dds_thumbs, spawn_export, spawn_guarded, spawn_partial, spawn_plan, MeshEvidence,
+    spawn_dds_thumbs, spawn_export, spawn_or_send, spawn_partial, spawn_plan, MeshEvidence,
     PartialEdit, PlanFailure, WorkerMsg,
 };
 use engine::api::{BatchRequest, CancelToken};
@@ -445,11 +445,16 @@ pub enum Hot {
     SlotFileStats,
     /// `SetView::tails`, which can walk every member.
     TailWalks,
+    /// The JSON files read again for an Also export's walk.
+    WalkListReads,
+    /// Not a counter: how many there are. Keep it last.
+    Count,
 }
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 26] = const { [const { std::cell::Cell::new(0) }; 26] };
+    static HOT: [std::cell::Cell<u64>; Hot::Count as usize] =
+        const { [const { std::cell::Cell::new(0) }; Hot::Count as usize] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -463,20 +468,144 @@ pub fn hot_calls(h: Hot) -> u64 {
     HOT.with(|c| c[h as usize].get())
 }
 
-/// What the recovery `rec` of the document `path` holds that `text`, the document as it was read, lacks, and the retired
+/// One project file in [`AppModel::apply_recovery`].
+#[derive(Default)]
+struct Half {
+    path: PathBuf,
+    doc_text: String,
+    read_only: bool,
+    /// The recovery to restore, and its text.
+    found: Option<(String, crate::crash_log::RecoveryFound)>,
+    /// The hashes of recoveries with nothing to restore that the load looked at before the one it chose, of every
+    /// recorded one with nothing to restore, and of those no document takes.
+    held: Vec<String>,
+    nothing: Vec<String>,
+    unrestorable: Vec<String>,
+    missed: Vec<PathBuf>,
+    /// `Discovery::seen`.
+    seen: Vec<crate::crash_log::Seen>,
+    /// The hash of a recovery left out that a later load can still restore.
+    waits: Option<String>,
+}
+
+/// Note SY2: takes out of `halves` each recovery whose partner, the other file's text written with it, is neither
+/// restored beside it nor already in that file. `said` gets a warning for each.
+fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: &mut Vec<String>) {
+    use crate::crash_log::{self, Apart};
+    // Twice: taking one out can part the other from it.
+    for i in [0, 1, 0, 1] {
+        let [a, b] = halves;
+        let (mine, other) = if i == 0 { (a, b) } else { (b, a) };
+        let (Some(mine), Some(other)) = (mine, other) else {
+            return;
+        };
+        let Some((_, rec)) = &mine.found else {
+            continue;
+        };
+        // An empty one: the text was also written alone.
+        let partners = &rec.partners;
+        let Some(partner) = partners
+            .last()
+            .filter(|_| !partners.iter().any(String::is_empty))
+        else {
+            continue;
+        };
+        let beside = other.found.as_ref().map(|(_, r)| r.chosen_sha256());
+        if partners.iter().any(|p| beside == Some(p)) {
+            continue;
+        }
+        if partners.iter().any(|p| other.held.contains(p)) {
+            // An older text isn't put over the newer one the file holds.
+            other.found = None;
+            continue;
+        }
+        let in_file = engine::publish::sha256_hex(other.doc_text.as_bytes());
+        if beside.is_none()
+            && partners
+                .iter()
+                .any(|p| *p == in_file || other.nothing.contains(p))
+        {
+            continue;
+        }
+        let sha = rec.chosen_sha256().to_string();
+        let file = other.seen.iter().find(|s| s.sha256 == *partner);
+        let why = if other.read_only {
+            Apart::ReadOnly
+        } else if !other.missed.is_empty() {
+            Apart::Unread
+        } else if other.unrestorable.contains(partner) {
+            Apart::Unrestorable
+        } else {
+            match file {
+                Some(s) if s.older => Apart::Older,
+                Some(_) => Apart::Newer,
+                None => Apart::Missing,
+            }
+        };
+        said.push(crash_log::apart_note(
+            &mine.path,
+            &rec.chosen,
+            &other.path,
+            file.map(|s| s.path.as_path()),
+            &why,
+        ));
+        if matches!(why, Apart::ReadOnly | Apart::Unread) || !mine.missed.is_empty() {
+            mine.waits = Some(sha);
+        } else {
+            // Note RS3's way: the files are the user's from now on, so no Save removes them.
+            crash_log::release(&mine.path, &sha, notes);
+            if *partner != in_file {
+                crash_log::release(&other.path, partner, notes);
+            }
+        }
+        mine.found = None;
+    }
+}
+
+/// Note SY1: the recoveries of `mine` with nothing to restore that stay all the same, because a partner of theirs in
+/// `other` waits, is about to be restored, or could not be read.
+fn kept_for_a_partner(mine: &Half, other: Option<&Half>) -> Vec<String> {
+    let Some(other) = other else {
+        return vec![];
+    };
+    let chosen = other.found.as_ref().map(|(_, r)| r.chosen_sha256());
+    let live: Vec<_> = other
+        .seen
+        .iter()
+        .filter(|s| {
+            other.read_only
+                || chosen == Some(s.sha256.as_str())
+                || other.waits.as_ref() == Some(&s.sha256)
+        })
+        .collect();
+    let unread = !other.missed.is_empty();
+    mine.seen
+        .iter()
+        .filter(|c| mine.nothing.contains(&c.sha256))
+        .filter(|c| {
+            (unread && c.partners.iter().any(|p| !p.is_empty()))
+                || live
+                    .iter()
+                    .any(|s| c.partners.contains(&s.sha256) || s.partners.contains(&c.sha256))
+        })
+        .map(|c| c.sha256.clone())
+        .collect()
+}
+
+/// What the recovery text `rec` of the document `path` holds that `text`, the document as it was read, lacks, and the retired
 /// keys it held (Note IO1). `sets`: it is the sets document's, which compares by value, without those keys and the
 /// sidecar's hash records (Note PX).
 pub(crate) fn recovery_kind(
     sets: Option<&crate::sets_doc::SetsDoc>,
-    rec: &crate::crash_log::RecoveryFound,
+    rec: &str,
     path: &Path,
     text: &str,
 ) -> (crate::crash_log::Recovery, Vec<&'static str>) {
     use crate::crash_log::Recovery;
-    match sets.and_then(|s| s.recovered_text(text, &rec.text)) {
+    match sets.and_then(|s| s.recovered_text(text, rec)) {
         Some((Some(clean), keys)) => (Recovery::Pending(clean), keys),
         Some((None, keys)) => (Recovery::Empty, keys),
-        None => (rec.kind(path, Some(text)), vec![]),
+        None => (crate::crash_log::kind_of(path, rec, Some(text)), vec![]),
     }
 }
 
@@ -1246,6 +1375,8 @@ pub struct AppModel {
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
     /// and the recoveries it restored, for the toast's Undo.
     crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
+    /// Note SY5: `sdc-project.toml` as read and what it kept right after the restore, when it was restored too.
+    crash_read: Option<(String, crate::sets_doc::Kept)>,
     /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
@@ -1428,6 +1559,7 @@ pub struct AppModel {
     own_cache: std::cell::RefCell<file_tables::OwnCache>,
     /// K3: `review_json` for a view key, and when it was read; cleared with `review`.
     review_json_cache: std::cell::RefCell<Option<review::JsonCache>>,
+    hair_records: std::cell::RefCell<Option<hair_json::RecordsSeen>>,
     /// E7: `review_writes` for its key, and when it was built; the footer draws from the `Arc`.
     review_writes_cache: std::cell::RefCell<Option<review::WritesCache>>,
     currency: review::Currency,
@@ -1945,6 +2077,7 @@ impl AppModel {
             settings_error: None,
             recovery_key: None,
             crash_restore: None,
+            crash_read: None,
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
             drawer_epoch: 0,
@@ -2027,6 +2160,7 @@ impl AppModel {
             retype_cache: Default::default(),
             own_cache: Default::default(),
             review_json_cache: Default::default(),
+            hair_records: Default::default(),
             review_writes_cache: Default::default(),
             currency: Default::default(),
             #[cfg(feature = "test-hooks")]
@@ -2578,7 +2712,7 @@ impl AppModel {
         if d.export_without_review() == on {
             return;
         }
-        let was_dirty = d.is_dirty();
+        let was_dirty = d.defer_record_save();
         d.set_export_without_review(on);
         if was_dirty {
             self.status_line = "Export without review is set; it is saved with your other changes at the next Save."
@@ -2699,7 +2833,11 @@ impl AppModel {
         let Some(db) = self.scan_db.clone().filter(|d| d.is_file()) else {
             return self.votes_landed(generation, Ok(Default::default()));
         };
-        spawn_guarded(self.tx.clone(), "mesh-votes", move |tx| {
+        let refused = move |e| WorkerMsg::MeshVotes {
+            generation,
+            result: Err(e),
+        };
+        spawn_or_send(self.tx.clone(), "mesh-votes", refused, move |tx| {
             let read = || -> Result<MeshEvidence, String> {
                 let (votes, alpha, tree_anim) = meshes::mesh_evidence(&db, &keys)?;
                 Ok(MeshEvidence {
@@ -3720,7 +3858,7 @@ impl AppModel {
                 // holds every phase's refusals.
                 self.export.add_engine_rows(&summary.not_written);
                 self.export.notes.extend(export::kept_note(&summary));
-                completed = summary.cancelled.is_empty();
+                completed = !cancelled;
                 self.export.summary = Some(summary);
             }
             Err(e) => {
@@ -5238,7 +5376,7 @@ impl AppModel {
             }
             self.reset_type_follow();
             self.drop_follow_ups();
-            self.drop_covered_rename();
+            self.drop_covered_forms();
             self.drop_undo_note();
             self.forget_set_moves();
             match &self.project {
@@ -5357,7 +5495,7 @@ impl AppModel {
         self.pending_cm = cm_json::prepare_for(self, true);
         self.pending_xpmf = xpmf_json::prepare_for(self, true);
         self.pending_cs_skin = cs_skin_json::prepare_for(self, true);
-        self.pending_hair = hair_json::prepare(self, true);
+        self.pending_hair = hair_json::prepare_export(self);
         req.folder_guard = command::check::folder_guard(self, || self.files_after_run());
         let mut omissions = json_finish::left_out(self);
         let refused = [
@@ -5411,6 +5549,12 @@ impl AppModel {
             pace: Some(export::Pace::new(Instant::now())),
             validated: req.validate,
             outside_run,
+            also_prefixes: match also {
+                true => (self.also_folders()[1..].iter())
+                    .filter_map(|f| Some(f.file_name()?.to_string_lossy().to_lowercase()))
+                    .collect(),
+                false => vec![],
+            },
             scope: self.export_scope.clone(),
             guard: req.folder_guard.clone(),
             approvals,
@@ -5929,7 +6073,7 @@ impl AppModel {
         // A question still unanswered when the export ends by itself is dropped, not assumed to be a yes: the window
         // stays, and the user sees the report.
         if matches!(self.dialog, Some(Dialog::ExportRunning(_))) {
-            self.dialog = None;
+            self.keep_open();
             // An answer to an earlier question goes too: left armed, it would act on the next export.
             self.after_export = None;
             return false;
@@ -7694,14 +7838,14 @@ impl AppModel {
 
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
-    /// An empty or equal one is discarded by itself (FS-C105); a read-only document is left alone (the banner names its file). The files
+    /// One with the document's text is discarded (FS-C105, Note SY1); a read-only document is left alone (the banner names its file). The files
     /// themselves go only when the user saves or takes the restore back, and only those (Note SH3).
     /// Export mode neither loads nor deletes one: the window still offers it (Note PX).
     pub fn apply_recovery(&mut self) {
         if self.saves_nothing() {
             return;
         }
-        use crate::crash_log::{self, discard_chosen, discover, Recovery};
+        use crate::crash_log::{self, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
         self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
@@ -7725,31 +7869,42 @@ impl AppModel {
                 .as_ref()
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
-        let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
+        let mut halves = docs.map(|doc| {
+            doc.map(|(path, doc_text, read_only)| Half {
+                path,
+                doc_text,
+                read_only,
+                ..Half::default()
+            })
+        });
         let mut unrestored: Vec<String> = vec![];
         // Note IO1: the retired keys taken out of the recovered sets text, for the load's one Messages line.
         let mut recovered_keys: Vec<&'static str> = vec![];
-        for (i, (slot, doc)) in found.iter_mut().zip(docs).enumerate() {
-            let Some((path, doc_text, read_only)) = doc else {
+        let mut notes = vec![];
+        for (i, half) in halves.iter_mut().enumerate() {
+            let Some(half) = half else {
                 continue;
             };
-            if read_only {
-                // Note NP1: nothing is restored here. No warning: the banner names a waiting file. No hold is recorded
+            if half.read_only {
+                // Note NP1: nothing is restored here. What is recorded beside it is still looked up (Note SY2). No warning: the banner names a waiting file. No hold is recorded
                 // here: it must come from the discovery that draws the banner, or a later crash's file at the same
                 // name would not move it (Note NP2).
+                let there = discover(&half.path, None, &[]);
+                (half.seen, half.missed) = (there.seen, there.unread);
                 continue;
             }
+            let path = half.path.clone();
             let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
-            let mut notes = vec![];
-            let mut missed = first.unread;
+            half.missed = first.unread;
+            half.seen = first.seen;
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
             // runs again so the next older one is offered in this load.
             while let Some(mut rec) = next.take() {
                 let sets = self.sets_doc.as_ref().filter(|_| i == 1);
-                let (kind, keys) = recovery_kind(sets, &rec, &path, &doc_text);
+                let (kind, keys) = recovery_kind(sets, &rec.text, &path, &half.doc_text);
                 if kind != Recovery::Empty {
                     // Not added to those of a newer one that was refused.
                     recovered_keys = keys;
@@ -7765,19 +7920,16 @@ impl AppModel {
                         let Some(why) = refused else {
                             // The toast's Undo discards these: the text the user is shown, not the other candidates.
                             rec.candidates.retain(|(p, _)| *p == rec.chosen);
-                            let shown = (rec.chosen.clone(), rec.chosen_sha256().to_string());
-                            self.offered_recovery.insert(shown);
-                            *slot = Some((t, rec));
+                            half.found = Some((t, rec));
                             break;
                         };
                         unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
+                        half.unrestorable.push(rec.chosen_sha256().to_string());
                         crash_log::release(&path, rec.chosen_sha256(), &mut notes);
                     }
                     Recovery::Empty => {
-                        // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
-                        for note in discard_chosen(&rec) {
-                            self.messages.log(messages::Severity::Warning, note);
-                        }
+                        // Removed only by `set_aside`, once the pairs are judged (Note SY1).
+                        half.held.push(rec.chosen_sha256().to_string());
                     }
                     Recovery::None => break,
                 }
@@ -7785,38 +7937,85 @@ impl AppModel {
                 // it again exempts nothing more (Note NP2).
                 examined.push(rec.chosen);
                 let again = discover(&path, held.as_deref(), &examined);
-                missed.extend(again.unread);
+                half.missed.extend(again.unread);
                 next = again.found;
             }
-            // Note SH3: after the loop, which restores at most one.
-            let offered = slot
+        }
+        // Note SY1: the recoveries with nothing to restore, however old, count as what the file holds.
+        for (i, half) in halves.iter_mut().enumerate() {
+            let Some(half) = half.as_mut().filter(|h| !h.read_only) else {
+                continue;
+            };
+            let sets = self.sets_doc.as_ref().filter(|_| i == 1);
+            let nothing = |s: &&crash_log::Seen| {
+                std::fs::read_to_string(&s.path).is_ok_and(|t| {
+                    engine::publish::sha256_hex(t.as_bytes()) == s.sha256
+                        && recovery_kind(sets, &t, &half.path, &half.doc_text).0 == Recovery::Empty
+                })
+            };
+            half.nothing = half
+                .seen
+                .iter()
+                .filter(nothing)
+                .map(|s| s.sha256.clone())
+                .collect();
+        }
+        refuse_parted(&mut halves, &mut unrestored, &mut notes);
+        let kept = [0, 1].map(|i| {
+            halves[i]
                 .as_ref()
-                .map(|(_, r)| (r.chosen.as_path(), r.chosen_sha256()));
+                .map(|h| kept_for_a_partner(h, halves[1 - i].as_ref()))
+                .unwrap_or_default()
+        });
+        let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
+        for (i, ((slot, half), mut waits)) in found.iter_mut().zip(halves).zip(kept).enumerate() {
+            let Some(half) = half.filter(|h| !h.read_only) else {
+                continue;
+            };
+            let path = half.path;
+            let chosen = half
+                .found
+                .as_ref()
+                .map(|(_, r)| (r.chosen.clone(), r.chosen_sha256().to_string()));
+            self.offered_recovery.extend(chosen.clone());
+            // Note SH3: after the loop, which restores at most one.
+            let offered = chosen.as_ref().map(|(p, s)| (p.as_path(), s.as_str()));
+            waits.extend(half.waits.clone());
+            let sets = self.sets_doc.as_ref().filter(|_| i == 1);
+            let nothing =
+                |t: &str| recovery_kind(sets, t, &path, &half.doc_text).0 == Recovery::Empty;
             let doc = path.file_name().unwrap_or_default().to_string_lossy();
-            for kept in crash_log::set_aside(&path, offered, &mut notes) {
+            let seen = &half.seen;
+            for kept in crash_log::set_aside(&path, offered, &waits, seen, &nothing, &mut notes) {
                 unrestored.push(crash_log::set_aside_note(&doc, &kept));
-            }
-            for note in notes {
-                self.messages.log(messages::Severity::Warning, note);
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // it is kept and Messages names it.
-            let read_all = missed.is_empty();
-            for p in missed {
-                unread.entry(p).or_insert_with(|| path.clone());
+            let read_all = half.missed.is_empty();
+            for p in half.missed {
+                // Not one a second look read and restored after all.
+                if chosen.as_ref().is_none_or(|(c, _)| *c != p) {
+                    unread.entry(p).or_insert_with(|| path.clone());
+                }
             }
-            if read_all {
+            // A recovery that waits for its partner keeps the hold that lets it past the age test.
+            if read_all && half.waits.is_none() {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
                 // not offer it.
                 self.held_recovery.remove(&path);
             }
+            *slot = half.found;
         }
-        for (p, doc) in unread {
-            self.messages.notify(
-                messages::Severity::Warning,
-                crate::crash_log::unread_note(&doc, &p),
-            );
+        for note in notes {
+            self.messages.log(messages::Severity::Warning, note);
+        }
+        for (note, short) in crash_log::unread_notes(&unread) {
+            let warning = messages::Severity::Warning;
+            match short {
+                Some(short) => self.messages.notify_summed(warning, note, short),
+                None => self.messages.notify(warning, note),
+            }
         }
         for note in unrestored {
             self.messages.notify(messages::Severity::Warning, note);
@@ -7830,6 +8029,7 @@ impl AppModel {
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
+        let mut read = None;
         // Not `edit_docs`: the text comes back whole, so no face of a cube is copied to the others.
         self.record_doc_edit(LABEL, None, false, |p, s| {
             if let Some((t, rec)) = project {
@@ -7842,12 +8042,14 @@ impl AppModel {
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
+                    read = Some((old, s.kept()));
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
             }
         });
         self.automatic_step = None;
+        self.crash_read = read;
         if self.history.undo.len() > before {
             self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
             self.messages.notify_with(
@@ -7884,7 +8086,16 @@ impl AppModel {
             return;
         }
         self.crash_restore = None;
+        let now = self.sets_doc.as_ref().map(crate::sets_doc::SetsDoc::kept);
         self.undo();
+        // Note SY5: the ordinary Undo keeps preferences; taking a restore back gives the file's own.
+        if let (Some((read, restored)), Some(now)) = (self.crash_read.take(), now) {
+            if let Some(s) = self.sets_doc.as_mut() {
+                s.take_back_restore(&read, &restored, &now);
+            }
+            self.refresh_target_mod();
+            self.replan();
+        }
         for mut rec in files {
             // The toast still stands after a Save, which may have ended the right (Note SH3).
             rec.candidates.retain(|c| self.offered_recovery.contains(c));
@@ -9016,9 +9227,12 @@ impl AppModel {
     pub(crate) fn window_kept(&mut self) {
         if self.dialog.is_none() {
             // No question is left that could give the form back, and only a failed Save left without answering it.
-            let form = self.displaced.take();
-            if std::mem::take(&mut self.save_failed_at_close) {
-                self.dialog = form;
+            // While a close the user approved waits for the export, its later questions can still keep the window.
+            if self.after_export != Some(AfterExport::Close) && !self.close_ready {
+                let form = self.displaced.take();
+                if std::mem::take(&mut self.save_failed_at_close) {
+                    self.dialog = form;
+                }
             }
             if std::mem::take(&mut self.plan_if_kept) {
                 self.replan();
@@ -9026,10 +9240,20 @@ impl AppModel {
         }
     }
 
-    /// A rename is about the documents being dropped.
-    fn drop_covered_rename(&mut self) {
-        if matches!(self.displaced, Some(Dialog::Rename(_))) {
+    /// A rename or a copy checklist is about the documents being dropped.
+    fn drop_covered_forms(&mut self) {
+        if self.covered_form_of_documents().is_some() {
             self.displaced = None;
+        }
+    }
+
+    /// The name of the covered form that goes when the documents are read again, for the close question to say.
+    pub(crate) fn covered_form_of_documents(&self) -> Option<&'static str> {
+        match self.displaced {
+            Some(Dialog::Rename(_)) => Some("Rename"),
+            Some(Dialog::CopySettings { .. }) => Some("Copy settings"),
+            Some(Dialog::CopySetJson { .. }) => Some("JSON settings"),
+            _ => None,
         }
     }
 
@@ -9047,7 +9271,7 @@ impl AppModel {
     fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
-        self.drop_covered_rename();
+        self.drop_covered_forms();
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
         // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
@@ -9388,7 +9612,7 @@ impl AppModel {
                     p.reload();
                     let path = p.path().to_path_buf();
                     self.end_recovery_rights(&path);
-                    self.drop_covered_rename();
+                    self.drop_covered_forms();
                     self.export.approvals.clear();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
@@ -9423,7 +9647,7 @@ impl AppModel {
                     s.reload();
                     let path = s.path().to_path_buf();
                     self.end_recovery_rights(&path);
-                    self.drop_covered_rename();
+                    self.drop_covered_forms();
                     self.export.approvals.clear();
                     self.drop_waiting_export();
                     self.reset_cleanup();
@@ -9565,9 +9789,18 @@ impl AppModel {
         held
     }
 
-    /// Raises a close question; a Rename or Pack form it covers waits for [`Self::keep_open`].
+    /// Raises a close question; a form with typed or ticked input that it covers waits for [`Self::keep_open`].
     pub(crate) fn ask_close(&mut self, question: Dialog) {
-        if matches!(self.dialog, Some(Dialog::Rename(_) | Dialog::Pack)) {
+        if matches!(
+            self.dialog,
+            Some(
+                Dialog::Rename(_)
+                    | Dialog::Pack
+                    | Dialog::CopySettings { .. }
+                    | Dialog::CopySetJson { .. }
+                    | Dialog::MakeMarker
+            )
+        ) {
             self.displaced = self.dialog.take();
         }
         self.dialog = Some(question);
@@ -10190,6 +10423,64 @@ mod tests {
             what,
             message: "boom".into(),
         }
+    }
+
+    /// A job whose thread can't start ends its own wait, and the next plan and Export run.
+    #[test]
+    fn a_plan_whose_thread_cannot_start_ends_its_wait() {
+        thread_cannot_start("plan");
+    }
+
+    #[test]
+    fn a_mesh_read_whose_thread_cannot_start_ends_its_wait() {
+        thread_cannot_start("mesh-votes");
+    }
+
+    #[test]
+    fn a_review_whose_thread_cannot_start_ends_its_wait() {
+        thread_cannot_start("currency");
+    }
+
+    fn thread_cannot_start(what: &'static str) {
+        let wait = Duration::from_secs(60);
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures/landscape");
+        std::fs::create_dir_all(&root).unwrap();
+        image::RgbImage::from_pixel(16, 16, image::Rgb([90, 90, 90]))
+            .save(root.join("rock01.png"))
+            .unwrap();
+        // Any file: the evidence is then read on a thread.
+        let db = d.path().join("scan.db");
+        std::fs::write(&db, "not a database").unwrap();
+        let settings = GuiSettings {
+            export_folder: Some(d.path().join("export")),
+            ..GuiSettings::default()
+        };
+        let session = Arc::new(Session::new().expect("an encoder session"));
+        let mut m = AppModel::new(settings, None, session);
+        m.scan_db = Some(db);
+        crate::worker::NO_THREAD.set(Some(what));
+        m.open_folder(root);
+        assert!(m.wait_idle(wait), "{what}: the plan");
+        if what == "currency" {
+            m.open_review();
+            assert!(m.wait_idle(wait), "{what}: Review");
+            m.close_review();
+        }
+        crate::worker::NO_THREAD.set(None);
+        // The failed plan's error is closed, as a user would.
+        m.dialog = None;
+        m.replan();
+        assert!(m.wait_idle(wait), "{what}: the next plan");
+        m.set_export_folder(d.path().join("export"));
+        assert!(m.wait_idle(wait), "{what}: the export folder");
+        m.export_clicked();
+        if m.review.is_some() {
+            m.export_from_review();
+        }
+        assert!(m.wait_idle(wait), "{what}: Export");
+        assert!(m.export_finished(), "{what}");
+        assert!(!m.export.rows.is_empty(), "{what}");
     }
 
     /// Audit GM-10: mesh evidence that differs on every read never settles; `auto_replans` stops the re-plans

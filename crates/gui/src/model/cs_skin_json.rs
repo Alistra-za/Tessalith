@@ -309,8 +309,11 @@ pub fn skin_json_plan(m: &AppModel) -> (Vec<PlannedFile>, Vec<SkippedSet>) {
 
 /// A value the card's range or type refuses (a hand-edited `sdc-project.toml`): CS would ignore the whole file.
 fn refused_value(k: &str, v: &Json) -> Option<String> {
-    skin_value_problem(k, v).map(|why| format!("{k} = {v} is outside what CS accepts ({why})"))
+    skin_value_problem(k, v).map(|why| format!("{k} = {v} {OUTSIDE_CS} ({why})"))
 }
+
+/// What tells this refusal apart from the other CS skin ones (`command::refusals`).
+pub(super) const OUTSIDE_CS: &str = "is outside what CS accepts";
 
 /// The sets with a planned file that are outside the run.
 pub(super) fn left_out(m: &AppModel) -> Vec<String> {

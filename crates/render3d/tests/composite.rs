@@ -263,7 +263,7 @@ fn bundled_composite_reflects() {
     assert_eq!(r.threads, [8, 8, 1]);
 }
 
-/// D5 step 0: the bundled composite with the A_DC defines reflects exactly what A1_frame8953's composite.json binds
+/// D5 step 0: the bundled composite with the ALL defines reflects exactly what A1_frame38037's composite.json binds
 /// (t0, t2, t4 depth, t5, t7 cube; t6 EnvTexture is stripped) and one sampler, s0 LinearSampler.
 #[test]
 fn bundled_dc_composite_reflects() {
@@ -295,7 +295,7 @@ fn bundled_dc_composite_reflects() {
     assert_eq!(r.samplers, [("LinearSampler".to_string(), 0)]);
     assert!(c.needs_env());
     if let Ok(root) = std::env::var("SDC_GOLDEN") {
-        let p = std::path::Path::new(&root).join("A1_frame8953/composite/composite.json");
+        let p = std::path::Path::new(&root).join("A1_frame38037/composite/composite.json");
         let j: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
         let bound: Vec<(String, u32)> = j["srvs"]
@@ -310,7 +310,7 @@ fn bundled_dc_composite_reflects() {
             })
             .collect();
         let refl: Vec<(String, u32)> = r.srvs.iter().map(|s| (s.0.clone(), s.1)).collect();
-        assert_eq!(refl, bound, "A1_frame8953 composite.json");
+        assert_eq!(refl, bound, "A1_frame38037 composite.json");
     }
 }
 

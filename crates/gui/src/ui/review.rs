@@ -282,6 +282,9 @@ pub(super) fn plural(n: usize) -> &'static str {
     }
 }
 
+/// Note SX1: whether a hair JSON is written at all is not known before the run.
+const DECIDES: &str = "The export decides after checking the files.";
+
 /// R6: one line per JSON file under What will be written.
 /// Note FI5: with `unchosen` (the export folder's fallback name) the path is shown under `‹export folder›`.
 fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
@@ -290,12 +293,17 @@ fn json_line_text(l: &JsonLine, unchosen: Option<&Path>) -> String {
         None => l.path.display().to_string(),
     };
     if l.approved {
-        return format!("{path}: edited outside Tessalith; will be overwritten, as you chose");
+        return match l.kind {
+            JsonKind::Hair => format!(
+                "{path}: edited outside Tessalith; may be overwritten, as you chose. {DECIDES}"
+            ),
+            _ => format!("{path}: edited outside Tessalith; will be overwritten, as you chose"),
+        };
     }
     match (l.state, l.kind) {
         // Note PP: what the file says is decided by the normal on disk after the export.
         (DiskState::New, JsonKind::Hair) => {
-            format!("{path}: will be written to match the exported normal")
+            format!("{path}: may be written to match the exported normal. {DECIDES}")
         }
         (DiskState::Ours, JsonKind::Hair) => {
             format!("{path}: written by Tessalith; replaced only if it no longer matches the exported normal")
@@ -436,7 +444,7 @@ fn a_hair_json_line_says_it_follows_the_exported_normal() {
         (
             DiskState::New,
             false,
-            "x_n.json: will be written to match the exported normal",
+            "x_n.json: may be written to match the exported normal. The export decides after checking the files.",
         ),
         (
             DiskState::Ours,
@@ -451,7 +459,7 @@ fn a_hair_json_line_says_it_follows_the_exported_normal() {
         (
             DiskState::Edited,
             true,
-            "x_n.json: edited outside Tessalith; will be overwritten, as you chose",
+            "x_n.json: edited outside Tessalith; may be overwritten, as you chose. The export decides after checking the files.",
         ),
     ] {
         assert_eq!(text(state, approved), want);

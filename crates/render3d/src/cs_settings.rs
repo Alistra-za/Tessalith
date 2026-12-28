@@ -287,7 +287,8 @@ pub fn feature_data(
     let ll_on = linear_lighting_on(s, features_on);
     if fields.contains(NEW_LL) {
         // New LL: the CPU uploads π × pointLightMult and the shader no longer multiplies (dev LinearLighting.cpp:
-        // 228-229; capture 11178: setting 1 → π). Directional stays raw: the capture shows 1.0.
+        // 228-229; capture 11178: setting 1 → π). Directional stays 1.0, CS's value when Physical Sky drives the sun
+        // (Note OM3): do not change it to π.
         let point = f64::from(std::f32::consts::PI) * ll("pointLightMult").unwrap_or(1.0);
         put(
             &mut out,

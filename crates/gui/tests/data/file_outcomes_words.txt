@@ -13,6 +13,7 @@ note: PGPatcher JSON written: <d>/export/PBRNIFPatcher/textures.json (1 entry)
 Saved
 Export finished: 0 written, 3 up to date, 0 failed, 2 skipped sources
 == PgPatcher kept
+note: <d>/export/PBRNIFPatcher/textures.json kept as edited outside Tessalith (changed since Tessalith wrote it)
 row: Json { kind: PgPatcher } <d>/export/PBRNIFPatcher/textures.json: changed since Tessalith wrote it
 PGPatcher JSON not written: <d>/export/PBRNIFPatcher/textures.json; see Not written in the Files tab
 Export finished: 0 written, 3 up to date, 0 failed, 1 not written, 2 skipped sources

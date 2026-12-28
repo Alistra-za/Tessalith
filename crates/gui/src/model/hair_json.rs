@@ -12,7 +12,7 @@ use engine::api::EngineError;
 use engine::config::{Subtype, Target};
 use engine::manifest::{written_subtype, Manifest, ManifestEntry};
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
-use engine::policy::ResolvedJob;
+use engine::policy::{JobStatus, ResolvedJob};
 use engine::publish::{path_key, sha256_hex};
 use serde_json::json;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,6 +52,9 @@ pub struct HairRow {
     normal: PathBuf,
     /// The key of the texture whose output has `normal`'s name, up to its case.
     writer: Option<String>,
+    /// A recorded JSON with no writer of its exact name: the textures whose output differs from it only in the fold, for
+    /// `as_on_disk` to verify.
+    aliases: Vec<(String, PathBuf)>,
     /// No texture of the project writes `normal` (a recorded JSON of an earlier export).
     gone: bool,
     /// The separate flow's output and its game path, or why it has none.
@@ -75,6 +78,34 @@ impl HairRow {
     }
 }
 
+/// Values by path, looked up through the fold and matched by exact name, else by file: two folders the fold joins (the
+/// Greek sigmas) stay two (FS-C31).
+#[derive(Debug, Clone, PartialEq)]
+struct Alike<T>(HashMap<String, Vec<(PathBuf, T)>>);
+
+impl<T> Default for Alike<T> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<T> Alike<T> {
+    fn push(&mut self, p: &Path, value: T) {
+        let same_fold = self.0.entry(path_key(p)).or_default();
+        same_fold.push((p.to_path_buf(), value));
+    }
+
+    fn get(&self, p: &Path) -> Option<&T> {
+        let same_fold = self.0.get(&path_key(p))?;
+        let exact = same_fold.iter().find(|(o, _)| o == p);
+        let file = || {
+            let same = |(o, _): &&(PathBuf, T)| one_regular_file(o, p).unwrap_or(false);
+            same_fold.iter().find(same)
+        };
+        exact.or_else(file).map(|(_, v)| v)
+    }
+}
+
 fn build_plan(m: &AppModel) -> Vec<HairRow> {
     let Some(doc) = m.sets_doc.as_ref() else {
         return vec![];
@@ -89,27 +120,39 @@ fn build_plan(m: &AppModel) -> Vec<HairRow> {
     if shas.is_empty() {
         return rows;
     }
-    let writers: HashMap<String, (&String, &PathBuf)> = m
-        .items
-        .iter()
-        .filter_map(|i| Some((&i.key, &i.job.as_ref()?.output)))
-        .map(|(k, o)| (path_key(o), (k, o)))
-        .collect();
+    let mut writers: HashMap<String, Vec<(&String, &PathBuf)>> = HashMap::new();
+    for i in &m.items {
+        if let Some(j) = &i.job {
+            let same_fold = writers.entry(path_key(&j.output)).or_default();
+            same_fold.push((&i.key, &j.output));
+        }
+    }
     let under = under_root(&root);
     for json in shas.keys().filter_map(|k| under(k)) {
         // The user can edit the record: a key naming a DDS would have it overwritten with JSON text.
         let names_json = below(&root, &json) && json.extension().is_some_and(|e| e == "json");
-        if !names_json || !seen.insert(path_key(&json)) {
+        if !names_json || !seen.insert(json.clone()) {
             continue;
         }
         let normal = json.with_extension("dds");
-        let writer = writers.get(&path_key(&normal));
+        let same_fold = writers
+            .get(&path_key(&normal))
+            .map_or(&[][..], Vec::as_slice);
+        let writer = same_fold.iter().find(|(_, o)| **o == normal);
+        let aliases = match writer {
+            Some(_) => vec![],
+            None => same_fold
+                .iter()
+                .map(|(k, o)| (k.to_string(), o.to_path_buf()))
+                .collect(),
+        };
         rows.push(HairRow {
             set: None,
             gone: writer.is_none(),
             json,
-            normal: writer.map_or(normal, |(_, o)| o.to_path_buf()),
+            normal,
             writer: writer.map(|(k, _)| k.to_string()),
+            aliases,
             flow: None,
             expected: true,
             refused: false,
@@ -152,7 +195,7 @@ fn set_rows(
     root: &Path,
     shas: &BTreeMap<String, String>,
     rows: &mut Vec<HairRow>,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<PathBuf>,
 ) {
     let job = |k: &str| m.item(k).and_then(|i| i.job.as_ref());
     for v in views(m).iter() {
@@ -172,7 +215,7 @@ fn set_rows(
                 continue;
             }
             let json = j.output.with_extension("json");
-            if !seen.insert(path_key(&json)) {
+            if !seen.insert(json.clone()) {
                 continue;
             }
             let flow = flow.map(|f| (f.output.clone(), flow_path(root, f)));
@@ -185,6 +228,7 @@ fn set_rows(
                 json,
                 normal: j.output.clone(),
                 writer: Some(key.clone()),
+                aliases: vec![],
                 gone: false,
                 flow,
             });
@@ -195,6 +239,13 @@ fn set_rows(
 /// Whether the hash recorded for a JSON is that of `HairState::Packed`'s text.
 fn was_packed(recorded: Option<&str>) -> bool {
     recorded == Some(&sha256_hex(sidecar_text(&HairState::Packed).as_bytes()))
+}
+
+/// Note SX2: whether the JSON at `json` says its normal holds the flow. Read for a note only (PP10).
+fn says_packed(json: &Path) -> bool {
+    let text = std::fs::read(json).ok();
+    let doc = text.and_then(|t| serde_json::from_slice::<serde_json::Value>(&t).ok());
+    doc.is_some_and(|d| d["normal_flow"] == true)
 }
 
 /// Whether `p` is a path under `root` without `..`.
@@ -226,13 +277,15 @@ fn plan(m: &AppModel) -> Arc<Vec<HairRow>> {
 
 /// The set of each JSON that is due but outside the run.
 pub(super) fn left_out(m: &AppModel) -> Vec<Arc<str>> {
-    let outside = |r: &&HairRow| {
+    let outside = |r: &HairRow| {
         let writer = r.writer.as_deref().and_then(|k| m.item(k));
         let normal = |i: &&TextureItem| i.job.as_ref().is_some_and(is_normal);
         let out = writer.filter(normal).is_some_and(|i| !m.item_in_run(i));
         out && (r.expected || r.refused)
     };
-    let mut rows: Vec<HairRow> = plan(m).iter().filter(outside).cloned().collect();
+    let plan = plan(m);
+    let rows = plan.iter().cloned().map(as_on_disk);
+    let mut rows: Vec<HairRow> = rows.filter(outside).collect();
     name_sets(m, &mut rows);
     rows.into_iter().filter_map(|r| r.set).collect()
 }
@@ -250,27 +303,75 @@ pub struct PendingHair {
     /// The folder of the run's manifest: below `root` for a project opened inside `textures`.
     manifest_root: PathBuf,
     rows: Vec<HairRow>,
-    /// `path_key` of the outputs whose JSON stays as it is (`leaves_json`). Only an export has them: the normals it finds
-    /// in the manifest have no texture to ask.
-    left_out: HashSet<String>,
+    /// The outputs whose JSON stays as it is (`leaves_json`). Only an export has them: the normals it finds in the
+    /// manifest have no texture to ask.
+    left_out: Alike<()>,
+    /// The normals a texture of the run writes.
+    owned: Alike<()>,
     /// The run leaves sets out, so a recorded JSON of no texture may belong to one of them.
     partial: bool,
+    /// The JSON files Review lists; an export has none.
+    listed: Vec<PathBuf>,
+    /// The normals the manifest had as packed when the export began (Note SX2).
+    packed_before: Vec<PathBuf>,
+    /// The export has no JSON to write; only the note of SX2 is left to give.
+    note_only: bool,
 }
 
-/// A recorded JSON whose name differs from its writer's output only in the fold takes the writer's spelling, which the
-/// manifest has, when both name one file; otherwise it is another file's, which no texture writes. Asked per export, not
-/// in the cached plan: the disk decides.
+/// A recorded JSON whose name differs from a writer's output only in the fold takes that writer and its spelling, which
+/// the manifest has, when both name one file; otherwise it is another file's, which no texture writes. Asked per export,
+/// not in the cached plan: the disk decides.
 fn as_on_disk(mut r: HairRow) -> HairRow {
-    let named = r.normal.with_extension("json");
-    if named != r.json {
-        if one_regular_file(&r.json, &named).unwrap_or(false) {
-            r.json = named;
-        } else {
-            r.normal = r.json.with_extension("dds");
-            r.gone = true;
-        }
+    // By the DDS too: the JSON may be deleted.
+    let same = |a: &Path, b: &Path| one_regular_file(a, b).unwrap_or(false);
+    let alias = std::mem::take(&mut r.aliases)
+        .into_iter()
+        .find(|(_, o)| same(&r.normal, o) || same(&r.json, &o.with_extension("json")));
+    if let Some((key, output)) = alias {
+        r.json = output.with_extension("json");
+        r.normal = output;
+        r.writer = Some(key);
+        r.gone = false;
     }
     r
+}
+
+/// [`prepare`] for a run that writes: it notes what the manifest says before the run changes it.
+pub(super) fn prepare_export(m: &AppModel) -> Option<PendingHair> {
+    let mut p = prepare(m, true);
+    // Without a row to look at (vanilla), a packed normal of an earlier export still counts.
+    let root = m.output_root();
+    let manifest_root = m.planned_root(&root)?;
+    let before: Vec<PathBuf> = Manifest::at(&manifest_root)
+        .read()
+        .unwrap_or_default()
+        .values()
+        .filter(|e| e.subtype() == Some(Subtype::HairNormalFlow))
+        .map(|e| {
+            manifest_root
+                .join(&e.output)
+                .components()
+                .collect::<PathBuf>()
+        })
+        .filter(|n| below(&root, n))
+        .collect();
+    if p.is_none() && !before.is_empty() {
+        p = m.sets_doc.as_ref().map(|_| PendingHair {
+            root: root.clone(),
+            manifest_root,
+            rows: vec![],
+            left_out: Alike::default(),
+            owned: Alike::default(),
+            partial: !m.reports_orphans(),
+            listed: vec![],
+            packed_before: vec![],
+            note_only: true,
+        });
+    }
+    if let Some(p) = &mut p {
+        p.packed_before = before;
+    }
+    p
 }
 
 /// `None` when the export can neither write nor meet a hair normal's JSON, and for Review (`for_export` false), which asks
@@ -278,20 +379,25 @@ fn as_on_disk(mut r: HairRow) -> HairRow {
 pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     m.sets_doc.as_ref()?;
     let plan = plan(m);
-    // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it.
-    if plan.is_empty() && !(for_export && m.target == Target::Cs) {
+    // On vanilla the run writes no packed normal, so only a recorded JSON (a row) can be wrong after it. On cs the
+    // manifest may name a packed one that no row does.
+    if plan.is_empty() && m.target != Target::Cs {
         return None;
     }
     let all = !m.leaves_sets_out();
     let leaves_json =
         |i: &TextureItem, j: &ResolvedJob| !is_normal(j) || !(all || m.item_in_run(i));
-    let mut left_out = HashSet::new();
+    let mut left_out = Alike::default();
+    let mut owned = Alike::default();
     if for_export {
         #[cfg(feature = "test-hooks")]
         super::count_item_scans(m.items.len());
         let jobs = (m.items.iter()).filter_map(|i| Some((i, i.job.as_ref()?)));
         let kept = jobs.filter(|(i, j)| leaves_json(i, j));
-        left_out.extend(kept.map(|(_, j)| path_key(&j.output)));
+        kept.for_each(|(_, j)| left_out.push(&j.output, ()));
+        let jobs = (m.items.iter()).filter_map(|i| Some((i, i.job.as_ref()?)));
+        let written = jobs.filter(|(i, j)| !leaves_json(i, j));
+        written.for_each(|(_, j)| owned.push(&j.output, ()));
     }
     let root = m.output_root();
     let partial = !m.reports_orphans();
@@ -305,7 +411,10 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         }
         r
     });
+    // A record under another spelling of a set row's file is that row.
+    let mut seen = HashSet::new();
     let mut rows: Vec<HairRow> = rows
+        .filter(|r| seen.insert(r.json.clone()))
         .filter(|r| {
             let writer = r.writer.as_deref().and_then(|k| m.item(k));
             !writer.is_some_and(|i| i.job.as_ref().is_some_and(|j| leaves_json(i, j)))
@@ -314,13 +423,46 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
     if for_export {
         name_sets(m, &mut rows);
     }
-    Some(PendingHair {
+    let mut pending = PendingHair {
         manifest_root: m.planned_root(&root)?,
         rows,
         left_out,
+        owned,
         partial,
+        listed: vec![],
+        packed_before: vec![],
+        note_only: false,
         root,
-    })
+    };
+    if !for_export {
+        let entries = records_seen(m, &pending);
+        pending.list(m, &shas, &entries);
+    }
+    Some(pending)
+}
+
+/// The manifest's path, length and time, and what it held then.
+pub(super) type RecordsSeen = (
+    (PathBuf, Option<(u64, std::time::SystemTime)>),
+    Arc<BTreeMap<String, ManifestEntry>>,
+);
+
+/// The manifest's records, read again only when the file changed: Review asks each second.
+fn records_seen(m: &AppModel, p: &PendingHair) -> Arc<BTreeMap<String, ManifestEntry>> {
+    let path = Manifest::at(&p.manifest_root).path().to_path_buf();
+    let meta = std::fs::metadata(&path).ok();
+    let stamp = (path, meta.and_then(|d| Some((d.len(), d.modified().ok()?))));
+    if let Some((s, entries)) = &*m.hair_records.borrow() {
+        if *s == stamp {
+            return entries.clone();
+        }
+    }
+    let Ok(entries) = p.records() else {
+        return Default::default();
+    };
+    let entries = Arc::new(entries);
+    *m.hair_records.borrow_mut() = Some((stamp, entries.clone()));
+    entries
 }
 
 /// Files to look at, each with its set where that is known.
@@ -329,27 +471,108 @@ pub(super) type Files = Vec<(Option<String>, PathBuf)>;
 impl PendingHair {
     /// The JSON files Review lists, relative to `root`.
     pub(super) fn expected(&self) -> Vec<String> {
-        let rows = self.rows.iter().filter(|r| r.expected);
-        rows.filter_map(|r| data_rel(&self.root, &r.json)).collect()
+        let listed = self.listed.iter();
+        listed.filter_map(|p| data_rel(&self.root, p)).collect()
     }
 
-    /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review lists,
-    /// and that of each normal on disk with a packed flow, one only the manifest names included. A normal that can't be
-    /// read counts, since the run can still read it. `None` when `stopped` says so, which is asked before each normal.
+    /// Set `listed`: every JSON the run may write or fail, each decided at the end of the export. It reads no DDS: a file
+    /// is taken for the type the manifest records at it, or for the one its texture is planned as, since the run may
+    /// write it or leave it (refused, cancelled, or another program's).
+    pub(super) fn list(
+        &mut self,
+        m: &AppModel,
+        shas: &BTreeMap<String, String>,
+        entries: &BTreeMap<String, ManifestEntry>,
+    ) {
+        let certain = |r: &HairRow| r.expected && !r.gone;
+        let mut planned: Alike<Subtype> = Alike::default();
+        let mut recorded = HashMap::new();
+        if !self.rows.iter().all(certain) || !self.recorded_packed(entries).is_empty() {
+            #[cfg(feature = "test-hooks")]
+            super::count_item_scans(m.items.len());
+            let all = !m.leaves_sets_out();
+            for i in &m.items {
+                let Some(j) = &i.job else {
+                    continue;
+                };
+                let in_run = all || m.item_in_run(i);
+                match is_normal(j) && in_run {
+                    true => self.owned.push(&j.output, ()),
+                    false => self.left_out.push(&j.output, ()),
+                }
+                if in_run && matches!(j.status, JobStatus::Ready) {
+                    planned.push(&j.output, j.profile.subtype);
+                }
+            }
+            let at = |e: &ManifestEntry| -> PathBuf {
+                self.manifest_root.join(&e.output).components().collect()
+            };
+            recorded.extend(entries.values().filter_map(|e| Some((at(e), e.subtype()?))));
+        }
+        let may = |r: &HairRow| {
+            let last = record_for(shas, &r.json);
+            // Whether the normal, and the flow, are the planned one.
+            [(false, false), (false, true), (true, false), (true, true)]
+                .into_iter()
+                .any(|(new_normal, new_flow)| {
+                    let mut on_disk = |p: &Path| {
+                        let new = if p == r.normal { new_normal } else { new_flow };
+                        let old = || recorded.get(p).filter(|_| p.exists());
+                        Ok(planned.get(p).filter(|_| new).or_else(old).copied())
+                    };
+                    let due = self.due(&mut on_disk, r, last, &mut vec![]);
+                    !matches!(due, Due::Nothing)
+                })
+        };
+        let mut listed: Vec<PathBuf> = vec![];
+        // By normal: the manifest can hold one file under two spellings.
+        let mut at: Alike<usize> = Alike::default();
+        for r in self.rows.iter().chain(&self.recorded_packed(entries)) {
+            if certain(r) || may(r) {
+                match at.get(&r.normal) {
+                    // A hard link in another folder has a JSON of its own.
+                    Some(&i) if listed[i].parent() == r.json.parent() => {
+                        listed[i].clone_from(&r.json)
+                    }
+                    _ => {
+                        at.push(&r.normal, listed.len());
+                        listed.push(r.json.clone());
+                    }
+                }
+            }
+        }
+        self.listed = listed;
+    }
+
+    /// Each JSON the export can write as far as the disk tells before the run, with its set (Note PX): those Review
+    /// ([`Self::list`], asked first) is sure or unsure of for a texture, that of each normal on disk with a packed flow,
+    /// one only the manifest names included, and for a normal no texture writes what the finisher would do now. A normal
+    /// that can't be read counts, since the run can still read it. `None` when `stopped` says so, which is asked before
+    /// each normal that is read.
     pub(super) fn foreseen(
         &self,
         entries: &BTreeMap<String, ManifestEntry>,
+        shas: &BTreeMap<String, String>,
         stopped: &dyn Fn() -> bool,
     ) -> Option<Files> {
         let recorded = self.recorded_packed(entries);
+        let mut read = self.reader(entries);
         let mut out = vec![];
         for r in self.rows.iter().chain(&recorded) {
-            if !r.expected {
+            if r.gone || !self.listed.contains(&r.json) {
                 if stopped() {
                     return None;
                 }
-                let on_disk = self.on_disk(entries, &r.normal);
-                if !matches!(on_disk, Ok(Some(Subtype::HairNormalFlow)) | Err(_)) {
+                // The run writes no such normal, so what is on disk now decides.
+                let keep = match r.gone {
+                    true => {
+                        let last = record_for(shas, &r.json);
+                        let due = self.due(&mut read, r, last, &mut vec![]);
+                        !matches!(due, Due::Nothing)
+                    }
+                    false => matches!(read(&r.normal), Ok(Some(Subtype::HairNormalFlow)) | Err(_)),
+                };
+                if !keep {
                     continue;
                 }
             }
@@ -381,10 +604,12 @@ impl PendingHair {
     /// Packed normals the manifest records that no row names: one the run found after Review, or one an earlier export
     /// left beside a set that has no flow any more. Not one that another record of the same file (a name that differs only
     /// in case) calls another type with the same bytes: the hash cannot tell which of the two was written last.
-    // shortcut: two folders whose names only the fold joins count as one file; compare by `one_regular_file` when a
-    // packed normal there lacks its JSON.
     fn recorded_packed(&self, entries: &BTreeMap<String, ManifestEntry>) -> Vec<HairRow> {
-        let known: HashSet<String> = self.rows.iter().map(|r| path_key(&r.normal)).collect();
+        if self.note_only {
+            return vec![];
+        }
+        let mut known = Alike::default();
+        self.rows.iter().for_each(|r| known.push(&r.normal, ()));
         let path = |e: &ManifestEntry| self.manifest_root.join(&e.output);
         let packed = |e: &ManifestEntry| e.subtype() == Some(Subtype::HairNormalFlow);
         entries
@@ -392,11 +617,15 @@ impl PendingHair {
             .filter(|e| packed(e))
             .filter_map(|e| {
                 let p: PathBuf = path(e).components().collect();
-                let key = path_key(&p);
-                let looked_at =
-                    below(&self.root, &p) && !known.contains(&key) && !self.left_out.contains(&key);
+                let looked_at = below(&self.root, &p)
+                    && known.get(&p).is_none()
+                    && self.left_out.get(&p).is_none();
                 let other = |o: &ManifestEntry| {
-                    o.output_sha256 == e.output_sha256 && !packed(o) && path_key(&path(o)) == key
+                    let same = || one_regular_file(&path(o), &p).unwrap_or(false);
+                    o.output_sha256 == e.output_sha256
+                        && !packed(o)
+                        && path_key(&path(o)) == path_key(&p)
+                        && (path(o) == p || same())
                 };
                 (looked_at && !entries.values().any(other)).then_some(p)
             })
@@ -405,6 +634,7 @@ impl PendingHair {
                 json: normal.with_extension("json"),
                 normal,
                 writer: None,
+                aliases: vec![],
                 gone: true,
                 flow: None,
                 expected: false,
@@ -440,6 +670,15 @@ impl PendingHair {
         let clears = recorded.is_some() && (!r.gone || !self.partial || was_packed(recorded));
         let cleared = clears.then_some(HairState::Cleared);
         match on_disk(&r.normal)? {
+            // A partial run starts no flag for a normal no set owns: it only corrects an old one (PP10).
+            Some(Subtype::HairNormalFlow)
+                if r.gone
+                    && self.partial
+                    && self.owned.get(&r.normal).is_none()
+                    && !was_packed(recorded) =>
+            {
+                return Ok(None)
+            }
             Some(Subtype::HairNormalFlow) => return Ok(Some(HairState::Packed)),
             Some(st) if takes_flow(st) => {}
             // It takes no flow, whatever Tessalith's JSON said before.
@@ -483,8 +722,10 @@ impl PendingHair {
         match self.state(on_disk, r, recorded, notes) {
             Ok(Some(state)) => Due::Text(sidecar_text(&state)),
             Ok(None) => {
-                // Beside another type of file that a gone texture left, the JSON is another kind's.
-                let other = r.gone && matches!(on_disk(&r.normal), Ok(Some(_)));
+                // Beside another type of file that a gone texture left, the JSON is another kind's; with no JSON there is
+                // nothing left to correct.
+                let other =
+                    r.gone && (matches!(on_disk(&r.normal), Ok(Some(_))) || !r.json.exists());
                 match r.expected && !other {
                     true => Due::Not(WHY.into()),
                     false => Due::Nothing,
@@ -566,6 +807,7 @@ impl super::json_finish::Guarded for PendingHair {
         };
         let manifest = Manifest::at(&self.manifest_root);
         let entries = match manifest.read() {
+            Err(_) if self.note_only => return out,
             Ok(e) => e,
             Err(e) => {
                 let why = format!("{}: {e}", manifest.path().display());
@@ -613,6 +855,22 @@ impl super::json_finish::Guarded for PendingHair {
             let file = guarded_write(&r.json, &text, kind, set, approved, &mut out, fin);
             fin.add(file, done);
         }
+        // After the writes: a JSON just written has its record. Told once, since the next export finds no packed normal
+        // in the manifest.
+        for normal in &self.packed_before {
+            let json = normal.with_extension("json");
+            let ordinary = matches!(
+                on_disk(normal),
+                Ok(Some(st)) if st != Subtype::HairNormalFlow && slot_kind(st) == Some(SlotKind::Normal)
+            );
+            if ordinary && record_for(&out, &json).is_none() && says_packed(&json) {
+                fin.notes.push(format!(
+                    "{}: it says normal_flow, but {} no longer holds the flow. Tessalith has no record of writing it, so it is left as it is",
+                    json.display(),
+                    normal.display()
+                ));
+            }
+        }
         let written = done.len() - before;
         if written > 0 {
             fin.notes.push(format!(
@@ -628,9 +886,8 @@ impl super::json_finish::Guarded for PendingHair {
     }
     const TABLE: crate::sets_doc::HashTable = crate::sets_doc::HashTable::Hair;
     fn planned(&self, _: &dyn Fn(&Path) -> bool) -> Vec<super::json_finish::PlannedFolder> {
-        let files = self.rows.iter().filter(|r| r.expected);
         // The run decides every text: it follows what the run leaves on disk.
-        let files = files.map(|r| (r.json.clone(), None)).collect();
+        let files = self.listed.iter().map(|p| (p.clone(), None)).collect();
         vec![(self.root.clone(), files)]
     }
 }

@@ -843,7 +843,7 @@ fn recoveries(m: &AppModel) -> (Vec<PathBuf>, Vec<PathBuf>) {
                 unread.extend(seen.unread);
                 break;
             };
-            if recovery_kind(sets, &found, doc, &text).0 == Recovery::Empty {
+            if recovery_kind(sets, &found.text, doc, &text).0 == Recovery::Empty {
                 empty.push(found.chosen);
                 continue;
             }

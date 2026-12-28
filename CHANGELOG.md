@@ -410,6 +410,18 @@
 - Fixed: after a crash, a Save could delete unsaved edits that Tessalith had never shown you. It now removes only the recovery files it restored; others stay on disk and Messages names them.
 - Fixed: when `sdc.toml` was changed outside Tessalith and read again during an export, **Overwrite** could still replace a hand-edited JSON with text made from the old settings. The file is now kept and listed.
 - Fixed: when the graphics device was lost during an export, Pack or an Archives job, the app did not say that the job may have been interrupted.
+- Fixed: a **Cancel** that landed between two **Also export** folders, or just after the last file, still wrote the JSON files.
+- Fixed: a PGPatcher JSON that was kept because it had been changed outside Tessalith had no line in the export details.
+- Fixed: in a project opened inside `textures`, an export that left some sets out could mistake a converted texture for one of them. **Show in Explorer** then opened its source, and after a **Cancel** it had no row in **Files**.
+- Fixed: a message that appeared after you had not touched the window for a while could vanish at once.
+- Fixed: Tessalith closed when Windows could not start a new thread. It now shows an error.
+- Fixed: with an **Also export** folder named like a folder of your project (for example `pbr`), a file kept in that folder could leave its set out of the PGPatcher JSON.
+- Fixed: **Show in Explorer** on an up-to-date converted file of an **Also export** folder could open its source texture.
+- Fixed: a file that was not written because it was deleted after you approved it, or because it is a link, was called edited outside Tessalith.
+- Fixed: after a crash, opening a project could bring back one project file's unsaved edits without the other's, for example renamed set names without their input names. The two now come back together or not at all, and **Messages** says why. Their files are kept.
+- Fixed: many crash recovery files that could not be read each gave a message of their own, and one that was read after all was reported as not restored.
+- Fixed: **Keep open** lost the ticks or values of an open Copy settings, JSON settings or **Make marker cube…** dialog. The question before **Don't save** now says when an open dialog will close with your edits.
+- Fixed: **Export without review** waited for the next **Save** when only an automatically recorded texture type was unsaved.
 
 ## 3.6.0
 

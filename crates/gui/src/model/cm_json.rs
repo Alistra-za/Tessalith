@@ -334,9 +334,8 @@ pub struct PendingCm {
     pub omissions: Vec<Omission>,
     /// Refused files and left-out keys, for the export report.
     pub notes: Vec<String>,
-    /// Note FC14: a ticked set writes no file this time (its complex `_m` is undecided, or a path is refused), so
-    /// the stale JSON rows leave this kind out.
-    pub partial: bool,
+    /// Paths (as in `files`) refused this run: not orphans.
+    pub refused: Vec<String>,
     /// Note HF9: a run that leaves sets out (a scope or an excluded group) reports no orphans.
     pub scoped: bool,
 }
@@ -375,7 +374,6 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
         let mine = by_set.remove(&fold_id(&e.id)).unwrap_or_default();
         let refuse = |why: String| Omission::failure(FileKind::ComplexMaterial, &e.id, why);
         if mine.is_empty() {
-            p.partial = true;
             if for_export {
                 p.omissions.push(refuse("no complex _m".into()));
             }
@@ -397,30 +395,52 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
             if for_export {
                 p.omissions.push(refuse(why));
             }
+            p.refused
+                .extend(mine.iter().filter_map(|t| t.rel.clone().ok()));
             continue;
         }
-        for t in mine {
-            match &t.rel {
-                Ok(r) => {
-                    if for_export {
-                        p.sets.insert(r.clone(), e.id.clone());
-                    }
-                    p.files.push((r.clone(), text.clone()));
+        let json_of = |key: &str| {
+            let job = m.item(key).and_then(|i| i.job.as_ref());
+            job.map(|j| j.output.with_extension("json"))
+        };
+        add_files(&mut p, &e.id, mine, &text, json_of, for_export);
+    }
+    Some(p)
+}
+
+/// Each of set `id`'s targets `mine` gets `text`, or is refused with the reason its `rel` holds; `json_of` then gives
+/// the path by the member's item key, so the refused file is no orphan.
+fn add_files(
+    p: &mut PendingCm,
+    id: &str,
+    mine: Vec<&CmTarget>,
+    text: &str,
+    json_of: impl Fn(&str) -> Option<PathBuf>,
+    for_export: bool,
+) {
+    for t in mine {
+        match &t.rel {
+            Ok(r) => {
+                if for_export {
+                    p.sets.insert(r.clone(), id.to_string());
                 }
-                Err(why) => {
-                    p.partial = true;
-                    if for_export {
-                        p.omissions.push(refuse(format!("{}: {why}", t.name)));
-                    }
-                    p.notes.push(format!(
-                        "{}: complex material JSON not written: {why}",
-                        t.name
-                    ));
+                p.files.push((r.clone(), text.to_string()));
+            }
+            Err(why) => {
+                p.refused
+                    .extend(json_of(&t.key).and_then(|j| super::xpmf_json::data_rel(&p.root, &j)));
+                if for_export {
+                    let why = format!("{}: {why}", t.name);
+                    p.omissions
+                        .push(Omission::failure(FileKind::ComplexMaterial, id, why));
                 }
+                p.notes.push(format!(
+                    "{}: complex material JSON not written: {why}",
+                    t.name
+                ));
             }
         }
     }
-    Some(p)
 }
 
 /// The `_m` a complex material JSON at `path` belongs to: it is written only while that file is on disk.
@@ -475,7 +495,8 @@ pub fn finish(
             p.root.display()
         ));
     }
-    for path in orphans(&out, &p.root, p.files.iter().map(|(r, _)| r))
+    let this_run = p.files.iter().map(|(r, _)| r).chain(&p.refused);
+    for path in orphans(&out, &p.root, this_run)
         .into_iter()
         .filter(|_| !p.scoped)
     {
@@ -603,4 +624,61 @@ pub fn card_warnings(m: &AppModel, v: &SetView, ts: &[CmTarget]) -> Vec<String> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod refused_target_tests {
+    use super::*;
+
+    /// A recorded JSON the preparation refuses is told why, and is not reported as one no set writes any more.
+    #[test]
+    fn a_target_the_preparation_refuses_is_no_leftover() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("m")).unwrap();
+        std::fs::write(d.path().join("m/a_m.dds"), b"dds").unwrap();
+        let target = |set: &str, rel: &str| CmTarget {
+            set: set.into(),
+            key: set.into(),
+            name: "a_m".into(),
+            rel: Ok(rel.into()),
+        };
+        let mut t = vec![target("iron", "m/a_m.json"), target("bolt", "m/A_m.json")];
+        refuse_clashes(&mut t, |_| true);
+        let mut p = PendingCm {
+            root: d.path().into(),
+            ..Default::default()
+        };
+        let json = d.path().join("m/a_m.json");
+        add_files(
+            &mut p,
+            "iron",
+            vec![&t[0]],
+            "{}",
+            |_| Some(json.clone()),
+            true,
+        );
+        assert!(p.files.is_empty(), "{:?}", p.files);
+        assert_eq!(p.refused, ["m/a_m.json"]);
+        assert!(
+            p.notes[0].contains("written by two complex _m"),
+            "{:?}",
+            p.notes
+        );
+        assert_eq!(p.omissions.len(), 1);
+        let run = |p: &PendingCm, shas: &BTreeMap<String, String>| {
+            let mut fin = crate::model::export::Finishing::default();
+            let record = finish(p, shas, &Default::default(), &mut fin, &mut vec![]);
+            (record, fin.notes.join("\n"))
+        };
+        let earlier = PendingCm {
+            files: vec![("m/a_m.json".into(), "{}".into())],
+            ..p.clone()
+        };
+        let shas = run(&earlier, &BTreeMap::new()).0;
+        let left = |p: &PendingCm| run(p, &shas).1;
+        p.notes.clear();
+        assert_eq!(left(&p), "");
+        p.refused.clear();
+        assert!(left(&p).contains("a_m.json"), "control");
+    }
 }

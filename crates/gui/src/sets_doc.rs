@@ -1416,6 +1416,16 @@ fn list_write(_key: &str) {
     }
 }
 
+/// See [`SetsDoc::kept`].
+#[derive(Debug, Clone)]
+pub(crate) struct Kept {
+    last: Option<String>,
+    shas: [(&'static str, BTreeMap<String, String>); 7],
+    folder: Option<std::path::PathBuf>,
+    review: bool,
+    target: Option<std::path::PathBuf>,
+}
+
 impl SetsDoc {
     pub fn open(root: &Path) -> SetsDoc {
         let mut d = Self::of(TomlFile::open(root.join(FILE_NAME)));
@@ -1570,8 +1580,8 @@ impl SetsDoc {
 
     /// A recovered `sdc-project.toml` as a restore takes it, and the removed keys it held (Note IO1): without them, and
     /// with the sidecar's hash records in place of its own, which describe the files on disk and may be newer than the
-    /// crash (Note PX). Its text is `None` when it holds nothing to restore: blank, or no value beside those records
-    /// that `own`, this document's text, lacks. `None` when it does not parse.
+    /// crash (Note PX). Its text is `None` when it holds nothing to restore: no value beside those records differs
+    /// from what `own`, this document's text, holds (an empty text beside values is an edit, Note SY1). `None` when it does not parse.
     pub(crate) fn recovered_text(
         &self,
         own: &str,
@@ -1583,7 +1593,7 @@ impl SetsDoc {
         let values = values_beside_records(&self.side, &doc.to_string());
         let own = values_beside_records(&self.side, own);
         let same = values.zip(own).is_some_and(|(a, b)| same_toml(&a, &b));
-        if same || text.trim().is_empty() {
+        if same {
             return Some((None, keys));
         }
         put_side_records(&self.side, &mut doc);
@@ -2006,50 +2016,70 @@ impl SetsDoc {
             self.f.reconcile(text);
             return;
         }
-        // Note FC11: the document's own copies (not the sidecar's), put back into the document only.
-        let sha = self.project_str(LAST_SHA);
-        let cs = self.doc_shas(CS_SHA);
-        let cm = self.doc_shas(CM_SHA);
-        let pgp = self.doc_shas(PGP_SHA);
-        let copies = self.doc_shas(COPY_SHA);
-        let xpmf = self.doc_shas(XPMF_SHA);
-        let skin = self.doc_shas(CS_SKIN_SHA);
-        let hair = self.doc_shas(HAIR_SHA);
-        let folder = self.export_folder();
-        let review = self.export_without_review();
-        let target = self.target_mod();
+        let kept = self.kept();
         self.restore(text);
-        if self.project_str(LAST_SHA) != sha {
-            self.set_project(LAST_SHA, sha.map(Value::from));
+        self.put_back(&kept, None);
+    }
+
+    /// What of this document is no undoable edit.
+    pub(crate) fn kept(&self) -> Kept {
+        // Note FC11: the document's own copies (not the sidecar's), put back into the document only.
+        Kept {
+            last: self.project_str(LAST_SHA),
+            shas: [
+                PGP_SHA,
+                CS_SHA,
+                CM_SHA,
+                COPY_SHA,
+                XPMF_SHA,
+                CS_SKIN_SHA,
+                HAIR_SHA,
+            ]
+            .map(|k| (k, self.doc_shas(k))),
+            folder: self.export_folder(),
+            review: self.export_without_review(),
+            target: self.target_mod(),
+        }
+    }
+
+    /// Puts `kept` into the text just restored; with `since`, only what differs from it.
+    fn put_back(&mut self, kept: &Kept, since: Option<&Kept>) {
+        if since.is_none_or(|s| s.last != kept.last) && self.project_str(LAST_SHA) != kept.last {
+            self.set_project(LAST_SHA, kept.last.clone().map(Value::from));
         }
         // put_project orders new keys alongside the hashes already in the snapshot.
-        for (k, m) in [
-            (PGP_SHA, &pgp),
-            (CS_SHA, &cs),
-            (CM_SHA, &cm),
-            (COPY_SHA, &copies),
-            (XPMF_SHA, &xpmf),
-            (CS_SKIN_SHA, &skin),
-            (HAIR_SHA, &hair),
-        ] {
-            if self.doc_shas(k) != *m {
+        for (i, (k, m)) in kept.shas.iter().enumerate() {
+            if since.is_none_or(|s| s.shas[i].1 != *m) && self.doc_shas(k) != *m {
                 self.set_shas(k, m);
             }
         }
         // Note BV6: the export folder is not an undoable edit either.
-        if self.export_folder() != folder {
+        if since.is_none_or(|s| s.folder != kept.folder) && self.export_folder() != kept.folder {
+            let folder = kept.folder.as_deref();
             let v = folder.map(|p| Value::from(p.to_string_lossy().as_ref()));
             self.set_project("export_folder", v);
         }
         // Nor is the export-without-review preference.
-        if self.export_without_review() != review {
-            self.set_export_without_review(review);
+        if since.is_none_or(|s| s.review != kept.review)
+            && self.export_without_review() != kept.review
+        {
+            self.set_export_without_review(kept.review);
         }
         // Note HL: nor is the target mod.
-        if self.target_mod() != target {
-            self.set_target_mod(target.as_deref());
+        if since.is_none_or(|s| s.target != kept.target) && self.target_mod() != kept.target {
+            self.set_target_mod(kept.target.as_deref());
         }
         self.f.reconcile(&self.text());
+    }
+
+    /// Note SY5: the Undo of a crash restore. `read` is the text before it, word for word but for what changed
+    /// between `restored`, taken right after it, and `now`.
+    pub(crate) fn take_back_restore(&mut self, read: &str, restored: &Kept, now: &Kept) {
+        if self.read_only() {
+            return;
+        }
+        self.restore(read);
+        self.put_back(now, Some(restored));
     }
 
     pub fn save(&mut self, force: bool) -> Result<(), SaveError> {
