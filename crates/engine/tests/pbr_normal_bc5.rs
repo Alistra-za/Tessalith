@@ -490,7 +490,7 @@ fn a_normal_read_with_its_stored_blue_keeps_bc7() {
         let mut req = request(d.path(), "out", sets);
         req.set_shaders
             .insert(IRON.into(), engine::shader::Shader::Pbr);
-        req.blue_read_normals.insert(input);
+        req.blue_read_normals.insert(input, None);
         let plan = plan_of(req);
         let j = (plan.jobs.iter())
             .find(|j| j.input.ends_with("iron_n.png"))
@@ -516,7 +516,7 @@ fn a_chosen_two_channel_normal_read_with_its_stored_blue_blocks() {
             let mut req = request(d.path(), "out", &[&chosen]);
             req.set_shaders
                 .insert(IRON.into(), engine::shader::Shader::Pbr);
-            req.blue_read_normals.insert(input.clone());
+            req.blue_read_normals.insert(input.clone(), None);
             if allow {
                 req.allow.insert(Code::FmtBc5Normal);
             }

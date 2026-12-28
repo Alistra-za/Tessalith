@@ -540,7 +540,10 @@ fn derive_sets_naming(
             + set_skipped
                 .iter()
                 .filter(|s| s.code == Some(Code::InDuplicate))
-                .filter(|s| derive_reads(&s.path, pbr.registry.alias_table()))
+                .filter(|s| {
+                    let name = pbr.read_as.get(&s.path).unwrap_or(&s.path);
+                    derive_reads(name, pbr.registry.alias_table())
+                })
                 .count()
             + jobs
                 .iter()

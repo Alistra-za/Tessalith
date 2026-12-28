@@ -184,14 +184,7 @@ impl AppModel {
             return;
         }
         self.begin_scope(keys, label);
-        // Note SG: the scope decides whose profiles read a normal, so the export waits for the plan of this one. With
-        // the hosts the run adds, or the run would read other profiles than the plan.
-        self.expand_scope_hosts();
-        if self.replan_if_readers_changed() && self.review.is_none() {
-            self.export_after_plan = true;
-        } else {
-            self.export_decided();
-        }
+        self.export_decided();
         self.end_idle_scope();
     }
 
@@ -223,14 +216,12 @@ impl AppModel {
     /// its export); any path that drops all four (a refusal, a queued export dropped or cancelled, the dialog
     /// answered) ends it here. `poll` calls this every frame.
     pub(super) fn end_idle_scope(&mut self) {
-        if self.export_scope.is_some()
-            && self.review.is_none()
+        if self.review.is_none()
             && self.export.running.is_none()
             && !self.export_queued()
             && self.dialog.is_none()
         {
             self.set_scope(None);
-            self.replan_if_readers_changed();
         }
     }
 

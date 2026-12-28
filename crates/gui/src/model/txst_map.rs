@@ -20,7 +20,7 @@ use engine::config::{Subtype, Target};
 use engine::manifest::output_key;
 use engine::sets::{fold_id, same_id, OutputKey};
 use engine::shader::Shader;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -578,33 +578,15 @@ fn written_outputs<'a>(m: &'a AppModel, views: &'a [SetView]) -> HashMap<String,
     out
 }
 
-/// `BatchRequest::blue_read_normals` (Note SG): the normals that the XPMF profiles and PGPatcher entries on disk after
-/// this export read with their stored blue. A profile's `normalTexture` and detail normal, the default or a typed path,
-/// and the normal of an active coat slot (linked, borrowed, typed or followed). A set in the run counts with its block,
-/// a set outside it with the profile it wrote, and a profile that stays (refused, edited) with both. Empty off `cs`.
-///
-/// The export scope and the excluded groups decide a normal of the run alone: one outside it is not written, so it
-/// keeps the answer of a run of every set, and a change of either plans again only when a written normal's readers
-/// differ.
-pub fn blue_read_normals(m: &AppModel) -> BTreeSet<PathBuf> {
-    if m.target != Target::Cs {
-        return BTreeSet::new();
-    }
-    let scope = m.export_scope();
-    let here = |set: &str| m.in_run_of(set, scope);
-    let mut out = readers(m, &here);
-    if scope.is_some() || !m.excluded_sets().is_empty() {
-        out.retain(|_, set| here(set));
-        let all = readers(m, &|_| true).into_iter();
-        out.extend(all.filter(|(_, set)| !here(set)));
-    }
-    out.into_keys().collect()
-}
-
-/// The `pbr_normal` inputs read by an export of `scope`, each with its set's key.
-fn readers(m: &AppModel, in_run: &dyn Fn(&str) -> bool) -> BTreeMap<PathBuf, String> {
+/// `BatchRequest::blue_read_normals` (Note SG): the normals that an XPMF profile or a coat slot reads with its stored
+/// blue: every active reader in the project, in the run or not, and every one in a recorded profile or PGPatcher JSON
+/// that is on disk now. An old file counts until an export has replaced it, so the scope changes nothing. The value
+/// says which file it is where nothing but that file reads the normal. Empty off `cs`.
+pub fn blue_read_normals(m: &AppModel) -> BTreeMap<PathBuf, Option<String>> {
     let mut out = BTreeMap::new();
-    let run = |id: &str| in_run(&engine::sets::set_key(&m.sets_root(), id));
+    if m.target != Target::Cs {
+        return out;
+    }
     let views = super::sets::views(m);
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let blocks: HashMap<String, _> = super::sets::first_entries(&entries)
@@ -620,7 +602,7 @@ fn readers(m: &AppModel, in_run: &dyn Fn(&str) -> bool) -> BTreeMap<PathBuf, Str
             let linked = v.linked.get(&7).and_then(|l| l.item.as_deref());
             items.extend(coat.into_iter().chain(linked));
         }
-        let block = (blocks.get(&fold_id(&v.id))).filter(|_| is_landscape(v) && run(&v.id));
+        let block = blocks.get(&fold_id(&v.id)).filter(|_| is_landscape(v));
         if let Some(block) = block {
             for (key, slot) in [
                 ("normalTexture", SlotKind::Normal),
@@ -639,29 +621,44 @@ fn readers(m: &AppModel, in_run: &dyn Fn(&str) -> bool) -> BTreeMap<PathBuf, Str
         // Only a `pbr_normal` has a default to keep: another file on the slot must not plan again.
         out.extend(items.into_iter().filter_map(|i| {
             let job = m.item(i)?.job.as_ref()?;
-            (job.profile.subtype == Subtype::PbrNormal)
-                .then(|| (job.input.clone(), job.set_key.clone()))
+            (job.profile.subtype == Subtype::PbrNormal).then(|| (job.input.clone(), None))
         }));
     }
-    // Every recorded file this export does not replace stays on disk and is still read.
-    let kept_json = super::pbr_export::kept_coat_normals(m, &views, in_run);
-    if !m.left_profiles.is_empty() || !kept_json.is_empty() {
-        let root = m.output_root();
-        let key = |p: &Path| p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-        let replaced = super::xpmf_json::replaced(m, &views, in_run);
-        let replaced: std::collections::HashSet<String> = (replaced.iter())
-            .map(|name| key(&root.join(super::xpmf_json::FOLDER).join(name)))
+    if !m.left_profiles.is_empty() || !m.left_jsons.is_empty() {
+        // The files an export of the sets that have a block, or an entry, writes anew.
+        let folder = m.output_root().join(super::xpmf_json::FOLDER);
+        let [root, _] = super::sets::output_roots(m);
+        let profiles = blocks
+            .keys()
+            .filter_map(|id| super::xpmf_json::file_name(id).ok());
+        let mut rewritten: Vec<String> = profiles
+            .map(|name| super::history::record_key(&folder.join(name)))
             .collect();
+        if views.iter().any(|v| super::pbr_export::writes_entry(m, v)) {
+            let json = super::pbr_export::pgp_json_path(m, &root);
+            rewritten.push(super::history::record_key(&json));
+        }
         let written = written.get_or_init(|| written_outputs(m, &views));
-        let left =
-            (m.left_profiles.iter()).filter(|(path, p)| p.edited || !replaced.contains(&key(path)));
-        let named = left.flat_map(|(_, p)| &p.normals).chain(&kept_json);
-        let items = named.filter_map(|n| written.get(&slot_path_key(&n.replace('/', "\\"))));
-        out.extend(items.filter_map(|w| {
-            let job = m.item(w.item)?.job.as_ref()?;
-            (job.profile.subtype == Subtype::PbrNormal)
-                .then(|| (job.input.clone(), job.set_key.clone()))
-        }));
+        for (path, left) in m.left_profiles.iter().chain(&m.left_jsons) {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let again = !left.edited
+                && (rewritten.iter()).any(|w| path.to_string_lossy().eq_ignore_ascii_case(w));
+            let why = if again {
+                format!("{file}, still on disk, reads this normal as it is stored (an export of its set rewrites it, so export once more)")
+            } else {
+                format!("{file}, on disk, reads this normal as it is stored")
+            };
+            for name in &left.normals {
+                let w = written.get(&slot_path_key(&name.replace('/', "\\")));
+                let Some(job) = w.and_then(|w| m.item(w.item)?.job.as_ref()) else {
+                    continue;
+                };
+                if job.profile.subtype == Subtype::PbrNormal {
+                    out.entry(job.input.clone())
+                        .or_insert_with(|| Some(why.clone()));
+                }
+            }
+        }
     }
     out
 }

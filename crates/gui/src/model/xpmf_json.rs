@@ -516,8 +516,8 @@ pub struct PendingXpmf {
     pub sets: BTreeMap<String, String>,
     /// The sets a refusal leaves without a file; the Vanilla folder's are in the main one's list.
     pub omissions: Vec<Omission>,
-    /// (profile path, its normals that a set outside the run lends with their blue, and that set).
-    pub lent_normals: BTreeMap<String, Vec<(String, String)>>,
+    /// (profile path, the `pbr_normal`s it reads, each with its set where that one is outside the run).
+    pub lent_normals: BTreeMap<String, Vec<(String, Option<String>)>>,
     /// The sets of each file name more than one set has; the first is in the run.
     pub clashes: BTreeMap<String, Vec<String>>,
     /// Refused profiles, for the export report.
@@ -644,13 +644,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         None => Places::new(),
     };
     let (own_outputs, vanilla_outputs) = (outputs(None), outputs(Some(&places)));
-    // Note SG: the `pbr_normal`s of sets outside the run, by folded path.
-    let lenders: HashMap<String, String> = (m.items.iter())
-        .filter(|i| !m.item_in_run(i))
+    // Note SG: every `pbr_normal`, by folded path, with its set where that one is outside the run.
+    let lenders: HashMap<String, Option<String>> = (m.items.iter())
         .filter_map(|i| {
             let job = i.job.as_ref()?;
             let set = super::pbr_export::normal_set(m, job)?;
-            Some((lower(&texture_rel(&p.root, job, None)?), set))
+            let outside = (!m.item_in_run(i)).then_some(set);
+            Some((lower(&texture_rel(&p.root, job, None)?), outside))
         })
         .collect();
     for e in &blocks {
@@ -694,7 +694,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         let van = p.vanilla.as_mut().filter(|_| copy);
         match build(None, &own_outputs) {
             Ok((text, own)) => {
-                let lent: Vec<(String, String)> = own
+                let lent: Vec<(String, Option<String>)> = own
                     .iter()
                     .filter_map(|t| Some((t.clone(), lenders.get(&lower(t))?.clone())))
                     .collect();
@@ -765,20 +765,6 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
     Some(p)
 }
 
-/// The file names of the profiles an export writes anew: a set in the run whose block builds.
-pub(super) fn replaced(m: &AppModel, vs: &[SetView], in_run: &dyn Fn(&str) -> bool) -> Vec<String> {
-    let Some(doc) = m.sets_doc.as_ref() else {
-        return vec![];
-    };
-    let entries = doc.entries();
-    let sets = Index::new(vs, &entries);
-    first_entries(&entries)
-        .filter(|e| e.xpmf.is_some() && in_run(&engine::sets::set_key(&m.sets_root(), &e.id)))
-        .filter(|e| profile_in(m, &sets, e, None).is_ok_and(|d| refusal(&sets, e, &d).is_ok()))
-        .filter_map(|e| file_name(&e.id).ok())
-        .collect()
-}
-
 /// cm_json's rule (ruling R2): a profile naming an output of this project that is not on disk is not written; the
 /// first such texture of `rel`, by `on_disk`.
 fn missing_texture<'a>(
@@ -803,8 +789,19 @@ pub(super) fn not_exported(
         return Some(format!("{t} was not exported"));
     }
     let mut lent = p.lent_normals.get(rel).into_iter().flatten();
-    let held = lent.find(|(t, _)| super::pbr_export::holds_two_channels(&p.root.join(t)));
-    held.map(|(t, set)| format!("{t} is still BC5: export {set} too"))
+    lent.find_map(|(t, set)| {
+        let set = set.as_ref()?;
+        super::pbr_export::holds_two_channels(&p.root.join(t))
+            .then(|| format!("{t} is still BC5: export {set} too"))
+    })
+}
+
+/// After the export: a normal of the run that is still two-channel was kept, not written.
+fn kept_two_channels(p: &PendingXpmf, rel: &str) -> Option<String> {
+    let mut read = p.lent_normals.get(rel).into_iter().flatten();
+    let kept = read
+        .find(|(t, set)| set.is_none() && super::pbr_export::holds_two_channels(&p.root.join(t)));
+    kept.map(|(t, _)| format!("{t} is still BC5"))
 }
 
 impl PendingXpmf {
@@ -841,7 +838,8 @@ pub fn finish(
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
         let set = p.sets.get(rel).map(String::as_str);
-        if let Some(why) = not_exported(p, rel, &|t| t.is_file()) {
+        let held = not_exported(p, rel, &|t| t.is_file()).or_else(|| kept_two_channels(p, rel));
+        if let Some(why) = held {
             fin.notes
                 .push(format!("{}: {why}; JSON not written", path.display()));
             fin.files

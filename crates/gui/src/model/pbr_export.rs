@@ -957,25 +957,9 @@ pub(super) fn coat_read(m: &AppModel, v: &SetView) -> bool {
     ))
 }
 
-fn pgp_json_path(m: &AppModel, root: &Path) -> PathBuf {
+pub(super) fn pgp_json_path(m: &AppModel, root: &Path) -> PathBuf {
     root.join("PBRNIFPatcher")
         .join(format!("{}.json", json_name(m)))
-}
-
-/// The coat normals of the recorded PGPatcher JSONs on disk that an export of the sets `in_run` leaves: edited since, under an
-/// earlier name, or no set in the run has an entry to write.
-pub(super) fn kept_coat_normals(
-    m: &AppModel,
-    views: &[SetView],
-    in_run: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
-    let rewritten = (views.iter()).any(|v| in_run(&m.run_key(v)) && writes_entry(m, v));
-    let [root, _] = super::sets::output_roots(m);
-    let written = super::history::record_key(&pgp_json_path(m, &root));
-    let left = (m.left_jsons.iter()).filter(|(path, p)| {
-        !(rewritten && !p.edited && path.to_string_lossy().eq_ignore_ascii_case(&written))
-    });
-    left.flat_map(|(_, p)| p.normals.iter().cloned()).collect()
 }
 
 /// The coat normals the PGPatcher JSON at `path` names; `None` when it can't be read.
@@ -991,7 +975,7 @@ pub(super) fn read_coat_normals(path: &Path) -> Option<Vec<String>> {
 fn coat_paths(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Object(o) => {
-            if o.get("coat_normal") == Some(&Value::Bool(true)) {
+            if coat_flags(&o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()) {
                 out.extend(o.get("slot7").and_then(Value::as_str).map(str::to_string));
             }
             o.values().for_each(|v| coat_paths(v, out));

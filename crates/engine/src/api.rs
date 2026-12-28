@@ -182,7 +182,7 @@ pub struct BatchRequest {
     pub borrowed_normal_input: BTreeMap<String, PathBuf>,
     /// GUI (Note SG): the inputs of the files an export entry reads as a normal with their stored blue (XPMF
     /// profiles, coat slots). A `pbr_normal` among them keeps BC7 by default. Empty for the CLI.
-    pub blue_read_normals: BTreeSet<PathBuf>,
+    pub blue_read_normals: BTreeMap<PathBuf, Option<String>>,
     /// GUI (M6, DECISIONS Note S-shader-2): set id → explicit shader. Empty for the CLI; `--set set:<id>.shader`
     /// beats it.
     pub set_shaders: BTreeMap<String, Shader>,
@@ -333,7 +333,7 @@ impl BatchRequest {
             shared_roughness_groups: Vec::new(),
             borrowed_normal: BTreeMap::new(),
             borrowed_normal_input: BTreeMap::new(),
-            blue_read_normals: BTreeSet::new(),
+            blue_read_normals: BTreeMap::new(),
             set_shaders: BTreeMap::new(),
             pinned_files: BTreeSet::new(),
             mesh_shaders: BTreeMap::new(),
@@ -768,6 +768,8 @@ pub struct Plan {
     pub unmade: Vec<Unmade>,
     /// Path and discovery's text of each entry of `unmade` that could not be read.
     pub(crate) unread: Vec<(PathBuf, String)>,
+    /// Each file `[inputs]` reads under another name, by its path: a skip names the file on disk.
+    pub(crate) read_as: BTreeMap<PathBuf, PathBuf>,
     /// Note PT: the sets of the run this plan does not derive because a file they read failed, or derives without the
     /// colour map their albedo would give. The Also export takes them.
     pub lost_sets: Vec<crate::also::SetNote>,
@@ -855,6 +857,7 @@ impl Plan {
             unmatched_keys: vec![],
             unmade: vec![],
             unread: vec![],
+            read_as: BTreeMap::new(),
             lost_sets: vec![],
             lost_cubes: BTreeMap::new(),
             lost_details: vec![],
@@ -4352,7 +4355,8 @@ impl Engine {
             // that does not keeps the default BC7 and only adds the block (`block_bc5_read_beyond_owner`).
             let read_elsewhere =
                 lent_sets.contains(&old.set_key) || lent_inputs.contains(old.input.as_path());
-            let blue_read = req.blue_read_normals.contains(&old.input);
+            let left = req.blue_read_normals.get(&old.input);
+            let blue_read = left.is_some();
             let read_as_stored = read_elsewhere
                 || blue_read
                 || unpicked_sets.contains(&old.set_key)
@@ -4393,7 +4397,8 @@ impl Engine {
                     if read_elsewhere {
                         crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut old);
                     } else if blue_read {
-                        crate::policy::block_bc5_read_as_stored(&ctx, &facts, &mut old);
+                        let reader = left.and_then(Option::as_deref);
+                        crate::policy::block_bc5_read_as_stored(&ctx, &facts, reader, &mut old);
                     }
                     crate::policy::judge_retype(&ctx, &facts, &mut old);
                 }
@@ -4425,7 +4430,8 @@ impl Engine {
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
                 } else if blue_read {
-                    crate::policy::block_bc5_read_as_stored(&ctx, &facts, &mut job);
+                    let reader = left.and_then(Option::as_deref);
+                    crate::policy::block_bc5_read_as_stored(&ctx, &facts, reader, &mut job);
                 }
                 crate::policy::judge_retype(&ctx, &facts, &mut job);
                 job
@@ -5688,6 +5694,10 @@ impl Engine {
             unmatched_keys,
             unmade,
             unread: vec![],
+            read_as: (files.iter())
+                .filter(|f| f.real_rel.is_some())
+                .map(|f| (f.path.clone(), f.rel.clone()))
+                .collect(),
             lost_sets,
             lost_cubes,
             lost_details,

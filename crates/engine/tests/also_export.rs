@@ -4316,3 +4316,38 @@ fn a_second_export_lists_no_file_of_its_own() {
     let own = |n: &&String| n.contains(engine::also::NOT_WRITTEN);
     assert_eq!(s.notes.iter().filter(own).count(), 0, "{:#?}", s.notes);
 }
+
+/// Note SW2: a duplicate's role is the one `[inputs]` gives it.
+#[test]
+fn a_duplicates_role_is_the_one_inputs_gives_it() {
+    let steel_set = |from: &str, to: &str, packed: bool| {
+        let (_d, m, loc) = project(|m| {
+            steel(m);
+            let d = m.join("textures/pbr/arm");
+            if !packed {
+                std::fs::remove_file(d.join("steel_rmaos.png")).unwrap();
+            }
+            png(
+                &d.join(format!("steel_{from}.png")),
+                16,
+                16,
+                [90, 90, 90, 255],
+            );
+            raw_tga(&d.join(format!("steel_{from}.tga")));
+            let entry = |ext: &str| {
+                format!("[inputs.\"textures/pbr/arm/steel_{from}.{ext}\"]\nas = \"textures/pbr/arm/steel_{to}.{ext}\"\n")
+            };
+            std::fs::write(m.join("sdc.toml"), entry("png") + &entry("tga")).unwrap();
+        });
+        let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+        let van = dds_files(&loc.join("Mod Vanilla"));
+        (
+            van.iter().any(|f| f.ends_with("steel.dds")),
+            format!("{:#?}", s.sets),
+        )
+    };
+    let (derived, sets) = steel_set("g", "rmaos", false);
+    assert!(!derived, "two packed maps read as such: {sets}");
+    let (derived, sets) = steel_set("ao", "g", true);
+    assert!(derived, "two emissive maps read as such: {sets}");
+}

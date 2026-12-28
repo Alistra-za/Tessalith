@@ -551,8 +551,9 @@ fn the_offered_packed_map_is_packings_own() {
     let at = |suffix, channel| FillTarget::Packed { suffix, channel };
     let cases = [
         (
-            &["x_opacity", "x_mask"][..],
-            "[files.\"textures/a/x_mask\"]\nhelper.role = \"fuzz\"\n",
+            // By name after the opacity map, so a hand fill of green is not already taken.
+            &["x_opacity", "x_zmask"][..],
+            "[files.\"textures/a/x_zmask\"]\nhelper.role = \"fuzz\"\n",
             "x_opacity.png",
         ),
         (
@@ -570,18 +571,18 @@ fn the_offered_packed_map_is_packings_own() {
         }
         toml(d.path(), text);
         let options = report(&plan(d.path(), &[DIFFUSE]), helper).options.clone();
-        assert!(options.contains(&at("rfaos", 0)), "{helper}: {options:?}");
-        assert!(!options.contains(&at("rmaos", 0)), "{helper}: {options:?}");
+        assert!(options.contains(&at("rfaos", 1)), "{helper}: {options:?}");
+        assert!(!options.contains(&at("rmaos", 1)), "{helper}: {options:?}");
         // And packing takes it.
         let stem = helper.strip_suffix(".png").unwrap();
         let table = format!("[files.\"textures/a/{stem}\"]\n");
-        let fill = "helper.fills = [\"rfaos.a\"]\n";
+        let fill = "helper.fills = [\"rfaos.g\"]\n";
         let with = match text.contains(&table) {
             true => text.replace(&table, &format!("{table}{fill}")),
             false => format!("{text}{table}{fill}"),
         };
         toml(d.path(), &with);
         let h = report(&plan(d.path(), &[DIFFUSE]), helper).clone();
-        assert!(h.fills.contains(&at("rfaos", 3)), "{helper}: {h:#?}");
+        assert!(h.fills.contains(&at("rfaos", 1)), "{helper}: {h:#?}");
     }
 }

@@ -771,7 +771,7 @@ struct EngineInputs {
     // Note NP3: a plan that changes a type can move the borrow to another file, and the settled plan must block that
     // file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not rely on that.
     borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
-    blue_read_normals: std::collections::BTreeSet<PathBuf>,
+    blue_read_normals: std::collections::BTreeMap<PathBuf, Option<String>>,
     set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
@@ -3854,6 +3854,8 @@ impl AppModel {
         }
         // Note HF9: an Export set / group ends with its run.
         self.set_scope(None);
+        // Note SG: a profile this run replaced reads other normals now.
+        self.replan_if_unsettled();
         // Note FC5: the run has fully ended (with Also on, after its walk). Opening another folder below clears it.
         // Note LY: the result is final now, or, when NIF edits are due, once they report (`nif_export_result`).
         match self.nif_export_queued.take() {
@@ -4666,10 +4668,10 @@ impl AppModel {
         if self.refuse_failed_export_plan() {
             return;
         }
-        // Note SG: a profile deleted since the last look, or a scope dropped by this click, plans again, and this export
-        // waits for that plan.
-        self.refresh_left_profiles();
-        self.replan_if_readers_changed();
+        // Note SG: a profile deleted since the last look plans again, and this export waits for that plan.
+        if self.refresh_left_profiles() {
+            self.replan_if_unsettled();
+        }
         // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
         // wait for the plan that lands (spec §2.6: the button is never silently disabled).
         if self.full_plan_pending() {
@@ -4786,17 +4788,6 @@ impl AppModel {
         if !self.batch && self.inputs_unsettled() {
             self.replan();
         }
-    }
-
-    /// Note SG: an export scope moves the readers of a normal; plan again only when they differ.
-    pub(super) fn replan_if_readers_changed(&mut self) -> bool {
-        let last = self.last_inputs.as_ref();
-        let changed = !self.batch
-            && last.is_some_and(|l| l.blue_read_normals != txst_map::blue_read_normals(self));
-        if changed {
-            self.replan();
-        }
-        changed
     }
 
     /// Ruling 3b-F21: why a From another set pick may not store a member's path now, or `None`. It waits on what Export

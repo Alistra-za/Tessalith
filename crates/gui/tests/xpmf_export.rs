@@ -875,7 +875,7 @@ fn export_only(m: &mut AppModel, id: &str) {
     idle_long(m);
 }
 
-/// Note SG: a set outside the run counts with the profile it wrote, whatever its block says now.
+/// Note SG: a profile on disk is read until an export has replaced it, and a scope change plans nothing.
 #[test]
 fn a_scoped_export_keeps_what_a_left_profile_names_bc7() {
     let d = tempfile::tempdir().unwrap();
@@ -891,23 +891,109 @@ fn a_scoped_export_keeps_what_a_left_profile_names_bc7() {
     idle_long(&mut m);
     std::fs::remove_file(&dds).unwrap();
     let planned = m.generation();
-    export_only(&mut m, "pbr/landscape/moss");
-    assert!(m.generation() > planned, "a new reader of a written normal");
-    assert!(
-        dds.is_file(),
-        "the click waits for that plan: {}",
-        m.status_line
-    );
+    let views = sdc_gui::model::sets::views(&m);
+    let moss = views.iter().find(|v| v.id == "pbr/landscape/moss").unwrap();
+    m.export_sets([moss.key.clone()].into(), "Export moss".into());
+    assert_eq!(m.generation(), planned, "a scope change plans nothing");
+    assert!(m.review.is_some() && !dds.is_file(), "Review first");
+    m.export_from_review();
+    idle_long(&mut m);
     assert!(std::fs::read_to_string(profile_path(&m))
         .unwrap()
         .contains(&named));
-    assert_eq!(dds_format(&dds), bc7);
-    // Through Review's own Export: one press writes (Note SQ).
+    assert_eq!(dds_format(&dds), bc7, "{}", m.status_line);
+}
+
+/// Note SG: a profile whose replacement waits for another set stays, and so does the blue of what it names.
+#[test]
+fn a_profile_that_waits_keeps_the_normal_it_names_bc7() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, moss, named) = with_moss(d.path());
+    let rock = m.item("pbr/landscape/rock01_normal.png").unwrap();
+    let rock = rock.job.as_ref().unwrap().output.clone();
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
     export(&mut m);
-    std::fs::remove_file(&dds).unwrap();
-    m.open_review();
-    export_only(&mut m, "pbr/landscape/moss");
-    assert!(dds.is_file(), "{}", m.status_line);
+    let bc7 = engine::dds::DdsPixelFormat::Bc7 { srgb: false };
+    assert_eq!(dds_format(&rock), bc7, "premise");
+    assert_eq!(
+        dds_format(&moss),
+        engine::dds::DdsPixelFormat::Bc5,
+        "premise"
+    );
+    let old = std::fs::read(profile_path(&m)).unwrap();
+    m.set_xpmf_value(PBR_ID, "normalTexture", Some(json!(named)));
+    idle_long(&mut m);
+    std::fs::remove_file(&rock).unwrap();
+    export_only(&mut m, PBR_ID);
+    assert_eq!(std::fs::read(profile_path(&m)).unwrap(), old, "it waits");
+    assert_eq!(dds_format(&rock), bc7);
+}
+
+/// Note SG: the export that removes a reader still keeps its normal, and says why a chosen BC5 waits; the next one is
+/// free.
+#[test]
+fn a_removed_reader_frees_the_normal_at_the_second_export() {
+    use engine::config::{ColorTag, Format};
+    let bc7 = engine::dds::DdsPixelFormat::Bc7 { srgb: false };
+    let bc5 = engine::dds::DdsPixelFormat::Bc5;
+    for chosen in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, dds, named) = with_moss(d.path());
+        m.set_xpmf_on(PBR_ID, true);
+        idle_long(&mut m);
+        m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(named)));
+        idle_long(&mut m);
+        export(&mut m);
+        assert_eq!(dds_format(&dds), bc7, "premise");
+        m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!("")));
+        idle_long(&mut m);
+        if chosen {
+            m.set_format(
+                "pbr/landscape/moss_normal.png",
+                Format::Bc5,
+                ColorTag::Unorm,
+            );
+            idle_long(&mut m);
+            let job = m.item("pbr/landscape/moss_normal.png").unwrap();
+            let said = format!("{:?}", job.job.as_ref().unwrap().warnings);
+            assert!(said.contains("export once more"), "{said}");
+        }
+        export(&mut m);
+        assert_eq!(
+            dds_format(&dds),
+            bc7,
+            "chosen {chosen}: the old profile was on disk"
+        );
+        export(&mut m);
+        assert_eq!(dds_format(&dds), bc5, "chosen {chosen}: {}", notes(&m));
+    }
+}
+
+/// Note SG: a two-channel file kept where the run would write its normal holds the profile that names it.
+#[test]
+fn a_profile_waits_for_a_kept_two_channel_normal_of_the_run() {
+    use engine::config::{ColorTag, Format};
+    let d = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let (mut theirs, foreign, _) = with_moss(other.path());
+    theirs.set_format(
+        "pbr/landscape/moss_normal.png",
+        Format::Bc5,
+        ColorTag::Unorm,
+    );
+    idle_long(&mut theirs);
+    export(&mut theirs);
+    let (mut m, dds, named) = with_moss(d.path());
+    std::fs::create_dir_all(dds.parent().unwrap()).unwrap();
+    std::fs::copy(&foreign, &dds).unwrap();
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(named)));
+    idle_long(&mut m);
+    export(&mut m);
+    assert_eq!(dds_format(&dds), engine::dds::DdsPixelFormat::Bc5, "kept");
+    assert!(!profile_path(&m).exists(), "{}", notes(&m));
 }
 
 /// Note SG: a scope that moves no reader of a normal it writes starts no plan.

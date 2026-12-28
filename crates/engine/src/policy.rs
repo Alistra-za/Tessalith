@@ -4114,14 +4114,17 @@ pub fn block_bc5_read_beyond_owner(ctx: &ResolveCtx, f: &FileFacts, job: &mut Re
 }
 
 /// Note SG: the same block for a `pbr_normal` that an XPMF profile or a coat slot reads with its stored blue. The
-/// pickers stay open: only a chosen BC5 or RG8 gets here, the default is BC7 for such a reader.
-pub fn block_bc5_read_as_stored(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
-    block_two_channel(
-        ctx,
-        f,
-        job,
-        "an XPMF profile or a coat slot reads this normal as it is stored",
-    );
+/// pickers stay open: only a chosen BC5 or RG8 gets here, the default is BC7 for such a reader. `reader` says which
+/// file it is where nothing but a file on disk reads the normal.
+pub fn block_bc5_read_as_stored(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    reader: Option<&str>,
+    job: &mut ResolvedJob,
+) {
+    let reader =
+        reader.unwrap_or("an XPMF profile or a coat slot reads this normal as it is stored");
+    block_two_channel(ctx, f, job, reader);
 }
 
 fn block_two_channel(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob, reader: &str) {

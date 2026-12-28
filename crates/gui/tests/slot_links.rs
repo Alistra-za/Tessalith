@@ -5764,6 +5764,12 @@ fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
 /// Note SG: an edited PGPatcher JSON is kept, so the coat normal it names keeps its blue after the link is gone.
 #[test]
 fn a_coat_entry_in_a_kept_json_keeps_its_normal_bc7() {
+    for active in [true, false] {
+        kept_json(active);
+    }
+}
+
+fn kept_json(active: bool) {
     use engine::config::Format;
     let format = |m: &AppModel| {
         let key = format!("{B}_n.png");
@@ -5776,8 +5782,13 @@ fn a_coat_entry_in_a_kept_json_keeps_its_normal_bc7() {
     settle(&mut m);
     fresh_document(&mut m, "kept");
     let path = pgp_json_path(&m);
-    let mut text = std::fs::read(&path).unwrap();
-    text.push(b'\n');
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for e in doc["entries"].as_array_mut().unwrap() {
+        if e.get("slot7").is_some() {
+            e["multilayer"] = json!(active);
+        }
+    }
+    let text = serde_json::to_vec(&doc).unwrap();
     std::fs::write(&path, &text).unwrap();
     m.set_slot_command(E, 7, SlotCommand::RemoveSlotKey)
         .unwrap();
@@ -5785,5 +5796,39 @@ fn a_coat_entry_in_a_kept_json_keeps_its_normal_bc7() {
     export_through(&mut m);
     settle(&mut m);
     assert_eq!(std::fs::read(&path).unwrap(), text, "premise: kept");
-    assert_eq!(format(&m), Format::Bc7);
+    let want = if active { Format::Bc7 } else { Format::Bc5 };
+    assert_eq!(format(&m), want, "multilayer {active}");
+}
+
+/// Note SG: the export that takes a coat link out of the JSON still keeps the normal it named; the next one is free.
+#[test]
+fn a_removed_coat_frees_the_normal_at_the_second_export() {
+    use engine::dds::DdsPixelFormat;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    let link = r"textures\pbr\b\cape_n.dds";
+    m.set_slot_command(E, 7, SlotCommand::Path(link.into()))
+        .unwrap();
+    settle(&mut m);
+    fresh_document(&mut m, "coat");
+    let file = m.export_root().join(link.replace('\\', "/"));
+    let format = || {
+        engine::dds::read_dds(&std::fs::read(&file).unwrap())
+            .unwrap()
+            .format
+    };
+    assert_eq!(format(), DdsPixelFormat::Bc7 { srgb: false }, "premise");
+    m.set_slot_command(E, 7, SlotCommand::RemoveSlotKey)
+        .unwrap();
+    settle(&mut m);
+    export_through(&mut m);
+    settle(&mut m);
+    assert_eq!(
+        format(),
+        DdsPixelFormat::Bc7 { srgb: false },
+        "the old JSON"
+    );
+    export_through(&mut m);
+    settle(&mut m);
+    assert_eq!(format(), DdsPixelFormat::Bc5);
 }
