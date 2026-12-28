@@ -2,6 +2,7 @@
 //! "archive-open" worker opens it, builds the folder tree and the sorted order, then reads every file's sizes in
 //! blocks; the "archive-extract" worker runs one extract (`vfs::archive::extract`) and the "archive-create" worker one
 //! create (`vfs::archive::create`). `poll` only drains their channels and the picker.
+use super::code_text::counted;
 use super::export::Pace;
 use super::picker::{PickerKind, PickerPurpose, PickerSpec};
 use eframe::egui;
@@ -77,12 +78,32 @@ pub enum LeafKind {
 impl LeafKind {
     fn of(path: &Path) -> LeafKind {
         match std::fs::symlink_metadata(path) {
-            Ok(m) if m.is_file() => LeafKind::File,
+            Ok(m) if m.is_file() && !unopenable_reparse_point(path, &m) => LeafKind::File,
             Ok(m) if m.is_dir() => LeafKind::Folder,
             Ok(_) => LeafKind::Link,
             Err(_) => LeafKind::Missing,
         }
     }
+}
+
+/// Windows calls an AF_UNIX socket a file: a reparse point no open follows, unlike a cloud or dedup file, which Create
+/// packs (Note IL6).
+#[cfg(windows)]
+fn unopenable_reparse_point(path: &Path, m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    m.file_attributes() & REPARSE_POINT != 0 && no_open_follows(path)
+}
+
+#[cfg(windows)]
+fn no_open_follows(path: &Path) -> bool {
+    // ERROR_CANT_ACCESS_FILE, what a socket's open gives; a lock or a denial is not it.
+    std::fs::File::open(path).is_err_and(|e| e.raw_os_error() == Some(1920))
+}
+
+#[cfg(not(windows))]
+fn unopenable_reparse_point(_: &Path, _: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// A picked file's row when a still-pack pattern matches it.
@@ -466,7 +487,6 @@ pub enum CreateFailure {
     /// Everything else.
     Other {
         message: String,
-        loose: Vec<Loose>,
     },
 }
 
@@ -476,7 +496,6 @@ impl CreateFailure {
         match e {
             CreateError::Pack(PackError::TooBig { name, packed, .. }) => CreateFailure::Other {
                 message: too_big_text(&name, packed, cap_text),
-                loose: Vec::new(),
             },
             e => e.into(),
         }
@@ -509,10 +528,7 @@ impl From<CreateError> for CreateFailure {
                 }
             }
             CreateError::Moved { .. } => CreateFailure::Moved(message),
-            CreateError::Pack(_) => CreateFailure::Other {
-                message,
-                loose: Vec::new(),
-            },
+            CreateError::Pack(_) => CreateFailure::Other { message },
         }
     }
 }
@@ -807,7 +823,7 @@ pub fn created_text(a: &ArchiveSummary) -> String {
         "{}  {}  {} ({} LZ4, {} not compressed) · flags {} · file flags {}",
         a.file_name,
         super::out_size::human(a.bytes),
-        plural(a.files, "file", "files"),
+        counted(a.files, "file", "files"),
         super::thousands(a.lz4),
         super::thousands(a.stored),
         vfs::archive::archive_flags_text(a.archive_flags),
@@ -817,20 +833,24 @@ pub fn created_text(a: &ArchiveSummary) -> String {
 
 /// One file in a Create's way: `<path> - <why>`, then its size and local date and time when it is a file.
 pub fn foreign_text(f: &ForeignFile) -> String {
-    archive_row(format!("{} - {}", f.path.display(), f.why), f, false).0
+    archive_row(format!("{} - {}", f.path.display(), f.why), f, false)
 }
 
-fn question_row(f: &ForeignFile) -> (String, bool) {
-    let row = if matches!(f.why, ForeignWhy::NotOurs) {
-        format!("{} - Tessalith did not write it", f.name)
+fn question_row(f: &ForeignFile) -> String {
+    archive_row(format!("{} - {}", f.name, why_text(f)), f, true)
+}
+
+/// Why a file is in the way, as Create's question and its declined result say it.
+fn why_text(f: &ForeignFile) -> String {
+    if matches!(f.why, ForeignWhy::NotOurs) {
+        "Tessalith did not write it".into()
     } else {
-        format!("{} - {}", f.name, f.why)
-    };
-    archive_row(row, f, true)
+        f.why.to_string()
+    }
 }
 
-fn archive_row(mut s: String, f: &ForeignFile, needs_time: bool) -> (String, bool) {
-    let (facts, shows_time) = file_facts(f, needs_time);
+fn archive_row(mut s: String, f: &ForeignFile, needs_time: bool) -> String {
+    let (facts, _) = file_facts(f, needs_time);
     if !facts.is_empty() {
         s.push_str(" · ");
         s.push_str(&facts);
@@ -839,7 +859,7 @@ fn archive_row(mut s: String, f: &ForeignFile, needs_time: bool) -> (String, boo
         s.push_str(" · ");
         s.push_str(&peer_line(record));
     }
-    (s, shows_time)
+    s
 }
 
 /// `{size} · {date}` of a file that was looked at, and whether the date shows. A file whose time cannot be shown reads
@@ -883,17 +903,23 @@ fn question_row_of(f: &ForeignFile) -> QuestionRow {
             Some(Fate::ReplacedOrRemoved) => FATE_REPLACED_OR_REMOVED,
             None => "",
         },
-        reason: if matches!(f.why, ForeignWhy::NotOurs) {
-            "Tessalith did not write it".into()
-        } else {
-            f.why.to_string()
-        },
+        reason: why_text(f),
         foreign: matches!(f.why, ForeignWhy::NotOurs | ForeignWhy::Changed),
         peers: f.also_listed_by.iter().map(|r| peer_line(r)).collect(),
     }
 }
 
 pub use vfs::fmt::local_date_time;
+
+/// The sizes of the files `range`, read one at a time; `None` once the reader is told to stop.
+fn size_block(
+    range: std::ops::Range<usize>,
+    stopped: &dyn Fn() -> bool,
+    read: impl FnMut(usize) -> SizeCell,
+) -> Option<Vec<SizeCell>> {
+    let mut read = read;
+    range.map(|i| (!stopped()).then(|| read(i))).collect()
+}
 
 /// One extract as it was asked for; a retry replays this, never the page's current state.
 #[derive(Clone)]
@@ -964,7 +990,8 @@ pub enum Job {
 
 enum JobMsg {
     Progress(Progress),
-    Question(Question),
+    /// The files Create asks about, and where its worker waits for the answer.
+    Question(Vec<ForeignFile>, Sender<bool>),
     Done {
         cancelled: bool,
         result: Result<ExtractReport, String>,
@@ -1041,7 +1068,7 @@ fn extract_band(
     };
     let not_written = r.not_written.len();
     let (mark, headline) = if cancelled {
-        let n = plural(done, "file", "files");
+        let n = counted(done, "file", "files");
         (Mark::Failed, format!("Cancelled after {n}"))
     } else {
         let mut line = extracted_text(r, &request.dest);
@@ -1061,7 +1088,7 @@ fn extract_band(
         )
     };
     let details = if not_written != 0 {
-        Some(format!("Show {}", plural(not_written, "file", "files")))
+        Some(format!("Show {}", counted(not_written, "file", "files")))
     } else {
         (r.replaced != 0).then(|| SHOW_DETAILS.to_owned())
     };
@@ -1078,7 +1105,7 @@ fn extract_band(
         band.overwrite = Some(overwrite_text(offered));
     }
     if not_written != 0 {
-        band.not_written_heading = counted("Not written", not_written);
+        band.not_written_heading = format!("Not written ({})", super::thousands(not_written));
         band.not_written_rows = r.not_written.iter().map(not_written_text).collect();
     }
     band
@@ -1089,7 +1116,7 @@ fn create_band(options: &CreateOptions, result: &Result<CreateReport, CreateFail
     let details = || Some(SHOW_DETAILS.to_owned());
     match result {
         Ok(r) => {
-            let n = plural(r.pack.archives.len(), "archive", "archives");
+            let n = counted(r.pack.archives.len(), "archive", "archives");
             let mark = if r.pack.warnings.is_empty() {
                 Mark::Done
             } else {
@@ -1128,15 +1155,12 @@ fn create_band(options: &CreateOptions, result: &Result<CreateReport, CreateFail
                 true,
             )
         }
-        Err(CreateFailure::Other { message, loose }) => {
-            let body = multi_line(message) || !loose.is_empty();
-            Band::new(
-                Mark::Failed,
-                first_line(message).into(),
-                body.then(details).flatten(),
-                true,
-            )
-        }
+        Err(CreateFailure::Other { message }) => Band::new(
+            Mark::Failed,
+            first_line(message).into(),
+            multi_line(message).then(details).flatten(),
+            true,
+        ),
     }
 }
 
@@ -1192,7 +1216,7 @@ pub struct FolderRow {
 pub const NO_FOLDER: &str = "(no folder)";
 
 fn folder_text(label: &str, files: usize) -> String {
-    format!("{label} · {}", plural(files, "file", "files"))
+    format!("{label} · {}", counted(files, "file", "files"))
 }
 
 /// A column of the file table; a heading sorts by it (Note IN10).
@@ -1279,11 +1303,13 @@ pub struct Opened {
     /// Per tree row: one past the last row of its subtree.
     subtree_end: Vec<usize>,
     rows: Vec<usize>,
+    #[cfg(any(test, feature = "test-hooks"))]
     row_builds: u64,
     /// Tests: how often `reorder` ran.
     #[cfg(feature = "test-hooks")]
     reorders: u64,
     selected_bytes: u64,
+    #[cfg(any(test, feature = "test-hooks"))]
     selected_builds: u64,
     /// The footer's two pills, rebuilt by `refresh_pills`.
     files_pill: String,
@@ -1318,19 +1344,6 @@ struct ExtractPlan {
 /// The button's name while no archive is open.
 const EXTRACT_IDLE_LABEL: &str = "Extract";
 
-/// `label (n)`, `n` with thousands separators.
-pub fn counted(label: &str, n: usize) -> String {
-    format!("{label} ({})", super::thousands(n))
-}
-
-fn plural(n: usize, one: &str, many: &str) -> String {
-    format!(
-        "{} {}",
-        super::thousands(n),
-        if n == 1 { one } else { many }
-    )
-}
-
 /// `<label> <n>`, `n` with thousands separators.
 pub fn count_text(label: &str, n: usize) -> String {
     format!("{label} {}", super::thousands(n))
@@ -1340,7 +1353,7 @@ pub fn count_text(label: &str, n: usize) -> String {
 pub fn extracted_text(r: &ExtractReport, dest: &std::path::Path) -> String {
     format!(
         "Extracted {} ({}) to {}",
-        plural(r.written + r.replaced, "file", "files"),
+        counted(r.written + r.replaced, "file", "files"),
         super::out_size::human(r.bytes),
         dest.display()
     )
@@ -1348,7 +1361,7 @@ pub fn extracted_text(r: &ExtractReport, dest: &std::path::Path) -> String {
 
 /// The result's Overwrite button.
 pub fn overwrite_text(k: usize) -> String {
-    format!("Overwrite {}", plural(k, "file", "files"))
+    format!("Overwrite {}", counted(k, "file", "files"))
 }
 
 /// What an `Exists` row whose modified time cannot be read adds: Overwrite cannot check it is still that file.
@@ -1471,6 +1484,7 @@ impl Opened {
             file_name: file_name_of(&archive).into_owned(),
             all_text,
             rows: order.clone(),
+            #[cfg(any(test, feature = "test-hooks"))]
             row_builds: 1,
             #[cfg(feature = "test-hooks")]
             reorders: 0,
@@ -1480,6 +1494,7 @@ impl Opened {
             subtree_end,
             tree,
             selected_bytes: 0,
+            #[cfg(any(test, feature = "test-hooks"))]
             selected_builds: 0,
             files_pill: String::new(),
             selected_pill: String::new(),
@@ -1518,17 +1533,21 @@ impl Opened {
             (None, EXTRACT_IDLE_LABEL.to_string(), why)
         } else if !self.selected.is_empty() {
             let items = self.selected.iter().copied().collect();
-            let label = format!("Extract {}", plural(self.selected.len(), "file", "files"));
+            let label = format!("Extract {}", counted(self.selected.len(), "file", "files"));
             (Some(Scope::Items(items)), label, "")
         } else if !self.filter.is_empty() {
             let label = format!("Extract {} shown", super::thousands(shown));
             (Some(Scope::Items(self.rows.clone())), label, "")
         } else if let Some(f) = self.folder {
             let row = &self.tree[f];
-            let label = format!("Extract {} ({})", row.label, plural(shown, "file", "files"));
+            let label = format!(
+                "Extract {} ({})",
+                row.label,
+                counted(shown, "file", "files")
+            );
             (Some(Scope::Folder(row.path.clone())), label, "")
         } else {
-            let label = format!("Extract all {}", plural(shown, "file", "files"));
+            let label = format!("Extract all {}", counted(shown, "file", "files"));
             (Some(Scope::All), label, "")
         };
         self.extract = ExtractPlan { scope, label, why };
@@ -1562,6 +1581,7 @@ impl Opened {
     }
 
     /// How often `rows` was built.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn row_builds(&self) -> u64 {
         self.row_builds
     }
@@ -1578,6 +1598,7 @@ impl Opened {
     }
 
     /// How often `selected_bytes` was summed over the whole selection.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn selected_builds(&self) -> u64 {
         self.selected_builds
     }
@@ -1609,7 +1630,7 @@ impl Opened {
 
     /// Rebuilds both pills' text: when the rows, the selection or a size changes, never per frame.
     fn refresh_pills(&mut self) {
-        self.files_pill = plural(self.rows.len(), "file", "files");
+        self.files_pill = counted(self.rows.len(), "file", "files");
         self.selected_pill = format!(
             "{} selected · {}",
             super::thousands(self.selected.len()),
@@ -1629,7 +1650,10 @@ impl Opened {
                     && (needle.is_empty() || self.keys[i].contains(&needle))
             })
             .collect();
-        self.row_builds += 1;
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            self.row_builds += 1;
+        }
         if self.sort != (Column::Name, false) {
             self.reorder();
         }
@@ -1707,7 +1731,10 @@ impl Opened {
                 _ => 0,
             })
             .sum();
-        self.selected_builds += 1;
+        #[cfg(any(test, feature = "test-hooks"))]
+        {
+            self.selected_builds += 1;
+        }
         self.refresh_pills();
     }
 
@@ -1749,7 +1776,7 @@ fn facts_text(archive: &Archive) -> String {
     let f = archive.facts();
     format!(
         "{} · {} · {}",
-        plural(f.files, "file", "files"),
+        counted(f.files, "file", "files"),
         super::out_size::human(f.len),
         if f.archive_flags & 0x4 != 0 {
             "LZ4"
@@ -1888,6 +1915,8 @@ pub struct ArchivesModel {
     pub create_request: bool,
     /// What the last Leave out a file… answer could not add, shown under the picked files.
     pub exclude_note: Option<String>,
+    /// A close brought the recovery report up: the Create tab scrolls to it on its next frame.
+    pub(crate) scroll_to_report: bool,
     /// The draft's text fields checked, for the frames (`refresh_check`).
     check: DraftCheck,
     /// The Options summary and the output line, made with `check`.
@@ -1915,6 +1944,7 @@ pub struct ArchivesModel {
     /// The Create survey's count for the current key, and the thread that makes it (Note IM7).
     survey: Option<SurveyEntry>,
     survey_job: Option<SurveyJob>,
+    #[cfg(any(test, feature = "test-hooks"))]
     surveys_started: u64,
     /// The rows under the leave-out and still-pack boxes, and the count's status line, built when
     /// the check or the count changes (`rebuild_rows`); `rows_wanted` is `survey_wanted()` as they were built.
@@ -2064,12 +2094,13 @@ impl ArchivesModel {
                 if stopped() {
                     return;
                 }
-                let cells = (start..(start + SIZES_BLOCK).min(n))
-                    .map(|i| match archive.sizes(i) {
-                        Ok(s) => SizeCell::Ready(s),
-                        Err(_) => SizeCell::Failed,
-                    })
-                    .collect();
+                let end = (start + SIZES_BLOCK).min(n);
+                let Some(cells) = size_block(start..end, &stopped, |i| match archive.sizes(i) {
+                    Ok(s) => SizeCell::Ready(s),
+                    Err(_) => SizeCell::Failed,
+                }) else {
+                    return;
+                };
                 if !send(Msg::Sizes { start, cells }) {
                     return;
                 }
@@ -2305,8 +2336,8 @@ impl ArchivesModel {
         changed
     }
 
-    /// Shows `new` as the running Create's question, formatted once here; false when no Create runs.
-    fn land_question(&mut self, mut new: Question) -> bool {
+    /// Shows the running Create's question, formatted once here; false when no Create runs.
+    fn land_question(&mut self, files: Vec<ForeignFile>, reply: Sender<bool>) -> bool {
         let Job::Creating {
             question, options, ..
         } = &mut self.job
@@ -2314,13 +2345,16 @@ impl ArchivesModel {
             return false;
         };
         self.question_serial += 1;
-        new.serial = self.question_serial;
-        new.rows = new.files.iter().map(question_row_of).collect();
-        new.can_replace = new.files.iter().all(|f| file_facts(f, true).1);
-        let n = plural(new.files.len(), "archive", "archives");
-        new.replace_caption = format!("Replace {n}");
-        new.headline = format!("{} already holds {n}", options.dest.display());
-        *question = Some(new);
+        let n = counted(files.len(), "archive", "archives");
+        *question = Some(Question {
+            serial: self.question_serial,
+            rows: files.iter().map(question_row_of).collect(),
+            can_replace: files.iter().all(|f| file_facts(f, true).1),
+            replace_caption: format!("Replace {n}"),
+            headline: format!("{} already holds {n}", options.dest.display()),
+            files,
+            reply,
+        });
         true
     }
 
@@ -2334,15 +2368,7 @@ impl ArchivesModel {
             pace: Pace::new(Instant::now()),
             question: None,
         };
-        self.land_question(Question {
-            files,
-            reply,
-            replace_caption: String::new(),
-            can_replace: false,
-            headline: String::new(),
-            rows: Vec::new(),
-            serial: 0,
-        });
+        self.land_question(files, reply);
     }
 
     fn take(&mut self, msg: Msg) {
@@ -2526,6 +2552,7 @@ impl ArchivesModel {
     }
 
     /// The count running, or why it failed.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn rule_status(&self) -> Option<&RuleRow> {
         self.rule_status.as_ref()
     }
@@ -2589,6 +2616,7 @@ impl ArchivesModel {
     }
 
     /// How many survey threads have started.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn surveys_started(&self) -> u64 {
         self.surveys_started
     }
@@ -2789,7 +2817,10 @@ impl ArchivesModel {
             .spawn(work)
         {
             Ok(handle) => {
-                self.surveys_started += 1;
+                #[cfg(any(test, feature = "test-hooks"))]
+                {
+                    self.surveys_started += 1;
+                }
                 self.survey_job = Some(SurveyJob { cancel, rx, handle });
                 SurveyState::Counting(0)
             }
@@ -2897,6 +2928,7 @@ impl ArchivesModel {
     }
 
     /// `create_problem` from the check `refresh_check` last made: what the Create button reads each frame.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn create_off(&self) -> Option<&str> {
         self.problem_with(&self.check, &self.create)
     }
@@ -3209,6 +3241,7 @@ impl ArchivesModel {
     }
 
     /// [`Self::start_create_with`] with the boxes' own rules.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn start_create(&mut self) {
         let exclude = rule_lines(&self.create.exclude_text);
         let exclude_except = rule_lines(&self.create.except_text);
@@ -3329,16 +3362,8 @@ impl ArchivesModel {
                             seen.modified = None;
                         }
                     }
-                    let question = Question {
-                        files,
-                        reply,
-                        replace_caption: String::new(),
-                        can_replace: false,
-                        headline: String::new(),
-                        rows: Vec::new(),
-                        serial: 0,
-                    };
-                    tx.send(JobMsg::Question(question)).is_ok() && answer.recv().unwrap_or(false)
+                    tx.send(JobMsg::Question(files, reply)).is_ok()
+                        && answer.recv().unwrap_or(false)
                 },
             );
             if drop_result {
@@ -3369,7 +3394,6 @@ impl ArchivesModel {
                 options,
                 Err(CreateFailure::Other {
                     message: CREATE_STOPPED.into(),
-                    loose: Vec::new(),
                 }),
             ),
         }
@@ -3642,8 +3666,17 @@ impl ArchivesModel {
     pub fn blocks_close(&mut self) -> bool {
         if !self.job_running() {
             if self.report_unseen() {
-                self.set_tab(PageTab::Create);
-                self.show_create = true;
+                if let (
+                    Job::Created {
+                        result: Err(CreateFailure::Moved(_)),
+                        ..
+                    },
+                    Some(band),
+                ) = (&self.job, &mut self.band)
+                {
+                    band.open = true;
+                }
+                self.bring_report();
                 return true;
             }
             return false;
@@ -3656,6 +3689,13 @@ impl ArchivesModel {
             self.close_question = true;
         }
         true
+    }
+
+    /// Selects Create for the recovery report and asks the page to scroll to it (Note IQ5).
+    fn bring_report(&mut self) {
+        self.set_tab(PageTab::Create);
+        self.show_create = true;
+        self.scroll_to_report = true;
     }
 
     /// The close question's answer. Stop: cancel, and close once the job has ended. Keep going: the window stays.
@@ -3692,8 +3732,8 @@ impl ArchivesModel {
         self.report_unseen && self.kept_report.is_some()
     }
 
-    /// The Create tab drew the kept recovery report this frame, in the result band or apart from it, so it has been
-    /// seen (ruling C11: only where it is drawn, never from the tab value alone).
+    /// The kept recovery report's text was on screen this frame, in the result's details or apart from them, so it has
+    /// been seen (ruling C11: only where it is drawn, never from the tab value alone).
     pub fn report_drawn(&mut self) {
         self.report_unseen = false;
     }
@@ -3753,9 +3793,9 @@ impl ArchivesModel {
                         *progress = new;
                     }
                 }
-                Ok(JobMsg::Question(_)) if self.job_stopping() => {}
-                Ok(JobMsg::Question(new)) => {
-                    changed |= self.land_question(new);
+                Ok(JobMsg::Question(..)) if self.job_stopping() => {}
+                Ok(JobMsg::Question(files, reply)) => {
+                    changed |= self.land_question(files, reply);
                 }
                 Ok(JobMsg::Done { cancelled, result }) => {
                     self.job_ended(cancelled, result);
@@ -3770,7 +3810,6 @@ impl ArchivesModel {
                     if matches!(self.job, Job::Creating { .. }) {
                         self.create_ended(Err(CreateFailure::Other {
                             message: CREATE_STOPPED.into(),
-                            loose: Vec::new(),
                         }));
                     } else {
                         self.job_ended(false, Err(JOB_STOPPED.into()));
@@ -3884,9 +3923,7 @@ impl ArchivesModel {
         };
         self.foreign_rows = match &result {
             Err(CreateFailure::Foreign(files)) => files.iter().map(foreign_text).collect(),
-            Err(CreateFailure::Declined(files)) => {
-                files.iter().map(|file| question_row(file).0).collect()
-            }
+            Err(CreateFailure::Declined(files)) => files.iter().map(question_row).collect(),
             _ => Vec::new(),
         };
         self.dest_is_folder = options.dest.is_dir();
@@ -3958,8 +3995,7 @@ impl ArchivesModel {
         {
             self.close_after = false;
             self.close_question = false;
-            self.set_tab(PageTab::Create);
-            self.show_create = true;
+            self.bring_report();
         }
         if let Job::Creating { options, .. } = std::mem::take(&mut self.job) {
             self.land_create(options, result);
@@ -4049,6 +4085,15 @@ impl super::AppModel {
             .save_merged_finishing(&path, &mut self.settings_base, |s| {
                 create_rules_over(&mut s.archives, edits)
             });
+        self.create_rules_saved(outcome, edits)
+    }
+
+    /// What [`Self::save_create_rules`] does with its save's outcome.
+    fn create_rules_saved(
+        &mut self,
+        outcome: std::io::Result<Result<crate::settings::Saved, (String, crate::settings::Saved)>>,
+        edits: &CreateRuleEdits,
+    ) -> Option<CreateRules> {
         match outcome {
             Ok(Ok(saved)) => {
                 self.settings_error = None;
@@ -4058,7 +4103,11 @@ impl super::AppModel {
                 }
                 Some(CreateRules::of(&self.settings.archives, true))
             }
-            Ok(Err(why)) => {
+            Ok(Err((why, left))) => {
+                for note in left.notes() {
+                    self.messages
+                        .notify(super::messages::Severity::Warning, note);
+                }
                 self.messages
                     .notify(super::messages::Severity::Warning, why);
                 None
@@ -4195,6 +4244,71 @@ mod survey_rows_tests {
 }
 
 #[cfg(test)]
+mod size_block_tests {
+    use super::*;
+
+    /// Q107: Pack and Create join a stopped reader on the window's thread, so it reads no file once told to stop.
+    #[test]
+    fn a_stopped_reader_reads_no_further_file() {
+        let read = std::cell::Cell::new(0);
+        let cells = size_block(0..SIZES_BLOCK, &|| read.get() >= 3, |_| {
+            read.set(read.get() + 1);
+            SizeCell::Failed
+        });
+        assert_eq!((cells, read.get()), (None, 3));
+    }
+}
+
+#[cfg(test)]
+mod saved_notes_tests {
+    use super::*;
+
+    /// L205: a save refused on its retry still tells what the first attempt left beside gui.toml.
+    #[test]
+    fn what_a_refused_save_left_reaches_messages() {
+        let session = engine::session::Session::new().expect("an encoder session");
+        let mut m = crate::model::AppModel::new(
+            crate::settings::GuiSettings::default(),
+            None,
+            std::sync::Arc::new(session),
+        );
+        let left = crate::settings::Saved {
+            kept: Some("gui.toml.bad".into()),
+            staged_left: None,
+        };
+        let edits = CreateRuleEdits {
+            exclude: None,
+            exclude_except: None,
+        };
+        let refused = Ok(Err(("a bad rule".to_owned(), left)));
+        assert!(m.create_rules_saved(refused, &edits).is_none());
+        let told: Vec<String> = m.messages.entries().map(|e| format!("{e:?}")).collect();
+        assert!(told.iter().any(|t| t.contains("gui.toml.bad")), "{told:?}");
+        assert!(told.iter().any(|t| t.contains("a bad rule")), "{told:?}");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod leaf_tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// A cloud or dedup file is a reparse point Create packs: another program's lock must not make it a socket.
+    #[test]
+    fn a_locked_file_is_not_taken_for_a_socket() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("locked");
+        std::fs::write(&p, b"x").unwrap();
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&p)
+            .unwrap();
+        assert!(std::fs::File::open(&p).is_err(), "premise: locked");
+        assert!(!super::no_open_follows(&p));
+    }
+}
+
+#[cfg(test)]
 mod create_rules_tests {
     use super::*;
 
@@ -4224,7 +4338,12 @@ mod consent_tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
-    fn queued_question() -> (tempfile::TempDir, ArchivesModel, Question) {
+    fn queued_question() -> (
+        tempfile::TempDir,
+        ArchivesModel,
+        Vec<ForeignFile>,
+        Sender<bool>,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("MyMod");
         let dest = dir.path().join("out");
@@ -4242,10 +4361,10 @@ mod consent_tests {
             .as_ref()
             .unwrap()
             .recv_timeout(Duration::from_secs(5));
-        let Ok(JobMsg::Question(question)) = message else {
+        let Ok(JobMsg::Question(files, reply)) = message else {
             panic!("the worker must queue its question before any progress");
         };
-        (dir, model, question)
+        (dir, model, files, reply)
     }
 
     #[test]
@@ -4253,10 +4372,10 @@ mod consent_tests {
         for displayed in [false, true] {
             let (done, finished) = channel();
             let thread = std::thread::spawn(move || {
-                let (_dir, mut model, question) = queued_question();
+                let (_dir, mut model, files, reply) = queued_question();
                 // Put the reply sender back in the queue while its worker still waits for the answer.
                 let (tx, rx) = channel();
-                assert!(tx.send(JobMsg::Question(question)).is_ok());
+                assert!(tx.send(JobMsg::Question(files, reply)).is_ok());
                 model.job_rx = Some(rx);
                 if displayed {
                     model.poll();
@@ -4321,10 +4440,10 @@ mod consent_tests {
 
     #[test]
     fn a_row_without_a_time_cannot_be_approved() {
-        let (_dir, mut model, mut question) = queued_question();
-        question.files[0].seen.as_mut().unwrap().modified = None;
+        let (_dir, mut model, mut files, reply) = queued_question();
+        files[0].seen.as_mut().unwrap().modified = None;
         let (tx, rx) = channel();
-        assert!(tx.send(JobMsg::Question(question)).is_ok());
+        assert!(tx.send(JobMsg::Question(files, reply)).is_ok());
         model.job_rx = Some(rx);
         model.poll();
         model.answer_replace(true);
