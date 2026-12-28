@@ -7,10 +7,8 @@
 //! once done Enter and Esc close, which acknowledges the result.
 use super::dialogs::{dialog, footer_dialog, Footer, Role, DIALOG_LIST_SHARE};
 use crate::model::code_text::counted;
-use crate::model::export::fmt_duration;
 use crate::model::{AppModel, PackFailure, PackState};
 use eframe::egui;
-use std::fmt::Write as _;
 use std::time::Instant;
 use vfs::pack::{Loose, PackReport};
 
@@ -67,22 +65,17 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
             }
         }
         PackState::Running { progress, pace } => {
-            let line = if model.pack.stopping() {
-                "Stopping: Pack ends at its next file, or once it has put the archives in place."
-                    .to_owned()
-            } else if progress.files_done == 0 {
-                // Pack reports a file only after its batch is compressed: no count is not a stuck pack.
-                "Packing: starting…".to_owned()
-            } else {
-                let (done, total) = (progress.files_done, progress.files_total);
-                let mut s = format!("Packing {done}/{total}");
-                if let Some(eta) = pace.eta(done, total, Instant::now()) {
-                    let _ = write!(s, " · ETA {}", fmt_duration(eta));
-                }
-                s
-            };
             // Once stopping, a second Cancel could do nothing more (ui-rules: a control that cannot act is off).
             let stopping = model.pack.stopping();
+            let line = super::archives::progress_text(
+                "Packing",
+                progress,
+                pace,
+                Instant::now(),
+                stopping.then_some(
+                    "Stopping: Pack ends at its next file, or once it has put the archives in place.",
+                ),
+            );
             let buttons = [("Cancel", Role::Plain, !stopping)];
             let hovers = [stopping.then_some(STOPPING_HOVER)];
             let footer = described(&buttons, &hovers);
@@ -359,12 +352,7 @@ fn result_body(ui: &mut egui::Ui, result: &Result<PackReport, PackFailure>, heig
 
 fn summary(ui: &mut egui::Ui, r: &PackReport) {
     for a in &r.archives {
-        let mib = a.bytes as f64 / (1024.0 * 1024.0);
-        let size = if mib >= 1.0 {
-            format!("{mib:.1} MiB")
-        } else {
-            format!("{:.1} KiB", a.bytes as f64 / 1024.0)
-        };
+        let size = vfs::human(a.bytes);
         ui.label(format!(
             "{}  {size}  {}",
             a.file_name,

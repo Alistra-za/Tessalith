@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
+- Fixed: the result of **Pack…** gives archive sizes as **Create** and `sdc pack` do (1.5 GiB, not 1536.0 MiB).
+- Fixed: the Ctrl+K palette no longer lists a **Messages** row that does nothing while the Messages tab is unavailable.
 
 ## 3.7.0
 
