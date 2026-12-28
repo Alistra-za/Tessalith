@@ -760,57 +760,14 @@ pub(super) fn new_collision(m: &AppModel, id: &str, then: &[SetView]) -> Option<
 const OTHER_PATH: &str =
     "a path of its own in its [[sets]] table: another rename (a file name without .dds), match1 or [sets.txst]";
 
-/// Note SZ4: a borrowed copy of a set in the run where another set of the project writes, in the run or not. The copy
-/// would pass for Tessalith's own file there, since Tessalith wrote what it replaces.
-fn copy_clashes(m: &AppModel, views: &[SetView]) -> Vec<ExportIssue> {
-    if m.target == Target::Cs {
-        return vec![];
-    }
-    let in_run = views.iter().filter(|v| m.view_in_run(v));
-    let copies: Vec<_> = in_run
-        .flat_map(|v| borrowed_copies(m, v).into_iter().map(move |c| (v, c)))
-        .collect();
-    if copies.is_empty() {
-        return vec![];
-    }
-    let mut writers: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    for i in m.items.iter().filter(|i| !m.is_no_set(&i.key)) {
-        if let (Some(job), Some(set)) = (&i.job, &i.set_key) {
-            writers
-                .entry(path_lower(&job.output))
-                .or_default()
-                .push(set);
-        }
-    }
-    let clash = |(v, (src, dst, _)): (&SetView, (PathBuf, PathBuf, String))| {
-        let at = path_lower(&dst);
-        let key = writers.get(&at)?.iter().find(|k| **k != v.key)?;
-        let other = engine::sets::set_id(&m.sets_root(), key);
-        (at != path_lower(&src)).then(|| ExportIssue {
-            set_id: v.id.clone(),
-            set_key: v.key.clone(),
-            text: format!(
-                "{other} writes {}, so {} can't copy a borrowed map there",
-                dst.display(),
-                v.id
-            ),
-            fix: None,
-            toml: format!("take the slot out of [sets.borrow] of {}", v.id),
-            other: Some(other),
-        })
-    };
-    copies.into_iter().filter_map(clash).collect()
-}
-
 /// Two outputs on one path. Owned outputs are compared before `engine_inputs` drops the second, so the engine never
 /// sees the collision (Review focus 2). An owned output is also compared with the mirrored path of every output that
 /// has no explicit path: the engine does not re-check those (Task 10 review, Minor 8).
 pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     let views = set_views(m);
-    let mut out = copy_clashes(m, &views);
     let candidates = explicit_outputs(m, &views);
     if candidates.is_empty() {
-        return out;
+        return vec![];
     }
     let name = |k: &OutputKey| match k {
         OutputKey::File(f) => f.clone(),
@@ -824,6 +781,7 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
             .unwrap_or_default()
     };
     let mut seen: BTreeMap<String, (String, OutputKey)> = BTreeMap::new();
+    let mut out = vec![];
     // What moves a path differs by where it comes from: a record path wins over a stored `output_name` (Note HG).
     let mut stored = BTreeSet::new();
     if m.target == Target::Cs {

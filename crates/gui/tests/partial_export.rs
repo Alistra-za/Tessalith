@@ -1922,12 +1922,12 @@ fn a_clear_over_a_never_exported_borrow_lets_the_entry_in() {
     assert_eq!(entry.expect("the entry is written")["slot4"], json!(""));
 }
 
-/// `g/a` borrows `g/u`'s normal to the name `g/x`'s own normal was written under. Catches a claim granted on the hash
-/// alone, and a check of the sets in the run alone.
+/// `g/a` borrows `g/u`'s normal to the name `g/x`'s own normal was written under, with `g/x` in the run or not.
+/// Catches a claim granted on the hash alone, and a check of the sets in the run alone.
 #[test]
 fn a_borrowed_copy_never_lands_on_the_file_of_a_set_outside_the_run() {
     use sdc_gui::model::sets::{DropChoice, DropOutcome};
-    for excluded in [true, false] {
+    for run in ["excluded", "set", "whole"] {
         let d = tempfile::tempdir().unwrap();
         let g = d.path().join("textures/g");
         for (name, tint) in [("a", 40), ("a_n", 140), ("x", 60), ("u", 90), ("u_n", 190)] {
@@ -1942,25 +1942,20 @@ fn a_borrowed_copy_never_lands_on_the_file_of_a_set_outside_the_run() {
         let theirs = m.output_root().join("textures/g/a_n.dds");
         let before = stamp(&theirs);
         share(&mut m, "g/u_n.png", "g/a");
-        if excluded {
+        if run == "excluded" {
             group(&mut m, "out", &["g/x"]);
             m.set_group_excluded("out", true).unwrap();
-            whole(&mut m);
-        } else {
+        }
+        if run == "set" {
             export_sets(&mut m, &["g/a"], "Export set g/a");
+        } else {
+            whole(&mut m);
         }
-        assert!(stamp(&theirs) == before, "{excluded}: {}", notes(&m));
-        let blocks = sdc_gui::model::pbr_export::export_blocks(&m);
-        let says = |t: &str| t.contains("g/x writes") && t.contains("g/a can't copy");
-        assert!(
-            blocks.iter().any(|b| says(&b.text)),
-            "{excluded}: {blocks:?}"
-        );
-        if excluded {
-            m.set_group_excluded("out", false).unwrap();
-        }
-        export_sets(&mut m, &["g/x"], "Export set g/x");
-        assert!(stamp(&theirs).0 == before.0, "{excluded}: {}", notes(&m));
-        assert!(m.export.not_written.is_empty(), "{excluded}: {}", notes(&m));
+        let kept: Vec<_> = m.export.not_written.iter().map(|r| &r.entry.path).collect();
+        assert_eq!(kept, [&theirs], "{run}: {}", notes(&m));
+        // A job of the run may write the same bytes again; a set outside it is not touched at all.
+        let now = stamp(&theirs);
+        assert!(now.0 == before.0, "{run}: {}", notes(&m));
+        assert!(run == "whole" || now.1 == before.1, "{run}");
     }
 }

@@ -5746,7 +5746,8 @@ impl AppModel {
     }
 
     /// The hashes a borrowed copy at `dsts` may replace: the copy record's in `shas`, and the DDS manifest's where the
-    /// file is the very one the export wrote there as the set's own (LY1).
+    /// file is the very one the export wrote there as the set's own (LY1). No claim where a job of the plan writes, in
+    /// the run or not: the manifest would vouch for that set's file (Note SZ4).
     pub(super) fn copy_records<'a>(
         &self,
         mut shas: BTreeMap<String, String>,
@@ -5754,11 +5755,31 @@ impl AppModel {
     ) -> BTreeMap<String, String> {
         let root = self.sets_root();
         let written = std::cell::OnceCell::new();
+        // A path by the folder it resolves to, so that a junction names the file it reaches.
+        let mut folders = HashMap::<PathBuf, PathBuf>::new();
+        let mut key = |p: &Path| {
+            let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else {
+                return engine::publish::path_key(p);
+            };
+            let dir = folders.entry(dir.to_path_buf()).or_insert_with(|| {
+                target_mod::resolve_review_directory(dir).unwrap_or_else(|| dir.to_path_buf())
+            });
+            engine::publish::path_key(&dir.join(name))
+        };
+        let mut jobs = None;
         for dst in dsts {
             let Some(sha) = history::sha256_of(dst) else {
                 continue;
             };
             if history::record_for(&shas, dst) == Some(sha.as_str()) {
+                continue;
+            }
+            let jobs = jobs.get_or_insert_with(|| {
+                let own = self.items.iter().filter(|i| !self.is_no_set(&i.key));
+                let outputs = own.filter_map(|i| i.job.as_ref().map(|j| key(&j.output)));
+                outputs.collect::<HashSet<_>>()
+            });
+            if jobs.contains(&key(dst)) {
                 continue;
             }
             // shortcut: Review comes here again until the export records the copy; keep the manifest by stamp if a

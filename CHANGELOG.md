@@ -4,7 +4,7 @@
 
 - Fixed: an XPMF profile of a project whose folder holds mod folders named textures as `MyMod/textures/...`, which the game has no file at. It now names them from `textures/`, and existing profiles are written anew at the next export.
 - Fixed: a set that borrows a slot from a set that borrows it from a refused file got a PGPatcher entry; it gets none, like the set between them.
-- Fixed: outside Community Shaders, a borrowed map was not copied over the file Tessalith had itself exported at that name, which was reported as edited outside Tessalith. A borrowed map is no longer copied over a file another set of the project writes; the export names that set and stops.
+- Fixed: outside Community Shaders, a borrowed map was not copied over the file Tessalith had itself exported at that name, which was reported as edited outside Tessalith.
 - Fixed: an export with many packed source files slowed the window.
 - Fixed: the advice for two files on one path named a `rename` that a set with a stored output name doesn't use.
 - Fixed: a BC5 or RG8 picked for a PBR normal that a landscape (XPMF) profile or a coat slot also reads is now blocked: those shaders take blue as stored, so the surface was wrong in game.
