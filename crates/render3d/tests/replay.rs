@@ -929,6 +929,36 @@ fn replay_applies_the_captured_depth_bias() {
         v["rasterizer"]["slopeScaledDepthBias"] = json!(-0.65);
     });
     assert_eq!(red(d.path()), 0.75, "biased in front of it");
+
+    // The slope and clamp parts, on a tilted triangle: z = 0.5 + x/16, so 1/64 more per pixel, with the depth 0.005
+    // in front of it at every pixel.
+    let mut vb = fs::read(d.path().join("mesh.vb0")).unwrap();
+    for (v, x) in [-1.0f32, -1.0, 3.0].into_iter().enumerate() {
+        vb[28 * v + 8..28 * v + 12].copy_from_slice(&(0.5 + x / 16.0).to_le_bytes());
+    }
+    fs::write(d.path().join("mesh.vb0"), vb).unwrap();
+    let front: Vec<u8> = (0..16)
+        .flat_map(|i| {
+            let ndc = ((2 + i % 4) as f32 + 0.5) / 4.0 - 1.0;
+            (((0.495 + ndc / 16.0) * 16_777_215.0) as u32).to_le_bytes()
+        })
+        .collect();
+    fs::write(d.path().join("depth_before.d24s8"), front).unwrap();
+    let mut reds = |clamp: f64| {
+        edit_json(d.path(), "extras.json", &|v| {
+            v["rasterizer"]["depthBias"] = json!(0);
+            v["rasterizer"]["depthBiasClamp"] = json!(clamp);
+        });
+        let r = load_fixture(d.path()).unwrap();
+        let out = ren.render_replay(&r, false).unwrap();
+        out.mrt[0].chunks(4).map(|p| p[0]).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        reds(-100.0),
+        [0.75; 16],
+        "slope 0.65 / 64 reaches over 0.005"
+    );
+    assert_eq!(reds(-0.001), [0.0; 16], "clamped to less than 0.005");
 }
 
 /// The game's height pyramids (t24) are one array of slices, and a draw picks its slice.
