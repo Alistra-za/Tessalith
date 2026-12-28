@@ -103,8 +103,8 @@ impl Export {
 /// look replaced has not hashed for nothing.
 type Hashes = Arc<Mutex<HashMap<PathBuf, (u64, Option<SystemTime>, String)>>>;
 
-/// The bool: whether a later look can find an old file, which takes a copy or two records of one source and type in one
-/// folder.
+/// The bool: whether a later look can find an old file, which takes a copy, two records of one source and type in one
+/// folder, or a manifest this look could not read.
 type Answer = (Arc<Copies>, Vec<OldRow>, bool);
 
 #[derive(Default)]
@@ -310,11 +310,15 @@ impl Look {
     /// (Note PX24), so only one below its folder counts.
     // shortcut: every look parses the manifests, stats each file in use and walks the JSON files again; keep them by
     // stamp if a large project's looks are ever slow.
-    fn records(&self) -> BTreeMap<String, Record> {
-        let mut records = BTreeMap::new();
+    /// The bool: every manifest was read.
+    fn records(&self) -> (BTreeMap<String, Record>, bool) {
+        let (mut records, mut all) = (BTreeMap::new(), true);
         for (folder, top) in self.folders.iter().enumerate() {
             for at in self.prefixes.iter().map(|p| top.join(p)) {
-                let written = Manifest::at(&at).read().unwrap_or_default();
+                let written = Manifest::at(&at).read().unwrap_or_else(|_| {
+                    all = false;
+                    Default::default()
+                });
                 for e in written.into_values() {
                     let path = at.join(&e.output);
                     let below = path.strip_prefix(top).is_ok_and(|below| {
@@ -337,7 +341,7 @@ impl Look {
                 }
             }
         }
-        records
+        (records, all)
     }
 
     /// The old files by `path_key`, each with what it is now: those the copies know, and those whose record has the source
@@ -397,9 +401,10 @@ impl Look {
         for e in &self.exports {
             e.join(Arc::make_mut(&mut copies));
         }
-        let records = self.records();
+        let (records, all) = self.records();
         let mut of = HashSet::new();
-        let hope = !copies.is_empty()
+        let hope = !all
+            || !copies.is_empty()
             || !(records.values()).all(|r| {
                 r.subtype
                     .is_none_or(|s| of.insert((r.folder, r.source.as_str(), s)))

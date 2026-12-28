@@ -986,3 +986,41 @@ fn a_file_behind_a_link_is_not_listed() {
     look_again(&mut h);
     assert!(h.query_by_label_contains("Old names").is_none());
 }
+
+/// A manifest that can't be read ends no search: the next look reads it. It is the one of an old layout, which the export
+/// itself does not write.
+#[cfg(windows)]
+#[test]
+fn a_manifest_that_cannot_be_read_is_asked_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    sources(d.path(), "a", 40);
+    let export = d.path().join("textures/build");
+    let mut m = opened_as_the_app(d.path().join("textures"), export.clone());
+    export_and_wait(&mut m);
+    old_layout(&export);
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(export.join("_sdc/manifest.jsonl"))
+        .unwrap();
+    export_and_wait(&mut m);
+    let mut h = open_or_not(m);
+    assert!(
+        h.query_by_label_contains("Old names").is_none(),
+        "guard: held"
+    );
+    drop(held);
+    look_again(&mut h);
+    toggle(&mut h);
+    let want = ["a", "a_n"].map(|f| format!("g/{f}.dds: now textures/g/{f}.dds"));
+    assert_eq!(rows(&h), want);
+}
+
+fn open_or_not(m: AppModel) -> H {
+    let mut h = harness(m);
+    if h.query_by_label_contains("Old names (").is_some() {
+        toggle(&mut h);
+    }
+    h
+}
