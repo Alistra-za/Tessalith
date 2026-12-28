@@ -820,6 +820,31 @@ fn a_foreign_file_stops_the_pack_and_open_folder_stays() {
     assert_eq!(h.state_mut().take_shell(), vec![ShellRequest::Open(dest)]);
 }
 
+/// Q109: the result words an archive's size as Create and `sdc pack` do (`vfs::human`).
+#[test]
+fn the_result_words_sizes_as_create_does() {
+    use vfs::pack::{ArchiveSummary, PackReport};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready(&twelve(d.path()), &d.path().join("out"));
+    let archive = |file_name: &str, bytes| ArchiveSummary {
+        file_name: file_name.into(),
+        bytes,
+        files: 1,
+        lz4: 1,
+        stored: 0,
+        archive_flags: 0,
+        file_flags: 0,
+    };
+    m.pack.state = PackState::Done(Ok(PackReport {
+        archives: vec![archive("Big.bsa", 3 << 29), archive("Small.bsa", 900)],
+        ..PackReport::default()
+    }));
+    let h = harness(m);
+    for row in ["Big.bsa  1.5 GiB", "Small.bsa  900 B"] {
+        assert_eq!(h.query_all_by_label_contains(row).count(), 1, "{row}");
+    }
+}
+
 /// A publish that stopped part way shows Pack's whole message, which says per file what was already done: a removed
 /// plugin is listed as removed, never as written.
 #[test]
