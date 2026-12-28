@@ -171,6 +171,15 @@ fn listable(i: &TextureItem, no_set_sets: &HashSet<String>) -> bool {
             .is_some_and(|k| no_set_sets.contains(k)))
 }
 
+// The pills' counts and lists share these; `run` is `item_in_run`, which allocates, so the cheap check goes first.
+fn undecided(i: &TextureItem, run: impl FnOnce() -> bool) -> bool {
+    i.status == ItemStatus::NeedsDecision && run()
+}
+
+fn warned(m: &AppModel, i: &TextureItem, run: impl FnOnce() -> bool) -> bool {
+    item_warned(m, i) && run()
+}
+
 fn failed(i: &TextureItem) -> bool {
     matches!(i.status, ItemStatus::Failed(_) | ItemStatus::Error(_))
 }
@@ -300,8 +309,8 @@ impl AppModel {
         for i in self.items.iter().filter(|i| listable(i, &no_set_sets)) {
             // Note HF1: a no-set texture's undecided state and warnings count for nothing.
             let run = self.item_in_run(i);
-            c.needs_decision += usize::from(run && i.status == ItemStatus::NeedsDecision);
-            c.warnings += usize::from(run && item_warned(self, i));
+            c.needs_decision += usize::from(undecided(i, || run));
+            c.warnings += usize::from(warned(self, i, || run));
             c.failed += usize::from(failed(i));
         }
         self.texture_cache.borrow_mut().counts = Some((rev, c));
@@ -371,10 +380,8 @@ impl AppModel {
                 let profile = i.job.as_ref().map(|j| &j.profile);
                 (q.is_empty() || i.key.to_lowercase().contains(&q))
                     && listable(i, &no_set_sets)
-                    && (!f.needs_decision
-                        || i.status == ItemStatus::NeedsDecision && self.item_in_run(i))
-                    // The warning check first: most items have none, and the membership lookup allocates.
-                    && (!f.warnings || item_warned(self, i) && self.item_in_run(i))
+                    && (!f.needs_decision || undecided(i, || self.item_in_run(i)))
+                    && (!f.warnings || warned(self, i, || self.item_in_run(i)))
                     && (!f.failed || failed(i))
                     && (!f.not_in_set || on_its_own(self, &multi, i))
                     && match f.set {
