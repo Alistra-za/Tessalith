@@ -5537,15 +5537,20 @@ fn the_archives_header_is_one_row_at_1055() {
     enter_archives(&mut h);
     app_harness::settle(&mut h, 2);
     let panel = support::panel(&h.ctx, "header");
+    // The panel grows with a control that sticks out, so the width to fit is the window's.
+    let window = h.ctx.content_rect().x_range();
     let ws: Vec<(String, egui::Rect)> = h
         .query_all_by_role(Role::Button)
         .chain(h.query_all_by_role(Role::ComboBox))
-        // Whatever stands in the header's height, off its ends too: those are what must not fit.
+        // By height alone, so a control past either end is listed too.
         .filter(|n| panel.y_range().contains(n.rect().center().y))
         .map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect()))
         .collect();
     for (label, r) in &ws {
-        assert!(panel.contains_rect(*r), "{label} {r:?} runs off {panel:?}");
+        assert!(
+            window.contains(r.left()) && window.contains(r.right()),
+            "{label} {r:?} runs off the window {window:?}"
+        );
     }
     for kept in ["Archives view", "Settings…"] {
         assert!(ws.iter().any(|(l, _)| l == kept), "{kept} is drawn: {ws:?}");

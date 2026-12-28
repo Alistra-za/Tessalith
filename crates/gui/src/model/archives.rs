@@ -92,7 +92,13 @@ impl LeafKind {
 fn unopenable_reparse_point(path: &Path, m: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const REPARSE_POINT: u32 = 0x400;
-    m.file_attributes() & REPARSE_POINT != 0 && std::fs::File::open(path).is_err()
+    m.file_attributes() & REPARSE_POINT != 0 && no_open_follows(path)
+}
+
+#[cfg(windows)]
+fn no_open_follows(path: &Path) -> bool {
+    // ERROR_CANT_ACCESS_FILE, what a socket's open gives; a lock or a denial is not it.
+    std::fs::File::open(path).is_err_and(|e| e.raw_os_error() == Some(1920))
 }
 
 #[cfg(not(windows))]
@@ -4079,6 +4085,15 @@ impl super::AppModel {
             .save_merged_finishing(&path, &mut self.settings_base, |s| {
                 create_rules_over(&mut s.archives, edits)
             });
+        self.create_rules_saved(outcome, edits)
+    }
+
+    /// What [`Self::save_create_rules`] does with its save's outcome.
+    fn create_rules_saved(
+        &mut self,
+        outcome: std::io::Result<Result<crate::settings::Saved, (String, crate::settings::Saved)>>,
+        edits: &CreateRuleEdits,
+    ) -> Option<CreateRules> {
         match outcome {
             Ok(Ok(saved)) => {
                 self.settings_error = None;
@@ -4241,6 +4256,55 @@ mod size_block_tests {
             SizeCell::Failed
         });
         assert_eq!((cells, read.get()), (None, 3));
+    }
+}
+
+#[cfg(test)]
+mod saved_notes_tests {
+    use super::*;
+
+    /// L205: a save refused on its retry still tells what the first attempt left beside gui.toml.
+    #[test]
+    fn what_a_refused_save_left_reaches_messages() {
+        let session = engine::session::Session::new().expect("an encoder session");
+        let mut m = crate::model::AppModel::new(
+            crate::settings::GuiSettings::default(),
+            None,
+            std::sync::Arc::new(session),
+        );
+        let left = crate::settings::Saved {
+            kept: Some("gui.toml.bad".into()),
+            staged_left: None,
+        };
+        let edits = CreateRuleEdits {
+            exclude: None,
+            exclude_except: None,
+        };
+        let refused = Ok(Err(("a bad rule".to_owned(), left)));
+        assert!(m.create_rules_saved(refused, &edits).is_none());
+        let told: Vec<String> = m.messages.entries().map(|e| format!("{e:?}")).collect();
+        assert!(told.iter().any(|t| t.contains("gui.toml.bad")), "{told:?}");
+        assert!(told.iter().any(|t| t.contains("a bad rule")), "{told:?}");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod leaf_tests {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// A cloud or dedup file is a reparse point Create packs: another program's lock must not make it a socket.
+    #[test]
+    fn a_locked_file_is_not_taken_for_a_socket() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("locked");
+        std::fs::write(&p, b"x").unwrap();
+        let _lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&p)
+            .unwrap();
+        assert!(std::fs::File::open(&p).is_err(), "premise: locked");
+        assert!(!super::no_open_follows(&p));
     }
 }
 

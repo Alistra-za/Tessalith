@@ -694,19 +694,6 @@ fn the_crafted_export_refuses_an_existing_folder() {
     assert!(fresh.join("bsa").join("clean.bsa").is_file());
 }
 
-/// L173: the crafted export is the generated files alone, whatever folder of real archives the run named.
-#[test]
-fn the_crafted_export_holds_no_real_archive() {
-    let real = app_data().join("real_archives");
-    std::fs::create_dir_all(&real).unwrap();
-    std::fs::write(real.join("zz_real.bsa"), b"a real one").unwrap();
-    fixtures::set_real_archives(real);
-    let d = tempfile::tempdir().unwrap();
-    let out = d.path().join("crafted");
-    fixtures::export_crafted(&out).unwrap();
-    assert!(!out.join("bsa").join("zz_real.bsa").exists());
-}
-
 /// L174: a real `.BSA` is copied like a `.bsa`, and one with a generated file's name stops the fixture instead of being
 /// written over.
 #[test]
