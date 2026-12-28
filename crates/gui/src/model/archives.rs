@@ -2514,6 +2514,10 @@ impl ArchivesModel {
 
     /// The export folder may have been made or removed since it was last looked up.
     pub fn recheck_project_export(&mut self) {
+        #[cfg(feature = "test-hooks")]
+        if self.project_export.is_some() {
+            super::hot(super::Hot::ExportDirChecks);
+        }
         self.project_export_there = self.project_export.as_deref().is_some_and(Path::is_dir);
     }
 

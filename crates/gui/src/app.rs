@@ -663,9 +663,6 @@ impl eframe::App for SdcApp {
             self.focus_regained(&ctx);
         }
         self.was_focused = focused;
-        if self.model.take_due_rechecks(&ctx) {
-            self.archives.recheck_project_export();
-        }
 
         // Upload before drawing: the paint callbacks run after this frame's UI and read what is on the GPU.
         self.model.heatmap_frame();
@@ -804,6 +801,10 @@ impl eframe::App for SdcApp {
             .page_shown(crate::ui::header::archives_view_active(&ctx));
         self.archives
             .set_project_export(self.model.project_export_ref());
+        // After the handover: Archives then holds the destination of the project the recheck was asked for.
+        if self.model.take_due_rechecks(&ctx) {
+            self.archives.recheck_project_export();
+        }
         self.archives.poll();
         // Ruling C12: a recovery report also goes to the Messages log once, with the paths it names.
         if let Some(report) = self.archives.take_recovery_log() {

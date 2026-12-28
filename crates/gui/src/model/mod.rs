@@ -437,6 +437,8 @@ pub enum Hot {
     CleanedValues,
     /// `AppModel::look_at_old_names`, which goes through every old file.
     OldNameChecks,
+    /// The Archives page asking the disk for the export folder it holds.
+    ExportDirChecks,
     /// `AppModel::slot_command_off`, for which the caller has to find the set's view.
     SlotOffAsks,
     /// The files a look for a slot's path asks the disk for.
@@ -447,7 +449,7 @@ pub enum Hot {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
-    static HOT: [std::cell::Cell<u64>; 25] = const { [const { std::cell::Cell::new(0) }; 25] };
+    static HOT: [std::cell::Cell<u64>; 26] = const { [const { std::cell::Cell::new(0) }; 26] };
 }
 
 #[cfg(feature = "test-hooks")]
@@ -3166,6 +3168,23 @@ impl AppModel {
     #[cfg(feature = "test-hooks")]
     pub fn take_held(&mut self) -> Vec<WorkerMsg> {
         std::mem::take(&mut self.held)
+    }
+
+    /// Tests: whether a full plan's result is parked.
+    #[cfg(feature = "test-hooks")]
+    pub fn holds_plan(&self) -> bool {
+        self.held
+            .iter()
+            .any(|m| matches!(m, WorkerMsg::Planned { .. }))
+    }
+
+    /// Tests: the parked results land at the next poll.
+    #[cfg(feature = "test-hooks")]
+    pub fn release_held(&mut self) {
+        self.hold_plan_results = false;
+        for m in std::mem::take(&mut self.held) {
+            let _ = self.tx.send(m);
+        }
     }
 
     /// Tests: run `f` once, between the write gate's source walk and its eligibility read (a slow walk during which
