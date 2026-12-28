@@ -32,11 +32,11 @@
 - Fixed: when a `gui.toml` that could not be read was kept as `gui.toml.bad` and the save then failed, the message did not say so.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
 - Fixed: in the **Advanced Skin preview**, a wet amount raised while **Community Shaders features** was off did not show the wetness map when the features were turned on again.
-- Fixed: a Unix socket file in the folder stopped **Create** and **Pack**; it is now skipped, as a link is.
+- Fixed: a Unix socket file in the folder stopped **Create**; it is now skipped, as a link is. **Pack** skips it too: it stopped only on one named like a texture, and otherwise listed it among the files left loose.
 - Fixed: a mesh scan that stopped before it started (the folder gone, or `modlist.txt` not readable) left the Meshes and Textures views treating the earlier scan as unfinished.
 - Fixed: while a mesh scan ran, or after one was cancelled, a set could say that no mesh or texture set of the latest scan uses its texture.
 - Fixed: after **Stop the pack and close**, the Pack window stayed hidden behind a recovery report until the app closed.
-- Fixed: an export stopped with **Cancel and close** could close the app past a recovery report that **Create** had just raised.
+- Fixed: an export stopped with **Stop the export and close** could close the app past a recovery report that **Create** had just raised.
 - Fixed: closing the window right after approving NIF edits in Review with no project open, while minimized, could end the app without writing them.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
 - Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.
