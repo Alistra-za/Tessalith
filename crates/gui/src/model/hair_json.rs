@@ -451,6 +451,7 @@ impl PendingHair {
     /// Set `listed`: every row the finisher ([`Self::due`]) would write or fail, asked of the files as the run is to
     /// leave them. Only a row whose answer can differ from `expected` reads the disk.
     // shortcut: a foreign DDS the user let the run overwrite counts as kept; ask the approvals when its JSON is missed.
+    // Such rows are hashed each second on the UI thread; keep the types with `records_seen` when Review stutters.
     fn list(&mut self, m: &AppModel, shas: &BTreeMap<String, String>) {
         let entries = records_seen(m, self);
         let certain = |r: &HairRow| r.expected && !r.gone;
@@ -493,7 +494,7 @@ impl PendingHair {
                 )
             {
                 match at.get(&r.normal) {
-                    Some(&i) => listed[i] = r.json.clone(),
+                    Some(&i) => listed[i].clone_from(&r.json),
                     None => {
                         at.push(&r.normal, listed.len());
                         listed.push(r.json.clone());
