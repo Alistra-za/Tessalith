@@ -1,5 +1,6 @@
 //! What each finisher knows before the run that it will not write, though a set in the run is to have it (Note PX32). What
 //! the user left out isn't here, and neither is what only the run can tell.
+use super::super::cs_skin_json::OUTSIDE_CS;
 use super::super::hair_json::PendingHair;
 use super::super::items::TextureItem;
 use super::super::pbr_export::{in_table, JsonDependency, PendingJson};
@@ -236,7 +237,7 @@ pub(super) fn refusal(o: &Omission) -> Option<Issue> {
             "set editorIds in [sets.xpmf], or edids in [sets.cs_mato]"
         }
         FileKind::Xpmf => "correct [sets.xpmf] or remove it; only a landscape set has a profile",
-        FileKind::CsSkin if o.why.contains("is outside what CS accepts") => return None,
+        FileKind::CsSkin if o.why.contains(OUTSIDE_CS) => return None,
         FileKind::CsSkin => {
             "give the diffuse a path of its own in the export folder: rename, match1 or [sets.txst]"
         }
