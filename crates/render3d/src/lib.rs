@@ -30,6 +30,7 @@ pub mod pool;
 pub mod replay;
 pub mod scene;
 pub mod shadow;
+pub mod skin_file;
 pub mod source;
 mod sss;
 pub mod textures;
@@ -81,7 +82,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
     D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_R16_UINT};
 
 /// What an env cube was built from: the HDRI's `Arc` (a `Weak`, so its address is not reused while it is the key) or
 /// the ambient bits for the procedural environment; plus the bits of the yaw it was turned by (`yaw_of`).
@@ -499,9 +500,9 @@ fn values_for(
     s: &CsSettings,
     revision: u64,
     features_on: bool,
-    head_part: bool,
+    head: bool,
     fields: &BTreeSet<String>,
-    m: &MaterialState,
+    skin_file: Option<SkinParameters>,
 ) -> FeatureValues {
     FeatureCache::get(
         cache,
@@ -509,8 +510,34 @@ fn values_for(
         revision,
         fields,
         features_on,
-        is_head(m, head_part),
+        head,
+        skin_file.as_ref(),
     )
+}
+
+type SkinParameters = serde_json::Map<String, serde_json::Value>;
+
+/// The files asked for in this load by path (Note ON); None = absent or ignored.
+type SkinFiles = HashMap<String, Option<skin_file::SkinFile>>;
+
+/// The `.csskin.json` that applies to `m`.
+fn skin_file_of<'a>(files: &'a SkinFiles, m: &MaterialState) -> Option<&'a skin_file::SkinFile> {
+    if !skin_file::compatible(m) {
+        return None;
+    }
+    let norm = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
+    let found = skin_file::candidates(norm(1), norm(0));
+    skin_file::active(found.iter().filter_map(|p| files.get(p)?.as_ref()))
+}
+
+/// What the applying file sets for a draw with `bound`: a `detail` map it names that did not bind turns detail off.
+fn skin_parameters(files: &SkinFiles, m: &MaterialState, bound: &Bound) -> Option<SkinParameters> {
+    let file = skin_file_of(files, m)?;
+    let mut p = file.parameters.clone();
+    if file.textures[2].is_some() && !bound.regs.contains(&72) {
+        p.insert("EnableSkinDetail".into(), 0.0.into());
+    }
+    Some(p)
 }
 
 /// CS's head (bodyTiling = 1): a geometry under a `BSFaceGenNiNode` (advanced-skin Renderer.cpp:133-134). That
@@ -521,25 +548,28 @@ fn is_head(m: &MaterialState, head_part: bool) -> bool {
     head_part || m.shader_type == 4
 }
 
-/// [`textures::rfaos_candidates`] of a material (slot 1 normal, slot 7 specular), or only the skin card's pick
-/// (Note GN).
-fn rfaos_candidates(m: &MaterialState) -> Vec<String> {
+/// The t71 candidates: the skin card's pick (Note GN); else, with a material file, only its `controls` (Note ON);
+/// else [`textures::rfaos_candidates`] of the material (slot 1 normal, slot 7 specular).
+fn rfaos_candidates(m: &MaterialState, file: Option<&skin_file::SkinFile>) -> Vec<String> {
     let norm = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
-    match &m.skin().rfaos {
-        Some(p) if matches!(m.shader_type, 4 | 5) => vec![p.clone()],
+    match (&m.skin().rfaos, file) {
+        (Some(p), _) if matches!(m.shader_type, 4 | 5) => vec![p.clone()],
+        (_, Some(f)) => f.textures[0].iter().cloned().collect(),
         _ => textures::rfaos_candidates(m.shader_type, norm(1), norm(7)),
     }
 }
 
-/// The t74 wetness map candidates (Note GN): none unless the card's wetness is on (a dry shape draws as loaded),
-/// then the card's pick, else [`textures::wet_candidates`].
-fn wet_candidates(m: &MaterialState) -> Vec<String> {
+/// The t74 wetness map candidates: the card's pick (Note GN); else, with a material file, only its `wet`
+/// (Note ON); else, with the card's wetness on, [`textures::wet_candidates`] (a dry shape draws as loaded).
+fn wet_candidates(m: &MaterialState, file: Option<&skin_file::SkinFile>) -> Vec<String> {
     let norm = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
     let p = m.skin();
-    match &p.wet_map {
-        _ if !p.wet_on() || !matches!(m.shader_type, 4 | 5) => vec![],
-        Some(w) => vec![w.clone()],
-        None => textures::wet_candidates(m.shader_type, norm(1), norm(7)),
+    match (&p.wet_map, file) {
+        _ if !matches!(m.shader_type, 4 | 5) => vec![],
+        (Some(w), _) => vec![w.clone()],
+        (None, Some(f)) => f.textures[1].iter().cloned().collect(),
+        (None, None) if p.wet_on() => textures::wet_candidates(m.shader_type, norm(1), norm(7)),
+        (None, None) => vec![],
     }
 }
 
@@ -596,6 +626,7 @@ pub struct Renderer {
     centres: HashMap<ShapeId, [f32; 3]>,
     /// Textures resolved or swapped in since the last load, by canonical path.
     tex_cache: HashMap<String, TexEntry>,
+    skin_files: SkinFiles,
     /// Missing slot paths whose texture-less entry an edit evicted (so the resolver is asked again); a later
     /// `replace_texture` that recreates the entry keeps `TexEntry::missing` from here. Cleared per load.
     evicted_missing: HashSet<String>,
@@ -939,6 +970,7 @@ impl Renderer {
             collision: None,
             centres: HashMap::new(),
             tex_cache: HashMap::new(),
+            skin_files: HashMap::new(),
             evicted_missing: HashSet::new(),
             load_variant: Variant::Source,
             bounds: None,
@@ -1073,9 +1105,9 @@ impl Renderer {
                     &self.settings,
                     self.settings_rev,
                     self.features_on,
-                    self.head_part,
+                    is_head(&s.material, self.head_part),
                     &d.fields,
-                    &s.material,
+                    skin_parameters(&self.skin_files, &s.material, &d.bound),
                 );
                 d.rewrite_material(
                     &s.material,
@@ -1736,7 +1768,25 @@ impl Renderer {
         // CS_SKIN's t71: the first RFAOS candidate in `tex_cache` with a texture (resolve_textures asked for them,
         // linear). A hot-swap does not rebind it: sdc never encodes or swaps an RFAOS file (not a set member), and
         // a reload picks up an external edit. t74 (the skin card's wetness map, Note GN) the same way.
-        for (reg, candidates) in [(71, rfaos_candidates(m)), (74, wet_candidates(m))] {
+        // Note ON: only a build with the per-geometry profile reads the material file.
+        let file = skin_file_of(&self.skin_files, m)
+            .filter(|_| program.fields.contains("skinPerGeometryProfile.skinParams"));
+        let p = m.skin();
+        let named = |i: usize| file.and_then(|f| f.textures[i].as_ref());
+        let mut detail_bc5 = false;
+        for (reg, candidates, from_file) in [
+            (
+                71,
+                rfaos_candidates(m, file),
+                p.rfaos.is_none() && named(0).is_some(),
+            ),
+            (
+                74,
+                wet_candidates(m, file),
+                p.wet_map.is_none() && named(1).is_some(),
+            ),
+            (72, named(2).cloned().into_iter().collect(), true),
+        ] {
             let Some(kind) = draw::srv_kind_at(&program.pair.ps.reflection, reg) else {
                 continue;
             };
@@ -1744,9 +1794,10 @@ impl Renderer {
                 .iter()
                 .find_map(|c| self.tex_cache.get(&data_key(c)).and_then(TexEntry::current))
                 .filter(|t| t.kind == kind)
-                .map(|t| t.srv.clone());
-            if let Some(srv) = found {
-                real.insert(reg, srv);
+                .filter(|t| !from_file || skin_file::usable(t.format, reg == 72));
+            if let Some(t) = found {
+                detail_bc5 |= reg == 72 && t.format == DXGI_FORMAT_BC5_UNORM;
+                real.insert(reg, t.srv.clone());
             }
         }
         let mut srvs = vec![];
@@ -1787,6 +1838,7 @@ impl Renderer {
         }
         let bound = Bound {
             regs: real.keys().copied().collect(),
+            detail_bc5,
         };
         Ok((srvs, bound))
     }
@@ -1807,13 +1859,42 @@ impl Renderer {
                 self.texture(&path.norm, false, true, textures, rep);
             }
         }
+        if skin_file::compatible(m) {
+            let norm = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
+            for path in skin_file::candidates(norm(1), norm(0)) {
+                self.skin_files.entry(path.clone()).or_insert_with(|| {
+                    skin_file::parse(&textures(&path)?)
+                        .map_err(|e| rep.errors.push(format!("{path}: {e}")))
+                        .ok()
+                });
+            }
+        }
+        let file = skin_file_of(&self.skin_files, m);
+        let named: [Option<String>; 3] = file.map(|f| f.textures.clone()).unwrap_or_default();
+        // Named by the file, so one the resolver lacks is missing. A pick replaces it.
+        let picks = [m.skin().rfaos.is_some(), m.skin().wet_map.is_some(), false];
+        for (i, (path, picked)) in named.iter().zip(picks).enumerate() {
+            let Some(path) = path.as_ref().filter(|_| !picked) else {
+                continue;
+            };
+            self.texture(path, true, true, textures, rep);
+            // Here, not where it is bound: a program that lands after the load reports nothing.
+            let format = self
+                .tex_cache
+                .get(&data_key(path))
+                .and_then(TexEntry::current);
+            if format.is_some_and(|t| !skin_file::usable(t.format, i == 2)) {
+                let path = nif::text::label(path);
+                rep.warnings
+                    .push(format!("{path}: CS does not load this format; not bound"));
+            }
+        }
+        // The name guesses stand for a build that reads no file.
+        let (t71, t74) = (rfaos_candidates(m, None), wet_candidates(m, None));
         // Derived guesses: a candidate the resolver lacks is not a missing texture (decode errors still count). A
         // skin card pick (Note GN) is asked for by name, so a pick the resolver lacks is missing.
         let p = m.skin();
-        for (picked, candidates) in [
-            (p.rfaos.is_some(), rfaos_candidates(m)),
-            (p.wet_map.is_some(), wet_candidates(m)),
-        ] {
+        for (picked, candidates) in [(p.rfaos.is_some(), t71), (p.wet_map.is_some(), t74)] {
             let mut quiet = LoadReport::default();
             for c in candidates {
                 let r = if picked { &mut *rep } else { &mut quiet };
@@ -1858,9 +1939,9 @@ impl Renderer {
             &self.settings,
             self.settings_rev,
             self.features_on,
-            self.head_part,
+            is_head(m, self.head_part),
             &fields,
-            m,
+            skin_parameters(&self.skin_files, m, &bound),
         );
         let receives = self.shadows && shadow_receiver(m, self.fixed_pipeline);
         for cb in vs_cbs.iter_mut().chain(ps_cbs.iter_mut()) {
@@ -2428,6 +2509,7 @@ impl Renderer {
             .collect();
         self.centres.clear();
         self.tex_cache.clear();
+        self.skin_files.clear();
         self.evicted_missing.clear();
         self.bounds = None;
         self.scene_bounds = None;
@@ -2815,9 +2897,9 @@ impl Renderer {
             &self.settings,
             self.settings_rev,
             self.features_on,
-            self.head_part,
+            is_head(m, self.head_part),
             &d.fields,
-            m,
+            skin_parameters(&self.skin_files, m, &d.bound),
         );
         d.rewrite_material(
             m,
@@ -3009,9 +3091,9 @@ impl Renderer {
                     &self.settings,
                     self.settings_rev,
                     self.features_on,
-                    self.head_part,
+                    is_head(&material, self.head_part),
                     &d.fields,
-                    &material,
+                    skin_parameters(&self.skin_files, &material, &d.bound),
                 );
                 d.rewrite_material(
                     &material,
@@ -3949,11 +4031,12 @@ impl Renderer {
                     let n = if !fresh {
                         0
                     } else if self.reference_writer {
-                        let fv = cs_settings::feature_data(
+                        let fv = cs_settings::feature_data_with(
                             &self.settings,
                             &s.fields,
                             self.features_on,
                             is_head(&s.built, self.head_part),
+                            skin_parameters(&self.skin_files, &s.built, &s.bound).as_ref(),
                         );
                         s.update_by_name(gpu, scene, &view, &fv)
                     } else {

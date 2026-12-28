@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The 3D view shows a face or body skin with its `.csskin.json` (Community Shaders' Advanced Skin): the file's values and textures. Scan your mods once more; an older scan doesn't list these files.
 - Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black. Write colours as 0 to 1; a hand-written 0 to 255 colour must be divided by 255.
 - Fixed: **Remove** in the JSON editor, on a hand-written key with a dot, could delete another setting from the project.
 - Fixed: copying an emissive colour to another set now copies the value the PGPatcher JSON gets.

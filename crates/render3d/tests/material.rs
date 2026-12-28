@@ -25,6 +25,7 @@ fn pbr(bits: &[u32]) -> MaterialState {
 fn bound(regs: &[u32]) -> Bound {
     Bound {
         regs: regs.iter().copied().collect(),
+        ..Bound::default()
     }
 }
 

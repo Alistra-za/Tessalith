@@ -128,6 +128,7 @@ fn resolved_fields_write_same_bytes_as_by_name() {
     m.slsf2 |= (1 << 23) | (1 << 26);
     let bound = Bound {
         regs: [12].into_iter().collect(),
+        ..Bound::default()
     };
     let fv = feature_data(&CsSettings::default(), &Default::default(), true, false);
     for l in [layout(&names, 400), layout(&ns, 32)] {

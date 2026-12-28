@@ -162,7 +162,7 @@ impl Sss {
             return Err("no texture for the skin blur".into());
         };
         let (s, revision, on) = settings;
-        let fv = FeatureCache::get(&mut self.fv, s, revision, &self.fields, on, false);
+        let fv = FeatureCache::get(&mut self.fv, s, revision, &self.fields, on, false, None);
         for pass in [&mut self.extract, &mut self.blur] {
             for cb in &mut pass.cbs {
                 // CS's defaults (SubsurfaceScattering.h): human skin, then everything else, in mm.

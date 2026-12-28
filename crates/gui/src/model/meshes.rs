@@ -5,7 +5,7 @@
 //! read-only `Store` connection and happen only on a selection change or when a scan ends, never per frame.
 use crate::model::code_text::counted;
 use crate::model::picker::PickerPurpose;
-use crate::model::viewport3d::{FileSource, MeshSpec, Viewport3d};
+use crate::model::viewport3d::{FileReader, FileSource, MeshSpec, Viewport3d};
 use crate::settings::MeshesSettings;
 use crate::worker::{start_scan, WorkerMsg};
 use engine::edge_evidence::{recordable, EdgeEvidence};
@@ -2488,6 +2488,40 @@ pub(crate) fn skin_map_guesses(ty: u32, normal: &str, specular: &str) -> Vec<Str
     v
 }
 
+/// Adds a skin shape's `.csskin.json` candidates that the game has and the textures each names (Note ON; render3d
+/// decides which file applies and reads only through this map).
+pub(crate) fn add_skin_files<E>(
+    ty: u32,
+    normal: &str,
+    diffuse: &str,
+    map: &mut HashMap<String, FileSource>,
+    reader: &FileReader,
+    mut find: impl FnMut(&str) -> Result<Option<FileSource>, E>,
+) -> Result<(), E> {
+    if !matches!(ty, 4 | 5) {
+        return Ok(());
+    }
+    for path in render3d::skin_file::candidates(normal, diffuse) {
+        if map.contains_key(&path) {
+            continue;
+        }
+        let Some(src) = find(&path)? else { continue };
+        // render3d reads it again and reports what is wrong with it.
+        let file = (reader.read(&src).ok()).and_then(|b| render3d::skin_file::parse(&b).ok());
+        // Not optional: the resolver lists a read error (the scan has the file).
+        map.insert(path, src);
+        for t in file.into_iter().flat_map(|f| f.textures).flatten() {
+            if map.contains_key(&t) {
+                continue;
+            }
+            if let Some(src) = find(&t)? {
+                map.insert(t, src);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Where the game's copy of each texture is, for shapes given as (shader type, slot paths; "" = empty): every slot
 /// path the store has, then the skin RFAOS and wetness guesses ([`skin_map_guesses`]), those optional: a failed read
 /// is quiet. The first entry for a path wins.
@@ -2517,6 +2551,15 @@ fn texture_sources(
                 textures.insert(c, FileSource::Optional(Box::new(src)));
             }
         }
+    }
+    let reader = FileReader::default();
+    for (ty, s) in paths {
+        let slot = |i: usize| s.get(i).map_or("", String::as_str);
+        add_skin_files(*ty, slot(1), slot(0), &mut textures, &reader, |p| {
+            Ok::<_, ScanError>(
+                (store.texture_location(p)?).map(|(k, r)| FileSource::from_store(k, &r, p)),
+            )
+        })?;
     }
     Ok(textures)
 }

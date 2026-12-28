@@ -339,13 +339,13 @@ fn kept_feature_values_follow_their_key() {
     let fields = aio190();
     let s = CsSettings::default();
     let mut slot = None;
-    let body = FeatureCache::get(&mut slot, &s, 1, &fields, true, false);
+    let body = FeatureCache::get(&mut slot, &s, 1, &fields, true, false, None);
     let n = builds();
-    let again = FeatureCache::get(&mut slot, &s, 1, &fields, true, false);
+    let again = FeatureCache::get(&mut slot, &s, 1, &fields, true, false, None);
     assert_eq!(builds(), n, "the same key builds nothing");
     assert!(std::sync::Arc::ptr_eq(&body, &again));
     // The counts below include the oracle's own `feature_data` calls (one each).
-    let head = FeatureCache::get(&mut slot, &s, 1, &fields, true, true);
+    let head = FeatureCache::get(&mut slot, &s, 1, &fields, true, true, None);
     assert_eq!(builds(), n + 1);
     assert_eq!(&*head, &feature_data(&s, &fields, true, true)[..]);
     let tiling = "skinPerGeometryProfile.skinDetailParams";
@@ -359,11 +359,11 @@ fn kept_feature_values_follow_their_key() {
         "Linear Lighting".into(),
         serde_json::json!({"ambientMult": 0.5}),
     );
-    let moved = FeatureCache::get(&mut slot, &louder, 2, &fields, true, true);
+    let moved = FeatureCache::get(&mut slot, &louder, 2, &fields, true, true, None);
     assert_eq!(builds(), n + 3);
     assert_eq!(&*moved, &feature_data(&louder, &fields, true, true)[..]);
     let ambient = "linearLightingSettings.ambientMult";
     assert_ne!(value(&moved, ambient), value(&head, ambient));
-    FeatureCache::get(&mut slot, &louder, 2, &fields, false, true);
+    FeatureCache::get(&mut slot, &louder, 2, &fields, false, true, None);
     assert_eq!(builds(), n + 5, "the toggle is part of the key");
 }

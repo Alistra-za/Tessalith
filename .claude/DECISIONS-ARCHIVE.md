@@ -4440,3 +4440,8 @@ ARCHIVED (wording before the edit; superseded in part by Note OM, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note OM, 2026-12-27)
 - **OG4 The A_DC subjects' defines are inferred:** those of the same draw in profile A plus `DYNAMIC_CUBEMAPS`. That session kept no debug log and its disk cache was rebuilt afterwards. The replay has no pixel over the limit with them.
+
+## Note ON - The 3D view reads a skin's `.csskin.json` (owner, 2026-12-27)
+
+ARCHIVED (wording before the edit; superseded in part by Note ON, 2026-12-27)
+- **OM3 The preview uploads 1.0 for `linearLightingSettings.directionalLightMult`, as the game does with Physical Sky.** CS uploads the setting times 1.0 when Physical Sky renders and drives the directional light with Sky Sync on, else times π (`LinearLighting.cpp`, read at v2.1.0 and dev 18ac13d0): a vanilla light colour stands for what a white surface sends back, Physical Sky's is already in working units. Both golden sets had Physical Sky and Sky Sync off, so they show π; capture 11178 had Physical Sky loaded and shows 1.0. The preview's sun has a colour of its own, chosen with 1.0, so this is not a fault. **No code change, and do not change it to π:** that only makes every picture's sun 3.14 times brighter. The other compared constants of Linear Lighting, Hair Specular, Extended Materials, Extended Translucency and the skin profile of a face are equal. Open for skin (`backlog.md`): the preview reads no `.csskin.json` (the body of A4 has one) and binds a flat detail normal instead of CS's `skin_detail_n.dds`.
