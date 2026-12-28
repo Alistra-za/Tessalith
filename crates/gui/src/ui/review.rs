@@ -1264,7 +1264,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(ui.visuals().error_fg_color, &b.text);
                         // A project-wide issue has no set to go to.
-                        if !b.set_key.is_empty() && ui.button("Go to set").clicked() {
+                        let project = b.set_key.is_empty() && b.set_id.is_empty();
+                        if !project && ui.button("Go to set").clicked() {
                             act = Some(Act::GoTo(b.set_id.clone()));
                         }
                     });

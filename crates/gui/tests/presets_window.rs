@@ -1683,3 +1683,36 @@ fn save_keeps_the_line_end_of_the_file() {
         assert_eq!(crlf > 0, kept.contains('\r'), "{saved:?}");
     }
 }
+
+/// The cubemap type's Mip filter says on its combo that a cubemap never uses it.
+#[test]
+fn the_cubemap_types_filter_says_it_does_nothing() {
+    use eframe::egui::accesskit::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = open_diffuse_preset(dir.path(), "cs-quality");
+    // Close Diffuse, so that the only Mip filter of a type is the cube's.
+    h.get_by_label_contains("Diffuse \u{2014} ").click();
+    h.run();
+    let header = "Cubemap \u{2014} ";
+    h.get_by_label_contains(header).scroll_to_me();
+    h.run();
+    h.get_by_label_contains(header).click();
+    h.run();
+    support::instant_tips(&h.ctx);
+    let filter = |h: &Harness<'_, AppModel>| {
+        h.query_all_by_role_and_label(Role::ComboBox, "Mip filter")
+            .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .expect("a Mip filter combo")
+            .rect()
+    };
+    h.query_all_by_role_and_label(Role::ComboBox, "Mip filter")
+        .max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+        .expect("a Mip filter combo")
+        .scroll_to_me();
+    h.run();
+    assert!(support::hover_says(
+        &mut h,
+        filter,
+        "no effect on a cubemap"
+    ));
+}

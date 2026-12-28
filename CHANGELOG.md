@@ -2,13 +2,29 @@
 
 ## Unreleased
 
+- Fixed: the set preview did not look for meshes and textures again after a mod scan.
+- Fixed: marking one **unreadable file** row as intended also hid every other one, later ones too. Marks made on such rows before need making again.
+- Fixed: with `packing.recipe = rfaos` from a preset or a config, a type change off Skin albedo moved the hand-set fills to an `_rmaos` output that was never built. They now stay on `_rfaos`.
+- Fixed: a change to or from Skin albedo right after **Clear recipe**, or a Redo of it, could end in another packed output.
+- Fixed: an extra-map row could not tell a kept DDS from another file of its output name, and offered only **Change shader…**.
+- Fixed: Enter or Space on a note row of an undecided texture confirmed its alpha question.
+- Fixed: a blocker of a set with no files of its own stood under Project, and the set read as ready or empty.
+- Fixed: sets and files left out of an export still gave Problems rows that stopped **Export without review**.
+- Fixed: the set preview kept the old picture when a file dated before 1970 was replaced by one of the same size.
+- Fixed: an out-of-range setting was not named and opened no group.
 - Fixed: a network share that no longer answers could freeze the window while the **Export to** menu, **Settings** or the **Files** tab looked up the export folder, and on a return to the window while it looked at the source files, the old files or the export folder. **Open export folder** and **Pack…** now stay off until the folder has answered.
 - Fixed: in **Archives**, a report of old archives that had to be moved aside counted as seen while it was scrolled out of view, so the next close could end the app without showing it. The close now scrolls to it.
 - Fixed: in **Archives**, the extract details grew past their room in a short window, **Shift+Tab** flashed a focus ring on **Extract**, and a screen reader's focus on it could jump to the button beside it.
-- Fixed: **Pack** and **Create** could hold the window while an archive open in **Archives** was still being read.
+- Fixed: **Pack** and **Create** could hold the window while the sizes of an archive open in **Archives** were still being read.
+- Fixed: when a `gui.toml` that could not be read was kept as `gui.toml.bad` and the save then failed, the message did not say so.
 - Fixed: a NIF edit file from a newer version with a step this one does not know, and a `sdc nif` command whose reader failed, now say so.
 - **Esc** closes the Meshes view's Mod Organizer 2 question, which now looks like the other dialogs. It comes back at the next start.
 - Fixed: the Meshes view did not say why an MO2 instance, a skin card pick, an archive or a layer texture could not be read, and said an instance that does not load was not an MO2 mod. The 3D view's lists of problems now say how many more there are.
+- Fixed: a pinned slot that was cleared showed no padlock on its set card.
+- Fixed: **Map to target…** said a target mod folder that cannot be read has no plugin. It now says that the folder cannot be read, and why.
+- Fixed: the **Failed** and **On its own** pills of the Textures view could count a packed file that their list does not show.
+- Fixed: on a cubemap the **Filter** row offered filters such as Kaiser that a cubemap never uses, without saying so.
+- Fixed: **Edge** was greyed out under the Box filter, so also on every normal and data map, although a texture that is enlarged, for example to a power of two, uses it. Set it to **Clamp** for a texture that doesn't tile.
 - Fixed: an export could write into the target mod through a link or a junction on the way, for example a `textures` folder in the export folder that leads into that mod. The export now stops and names the folder. It also stops when the target mod can't be resolved, for example when it is a junction that leads nowhere or lies on a drive that isn't there.
 - A **PBR normal** under Community Shaders is now written as BC5 by default: in an Advanced Skin set, and in a PBR set when the file is under `textures\pbr\`. It needs Community Shaders 2.1.0 or newer: an older one shows those surfaces almost black. To go back, set **Format** to BC7 for the type in your project or preset. It stays BC7 where something that reads the normal needs the blue channel (another set's shader, an XPMF profile or a coat slot), where the **Alpha** setting keeps a varying alpha (anything but **Remove**), and with **Normal base level** on Keep. PBR normals that move to BC5 are written again at the next export; a format you chose stays.
 - Fixed: when **Pack** or **Create** could not put your old file back, it did not say why.
@@ -36,6 +52,13 @@
 - Fixed: Pack did not warn about loose copies when you packed a `textures` folder into the folder that holds it.
 - Fixed: Pack and **Create** reported sizes such as "1024.0 KiB", said files were excluded when some could not be packed, failed late on a very long name, and did not name the other file of two that differ only in case.
 - Fixed: **Create** now says that the game still loads an archive it keeps, and names every other pack that lists a file.
+- Fixed: a DDS you keep beside its source, such as `rock.dds` beside `rock.png`, stopped the set from taking a new input name.
+- Fixed: **Rename inputs** and **Clear input alias** left the set's settings behind, such as its shader, slot paths and output name, for a set without a diffuse of its own.
+- Fixed: in a project folder that holds several mods, the **Input name** box and the Match picks refused every name. Such a project that already has input names now takes its PBR match key and `textures\pbr\` folder from them: the next export writes there, and the old files stay on disk.
+- Fixed: **Rename outputs** and **Rename inputs** on hundreds of sets spent much of their time searching `sdc-project.toml` for each set in turn.
+- Fixed: a new input name that moved a set's settings dropped the comments beside its `id` and `renamed_from` lines in `sdc-project.toml`.
+- Fixed: a set made by a drop while the Sets column was filtered disappeared when you renamed it.
+- Fixed: the input name list kept showing an old refusal each time it was opened.
 - New command `sdc nif` for meshes, from the command line: `info`, `check`, `diff` and `dump` read them, `set` changes textures, flags, names, places and any other field, `render` draws them with a studio light, `convert` makes SE meshes from LE ones, `collision` makes collision, and `clips`, `export`, `copy`, `remove`, `new`, `node` and `order` do the rest. It reads meshes in archives and in an MO2 load order, and never changes the input. [How](docs/wiki/CLI-Reference.md#sdc-nif)
 - The 3D view shows collision: tick **Collision** in **View ▾**. Blue stands still, orange follows a moving part such as a door, green is moved by physics, purple is a trigger.
 - **Export this NIF** waits while `sdc-project.toml` can't be read. Before, it could write to another export folder than the one the project names.
