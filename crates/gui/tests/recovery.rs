@@ -2116,3 +2116,78 @@ fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
     }
     assert!(left.is_empty(), "{left:#?}");
 }
+
+/// One message with their number for a file with many recoveries that can't be read, not one for each.
+#[cfg(windows)]
+#[test]
+fn many_unread_recoveries_of_a_file_are_one_message() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    for i in 0..10 {
+        crash(&file, &format!("# edit {i}\n"));
+    }
+    let held: Vec<_> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| std::fs::read(p).is_ok_and(|b| b.starts_with(b"# edit ")))
+        .map(|p| {
+            std::fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(p)
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(held.len(), 10, "premise");
+    let said = warnings(&open(root));
+    let unread: Vec<_> = said
+        .iter()
+        .filter(|t| t.contains("could not be read"))
+        .collect();
+    assert_eq!(unread.len(), 1, "{said:?}");
+    assert!(
+        unread[0].starts_with("10 recovery files of sdc.toml"),
+        "{said:?}"
+    );
+}
+
+/// A recovery the first look could not read and a second one restored is not reported as left out.
+#[cfg(windows)]
+#[test]
+fn a_recovery_the_second_look_restored_is_not_reported_unread() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    crash(&file, ORIGINAL);
+    let newest = crash(&file, CRASHED);
+    let older = holding(&root, ORIGINAL)
+        .into_iter()
+        .find(|p| *p != file)
+        .expect("the older recovery");
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Some(
+        std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&newest)
+            .unwrap(),
+    )));
+    let h = held.clone();
+    // Let go while the older one, with nothing to restore, is being removed.
+    let _hook = engine::publish::on_after_aside(&older, move || {
+        h.lock().unwrap().take();
+    });
+    let m = open(root);
+    assert_eq!(text(&m), CRASHED, "premise: the second look restored it");
+    let said = warnings(&m);
+    assert!(
+        !said.iter().any(|t| t.contains("could not be read")),
+        "{said:?}"
+    );
+}

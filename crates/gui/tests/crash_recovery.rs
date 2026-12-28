@@ -203,3 +203,196 @@ fn undo_of_a_restore_leaves_a_repaired_sdc_toml_as_it_is() {
     assert_eq!(text(&m), repaired, "the restore again");
     assert!(sets_text(&m).contains("crashed"));
 }
+
+const TOML: &str = "target = \"vanilla\"\n";
+const TOML_EDIT: &str = "target = \"cs\"\n";
+const SETS: &str = "[project]\njson_name = \"saved\"\n";
+const SETS_EDIT: &str = "[project]\njson_name = \"crashed\"\n";
+
+fn set_age(file: &std::path::Path, secs: u64) {
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    let f = std::fs::File::options().write(true).open(file).unwrap();
+    f.set_modified(then).unwrap();
+}
+
+/// A folder with both project files a day old.
+fn project(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let root = mod_folder(dir);
+    let (toml, sets) = (root.join("sdc.toml"), root.join("sdc-project.toml"));
+    for (file, text) in [(&toml, TOML), (&sets, SETS)] {
+        std::fs::write(file, text).unwrap();
+        set_age(file, 86_400);
+    }
+    (root, toml, sets)
+}
+
+/// Both texts written as the panic hook writes them: together.
+fn crash_both(toml: &std::path::Path, edit: &str, sets: &std::path::Path, sets_edit: &str) {
+    crash_log::write_recovery(&[
+        (toml.to_path_buf(), edit.into()),
+        (sets.to_path_buf(), sets_edit.into()),
+    ]);
+}
+
+fn open(root: &std::path::Path) -> sdc_gui::model::AppModel {
+    let mut m = unopened();
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.open_folder(root.to_path_buf());
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m
+}
+
+/// Both files' texts, as the window holds them.
+fn texts(m: &sdc_gui::model::AppModel) -> [String; 2] {
+    [m.project.as_ref().unwrap().text(), sets_text(m)]
+}
+
+fn warned(m: &sdc_gui::model::AppModel) -> String {
+    let warnings = m
+        .messages
+        .entries()
+        .filter(|e| e.severity == sdc_gui::model::messages::Severity::Warning);
+    warnings
+        .map(|e| e.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// How many files in `root` hold exactly `text`.
+fn holding(root: &std::path::Path, text: &str) -> usize {
+    let files = std::fs::read_dir(root).unwrap().map(|e| e.unwrap().path());
+    files
+        .filter(|p| p.is_file() && std::fs::read(p).unwrap() == text.as_bytes())
+        .count()
+}
+
+#[test]
+fn two_recoveries_written_together_come_back_together() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    let m = open(&root);
+    assert_eq!(texts(&m), [TOML_EDIT, SETS_EDIT]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_recovery_that_cannot_be_read_holds_back_its_partner() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(crash_log::recovery_path(&sets))
+        .unwrap();
+    let m = open(&root);
+    assert_eq!(texts(&m), [TOML, SETS]);
+    let said = warned(&m);
+    assert!(
+        said.contains(
+            "sdc.toml.recovery holds unsaved edits of sdc.toml that were written together"
+        ) && said.contains("the recovery of sdc-project.toml could not be read"),
+        "{said}"
+    );
+    drop((held, m));
+    assert_eq!(
+        texts(&open(&root)),
+        [TOML_EDIT, SETS_EDIT],
+        "both, once it can be read"
+    );
+}
+
+#[test]
+fn a_recovery_older_than_its_file_holds_back_its_partner_and_nothing_is_deleted() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    set_age(&crash_log::recovery_path(&toml), 2 * 86_400);
+    let m = open(&root);
+    assert_eq!(texts(&m), [TOML, SETS]);
+    let said = warned(&m);
+    assert!(
+        said.contains("sdc-project.toml.recovery and sdc.toml.recovery hold unsaved edits")
+            && said.contains("because sdc.toml.recovery is older than sdc.toml"),
+        "{said}"
+    );
+    drop(m);
+    let mut again = open(&root);
+    assert_eq!(texts(&again), [TOML, SETS], "no half on a second open");
+    again.set_target(engine::config::Target::Cs);
+    again.save().unwrap();
+    assert_eq!(
+        holding(&root, TOML_EDIT),
+        2,
+        "the saved file and the recovery"
+    );
+    assert_eq!(holding(&root, SETS_EDIT), 1);
+}
+
+/// A text written alone, as every recovery of 3.6.0 reads, is judged by itself.
+#[test]
+fn a_recovery_written_alone_is_judged_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_log::write_recovery_one(&toml, TOML_EDIT).unwrap();
+    crash_log::write_recovery_one(&sets, SETS_EDIT).unwrap();
+    set_age(&crash_log::recovery_path(&toml), 2 * 86_400);
+    let index = std::fs::read_to_string(root.join("sdc-project.toml.recovery.index.json")).unwrap();
+    assert!(!index.contains("together"), "3.6.0's index: {index}");
+    assert_eq!(texts(&open(&root)), [TOML, SETS_EDIT]);
+}
+
+#[test]
+fn of_two_windows_the_later_pair_comes_back() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, "# one\n", &sets, "# one sets\n");
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    assert_eq!(texts(&open(&root)), [TOML_EDIT, SETS_EDIT]);
+    assert_eq!(holding(&root, "# one\n"), 1);
+    assert_eq!(holding(&root, "# one sets\n"), 1);
+}
+
+#[test]
+fn a_later_text_written_alone_leaves_the_pairs_other_half_out() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, "# one\n", &sets, SETS_EDIT);
+    crash_log::write_recovery_one(&toml, TOML_EDIT).unwrap();
+    let m = open(&root);
+    assert_eq!(texts(&m), [TOML_EDIT, SETS]);
+    let said = warned(&m);
+    assert!(said.contains("sdc.toml has newer unsaved edits"), "{said}");
+    assert_eq!(holding(&root, "# one\n"), 1);
+    assert_eq!(holding(&root, SETS_EDIT), 1);
+}
+
+/// A save that wrote `sdc.toml` and not `sdc-project.toml` leaves the second half to come back.
+#[test]
+fn a_partner_already_in_its_file_does_not_hold_back_the_other() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    std::fs::write(&toml, TOML_EDIT).unwrap();
+    assert_eq!(texts(&open(&root)), [TOML_EDIT, SETS_EDIT]);
+}
+
+/// A half that waits for its partner's file to be fixed stays recorded, and both come back after the reload.
+#[test]
+fn a_read_only_file_holds_back_its_partners_recovery_until_it_is_fixed() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    std::fs::write(&toml, "target = = broken\n").unwrap();
+    set_age(&toml, 86_400);
+    let mut m = open(&root);
+    assert_eq!(sets_text(&m), SETS);
+    let said = warned(&m);
+    assert!(said.contains("because sdc.toml is read-only"), "{said}");
+    std::fs::write(&toml, TOML).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    assert_eq!(texts(&m), [TOML_EDIT, SETS_EDIT]);
+}

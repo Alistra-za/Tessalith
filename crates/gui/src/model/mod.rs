@@ -463,6 +463,87 @@ pub fn hot_calls(h: Hot) -> u64 {
     HOT.with(|c| c[h as usize].get())
 }
 
+/// One project file in [`AppModel::apply_recovery`].
+#[derive(Default)]
+struct Half {
+    path: PathBuf,
+    doc_text: String,
+    read_only: bool,
+    /// The recovery to restore, and its text.
+    found: Option<(String, crate::crash_log::RecoveryFound)>,
+    /// The hashes of recoveries whose text the document holds, and of those no document takes.
+    held: Vec<String>,
+    unrestorable: Vec<String>,
+    missed: Vec<PathBuf>,
+    /// A recovery left out that a later load can still restore, by path and hash.
+    waits: Option<(PathBuf, String)>,
+}
+
+/// Note SY1: takes out of `halves` each recovery whose partner, the other file's text written with it, is neither
+/// restored beside it nor already in that file. `said` gets a warning for each.
+fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: &mut Vec<String>) {
+    use crate::crash_log::{self, Apart};
+    // Twice: taking one out can part the other from it.
+    for i in [0, 1, 0, 1] {
+        let [a, b] = halves;
+        let (mine, other) = if i == 0 { (a, b) } else { (b, a) };
+        let (Some(mine), Some(other)) = (mine, other) else {
+            return;
+        };
+        let Some((_, rec)) = &mine.found else {
+            continue;
+        };
+        let sha = rec.chosen_sha256().to_string();
+        let Some(partner) = crash_log::partner(&mine.path, &sha) else {
+            continue;
+        };
+        if other.held.contains(&partner) {
+            // An older text isn't put over the newer one the file holds.
+            other.found = None;
+            continue;
+        }
+        let in_file = engine::publish::sha256_hex(other.doc_text.as_bytes()) == partner;
+        let beside = match &other.found {
+            Some((_, r)) => r.chosen_sha256() == partner,
+            None => in_file,
+        };
+        if beside {
+            continue;
+        }
+        let file = crash_log::recorded(&other.path, &partner);
+        let why = if other.read_only {
+            Apart::ReadOnly
+        } else if !other.missed.is_empty() {
+            Apart::Unread
+        } else if other.unrestorable.contains(&partner) {
+            Apart::Unrestorable
+        } else {
+            match &file {
+                Some((_, true)) => Apart::Older,
+                Some((_, false)) => Apart::Newer,
+                None => Apart::Missing,
+            }
+        };
+        said.push(crash_log::apart_note(
+            &mine.path,
+            &rec.chosen,
+            &other.path,
+            file.as_ref().map(|(p, _)| p.as_path()),
+            &why,
+        ));
+        if matches!(why, Apart::ReadOnly | Apart::Unread) || !mine.missed.is_empty() {
+            mine.waits = Some((rec.chosen.clone(), sha));
+        } else {
+            // Note RS3's way: the files are the user's from now on, so no Save removes them.
+            crash_log::release(&mine.path, &sha, notes);
+            if !in_file {
+                crash_log::release(&other.path, &partner, notes);
+            }
+        }
+        mine.found = None;
+    }
+}
+
 /// What the recovery `rec` of the document `path` holds that `text`, the document as it was read, lacks, and the retired
 /// keys it held (Note IO1). `sets`: it is the sets document's, which compares by value, without those keys and the
 /// sidecar's hash records (Note PX).
@@ -7630,31 +7711,39 @@ impl AppModel {
                 .as_ref()
                 .map(|s| (s.path().to_path_buf(), s.text(), s.read_only())),
         ];
-        let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
+        let mut halves = docs.map(|doc| {
+            doc.map(|(path, doc_text, read_only)| Half {
+                path,
+                doc_text,
+                read_only,
+                ..Half::default()
+            })
+        });
         let mut unrestored: Vec<String> = vec![];
         // Note IO1: the retired keys taken out of the recovered sets text, for the load's one Messages line.
         let mut recovered_keys: Vec<&'static str> = vec![];
-        for (i, (slot, doc)) in found.iter_mut().zip(docs).enumerate() {
-            let Some((path, doc_text, read_only)) = doc else {
+        let mut notes = vec![];
+        for (i, half) in halves.iter_mut().enumerate() {
+            let Some(half) = half else {
                 continue;
             };
-            if read_only {
+            if half.read_only {
                 // Note NP1: nothing is restored here. No warning: the banner names a waiting file. No hold is recorded
                 // here: it must come from the discovery that draws the banner, or a later crash's file at the same
                 // name would not move it (Note NP2).
                 continue;
             }
+            let path = half.path.clone();
             let held = self.held_recovery.get(&path).cloned();
             let mut examined = vec![];
             let first = discover(&path, held.as_deref(), &examined);
-            let mut notes = vec![];
-            let mut missed = first.unread;
+            half.missed = first.unread;
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
             // runs again so the next older one is offered in this load.
             while let Some(mut rec) = next.take() {
                 let sets = self.sets_doc.as_ref().filter(|_| i == 1);
-                let (kind, keys) = recovery_kind(sets, &rec, &path, &doc_text);
+                let (kind, keys) = recovery_kind(sets, &rec, &path, &half.doc_text);
                 if kind != Recovery::Empty {
                     // Not added to those of a newer one that was refused.
                     recovered_keys = keys;
@@ -7670,15 +7759,15 @@ impl AppModel {
                         let Some(why) = refused else {
                             // The toast's Undo discards these: the text the user is shown, not the other candidates.
                             rec.candidates.retain(|(p, _)| *p == rec.chosen);
-                            let shown = (rec.chosen.clone(), rec.chosen_sha256().to_string());
-                            self.offered_recovery.insert(shown);
-                            *slot = Some((t, rec));
+                            half.found = Some((t, rec));
                             break;
                         };
                         unrestored.push(crash_log::unrestored_note(&path, &rec.chosen, &why));
+                        half.unrestorable.push(rec.chosen_sha256().to_string());
                         crash_log::release(&path, rec.chosen_sha256(), &mut notes);
                     }
                     Recovery::Empty => {
+                        half.held.push(rec.chosen_sha256().to_string());
                         // FS-C111: a file kept under another name, or an index left as it was, is named in the log.
                         for note in discard_chosen(&rec) {
                             self.messages.log(messages::Severity::Warning, note);
@@ -7690,25 +7779,37 @@ impl AppModel {
                 // it again exempts nothing more (Note NP2).
                 examined.push(rec.chosen);
                 let again = discover(&path, held.as_deref(), &examined);
-                missed.extend(again.unread);
+                half.missed.extend(again.unread);
                 next = again.found;
             }
-            // Note SH3: after the loop, which restores at most one.
-            let offered = slot
+        }
+        refuse_parted(&mut halves, &mut unrestored, &mut notes);
+        let mut found: [Option<(String, crate::crash_log::RecoveryFound)>; 2] = [None, None];
+        for (slot, half) in found.iter_mut().zip(halves) {
+            let Some(half) = half.filter(|h| !h.read_only) else {
+                continue;
+            };
+            let path = half.path;
+            let chosen = half
+                .found
                 .as_ref()
-                .map(|(_, r)| (r.chosen.as_path(), r.chosen_sha256()));
+                .map(|(_, r)| (r.chosen.clone(), r.chosen_sha256().to_string()));
+            self.offered_recovery.extend(chosen.clone());
+            // Note SH3: after the loop, which restores at most one.
+            let offered = chosen.as_ref().or(half.waits.as_ref());
+            let offered = offered.map(|(p, s)| (p.as_path(), s.as_str()));
             let doc = path.file_name().unwrap_or_default().to_string_lossy();
             for kept in crash_log::set_aside(&path, offered, &mut notes) {
                 unrestored.push(crash_log::set_aside_note(&doc, &kept));
             }
-            for note in notes {
-                self.messages.log(messages::Severity::Warning, note);
-            }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // it is kept and Messages names it.
-            let read_all = missed.is_empty();
-            for p in missed {
-                unread.entry(p).or_insert_with(|| path.clone());
+            let read_all = half.missed.is_empty();
+            for p in half.missed {
+                // Not one a second look read and restored after all.
+                if chosen.as_ref().is_none_or(|(c, _)| *c != p) {
+                    unread.entry(p).or_insert_with(|| path.clone());
+                }
             }
             if read_all {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
@@ -7716,12 +7817,13 @@ impl AppModel {
                 // not offer it.
                 self.held_recovery.remove(&path);
             }
+            *slot = half.found;
         }
-        for (p, doc) in unread {
-            self.messages.notify(
-                messages::Severity::Warning,
-                crate::crash_log::unread_note(&doc, &p),
-            );
+        for note in notes {
+            self.messages.log(messages::Severity::Warning, note);
+        }
+        for note in crash_log::unread_notes(&unread) {
+            self.messages.notify(messages::Severity::Warning, note);
         }
         for note in unrestored {
             self.messages.notify(messages::Severity::Warning, note);

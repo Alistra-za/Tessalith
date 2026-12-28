@@ -50,7 +50,7 @@ An "internal error in …" dialog appears and the window keeps running. A failed
 
 ### After a crash
 
-The error goes to `%LOCALAPPDATA%\sdc\logs\crash-<date>-<time>.log`, and your unsaved edits are written beside their files as `sdc.toml.recovery` and `sdc-project.toml.recovery`. The originals aren't touched. When you open the folder again the edits come back as one Undo step, "Restore crash edits", with a toast. <!-- D:FB5 --> If a file doesn't parse, its `.recovery` stays and the banner says where.
+The error goes to `%LOCALAPPDATA%\sdc\logs\crash-<date>-<time>.log`, and your unsaved edits are written beside their files as `sdc.toml.recovery` and `sdc-project.toml.recovery`. The originals aren't touched. When you open the folder again the edits come back as one Undo step, "Restore crash edits", with a toast. <!-- D:FB5 --> If a file doesn't parse, its `.recovery` stays and the banner says where. Edits of `sdc.toml` and `sdc-project.toml` that were written together come back together. If one of the two can't come back, neither is restored, **Messages** names them and says why, and the files stay. <!-- D:SY1 -->
 
 Tessalith records each recovery file it writes, with its hash, in `<file>.recovery.index.json` beside it, and offers or deletes only the files that index lists. A second crash keeps the first recovery as `<file>.recovery.<date>T<time>-<n>`. <!-- D:LY15 -->
 - A `.recovery` file you edited by hand doesn't match the index: it is never offered or deleted, and stays on disk for you.
