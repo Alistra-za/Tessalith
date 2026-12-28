@@ -31,39 +31,6 @@ const CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
 
 // `name` is `pack::file_name` (imported above), the file-name text used in every message of this module.
 
-/// The input of a job that writes (or will, once decided or acknowledged: not a raw input or an
-/// error), or of another recipe, that also writes `output` (case-insensitive, either separator). The jobs of `own` are
-/// no rivals: a pre-packed image this recipe reads (Note CO104) or replaces (Note M9). `outputs` holds every recipe's output (explicit or default), input and
-/// whether it writes, in planning order, collected before any recipe is planned, so a later recipe counts too
-/// (DECISIONS AF7); `me` is this recipe's index in it.
-fn other_output(
-    output: &Path,
-    jobs: &[ResolvedJob],
-    outputs: &[(PathBuf, PathBuf, bool)],
-    me: usize,
-    own: impl Fn(&Path) -> bool,
-    no_set_sets: &BTreeSet<String>,
-) -> Option<PathBuf> {
-    let fold = |p: &Path| slash(p).to_lowercase();
-    let want = fold(output);
-    jobs.iter()
-        .filter(|j| {
-            !matches!(
-                j.status,
-                JobStatus::PackingInput { .. } | JobStatus::Error { .. }
-            ) && !no_set_sets.contains(&j.set_key)
-        })
-        .find(|j| fold(&j.output) == want && !own(&j.input))
-        .map(|j| j.input.clone())
-        .or_else(|| {
-            outputs
-                .iter()
-                .enumerate()
-                .find(|(i, (o, _, writes))| *i != me && *writes && fold(o) == want)
-                .map(|(_, (_, input, _))| input.clone())
-        })
-}
-
 fn list(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ")
 }
@@ -1553,12 +1520,28 @@ pub fn plan_packing(
         let recipe_note = (recipe_note, recipe_entries);
         heads.push((set, members, recipe_note, recipes, unused));
     }
-    // Every recipe's output (explicit or default) before any is planned: an explicit packed path is compared with
-    // recipes planned after it too (DECISIONS AF7). A recipe that writes nothing (a failed or cancelled source,
-    // packing off, sources of different aspect ratios) holds no path. The planning loop below walks `heads` in this same
-    // order, so a recipe's index here is its `me` there.
-    // Only an explicit packed path reads this list, so a plan with none skips the prepass.
-    let mut outputs: Vec<(PathBuf, PathBuf, bool)> = vec![];
+    // Who writes each output, first match first: the jobs that write (or will, once decided or acknowledged: not a raw
+    // input or an error), then every recipe's output (explicit or default), with its index in planning order, collected
+    // before any recipe is planned, so a later recipe counts too (DECISIONS AF7). A recipe that writes nothing (a failed
+    // or cancelled source, packing off, sources of different aspect ratios) holds no path. The planning loop below walks
+    // `heads` in this same order, so a recipe's index here is its `me` there. Paths compare case-insensitively, with
+    // either separator. Only an explicit packed path reads the index, so a plan with none builds nothing.
+    let fold = |p: &Path| {
+        visit!(PackOutputs, 1);
+        slash(p).to_lowercase()
+    };
+    let mut writers: HashMap<String, Vec<(Option<usize>, PathBuf)>> = HashMap::new();
+    for j in jobs.iter().filter(|_| !packed_outputs.is_empty()) {
+        let writes = !matches!(
+            j.status,
+            JobStatus::PackingInput { .. } | JobStatus::Error { .. }
+        );
+        if writes && !no_set_sets.contains(&j.set_key) {
+            let by = writers.entry(fold(&j.output)).or_default();
+            by.push((None, j.input.clone()));
+        }
+    }
+    let mut index = 0;
     for (set, members, _, recipes, _) in heads.iter().filter(|_| !packed_outputs.is_empty()) {
         for recipe in recipes {
             let sources: Vec<PathBuf> = recipe.sources().into_iter().map(|(p, _)| p).collect();
@@ -1575,9 +1558,15 @@ pub fn plan_packing(
                     .packing
                     .enabled
                 && !matches!(check_sizes(&sources), Err(PackError::SizeMismatch(_)));
-            outputs.push((vin.output, sources[0].clone(), writes));
+            if writes {
+                let by = writers.entry(fold(&vin.output)).or_default();
+                by.push((Some(index), sources[0].clone()));
+            }
+            index += 1;
         }
     }
+    // The inputs whose jobs a pre-packed image's recipe removed: they hold no path for the recipes planned after.
+    let mut replaced: BTreeSet<PathBuf> = BTreeSet::new();
     // The first image input of each path, built when a recipe first reads a source's explicit read.
     let images: OnceCell<HashMap<&Path, &InputFile>> = OnceCell::new();
     let mut next = 0;
@@ -1621,16 +1610,23 @@ pub fn plan_packing(
             // jobs on one path would both write it (the last rename wins) and append two manifest records.
             let pre = prepacked_member(ctx, set, files, jobs, recipe.kind);
             if explicit && !no_set_sets.contains(&set.key) {
+                // The jobs of the recipe's own images are no rivals: a pre-packed image it reads (Note CO104) or
+                // replaces (Note M9).
                 let own = |input: &Path| {
                     sources.iter().any(|s| s == input) || pre.is_some_and(|f| f.path == input)
                 };
-                let none = no_set_sets;
-                if let Some(other) = other_output(&vin.output, jobs, &outputs, me, own, none) {
+                let other = writers.get(&fold(&vin.output)).and_then(|by| {
+                    by.iter().find(|(recipe, input)| match recipe {
+                        Some(i) => *i != me,
+                        None => !replaced.contains(input) && !own(input),
+                    })
+                });
+                if let Some((_, other)) = other {
                     report.status = RecipeStatus::Failed;
                     report.reason = Some(format!(
                         "output path {} is also written by {}",
                         name(&vin.output),
-                        name(&other)
+                        name(other)
                     ));
                     reports.push(report);
                     skipped.push(SkippedFile {
@@ -1641,7 +1637,7 @@ pub fn plan_packing(
                         reason: format!(
                             "two outputs map to one path ({} and {}); change the packed output path",
                             name(&vin.output),
-                            name(&other)
+                            name(other)
                         ),
                     });
                     consumed.extend(sources.iter().cloned());
@@ -1726,6 +1722,7 @@ pub fn plan_packing(
                     kept = Some(format!("{} is kept", name(&own.path)));
                 } else {
                     jobs.retain(|j| j.input != own.path);
+                    replaced.insert(own.path.clone());
                 }
             } else if let Some(pre) = pre {
                 let pre_output = pre.output.clone();
@@ -1766,6 +1763,7 @@ pub fn plan_packing(
                     report.reason =
                         Some(format!("{} is replaced (packing.prefer = raw)", name(&pre)));
                     jobs.retain(|j| j.input != pre);
+                    replaced.insert(pre.clone());
                     skipped.push(SkippedFile {
                         path: pre.clone(),
                         output: pre_output,

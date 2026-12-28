@@ -560,7 +560,7 @@ fn an_explicit_packed_path_on_a_raw_inputs_path_is_not_a_duplicate() {
 /// does not hold its default path against an explicit packed path.
 #[test]
 fn a_recipe_that_writes_nothing_is_not_a_duplicate_of_an_explicit_path() {
-    for case in ["disabled", "failed"] {
+    for case in ["disabled", "failed", "unreadable"] {
         let d = fixture();
         let r_in = d.path().join("in");
         gray(&r_in, "landscape/rock01_roughness.png", 90);
@@ -571,6 +571,8 @@ fn a_recipe_that_writes_nothing_is_not_a_duplicate_of_an_explicit_path() {
                     engine::overrides::parse_set("file:**/stone_rmaos.png.packing.enabled=false")
                         .unwrap(),
                 ];
+        } else if case == "unreadable" {
+            std::fs::write(r_in.join("stone/stone_ao.png"), b"no image").unwrap();
         } else {
             image::ImageBuffer::from_fn(64, 32, |_, _| Luma([200u8]))
                 .save(r_in.join("stone/stone_ao.png"))
@@ -596,6 +598,66 @@ fn a_recipe_that_writes_nothing_is_not_a_duplicate_of_an_explicit_path() {
             "{case}: {:?}",
             packed_outputs_of(&p)
         );
+    }
+}
+
+/// A pre-packed image its raw maps replace (`packing.prefer = raw`) holds its path for the recipes planned before its
+/// set, not for those after it; its own recipe never counts it; and paths compare in any case.
+#[test]
+fn a_packed_path_beside_a_replaced_pre_packed_image() {
+    let pre_path = "file:**/rock01_rmaos.png.packing.prefer=raw";
+    let stone_path = "file:**/stone_rmaos.png.packing.prefer=raw";
+    // (pre-packed image, its override, rock01's explicit path, stone's, the writers named by each duplicate)
+    let cases = [
+        (
+            Some(("landscape/rock01_rmaos.png", pre_path)),
+            Some("landscape/moved_rmaos.dds"),
+            "landscape/rock01_rmaos.dds",
+            &[][..],
+        ),
+        (
+            Some(("stone/stone_rmaos.png", stone_path)),
+            Some("stone/stone_rmaos.dds"),
+            "stone/moved_rmaos.dds",
+            &["stone_rmaos.png"][..],
+        ),
+        (None, None, "Landscape/ROCK02.dds", &["rock02.png"][..]),
+        (
+            Some(("stone/stone_rmaos.png", stone_path)),
+            Some("stone/stone_rmaos.dds"),
+            "stone/stone_rmaos.dds",
+            &["stone_rmaos.png", "rock01_roughness.png"][..],
+        ),
+    ];
+    for (i, (pre, rock, stone, named)) in cases.into_iter().enumerate() {
+        let d = fixture();
+        let r_in = d.path().join("in");
+        gray(&r_in, "landscape/rock01_roughness.png", 90);
+        let mut r = req(&d);
+        if let Some((image, set)) = pre {
+            rgb(&r_in, image, [90, 60, 30]);
+            r.overrides = vec![engine::overrides::parse_set(set).unwrap()];
+        }
+        let mut paths = vec![("stone/stone", stone)];
+        paths.extend(rock.map(|p| ("landscape/rock01", p)));
+        r.output_paths = (paths.into_iter())
+            .map(|(set, p)| {
+                let key = OutputKey::Packed {
+                    set: set.into(),
+                    suffix: "rmaos".into(),
+                };
+                (key, PathBuf::from(p))
+            })
+            .collect();
+        let (p, _) = plan_events(r);
+        let reasons: Vec<&str> = (p.skipped.iter())
+            .filter(|s| s.code == Some(Code::InDuplicate))
+            .map(|s| s.reason.as_str())
+            .collect();
+        assert_eq!(reasons.len(), named.len(), "case {i}: {:?}", p.skipped);
+        for (reason, name) in reasons.iter().zip(named) {
+            assert!(reason.contains(name), "case {i}: {reason}");
+        }
     }
 }
 

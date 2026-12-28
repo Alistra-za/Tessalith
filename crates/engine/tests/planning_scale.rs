@@ -315,6 +315,7 @@ fn pack(
     sets: &[TextureSet],
     files: &[InputFile],
     jobs: &mut Vec<ResolvedJob>,
+    packed_outputs: &BTreeMap<(String, String), PathBuf>,
 ) -> PackPlan {
     plan_packing(
         ctx,
@@ -324,7 +325,7 @@ fn pack(
         &[],
         &[],
         &mut vec![],
-        &BTreeMap::new(),
+        packed_outputs,
         &BTreeMap::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
@@ -378,7 +379,7 @@ fn a_recipe_source_takes_its_read_from_the_first_image_input() {
         edge_evidence: &NO_EDGE_EVIDENCE,
         export: std::path::Path::new(""),
     };
-    let plan = pack(&ctx, &sets, &files, &mut jobs);
+    let plan = pack(&ctx, &sets, &files, &mut jobs, &BTreeMap::new());
     assert_eq!(plan.candidates.len(), 1);
     let reads: Vec<(String, Option<HelperRead>)> = plan.candidates[0]
         .job
@@ -406,13 +407,38 @@ fn a_large_batch_reads_recipe_sources_without_scanning_every_file() {
     let n = N / 2;
     let (sets, files, mut jobs) = raw_batch(n);
     visits::reset();
-    let plan = with_ctx(|ctx| pack(ctx, &sets, &files, &mut jobs));
+    let plan = with_ctx(|ctx| pack(ctx, &sets, &files, &mut jobs, &BTreeMap::new()));
     assert_eq!(plan.candidates.len(), n);
     // One index over every file, built once, and one lookup per recipe source.
     assert_eq!(visits::get(Row::PackBuilds), 1);
     let seen = visits::get(Row::PackImages);
     let files = files.len() as u64;
     assert_eq!(seen, 2 * files, "{seen} file visits for {files} files");
+}
+
+/// An explicit packed path is looked up among the other writers, not compared with each of them: one fold for each
+/// writing job, each recipe and each lookup. The paths differ from the default ones in case only, so the plan also
+/// shows that the key matched.
+#[test]
+fn a_large_batch_checks_explicit_packed_paths_without_scanning_every_output() {
+    let n = N / 2;
+    let (sets, files, mut jobs) = raw_batch(n);
+    let mut packed = BTreeMap::new();
+    for set in &sets {
+        let s = &set.key;
+        let f = file(s, &format!("{s}.png"));
+        jobs.push(job(&f, s, Subtype::Diffuse, JobStatus::Ready));
+        let out = PathBuf::from(format!("out/textures/{s}/{s}_RMAOS.dds"));
+        packed.insert((s.clone(), "rmaos".to_string()), out);
+    }
+    visits::reset();
+    let plan = with_ctx(|ctx| pack(ctx, &sets, &files, &mut jobs, &packed));
+    assert_eq!(plan.candidates.len(), n);
+    for c in &plan.candidates {
+        let want = &packed[&(c.set_key.clone(), "rmaos".to_string())];
+        assert_eq!(&c.virtual_input.output, want);
+    }
+    assert_eq!(visits::get(Row::PackOutputs), 3 * n as u64);
 }
 
 /// The key-sorted order the planner's searches rely on (`api::set_by_key`, the joins) survives a set edit: a Rename

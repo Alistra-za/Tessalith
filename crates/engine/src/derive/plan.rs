@@ -249,7 +249,7 @@ pub fn plan_derived(
     let failed: BTreeSet<&Path> = failed.iter().map(|f| f.path.as_path()).collect();
 
     // TA12: every output another job writes, so a derived output that lands on one is refused before the
-    // IN-DUPLICATE guard sees it. Folded as `pack::plan::other_output` compares paths.
+    // IN-DUPLICATE guard sees it. Folded as `pack::plan::plan_packing`'s index of writers is.
     let fold = |p: &Path| slash(p).to_lowercase();
     let mut taken: BTreeMap<String, PathBuf> = jobs
         .iter()
