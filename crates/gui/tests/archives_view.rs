@@ -864,6 +864,20 @@ fn a_narrow_window_scrolls_the_table_to_its_last_column() {
     // A pointer click on the heading sorts by it.
     click_at(&mut h, heads[4].center(), Modifiers::NONE);
     assert_eq!(open_of(&h).sort.0, Column::Compressed);
+    let first = row_names(&h)[0].clone();
+    let item = open_of(&h).rows()[0];
+    let row = h.get_by_role_and_label(Role::Button, &first).rect();
+    let heading = h.get_by_label("Sort by Compressed").rect();
+    let at = egui::pos2(heading.center().x, row.center().y);
+    assert!(
+        page.x_range().contains(at.x),
+        "premise: the cell is in view: {at:?} against {page:?}"
+    );
+    click_at(&mut h, at, Modifiers::NONE);
+    assert!(
+        open_of(&h).selected.iter().eq([&item]),
+        "the Compressed cell selects its row"
+    );
 }
 
 /// A click on a row's Folder, Size, Packed or Compressed cell selects the row as its name button does, Ctrl included;
@@ -3917,10 +3931,21 @@ fn an_escape_on_the_frame_a_question_lands_leaves_it() {
 fn the_question_rows_are_measured_again_when_a_fallback_font_changes() {
     let fx = Fx::new();
     let mut h = harness(ArchivesModel::default());
+    // Second in the family: the primary font's metrics stay. U+E618 is a private-use glyph of egui's icon font, so
+    // the rows fall back to it on every host.
+    let mut defs = h.ctx.fonts(|f| f.definitions().clone());
+    let icons = egui::FontData::from_static(epaint_default_fonts::EGUI_ICONS);
+    defs.font_data
+        .insert("test-fallback".into(), std::sync::Arc::new(icons));
+    for family in defs.families.values_mut() {
+        family.insert(1.min(family.len()), "test-fallback".into());
+    }
+    h.ctx.set_fonts(defs);
+    h.run_steps(2);
     h.state_mut().set_tab(PageTab::Create);
     let mut files = question_files(&fx, 300);
     for f in &mut files {
-        f.also_listed_by = vec![format!("pack-{}.json", "😀".repeat(200))];
+        f.also_listed_by = vec![format!("pack-{}.json", "\u{e618}".repeat(200))];
     }
     h.state_mut()
         .show_question_for_tests(question_options(&fx), files);
@@ -3928,15 +3953,15 @@ fn the_question_rows_are_measured_again_when_a_fallback_font_changes() {
     let between = |h: &H| question_node(h, 200).1.min.y - question_node(h, 100).1.min.y;
     let before = between(&h);
     let mut defs = h.ctx.fonts(|f| f.definitions().clone());
-    for (name, data) in defs.font_data.iter_mut() {
-        if name.starts_with("segui") && name != "segoeui" {
-            std::sync::Arc::make_mut(data).tweak.scale = 2.0;
-        }
-    }
+    let data = defs
+        .font_data
+        .get_mut("test-fallback")
+        .expect("added above");
+    std::sync::Arc::make_mut(data).tweak.scale = 2.0;
     let probe = |h: &H| {
         h.ctx.fonts_mut(|f| {
             f.layout_no_wrap(
-                "😀😀😀".into(),
+                "\u{e618}\u{e618}\u{e618}".into(),
                 egui::FontId::proportional(14.0),
                 egui::Color32::WHITE,
             )
@@ -3953,7 +3978,7 @@ fn the_question_rows_are_measured_again_when_a_fallback_font_changes() {
     );
     assert!(
         between(&h) > before + 100.0,
-        "100 rows went from {before} to {} after the emoji font doubled",
+        "100 rows went from {before} to {} after the fallback font doubled",
         between(&h)
     );
 }
@@ -4724,8 +4749,8 @@ fn a_create_worker_that_ends_without_its_result() {
     h.state_mut().drop_result = true;
     run_create(&mut h);
     match create_err(h.state()) {
-        CreateFailure::Other { message, loose } => {
-            assert_eq!((message.as_str(), loose.len()), (CREATE_STOPPED, 0))
+        CreateFailure::Other { message } => {
+            assert_eq!(message.as_str(), CREATE_STOPPED)
         }
         e => panic!("want the stopped worker's failure, got {e:?}"),
     }
@@ -5347,6 +5372,46 @@ fn create_again_over_an_archive_open_in_browse() {
     assert_eq!(open_of(&h).archive.path(), elsewhere);
 }
 
+/// Create over the folder of an archive Browse is still reading tells that reader to stop and joins it before the run.
+#[test]
+fn create_stops_and_joins_a_reader_that_is_still_running() {
+    let fx = Fx::new();
+    let input = my_mod(&fx);
+    let (mut h, dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    close_result(&mut h);
+    // A rendezvous: once the reader has taken two, the archive and its one block of sizes are sent, and all that is
+    // left to it is the held "done".
+    let (hold, held) = std::sync::mpsc::sync_channel(0);
+    h.state_mut().hold_messages.push_back(held);
+    h.state_mut().open(dest.join("MyMod.bsa"));
+    for _ in 0..2 {
+        hold.send(()).expect("the reader waits for this message");
+    }
+    // The click joins the worker, so another thread ends its hold, and only once it has been told to stop.
+    let told = h.state().open_stop_flag();
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let release = std::thread::spawn({
+        let released = released.clone();
+        move || {
+            let end = Instant::now() + Duration::from_secs(30);
+            while !told.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            released.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(hold);
+            told.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    });
+    h.state_mut().start_create();
+    assert!(
+        released.load(std::sync::atomic::Ordering::SeqCst),
+        "Create went on beside the reader"
+    );
+    assert!(release.join().unwrap(), "the reader was never told to stop");
+    assert!(matches!(h.state().browse, Browse::Empty));
+}
+
 // ---- Exclude from pack (owner, 2026-12-01) ----
 
 /// The input `Textures` (Create adds no `textures\` prefix, unlike Pack): a pick answered with `/` and mixed case keys
@@ -5458,6 +5523,50 @@ fn a_picked_link_leaves_its_case_twin_in_the_archive() {
         .map(|i| archive.stored_name(i))
         .collect();
     assert_eq!(names, ["meshes\\a.nif"]);
+}
+
+/// An AF_UNIX socket at `path`: a reparse point that `symlink_metadata` calls a file.
+#[cfg(windows)]
+fn unix_socket(path: &std::path::Path) {
+    use windows_sys::Win32::Networking::WinSock as ws;
+    let name = path.to_str().expect("a UTF-8 path").as_bytes();
+    let mut addr = ws::SOCKADDR_UN {
+        sun_family: ws::AF_UNIX,
+        sun_path: [0; 108],
+    };
+    assert!(name.len() < addr.sun_path.len(), "{path:?} is too long");
+    for (to, from) in addr.sun_path.iter_mut().zip(name) {
+        *to = *from as _;
+    }
+    // SAFETY: `data` and `addr` are live and of the sizes passed; the socket is closed before it goes.
+    unsafe {
+        let mut data = std::mem::zeroed();
+        assert_eq!(ws::WSAStartup(0x202, &mut data), 0, "WSAStartup");
+        let s = ws::socket(ws::AF_UNIX.into(), ws::SOCK_STREAM, 0);
+        assert_ne!(s, ws::INVALID_SOCKET, "socket");
+        let size = std::mem::size_of_val(&addr) as i32;
+        let bound = ws::bind(s, std::ptr::from_ref(&addr).cast(), size);
+        assert_eq!(bound, 0, "bind: {}", ws::WSAGetLastError());
+        ws::closesocket(s);
+    }
+}
+
+/// L204: a picked socket keys nothing, as a link does.
+#[cfg(windows)]
+#[test]
+fn a_picked_socket_excludes_nothing() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    std::fs::create_dir_all(input.join("Meshes")).unwrap();
+    let socket = input.join("Meshes").join("s.sock");
+    unix_socket(&socket);
+    let (mut h, _dest) = create_tab(&fx, &input);
+    dialogs(h.state(), vec![Some(socket)]);
+    leave_out_file(&mut h);
+    answered(&mut h);
+    h.run();
+    assert_eq!(h.state().exclude_note.as_deref(), Some(NOT_A_FILE_PICK));
+    assert!(h.state().create.exclude_files.is_empty());
 }
 
 /// The same with a real file symlink; skips, saying why, where the runner cannot make one.
@@ -6705,11 +6814,16 @@ fn the_result_keeps_the_runs_diagnostics() {
     {
         let c = &mut h.state_mut().create;
         c.input = Some(input);
-        c.exclude_text = "**\nzzz".into();
+        c.exclude_text = "**\nqqq".into();
     }
     h.run();
     wait(&mut h, "the count", ready);
     run_create(&mut h);
+    assert!(
+        h.query_by_label(&format!("Warning: {warning}")).is_none(),
+        "the first run's warning stayed"
+    );
+    let warning = "Exclude rule \"qqq\" matched no file in a sub-folder";
     match create_err(h.state()) {
         CreateFailure::NothingToPack {
             warnings, left_out, ..
@@ -6818,6 +6932,12 @@ fn a_ready_count_is_gone_the_moment_the_rules_change() {
     assert!(
         !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
         "the *.psd count shows for *.nif"
+    );
+    wait(&mut h, "the new count", |m| exclude_hits(m).is_some());
+    h.state_mut().create.dest = Some(fx.dir.path().join("elsewhere"));
+    assert!(
+        !matches!(h.state().survey_shown(), SurveyShown::Ready(_)),
+        "the old destination's count shows for the new one"
     );
 }
 
@@ -6986,6 +7106,21 @@ fn the_table_never_moves() {
     h.run();
     assert!(overlay_rect(&h).is_none());
     assert!((table_top(&h) - y0).abs() < 0.5, "collapsed again");
+}
+
+/// L183: in a short window the details stay within their share, the lines above the list included.
+#[test]
+fn the_details_keep_their_cap_in_a_short_window() {
+    let fx = Fx::new();
+    let mut h = many_listed(&fx, &fx.dir.path().join("out"), 40);
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Extract all 40 files")
+        .click();
+    wait(&mut h, "the extract", extracted);
+    let open = overlay_rect(&h).expect("the details overlay");
+    let limit = h.ctx.content_rect().height() * 0.4;
+    assert!(open.height() <= limit + 0.5, "{} of {limit}", open.height());
 }
 
 #[test]
@@ -7218,7 +7353,6 @@ fn a_failure_that_is_not_nothing_to_pack_shows_no_old_warnings() {
         options,
         result: Err(CreateFailure::Other {
             message: "the create stopped".into(),
-            loose: Vec::new(),
         }),
     };
     h.run();
@@ -7750,6 +7884,58 @@ fn focus_ring<S>(h: &Harness<'static, S>, rect: egui::Rect) -> bool {
         }
         _ => false,
     })
+}
+
+/// The page with the extract destination's button focused, and that button's and Extract's places.
+fn destination_focused(fx: &Fx) -> (H, String, egui::Rect) {
+    let mut h = open_done(five(fx));
+    h.state_mut().extract_dest = Some(fx.dir.path().join("out"));
+    h.run();
+    let dest = format!(
+        "{}{}",
+        sdc_gui::ui::archives::DEST_NAME,
+        fx.dir.path().join("out").display()
+    );
+    h.get_by_role_and_label(Role::Button, &dest).focus();
+    h.run();
+    let extract = h
+        .get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .rect();
+    (h, dest, extract)
+}
+
+/// L184: a screen reader's Focus on Extract stays there; only a Tab is moved past it.
+#[test]
+fn an_accesskit_focus_on_extract_stays_on_extract() {
+    let fx = Fx::new();
+    let (mut h, _dest, _) = destination_focused(&fx);
+    h.get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .focus();
+    h.run();
+    assert!(h
+        .get_by_role_and_label(Role::Button, "Extract all 5 files")
+        .is_focused());
+}
+
+/// L185: Shift+Tab from the destination passes Extract without painting its focus ring.
+#[test]
+fn shift_tab_never_rings_extract_on_its_way_past() {
+    let fx = Fx::new();
+    let (mut h, _dest, extract) = destination_focused(&fx);
+    h.input_mut().events.push(egui::Event::Key {
+        key: Key::Tab,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+        repeat: false,
+        physical_key: None,
+    });
+    for frame in 0..4 {
+        h.step();
+        assert!(!focus_ring(&h, extract), "frame {frame}");
+    }
+    assert!(h
+        .get_by_role_and_label(Role::Button, OPEN_BUTTON)
+        .is_focused());
 }
 
 #[test]
@@ -9860,7 +10046,11 @@ fn name_paint(h: &H) -> NamePaint {
         .expect("the Name field's frame was not painted");
     // The edge is whichever rect around the field paints a stroke; its fill is dropped so the mesh holds the stroke
     // alone.
-    let edge = flat.iter().rev().find_map(|(clip, s)| match s {
+    let filled = flat
+        .iter()
+        .rposition(|(_, s)| matches!(s, egui::Shape::Rect(r) if r.fill.a() > 0 && near(r.rect)))
+        .expect("the fill found above");
+    let edge = flat[filled..].iter().rev().find_map(|(clip, s)| match s {
         egui::Shape::Rect(r) if r.stroke.width > 0.0 && r.stroke.color.a() > 0 && near(r.rect) => {
             let mut stroke_only = r.clone();
             stroke_only.fill = egui::Color32::TRANSPARENT;
@@ -10043,6 +10233,12 @@ fn light_theme_form_under_a_question_stays_readable() {
     assert!(hint >= 3.0, "the folder hint reads at {hint}");
     let (idle, _fx) = themed_idle(egui::Theme::Light);
     assert_fainter_than_enabled(&p, &name_paint(&idle));
+    let (running, _release, _fx) = themed_held_create(egui::Theme::Light);
+    assert_eq!(
+        name_glyph(&p),
+        name_glyph(&name_paint(&running)),
+        "the form under a question is faded once"
+    );
 }
 
 /// The override stays on the page: `show` hands its `Ui` back with the style it was given, the context's style is
@@ -10135,6 +10331,198 @@ fn extract_with_rows(
     );
     h.run_steps(3);
     (h, dest)
+}
+
+/// L209: a recovery report below the scrolled view has not been seen: the close holds and scrolls to it.
+#[test]
+fn a_recovery_report_out_of_view_is_not_seen_until_a_close_scrolls_to_it() {
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    h.state_mut().create_result_override = Some(vfs::archive::CreateError::Moved {
+        cause: Box::new(vfs::archive::CreateError::Pack(vfs::pack::PackError::Io {
+            path: dest.join("MyMod.bsa"),
+            source: std::io::Error::other("archive move failed"),
+        })),
+        old: Vec::new(),
+        unrepaired: Vec::new(),
+        record_name: "pack-mymod.json".into(),
+    });
+    run_create(&mut h);
+    let report = |h: &H| {
+        h.query_all_by_label_contains("Run the same create again to finish.")
+            .map(|n| n.rect())
+            .max_by(|a, b| a.height().total_cmp(&b.height()))
+            .expect("the report")
+    };
+    assert!(
+        report(&h).top() >= 300.0,
+        "premise: out of view, {:?}",
+        report(&h)
+    );
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    assert!(
+        report(&h).top() < 300.0 && report(&h).bottom() > 0.0,
+        "the close shows it: {:?}",
+        report(&h)
+    );
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
+/// The Create tab in a 1055 x 300 window after a Create that had to move old archives aside: `old` of them left in
+/// place, the report below the view.
+fn moved_below_the_view(fx: &Fx, old: usize) -> (H, PathBuf) {
+    let (mut h, dest) = create_tab(fx, &my_mod(fx));
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    h.state_mut().create_result_override = Some(moved(&dest, old));
+    run_create(&mut h);
+    (h, dest)
+}
+
+fn moved(dest: &Path, old: usize) -> vfs::archive::CreateError {
+    vfs::archive::CreateError::Moved {
+        cause: Box::new(vfs::archive::CreateError::Pack(vfs::pack::PackError::Io {
+            path: dest.join("MyMod.bsa"),
+            source: std::io::Error::other("archive move failed"),
+        })),
+        old: (0..old)
+            .map(|i| vfs::archive::OldFile {
+                name: format!("MyMod{i}.bsa"),
+                also_listed_by: Vec::new(),
+                live: dest.join(format!("MyMod{i}.bsa")),
+                state: vfs::archive::OldState::InPlace,
+            })
+            .collect(),
+        unrepaired: Vec::new(),
+        record_name: "pack-mymod.json".into(),
+    }
+}
+
+fn report_rect(h: &H) -> Option<egui::Rect> {
+    h.query_all_by_label_contains("Run the same create again to finish.")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+}
+
+/// L209: its first line alone does not say where the old archives were kept.
+#[test]
+fn a_recovery_report_with_its_first_lines_in_view_is_not_seen() {
+    let fx = Fx::new();
+    let (mut h, _dest) = moved_below_the_view(&fx, 4);
+    let top = report_rect(&h).expect("the report").top();
+    h.set_size(egui::vec2(1055.0, top + 40.0));
+    h.run();
+    let r = report_rect(&h).expect("the report");
+    assert!(
+        r.top() < top + 20.0 && r.bottom() > top + 40.0,
+        "premise: partly in view, {r:?} in a window {} high",
+        top + 40.0
+    );
+    assert!(
+        h.state_mut().blocks_close(),
+        "only its first lines were shown"
+    );
+    h.run();
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
+/// A report longer than the page cannot be on screen whole: a page of it counts, or no close would ever go through.
+#[test]
+fn a_recovery_report_longer_than_the_page_counts_a_page_at_a_time() {
+    let fx = Fx::new();
+    let (mut h, _dest) = moved_below_the_view(&fx, 40);
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    let r = report_rect(&h).expect("the report");
+    assert!(r.height() > 300.0, "premise: longer than the window, {r:?}");
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
+#[test]
+fn a_close_reopens_folded_details_to_show_the_recovery_report() {
+    let fx = Fx::new();
+    let (mut h, _dest) = moved_below_the_view(&fx, 0);
+    h.state_mut().toggle_details();
+    h.run();
+    assert_eq!(report_rect(&h), None, "premise: folded");
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    let r = report_rect(&h).expect("the close opens the details");
+    assert!(
+        r.top() < 300.0 && r.bottom() > 0.0,
+        "the close shows it: {r:?}"
+    );
+    assert!(!h.state_mut().blocks_close(), "seen");
+}
+
+#[test]
+fn a_close_scrolls_to_a_report_drawn_apart_with_its_x() {
+    use sdc_gui::ui::archives::DISMISS_REPORT_NAME;
+    let fx = Fx::new();
+    let (mut h, dest) = create_tab(&fx, &my_mod(&fx));
+    h.set_size(egui::vec2(1055.0, 300.0));
+    h.run();
+    // Scrolled to the bottom before the run, which Browse then hides.
+    h.hover_at(egui::pos2(500.0, 150.0));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(20);
+    h.run();
+    h.state_mut().set_tab(PageTab::Browse);
+    h.run();
+    h.state_mut().create_result_override = Some(moved(&dest, 4));
+    h.state_mut().start_create();
+    wait(&mut h, "the create", created);
+    h.state_mut().open(five(&fx));
+    wait(&mut h, "the other archive", done);
+    let Browse::Open(o) = &h.state().browse else {
+        panic!("the archive did not open");
+    };
+    let archive = o.archive.clone();
+    let request = sdc_gui::model::archives::ExtractRequest {
+        archive,
+        dest: fx.dir.path().join("x"),
+        scope: Scope::All,
+    };
+    h.state_mut().land_extract(
+        request,
+        false,
+        Ok(ExtractReport {
+            written: 5,
+            replaced: 0,
+            unchanged: 0,
+            bytes: 0,
+            not_written: Vec::new(),
+        }),
+    );
+    h.run_steps(3);
+    assert!(h.state().kept_report_apart().is_some(), "premise: apart");
+    assert!(h.state_mut().blocks_close(), "the report was not on screen");
+    h.run();
+    let x = h
+        .get_by_role_and_label(Role::Button, DISMISS_REPORT_NAME)
+        .rect()
+        .center();
+    let r = report_rect(&h).expect("the report");
+    assert!(r.top() < 300.0 && r.bottom() > 0.0, "it shows: {r:?}");
+    assert!(!h.state_mut().blocks_close(), "seen");
+    // By pointer: a row scrolled away takes no click.
+    h.drag_at(x);
+    h.drop_at(x);
+    h.run();
+    assert!(
+        h.state().kept_report_apart().is_none(),
+        "its x shows: {x:?}"
+    );
 }
 
 /// B17: every Not written row starts with the archive's stored name, whatever folder it would have gone to, and a

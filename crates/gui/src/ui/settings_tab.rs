@@ -73,7 +73,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
             }
             Act::OpenExport => {
                 // As Export to ▾'s: the button is enabled only when the folder is there.
-                let _ = model.open_export_folder();
+                let _ = model.open_export_folder(ui.ctx());
             }
             Act::ExportWithoutReview(on) => model.set_export_without_review(on),
             Act::Live(on) => model.set_live(on),
@@ -367,8 +367,8 @@ fn export_folder_row(ui: &mut egui::Ui, model: &AppModel, acts: &mut Vec<Act>) {
                             });
                             r
                         };
-                        // Stat only while the tab is drawn (rule 9.4).
-                        let state = model.export_folder_state().folder;
+                        // Asked only while the tab is drawn (rule 9.4).
+                        let state = model.export_folder_state(ui.ctx()).folder;
                         let r = button(ui, state.is_ok(), "Open", OPEN_NAME);
                         let open = match &state {
                             Ok(p) => r.on_hover_text(format!("Show {} in Explorer", p.display())),
