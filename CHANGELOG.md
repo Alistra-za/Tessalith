@@ -4,7 +4,7 @@
 
 - Fixed: an XPMF profile of a project whose folder holds mod folders named textures as `MyMod/textures/...`, which the game has no file at. It now names them from `textures/`, and existing profiles are written anew at the next export.
 - Fixed: a set that borrows a slot from a set that borrows it from a refused file got a PGPatcher entry; it gets none, like the set between them.
-- Fixed: outside Community Shaders, a borrowed map was not copied over the file Tessalith had itself exported at that name, which was reported as edited outside Tessalith.
+- Fixed: outside Community Shaders, a borrowed map was not copied over the file Tessalith had itself exported at that name, which was reported as edited outside Tessalith. A borrowed map is no longer copied over a file another set of the project writes; the export names that set and stops.
 - Fixed: an export with many packed source files slowed the window.
 - Fixed: the advice for two files on one path named a `rename` that a set with a stored output name doesn't use.
 - Fixed: a colour typed by hand as whole numbers, such as `[1, 1, 1]`, was read as 0 to 255 and exported almost black. Write colours as 0 to 1; a hand-written 0 to 255 colour must be divided by 255.

@@ -4447,3 +4447,6 @@ ARCHIVED (wording before the edit; superseded in part by Note OM, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note OM, 2026-12-27)
 - **OG4 The A_DC subjects' defines are inferred:** those of the same draw in profile A plus `DYNAMIC_CUBEMAPS`. That session kept no debug log and its disk cache was rebuilt afterwards. The replay has no pixel over the limit with them.
+
+ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-28)
+- **SZ4 A borrowed copy replaces Tessalith's own earlier file (agent ruling; LY1):** beside the copy's record, the DDS manifest of the output folder vouches for the file at its name, when its bytes hash to the recorded ones. An edited or unrecorded file and one the manifest can't vouch for, because it can't be read, stay.
