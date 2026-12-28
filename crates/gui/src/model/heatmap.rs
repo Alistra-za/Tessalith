@@ -7,7 +7,7 @@
 use crate::model::preview::PreviewOut;
 use crate::model::view::{heatmap_of, Channel};
 use crate::model::AppModel;
-use crate::worker::{or_send, spawn_guarded, WorkerMsg};
+use crate::worker::{or_send, spawn_or_send, WorkerMsg};
 use std::sync::Arc;
 
 /// A heatmap ready to upload: `width * height * 4` RGBA bytes.
@@ -88,7 +88,8 @@ impl AppModel {
         h.next_id += 1;
         let id = h.next_id;
         h.running = Some((id, want.clone()));
-        spawn_guarded(self.tx.clone(), "heatmap", move |tx| {
+        let refused = move |_| WorkerMsg::Heatmap { id, image: None };
+        spawn_or_send(self.tx.clone(), "heatmap", refused, move |tx| {
             // A panic is this job's "no heatmap" (trace-debug #26), so its key is not retried every frame.
             let made = or_send(
                 tx,

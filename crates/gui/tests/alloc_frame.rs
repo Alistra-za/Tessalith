@@ -1072,6 +1072,7 @@ fn the_files_drawer_chooses_its_reveal_target_without_owning_a_path() {
     let mut m = support::opened(tmp.path());
     let rows: Vec<Row> = (0..20)
         .map(|i| Row {
+            also: false,
             job_key: format!("out/{i}.dds"),
             path: format!("src/{i}.png"),
             state: RowState::Queued,

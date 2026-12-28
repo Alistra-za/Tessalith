@@ -78,7 +78,7 @@ pub mod xpmf_json;
 use crate::project::{ProjectDoc, SaveError};
 use crate::settings::GuiSettings;
 use crate::worker::{
-    spawn_dds_thumbs, spawn_export, spawn_guarded, spawn_partial, spawn_plan, MeshEvidence,
+    spawn_dds_thumbs, spawn_export, spawn_or_send, spawn_partial, spawn_plan, MeshEvidence,
     PartialEdit, PlanFailure, WorkerMsg,
 };
 use engine::api::{BatchRequest, CancelToken};
@@ -2700,7 +2700,11 @@ impl AppModel {
         let Some(db) = self.scan_db.clone().filter(|d| d.is_file()) else {
             return self.votes_landed(generation, Ok(Default::default()));
         };
-        spawn_guarded(self.tx.clone(), "mesh-votes", move |tx| {
+        let refused = move |e| WorkerMsg::MeshVotes {
+            generation,
+            result: Err(e),
+        };
+        spawn_or_send(self.tx.clone(), "mesh-votes", refused, move |tx| {
             let read = || -> Result<MeshEvidence, String> {
                 let (votes, alpha, tree_anim) = meshes::mesh_evidence(&db, &keys)?;
                 Ok(MeshEvidence {
@@ -10195,6 +10199,64 @@ mod tests {
             what,
             message: "boom".into(),
         }
+    }
+
+    /// A job whose thread can't start ends its own wait, and the next plan and Export run.
+    #[test]
+    fn a_plan_whose_thread_cannot_start_ends_its_wait() {
+        thread_cannot_start("plan");
+    }
+
+    #[test]
+    fn a_mesh_read_whose_thread_cannot_start_ends_its_wait() {
+        thread_cannot_start("mesh-votes");
+    }
+
+    #[test]
+    fn a_review_whose_thread_cannot_start_ends_its_wait() {
+        thread_cannot_start("currency");
+    }
+
+    fn thread_cannot_start(what: &'static str) {
+        let wait = Duration::from_secs(60);
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures/landscape");
+        std::fs::create_dir_all(&root).unwrap();
+        image::RgbImage::from_pixel(16, 16, image::Rgb([90, 90, 90]))
+            .save(root.join("rock01.png"))
+            .unwrap();
+        // Any file: the evidence is then read on a thread.
+        let db = d.path().join("scan.db");
+        std::fs::write(&db, "not a database").unwrap();
+        let settings = GuiSettings {
+            export_folder: Some(d.path().join("export")),
+            ..GuiSettings::default()
+        };
+        let session = Arc::new(Session::new().expect("an encoder session"));
+        let mut m = AppModel::new(settings, None, session);
+        m.scan_db = Some(db);
+        crate::worker::NO_THREAD.set(Some(what));
+        m.open_folder(root);
+        assert!(m.wait_idle(wait), "{what}: the plan");
+        if what == "currency" {
+            m.open_review();
+            assert!(m.wait_idle(wait), "{what}: Review");
+            m.close_review();
+        }
+        crate::worker::NO_THREAD.set(None);
+        // The failed plan's error is closed, as a user would.
+        m.dialog = None;
+        m.replan();
+        assert!(m.wait_idle(wait), "{what}: the next plan");
+        m.set_export_folder(d.path().join("export"));
+        assert!(m.wait_idle(wait), "{what}: the export folder");
+        m.export_clicked();
+        if m.review.is_some() {
+            m.export_from_review();
+        }
+        assert!(m.wait_idle(wait), "{what}: Export");
+        assert!(m.export_finished(), "{what}");
+        assert!(!m.export.rows.is_empty(), "{what}");
     }
 
     /// Audit GM-10: mesh evidence that differs on every read never settles; `auto_replans` stops the re-plans

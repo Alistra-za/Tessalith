@@ -82,7 +82,7 @@ fn new_linear_lighting_uploads_pi_times_the_setting() {
     assert_eq!(
         value(&fd, "linearLightingSettings.directionalLightMult"),
         [1.0],
-        "directional stays raw (capture 11178)"
+        "directional stays 1.0, as with Physical Sky (Note OM3)"
     );
 }
 

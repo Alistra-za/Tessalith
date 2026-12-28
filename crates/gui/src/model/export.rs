@@ -83,6 +83,8 @@ pub struct Row {
     pub path: String,
     pub state: RowState,
     pub warnings: Vec<Warning>,
+    /// A row of an Also folder's phase. Its job key can equal a primary row's.
+    pub also: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -588,12 +590,14 @@ pub struct ExportModel {
     pub validated: bool,
     /// Job key to the file the engine plans to write (or wrote): an absolute path with forward slashes.
     pub outputs: HashMap<String, String>,
+    /// `outputs` of the Also folders' rows.
+    pub also_outputs: HashMap<String, String>,
     /// Progress timing of the running export (set when it starts).
     pub pace: Option<Pace>,
     /// Changes whenever a row, its state or its warnings change; the Files list caches by it.
     pub revision: u64,
     /// `job_key` to its index in `rows` (the drawer's per-event lookup; rebuilt when rows are removed).
-    pub(crate) index: HashMap<String, usize>,
+    pub(crate) index: HashMap<(bool, String), usize>,
     /// Rows were removed since `index` was built: rebuild it at the next lookup (audit item 6).
     pub(crate) index_stale: bool,
     /// Note HF9: job keys (lower case) of textures outside this run. The plan still discovers them, but they get no
@@ -908,10 +912,11 @@ impl ExportModel {
     }
 
     /// Drop the queued rows of `path` (a raw map packed into a recipe).
-    fn drop_queued(&mut self, path: &str) {
+    fn drop_queued(&mut self, also: bool, path: &str) {
         let before = self.rows.len();
-        self.rows
-            .retain(|r| !(r.state == RowState::Queued && same_path(&r.path, path)));
+        self.rows.retain(|r| {
+            !(r.also == also && r.state == RowState::Queued && same_path(&r.path, path))
+        });
         self.index_stale |= self.rows.len() != before;
     }
 
@@ -920,13 +925,14 @@ impl ExportModel {
             self.reindex();
             self.index_stale = false;
         }
-        let key = ev.job.clone()?;
+        let key = (self.is_also(ev), ev.job.clone()?);
         let i = match self.index.get(&key) {
             Some(&i) => i,
             None => {
                 self.index.insert(key.clone(), self.rows.len());
                 self.rows.push(Row {
-                    job_key: key,
+                    also: key.0,
+                    job_key: key.1,
                     path: ev.path.clone().unwrap_or_default(),
                     state: RowState::Queued,
                     warnings: vec![],
@@ -942,7 +948,7 @@ impl ExportModel {
             .rows
             .iter()
             .enumerate()
-            .map(|(i, r)| (r.job_key.clone(), i))
+            .map(|(i, r)| ((r.also, r.job_key.clone()), i))
             .collect();
     }
 
@@ -976,10 +982,8 @@ impl ExportModel {
         ) {
             self.revision = REV.fetch_add(1, Ordering::Relaxed);
         }
-        let primary_batch = self
-            .events
-            .first()
-            .is_none_or(|first| first.batch == ev.batch);
+        let also = self.is_also(&ev);
+        let primary_batch = !also;
         let terminal = Terminal::from_event(&ev.kind);
         match &ev.kind {
             EventKind::FileSkipped {
@@ -988,14 +992,18 @@ impl ExportModel {
             } => {
                 // A raw map consumed by a recipe has no job of its own: drop the row its discovery made.
                 if let Some(p) = ev.path.as_deref() {
-                    self.drop_queued(p);
+                    self.drop_queued(also, p);
                 }
             }
             EventKind::FileDiscovered { .. }
-                if ev.job.as_ref().is_some_and(|j| self.outside(j)) => {}
+                if ev.job.as_ref().is_some_and(|j| self.outside(j, also)) => {}
             EventKind::FileDiscovered { output } => {
                 self.row(&ev);
                 self.note_output(&ev, output);
+            }
+            // An up-to-date derived output has only its source at discovery.
+            EventKind::FilePlanned { job } => {
+                self.note_output(&ev, &slash(&job.output.to_string_lossy()))
             }
             EventKind::FileStarted => self.run_row(&ev, RowState::Running),
             EventKind::FileDone {
@@ -1075,9 +1083,22 @@ impl ExportModel {
         self.events.push(ev);
     }
 
+    /// Every phase after the first batch is an Also folder's.
+    fn is_also(&self, ev: &EngineEvent) -> bool {
+        self.events
+            .first()
+            .is_some_and(|first| first.batch != ev.batch)
+    }
+
     fn note_output(&mut self, ev: &EngineEvent, output: &str) {
+        let also = self.is_also(ev);
         if let Some(k) = &ev.job {
-            self.outputs.insert(k.clone(), output.to_string());
+            let of = if also {
+                &mut self.also_outputs
+            } else {
+                &mut self.outputs
+            };
+            of.insert(k.clone(), output.to_string());
         }
     }
 
@@ -1088,19 +1109,25 @@ impl ExportModel {
     }
 
     /// Note HF9: job key `k` is a texture outside the run: its own key, or an Also phase's `<folder>/<key>`.
-    fn outside(&self, k: &str) -> bool {
+    fn outside(&self, k: &str, also: bool) -> bool {
         let k = k.to_lowercase();
-        self.outside_run.contains(&k)
-            || k.split_once('/').is_some_and(|(folder, rest)| {
-                self.also_prefixes.iter().any(|p| p == folder) && self.outside_run.contains(rest)
-            })
+        if !also {
+            return self.outside_run.contains(&k);
+        }
+        k.split_once('/').is_some_and(|(folder, rest)| {
+            self.also_prefixes.iter().any(|p| p == folder) && self.outside_run.contains(rest)
+        })
     }
 
     /// Note HF9: drop the rows that never started whose texture is outside the run. A queued row of a texture in the
     /// run stays, to end as "not run".
     pub(crate) fn drop_unstarted(&mut self) {
         let before = self.rows.len();
-        let outside: Vec<bool> = self.rows.iter().map(|r| self.outside(&r.job_key)).collect();
+        let outside: Vec<bool> = self
+            .rows
+            .iter()
+            .map(|r| self.outside(&r.job_key, r.also))
+            .collect();
         let mut i = 0;
         self.rows.retain(|r| {
             i += 1;
@@ -1485,6 +1512,33 @@ mod tests {
         assert_eq!(merged(absent.clone()), absent);
     }
 
+    /// Note HF9: an Also folder's name is cut from the keys of its own phase alone, so a primary key that starts
+    /// with the same name keeps its row, which a Cancel before the file starts still needs.
+    #[test]
+    fn a_primary_discovery_is_never_cut_by_an_also_folder_name() {
+        let mut m = ExportModel {
+            outside_run: ["iron/x.dds".to_string()].into(),
+            also_prefixes: vec!["armor".into()],
+            ..Default::default()
+        };
+        for batch in ["first", "also"] {
+            m.on_event(EngineEvent {
+                schema: engine::events::EVENT_SCHEMA,
+                seq: 0,
+                ts: String::new(),
+                batch: batch.into(),
+                job: Some("armor/iron/x.dds".into()),
+                set: None,
+                path: Some("in/x.png".into()),
+                kind: EventKind::FileDiscovered {
+                    output: "out/x.dds".into(),
+                },
+            });
+        }
+        let rows: Vec<_> = m.rows.iter().map(|r| r.also).collect();
+        assert_eq!(rows, [false], "the later phase's x is outside the run");
+    }
+
     /// Note HF9 (review round 1, Minor 2): only queued rows of textures outside the run go; a queued row of one in
     /// the run stays to end as "not run".
     #[test]
@@ -1494,6 +1548,7 @@ mod tests {
             path: k.into(),
             state: RowState::Queued,
             warnings: vec![],
+            also: k.starts_with("Mod "),
         };
         let mut m = ExportModel {
             rows: vec![row("g/A"), row("g/b"), row("Mod Vanilla/g/a")],
@@ -1502,7 +1557,8 @@ mod tests {
             ..Default::default()
         };
         // The discovered rows use the same rule (final review M6): an Also phase's row gets none either.
-        assert!(m.outside("Mod Vanilla/g/A") && m.outside("g/a") && !m.outside("g/b"));
+        assert!(m.outside("Mod Vanilla/g/A", true) && !m.outside("Mod Vanilla/g/A", false));
+        assert!(m.outside("g/a", false) && !m.outside("g/b", false));
         m.drop_unstarted();
         let left: Vec<&str> = m.rows.iter().map(|r| r.job_key.as_str()).collect();
         assert_eq!(left, ["g/b"]);

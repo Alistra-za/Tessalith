@@ -1056,6 +1056,13 @@ pub(super) fn held_entries(m: &AppModel) -> impl Fn(&SetView) -> bool + '_ {
         json_files(v).any(|f| match f {
             JsonFile::Broken(..) => true,
             JsonFile::Fill(_, SlotFill::Own { item }) => refused_job(item),
+            // Another set's refused output leaves an earlier export's file to take.
+            JsonFile::Linked(_, l) => l.item.as_deref().is_some_and(|i| {
+                refused_job(i)
+                    && refused
+                        .of(std::iter::once(v.id.as_str()))
+                        .any(|(_, r)| r.key == i)
+            }),
             _ => false,
         }) || !refused_dependencies(own, v).is_empty()
     }
@@ -1301,7 +1308,8 @@ pub(super) struct Ran<'a>(HashMap<String, &'a RowState>);
 impl<'a> Ran<'a> {
     pub(super) fn new(rows: impl IntoIterator<Item = &'a Row>) -> Self {
         let mut all = HashMap::new();
-        for r in rows {
+        // Every dependency is a primary file; an Also folder's row can have the same key.
+        for r in rows.into_iter().filter(|r| !r.also) {
             all.entry(folded_key(&r.job_key)).or_insert(&r.state);
         }
         Ran(all)
@@ -1498,7 +1506,7 @@ pub fn copy_files(
     fin: &mut Finishing,
 ) -> Vec<std::path::PathBuf> {
     use super::export::{NotWrittenRow, RowKind};
-    use engine::publish::{publish, NotWrittenReason, Outcome};
+    use engine::publish::{publish, Outcome};
     let (ran, mut done) = (Ran::new(rows), vec![]);
     for (src, dst, owner_key, set) in &p.copies {
         let outcome = |state| FileOutcome::new(FileKind::Copy, Some(set), dst, state);
@@ -1545,12 +1553,8 @@ pub fn copy_files(
             Ok(Outcome::NotWritten(entry)) => {
                 fin.files
                     .push(outcome(FileState::Kept).because(entry.reason.to_string()));
-                fin.notes.push(match &entry.reason {
-                    NotWrittenReason::Unreadable(e) => {
-                        format!("{} kept: it could not be read ({e})", dst.display())
-                    }
-                    why => format!("{} kept as edited outside Tessalith ({why})", dst.display()),
-                });
+                fin.notes
+                    .push(super::json_finish::kept_note(dst, &entry.reason));
                 fin.refused.push(NotWrittenRow {
                     kind: RowKind::Copy,
                     entry,
@@ -1811,6 +1815,7 @@ mod tests {
             outside: Default::default(),
         };
         let row = |state| Row {
+            also: false,
             job_key: "g/a.dds".into(),
             path: "g/a.png".into(),
             state,
@@ -1940,6 +1945,7 @@ mod tests {
             .push((src.clone(), two.clone(), "o/owner.dds".into(), "two".into()));
         p.copies[0].2 = "o/owner.dds".into();
         let row = |state| Row {
+            also: false,
             job_key: "o/owner.dds".into(),
             path: String::new(),
             state,
