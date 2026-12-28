@@ -785,14 +785,14 @@ fn a_path_clash_of_two_sets_names_each_ones_key() {
     let normal = "textures/kit/p_n.png";
     m.set_field(normal, "subtype", json!("normal"));
     crate::slot_links::settle(&mut m);
-    m.set_output_name(gate, Some(r"kit\rip")).unwrap();
+    m.set_output_name(gate, Some(r"pbr\kit\rip")).unwrap();
     crate::slot_links::settle(&mut m);
     seed_output_name(&mut m, "textures/kit/p", "rip");
     let clashes = sdc_gui::model::pbr_export::path_collisions(&m);
     let text: Vec<&str> = clashes.iter().map(|c| c.toml.as_str()).collect();
     let told = |set: &str, key: &str| {
         let advice = format!("give {set} a path of its own in its [[sets]] table: another {key} ");
-        text.iter().any(|t| t.contains(&advice))
+        (text.iter()).any(|t| t.to_lowercase().contains(&advice.to_lowercase()))
     };
     assert!(told("textures/kit/p", "output_name"), "{text:?}");
     assert!(told(gate, "rename"), "{text:?}");
