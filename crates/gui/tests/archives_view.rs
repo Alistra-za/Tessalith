@@ -5569,6 +5569,26 @@ fn a_picked_socket_excludes_nothing() {
     assert!(h.state().create.exclude_files.is_empty());
 }
 
+/// The walk skips a socket as it skips a link, so a Create over a folder that holds one goes through.
+#[cfg(windows)]
+#[test]
+fn a_socket_in_the_folder_does_not_stop_create() {
+    let fx = Fx::new();
+    let input = fx.dir.path().join("Textures");
+    let meshes = input.join("Meshes");
+    std::fs::create_dir_all(&meshes).unwrap();
+    std::fs::write(meshes.join("a.nif"), b"a").unwrap();
+    unix_socket(&meshes.join("s.sock"));
+    let (mut h, dest) = create_tab(&fx, &input);
+    run_create(&mut h);
+    create_ok(h.state());
+    let archive = vfs::archive::Archive::open(&dest.join("Textures.bsa")).unwrap();
+    let names: Vec<_> = (0..archive.items().len())
+        .map(|i| archive.stored_name(i))
+        .collect();
+    assert_eq!(names, ["meshes\\a.nif"]);
+}
+
 /// The same with a real file symlink; skips, saying why, where the runner cannot make one.
 #[test]
 fn a_picked_real_file_link_excludes_nothing() {
