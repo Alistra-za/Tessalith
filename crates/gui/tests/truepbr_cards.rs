@@ -220,6 +220,8 @@ fn ticking_subsurface_on_tree_anim_meshes_stores_foliage() {
     click_tick(&mut h);
     assert_eq!(keys(&h), (None, Some(json!(true))));
     assert_eq!(type_combo(&h).as_deref(), Some("Foliage"));
+    assert_eq!(stored(&h, "subsurface_color"), Some(json!([1.0, 1.0, 1.0])));
+    assert_eq!(stored(&h, "subsurface_opacity"), Some(json!(1.0)));
 }
 
 /// With an `_s` the tick is on by itself: "(auto)" once, unticking stores the explicit off (AJ8).
@@ -315,6 +317,10 @@ fn a_subsurface_conflict_is_ticked_and_either_type_solves_it() {
     h.get_by_label_contains("are both on");
     pick_type(&mut h, "Standard");
     assert_eq!(keys(&h), (Some(json!(true)), None));
+    let d = tempfile::tempdir().unwrap();
+    let mut h = panel(model(d.path(), &both));
+    pick_type(&mut h, "Foliage");
+    assert_eq!(keys(&h), (None, Some(json!(true))));
     let d = tempfile::tempdir().unwrap();
     let mut h = panel(model(d.path(), &both));
     click_tick(&mut h);

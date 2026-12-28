@@ -242,6 +242,7 @@ fn value(s: impl Into<String>) -> Option<egui::RichText> {
 /// (layout v2 A3, C14).
 pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
     let mut edits: Vec<Edit> = vec![];
+    let mode = sub_mode(&c.eff);
     for g in MAIN {
         let mut keys: Vec<&KeySpec> = KEYS
             .iter()
@@ -270,7 +271,6 @@ pub(super) fn panel_main(ui: &mut egui::Ui, model: &mut AppModel, c: &Ctx<'_>) {
         // Note FM33: a feature's card shows while the feature is on (blocked included: its header says so) or while the
         // JSON still holds its values.
         let kept = keys.iter().any(|k| kept_unused(k, c));
-        let mode = sub_mode(&c.eff);
         let switched_on = match g {
             // Either key: `feature_on` reads `subsurface` alone.
             Group::Subsurface => Some(mode != SubMode::Off),
@@ -397,7 +397,7 @@ fn push_sub(c: &Ctx, mode: SubMode, edits: &mut Vec<Edit>) {
 /// The Subsurface group's first row (Note TA): which key is on. The Features tick switches it on and off.
 fn subsurface_type(ui: &mut egui::Ui, c: &Ctx, edits: &mut Vec<Edit>) {
     let mode = sub_mode(&c.eff);
-    let set_by_hand = c.own.keys().any(|k| is_sub_key(k));
+    let set_by_hand = c.own.contains_key("subsurface") || c.own.contains_key(FOLIAGE_KEY);
     ui.horizontal(|ui| {
         ui.label("Type");
         let r = ui.add_enabled_ui(c.read_only.is_none(), |ui| {
@@ -582,7 +582,7 @@ fn row(ui: &mut egui::Ui, k: &KeySpec, c: &Ctx, room: Room, edits: &mut Vec<Edit
     let sub = key == "subsurface";
     let same = |a: &str| if sub { is_sub_key(a) } else { a == key };
     let auto = c.auto.iter().find(|(a, _)| same(a)).map(|(_, why)| *why);
-    let by_hand = c.own.keys().any(|a| same(a));
+    let by_hand = c.own.contains_key(key) || sub && c.own.contains_key(FOLIAGE_KEY);
     let ticked = json!(!sub || sub_mode(&c.eff) != SubMode::Off);
     let own = if sub {
         (by_hand || auto.is_some()).then_some(&ticked)

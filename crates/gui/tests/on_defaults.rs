@@ -354,9 +354,17 @@ fn emissive_off_then_on_keeps_the_values_changed_in_between() {
 fn choosing_a_subsurface_mode_writes_a_white_colour_and_opacity_1() {
     for mode in ["Standard", "Foliage"] {
         let d = tempfile::tempdir().unwrap();
-        let mut h = panel(model(d.path(), &[]));
-        tick(&mut h, "Subsurface");
-        if mode == "Foliage" {
+        // Foliage is picked in Type from a Standard stored without its companions, so the pick itself must fill them.
+        let start: &[(&str, Value)] = match mode {
+            "Foliage" => &[("subsurface", json!(true))],
+            _ => &[],
+        };
+        let mut h = panel(model(d.path(), start));
+        if mode == "Standard" {
+            tick(&mut h, "Subsurface");
+        } else {
+            assert_eq!(stored(h.state(), "subsurface_color"), None);
+            assert_eq!(stored(h.state(), "subsurface_opacity"), None);
             h.get_by_role_and_label(Role::ComboBox, "Subsurface type")
                 .click();
             h.run();

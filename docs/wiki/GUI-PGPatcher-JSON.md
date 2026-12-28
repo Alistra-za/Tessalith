@@ -34,7 +34,7 @@ You rarely tick features by hand. Tessalith reads the set's files:
 | `_f` | Fuzz |
 | `_p` | Parallax |
 | `_g` | Emissive |
-| `_s` | Subsurface: Foliage for Tree Anim meshes (or a trees/plants folder with no scan), Coat diffuse while Multilayer is on, Standard otherwise |
+| `_s` | Subsurface: Foliage for Tree Anim meshes (or, with no scan, under `textures\trees\`, `landscape\trees\` or a `plants` folder), Coat diffuse while Multilayer is on, Standard otherwise |
 
 These read "(auto)", with the reason on hover, and go into the JSON. Untick one to store an explicit off, which wins over the file; ↺ removes your choice again. Remove the texture and its auto value goes with it.
 
@@ -64,7 +64,7 @@ Turn Coat, Subsurface, Emissive, Glint or Fuzz off and its values stay. While it
 
 ## Subsurface
 
-Tick **Subsurface** under Features. It starts as Foliage for Tree Anim meshes (or a trees/plants folder with no scan), else Standard, and **Type** in the group changes it: Standard writes `subsurface`, Foliage writes `subsurface_foliage`. Unticked, neither is written. <!-- D:TA2 --> Both types need an `_s`. Export asks first if you pick Foliage for meshes that aren't Tree Anim, or Standard for meshes that are (that check needs a scan).
+Tick **Subsurface** under Features. It starts as Foliage for Tree Anim meshes (or, with no scan, under those trees and plants folders), else Standard, and **Type** in the group changes it: Standard writes `subsurface`, Foliage writes `subsurface_foliage`. Unticked, neither is written. <!-- D:TA2 --> Both types need an `_s`. Export asks first if you pick Foliage for meshes that aren't Tree Anim, or Standard for meshes that are (that check needs a scan).
 
 ## A PBR set with no PBR albedo
 
