@@ -98,7 +98,7 @@ fn every_raw_layout_round_trips_the_arrow_cube() {
         (CubeLayout::Vstrip, vstrip(&faces)),
     ];
     for (layout, img) in cases {
-        let got = import_raw(&img, layout, &CubemapSpec::default(), true).unwrap();
+        let got = import_raw(&img, layout, &CubemapSpec::default()).unwrap();
         assert!(got == faces, "{layout:?}");
         assert_eq!(cells(layout, img.width, img.height).unwrap().0, 64);
     }
@@ -108,18 +108,17 @@ fn every_raw_layout_round_trips_the_arrow_cube() {
 fn vcross_negz_rotate_toggle() {
     let faces = arrow_faces(32);
     let spec = CubemapSpec::default();
-    assert!(import_raw(&vcross(&faces, true), CubeLayout::Vcross, &spec, true).unwrap() == faces);
+    assert!(import_raw(&vcross(&faces, true), CubeLayout::Vcross, &spec).unwrap() == faces);
     let spec = CubemapSpec {
         vcross_negz_rotate: false,
         ..CubemapSpec::default()
     };
-    assert!(import_raw(&vcross(&faces, false), CubeLayout::Vcross, &spec, true).unwrap() == faces);
+    assert!(import_raw(&vcross(&faces, false), CubeLayout::Vcross, &spec).unwrap() == faces);
     // Left on, the unrotated -Z comes out turned.
     let got = import_raw(
         &vcross(&faces, false),
         CubeLayout::Vcross,
         &CubemapSpec::default(),
-        true,
     )
     .unwrap();
     assert!(got[5] == turn180(&faces[5]));
@@ -141,7 +140,7 @@ fn face_rotate_and_flip_correct_a_turned_face() {
     turned[2] = t;
     let mut spec = CubemapSpec::default();
     spec.face_rotate[2] = 270;
-    assert!(import_raw(&hstrip(&turned), CubeLayout::Hstrip, &spec, false).unwrap() == faces);
+    assert!(import_raw(&hstrip(&turned), CubeLayout::Hstrip, &spec).unwrap() == faces);
 
     let mut flipped = faces.clone();
     for y in 0..n {
@@ -152,7 +151,7 @@ fn face_rotate_and_flip_correct_a_turned_face() {
     assert!(flipped[3] != faces[3]);
     let mut spec = CubemapSpec::default();
     spec.face_flip[3] = FaceFlip::H;
-    assert!(import_raw(&hstrip(&flipped), CubeLayout::Hstrip, &spec, false).unwrap() == faces);
+    assert!(import_raw(&hstrip(&flipped), CubeLayout::Hstrip, &spec).unwrap() == faces);
     // And a vertical flip is its own inverse on a v-flipped face.
     let mut vflipped = faces.clone();
     for y in 0..n {
@@ -162,7 +161,7 @@ fn face_rotate_and_flip_correct_a_turned_face() {
     }
     let mut spec = CubemapSpec::default();
     spec.face_flip[0] = FaceFlip::V;
-    assert!(import_raw(&hstrip(&vflipped), CubeLayout::Hstrip, &spec, false).unwrap() == faces);
+    assert!(import_raw(&hstrip(&vflipped), CubeLayout::Hstrip, &spec).unwrap() == faces);
 }
 
 #[test]
@@ -178,11 +177,19 @@ fn photo_shaped_like_a_cross_is_refused_when_auto() {
         p[3] = 1.0;
     }
     let spec = CubemapSpec::default();
-    let e = import_raw(&img, CubeLayout::Hcross, &spec, true).unwrap_err();
-    assert!(e.contains("cubemap.layout"), "{e}");
-    assert!(import_raw(&img, CubeLayout::Hcross, &spec, false).is_ok());
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("in/textures/cubemaps/sky_e.png");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    png8(&img).save(&path).unwrap();
+    let (summary, events) = run(plan(d.path(), &["subtype=cubemap"]));
+    assert_eq!(summary.converted, 0);
+    assert!(events.iter().any(|e| {
+        matches!(&e.kind, EventKind::FileFailed { error, .. }
+            if error.contains("not a cross") && error.contains("cubemap.layout"))
+    }));
+    assert!(import_raw(&img, CubeLayout::Hcross, &spec).is_ok());
     // Faces is not a single-image layout.
-    assert!(import_raw(&img, CubeLayout::Faces, &spec, false).is_err());
+    assert!(import_raw(&img, CubeLayout::Faces, &spec).is_err());
 }
 
 #[test]

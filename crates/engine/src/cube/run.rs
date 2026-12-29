@@ -90,7 +90,7 @@ pub(crate) fn prepare(
             layout::orient(img, k, &p.cubemap)
         })
     } else {
-        layout::import_raw(&works[0].img, cj.layout, &p.cubemap, false)
+        layout::import_raw(&works[0].img, cj.layout, &p.cubemap)
             .map_err(failed(Stage::Preprocess))?
     };
     // Only `alpha_present` and `domain` are read at quantise.
