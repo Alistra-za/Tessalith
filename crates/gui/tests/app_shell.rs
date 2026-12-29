@@ -737,7 +737,7 @@ fn the_meshes_view_with_no_project_keeps_its_list_and_a_banner() {
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    assert!(app_harness::settle(&mut h, 3));
+    app_harness::settle(&mut h, 3);
     assert_eq!(h.state().model.root.as_deref(), Some(dir.path()));
     assert!(h.query_by_label("Open folder…").is_none());
     assert!(h.query_by_label(BANNER_OPEN).is_none());

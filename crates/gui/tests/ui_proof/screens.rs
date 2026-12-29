@@ -16,7 +16,7 @@
 //! - A real scan (the Meshes view's winners and mods come from a scan database): the `meshes view` entry sets made-up
 //!   rows on the model, as the doc shot does.
 
-use crate::app_harness::{plain_harness_no_mo2, settle, H};
+use crate::app_harness::{plain_harness_no_mo2, settle, try_settle, H};
 use crate::fixtures;
 use crate::frame::{snapshot, Snapshot};
 use crate::invariants::{arm, strike, Entry, Pressed};
@@ -643,7 +643,7 @@ fn enter_inner(s: &Screen, size: Vec2) -> Result<(tempfile::TempDir, H), String>
         fixtures::start_with(s.fixture, d.path(), plain_harness_no_mo2)?
     };
     h.set_size(size);
-    if !settle(&mut h, 2) {
+    if !try_settle(&mut h, 2) {
         return Err("the window did not go idle after the fixture opened".into());
     }
     // the start screen is its own window: another entry's pairwise check covers it
@@ -651,7 +651,7 @@ fn enter_inner(s: &Screen, size: Vec2) -> Result<(tempfile::TempDir, H), String>
         return Err("the marker already holds before the entry opens anything, so it cannot tell the screen from the window under it; choose a marker only the screen satisfies".into());
     }
     (s.open)(&mut h);
-    if !settle(&mut h, 4) {
+    if !try_settle(&mut h, 4) {
         return Err("the window did not go idle after `open`".into());
     }
     let last_step = !s.steps.is_empty() || s.act.is_some();
@@ -662,7 +662,7 @@ fn enter_inner(s: &Screen, size: Vec2) -> Result<(tempfile::TempDir, H), String>
     if let Some(act) = s.act {
         act(&mut h);
     }
-    if !settle(&mut h, 4) {
+    if !try_settle(&mut h, 4) {
         return Err("the window did not go idle after the step lines".into());
     }
     if !holds(&snapshot(&h), s.marker) {
@@ -676,7 +676,7 @@ fn enter_inner(s: &Screen, size: Vec2) -> Result<(tempfile::TempDir, H), String>
 /// proves egui has no pointer position.
 fn pointer_away(h: &mut H) -> Result<(), String> {
     h.event(eframe::egui::Event::PointerGone);
-    if !settle(h, 2) {
+    if !try_settle(h, 2) {
         return Err("the window did not go idle after the pointer left it".into());
     }
     pointer_is_away(h)
@@ -767,7 +767,7 @@ impl Entry for ScreenEntry {
                 }
                 h.set_size(size);
                 h.event(eframe::egui::Event::PointerGone);
-                if !settle(h, 2) {
+                if !try_settle(h, 2) {
                     return Err("the window did not go idle after the resize".into());
                 }
                 let marker = if size.y == 600.0 {
@@ -845,7 +845,7 @@ impl Entry for ScreenEntry {
             &|app: &SdcApp| app.model.export.running.is_some(),
             &export_witness,
             // a timeout is an error of this screen and key (`strike`)
-            &mut |h| settle(h, 4),
+            &mut |h| try_settle(h, 4),
             marker,
         )
     }
@@ -1041,7 +1041,7 @@ fn the_sets_columns_slot_menu_is_not_the_editors() {
     let (mut h, _run) = fixtures::start("demo", d.path(), false).unwrap();
     select_set(&mut h, "architecture/stone/cobble");
     right_click_in_sets(&mut h, "RMAOS");
-    assert!(settle(&mut h, 4));
+    settle(&mut h, 4);
     let snap = snapshot(&h);
     // the Sets column's menu is open: its title names the slot, and the pin command is in the frame
     assert!(

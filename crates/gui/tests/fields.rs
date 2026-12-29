@@ -1035,7 +1035,7 @@ fn the_one_bit_alpha_box_shows_only_for_bc1() {
 
     h.state_mut()
         .set_field(LEAF, "format", serde_json::json!("bc1"));
-    h.state_mut().wait_idle(std::time::Duration::from_secs(60));
+    assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
     h.run();
     let coverage = top(&h, "Coverage").unwrap();
     let row = top(&h, "1-bit alpha").expect("the row under BC1") - coverage;

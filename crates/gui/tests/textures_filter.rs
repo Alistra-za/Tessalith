@@ -734,7 +734,7 @@ fn the_changed_files_row_keeps_the_search_focus() {
     use egui::accesskit::Role;
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
-    m.wait_idle(std::time::Duration::from_secs(60));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let mut h = app_harness(m);
     h.run();
     let search = |h: &mut Harness<'static, AppModel>, text: &str| {

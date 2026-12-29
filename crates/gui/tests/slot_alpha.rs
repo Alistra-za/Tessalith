@@ -173,7 +173,7 @@ fn confirm_shows_only_while_undecided() {
     );
     h.get_by_label("Slot confirm alpha").click();
     h.run();
-    h.state_mut().wait_idle(Duration::from_secs(60));
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     h.run_steps(3);
     assert_eq!(own(h.state(), LEAF), Some(json!(proposal)));
     assert_eq!(h.state().undo_label(), Some("Alpha"));
