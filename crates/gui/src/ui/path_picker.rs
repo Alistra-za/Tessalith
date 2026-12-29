@@ -1,5 +1,5 @@
 //! GUI tweaks G1/G5: a searchable list of known paths, drawn inside a menu or popup. Drawing only.
-use crate::model::known_paths::filter;
+use crate::model::known_paths::filter_indices;
 use eframe::egui;
 use std::sync::Arc;
 
@@ -9,11 +9,19 @@ pub const LIMIT: usize = 200;
 /// The width of the filter box.
 pub const WIDTH: f32 = 360.0;
 
+/// The rows found in one list for one text. Never copied: it is read through its `Arc`.
+struct Hits {
+    /// Held, so no new list can take its address.
+    list: Arc<Vec<String>>,
+    q: String,
+    rows: Vec<usize>,
+}
+
 /// A filter box over `paths` and the matches. Returns the pick.
 pub fn list(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
-    paths: &[String],
+    paths: &Arc<Vec<String>>,
 ) -> Option<String> {
     list_at(ui, salt, paths).0
 }
@@ -23,7 +31,7 @@ pub fn list(
 pub fn list_at<'a>(
     ui: &mut egui::Ui,
     salt: impl std::hash::Hash + std::fmt::Debug,
-    paths: &'a [String],
+    paths: &'a Arc<Vec<String>>,
 ) -> (Option<String>, Option<(&'a str, egui::Response)>) {
     let id = egui::Id::unique(("path-picker", salt));
     let mut q = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_default();
@@ -40,7 +48,22 @@ pub fn list_at<'a>(
     if r.changed() {
         ui.data_mut(|d| d.insert_temp(id, q.clone()));
     }
-    let hits = filter(paths, &q, LIMIT);
+    let hid = id.with("hits");
+    let found = match ui.data(|d| d.get_temp::<Arc<Hits>>(hid)) {
+        Some(h) if Arc::ptr_eq(&h.list, paths) && h.q == q => h,
+        _ => {
+            #[cfg(feature = "test-hooks")]
+            PASSES.with(|n| n.set(n.get() + 1));
+            let h = Arc::new(Hits {
+                list: paths.clone(),
+                q: q.clone(),
+                rows: filter_indices(paths, &q, LIMIT),
+            });
+            ui.data_mut(|d| d.insert_temp(hid, h.clone()));
+            h
+        }
+    };
+    let hits = &found.rows;
     if paths.is_empty() {
         ui.weak("No known paths yet: scan your mods to list them.");
     } else if hits.len() == LIMIT {
@@ -59,7 +82,8 @@ pub fn list_at<'a>(
         .max_height(280.0)
         .min_scrolled_height((hits.len() as f32 * row).min(280.0))
         .show(ui, |ui| {
-            for p in hits {
+            for &i in hits {
+                let p = paths[i].as_str();
                 let r = ui.selectable_label(false, p);
                 if r.clicked() {
                     picked = Some(p.to_string());
@@ -86,6 +110,17 @@ pub fn list_at<'a>(
         (h, f) => h.or(f),
     };
     (picked, at)
+}
+
+/// Filter passes over a list this thread ran (a still picker runs none).
+#[cfg(feature = "test-hooks")]
+pub fn filter_passes() -> usize {
+    PASSES.with(std::cell::Cell::get)
+}
+
+#[cfg(feature = "test-hooks")]
+thread_local! {
+    static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// `make()` cached in egui memory under `salt` while `key` stays the same (the lists can be large).

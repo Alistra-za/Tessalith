@@ -601,8 +601,11 @@ fn nif_pill(ui: &mut egui::Ui, model: &AppModel, owner: &Owner, value: &str, act
         }
         path_picker::menu(ui, "▾", |ui| {
             // The list's search reads `\` as `/`, so the rows keep `/`; the pick is stored with `\`.
-            let dirs = model.known_mesh_dirs();
-            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), dirs) {
+            let key = (model.evidence_rev as usize, 0);
+            let dirs = path_picker::cached(ui, "json-mesh-dirs", key, || {
+                model.known_mesh_dirs().to_vec()
+            });
+            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), &dirs) {
                 acts.push(Act::Edit(
                     owner.clone(),
                     "nif_filter".into(),
