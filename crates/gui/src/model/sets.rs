@@ -4178,6 +4178,10 @@ impl AppModel {
         if !v.borrows_slot(n) {
             return Err(format!("slot {n} of {} borrows nothing", v.id));
         }
+        self.clear_borrow(v, n)
+    }
+
+    fn clear_borrow(&mut self, v: SetView, n: u8) -> Result<(), String> {
         // Note HG: a record fill is turned off; there is no borrow line to drop.
         let fill = v.filled.contains_key(&n);
         let to = if fill { None } else { self.passed_on(&v, n)? };
@@ -4191,6 +4195,10 @@ impl AppModel {
                     s.set_no_fill(&id, n, true);
                 } else {
                     s.set_borrow(&id, n, None);
+                    // Only a game slot can also have a PGPatcher command.
+                    if n <= LAST_GAME_SLOT {
+                        s.set_value(&id, &format!("slot{n}"), None);
+                    }
                     // Note JN4 (B2-12): a line that passed a chain on passes its sharing sets on, in this step.
                     if let Some(x) = &to {
                         s.retarget_slot_borrows(&id, n, x);
@@ -6912,38 +6920,12 @@ impl AppModel {
             // A link asks with the menu's own words (`member_game_path`); a command without a path needs no plan.
             self.slot_write_wait()?;
         }
-        let key = format!("slot{slot}");
         // Note HC7: `slotN` alone leaves a borrow in the slot. The plan reads borrows (the bake), so this one re-plans.
         let borrower = self.view_of(set).filter(|v| v.borrows_slot(slot));
         if let (Some(v), SlotCommand::FromSet | SlotCommand::Clear) = (borrower, &cmd) {
-            // Note HG: a record fill is turned off, not written as a setting (`slotN = ""` is a PGPatcher command).
-            if v.filled.contains_key(&slot) {
-                let id = v.id;
-                self.edit_docs(
-                    &format!("Clear slot {slot} of {id}"),
-                    None,
-                    true,
-                    move |_, d| d.set_no_fill(&id, slot, true),
-                );
-                return Ok(());
-            }
-            let to = self.passed_on(&v, slot)?;
-            let id = v.id;
-            self.edit_docs(
-                &format!("Clear slot {slot} of {id}"),
-                None,
-                true,
-                move |_, d| {
-                    d.set_borrow(&id, slot, None);
-                    d.set_value(&id, &key, None);
-                    // Note JN4 (B2-12): a line that passed a chain on passes its sharing sets on, in this step.
-                    if let Some(x) = &to {
-                        d.retarget_slot_borrows(&id, slot, x);
-                    }
-                },
-            );
-            return Ok(());
+            return self.clear_borrow(v, slot);
         }
+        let key = format!("slot{slot}");
         // Removing a slot key can uncover a record-derived normal used by the engine.
         let replan = matches!(cmd, SlotCommand::RemoveSlotKey);
         let mut source = None;
