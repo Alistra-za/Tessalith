@@ -483,7 +483,7 @@ impl NewFileEntries {
         let mut names: Vec<_> = writes
             .iter()
             .map(|w| {
-                // Match find_key's order: a following extension can affect Unicode lowercasing.
+                // Lowercase before dropping the extension, which can affect Unicode case conversion.
                 let lower = w.key.to_lowercase();
                 without_ext(&lower).map(str::to_owned).unwrap_or(lower)
             })

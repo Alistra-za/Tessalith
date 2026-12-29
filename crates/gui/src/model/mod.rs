@@ -1,4 +1,4 @@
-//! The view-model (M3a spec §3): all GUI state and logic, no egui types, testable without a window.
+//! The view-model is testable without a window. Some workers use an egui context to request repaints.
 pub mod also;
 pub mod archives;
 pub mod auto_flags;

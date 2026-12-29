@@ -641,7 +641,7 @@ thread_local! {
     static RENDER_START: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
-/// Test seam: run `f` in `run_inner` after the destination was observed and before the texture is rendered.
+/// Test seam after observing the destination and before rendering the texture.
 #[cfg(test)]
 #[must_use = "the hook is removed when this guard drops"]
 pub struct RenderHook;
@@ -1179,7 +1179,7 @@ mod tests {
         assert!(Pattern::parse("  ", false).is_err());
     }
 
-    // The NIF team's test builder (inline-module `path` is relative to `src/uv/tests/`), for a mesh `run_inner` reads.
+    // The NIF team's test builder. The inline module resolves `path` relative to `src/uv/tests/`.
     #[allow(
         clippy::allow_attributes_without_reason,
         reason = "the NIF team's test helper; its own allows are theirs, and their crates do not opt in to the workspace lints"
