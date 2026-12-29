@@ -39,6 +39,12 @@ def heading_re(name):
     return re.compile(rf"^## {re.escape(name)}\s*$")
 
 
+def heading_name(line):
+    """The note letter of a `## Note XX …` heading, whatever its title; else the heading's text."""
+    m = re.match(r"## Note ([A-Z]{1,2}\??)(?=\s|$)", line)
+    return m.group(1) if m else line[3:]
+
+
 def section_range(lines, name):
     """(heading index, end) of the one `## ` section `name` names, or None."""
     hr = heading_re(name)
@@ -133,7 +139,7 @@ ARC_HEAD = ["# DECISIONS archive", "",
 
 def add_block(doc, heading, block):
     """Append `block` (lines) under `heading` in doc (lines), adding the heading at the end when it is new."""
-    rng = section_range(doc, heading[3:]) if heading.startswith("## ") else None
+    rng = section_range(doc, heading_name(heading)) if heading.startswith("## ") else None
     if rng is None:
         if doc and doc[-1].strip():
             doc.append("")
@@ -197,10 +203,8 @@ def apply(root, rows):
                 body.pop(0)
             while body and not body[-1].strip():
                 body.pop()
-            if section_range(arc, live[a][3:]) is None:
-                if arc[-1].strip():
-                    arc.append("")
-                arc.extend([live[a], "", archived_line(r), *body, ""])
+            if not body or not contains(arc, body):
+                add_block(arc, live[a], [archived_line(r), *body])
             continue
         heading = live[next(i for i in range(a, -1, -1) if live[i].startswith("## "))]
         block = [archived_line(r), *live[a:b]]
@@ -289,8 +293,8 @@ def check(base_text, live_text, archive_text, research_text, rows, frozen_text="
         seen = {}
         for l in doc:
             if l.startswith("## "):
-                seen[l] = seen.get(l, 0) + 1
-        fails += [f"{name}: heading twice: {h}" for h, n in seen.items() if n > 1]
+                seen.setdefault(heading_name(l), []).append(l)
+        fails += [f"{name}: heading twice: {h[-1]}" for h in seen.values() if len(h) > 1]
     for r in rows:
         try:
             if r["class"] == "archive-item" and not is_section(r) and find_span(live, r) is not None:
@@ -570,6 +574,28 @@ def self_test():
         ok("a prose row moves under its note with the ARCHIVED line",
            "The GUI reads every set" not in live and "indented under the prose line" not in live
            and "ARCHIVED (superseded by Note HB1, 2026-10-29)\nThe GUI reads every set from the project. (superseded by HB1)\n  - indented under the prose line." in arc)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / DEC).parent.mkdir(parents=True)
+        (root / DEC).write_bytes(b"## Note H - new title\n\n- **H1 One.** x\n- **H2 Two.** y\n")
+        (root / ARC).write_bytes(b"# DECISIONS archive\n\n## Note H - old title\n\nARCHIVED (superseded by Note R, 2026-10-11)\n- **H9 Gone.** z\n")
+        apply(root, [{"id": i, "note": "H", "class": "archive-item", "superseder": "R"} for i in ("H1", "H2")])
+        arc = (root / ARC).read_text(encoding="utf-8")
+        ok("rows of a retitled note go under the archive's heading of that letter",
+           arc.count("## Note H ") == 1 and arc.index("H9 Gone") < arc.index("H1 One") < arc.index("H2 Two"))
+        (root / DEC).write_bytes(b"## Note H - new title\n\n- **H3 Three.** w\n")
+        apply(root, [{"id": "H", "note": "H", "class": "archive-note", "superseder": "R"}])
+        arc = (root / ARC).read_text(encoding="utf-8")
+        ok("a whole note joins the archive's heading of that letter, its text kept",
+           arc.count("## Note H ") == 1 and "- **H3 Three.** w" in arc and "H3" not in (root / DEC).read_text(encoding="utf-8"))
+        (root / DEC).write_bytes(b"## Note J - empty\n\n")
+        apply(root, [{"id": "J", "note": "J", "class": "archive-note", "superseder": "R", "date": "2026-10-11"}])
+        ok("a whole note with no body keeps its heading and ARCHIVED line in the archive",
+           "## Note J - empty\n\nARCHIVED (superseded by Note R, 2026-10-11)\n" in (root / ARC).read_text(encoding="utf-8"))
+    two_titles = "## Note H - one\n\n## Note H - two\n"
+    ok("--check: one letter under two titles fails",
+       any("heading twice" in f for f in check("", "", two_titles, "", [])))
 
     def diff(path, *body):
         return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n" + "\n".join(body) + "\n"
