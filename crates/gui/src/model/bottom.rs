@@ -2151,39 +2151,31 @@ fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> 
     };
     let named = || {
         let items = v.members.iter().filter_map(|k| m.item(k));
-        items.filter(|i| i.kind != items::ItemKind::Packed && (i.name == name || output(i)))
+        items.filter(|i| {
+            i.kind != items::ItemKind::Packed
+                && (i.name == name
+                    || output(i)
+                    || i.kept_map.as_ref().is_some_and(|map| map.name == name))
+        })
     };
     only(named()).or_else(|| {
         let spec = v.shader.as_ref()?.shader.spec_for(m.target);
-        let set_suffixes = v
-            .members
-            .iter()
-            .filter_map(|k| sets::read_suffix(m, k))
-            .collect();
         only(named().filter(|i| {
-            let suffix = sets::read_suffix(m, &i.key);
-            // A DDS kept as it is has no job: the engine reads the type its name suggests (`map_members`).
-            let by_name = || {
-                use engine::suggest::{suggest, SuggestContext};
-                let first = suggest(&SuggestContext {
-                    target: m.target,
-                    suffix: suffix.as_deref(),
-                    game_path: i.game_path.as_deref().unwrap_or(&i.key),
-                    set_suffixes: &set_suffixes,
-                    alpha: engine::presets::AlphaContent::None,
-                    is_float: false,
-                    advanced_skin: false,
-                    may_wait: false,
-                });
-                first.first().map(|s| s.subtype)
+            let job;
+            let map = if let Some(kept) = &i.kept_map {
+                kept
+            } else {
+                if i.kept_dds() {
+                    return false;
+                }
+                job = engine::shader::MemberMap {
+                    name: String::new(),
+                    subtype: i.job.as_ref().map(|j| j.profile.subtype),
+                    suffix: sets::read_suffix(m, &i.key),
+                };
+                &job
             };
-            let job = i.job.as_ref().map(|j| j.profile.subtype);
-            let map = engine::shader::MemberMap {
-                name: String::new(),
-                subtype: job.or_else(|| i.kept_dds().then(by_name).flatten()),
-                suffix,
-            };
-            engine::shader::assign(spec, &[map])[0].is_none()
+            engine::shader::assign(spec, std::slice::from_ref(map))[0].is_none()
         }))
     })
 }

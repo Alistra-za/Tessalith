@@ -76,7 +76,7 @@ const MORE: &str = "Add --verbose for a line per file, or --json for every event
 const BODY: &str = "\
 mod: 510 files, 110 sets (100 pbr, 10 default)
 
-blocking SUG-LOW-CONFIDENCE (10): The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions
+blocking SUG-LOW-CONFIDENCE (10): Set subtype or alpha.policy in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions
   textures/misc/odd0_bump.png: unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry
   textures/misc/odd1_bump.png
   textures/misc/odd2_bump.png
@@ -609,7 +609,7 @@ fn fix_sentences_hold_where_the_engine_says_the_code() {
         (
             "guess",
             &["--allow", "SUG-LOW-CONFIDENCE"][..],
-            "warning SUG-LOW-CONFIDENCE (1): The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
+            "warning SUG-LOW-CONFIDENCE (1): Set subtype or alpha.policy in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
         ),
         (
             "leaf",
@@ -1843,4 +1843,163 @@ fn inspect_says_why_a_fixed_green_is_refused() {
     let want = "helper x_roughness.png: rmaos.g not filled: the set packs _rfaos, whose G is fuzz, not metallic; use rfaos.g for fuzz, or set the packing recipe to rmaos for metallic\n";
     assert!(t.starts_with(want), "{t}");
     assert_eq!(t.matches("not filled").count(), 1, "{t}");
+}
+
+fn copy_example(name: &str, args: &[&str], alpha: Option<u8>, field: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let folder = "mod/textures/fur & $hair";
+    std::fs::create_dir_all(dir.join(folder)).unwrap();
+    for name in [name, "wings"] {
+        let path = format!("{folder}/{name}.png");
+        if let Some(a) = alpha {
+            image::RgbaImage::from_fn(16, 16, |x, _| {
+                image::Rgba([100, 70, 20, if x < 8 { a } else { 255 }])
+            })
+            .save(dir.join(path))
+            .unwrap();
+        } else {
+            png(dir, &path, [100, 70, 20]);
+        }
+    }
+    let base = [&["convert", "mod", "--recursive", "-o", "out"][..], args].concat();
+    let msg = said(dir, &base, 1);
+    assert!(msg.contains("SUG-LOW-CONFIDENCE"), "{msg}");
+    let examples: Vec<_> = msg
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("--set "))
+        .collect();
+    assert_eq!(examples.len(), 1, "{msg}");
+    let arg = examples[0].replace('\'', "");
+    let retry = [&base[..], &["--set", &arg]].concat();
+    let second = said(dir, &retry, 1);
+    let out = dir.join("out/textures/fur & $hair");
+    assert!(out.join(format!("{name}.dds")).is_file(), "{second}");
+    assert!(!out.join("wings.dds").exists(), "{second}");
+    assert_eq!(
+        examples[0],
+        format!(
+            "file:'textures/fur & $hair/{}.png'.{field}",
+            name.replace('=', "[=]")
+        )
+    );
+}
+
+#[test]
+fn copy_hint_for_type() {
+    copy_example("feathers=white", &[], None, "subtype=diffuse");
+}
+
+#[test]
+fn copy_hint_for_alpha() {
+    for (alpha, policy) in [(0, "cutout"), (109, "blend")] {
+        copy_example(
+            "feathers",
+            &["--accept-suggestions", "high"],
+            Some(alpha),
+            &format!("alpha.policy={policy}"),
+        );
+    }
+}
+
+#[test]
+fn copy_hint_uses_the_filled_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/coat.png", [70, 110, 200]);
+    image::GrayImage::from_fn(8, 8, |x, _| image::Luma([(x * 32) as u8]))
+        .save(d.path().join("mod/textures/coat_opacity.png"))
+        .unwrap();
+    let msg = said(d.path(), &CONVERT, 1);
+    assert!(msg.contains("proposed Blend"), "{msg}");
+    assert!(
+        msg.contains("--set file:'textures/coat.png'.alpha.policy=blend"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn copy_hint_omits_unavailable_and_missing_types() {
+    for name in ["coat_rmaos", "coat_zork"] {
+        let d = tempfile::tempdir().unwrap();
+        png(d.path(), &format!("mod/{name}.png"), [70, 110, 200]);
+        let msg = said(
+            d.path(),
+            &["convert", "mod", "--target", "vanilla", "-o", "out"],
+            1,
+        );
+        assert!(msg.contains("blocking SUG-LOW-CONFIDENCE"), "{msg}");
+        assert!(!msg.contains("--set file:'"), "{msg}");
+    }
+}
+
+#[test]
+fn copy_hint_uses_the_first_type_available_on_vanilla() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/iron_coat.png", [70, 110, 200]);
+    let msg = said(
+        d.path(),
+        &["convert", "mod", "--target", "vanilla", "-o", "out"],
+        1,
+    );
+    assert!(
+        msg.contains("--set file:'iron_coat.png'.subtype=subsurface_tint"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn copy_hint_names_the_file_it_can_help() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["a_zork", "b"] {
+        png(d.path(), &format!("mod/{name}.png"), [70, 110, 200]);
+    }
+    let msg = said(d.path(), &["convert", "mod", "-o", "out"], 1);
+    assert!(
+        msg.contains("Example:\n    --set file:'b.png'.subtype=diffuse"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn copy_hint_for_field_prefix() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/a.png", [70, 110, 200]);
+    for (word, fields) in [
+        ("alpha", &["alpha.policy", "alpha.threshold"][..]),
+        ("alpha.po", &["alpha.policy"]),
+        ("alp", &["alpha.policy"]),
+        ("reen", &["reencode"]),
+    ] {
+        let flag = format!("file:a[=]x.png.{word}=cutout");
+        let o = run(d.path(), &["convert", "mod", "--set", &flag, "--json"]);
+        assert_eq!(code(&o), 2);
+        let msg = text(&o.stderr);
+        let obj: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        for field in fields {
+            assert!(
+                msg.contains(field) && obj["message"].as_str().unwrap().contains(field),
+                "{msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn copy_hint_keeps_sdc_out_of_the_mod() {
+    let d = tempfile::tempdir().unwrap();
+    let o = run(d.path(), &["convert", "--help"]);
+    assert_eq!(code(&o), 0);
+    let help = text(&o.stdout);
+    let output = help
+        .split_once("--output")
+        .unwrap()
+        .1
+        .split("--jobs")
+        .next()
+        .unwrap();
+    let words = output.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("_sdc") && words.contains("out of the mod"),
+        "{words}"
+    );
 }

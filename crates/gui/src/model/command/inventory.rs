@@ -14,7 +14,7 @@ use engine::command_wire::Issue;
 use engine::inventory::{file_on_the_way, OutputState, PlannedOutput};
 use engine::manifest::ManifestEntry;
 use engine::outcome::FileKind;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -22,6 +22,7 @@ pub struct Inspected {
     /// The folder of a file may not be written to (exit 2). Then nothing else is listed.
     pub usage: Option<String>,
     pub outputs: Vec<PlannedOutput>,
+    pub lost_details: BTreeMap<String, BTreeSet<PathBuf>>,
     pub json: Vec<ObservedFile>,
     /// The files that no run of the model as it is can write, though a set in the run is to have them.
     pub refused: Vec<Issue>,
@@ -77,7 +78,10 @@ pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> 
     let (engine, cache) = (session.engine(), session.cache());
     let mut seen = Inspected::default();
     match engine::inventory::inventory(engine, cache, req, also.as_ref(), cancel) {
-        Ok(outputs) => seen.outputs = outputs,
+        Ok(list) => {
+            seen.outputs = list.outputs;
+            seen.lost_details = list.lost_details;
+        }
         Err(stopped) if cancel.is_cancelled() => return Err(stopped.error.to_string()),
         Err(stopped) => seen.failed = Some(stopped.error.into()),
     }

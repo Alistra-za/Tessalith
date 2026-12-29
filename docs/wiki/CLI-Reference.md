@@ -1330,7 +1330,7 @@ A value outside its range, such as `alpha.threshold = 0`, fails only the files i
 
 An error that stops a run prints `sdc: <message>` to stderr and exits 2, or 3 for a write error on the output folder or a crash in `sdc` ([an Also export](#the-summary-of-three-folders) puts one that stops a folder in its summary instead). The message names the cause; the ones worth a fix are below. Scan errors are on [Mod scanning](Mod-Scanning.md#scan-errors).
 
-A misspelt field, type, code or config key gets the nearest valid name when exactly one is close. Every `--set` and `--allow` with a wrong name or value is in the one message: <!-- D:PT9 -->
+For an incomplete `--set` field, the error lists fields that start with it. For example, `alpha` offers `alpha.policy` and the other alpha fields. Otherwise a misspelt field, type, code or config key gets the nearest valid name when exactly one is close. The message lists all the `--set` and `--allow` flags with a wrong name or value. <!-- D:PT9,TY4 -->
 
 ```text
 sdc: --set 'mips.bake_clmp=0.4': unknown field 'mips.bake_clmp'; did you mean 'mips.bake_clamp'?

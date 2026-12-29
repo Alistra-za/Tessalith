@@ -85,6 +85,7 @@ struct Counts {
     planned: Option<(String, PathBuf)>,
     /// Whether any job is planned: the plan sends them all at its end.
     any_planned: bool,
+    example: Option<String>,
     /// The DDS files `inspect` has read, and all of them.
     dds: Option<(usize, usize)>,
     /// The files `inspect` or `export` plans, for a plan whose events do not come here.
@@ -93,10 +94,49 @@ struct Counts {
     done: usize,
 }
 
+/// The file glob matches the name the engine planned, including any input alias.
+/// Starting the word with file: lets PowerShell concatenate quoted pieces as Bash does.
+fn set_example(job: &ResolvedJob) -> Option<String> {
+    use engine::config::AlphaPolicy;
+    use engine::policy::{availability, Availability, JobStatus, Need};
+    let JobStatus::Unresolved { needs, .. } = &job.status else {
+        return None;
+    };
+    let (field, value) = if needs.contains(&Need::Subtype) {
+        let ty = job
+            .suggestions
+            .iter()
+            .find(|s| availability(job.profile.target, s.subtype) == Availability::Available)?;
+        ("subtype", ty.subtype.id())
+    } else if needs.contains(&Need::AlphaMeaning) {
+        let policy = match job.offer.alpha? {
+            AlphaPolicy::Blend => "blend",
+            AlphaPolicy::Cutout => "cutout",
+            _ => return None,
+        };
+        ("alpha.policy", policy)
+    } else {
+        return None;
+    };
+    let mut line = String::from("Example:\n    --set file:'");
+    for c in job.game_path.chars() {
+        match c {
+            '\'' => line.push_str("'\"'\"'"),
+            '=' | '*' | '?' | '[' | ']' | '{' | '}' => line.extend(['[', c, ']']),
+            _ => line.push(c),
+        }
+    }
+    let _ = write!(line, "'.{field}={value}");
+    Some(line)
+}
+
 impl Counts {
     /// Builds nothing once the problems of `job` have their names.
     fn plan(&mut self, ev: &EngineEvent, job: &ResolvedJob) {
         self.any_planned = true;
+        if self.example.is_none() {
+            self.example = set_example(job);
+        }
         let open = |w: &Warning| {
             let p = self.problems.get(&(w.severity, w.code));
             p.is_none_or(|p| p.examples.len() < EXAMPLES)
@@ -153,6 +193,7 @@ pub struct Summary {
     inputs: Vec<PathBuf>,
     recursive: bool,
     words: Words,
+    export: bool,
     counts: Mutex<Counts>,
 }
 
@@ -203,11 +244,13 @@ impl Summary {
             inputs: inputs.to_vec(),
             recursive,
             words: as_it_is,
+            export: false,
             counts: Mutex::default(),
         }
     }
 
-    pub fn wording(mut self, words: Words) -> Self {
+    pub fn for_export(mut self, words: Words) -> Self {
+        self.export = true;
         self.words = words;
         self
     }
@@ -431,6 +474,11 @@ impl Summary {
                     None => writeln!(t, "  {name}"),
                 };
                 names.push(name);
+            }
+            if !self.export && *severity == Severity::Blocking && *code == Code::SugLowConfidence {
+                if let Some(line) = &c.example {
+                    let _ = writeln!(t, "  {line}");
+                }
             }
         }
         t
@@ -838,7 +886,8 @@ pub fn fix_sentence(code: Code) -> Cow<'static, str> {
 fn raw_sentence(code: Code) -> &'static str {
     use Code::*;
     match code {
-        SugLowConfidence => "The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
+        SugLowConfidence => "Set subtype or alpha.policy in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
+        LossAlphaData => "Check alpha.policy and choose a format that keeps the alpha channel",
         CfgInvalid => "A setting has a value that isn't allowed - fix it in sdc.toml or --set",
         CfgFileUnmatched => "A [files] entry matches no file - fix its path or remove it",
         SetEditStale => "A set id matches no set - use the set's path below the input folder, such as textures/armor/iron",

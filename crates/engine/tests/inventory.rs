@@ -26,7 +26,7 @@ const REPLACED: OutputState = WillWrite { exists: true };
 fn look(req: &BatchRequest, also: Option<&AlsoSpec>) -> Result<Vec<PlannedOutput>, Stopped> {
     let engine = Engine::new().unwrap();
     let (cache, cancel) = (AnalysisCache::default(), CancelToken::default());
-    inventory(&engine, &cache, req.clone(), also, &cancel)
+    inventory(&engine, &cache, req.clone(), also, &cancel).map(|list| list.outputs)
 }
 
 fn plain(req: BatchRequest) -> (BatchSummary, Vec<EngineEvent>) {
@@ -918,7 +918,9 @@ fn an_owner_that_keeps_a_path_unwritten_says_why() {
     let (engine, cache) = (Engine::new().unwrap(), AnalysisCache::default());
     let mut req = request(&m, &loc.join("out"));
     let list = |req: &BatchRequest| {
-        inventory(&engine, &cache, req.clone(), None, &CancelToken::default()).unwrap()
+        inventory(&engine, &cache, req.clone(), None, &CancelToken::default())
+            .unwrap()
+            .outputs
     };
     // The first plan reads each file and packs nothing, so the second reads it again only to pack it.
     let mut unpacked = req.clone();
@@ -1084,6 +1086,22 @@ fn a_detail_map_that_failed_is_named_by_the_other() {
     let rival = owner(set, &m.join("textures/a/dirt_detail.png"), Some(reason));
     let other = state(&rows, "Pbr textures/a/dirt_detailnorm.dds");
     assert_eq!(other, Duplicate(vec![rival]));
+
+    let list = |req| {
+        inventory(
+            &Engine::new().unwrap(),
+            &AnalysisCache::default(),
+            req,
+            None,
+            &CancelToken::default(),
+        )
+        .unwrap()
+        .lost_details
+    };
+    let maps = ["dirt_detail.png", "dirt_detailnorm.png"].map(|f| m.join("textures/a").join(f));
+    assert_eq!(list(req.clone()), [(set.into(), maps.into())].into());
+    req.write_only = Some(BTreeSet::new());
+    assert!(list(req).is_empty());
 }
 
 /// Notes RM1, RE8: a PBR file of a size that Direct3D 11 refuses, or of a size nobody can read now, is no twin: the Vanilla

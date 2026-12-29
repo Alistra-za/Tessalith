@@ -1408,6 +1408,7 @@ struct BatchOnce {
     recipe_writable: std::cell::OnceCell<bool>,
     /// Members taking the same explicit type in this batch. The landed slots still hold their old types.
     type_picks: HashSet<String>,
+    released_normals: Vec<String>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -5403,6 +5404,7 @@ impl AppModel {
             gone_dropped: false,
             recipe_writable: Default::default(),
             type_picks: HashSet::new(),
+            released_normals: Vec::new(),
         });
         if let Some(p) = self.project.as_mut() {
             p.hold();
@@ -7622,6 +7624,7 @@ impl AppModel {
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),
             set_left: Vec::new(),
+            released_normals: Vec::new(),
             id: 0,
         });
         self.auto_replans = 0;
@@ -8061,6 +8064,13 @@ impl AppModel {
                 self.refresh_target_mod();
             } else {
                 d.restore_keeping_json_sha(&s.project);
+            }
+        }
+        for key in &command.released_normals {
+            if redo {
+                self.history.normal_followed.remove(key);
+            } else {
+                self.history.normal_followed.insert(key.clone());
             }
         }
         self.move_sets(if redo {

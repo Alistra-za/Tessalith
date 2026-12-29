@@ -389,8 +389,12 @@ impl AppModel {
         left: SetMoves,
         edit: impl FnOnce(&mut Self),
     ) -> bool {
+        let mut released = Vec::new();
         let recorded = self.batch_edit(label, |m| {
             edit(m);
+            if let Some(batch) = &mut m.batch_once {
+                released = std::mem::take(&mut batch.released_normals);
+            }
             // Before the plan starts, which asks where the sets went (`end_match_state`).
             m.move_sets(moves.clone());
         });
@@ -399,6 +403,8 @@ impl AppModel {
         } else if let Some(step) = self.history.undo.last_mut() {
             step.set_moves = moves;
             step.set_left = left;
+            released.retain(|key| self.history.normal_followed.remove(key));
+            step.released_normals = released;
         }
         recorded
     }
@@ -1163,14 +1169,35 @@ impl AppModel {
         packed: &[EntryMove],
     ) {
         // `with_names` has asked the same before the first write.
-        let Ok(edits) = self.alias_edits(&names.collect()) else {
+        let names = names.collect();
+        let Ok(edits) = self.alias_edits(&names) else {
             return;
         };
+        // An automatic PBR normal is itself PBR evidence. Let the new name's set decide without it (TY3).
+        let normals: Vec<_> = {
+            let safe = super::shared_alpha::safe_subtype_write(self);
+            names
+                .into_iter()
+                .filter(|&(key, new)| {
+                    self.untouched_normal(key) == Some(engine::config::Subtype::PbrNormal)
+                        && self.applied_name(key).as_deref().unwrap_or(key) != new
+                        && safe(key)
+                })
+                .map(|(key, _)| key.to_owned())
+                .collect()
+        };
         self.edit_docs(label, None, true, |p, d| {
+            for key in &normals {
+                p.clear_file_value(key, "subtype");
+                d.unlist_normal(key);
+            }
             move_marks(d, packed);
             p.move_file_entries(packed);
             p.edit_aliases(&edits);
         });
+        if let Some(batch) = &mut self.batch_once {
+            batch.released_normals = normals;
+        }
     }
 
     /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.

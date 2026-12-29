@@ -2186,7 +2186,7 @@ pub struct ResolvedJob {
     /// will read. False on a job that did not come from planning. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub data_alpha: bool,
-    /// Planner facts for the GUI's choices. Not serialised: the JSON stays as it was.
+    /// Planner facts for the GUI and CLI choices. Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub offer: OfferFacts,
 }
@@ -2194,6 +2194,8 @@ pub struct ResolvedJob {
 /// What a choice not made yet would give, for a picker to show without rebuilding the plan. It changes no output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OfferFacts {
+    /// The proposal shown with an unresolved alpha meaning (Note TY4).
+    pub alpha: Option<AlphaPolicy>,
     /// Note NZ1: this plain `normal` would not keep its base level as a `pbr_normal` (`judge_retype`). False where the
     /// planner did not judge it, so an unjudged job is never offered the retype.
     pub unit_as_pbr_normal: bool,
@@ -3918,6 +3920,7 @@ fn resolve_unhinted(
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
     let mut needs = vec![];
+    let mut offer = OfferFacts::default();
     // Note GY1: `--allow SUG-LOW-CONFIDENCE` accepts a suggestion; with none there is nothing to accept.
     let no_pick = !d.decided && d.suggestions.is_empty();
     // A suggestion added after `decide_subtype` (the grass auto-tag) settles a waiting file.
@@ -4016,8 +4019,12 @@ fn resolve_unhinted(
     {
         // Note FM35: a mesh that uses the texture has already decided (above), so this is the no-mesh case: a short
         // reason with the proposed type, never "the mesh decides".
-        let hint = suggest_alpha(profile.subtype, f.analysis.alpha, near_binary(f.analysis))
-            .map(|(p, _, why)| format!("proposed {p:?}: {why}"));
+        let hint = suggest_alpha(profile.subtype, f.analysis.alpha, near_binary(f.analysis)).map(
+            |(p, _, why)| {
+                offer.alpha = Some(p);
+                format!("proposed {p:?}: {why}")
+            },
+        );
         if !allowed(ctx, f, Code::SugLowConfidence) {
             needs.push(Need::AlphaMeaning);
         }
@@ -4137,6 +4144,7 @@ fn resolve_unhinted(
         hdr_source,
         opaque_alpha,
         data_alpha,
+        offer,
         ..ResolvedJob::from_input(f.input, &f.set.key, profile, status)
     }
 }

@@ -36,13 +36,31 @@ pub fn explain(message: &str) -> String {
         .join("\n")
 }
 
+fn field_hint(word: &str) -> String {
+    if word.is_empty() {
+        return String::new();
+    }
+    let completions: Vec<_> = fields()
+        .filter(|&f| f != word && f.starts_with(word))
+        .collect();
+    if completions.is_empty() {
+        did_you_mean(word, fields())
+    } else {
+        format!("; did you mean '{}'?", completions.join("', '"))
+    }
+}
+
 fn hint(line: &str) -> String {
     let codes = || Code::ALL.iter().map(|c| c.as_str());
     // `<open>X<close>` at the end of the line. The last `open`, since the line can quote the argument before it.
     let named = |open: &str, close: &str| Some(line.strip_suffix(close)?.rsplit_once(open)?.1);
 
     if let Some(x) = named("unknown field '", "'") {
-        did_you_mean(x, fields())
+        if line.starts_with("--set '") {
+            field_hint(x)
+        } else {
+            did_you_mean(x, fields())
+        }
     } else if let Some(x) = named("unknown type '", "'").or_else(|| named("unknown type \"", "\""))
     {
         // The engine quotes a `--set` value as typed, and a TOML string is typed with quotes of its own.
@@ -51,12 +69,12 @@ fn hint(line: &str) -> String {
         named("unknown code '", "'").or_else(|| named("--allow ", ": unknown code"))
     {
         did_you_mean(x, codes())
-    } else if let Some(set) = named("--set 'file:", "': expected file:<glob>.<field>") {
+    } else if let Some(set) = named("--set '", "': expected file:<glob>.<field>") {
         // Where the glob ends is unknown, since it can hold dots too, so each `.` is tried.
-        let key = set.split_once('=').map_or(set, |(key, _)| key);
+        let key = engine::overrides::split_set(set).map_or(set, |(key, _)| key);
         let tail = field_tail(key);
         tail.match_indices('.')
-            .map(|(at, _)| did_you_mean(&tail[at + 1..], fields()))
+            .map(|(at, _)| field_hint(&tail[at + 1..]))
             .find(|h| !h.is_empty())
             .unwrap_or_default()
     } else {
@@ -104,6 +122,10 @@ mod tests {
             ),
             "preset parse error: bad.toml: unknown variant `difuse`, expected one of `diffuse`, `glow`; did you mean 'diffuse'?\nin `subtypes`"
         );
+        let hint = explain("--set 'alpha=blend': unknown field 'alpha'");
+        for field in fields().filter(|f| f.starts_with("alpha.")) {
+            assert!(hint.contains(field), "{hint}");
+        }
         for typed in ["nrmal", "\"nrmal\"", "'nrmal'"] {
             let line = format!("--set 'subtype={typed}': unknown type '{typed}'");
             assert_eq!(explain(&line), format!("{line}; did you mean 'normal'?"));
@@ -111,6 +133,8 @@ mod tests {
         for other in [
             "",
             "input not found: missing",
+            "preset parse error: unknown field 'r'",
+            "preset parse error: unknown field `r`, expected one of `format`, `resize`, `resize_floor`",
             "a\nb\n",
             "--set 'mips.bake_clamp=abc': invalid type: string \"abc\", expected f64",
             "--set 'file:**/x.png=1': expected file:<glob>.<field>",

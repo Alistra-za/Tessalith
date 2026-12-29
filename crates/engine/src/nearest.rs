@@ -113,7 +113,6 @@ mod tests {
             "resize_reference",
             "garbage",
             "weights",
-            "alpha",
             "tag",
             // Four edits, and 15 chars allow three.
             "encoder.effxxxx",

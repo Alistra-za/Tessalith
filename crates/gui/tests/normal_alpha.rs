@@ -1529,6 +1529,23 @@ fn an_undone_follow_stays_undone() {
 }
 
 #[test]
+fn a_listed_normal_with_user_alpha_records_the_plain_type_again() {
+    let d = tempfile::tempdir().unwrap();
+    wall(d.path());
+    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+    settle(&mut m);
+    assert_eq!(listed(&m, WALL_N).as_deref(), Some("normal"));
+    m.set_alpha(WALL_N, AlphaPolicy::Remove);
+    settle(&mut m);
+    m.edit_docs("Reset type", None, true, |p, _| {
+        p.clear_file_value(WALL_N, "subtype")
+    });
+    settle(&mut m);
+    assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
+    assert_eq!(held(&m, WALL_N, "alpha.policy"), Some(json!("remove")));
+}
+
+#[test]
 fn an_established_follow_discards_an_unrelated_redo() {
     let d = tempfile::tempdir().unwrap();
     let t = wall(d.path());
@@ -4209,8 +4226,8 @@ fn ending_a_twice_listed_share_beside(twin: &str) -> (tempfile::TempDir, AppMode
         s.set_borrow("armor/steel", 2, Some("pbr/iron"))
     });
     settle(&mut m);
-    // The reviewer's "leave only Data in the listed table": the user takes out the sub-type the recorder wrote, so
-    // clearing the `data` empties the table and removes it.
+    // Clearing Data must empty the table. Otherwise the test misses a second clear falling through to the twin.
+    m.accept = engine::policy::AcceptSuggestions::None;
     m.edit_docs("user", None, true, |p, _| {
         p.clear_file_value(IRON_N, "subtype")
     });

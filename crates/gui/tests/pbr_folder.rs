@@ -1746,11 +1746,141 @@ fn a_refused_alias_of_another_mod_reaches_neither_the_json_nor_a_path() {
     assert!(written.iter().all(|f| !f.contains("mod_b")), "{written:?}");
 }
 
-/// Without `[project] auto_normal`, the record of a normal's type: Clear does not move it back, and it is no entry.
-fn entries_text(m: &AppModel) -> String {
-    let text = sets_text(m);
-    let kept = text.split_inclusive('\n');
-    kept.filter(|l| !l.starts_with("auto_normal")).collect()
+#[test]
+fn clearing_input_aliases_respects_the_old_sets_lock() {
+    const BASE: &str = "textures/a/loose.png";
+    const KEY: &str = "textures/a/loose_n.png";
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(BASE), [22, 64, 90]);
+    paint(&d.path().join(KEY), [128, 128, 255]);
+    paint(&d.path().join("textures/a/coat_rmaos.png"), [123, 0, 255]);
+    let mut m = opened_as_the_app(d.path().to_owned(), d.path().join("export"));
+    settle(&mut m);
+    assert!(rename_inputs(
+        &mut m,
+        &[
+            (BASE, "textures/a/coat.png"),
+            (KEY, "textures/a/coat_n.png")
+        ]
+    ));
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    m.set_slot_lock("textures/a/coat", 2, true).unwrap();
+    settle(&mut m);
+    assert!(!rename_inputs(&mut m, &[(KEY, "textures/a/new_n.png")]));
+    assert!(m.clear_input_alias(&[BASE.into(), KEY.into()]));
+    settle(&mut m);
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(KEY, "subtype"),
+        Some(json!("pbr_normal"))
+    );
+}
+
+#[test]
+fn undoing_an_input_rename_restores_the_automatic_follow() {
+    const KEY: &str = "textures/a/loose_n.png";
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(KEY), [128, 128, 255]);
+    let mut m = cape_project(d.path(), &[("textures/a/coat", &[""], "")]);
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/coat_n.png".into())]
+    ));
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/new_n.png".into())]
+    ));
+    m.undo();
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    m.undo();
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::Normal));
+    assert!(m.can_redo());
+    m.redo();
+    settle(&mut m);
+    m.redo();
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::Normal));
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/coat_n.png".into())]
+    ));
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+}
+
+#[test]
+fn clearing_an_alias_unlists_a_normal_that_waits_for_a_type() {
+    const KEY: &str = "textures/a/loose_alt.png";
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(KEY), [128, 128, 255]);
+    let mut m = cape_project(d.path(), &[("textures/a/coat", &[""], "")]);
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/coat_n.png".into())]
+    ));
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    let before = sets_text(&m);
+    assert!(m.clear_input_alias(&[KEY.into()]));
+    settle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().file_value(KEY, "subtype"), None);
+    m.save().unwrap();
+    assert!(!sdc_gui::sets_doc::SetsDoc::open(d.path())
+        .auto_normal()
+        .contains_key(KEY));
+    m.undo();
+    settle(&mut m);
+    assert_eq!(sets_text(&m), before);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+}
+
+#[test]
+fn clearing_an_alias_takes_back_only_the_recorded_pbr_normal() {
+    const KEY: &str = "textures/a/loose_n.png";
+    const ALIAS: &str = "textures/a/coat_n.png";
+    for manual in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        paint(&d.path().join(KEY), [128, 128, 255]);
+        let mut m = cape_project(d.path(), &[("textures/a/coat", &[""], "")]);
+        assert_eq!(m.untouched_normal(KEY), Some(Subtype::Normal));
+        assert!(read_as(&mut m, &[(KEY.into(), ALIAS.into())]));
+        assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+        if manual {
+            m.decide(KEY, Answer::Subtype(Subtype::PbrNormal));
+            settle(&mut m);
+            assert_eq!(m.untouched_normal(KEY), None);
+        }
+        let check = |m: &AppModel, expected: Subtype| {
+            assert_eq!(
+                m.item(KEY).unwrap().job.as_ref().unwrap().profile.subtype,
+                expected
+            );
+            let listed = m.sets_doc.as_ref().unwrap().auto_normal();
+            assert_eq!(
+                listed.get(KEY).map(String::as_str),
+                (!manual).then_some(expected.id())
+            );
+        };
+        assert!(m.clear_input_alias(&[KEY.into()]));
+        settle(&mut m);
+        let cleared = if manual {
+            Subtype::PbrNormal
+        } else {
+            Subtype::Normal
+        };
+        check(&m, cleared);
+        m.undo();
+        settle(&mut m);
+        assert_eq!(m.read_as_of(KEY).as_deref(), Some(ALIAS));
+        check(&m, Subtype::PbrNormal);
+        m.redo();
+        settle(&mut m);
+        assert_eq!(m.read_as_of(KEY), None);
+        check(&m, cleared);
+        assert!(read_as(&mut m, &[(KEY.into(), ALIAS.into())]));
+        check(&m, Subtype::PbrNormal);
+    }
 }
 
 /// Random sets, a random batch, then Clear, Undo and Redo: no entry or comment is lost, no two entries share a name,
@@ -1829,7 +1959,7 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
             }
         }
         by_hand_sets(&mut m, commented);
-        let first = entries_text(&m);
+        let first = sets_text(&m);
         let first_skips = skipped(&m);
         let bases = [
             "textures/a/x0",
@@ -1855,7 +1985,7 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         }
         applied += 1;
         let what = format!("seed {seed}, {files:?}, first:\n{first}");
-        let renamed = entries_text(&m);
+        let renamed = sets_text(&m);
         let count = |t: &str| t.matches("[[sets]]").count();
         assert_eq!(count(&renamed), count(&first), "{what}");
         // A set that stayed: an entry still under an id whose files were renamed.
@@ -1887,7 +2017,7 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         let keys: Vec<String> = files.iter().map(|(k, _)| k.clone()).collect();
         assert!(m.clear_input_alias(&keys), "{what}: {}", m.status_line);
         settle(&mut m);
-        let cleared = entries_text(&m);
+        let cleared = sets_text(&m);
         // A named set whose files took its name has no `renamed_from` any more, so Clear can't know the name was the
         // user's: the entry goes to the automatic id, and the comment of the old line stays above `id`.
         let mut expected = first.clone();
@@ -1909,7 +2039,7 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         // Comments move then, so they are compared apart, all of them.
         let compared = |t: &str| {
             if !dropped {
-                return t.to_string();
+                return t.to_owned();
             }
             let lines = t.lines().filter(|l| !l.starts_with('#'));
             let bare: Vec<&str> = lines.map(|l| l.split(" # keep").next().unwrap()).collect();
@@ -1937,10 +2067,10 @@ fn a_random_batch_and_its_clear_lose_no_entry_and_no_comment() {
         assert_eq!(skipped(&m), skips, "{what}\nrenamed:\n{renamed}");
         m.undo();
         settle(&mut m);
-        assert_eq!(entries_text(&m), renamed, "{what}: undone");
+        assert_eq!(sets_text(&m), renamed, "{what}: undone");
         m.redo();
         settle(&mut m);
-        assert_eq!(entries_text(&m), cleared, "{what}: redone");
+        assert_eq!(sets_text(&m), cleared, "{what}: redone");
     }
     assert!(applied >= 30 && kept >= 3, "{applied} {kept}");
 }
@@ -1994,7 +2124,7 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
         m.reorder_set(gate, 0);
         settle(&mut m);
         m.save().unwrap();
-        let first = (entries_text(&m), saved_order(&m), skipped(&m));
+        let first = (sets_text(&m), saved_order(&m), skipped(&m));
         assert_eq!(first.1.len(), 3, "premise: {first:?}");
         let pair = |a: &str, b: &str| (format!("{a}.png"), format!("{b}.png"));
         let files = [
@@ -2021,7 +2151,7 @@ fn an_id_a_losing_set_keeps_is_taken_by_no_other_set() {
         m.reload_documents();
         settle(&mut m);
         assert_eq!(
-            (entries_text(&m), saved_order(&m), skipped(&m)),
+            (sets_text(&m), saved_order(&m), skipped(&m)),
             first,
             "named {named}, split {split}"
         );

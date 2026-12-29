@@ -7,6 +7,10 @@
 - Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.
 - Fixed: If another crash moved restored edits to a dated file, Save keeps and names that file. Reopening won’t restore those edits over the save.
 - Fixed: A crash recovery with the same final comment as `sdc.toml` no longer triggers an unsaved edits warning when the saved file lacks a final line break.
+- Fixed: `sdc convert` and `inspect` give one `--set` example when a type or alpha question has a usable suggestion. Blocked alpha loss names the settings to check. Partial `--set` fields get completions, and `convert -o` help explains where to keep `_sdc`.
+- Fixed: Changing or clearing a normal’s input alias lets it leave its automatic PBR type. Locked and manually chosen types stay. One Undo restores the alias and type.
+- Fixed: The extra-map warning finds a kept DDS under its input alias and points to the unused texture when a PBR fuzz set has two files with the same output name.
+- Fixed: `sdc export` stops before writing when a mesh makes a set a landscape and neither competing detail map can be read.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
 - Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.

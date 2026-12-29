@@ -368,9 +368,8 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     out.extend(failed_looks(seen));
     out.extend(blocked_files(seen));
     out.extend(records(m, seen));
-    let slots = lost_slots(seen);
-    out.extend(slot_clashes(m, &slots));
-    out.extend(shared_paths(m, seen, &slots));
+    out.extend(slot_clashes(m, &seen.lost_details));
+    out.extend(shared_paths(m, seen));
     out.extend(cs_pbr_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
@@ -516,42 +515,8 @@ fn file_key(m: &AppModel, file: &Path) -> String {
     file.to_string_lossy().replace('\\', "/")
 }
 
-/// The files that lost the one detail slot of their set to each other (Note GW1), by the set. The engine says that as it
-/// says a lost path, though each file has a path of its own. One that failed names nobody and is named by the others.
-fn lost_slots(seen: &Inspected) -> BTreeMap<&str, BTreeSet<&Path>> {
-    // A texture of no set has no slot.
-    let failed = |o: &PlannedOutput| matches!(o.state, OutputState::NotMade { failed: true, .. });
-    let lost = |o: &&PlannedOutput| {
-        (matches!(o.state, OutputState::Duplicate(_)) || failed(o)) && !o.set.is_empty()
-    };
-    let mut by_set: BTreeMap<(u8, &str), Vec<(String, &PlannedOutput)>> = BTreeMap::new();
-    for o in seen.outputs.iter().filter(lost) {
-        let lost = by_set.entry((o.phase as u8, &o.set)).or_default();
-        lost.push((path_key(&o.output), o));
-    }
-    let names = |a: &PlannedOutput, b: &PlannedOutput| match &a.state {
-        OutputState::Duplicate(owners) => owners
-            .iter()
-            .any(|w| w.set == b.set && w.source == b.source),
-        _ => false,
-    };
-    let mut out: BTreeMap<&str, BTreeSet<&Path>> = BTreeMap::new();
-    for ((_, set), lost) in by_set {
-        for (n, (at, a)) in lost.iter().enumerate() {
-            for (other, b) in &lost[n + 1..] {
-                let each = (names(a, b) || failed(a)) && (names(b, a) || failed(b));
-                if at != other && each && !(failed(a) && failed(b)) {
-                    let files = [a.source.as_path(), b.source.as_path()];
-                    out.entry(set).or_default().extend(files);
-                }
-            }
-        }
-    }
-    out
-}
-
-fn slot_clashes(m: &AppModel, slots: &BTreeMap<&str, BTreeSet<&Path>>) -> Vec<Issue> {
-    let clash = |(set, files): (&&str, &BTreeSet<&Path>)| {
+fn slot_clashes(m: &AppModel, slots: &BTreeMap<String, BTreeSet<PathBuf>>) -> Vec<Issue> {
+    let clash = |(set, files): (&String, &BTreeSet<PathBuf>)| {
         let files: Vec<String> = files.iter().map(|f| file_key(m, f)).collect();
         Issue {
             sets: vec![set.to_string()],
@@ -570,11 +535,7 @@ fn slot_clashes(m: &AppModel, slots: &BTreeMap<&str, BTreeSet<&Path>>) -> Vec<Is
 }
 
 /// Two files for one path, in any folder of the export.
-fn shared_paths(
-    m: &AppModel,
-    seen: &Inspected,
-    slots: &BTreeMap<&str, BTreeSet<&Path>>,
-) -> Vec<Issue> {
+fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     let output = |set, file: &Path, not_written| Writer {
         set,
         from: file_key(m, file),
@@ -609,7 +570,8 @@ fn shared_paths(
             continue;
         };
         // `slot_clashes` says those.
-        let of_slot = |set: &str, file: &Path| slots.get(set).is_some_and(|s| s.contains(file));
+        let of_slot =
+            |set: &str, file: &Path| seen.lost_details.get(set).is_some_and(|s| s.contains(file));
         if of_slot(&o.set, &o.source) && owners.iter().all(|w| of_slot(&w.set, &w.source)) {
             at.remove(&path_key(&o.output));
             continue;

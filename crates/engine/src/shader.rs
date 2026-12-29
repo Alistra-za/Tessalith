@@ -903,6 +903,7 @@ pub fn pick_for_set(
 
 /// One member of a set as the map check sees it. A kept (skipped) DDS member has the sub-type `suggest` gives its
 /// suffix (Audit 08b-2); its `[files]` type is not read.
+#[derive(Clone, Debug)]
 pub struct MemberMap {
     pub name: String,
     pub suffix: Option<String>,
