@@ -613,11 +613,11 @@ pub const STATICS_ROWS: usize = 20_000;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SetFacts {
     /// EDIDs of the winning TXSTs whose slot matches the set (`txsts_matching`): suggestions.
-    pub txst_edids: Vec<String>,
+    pub txst_edids: Arc<[String]>,
     /// An empty list proves nothing if the plugins were unread after the lookup.
     pub plugins_unread: bool,
     /// Non-LOD winning NIFs whose shapes the set's PGPatcher entry matches (ruling R6).
-    pub statics: Vec<String>,
+    pub statics: Arc<[String]>,
 }
 
 /// The scan's winning TXST and MATO records with an EDID (W1–W3, the material-object picker).
@@ -782,9 +782,9 @@ fn read_facts(s: &Store, key: &TexKey) -> Result<SetFacts, String> {
         s.nifs_using_texture(key, n).map_err(|e| e.to_string())
     })?;
     Ok(SetFacts {
-        txst_edids,
+        txst_edids: txst_edids.into(),
         plugins_unread,
-        statics,
+        statics: statics.into(),
     })
 }
 
@@ -1024,7 +1024,7 @@ pub enum StaticsStatus {
     Never,
     Always,
     /// The non-LOD meshes of the latest scan whose shapes the entry matches.
-    Used(Vec<String>),
+    Used(Arc<[String]>),
     Unused,
     /// No mesh found, but the scan store is unsettled and reads empty: nothing is known either way.
     Unsettled,

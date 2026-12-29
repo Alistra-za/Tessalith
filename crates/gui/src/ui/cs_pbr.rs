@@ -530,7 +530,10 @@ fn edids(
                 if f.txst_edids.is_empty() && !f.plugins_unread && !m.records_unknown() {
                     ui.weak(NO_TXST_USES);
                 }
-                f.txst_edids.into_iter().map(|e| (e.clone(), e)).collect()
+                f.txst_edids
+                    .iter()
+                    .map(|e| (e.clone(), e.clone()))
+                    .collect()
             }
             _ => vec![],
         },
@@ -628,7 +631,7 @@ fn meshes(ui: &mut egui::Ui, v: &SetView, st: Option<&StaticsStatus>) {
         egui::CollapsingHeader::new("Meshes")
             .id_salt(("cs-statics", v.id.as_str()))
             .show(ui, |ui| {
-                for p in paths {
+                for p in paths.iter() {
                     ui.monospace(p);
                 }
             });

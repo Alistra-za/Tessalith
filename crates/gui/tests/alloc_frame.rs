@@ -2771,3 +2771,27 @@ fn review_checks_grass_without_reading_all_groups_again() {
     eprintln!("grouped Review grass check: {calls} allocation calls");
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn cached_scan_facts_share_the_meshes_and_record_names() {
+    use sdc_gui::model::cs_pbr::{set_key, SetFacts};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = support::pbr_opened(tmp.path());
+    let views = sdc_gui::model::sets::views(&m);
+    let rock = views.iter().find(|v| v.id == "landscape/rock01").unwrap();
+    let key = set_key(rock).unwrap();
+    let _ = m.scan_facts(&key);
+    m.cs_pbr.facts.borrow_mut().insert(
+        key.clone(),
+        Ok(SetFacts {
+            plugins_unread: false,
+            txst_edids: (0..10).map(|i| format!("Rock{i}")).collect(),
+            statics: (0..1000).map(|i| format!("meshes/rock{i}.nif")).collect(),
+        }),
+    );
+    let (facts, calls, _) = counted(|| m.scan_facts(&key).unwrap());
+    assert_eq!(facts.statics.len(), 1000);
+    assert_eq!(facts.txst_edids.len(), 10);
+    assert_eq!(calls, 0);
+}
