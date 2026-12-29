@@ -88,14 +88,6 @@ fn bc3_alpha_entry(v: &[u8; 16], r: u32, cut: NonZeroU8) -> [u8; 8] {
     got[..8].try_into().unwrap()
 }
 
-/// HELPER-ONLY coverage: the vendored C++'s raw-flags interface (`bc4_encode_block_flags`: `BC4_USE_ALL_MODES |
-/// BC4_SDC_SEARCH`, `BC4_SDC_GUARD128`, the cut in `mode_flag` bits 8..15) left the build after commit e2423519 and has
-/// no bcenc entry point. Its pinned streams (`flags=…`, `bc4_flags:…`) are now fed by the reference search with that
-/// guard, so they check [`search`] alone, not an entry point.
-fn flags_arm_helper_only(v: &[u8; 16], r: u32, guard: Option<u8>) -> [u8; 8] {
-    search(v, r, guard)
-}
-
 fn px(v: &[u8; 16], ch: usize) -> [[u8; 4]; 16] {
     let mut p = [[7u8; 4]; 16];
     for i in 0..16 {
@@ -231,30 +223,6 @@ fn ffi_equals_reference() {
     s.finish(&want);
 }
 
-/// HELPER-ONLY (see [`flags_arm_helper_only`]): the C++ flag arms (`BC4_USE_ALL_MODES | BC4_SDC_SEARCH`, then with
-/// `BC4_SDC_GUARD128`) equalled the reference's search without and with the guard; the pins hold those bytes, and
-/// the reference search now feeds them.
-#[test]
-fn flag_constants_select_the_reference_arms() {
-    let mut s = streams("flag_constants_select_the_reference_arms");
-    let key = |flags: &str, r: u32| format!("flags={flags}:radius={r:02}");
-    for v in blocks(400) {
-        for r in RADII {
-            let got = flags_arm_helper_only(&v, r, None);
-            s.feed(&key("all_modes+search", r), &got, 1);
-            let got = flags_arm_helper_only(&v, r, Some(128));
-            s.feed(&key("all_modes+search+guard128", r), &got, 1);
-        }
-    }
-    let want: Vec<Expect> = RADII
-        .iter()
-        .flat_map(|&r| {
-            ["all_modes+search", "all_modes+search+guard128"].map(|f| expect(key(f, r), 400, 8))
-        })
-        .collect();
-    s.finish(&want);
-}
-
 /// The guard reaches bcenc's BC3 alpha half only: its BC4 and BC5 entry points give the unguarded search.
 #[test]
 fn guard_only_on_bc3() {
@@ -279,29 +247,22 @@ fn guard_only_on_bc3() {
     ]);
 }
 
-/// The BC3 guard counts flips across the cutoff it is given (Note FM): bcenc's BC3 entry point against the pins of
-/// the C++'s `bc3_encode_block` for other cutoffs; the C++'s `mode_flag` bits 8..15 stream is helper-only now
-/// ([`flags_arm_helper_only`]); and the cutoff does change blocks.
+/// The BC3 guard must count flips across the supplied cutoff (Note FM), including cuts other than 128.
 #[test]
 fn guard_follows_the_cutoff() {
     const RADIUS: u32 = 5;
     const CUTS: [u8; 3] = [64, 128, 200];
     let mut s = streams("guard_follows_the_cutoff");
-    let key = |entry: &str, cut: u8| format!("{entry}:cut={cut:03}:radius=05");
+    let key = |cut: u8| format!("bc3_alpha:cut={cut:03}:radius=05");
     let mut differs = 0;
     for v in blocks(4096) {
         for cut in CUTS {
             let got = bc3_alpha_entry(&v, RADIUS, NonZeroU8::new(cut).unwrap());
-            s.feed(&key("bc3_alpha", cut), &got, 1);
-            let got = flags_arm_helper_only(&v, RADIUS, Some(cut));
-            s.feed(&key("bc4_flags", cut), &got, 1);
+            s.feed(&key(cut), &got, 1);
         }
         differs += (search(&v, RADIUS, Some(200)) != search(&v, RADIUS, Some(128))) as u32;
     }
     assert!(differs > 0, "the cutoff never changed a block");
-    let want: Vec<Expect> = CUTS
-        .iter()
-        .flat_map(|&cut| ["bc3_alpha", "bc4_flags"].map(|e| expect(key(e, cut), 4096, 8)))
-        .collect();
+    let want = CUTS.map(|cut| expect(key(cut), 4096, 8));
     s.finish(&want);
 }
