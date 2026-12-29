@@ -12,6 +12,7 @@ use crate::model::bottom::{check_listed, counts_for, no_files_yet, scope_key, At
 use crate::model::bulk::{MenuAction, MenuEntry};
 use crate::model::helpers::{docked, fill_text, Docked};
 use crate::model::items::{helper_tag_text, helper_target_files, ItemKind, TextureItem};
+use crate::model::known_paths::PLUGINS_UNREAD;
 use crate::model::labels::{set_slot_label, subtype_name, type_info, AUTO_SHADER_FIRST, LEGEND};
 use crate::model::pbr_export::export_blocks;
 use crate::model::picker::{PickerPurpose, PickerSpec};
@@ -23,7 +24,7 @@ use crate::model::sets::{
     SlotLink, SlotShown, Tails, EDIT_MATCH_OFF,
 };
 use crate::model::sets_filter::{with_part, Part};
-use crate::model::target_mod::MeshPath;
+use crate::model::target_mod::{MeshPath, RECORDS_NOT_IN_SCAN};
 use crate::model::txst_map::TargetPick;
 use crate::model::{AppModel, Selection, SetTarget};
 use crate::sets_doc::TxstMap;
@@ -4916,7 +4917,14 @@ fn map_target_modal(ctx: &egui::Context, model: &mut AppModel, st: &mut DropStat
     let no_records = model
         .target()
         .filter(|_| !rows.iter().any(|r| matches!(r, TargetPick::Record(_))))
-        .map(|t| t.no_records_text());
+        .map(|t| t.no_records_text())
+        .map(|why| {
+            if model.known.plugins_unread && why == RECORDS_NOT_IN_SCAN {
+                PLUGINS_UNREAD.into()
+            } else {
+                why
+            }
+        });
     let title = if mapped {
         "Change mapping…"
     } else {

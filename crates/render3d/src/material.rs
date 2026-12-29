@@ -557,7 +557,8 @@ pub enum EditKind {
 }
 
 /// Which texture each slot feeds: `(register, canonical path)` per slot (`textures::register_for_slot`), then the
-/// skin card's picks at t71 / t74 (Note GN).
+/// skin card's picks at t71 / t74 (Note GN), and two markers: wetness on (the `_wet` guess) and whether a
+/// `.csskin.json` applies (Note ON).
 fn bindings(m: &MaterialState) -> impl Iterator<Item = (Option<u32>, &str)> {
     let msn = bit(m.slsf1, 12);
     let p = m.skin();
@@ -588,8 +589,9 @@ fn bindings(m: &MaterialState) -> impl Iterator<Item = (Option<u32>, &str)> {
 }
 
 /// Sorts an edit by what it costs. The permutation oracle is `permutation::defines` (03 §1.2): `Permutation`
-/// iff the VS or PS define set differs. Otherwise `Textures` iff a slot's register or canonical path differs
-/// (e.g. a new path, or type 0 ↔ 2 moving slot 2 between t12 and t6), else `Cbuffer`. A change of `hidden` alone
+/// iff the VS or PS define set differs. Otherwise `Textures` iff [`bindings`] differs: a slot's register or canonical
+/// path (e.g. a new path, or type 0 ↔ 2 moving slot 2 between t12 and t6), wetness on or off (with the CS features
+/// off no define changes) or whether a `.csskin.json` applies; else `Cbuffer`. A change of `hidden` alone
 /// is `Cbuffer`. `deferred` (deferred mode, not a built-in): an opaque material compiles DEFERRED, so opaque ↔ blended
 /// is a `Permutation` there.
 pub fn classify(

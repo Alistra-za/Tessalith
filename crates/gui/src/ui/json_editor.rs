@@ -449,7 +449,8 @@ fn known(
     which: &str,
     make: impl FnOnce() -> Vec<String>,
 ) -> Arc<Vec<String>> {
-    let key = (Arc::as_ptr(&model.known) as usize, model.items_rev());
+    // `set_known` moves `evidence_rev`: a revision, not the Arc's address, which a new list can reuse.
+    let key = (model.evidence_rev as usize, model.items_rev());
     path_picker::cached(ui, which, key, make)
 }
 
@@ -569,9 +570,7 @@ fn match_pill(
                 }),
                 Mode::Contains => known(ui, model, "any", || model.known_textures(None)),
             };
-            if let Some(p) =
-                path_picker::list(ui, ("json-pick", owner.salt(), mode.key()), &list, false)
-            {
+            if let Some(p) = path_picker::list(ui, ("json-pick", owner.salt(), mode.key()), &list) {
                 let (k, v) = picked(owner, mode, &p, derived);
                 acts.push(Act::Edit(owner.clone(), k, v));
                 ui.close();
@@ -603,8 +602,11 @@ fn nif_pill(ui: &mut egui::Ui, model: &AppModel, owner: &Owner, value: &str, act
         }
         path_picker::menu(ui, "▾", |ui| {
             // The list's search reads `\` as `/`, so the rows keep `/`; the pick is stored with `\`.
-            let dirs = model.known_mesh_dirs();
-            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), dirs, false) {
+            let key = (model.evidence_rev as usize, 0);
+            let dirs = path_picker::cached(ui, "json-mesh-dirs", key, || {
+                model.known_mesh_dirs().to_vec()
+            });
+            if let Some(p) = path_picker::list(ui, ("json-nif-pick", owner.salt()), &dirs) {
                 acts.push(Act::Edit(
                     owner.clone(),
                     "nif_filter".into(),

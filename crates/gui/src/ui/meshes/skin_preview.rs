@@ -16,8 +16,6 @@ pub enum SkinAct {
     Wet(f32),
 }
 
-/// Mod list textures listed at most per filter.
-const MOD_LIMIT: usize = 200;
 /// How long the project folder's DDS list is reused before it is read again.
 const PROJECT_TTL_SECS: f64 = 10.0;
 
@@ -169,7 +167,8 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, salt: (u32, SkinMap)) -> Option<Sk
         ui,
         "skin-card-mods",
         (m.scan_rev() as usize, hash(&q)),
-        || m.texture_paths(&q, MOD_LIMIT),
+        // One past the limit says the list was cut.
+        || m.texture_paths(&q, path_picker::LIMIT + 1),
     );
     let bucket = (ui.input(|i| i.time) / PROJECT_TTL_SECS) as usize;
     let root = m.nif_export_root.as_deref().map(|p| p.to_string_lossy());
@@ -182,7 +181,10 @@ fn browse(ui: &mut egui::Ui, m: &MeshesModel, salt: (u32, SkinMap)) -> Option<Sk
             if mods.is_empty() {
                 ui.weak("No scanned texture matches.");
             }
-            for p in mods.iter() {
+            if mods.len() > path_picker::LIMIT {
+                ui.weak(path_picker::cut_hint());
+            }
+            for p in mods.iter().take(path_picker::LIMIT) {
                 if ui.selectable_label(false, p.as_str()).clicked() {
                     picked = Some(SkinPick::Mod(p.clone()));
                 }
@@ -262,7 +264,7 @@ fn project_section(
                 rows: filter_indices(
                     &project[..project.len().min(PROJECT_LIMIT)],
                     q,
-                    path_picker::LIMIT,
+                    path_picker::LIMIT + 1,
                 ),
             });
             ui.data_mut(|d| d.insert_temp(hid, h.clone()));
@@ -277,8 +279,11 @@ fn project_section(
     } else if let Some(hint) = cut {
         ui.weak(hint);
     }
+    if hits.len() > path_picker::LIMIT {
+        ui.weak(path_picker::cut_hint());
+    }
     let mut picked = None;
-    for &i in hits {
+    for &i in hits.iter().take(path_picker::LIMIT) {
         if ui.selectable_label(false, project[i].as_str()).clicked() {
             picked = Some(project[i].clone());
         }

@@ -1907,7 +1907,10 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         {
             out.push(Problem {
                 fix: Some(Fix::TagAsGrass(i.key.clone())),
-                detail: Some(TAG_AS_GRASS_HOVER.into()),
+                detail: Some(match m.records_unknown() {
+                    false => TAG_AS_GRASS_HOVER.into(),
+                    true => TAG_AS_GRASS_HOVER_UNREAD.into(),
+                }),
                 ..row(
                     Level::Info,
                     at(),
@@ -2015,8 +2018,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             }
         }
         if v.cs_block(Kind::Txst).is_some()
-            // A scan that fails late empties the record winners (`Store::unload_plugins`).
-            && !m.scan_store_unsettled
+            && !m.records_unknown()
             && set_key(v)
                 .and_then(|k| m.scan_facts(&k).ok())
                 .is_some_and(|f| f.txst_edids.is_empty())
@@ -2188,6 +2190,9 @@ pub const REPLACES_TARGET: &str = "Replaces {file} of the target mod in the load
 pub const TAG_AS_GRASS_HOVER: &str = "A 1:2 image whose bottom half is a normal map, as complex grass is. No grass record \
      (GRAS) of a scan names it, so it is converted as a diffuse until it is tagged. Tag as grass writes subtype = \
      \"complex_grass\" for it in sdc.toml.";
+/// [`TAG_AS_GRASS_HOVER`] when the scan did not read the plugins: no grass record was looked at.
+pub const TAG_AS_GRASS_HOVER_UNREAD: &str = "A 1:2 image whose bottom half is a normal map, as complex grass is. It \
+     is converted as a diffuse until it is tagged. Tag as grass writes subtype = \"complex_grass\" for it in sdc.toml.";
 /// The hover of a `Straight alpha` row (Note FC10, BQ15).
 pub const STRAIGHT_ALPHA_HOVER: &str = "OpenEXR stores colour multiplied by alpha, so Tessalith divides it back on \
      load. If this file's colour is not premultiplied (straight alpha), Straight alpha reads it as stored \

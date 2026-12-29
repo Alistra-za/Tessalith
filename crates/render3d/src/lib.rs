@@ -2714,9 +2714,9 @@ impl Renderer {
     }
 
     /// The Meshes view's Advanced Skin card (Note GN): shape `id`'s preview-only RFAOS / wetness picks and wetness,
-    /// applied like a [`Renderer::set_material`] edit (a pick → `Textures`, wetness on/off → `Permutation`, a slider
-    /// move → `Cbuffer`). It lasts until the next load. A non-skin shape ignores it. Picks are resolved through
-    /// `textures`; one it lacks is a missing texture.
+    /// applied like a [`Renderer::set_material`] edit (a pick → `Textures`; wetness on/off → `Permutation`, or
+    /// `Textures` with the CS features off; a slider move → `Cbuffer`). It lasts until the next load. A non-skin shape
+    /// ignores it. Picks are resolved through `textures`; one it lacks is a missing texture.
     pub fn set_skin_preview(
         &mut self,
         id: ShapeId,
