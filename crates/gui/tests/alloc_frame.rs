@@ -151,9 +151,9 @@ const CATEGORY_ROWS_CALLS: u64 = 672;
 /// The demo's BC7 colour map the panel frame selects.
 const PANEL_KEY: &str = "architecture/stone/stonewall.png";
 
-// Measured 2026-11-25 (bc7e Task 8, BC7-C42), 5 runs of the binary, 5 frames each: 6786 calls in all 25 frames with
-// the texture panel open. 6786 * 1.10 = 7465, rounded up to two significant figures.
-const PANEL_FRAME_CALLS: u64 = 7_500;
+// Measured 2026-12-29: 6,127 calls in all 25 frames with the inspector open. Keep the margin smaller than
+// one rebuild of its rows (331 calls).
+const PANEL_FRAME_CALLS: u64 = 6_400;
 
 // The calls an open About Tessalith… dialog adds to a settled frame (its modal, ten labels and two links: egui's own
 // widget text; the dialog's own code allocates nothing, its one-button footer included). The count is exact and the same
@@ -1693,6 +1693,7 @@ fn a_settled_frame_stays_within_its_allocation_budget() {
         assert!(m.save_pending());
     }
     app_harness::quiet(&mut h);
+    h.get_by_label("Show only what differs from sdc-base");
     let guard = h
         .query_all_by_role_and_label(Role::CheckBox, "Channel guard A")
         .count();
