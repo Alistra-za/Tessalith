@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: When a hair normal changes case and stops carrying flow, export warns once if a JSON without a record still says `normal_flow` is true.
 - Fixed: After a case change, exporting one hair set clears its old packed flag even when another folder has a hard link to its normal.
 - Fixed: Review and export spend less time checking packed hair normals in a large export folder.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.

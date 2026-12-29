@@ -345,18 +345,38 @@ pub(super) fn prepare_export(m: &AppModel) -> Option<PendingHair> {
     // Without a row to look at (vanilla), a packed normal of an earlier export still counts.
     let root = m.output_root();
     let manifest_root = m.planned_root(&root)?;
-    let before: Vec<PathBuf> = Manifest::at(&manifest_root)
-        .read()
-        .unwrap_or_default()
-        .values()
-        .filter(|e| e.subtype() == Some(Subtype::HairNormalFlow))
-        .map(|e| {
-            manifest_root
-                .join(&e.output)
-                .components()
-                .collect::<PathBuf>()
+    let Ok(entries) = Manifest::at(&manifest_root).read() else {
+        return p;
+    };
+    let packed = |e: &ManifestEntry| e.subtype() == Some(Subtype::HairNormalFlow);
+    if !entries.values().any(packed) {
+        return p;
+    }
+    // The run records its output spelling. An exact ordinary record there must beat a stale packed alias (SX2).
+    let mut previous = Alike::default();
+    for e in entries.values() {
+        let normal: PathBuf = manifest_root.join(&e.output).components().collect();
+        if below(&root, &normal)
+            && normal
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+        {
+            previous.push(&normal.with_extension("json"), packed(e));
+        }
+    }
+    let all = !m.leaves_sets_out();
+    let mut seen = HashSet::new();
+    let before: Vec<_> = m
+        .items
+        .iter()
+        .filter_map(|i| {
+            let j = i.job.as_ref()?;
+            if !(is_normal(j) && (all || m.item_in_run(i)) && below(&root, &j.output)) {
+                return None;
+            }
+            let json = j.output.with_extension("json");
+            (previous.get(&json) == Some(&true) && seen.insert(json)).then(|| j.output.clone())
         })
-        .filter(|n| below(&root, n))
         .collect();
     if p.is_none() && !before.is_empty() {
         p = m.sets_doc.as_ref().map(|_| PendingHair {
@@ -886,8 +906,7 @@ impl super::json_finish::Guarded for PendingHair {
             let file = guarded_write(&r.json, &text, kind, set, approved, &mut out, fin);
             fin.add(file, done);
         }
-        // After the writes: a JSON just written has its record. Told once, since the next export finds no packed normal
-        // in the manifest.
+        // A JSON just written has its record. On the next run the ordinary spelling wins over any old packed alias.
         for normal in &self.packed_before {
             let json = normal.with_extension("json");
             let ordinary = matches!(

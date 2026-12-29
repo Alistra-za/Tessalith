@@ -2117,3 +2117,30 @@ fn a_linked_normal_uses_the_writer_in_the_recorded_folder() {
         assert_eq!(listed[0].path, json.with_file_name("X_n.json"));
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn a_case_change_warns_once_about_an_unrecorded_packed_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let wigs = root.join("wigs");
+    textures(&wigs, "x", true);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+    export(&mut m);
+    let mut m = moved(m, d.path());
+    let n = "textures/wigs/X_n.dds";
+    let text = r#"{"normal_flow":true,"mine":42}"#;
+    std::fs::write(out(&m, n).with_extension("json"), text).unwrap();
+    remove_x(&mut m, &wigs, &["x_flow.png"]);
+    upper_case(&mut m);
+    export(&mut m);
+    if !m.export.not_written.is_empty() {
+        overwrite_all(&mut m);
+    }
+    check(&m, n, false, Some(text));
+    assert_eq!(notes(&m).matches(STALE).count(), 1, "{}", notes(&m));
+    export(&mut m);
+    check(&m, n, false, Some(text));
+    assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+    assert!(m.export.files.is_empty(), "{:?}", m.export.files);
+}
