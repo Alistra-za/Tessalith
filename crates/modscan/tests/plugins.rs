@@ -687,6 +687,15 @@ fn cancel_during_the_plugin_pass_is_a_noted_ok() {
         Source::Mo2(Instance::load(d.path(), None).unwrap()),
     );
     assert!(!store.plugins_unread().unwrap(), "the pass finished");
+    // A scan stopped before it enables its origins again: the old winners stand, but no query finds an origin.
+    assert!(matches!(
+        run(&src, &mut store, &cancel, &|_| {}, &|| vec![]),
+        Err(modscan::ScanError::Cancelled)
+    ));
+    assert!(
+        store.plugins_unread().unwrap(),
+        "stopped early after a good scan"
+    );
     full_run(&mut store, Source::Folder(d.path().join("mods")));
     assert!(
         !store.plugins_unread().unwrap(),
