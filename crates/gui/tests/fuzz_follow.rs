@@ -392,7 +392,6 @@ fn a_borrowers_fuzz_default_says_why_the_shared_map_is_not_read() {
     );
     assert_eq!(job_out(&m, FUZZ), "rock01_f.dds", "the lender converts it");
     assert_eq!(code_text::row_class(Code::PackDefaulted), RowClass::Note);
-    let why = "the shared rock01_fuzz.png is converted by its own set m/rock01 (pbr shader). This set needs a separate fuzz map";
     let rows = problems(&m);
     let row = rows
         .iter()
@@ -401,7 +400,8 @@ fn a_borrowers_fuzz_default_says_why_the_shared_map_is_not_read() {
     assert!(row.is_note(), "{row:?}");
     assert_eq!(
         row.text,
-        format!("aaa01_rfaos.dds G: {why}, so the default 0 (no fuzz) is used.")
+        "aaa01_rfaos.dds G: the shared rock01_fuzz.png is converted by its own set m/rock01 (pbr shader) \
+         and is not read here, so the default 0 (no fuzz) is used. Add a separate fuzz map to this set."
     );
 }
 
@@ -2650,6 +2650,38 @@ fn a_mirror_borrowers_fuzz_slot_is_not_shown_filled() {
             Some(SlotFill::Borrowed { .. } | SlotFill::Own { .. })
         ),
         "{borrower:?}"
+    );
+}
+
+#[test]
+fn a_borrowed_fuzz_slot_answers_the_packed_share_note() {
+    use sdc_gui::model::sets::{views, SlotFill, SlotKind};
+    let d = tempfile::tempdir().unwrap();
+    let project = "[[sets]]\nid = 'm/rock01'\nshader = 'advanced_skin'\n\n\
+                   [[sets]]\nid = 'm/aaa01'\nshare = ['m/rock01_fuzz.png']\nborrow.slot7 = 'm/moss'\n";
+    let m = open_with_hook(
+        d.path(),
+        &[
+            "rock01_roughness.png",
+            "rock01_fuzz.png",
+            "aaa01.png",
+            "aaa01_roughness.png",
+            "moss.png",
+            "moss_roughness.png",
+            "moss_f.png",
+        ],
+        "",
+        AcceptSuggestions::None,
+        |_| std::fs::write(d.path().join("sdc-project.toml"), project).unwrap(),
+    );
+    let sets = views(&m);
+    let borrower = sets.iter().find(|v| v.id == "m/aaa01").unwrap();
+    assert!(matches!(borrower.slots.get(&SlotKind::Fuzz),
+        Some(SlotFill::Borrowed { item, .. }) if item == "m/moss_f.png"));
+    let rows = problems(&m);
+    assert!(
+        !rows.iter().any(|r| r.code == Some(Code::PackUnusedInput)),
+        "{rows:?}"
     );
 }
 

@@ -5584,15 +5584,23 @@ impl Engine {
                         target,
                     );
                     warnings.extend(crate::shader::check_maps(p, target, &maps));
+                    let reads_fuzz = || {
+                        let spec = p.shader.spec_for(target);
+                        spec.required
+                            .iter()
+                            .chain(spec.optional)
+                            .any(|role| role.matches(Some("f"), Some(Subtype::PbrFuzz)))
+                    };
                     if !set.shares.is_empty()
                         && target == Target::Cs
-                        && p.shader.is_pbr_family()
                         && pack::plan::has_fuzz_map(set)
                         && !read.suffixes.contains("f")
+                        && reads_fuzz()
                     {
                         warnings.extend(set.shares.iter().filter_map(|&i| {
                             let f = &files[i];
-                            if !crate::group::is_fuzz_map_image(f)
+                            if hand[i].is_some()
+                                || !crate::group::is_fuzz_map_image(f)
                                 || pack::plan::fuzz_reading(&ctx, set, f)
                                     != pack::plan::FuzzReading::Pbr
                             {

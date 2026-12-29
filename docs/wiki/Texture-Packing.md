@@ -127,7 +127,7 @@ A `_fuzz` or `_sheen` map that no set reads is not converted. [Problems](GUI-Pro
 | `<f file> (<type>) is written at the set's _f path` | Check the file's type, preset rules included, or rename it: a height map called `iron_f.png` writes `iron_f.dds`. A PBR fuzz texture or a kept `_f.dds` in the set is named first. <!-- D:JQ53 --> |
 | `the <shader> shader of set <id> reads no fuzz map, and set <id> (<shader> shader) would read it as its fuzz texture, which only the file's own set can convert` | The map is shared between sets. Pick **Advanced Skin** or a PBR shader for the set that holds the file. <!-- D:JQ51 --> |
 
-If a PBR set converts a shared fuzz map, an Advanced Skin set that borrows it gets the default G in `_rfaos` unless it has another mask. If the lending set packs the map, a PBR borrower without its own fuzz texture gets no `<base>_f.dds`. In either case, check the borrowing set's note for the map and the lending set. Give the borrower a separate fuzz map. <!-- D:JQ51,TF1 -->
+If a PBR set converts a shared fuzz map, an Advanced Skin set that borrows it gets the default G in `_rfaos` unless it has another mask. If the lending set packs the map, the borrower gets no separate `<base>_f.dds` from it. Check the borrower's note before adding a separate map. It names the lender and the shared file. A filled Fuzz slot needs no extra map. <!-- D:JQ51,TF1 -->
 
 ### Alpha targets and sizes
 

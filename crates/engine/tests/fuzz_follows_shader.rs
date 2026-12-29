@@ -838,11 +838,11 @@ fn a_shared_fuzz_map_its_own_set_converts_is_no_borrowers_mask_known_limit() {
         .iter()
         .find(|w| w.code == Code::PackDefaulted && w.message.contains(" G: "))
         .expect("the G PACK-DEFAULTED");
-    let why = "the shared rock_fuzz.png is converted by its own set textures/a/rock (pbr shader). \
-               This set needs a separate fuzz map";
+    let why = "the shared rock_fuzz.png is converted by its own set textures/a/rock (pbr shader) \
+               and is not read here";
     assert_eq!(
         w.message,
-        format!("stone_rfaos.dds G: no fuzz source; neutral default 0; {why}")
+        format!("stone_rfaos.dds G: {why}, so the default 0 (no fuzz) is used. Add a separate fuzz map to this set.")
     );
     assert_eq!(w.data["why"], why);
 }
@@ -931,6 +931,157 @@ fn a_shared_fuzz_map_needs_no_missing_file_note_when_the_set_has_its_own() {
             "{warnings:?}"
         );
     }
+}
+
+#[test]
+fn a_packed_share_needs_no_fuzz_note_on_grass() {
+    check_no_fuzz_note(Shader::PbrGrass, None);
+}
+
+#[test]
+fn a_packed_share_needs_no_fuzz_note_on_landscape() {
+    check_no_fuzz_note(Shader::PbrLandscape, None);
+}
+
+#[test]
+fn a_packed_share_needs_no_note_with_a_differently_named_fuzz_texture() {
+    check_no_fuzz_note(Shader::Pbr, Some("stone_s"));
+}
+
+#[test]
+fn a_packed_share_needs_no_note_with_a_raw_map_typed_as_fuzz() {
+    check_no_fuzz_note(Shader::Pbr, Some("stone_ao"));
+}
+
+fn check_no_fuzz_note(shader: Shader, own: Option<&str>) {
+    let d = shared_fixture(&own.map_or_else(String::new, |stem| {
+        format!("[files.'textures/b/{stem}.png']\nsubtype = 'pbr_fuzz'\n")
+    }));
+    if let Some(stem) = own {
+        put(d.path(), &format!("textures/b/{stem}.png"));
+    }
+    let mut r = shared_request(&d);
+    r.set_shaders
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+    r.set_shaders.insert("textures/b/stone".into(), shader);
+    let (p, warnings) = warnings_for(r, "stone.png");
+    assert_eq!(p.shaders[&job(&p, "stone.png").set_key].shader, shader);
+    assert!(matches!(g(packed(&p, "rock_rfaos.dds").unwrap()),
+        ChannelSource::Source { path, .. } if path.ends_with("rock_fuzz.png")));
+    if let Some(stem) = own {
+        let fuzz = job(&p, &format!("{stem}.png"));
+        assert_eq!(fuzz.profile.subtype, Subtype::PbrFuzz);
+        assert_eq!(out_name(fuzz), format!("{stem}.dds"));
+    }
+    assert!(
+        !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_packed_share_with_a_hand_ao_role_is_not_missing_fuzz() {
+    let d = fixture(
+        &[
+            "textures/z/rock.png",
+            "textures/z/rock_roughness.png",
+            "textures/z/rock_fuzz.png",
+            "textures/a/stone.png",
+            "textures/a/stone_roughness.png",
+            "textures/a/stone_ao.png",
+        ],
+        // Both roles must be assigned or the shared map beats the local AO (Note DY).
+        "[files.'textures/z/rock_fuzz.png']\nhelper.role = 'ao'\n\
+         [files.'textures/a/stone_ao.png']\nhelper.role = 'ao'\n",
+    );
+    let mut r = request(&d);
+    r.set_edits.push(engine::sets::SetEdit::Share {
+        file: "textures/z/rock_fuzz.png".into(),
+        to: "textures/a/stone".into(),
+    });
+    let (p, warnings) = warnings_for(r, "stone.png");
+    for (out, source) in [
+        ("rock_rmaos.dds", "rock_fuzz.png"),
+        ("stone_rmaos.dds", "stone_ao.png"),
+    ] {
+        let pack = packed(&p, out).unwrap().pack.as_ref().unwrap();
+        assert!(
+            matches!(&pack.channels[2], ChannelSource::Source { path, .. } if path.ends_with(source)),
+            "{out}: {:?}, {warnings:?}",
+            pack.channels[2]
+        );
+    }
+    assert!(
+        !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_packed_share_read_by_an_alpha_fill_is_used() {
+    let d = shared_fixture(
+        "[files.'textures/a/rock_fuzz.png']\nhelper.fills = ['rfaos.g', 'diffuse.a']\n",
+    );
+    let mut r = shared_request(&d);
+    r.set_shaders
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+    let (p, warnings) = warnings_for(r, "stone.png");
+    assert!(matches!(g(packed(&p, "rock_rfaos.dds").unwrap()),
+        ChannelSource::Source { path, .. } if path.ends_with("rock_fuzz.png")));
+    let fill = job(&p, "stone.png").fill.as_ref().unwrap();
+    assert!(fill.source.path.ends_with("rock_fuzz.png"));
+    assert!(
+        !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_packed_share_waits_for_the_lenders_recipe() {
+    let d = shared_fixture("");
+    let roughness = "textures/a/rock_roughness.png";
+    ImageBuffer::from_fn(64, 32, |x, _| Luma([(x * 3) as u8]))
+        .save(d.path().join("in").join(roughness))
+        .unwrap();
+    let mut r = shared_request(&d);
+    r.set_shaders
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+    let (p, warnings) = warnings_for(r.clone(), "stone.png");
+    assert!(p.jobs.iter().any(|j| matches!(&j.status,
+        JobStatus::Error { codes } if codes.contains(&Code::PackSizeMismatch))));
+    assert!(
+        !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+        "{warnings:?}"
+    );
+    put(d.path(), roughness);
+    let (_, warnings) = warnings_for(r, "stone.png");
+    assert!(warnings.iter().any(|w| w.code == Code::PackUnusedInput));
+}
+
+#[test]
+fn a_packed_share_respects_a_raw_map_typed_as_fuzz() {
+    let d = shared_fixture(
+        "[[rules]]\nmatch.glob = 'textures/b/stone_metallic.png'\nsubtype = 'pbr_fuzz'\n",
+    );
+    put(d.path(), "textures/b/stone_metallic.png");
+    let mut r = shared_request(&d);
+    r.set_shaders
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+    let (p, warnings) = warnings_for(r, "stone.png");
+    let fuzz = job(&p, "stone_metallic.png");
+    assert_eq!(fuzz.set_key, job(&p, "stone.png").set_key);
+    assert!(matches!(
+        fuzz.provenance.get("subtype"),
+        Some(Provenance::Rule(_))
+    ));
+    assert_eq!(p.shaders[&fuzz.set_key].shader, Shader::Pbr);
+    assert_eq!(fuzz.profile.subtype, Subtype::PbrFuzz);
+    assert_eq!(fuzz.status, JobStatus::Ready);
+    assert_eq!(out_name(fuzz), "stone_metallic.dds");
+    assert!(
+        !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+        "{warnings:?}"
+    );
 }
 
 #[test]

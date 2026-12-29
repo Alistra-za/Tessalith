@@ -1220,14 +1220,21 @@ pub(crate) fn packed_fuzz_share(
     file: &InputFile,
     output_root: &Path,
 ) -> Option<Warning> {
-    let packs = |key| {
-        jobs.in_set(key).any(|j| {
-            j.pack
-                .as_ref()
-                .is_some_and(|pack| pack.sources.iter().any(|s| s.path == file.path))
-        })
+    let packs = |j: &ResolvedJob| {
+        j.pack
+            .as_ref()
+            .is_some_and(|pack| pack.sources.iter().any(|s| s.path == file.path))
     };
-    if !packs(lender) || packs(&set.key) {
+    // A typed raw map can fill the slot under another name even when map_members skips its suffix.
+    if !jobs.in_set(lender).any(packs)
+        || jobs.in_set(&set.key).any(|j| {
+            j.profile.subtype == Subtype::PbrFuzz
+                || packs(j)
+                || j.fill
+                    .as_ref()
+                    .is_some_and(|fill| fill.source.path == file.path)
+        })
+    {
         return None;
     }
     let base = name(Path::new(&set.key));
@@ -1238,7 +1245,7 @@ pub(crate) fn packed_fuzz_share(
             "{lender} packs {}. This set gets no {base}_f.dds. Add a separate fuzz map to this set.",
             name(&file.path)
         ),
-    ))
+    ).with_data(json!({"missing_slot": "fuzz"})))
 }
 
 /// A recipe as [`plan_packing`] works it out, once.
@@ -1440,7 +1447,7 @@ pub fn plan_packing(
                         lent.insert(
                             set.key.clone(),
                             format!(
-                                "the shared {} is converted by its own set {}{shader}. This set needs a separate fuzz map",
+                                "the shared {} is converted by its own set {}{shader} and is not read here",
                                 name(&f.path),
                                 crate::sets::set_id(output_root, &lender.key)
                             ),
@@ -2057,21 +2064,25 @@ pub fn finish_recipe(
     let out = name(&c.virtual_input.output);
     for &(i, slot) in &c.defaulted {
         if let ChannelSource::Default { value } = &c.job.channels[i] {
-            let mut message = format!(
-                "{out} {}: no {} source; neutral default {value}",
-                CHANNELS[i],
-                slot.id()
-            );
             let mut data = json!({
                 "output": slash(&c.virtual_input.output),
                 "channel": CHANNELS[i],
                 "slot": slot,
                 "value": value,
             });
-            if let (Slot::Fuzz, Some(why)) = (slot, &c.fuzz_why) {
-                message = format!("{message}; {why}");
+            let message = if let (Slot::Fuzz, Some(why)) = (slot, &c.fuzz_why) {
                 data["why"] = json!(why);
-            }
+                format!(
+                    "{out} {}: {why}, so the default {value} (no fuzz) is used. Add a separate fuzz map to this set.",
+                    CHANNELS[i]
+                )
+            } else {
+                format!(
+                    "{out} {}: no {} source; neutral default {value}",
+                    CHANNELS[i],
+                    slot.id()
+                )
+            };
             job.warnings
                 .push(Warning::new(Code::PackDefaulted, message).with_data(data));
         }
