@@ -343,6 +343,24 @@ fn a_nif_mark_button_says_it_covers_every_shape() {
     }
 }
 
+/// NB-10 review 2 S2: a blocking row has no mark, so its hover speaks of none.
+#[test]
+fn a_blocking_nif_row_speaks_of_no_mark() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let mut p = nif(
+        NifLevel::Blocks,
+        "meshes/a.nif",
+        "slot 5 is empty",
+        NifTab::Shader,
+    );
+    p.several = true;
+    m.set_nif_problems(Arc::new(vec![p]));
+    let rows = problems(&m);
+    let row = rows.iter().find(|p| matches!(p.at, At::Nif(_))).unwrap();
+    assert_eq!(row.detail, None);
+}
+
 /// An Info row (here a NIF one) never takes "ready" away: the flagged counts do not move.
 #[test]
 fn info_rows_never_count_against_ready() {

@@ -1290,7 +1290,8 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 if let Some(shape) = &n.shape {
                     p.text = format!("{shape}: {}", p.text);
                 }
-                p.detail = n.several.then(|| ONE_MARK_EVERY_SHAPE.into());
+                let covers = n.several && markable(level, None);
+                p.detail = covers.then(|| ONE_MARK_EVERY_SHAPE.into());
                 p
             })
     };
