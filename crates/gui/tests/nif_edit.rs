@@ -24566,6 +24566,39 @@ fn conflicts_on_two_shapes_of_one_name_are_told_apart() {
     assert_eq!(told, shapes.map(number));
 }
 
+/// NB-10 review 2 S1: the edit no longer resolves, but one shape has its name, so its row still selects that one;
+/// with two of the name it selects none.
+#[test]
+fn a_row_of_a_missing_edit_selects_the_one_shape_of_its_name() {
+    for (names, found) in [(("A", "B"), true), (("A", "A"), false)] {
+        let (mut m, [a, b]) = two_warned_shapes(names.0, names.1);
+        m.edit_push(
+            vec![Op::SetField {
+                at: Anchor {
+                    block: 99,
+                    kind: "NiAlphaProperty".into(),
+                    shape: Some("A".into()),
+                    role: Role::Alpha,
+                },
+                field: Field::AlphaThreshold,
+                value: Value::U8(1),
+                base: Value::U8(2),
+            }],
+            None,
+        );
+        let rows = rows_starting(&m, "A: Alpha");
+        assert_eq!(rows.len(), 1, "{:?}", m.nif_problems());
+        m.select_edit(Selection::Shape(b));
+        m.show_nif_tab("meshes/x.nif", rows[0].tab, None, rows[0].target.as_ref());
+        let want = if found { a } else { b };
+        assert_eq!(
+            m.edit.as_ref().unwrap().selection,
+            Selection::Shape(want),
+            "{names:?}"
+        );
+    }
+}
+
 // ---- bug-56: a NIF another program made during the run is listed under Not written ----
 
 /// Review's Export pressed with no file at the NIF's export path, `b"theirs"` made there while the textures run, and

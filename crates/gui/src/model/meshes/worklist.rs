@@ -120,9 +120,16 @@ fn shape_of(e: &NifEdit, t: &Target) -> Option<String> {
     })
 }
 
-/// What an op's row is about; None for an anchor the source no longer resolves, whose block number is the old file's.
+/// What an op's row is about. An anchor the source no longer resolves holds the old file's block number: then the one
+/// shape of its name, or none.
 fn op_target(e: &NifEdit, at: &Anchor) -> Option<Target> {
-    let (block, _) = nif::edit::resolve(&e.model, at).ok()?;
+    let Ok((block, _)) = nif::edit::resolve(&e.model, at) else {
+        let name = at.shape.as_deref()?;
+        let shapes = e.model.shapes.iter();
+        let mut of_name = shapes.filter(|s| s.name.as_deref() == Some(name));
+        let block = of_name.next()?.block;
+        return of_name.next().is_none().then_some(Target::Block { block });
+    };
     let t = match at.role {
         Role::Extra { .. } => Target::Extra { block },
         _ => Target::Block { block },
