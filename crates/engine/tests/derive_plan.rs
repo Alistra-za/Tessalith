@@ -2824,3 +2824,63 @@ fn float_albedo_matches_png_and_only_its_legacy_recipe_is_stale() {
     );
     assert_eq!(rewrites, [(1, true); 2]);
 }
+
+#[test]
+fn also_clash_plain_height_wins_over_a_kept_landscape_height() {
+    use engine::sets::OutputKey;
+    for plain in ["brick", "wall"] {
+        let (_d, inputs, loc) = also_support::project(|root| {
+            landscape(root, "stone", true);
+            let dir = root.join("textures/landscape");
+            png(
+                &dir.join(format!("{plain}_p.png")),
+                16,
+                16,
+                [171, 171, 171, 255],
+            );
+        });
+        let mut req = request(&inputs, &loc, Target::Cs);
+        let mut spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+        req.set_shaders
+            .insert("textures/landscape/stone".into(), Shader::PbrLandscape);
+        req.set_shaders
+            .insert(format!("textures/landscape/{plain}"), Shader::Landscape);
+        let key = OutputKey::File("textures/landscape/stone_p.png".into());
+        let output = format!("textures/landscape/{plain}_p.dds");
+        req.output_paths.insert(
+            key.clone(),
+            format!("textures/pbr/landscape/{plain}_p.dds").into(),
+        );
+        spec.pbr_only.insert(key, Some(output.clone().into()));
+        let (result, events) = also_support::also(req.clone(), &spec);
+        assert!(result.unwrap().error.is_none());
+        let pbr = std::fs::read(loc.join("Mod PBR").join(&output)).unwrap();
+        let vanilla = loc.join("Mod Vanilla").join(&output);
+        let skipped = events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::FileSkipped { code, reason, .. }
+                    if e.job.as_deref()?.starts_with("Mod Vanilla/") =>
+                {
+                    Some((e.path.as_deref()?, *code, reason))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(vanilla.exists(), "{skipped:?}");
+        assert!(std::fs::read(&vanilla).unwrap() == pbr);
+        assert!(
+            skipped
+                .iter()
+                .any(|(p, code, why)| p.ends_with("stone_p.png")
+                    && *code == Some(Code::DerivePathConflict)
+                    && why.contains(&output)),
+            "{skipped:?}"
+        );
+        std::fs::write(&vanilla, b"a file from another tool").unwrap();
+        req.on_existing = OnExisting::Overwrite;
+        let (result, _) = also_support::also(req, &spec);
+        assert!(result.unwrap().error.is_none());
+        assert_eq!(std::fs::read(vanilla).unwrap(), b"a file from another tool");
+    }
+}

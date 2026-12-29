@@ -5199,4 +5199,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 - **VH5 CLI hints.** A known group in a file override ends the search for shorter field names. Subtype overrides offer only fields that scope can set.
 
-- **VH6 Also paths (VA3).** Only duplicate groups containing a file whose mapping changes in the Also phase use the special path conflict rule. Other groups keep their duplicate reports.
+- **VH6 Also paths (VA3).** Only duplicate groups containing a file whose mapping changes in the Also phase use the special path conflict rule. Other groups keep their duplicate reports. If exactly one plain input competes with kept landscape maps, only that plain input may create the file. This exception never permits replacement, even on an explicit overwrite. Multiple plain inputs or competing kept maps alone remain duplicates.

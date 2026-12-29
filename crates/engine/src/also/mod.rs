@@ -1249,7 +1249,7 @@ fn do_copies(
         // `overwrite` and the scope make a file present here ours; an unknown or unreadable destination is published
         // no-clobber (FS-C10).
         let scope = scoped(req, &job.output);
-        let spec = claim_spec(
+        let mut spec = claim_spec(
             mine,
             presence,
             None,
@@ -1257,6 +1257,7 @@ fn do_copies(
             scope.approved,
             || observe(&job.output),
         );
+        spec.no_clobber |= plan.create_only.contains(&job.output);
         crate::publish::before_copy_read(&job.output);
         let (bytes, rec) = match read_twin(&c) {
             Ok(twin) => twin,

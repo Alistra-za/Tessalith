@@ -790,6 +790,8 @@ pub struct Plan {
     /// derived diffuse on its albedo's path, a kept landscape `_p`). That job's event ends them, so `run` emits no
     /// `packed_source` for them.
     pub derive_own: BTreeSet<PathBuf>,
+    /// VH6: winning a conflict with a landscape copy allows creation only.
+    pub(crate) create_only: BTreeSet<PathBuf>,
     /// Note DY (review 4 I1): helpers an alpha fill consumed whose target has no job left (failed or cancelled while
     /// planning, or replaced): (helper, the output it filled, set key). `run` ends each with a `packed_source` skip.
     pub fill_ends: Vec<(PathBuf, PathBuf, String)>,
@@ -922,6 +924,7 @@ impl Plan {
             cancelled_to: vec![],
             shaders: BTreeMap::new(),
             derive_own: BTreeSet::new(),
+            create_only: BTreeSet::new(),
             fill_ends: vec![],
             helpers: vec![],
             no_set: BTreeSet::new(),
@@ -2101,7 +2104,7 @@ pub(crate) struct ClaimSpec {
     legacy_stamp: Option<SourceStamp>,
     approved_sha256: Option<String>,
     any: bool,
-    no_clobber: bool,
+    pub(crate) no_clobber: bool,
     pub(crate) first: Option<Observation>,
 }
 
@@ -2122,6 +2125,7 @@ impl ClaimSpec {
 /// record, what was at its path, the ownership classification judged, whether any file present is ours (the mode is
 /// `overwrite`, or the scope is `Foreign`), and the hash the scope approved for it.
 struct ClaimInput<'a> {
+    create_only: bool,
     entry: Option<&'a ManifestEntry>,
     presence: Presence,
     ownership: Option<Ownership>,
@@ -2882,6 +2886,8 @@ pub(crate) struct Prepared {
     pub(crate) hand: Arc<Vec<Option<crate::helper::HelperRole>>>,
     pub(crate) typed: Arc<BTreeSet<usize>>,
     pub(crate) dup_idx: Arc<BTreeSet<usize>>,
+    /// Kept landscape input index to the plain input winning its path.
+    plain_winners: BTreeMap<usize, usize>,
     /// The detail maps in `dup_idx`, a list per set.
     details: Arc<Vec<Vec<usize>>>,
     pub(crate) gen_replaced: Arc<Vec<SkippedFile>>,
@@ -3859,19 +3865,32 @@ impl Engine {
                 && (f.kind != InputKind::Dds || reencodes(&ctx, f))
         };
         let mut dups = crate::group::duplicate_outputs_with(&files, counts);
+        let mut plain_winners = BTreeMap::new();
         let changed = !req.also_paths_changed.is_empty() && !dups.is_empty();
         if let (Some(d), Some(root)) = (
             req.derive.as_ref().filter(|_| changed),
             scope_root.as_deref(),
         ) {
             let moved = crate::sets::changed_files(&files, root, &req.also_paths_changed);
-            let replaced = crate::derive::plan::replaced_members(d);
+            let members = crate::derive::plan::members(d);
+            let kept = crate::derive::plan::kept_members(d);
             dups.retain_mut(|group| {
                 if !group.iter().any(|i| moved.contains(i)) {
                     return true;
                 }
-                group.retain(|&i| !replaced.contains(files[i].path.as_path()));
-                group.len() > 1
+                let plain = |i: usize| !members.contains(files[i].path.as_path());
+                group.retain(|&i| plain(i) || kept.contains(files[i].path.as_path()));
+                if group.len() < 2 {
+                    return false;
+                }
+                // Keep every loser refused even when the plain file fails later. Two plain
+                // files or two kept maps alone have no winner (VH6).
+                let mut writers = group.iter().copied().filter(|&i| plain(i));
+                if let (Some(winner), None) = (writers.next(), writers.next()) {
+                    group.retain(|&i| i != winner);
+                    plain_winners.extend(group.iter().map(|&i| (i, winner)));
+                }
+                true
             });
         }
         // Note GW1: two detail maps of one host write different files for one slot.
@@ -3903,6 +3922,7 @@ impl Engine {
             hand: Arc::new(hand),
             typed: Arc::new(typed),
             dup_idx: Arc::new(dup_idx),
+            plain_winners,
             details: Arc::new(details),
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
@@ -3971,8 +3991,19 @@ impl Engine {
                 path: files[i].path.clone(),
                 output: files[i].output.clone(),
                 set: set_of.get(&i).map(|k| k.to_string()),
-                code: Some(Code::InDuplicate),
-                reason: "two inputs map to one output; exclude one".into(),
+                code: Some(if p.plain_winners.contains_key(&i) {
+                    Code::DerivePathConflict
+                } else {
+                    Code::InDuplicate
+                }),
+                reason: match p.plain_winners.get(&i) {
+                    Some(&winner) => format!(
+                        "{} is reserved for {}",
+                        slash(&files[i].output),
+                        slash(&files[winner].path)
+                    ),
+                    None => "two inputs map to one output; exclude one".into(),
+                },
             })
             .collect();
         skipped.extend(
@@ -5870,6 +5901,11 @@ impl Engine {
             cancelled,
             shaders: picks,
             derive_own,
+            create_only: p
+                .plain_winners
+                .values()
+                .map(|&i| files[i].output.clone())
+                .collect(),
             fill_ends,
             helpers,
             no_set: no_set.clone(),
@@ -6361,6 +6397,7 @@ impl Engine {
                     // Review r2 I2, FS-C14: a present output classification did not read is read once, at the start
                     // of its job on the pool (`run_one`), before its encode.
                     let input = ClaimInput {
+                        create_only: plan.create_only.contains(&job.output),
                         entry: record,
                         presence,
                         ownership,
@@ -6745,7 +6782,7 @@ fn run_one(
         .as_ref()
         .zip(run_call)
         .map(|(r, call)| r.enter_job(call, &key));
-    let spec = claim_spec(
+    let mut spec = claim_spec(
         input.entry,
         input.presence,
         input.ownership.clone(),
@@ -6753,6 +6790,7 @@ fn run_one(
         input.approved,
         || observe(&job.output),
     );
+    spec.no_clobber |= input.create_only;
     let recorded = input.entry.is_some();
     let emit = |kind: EventKind| rep.emit_job(Some(&key), set, path, kind);
     emit(EventKind::FileStarted);

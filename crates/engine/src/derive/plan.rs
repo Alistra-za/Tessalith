@@ -82,15 +82,13 @@ fn kept_of(s: &DeriveSet) -> impl Iterator<Item = &Path> {
         .chain(s.kept_maps.iter().map(PathBuf::as_path))
 }
 
-/// Only surviving jobs can claim a path before TA12. A shared landscape map survives
-/// if any of its sets keeps it, even when another set is skipped.
-pub(crate) fn replaced_members(d: &DeriveRequest) -> BTreeSet<&Path> {
-    let mut replaced = members(d);
-    let kept = d.sets.iter().filter(|s| d.keeps_landscape(s));
-    for path in kept.flat_map(kept_of) {
-        replaced.remove(path);
-    }
-    replaced
+/// A shared landscape map survives if any of its sets keeps it, even when another is skipped.
+pub(crate) fn kept_members(d: &DeriveRequest) -> BTreeSet<&Path> {
+    d.sets
+        .iter()
+        .filter(|s| d.keeps_landscape(s))
+        .flat_map(kept_of)
+        .collect()
 }
 
 /// Every file a set's slots read.
