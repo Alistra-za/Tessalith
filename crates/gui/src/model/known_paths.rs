@@ -107,7 +107,7 @@ pub fn read(db: &Path) -> Result<KnownPaths, String> {
     // Like `supplies`: the picker's list must not blank the other pickers when its query fails (final review K1).
     let records = read_records(&store).unwrap_or_default();
     Ok(KnownPaths {
-        plugins_unread: store.plugins_unread().unwrap_or(false),
+        plugins_unread: store.plugins_unread().map_err(|e| e.to_string())?,
         textures,
         mesh_dirs: dirs.into_iter().collect(),
         supplies,

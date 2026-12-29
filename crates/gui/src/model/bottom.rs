@@ -761,6 +761,7 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         // Note OR1: its row.
         m.scan_running,
         m.records_unknown(),
+        m.full_plan_pending(),
         m.slot_look.rev,
     )
 }
@@ -1938,10 +1939,12 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         {
             out.push(Problem {
                 fix: Some(Fix::TagAsGrass(i.key.clone())),
-                detail: Some(match m.records_unknown() {
-                    false => TAG_AS_GRASS_HOVER.into(),
-                    true => TAG_AS_GRASS_HOVER_UNREAD.into(),
-                }),
+                detail: Some(
+                    match m.records_unknown() || m.known.plugins_unread || m.full_plan_pending() {
+                        false => TAG_AS_GRASS_HOVER.into(),
+                        true => TAG_AS_GRASS_HOVER_UNREAD.into(),
+                    },
+                ),
                 ..row(
                     Level::Info,
                     at(),
@@ -2052,7 +2055,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             && !m.records_unknown()
             && set_key(v)
                 .and_then(|k| m.scan_facts(&k).ok())
-                .is_some_and(|f| f.txst_edids.is_empty())
+                .is_some_and(|f| !f.plugins_unread && f.txst_edids.is_empty())
         {
             out.push(row(Level::Info, at(), NO_TXST_USES.into(), None));
         }

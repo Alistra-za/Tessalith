@@ -505,9 +505,49 @@ fn a_second_window_reads_the_evidence_again_after_another_windows_full_scan() {
     );
     assert_eq!(m.history.undo.len(), undo, "no undo step lost or added");
 
-    // Not at every stamp move: what a running scan commits next is not read.
-    commit("DELETE FROM rec_winner");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while m.known.textures.is_empty() && std::time::Instant::now() < until {
+        m.poll();
+        std::thread::yield_now();
+    }
+    assert!(m.known.textures.contains_key("textures/plants/g.dds"));
+
+    // A later checkpoint changes which model wins without another unread frame.
+    commit("DELETE FROM model_ref");
     m.poll();
     assert!(m.wait_idle(Duration::from_secs(60)));
-    assert!(!m.gras_all_diffuses.is_empty(), "read once");
+    assert!(m.gras_all_diffuses.is_empty(), "the later winner counts");
+    assert_eq!(pick(&m, "plants/g"), Some(Shader::Pbr));
+}
+
+#[test]
+fn a_new_scan_does_not_disprove_grass_while_the_old_plan_is_shown() {
+    let d = tempfile::tempdir().unwrap();
+    grass_png(&d.path().join("textures/plants/g.png"), 32);
+    let mut m = support::opened(d.path());
+    let dir = tempfile::tempdir().unwrap();
+    let db = gras_db(dir.path(), r"textures\plants\g.dds");
+    let store = modscan::store::Store::open(&db).unwrap();
+    let enable = |on: bool| {
+        store
+            .conn()
+            .execute("UPDATE origin SET enabled = ?1", [on])
+            .unwrap();
+        store
+            .conn()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+    };
+    enable(false);
+    m.scan_db = Some(db.clone());
+    m.set_known(sdc_gui::model::known_paths::read(&db).unwrap());
+    m.poll();
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(grass_hover(&m), TAG_AS_GRASS_HOVER_UNREAD);
+    enable(true);
+    m.poll();
+    assert_eq!(grass_hover(&m), TAG_AS_GRASS_HOVER_UNREAD);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(m.gras_all_diffuses.contains("textures/plants/g"));
 }

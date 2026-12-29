@@ -945,7 +945,7 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
 }
 
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
-/// scan_running, records_unknown, slot_look.rev)`.
+/// scan_running, records_unknown, full_plan_pending, slot_look.rev)`.
 type ProblemsKey = (
     u64,
     u64,
@@ -953,6 +953,7 @@ type ProblemsKey = (
     bool,
     u64,
     cs_pbr::Stamp,
+    bool,
     bool,
     bool,
     bool,
@@ -2889,12 +2890,17 @@ impl AppModel {
             !completed
         };
         if completed {
-            self.cs_pbr.read_again();
             self.scans_finished += 1;
+            self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
+            self.cs_pbr.read_again(self.scan_stamp);
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
-        } else if !self.scan_store_unsettled {
+        } else if self.scan_store_unsettled {
+            // The stopped scan's own checkpoint is not proof of a later completed scan.
+            self.cs_pbr
+                .read_again(cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished));
+        } else {
             // A cancelled or paused scan left the database intact: the reads its start dropped are made again. An
             // unsettled store keeps what is known as it is until the next settled scan reads it (NW10).
             if self.known_reread {
@@ -10728,6 +10734,29 @@ mod tests {
             "{:?}",
             m.dialog
         );
+    }
+
+    #[test]
+    fn our_finished_scan_starts_only_one_pair_of_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        let store = modscan::store::Store::open(&db).unwrap();
+        store.conn().execute("INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'a', 'a', 1, 0)", []).unwrap();
+        m.poll();
+        assert!(m.records_unknown());
+        m.scan_started();
+        store
+            .conn()
+            .execute("UPDATE origin SET enabled = 1", [])
+            .unwrap();
+        drop(store);
+        m.scan_finished(true, false);
+        let reads = (m.votes_gen, m.known_gen);
+        m.poll();
+        assert!(!m.records_unknown());
+        assert_eq!((m.votes_gen, m.known_gen), reads);
     }
 
     /// Trace-debug 2026-10-22 #4 (Note CW1): a scan that starts while a mesh-evidence read is in flight must not let

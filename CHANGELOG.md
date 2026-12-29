@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: If another window unloads plugins during a scan, Problems and the CS PBR card no longer mistake an empty match for proof that no texture set uses a texture.
+- Fixed: After a scan in another window, automatic picks and the grass hint follow the new records, even if this window’s scan stopped.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

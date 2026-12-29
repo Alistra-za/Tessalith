@@ -235,7 +235,12 @@ fn a_poll_does_not_keep_the_scan_database_open() {
     let mut f = open(&["a/wall.png"], AUTO);
     scan(&f.db, &[(WALL, &[0])]);
     f.read_scan();
-    // Another window's scan moves the file's time.
+    // An incomplete checkpoint probes the store without starting workers that could also hold it.
+    modscan::store::Store::open(&f.db)
+        .unwrap()
+        .conn()
+        .execute("UPDATE origin SET enabled = 0", [])
+        .unwrap();
     let file = std::fs::File::options().write(true).open(&f.db).unwrap();
     file.set_modified(std::time::UNIX_EPOCH).unwrap();
     drop(file);
