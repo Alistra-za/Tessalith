@@ -4343,8 +4343,18 @@ impl AppModel {
         count
     }
 
+    /// Before a landing, new share lines can still see the previous plan's items (VA2).
+    pub(super) fn shares_landed(&mut self) {
+        if self.toml_unusable() || self.sets_doc.as_ref().is_some_and(SetsDoc::read_only) {
+            return;
+        }
+        let now = self.shares_now();
+        let before = std::mem::replace(&mut self.landed_shares, now);
+        self.note_vanished_shares(before);
+    }
+
     /// Note TE4: the explicit shares that read a file now, for `note_vanished_shares` once a plan has landed.
-    pub(super) fn shares_now(&self) -> Option<ShareSnapshot> {
+    fn shares_now(&self) -> Option<ShareSnapshot> {
         let entries = self.sets_doc.as_ref()?.entries();
         if entries.iter().all(|e| e.borrow.is_empty()) {
             return None;
@@ -4384,7 +4394,7 @@ impl AppModel {
     // shortcut: there is no loss message for a file removed between sessions. Only an external change while
     // closed can miss the comparison. The line stays and its card shows a red ? when visible. Problems lists
     // the missing share only for sets in the run. Persist share evidence if a user misses such a loss.
-    pub(super) fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
+    fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
         let (Some(before), Some(doc)) = (before, &self.sets_doc) else {
             self.uncertain_shares.clear();
             return;

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Reload and Undo report a lost share only for a set that previously shared the file.
 - Fixed: Editing the first set in a long chain of shared textures takes less work, as does rebuilding the set cards.
 - Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
 - Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.

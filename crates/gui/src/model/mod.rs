@@ -2071,6 +2071,8 @@ pub struct AppModel {
     last_inputs: Option<EngineInputs>,
     /// Membership edits applied to the sets on screen. A newer request can still be in flight.
     landed_membership: Vec<engine::sets::SetEdit>,
+    /// Only a successful landing can establish that a share read a file (VA2).
+    landed_shares: Option<sets::ShareSnapshot>,
     /// Last resolved shares whose source could not be read on the latest landing (TE4).
     uncertain_shares: Vec<sets::SharedNow>,
     /// Automatic re-plans in a row because the inputs changed; bounded so a bug can never loop.
@@ -2512,6 +2514,7 @@ impl AppModel {
             hold_cache: Default::default(),
             last_inputs: None,
             landed_membership: Vec::new(),
+            landed_shares: None,
             uncertain_shares: vec![],
             auto_replans: 0,
             type_pending: None,
@@ -2699,6 +2702,7 @@ impl AppModel {
         self.sets_root = None;
         self.also_written = None;
         self.unmatched_keys.clear();
+        self.landed_shares = None;
         self.uncertain_shares.clear();
         self.ignored_keys.clear();
         self.plan_skipped = Default::default();
@@ -3499,9 +3503,11 @@ impl AppModel {
                     self.applied_seq = seq;
                     self.landed_docs = (seq == self.plan_sig.0).then_some(self.plan_docs);
                     self.land_recipes_of(&view.items, &view.recipes);
-                    let shared = self.shares_now();
                     self.apply_partial(view, &scope, &new);
-                    self.note_vanished_shares(shared);
+                    // An older partial can land under a newer document's share lines (VA2).
+                    if self.landed_docs.is_some() {
+                        self.shares_landed();
+                    }
                 }
             }
             _ => {}
@@ -3599,6 +3605,8 @@ impl AppModel {
                 self.clear_profile_readers();
                 self.project = None;
                 self.sets_doc = None;
+                self.landed_shares = None;
+                self.uncertain_shares.clear();
                 self.forget_new_sets();
                 self.last_inputs = None;
                 // The crash edits the open restored (Note FB5): their files stay for the next open of the folder.
@@ -3905,9 +3913,8 @@ impl AppModel {
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
                         }
-                        let shared = self.shares_now();
                         self.apply_plan(view);
-                        self.note_vanished_shares(shared);
+                        self.shares_landed();
                     }
                     Err(f) => self.plan_failed(f),
                 }

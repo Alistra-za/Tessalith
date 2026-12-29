@@ -5137,3 +5137,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note VA — Set shares, Also paths and Review (main team, 2026-12-29)
 
 - **VA1 Share chains.** A splice uses the first set and document entry for a lender just as a full build does. Shared output marks keep item order within each owner so the cards agree after a partial plan.
+- **VA2 Lost shares (TE4).** A full or partial plan records shares only when it succeeds for the current request with readable documents. A new line can see old items during planning, so Reload and Undo compare with the last such record in this open folder.
