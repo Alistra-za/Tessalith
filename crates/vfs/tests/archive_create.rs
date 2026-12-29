@@ -5113,3 +5113,42 @@ fn a_kept_foreign_archive_does_not_name_a_peers_plugin() {
         "{warnings:?}"
     );
 }
+
+/// bug-51: the game loads an archive for an `.esm` or `.esl` of its name too.
+#[test]
+fn a_kept_foreign_archive_names_every_kind_of_plugin_beside_it() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"mesh");
+    for name in [
+        "X - Textures.bsa",
+        "X1.bsa",
+        "X2 - Textures.bsa",
+        "X3.bsa",
+        "X.esm",
+        "X1.esm",
+        "X2.esl",
+        "X3.esp",
+        "X3.esm",
+        "X3.esl",
+    ] {
+        put(&fx, name, b"someone's");
+    }
+    let report = run(&fx.opts()).unwrap();
+    for (archive, plugins) in [
+        ("X - Textures.bsa", &["X.esm"][..]),
+        ("X1.bsa", &["X1.esm"]),
+        ("X2 - Textures.bsa", &["X2.esl"]),
+        ("X3.bsa", &["X3.esp", "X3.esm", "X3.esl"]),
+    ] {
+        let warning = report
+            .pack
+            .warnings
+            .iter()
+            .find(|w| w.starts_with(&format!("{archive} is here")))
+            .unwrap_or_else(|| panic!("{:?}", report.pack.warnings));
+        for plugin in plugins {
+            assert!(warning.contains(plugin), "{plugin}: {warning}");
+        }
+        assert!(!warning.contains("such a plugin"), "{warning}");
+    }
+}

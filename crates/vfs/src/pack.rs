@@ -2283,9 +2283,15 @@ impl<'a> ArchiveCheck<'a> {
         Ok(held)
     }
 
-    /// The `.esp` beside the archive `name` that loads it, when no record lists that plugin.
-    fn unrecorded_plugin_of(&self, name: &str, written: &[String]) -> Option<String> {
-        let mut stem = name.get(..name.len().checked_sub(".bsa".len())?)?;
+    /// The plugins beside the archive `name` that load it and that no record lists.
+    fn unrecorded_plugins_of(&self, name: &str, written: &[String]) -> Vec<String> {
+        let Some(mut stem) = name
+            .len()
+            .checked_sub(".bsa".len())
+            .and_then(|end| name.get(..end))
+        else {
+            return Vec::new();
+        };
         if let Some(cut) = stem.len().checked_sub(" - Textures".len()) {
             if stem
                 .get(cut..)
@@ -2294,15 +2300,19 @@ impl<'a> ArchiveCheck<'a> {
                 stem = &stem[..cut];
             }
         }
-        let plugin = format!("{stem}.esp");
-        let path = self.dirs.dest.join(&plugin);
-        (path.is_file()
-            && !written.iter().any(|p| p.eq_ignore_ascii_case(&plugin))
-            && self
-                .claims
-                .protect_at(&plugin, std::slice::from_ref(&path))
-                .is_none())
-        .then_some(plugin)
+        ["esp", "esm", "esl"]
+            .iter()
+            .map(|e| format!("{stem}.{e}"))
+            .filter(|plugin| {
+                let path = self.dirs.dest.join(plugin);
+                path.is_file()
+                    && !written.iter().any(|p| p.eq_ignore_ascii_case(plugin))
+                    && self
+                        .claims
+                        .protect_at(plugin, std::slice::from_ref(&path))
+                        .is_none()
+            })
+            .collect()
     }
 
     /// `names` and `plugins` are what this run wrote and recorded.
@@ -2337,17 +2347,21 @@ impl<'a> ArchiveCheck<'a> {
                     .protect_at(name, std::slice::from_ref(&path))
                     .is_none()
             {
-                use std::fmt::Write as _;
-                let mut warning = format!(
-                    "{name} is here and is not recorded as Tessalith's; the game still loads it beside an active plugin of its name"
-                );
-                if let Some(plugin) = self.unrecorded_plugin_of(name, plugins) {
-                    let _ = write!(
-                        warning,
-                        "; {plugin} is such a plugin, and is not recorded either"
-                    );
-                }
-                warnings.push(warning);
+                let plugins = self.unrecorded_plugins_of(name, plugins);
+                let loads = match plugins.len() {
+                    0 => "the game still loads it beside an active plugin of its name".to_owned(),
+                    1 => format!(
+                        "{} lies beside it, unrecorded too, and the game loads the archive when that plugin is active",
+                        plugins[0]
+                    ),
+                    _ => format!(
+                        "{} lie beside it, unrecorded too, and the game loads the archive when one of them is active",
+                        plugins.join(", ")
+                    ),
+                };
+                warnings.push(format!(
+                    "{name} is here and is not recorded as Tessalith's; {loads}"
+                ));
             }
         }
     }

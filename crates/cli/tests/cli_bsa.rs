@@ -1480,9 +1480,57 @@ fn overwrite_words_a_plan_when_the_cap_fails_the_run() {
     ];
     let (code, so, err) = run(&args);
     assert_eq!(code, 0, "{so}\n{err}");
+    let old = [dest.join("x.bsa"), dest.join("x1.bsa")];
+    let before = old.each_ref().map(|p| std::fs::read(p).unwrap());
     std::fs::write(input.join("meshes").join("big.nif"), vec![0; 30000]).unwrap();
     let (code, so, err) = run(&[&args[..], &["--overwrite"]].concat());
     assert_eq!(code, 2, "{so}\n{err}");
     assert!(err.contains("planned to replace or remove: "), "{err}");
     assert!(!err.contains("replacing"), "{err}");
+    assert_eq!(old.each_ref().map(|p| std::fs::read(p).unwrap()), before);
+    let displaced = dest.join("_sdc").join("displaced");
+    assert_eq!(std::fs::read_dir(displaced).unwrap().count(), 0);
+}
+
+/// bug-61: a locked archive is an I/O error, exit 3, whether the lock is met at the signature or among the tables.
+#[cfg(windows)]
+#[test]
+fn a_locked_archive_is_exit_3() {
+    use std::os::windows::io::AsRawHandle;
+    let fx = Fx::new();
+    let names: Vec<String> = (0..600).map(|i| format!("{i:04}.nif")).collect();
+    let recs: Vec<Rec> = names
+        .iter()
+        .map(|n| rec(b"meshes", n.as_bytes(), b"x", false))
+        .collect();
+    let a = fx.archive(&recs);
+    let lock = std::fs::File::open(&a).unwrap();
+    for from in [0, 8192] {
+        // SAFETY: the handle is open for both calls, which take no pointer.
+        let locked = unsafe {
+            windows_sys::Win32::Storage::FileSystem::LockFile(
+                lock.as_raw_handle(),
+                from,
+                0,
+                1 << 20,
+                0,
+            )
+        };
+        assert_ne!(locked, 0);
+        let (code, _, err) = run(&["list", &s(&a)]);
+        assert_eq!(code, 3, "locked from {from}: {err}");
+        let (code, _, err) = run(&["extract", &s(&a), "--out", &s(&fx.out())]);
+        assert_eq!(code, 3, "locked from {from}: {err}");
+        // SAFETY: as above.
+        let unlocked = unsafe {
+            windows_sys::Win32::Storage::FileSystem::UnlockFile(
+                lock.as_raw_handle(),
+                from,
+                0,
+                1 << 20,
+                0,
+            )
+        };
+        assert_ne!(unlocked, 0);
+    }
 }
