@@ -2086,16 +2086,7 @@ impl SetsDoc {
         // Undo never changes the exported files. Keep the document's own records
         // even when the sidecar has newer ones (FC11).
         let last = self.project_str(LAST_SHA);
-        let shas = [
-            PGP_SHA,
-            CS_SHA,
-            CM_SHA,
-            COPY_SHA,
-            XPMF_SHA,
-            CS_SKIN_SHA,
-            HAIR_SHA,
-        ]
-        .map(|k| (k, self.doc_shas(k)));
+        let shas = HASH_KEYS.map(|k| (k, self.doc_shas(k)));
         let folder = self.export_folder();
         let review = self.export_without_review();
         let target = self.target_mod();
@@ -2125,7 +2116,7 @@ impl SetsDoc {
             self.set_project(LAST_SHA, last.map(Value::from));
         }
         for (key, table) in shas {
-            if self.doc_shas(key) != table {
+            if key != LAST_SHA && self.doc_shas(key) != table {
                 self.set_shas(key, &table);
             }
         }
@@ -4828,6 +4819,28 @@ mod tests {
         assert_eq!(touches, 1, "one touch for 200 keys");
         assert_eq!(one.intended().len(), 200, "the marked key is not doubled");
         assert_eq!(one.f.text(), by_one.f.text(), "same entries and formatting");
+    }
+
+    #[test]
+    fn undo_keeps_every_export_record() {
+        let d = tempfile::tempdir().unwrap();
+        let mut doc = SetsDoc::open(d.path());
+        let before = doc.text();
+        for key in HASH_KEYS {
+            if key == LAST_SHA {
+                doc.set_project(key, Some(Value::from("latest")));
+            } else {
+                doc.set_shas(key, &shas(&[("file.json", key)]));
+            }
+        }
+        doc.restore_keeping_json_sha(&before);
+        for key in HASH_KEYS {
+            if key == LAST_SHA {
+                assert_eq!(doc.project_str(key).as_deref(), Some("latest"));
+            } else {
+                assert_eq!(doc.doc_shas(key), shas(&[("file.json", key)]));
+            }
+        }
     }
 
     /// Review M7 (#58, Note BS11): a hash record written by hand as a standard `[project.cs_pbr_sha256]` table is
