@@ -225,7 +225,6 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
     };
     let fld = |block, field| Target::Field { block, field };
 
-    let bsx = root_bsx(m);
     for (&block, l) in &m.lighting {
         let (lt, p) = (&l.lighting, &l.lighting.params);
         let mut range = |label: &str, v: f32, lo: f32, hi: f32, field| {
@@ -367,21 +366,6 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
             });
             push(Level::Error, fld(block, Field::Slsf1), text, fix);
         }
-        let ext = lt.slsf1 & SLSF1_EXTERNAL_EMITTANCE != 0;
-        let have = bsx.as_ref().map_or(0, |b| b.1);
-        if ext != (have & BSX_EXTERNAL_EMIT != 0) {
-            let fix = bsx.as_ref().map(|(at, base)| Op::EditExtra {
-                at: at.clone(),
-                value: ExtraValue::Bsx(if ext {
-                    base | BSX_EXTERNAL_EMIT
-                } else {
-                    base & !BSX_EXTERNAL_EMIT
-                }),
-                base: ExtraValue::Bsx(*base),
-            });
-            let t = "External_Emittance does not match BSX ExternalEmit";
-            push(Level::Warn, fld(block, Field::Slsf1), t, fix);
-        }
         // B-P39: what the B9 in-game check found per controller of this shader. Source files only get Warnings,
         // except the var-8 crash.
         let specular = pbr || lt.slsf1 & SLSF1_SPECULAR != 0;
@@ -413,6 +397,37 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
                 push(Level::Warn, tgt, &t, None);
             }
         }
+    }
+
+    // Note OV: BSXFlags bit 9 says that some lighting shader of the file has the flag: one finding per file.
+    let flagged = m
+        .lighting
+        .iter()
+        .find(|(_, l)| l.lighting.slsf1 & SLSF1_EXTERNAL_EMITTANCE != 0);
+    let bsx = root_bsx(m);
+    let on = bsx.as_ref().is_some_and(|b| b.1 & BSX_EXTERNAL_EMIT != 0);
+    if let Some((&block, _)) = flagged.filter(|_| !on) {
+        let fix = match bsx {
+            Some((at, base)) => Some(Op::EditExtra {
+                at,
+                value: ExtraValue::Bsx(base | BSX_EXTERNAL_EMIT),
+                base: ExtraValue::Bsx(base),
+            }),
+            // Only a node root has an extra-data list; a block that can't be read gets no second one beside it.
+            None => m
+                .root_net
+                .as_ref()
+                .filter(|_| !m.root_bsx_unreadable())
+                .and_then(|_| anchor_role(m, None, Role::Root))
+                .map(|at| Op::AddExtra {
+                    at,
+                    kind: "BSXFlags".into(),
+                    name: "BSX".into(),
+                    value: ExtraValue::Bsx(BSX_EXTERNAL_EMIT),
+                }),
+        };
+        let t = "External_Emittance does not match BSX ExternalEmit";
+        push(Level::Warn, fld(block, Field::Slsf1), t, fix);
     }
 
     for (&block, a) in &m.alphas {

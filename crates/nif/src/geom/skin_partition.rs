@@ -25,6 +25,8 @@ pub struct SkinPartition {
     /// Vertex attributes only (`triangles` empty, identity `transform`).
     pub vertices: Mesh,
     pub partitions: Vec<Partition>,
+    /// Bytes of the block after the last partition: a count that is too small leaves some.
+    pub unread: usize,
 }
 
 pub(crate) fn block_cursor<'a>(
@@ -155,5 +157,6 @@ pub fn read_skin_partition(h: &Header, b: &[u8], block: usize) -> Result<SkinPar
         vertex_size,
         vertices,
         partitions,
+        unread: c.remaining(),
     })
 }

@@ -274,14 +274,121 @@ fn external_emittance_mismatch_offers_a_bsx_fix() {
     none(&warnings(&fixed.bytes), EXT);
 }
 
+/// Shapes "A" (1) and "B" (3) with lighting shaders 2 and 4, under the root (5) with BSXFlags (0).
+fn two_shapes(bsx: u32) -> Vec<u8> {
+    use builder::{Nif, W};
+    let mut n = Nif::new(100);
+    let (x, a, b, r) = (
+        n.string("BSX"),
+        n.string("A"),
+        n.string("B"),
+        n.string("Root"),
+    );
+    n.block("BSXFlags", W::default().i32(x).u32(bsx).0);
+    for (name, shader) in [(a, 2), (b, 4)] {
+        n.block("BSTriShape", scenes::bstri_named(name, shader, -1));
+        n.block(
+            "BSLightingShaderProperty",
+            scenes::lsp_body(0, &[], -1, &[]),
+        );
+    }
+    let root = scenes::avobj(W::default().i32(r).u32(1).i32(0).i32(-1));
+    n.block("NiNode", root.u32(2).i32(1).i32(3).u32(0).0);
+    n.roots = vec![5];
+    n.bytes()
+}
+
+fn externals(b: &[u8]) -> Vec<nif::edit::validate::Warning> {
+    warnings(b).into_iter().filter(|w| w.text == EXT).collect()
+}
+
+/// The bit says "some lighting shader of this file has the flag": one finding per file, gone after its fix.
 #[test]
-fn bsx_bit_set_without_slsf_bit_clears_it() {
-    let b = scenes::emit_scene("BSX", 0x283, true);
-    let x = only(&warnings(&b), EXT, Level::Warn);
-    let Some(Op::EditExtra { value, .. }) = x.fix else {
-        panic!()
-    };
-    assert_eq!(value, ExtraValue::Bsx(0x83));
+fn a_mixed_mesh_has_one_external_emittance_finding_and_its_fix_ends_it() {
+    let mut b = two_shapes(0x83);
+    for shader in [2, 4] {
+        b = put(b, shader, Field::Slsf1, Value::U32(1 << 29));
+        let w = externals(&b);
+        assert_eq!(w.len(), 1, "{w:?}");
+        let fixed = apply(&b, &[w[0].fix.clone().unwrap()]).unwrap().bytes;
+        assert_eq!(externals(&fixed), []);
+    }
+    let mixed = put(two_shapes(0x83), 4, Field::Slsf1, Value::U32(1 << 29));
+    let w = externals(&mixed);
+    assert_eq!(w.len(), 1, "{w:?}");
+    let fixed = apply(&mixed, &[w[0].fix.clone().unwrap()]).unwrap().bytes;
+    assert_eq!(externals(&fixed), []);
+    // The bit alone is no finding.
+    assert_eq!(externals(&two_shapes(0x283)), []);
+}
+
+/// As in 231 game files: the bit is there for an effect shader, and the lighting shaders lack the flag.
+#[test]
+fn the_bit_for_an_effect_shader_is_no_finding() {
+    let b = two_shapes(0x283);
+    let mut doc = nif::write::NifDoc::open(&b).unwrap();
+    let mut effect = scenes::effect("textures\\white.dds", "");
+    // Name, extra data and controller, then SLSF1.
+    effect[15] |= 1 << 5;
+    let x = doc.append(b"BSEffectShaderProperty", effect).unwrap();
+    let mut shape = doc.block(3).to_vec();
+    let at = shape
+        .windows(4)
+        .position(|w| w == 4i32.to_le_bytes())
+        .unwrap();
+    shape[at..at + 4].copy_from_slice(&(x as i32).to_le_bytes());
+    doc.set_block(3, shape);
+    assert_eq!(externals(&doc.bytes()), []);
+}
+
+fn bsx_values(b: &[u8]) -> Vec<Option<ExtraValue>> {
+    let h = nif::header::Header::parse(b).unwrap();
+    let m = nif::model::read_model(b).unwrap();
+    (0..h.sizes.len())
+        .filter(|i| h.kind(*i) == b"BSXFlags")
+        .map(|i| m.extras.get(&(i as u32)).and_then(|x| x.value.clone()))
+        .collect()
+}
+
+/// The fix of a mesh without the block, applied again or where the block is by now, edits it.
+#[test]
+fn the_added_bsxflags_are_never_a_second_block() {
+    let flag = |b| put(b, 2, Field::Slsf1, Value::U32(1 << 29));
+    let bare = flag(scenes::emit_scene("BSX", 0x83, false));
+    let fix = externals(&bare)[0].fix.clone().unwrap();
+    let twice = apply(&bare, &[fix.clone(), fix.clone()]).unwrap();
+    assert_eq!(bsx_values(&twice.bytes).len(), 2, "the orphan and one more");
+    // A source that has the block on its root by now keeps its other bits.
+    let source = flag(scenes::emit_scene("BSX", 0x83, true));
+    let late = apply(&source, &[fix]).unwrap();
+    assert_eq!(late.outcomes, [nif::edit::Outcome::Applied]);
+    assert_eq!(bsx_values(&late.bytes), [Some(ExtraValue::Bsx(0x283))]);
+}
+
+/// A root BSXFlags that can't be read gets the warning without a fix, and a saved fix adds nothing beside it.
+#[test]
+fn damaged_bsxflags_get_no_fix_and_no_second_block() {
+    let flag = |b| put(b, 2, Field::Slsf1, Value::U32(1 << 29));
+    let fix = externals(&flag(scenes::emit_scene("BSX", 0x83, false)))[0]
+        .fix
+        .clone()
+        .unwrap();
+    let good = flag(scenes::emit_scene("BSX", 0x83, true));
+    let mut doc = nif::write::NifDoc::open(&good).unwrap();
+    let mut body = doc.block(0).to_vec();
+    body.push(0);
+    doc.set_block(0, body);
+    let bad = doc.bytes();
+    let w = externals(&bad);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(w[0].fix, None);
+    let late = apply(&bad, &[fix]).unwrap();
+    assert!(
+        matches!(late.outcomes[..], [nif::edit::Outcome::Refused(_)]),
+        "{:?}",
+        late.outcomes
+    );
+    assert_eq!(bsx_values(&late.bytes).len(), 1);
 }
 
 #[test]
@@ -295,15 +402,33 @@ fn external_emittance_match_or_no_bsx() {
         Value::U32(1 << 29),
     );
     none(&warnings(&both), EXT);
-    // No BSXFlags on the root: still a warning, but no fix.
+}
+
+/// No game mesh has the flag without a BSXFlags block on its root: the warning stays, and its fix adds the block.
+#[test]
+fn external_emittance_without_bsxflags_offers_to_add_them() {
     let b = put(
         scenes::emit_scene("BSX", 0x83, false),
         2,
         Field::Slsf1,
         Value::U32(1 << 29),
     );
-    let x = only(&warnings(&b), EXT, Level::Warn);
-    assert!(x.fix.is_none());
+    let fix = only(&warnings(&b), EXT, Level::Warn).fix.clone();
+    let Some(Op::AddExtra {
+        kind, name, value, ..
+    }) = &fix
+    else {
+        panic!("{fix:?}")
+    };
+    assert_eq!(
+        (&kind[..], &name[..], value),
+        ("BSXFlags", "BSX", &ExtraValue::Bsx(0x200))
+    );
+    let fixed = apply(&b, &[fix.unwrap()]).unwrap();
+    assert_eq!(fixed.outcomes, [nif::edit::Outcome::Applied]);
+    let after = warnings(&fixed.bytes);
+    none(&after, EXT);
+    none(&after, "BSXFlags must be named BSX");
 }
 
 /// Meshes UI T5b: heel data on the root warns (the game ignores it there); on a later shape it warns that the first

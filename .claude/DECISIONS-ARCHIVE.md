@@ -1392,6 +1392,9 @@ ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
 ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
 - Subsurface mode selector with an auto mode that can be pinned. [AG101, AG102, AG110]
 
+ARCHIVED (wording before the edit; superseded in part by Note OV, 2026-12-29)
+- On a PBR shape the Shader tab shows "PBR: <meaning>" beside SLSF2 bits 12, 24, 25, 26, 27, 30 (`render3d::pbr_bit_meaning`). The flag warnings: type 11 without PBR and without bit 24; bit 24 on a non-11 type where `MLP_TYPE` does not apply (with PBR, the coat, or on a shader no shape uses); Fit_Slope (bit 12) without PBR; an emissive colour with Own_Emit off; `GLOW_ON_EYE` (type 16 with SLSF2 bit 6); `EYE_ENV_TYPE` (SLSF1 bit 17 on a type other than 16); External_Emittance (SLSF1) that does not match BSX ExternalEmit. Soft/Rim/Back lighting and Effect_Lighting are never warned. [CI26]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
@@ -4758,6 +4761,9 @@ ARCHIVED (wording before review, superseded in part by Note TY, 2026-12-29)
 ARCHIVED (wording before the edit, superseded in part by Note OT, 2026-12-29)
 - **ON2 Textures.** `controls` t71, `detail` t72 (z = 1 when BC5), `wet` t74. With a file that applies, only the textures it names are used: without a `controls` or `wet` entry t71 or t74 stays empty, as in CS; without a `detail` entry the preview keeps its flat detail map. With no such file (none, a faulty one, one that sets nothing, an excluded shape, an older build) the `_rfaos` / `_wet` name guess stays. A named texture that is missing or of a format CS does not load disables its input. The skin card's picks win.
 - **OM3 The preview uploads 1.0 for `linearLightingSettings.directionalLightMult`, as the game does with Physical Sky.** CS uploads the setting times 1.0 when Physical Sky renders and drives the directional light with Sky Sync on, else times π (`LinearLighting.cpp`, read at v2.1.0 and dev 18ac13d0): a vanilla light colour stands for what a white surface sends back, Physical Sky's is already in working units. Both golden sets had Physical Sky and Sky Sync off, so they show π; capture 11178 had Physical Sky loaded and shows 1.0. The preview's sun has a colour of its own, chosen with 1.0, so this is not a fault. **No code change, and do not change it to π:** that only makes every picture's sun 3.14 times brighter. The other compared constants of Linear Lighting, Hair Specular, Extended Materials, Extended Translucency and the skin profile of a face are equal. Open for skin (`backlog.md`): the preview binds a flat detail normal instead of CS's `skin_detail_n.dds`.
+
+ARCHIVED (wording before the edit: a scan now clears the old records before its origins are readable, 2026-12-29)
+  - Known limit. Between `enable_run` and `unload_plugins` another window’s rescan can still show the old plugin load order. A checkpoint there looks like a finished scan. A finish written only to the WAL can go unnoticed until the next checkpoint.
 
 ## Note TZ - Skin profiles in the 3D preview (main team, 2026-12-29)
 

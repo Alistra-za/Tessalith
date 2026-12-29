@@ -286,10 +286,10 @@ impl Store {
         Ok(())
     }
 
-    /// An absent record says nothing: a game was scanned but its plugin pass did not finish (cancelled, failed, or
-    /// PGPatcher ran), so the record winners are empty; or a later scan stopped before it enabled its origins again,
-    /// so queries that need an enabled origin find nothing (older winners may still answer). False with no scan at
-    /// all, and after a finished Folder scan, which has no load order.
+    /// An absent record says nothing: a game was scanned but its plugin pass did not finish (still running, cancelled,
+    /// failed, or PGPatcher ran), so the record winners are empty; or a later scan stopped before it enabled its origins
+    /// again, so queries that need an enabled origin find nothing (older winners may still answer). False with no scan
+    /// at all, and after a finished Folder scan, which has no load order.
     pub fn plugins_unread(&self) -> Result<bool, ScanError> {
         Ok(self.conn.query_row(
             "SELECT (EXISTS(SELECT 1 FROM origin WHERE kind = ?1 AND enabled = 1)
