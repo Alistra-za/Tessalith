@@ -778,7 +778,7 @@ pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), S
         .into_iter()
         .filter(|((f, _), _)| *f == cur.0 || !keeps_length(p, *f))
         .collect();
-    one_per_format(cur, &all)
+    format_list(cur, &all)
 }
 
 /// The texture panel's Format choices (Notes HI11, HI12): `texture_encodings` as `format_choices` lists them.
@@ -788,32 +788,38 @@ pub fn texture_format_choices(
     analysis: Option<&engine::analyse::Analysis>,
     retypes: bool,
 ) -> Vec<((Format, ColorTag), String)> {
-    one_per_format(
+    format_list(
         requested_pair(&job.profile),
         &texture_encodings(target, job, analysis, retypes),
     )
 }
 
-fn one_per_format(
+fn format_list(
     cur: (Format, ColorTag),
     all: &[((Format, ColorTag), String)],
 ) -> Vec<((Format, ColorTag), String)> {
     let stray = all.iter().any(|(e, l)| *e == cur && l.ends_with(NOT_VALID));
     let pairs: Vec<_> = all.iter().map(|(e, _)| *e).collect();
-    let mut out: Vec<((Format, ColorTag), String)> = vec![];
-    for &(f, _) in &pairs {
-        if out.iter().any(|((x, _), _)| *x == f) {
-            continue;
+    one_per_format(cur, &pairs, stray).collect()
+}
+
+pub(crate) fn one_per_format(
+    cur: (Format, ColorTag),
+    pairs: &[(Format, ColorTag)],
+    stray: bool,
+) -> impl Iterator<Item = ((Format, ColorTag), String)> + '_ {
+    pairs.iter().enumerate().filter_map(move |(i, &(f, _))| {
+        if pairs[..i].iter().any(|(x, _)| *x == f) {
+            return None;
         }
         let value = if f == cur.0 {
             cur
         } else {
-            super::format_rule::pair_for(&pairs, f, cur.1).unwrap_or((f, cur.1))
+            super::format_rule::pair_for(pairs, f, cur.1).unwrap_or((f, cur.1))
         };
         let mark = if f == cur.0 && stray { NOT_VALID } else { "" };
-        out.push((value, format!("{}{mark}", format_name(f))));
-    }
-    out
+        Some((value, format!("{}{mark}", format_name(f))))
+    })
 }
 
 /// True when the alpha is tested: `cutout`, `cutout_blend`, and `blend` stored as BC1 1-bit alpha (Note FM20).

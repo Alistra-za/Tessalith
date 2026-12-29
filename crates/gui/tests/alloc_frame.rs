@@ -142,8 +142,8 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
 // figures.
 const FRAME_CALLS: u64 = 3_100;
 
-// Measured 2026-12-29: 3,008 calls per frame with two or 50 rules, plus 10 calls (Note PN2).
-const PRESET_FRAME_CALLS: u64 = 3_018;
+// Measured 2026-12-29: 3,004 calls per frame with two or 50 rules, plus 10 calls (Note PN2).
+const PRESET_FRAME_CALLS: u64 = 3_014;
 // Measured 2026-12-24: 662 calls more with the 12 rows of the categories open, 908 when each frame made their options and
 // labels. The same margin of 10 calls.
 const CATEGORY_ROWS_CALLS: u64 = 672;

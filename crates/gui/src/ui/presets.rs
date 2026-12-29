@@ -7,8 +7,7 @@ use crate::look::Combo036 as _;
 use crate::model::fields::{
     field_hidden, field_lock, filter_option_lock, format_label, format_name, is_cutout,
     weighting_value, weighting_writes, FieldView, BC1_ALPHA_HOVER, BC1_WEIGHTING,
-    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, FILTER_OPTIONS, NOT_VALID,
-    PERCEPTUAL_HOVER,
+    BC1_WEIGHTING_LABEL, BC1_WEIGHTING_OPTIONS, EFFORT_FIELDS, FILTER_OPTIONS, PERCEPTUAL_HOVER,
 };
 use crate::model::presets::{
     category_title, is_data, layout, CategoryDrawn, CategoryRow, CategorySetting, OwnEffort,
@@ -868,19 +867,9 @@ pub fn field_options(field: &str, t: Target, p: &Profile) -> Options {
             if stray {
                 pairs.push(cur);
             }
-            let mut seen: Vec<Format> = vec![];
-            let mut out = Options::new();
-            for &(f, _) in &pairs {
-                if seen.contains(&f) {
-                    continue;
-                }
-                seen.push(f);
-                let e = crate::model::format_rule::pair_for(&pairs, f, p.color.tag)
-                    .unwrap_or((f, p.color.tag));
-                let mark = if stray && e == cur { NOT_VALID } else { "" };
-                out.push((json!([e.0, e.1]), format!("{}{mark}", format_name(f))));
-            }
-            out
+            crate::model::fields::one_per_format(cur, &pairs, stray)
+                .map(|(pair, name)| (json!(pair), name))
+                .collect()
         }
         "mips.filter" => options_of(field, t, p)
             .unwrap_or_default()
