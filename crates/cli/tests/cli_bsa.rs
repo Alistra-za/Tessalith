@@ -80,10 +80,10 @@ fn list_prints_the_header_and_every_file() {
     let fx = Fx::new();
     let big = compressible(500, 1);
     let raw = noise(100, 2);
-    // Record order is b, A, c: the listing sorts by lowercased name instead.
+    // Record order is B, a, c. The raw names sort B first; the listing ignores ASCII case.
     let a = fx.archive(&[
-        rec(b"meshes", b"b.nif", &raw, false),
-        rec(b"meshes", b"A.nif", &big, true),
+        rec(b"meshes", b"B.nif", &raw, false),
+        rec(b"meshes", b"a.nif", &big, true),
         rec(b"textures", b"c.dds", &big, true),
     ]);
     let (code, out, err) = run(&["list", &s(&a)]);
@@ -106,7 +106,7 @@ fn list_prints_the_header_and_every_file() {
     assert_eq!(r.len(), 3, "{out}");
     assert!(r.iter().all(|c| c.len() == 4), "{out}");
     let names: Vec<&str> = r.iter().map(|c| c[3]).collect();
-    assert_eq!(names, [r"meshes\A.nif", r"meshes\b.nif", r"textures\c.dds"]);
+    assert_eq!(names, [r"meshes\a.nif", r"meshes\B.nif", r"textures\c.dds"]);
     // A stored file: equal sizes.
     assert_eq!(r[1][..3], ["100", "100", "stored"]);
     // An LZ4 file: decoded size 500, a smaller stored size.
