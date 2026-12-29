@@ -3637,7 +3637,7 @@ fn replacing_a_flow_map_dated_before_1970_changes_the_signature() {
     assert_ne!(dated(&mut m, 8), first);
 }
 
-/// M4: a query or a mesh read of before a scan that answers after the new ones changes nothing.
+/// A scan can reuse the same copy id even though the mesh changed.
 #[test]
 fn answers_from_before_a_scan_change_nothing_after_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -3645,24 +3645,57 @@ fn answers_from_before_a_scan_change_nothing_after_it() {
     let key = rock(&m).0.key;
     m.select_set(&key);
     let mut s = SetPreview::from_settings(Some(bsa_db(dir.path())));
-    s.shown = true;
-    s.poll(&m);
+    s.hold_mesh_reads = true;
+    let mesh = Candidate {
+        load_copy_id: 17,
+        copy_id: 17,
+        nif_path: r"meshes\landscape\rocks\rock01.nif".into(),
+        origin: "rocks".into(),
+        le_mesh: false,
+        derived: false,
+        shapes: vec![],
+    };
+    s.enc.hold_workers(true);
+    poll_once(&mut s, &m);
+    finish(&mut s);
+    let old_query = s.pending_mesh_reads().0.unwrap();
     m.scan_finished(true, false);
-    run(&mut s, &m);
-    let new = (s.candidates.clone(), shown_ids(&s));
-    assert!(
-        matches!(new.0, Candidates::Ready(_)),
-        "premise: {:?}",
-        new.0
+    poll_once(&mut s, &m);
+    s.answer_query(s.pending_mesh_reads().0.unwrap(), vec![mesh.clone()]);
+    poll_once(&mut s, &m);
+    let (old_read, copy) = s.pending_mesh_reads().1.unwrap();
+    let ids = shown_ids(&s);
+    m.scan_finished(true, false);
+    poll_once(&mut s, &m);
+    let query = s.pending_mesh_reads().0.unwrap();
+    s.answer_query(old_query, vec![]);
+    poll_once(&mut s, &m);
+    assert_eq!(s.pending_mesh_reads(), (Some(query), None));
+    assert_eq!(s.candidates, Candidates::Querying);
+
+    s.answer_query(query, vec![mesh.clone()]);
+    poll_once(&mut s, &m);
+    let (read, selected) = s.pending_mesh_reads().1.unwrap();
+    assert_eq!(selected, copy);
+    assert_ne!(read, old_read);
+    s.answer_mesh(old_read, Err("stale boom".into()));
+    poll_once(&mut s, &m);
+    assert_eq!(s.pick(), Pick::Nif(mesh.clone()));
+    assert_eq!(s.pending_mesh_reads(), (None, Some((read, copy))));
+    assert!(!s.notices.iter().any(|n| n.contains("stale boom")));
+
+    s.answer_mesh(
+        read,
+        Ok(LoadedNif {
+            load_copy_id: copy,
+            nif_path: mesh.nif_path.clone(),
+            parsed: Default::default(),
+            vfs: Default::default(),
+        }),
     );
-    for token in 0..32 {
-        s.inject_stale(token, "stale boom");
-    }
-    run(&mut s, &m);
-    assert_eq!((s.candidates.clone(), shown_ids(&s)), new);
-    assert!(
-        !s.notices.iter().any(|n| n.contains("stale boom")),
-        "{:?}",
-        s.notices
-    );
+    poll_once(&mut s, &m);
+    assert!(!s.busy());
+    assert_eq!(s.pick(), Pick::Nif(mesh));
+    assert!(matches!(s.v3.content(), Some(Content::Parsed { .. })));
+    assert_eq!(shown_ids(&s), ids);
 }

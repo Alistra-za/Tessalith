@@ -1825,6 +1825,8 @@ pub struct SetPreview {
     want_scene: bool,
     /// The panel was drawn on the last polled frame: a pending scene push only counts as work while it is on screen.
     visible: bool,
+    #[cfg(feature = "test-hooks")]
+    pub hold_mesh_reads: bool,
     querying: Option<u64>,
     loading: Option<(u64, i64)>,
     last_check: Option<Instant>,
@@ -1920,6 +1922,8 @@ impl SetPreview {
             rebuilt: None,
             want_scene: false,
             visible: false,
+            #[cfg(feature = "test-hooks")]
+            hold_mesh_reads: false,
             querying: None,
             loading: None,
             last_check: None,
@@ -1996,6 +2000,26 @@ impl SetPreview {
         if !self.sync_textures() {
             self.want_scene = true;
         }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn pending_mesh_reads(&self) -> (Option<u64>, Option<(u64, i64)>) {
+        (self.querying, self.loading)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn answer_query(&self, token: u64, candidates: Vec<Candidate>) {
+        self.tx
+            .send(SpMsg::Queried {
+                token,
+                result: Ok(candidates),
+            })
+            .unwrap();
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn answer_mesh(&self, token: u64, result: Result<LoadedNif, String>) {
+        self.tx.send(SpMsg::NifLoaded { token, result }).unwrap();
     }
 
     /// Test seam: a query and a NIF-load completion carrying `token`, as a worker would send them.
@@ -2224,6 +2248,10 @@ impl SetPreview {
         let token = self.next;
         self.querying = Some(token);
         self.candidates = Candidates::Querying;
+        #[cfg(feature = "test-hooks")]
+        if self.hold_mesh_reads {
+            return;
+        }
         let prepared = pgpsim::prepare(&entry, &self.default);
         spawn(
             self.tx.clone(),
@@ -2644,6 +2672,10 @@ impl SetPreview {
         self.next += 1;
         let token = self.next;
         self.loading = Some((token, c.load_copy_id));
+        #[cfg(feature = "test-hooks")]
+        if self.hold_mesh_reads {
+            return;
+        }
         let c = c.clone();
         spawn(
             self.tx.clone(),
