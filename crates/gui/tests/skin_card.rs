@@ -44,7 +44,12 @@ fn harness(m: AppModel) -> Harness<'static, AppModel> {
 fn the_skin_card_visits_only_its_members() {
     use sdc_gui::model::{hot_calls, item_scans, Hot};
     let d = tempfile::tempdir().unwrap();
-    let m = support::projects::cs_skin::skin_project(d.path(), "textures/x", &["hand"]);
+    let folder = d.path().join("textures/x");
+    std::fs::create_dir_all(&folder).unwrap();
+    for suffix in ["", "_RFAOS", "_wet", "_detail_n"] {
+        support::projects::cs_skin::colour(&folder, &format!("hand{suffix}.png"));
+    }
+    let m = support::projects::cs_skin::opened_skin(d.path());
     let views = sdc_gui::model::sets::views(&m);
     let v = views.iter().find(|v| v.skin).unwrap();
     let members = v.members.len() as u64;
@@ -65,7 +70,7 @@ fn the_skin_card_visits_only_its_members() {
         let before = work();
         h.step();
         let count = work() - before;
-        h.get_by_label_contains("Skin textures: hand_detail_n.png, hand_rfaos.png, hand_wet.png");
+        h.get_by_label_contains("Skin textures: hand_detail_n.png, hand_RFAOS.png, hand_wet.png");
         count
     });
     assert_eq!(visits, [members; 2]);

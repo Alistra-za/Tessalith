@@ -5024,5 +5024,5 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 ## Note TL — JSON editor and set cards (main team, 2026-12-28)
 
-- **TL1 PGPatcher JSON (AG108).** A measured entry outside the scroll area keeps its height at the same width. Draw it when it owns focus or a popup, or a jump needs it. Tab uses the full widget order through the next pass because Shift+Tab assigns focus one pass later.
+- **TL1 PGPatcher JSON (AG108).** Skip an off-screen entry only after two matching heights with the same contents, fold state, width and scale. Draw jump targets and keep focus, popup and drag owners through release. Tab needs the full order through the next pass for Shift+Tab.
 - **TL2 XPMF suggestions.** The Editor IDs and Exclude editor IDs pickers use the typed text and a weak reference to the winning records. This keeps a new scan from reusing a cached address while allowing the previous records to be freed.

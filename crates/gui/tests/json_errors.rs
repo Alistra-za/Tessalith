@@ -92,6 +92,17 @@ fn json_issues_keep_their_order_spelling_and_owner() {
     assert!(one.warnings.is_empty());
     assert_eq!(one.general_errors, [format!("{LEAF}: {text}")]);
     assert_eq!(one.general_warnings, [format!("{LEAF}: {warning}")]);
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["landscape/über.png", "landscape/über_normal.png"],
+        "[files.\"landscape/über.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"landscape/über_normal.png\"]\nsubtype = \"pbr_normal\"",
+    );
+    m.set_json_value("landscape/über", "subsurface_foliage", Some(json!(true)));
+    let unicode = json_issues(&m, &[r"Landscape\ÜBER"]);
+    assert_eq!(unicode.errors, [("landscape/über".into(), text)]);
+    assert!(unicode.general_errors.is_empty());
 }
 
 fn many_entries(dir: &std::path::Path, n: usize) -> AppModel {
@@ -143,7 +154,10 @@ fn json_issues_fold_ids_once_per_entry_and_issue() {
     };
     let counts = [100, 200].map(folds);
     eprintln!("Issue placement at 100 and 200 entries: {counts:?} folds");
-    assert!(counts[0] <= 400 && counts[1] <= 800, "{counts:?}");
+    assert!(
+        (100..=400).contains(&counts[0]) && (200..=800).contains(&counts[1]),
+        "{counts:?}"
+    );
 }
 
 #[test]
@@ -173,8 +187,97 @@ fn a_large_editor_draws_only_nearby_entries_and_reaches_the_last_error() {
     h.get_by_label("landscape/p0173");
 }
 
-fn scroll_past_first(h: &mut Harness<'static, AppModel>) {
-    h.hover_at(egui::pos2(980.0, 650.0));
+#[test]
+fn wrapped_pills_settle_before_error_jumps() {
+    use sdc_gui::ui::pgp_fields::context_builds;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = many_entries(d.path(), 40);
+    m.edit_docs("More pills", None, true, |_, doc| {
+        for i in 0..40 {
+            let id = format!("landscape/p{i:04}");
+            for key in [
+                "roughness_scale",
+                "specular_level",
+                "emissive_scale",
+                "coat_strength",
+            ] {
+                doc.set_value(&id, key, Some(json!(1.5)));
+            }
+        }
+    });
+    idle(&mut m);
+    let before = context_builds();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(610.0, 800.0))
+        .build_ui_state(json_editor::view, m);
+    h.run();
+    let measured = context_builds() - before;
+    let first = h.get_by_label("landscape/p0000").rect().top();
+    let second = h.get_by_label("landscape/p0001").rect().top();
+    assert!(second - first > 130.0, "pills must wrap");
+    let before = context_builds();
+    h.step();
+    assert!(context_builds() - before < 10);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F8);
+    h.run_steps(20);
+    let last = h.get_by_label("landscape/p0039");
+    assert!(
+        (last.rect().top() + second - first - 800.0).abs() < 20.0,
+        "last top {}, row height {}",
+        last.rect().top(),
+        second - first
+    );
+    assert!((100.0..800.0).contains(&last.rect().center().y));
+    h.get_by_label("Next error").click();
+    h.run_steps(20);
+    assert!((100.0..800.0).contains(&h.get_by_label("landscape/p0000").rect().center().y));
+    assert!(
+        measured >= 3 * 40,
+        "only {measured} layouts including the unwrapped pass"
+    );
+}
+
+#[test]
+fn only_changed_offscreen_entries_are_measured_again() {
+    use sdc_gui::ui::pgp_fields::context_builds;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(many_entries(d.path(), 300));
+    let last = "landscape/p0299";
+    assert!(h.query_by_label(last).is_none());
+    h.state_mut()
+        .set_json_value(last, "specular_level", Some(json!(1.5)));
+    let before = context_builds();
+    h.step();
+    let drawn = context_builds() - before;
+    assert!(drawn < 40, "{drawn} entries drawn for one edit");
+    assert!(
+        h.query_by_label(last).is_some(),
+        "missed off-screen settings"
+    );
+    h.step();
+    assert!(h.query_by_label(last).is_some(), "confirm the new height");
+    h.run();
+    assert!(h.query_by_label(last).is_none());
+}
+
+#[test]
+fn a_delete_warning_remeasures_the_offscreen_entry_it_hits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(many_entries(d.path(), 40));
+    h.state_mut().add_section("");
+    h.state_mut()
+        .set_section_value(0, "path_contains", Some(json!("p0039")));
+    h.step();
+    h.get_by_label_contains("Delete section 1 deletes");
+    assert!(h.query_by_label("landscape/p0038").is_none());
+    h.run();
+    assert!(h.query_by_label("landscape/p0039").is_none());
+}
+
+fn wheel_down(h: &mut Harness<'static, AppModel>) {
     h.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, -1800.0),
@@ -183,7 +286,76 @@ fn scroll_past_first(h: &mut Harness<'static, AppModel>) {
         modifiers: Default::default(),
     });
     h.run_steps(15);
+}
+
+fn scroll_past_first(h: &mut Harness<'static, AppModel>) {
+    h.hover_at(egui::pos2(980.0, 650.0));
+    wheel_down(h);
     assert!(h.get_by_label("landscape/p0000").rect().bottom() < 0.0);
+}
+
+#[test]
+fn scrolling_keeps_a_drag_through_release() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = many_entries(d.path(), 40);
+    m.set_json_value("landscape/p0000", "specular_level", Some(json!(2.0)));
+    let mut h = harness(m);
+    let start = h
+        .get_by_role_and_label(Role::SpinButton, "Specular level")
+        .rect()
+        .center();
+    h.hover_at(start);
+    h.drag_at(start);
+    h.hover_at(start + egui::vec2(40.0, 0.0));
+    h.run_steps(4);
+    assert!(h.ctx.dragged_id().is_some());
+    wheel_down(&mut h);
+    assert!(h.get_by_label("landscape/p0000").rect().bottom() < 0.0);
+    let value = |m: &AppModel| {
+        sdc_gui::model::sets::views(m)
+            .iter()
+            .find(|v| v.id == "landscape/p0000")
+            .unwrap()
+            .settings["specular_level"]
+            .as_f64()
+            .unwrap()
+    };
+    let before = value(h.state());
+    assert!(
+        before > 2.0,
+        "the first drag did not change the stored value"
+    );
+    let end = start + egui::vec2(120.0, 0.0);
+    h.hover_at(end);
+    h.step();
+    assert!(value(h.state()) > before, "drag stopped off screen");
+    h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.step();
+    assert!(h.get_by_label("landscape/p0000").rect().bottom() < 0.0);
+    h.run_steps(3);
+    assert!(h.query_by_label("landscape/p0000").is_none());
+}
+
+#[test]
+fn shift_tab_reaches_a_skipped_previous_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(many_entries(d.path(), 40));
+    h.query_all_by_label("Collapse").nth(1).unwrap().focus();
+    h.run_steps(2);
+    h.hover_at(egui::pos2(980.0, 650.0));
+    wheel_down(&mut h);
+    assert!(h.query_by_label("landscape/p0000").is_none());
+    assert!(h.get_by_label("landscape/p0001").rect().bottom() < 0.0);
+    h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    h.run_steps(15);
+    h.get_by_label("landscape/p0000");
+    let menu = h.query_all_by_label("+ key").next().unwrap();
+    assert!(menu.is_focused() && (100.0..900.0).contains(&menu.rect().center().y));
 }
 
 #[test]

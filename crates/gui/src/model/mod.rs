@@ -6904,12 +6904,16 @@ impl AppModel {
     }
 
     pub fn item(&self, key: &str) -> Option<&TextureItem> {
+        self.indexed_item(key).map(|(_, item)| item)
+    }
+
+    /// The position in the Files list also gives cards its display order.
+    pub(crate) fn indexed_item(&self, key: &str) -> Option<(usize, &TextureItem)> {
         #[cfg(feature = "test-hooks")]
         hot(Hot::ItemLookups);
-        self.item_index
-            .get(key)
-            .and_then(|&i| self.items.get(i))
-            .filter(|i| i.key == key)
+        let &i = self.item_index.get(key)?;
+        let item = self.items.get(i)?;
+        (item.key == key).then_some((i, item))
     }
 
     /// How many textures changed on disk since the plan read them (the Textures column's Reload row).

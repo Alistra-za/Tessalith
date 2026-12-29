@@ -4597,3 +4597,6 @@ ARCHIVED (wording before the edit, superseded in part by Note TK, 2026-12-28)
 
 ARCHIVED (wording before the edit, superseded in part by Note TK, 2026-12-28)
 - **TF1 Shared maps on CS (JQ51).** A packed source has no separate job, so the borrower gets `PACK-UNUSED-INPUT` on the set only if its shader reads `_f`, it lacks both `_f` and a `pbr_fuzz` map under any name, the file has no hand role and the borrower neither packs it nor uses it for a fill. A lender error delays the note until the error is fixed, and a resolved fuzz borrow on slot 7 clears it in the window. When the lender converts the map and the borrower's fuzz mask defaults, `PACK-DEFAULTED` keeps the cause in `data.why` and suggests a separate map after explaining the default.
+
+ARCHIVED (wording before the edit, superseded in part by Note TL, 2026-12-28)
+- **TL1 PGPatcher JSON (AG108).** A measured entry outside the scroll area keeps its height at the same width. Draw it when it owns focus or a popup, or a jump needs it. Tab uses the full widget order through the next pass because Shift+Tab assigns focus one pass later.
