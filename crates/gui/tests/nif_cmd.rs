@@ -466,6 +466,20 @@ fn a_fix_is_given_as_set_takes_it() {
     let fixes: Vec<_> = findings.iter().filter_map(|f| f.fix.as_deref()).collect();
     let bsx = |f: &&str| f.starts_with("set BSXFlags to 643 (") && f.contains("ExternalEmit");
     assert!(fixes.iter().any(bsx), "{findings:?}");
+    // Without the block, the fix says what it adds.
+    let b = with(
+        &scenes::emit_scene("BSX", 0x83, false),
+        "flag.External_Emittance=on",
+    );
+    let p = put(d.path(), "b.nif", &b);
+    let Row::Check { findings, .. } = run(check, &[&p], false).1.remove(0) else {
+        panic!();
+    };
+    let fixes: Vec<_> = findings.iter().filter_map(|f| f.fix.as_deref()).collect();
+    assert!(
+        fixes.contains(&"add BSXFlags 512 (ExternalEmit)"),
+        "{findings:?}"
+    );
 }
 
 #[test]

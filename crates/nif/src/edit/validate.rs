@@ -370,15 +370,28 @@ pub fn validate(m: &NifModel, exists: Option<&dyn Fn(&str) -> bool>) -> Vec<Warn
         let ext = lt.slsf1 & SLSF1_EXTERNAL_EMITTANCE != 0;
         let have = bsx.as_ref().map_or(0, |b| b.1);
         if ext != (have & BSX_EXTERNAL_EMIT != 0) {
-            let fix = bsx.as_ref().map(|(at, base)| Op::EditExtra {
-                at: at.clone(),
-                value: ExtraValue::Bsx(if ext {
-                    base | BSX_EXTERNAL_EMIT
-                } else {
-                    base & !BSX_EXTERNAL_EMIT
+            let fix = match &bsx {
+                Some((at, base)) => Some(Op::EditExtra {
+                    at: at.clone(),
+                    value: ExtraValue::Bsx(if ext {
+                        base | BSX_EXTERNAL_EMIT
+                    } else {
+                        base & !BSX_EXTERNAL_EMIT
+                    }),
+                    base: ExtraValue::Bsx(*base),
                 }),
-                base: ExtraValue::Bsx(*base),
-            });
+                // No block, so `have` is 0 and the flag is on. Only a node root has an extra-data list.
+                None => m
+                    .root_net
+                    .as_ref()
+                    .and_then(|_| anchor_role(m, None, Role::Root))
+                    .map(|at| Op::AddExtra {
+                        at,
+                        kind: "BSXFlags".into(),
+                        name: "BSX".into(),
+                        value: ExtraValue::Bsx(BSX_EXTERNAL_EMIT),
+                    }),
+            };
             let t = "External_Emittance does not match BSX ExternalEmit";
             push(Level::Warn, fld(block, Field::Slsf1), t, fix);
         }

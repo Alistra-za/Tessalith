@@ -238,6 +238,9 @@ fn fix_text(b: &[u8], m: &NifModel, op: &Op) -> String {
     if let Op::EditExtra { at, value, .. } = op {
         return format!("set {} to {}", at.kind, extra_text(value));
     }
+    if let Op::AddExtra { kind, value, .. } = op {
+        return format!("add {kind} {}", extra_text(value));
+    }
     let named = apply(b, std::slice::from_ref(op)).ok().and_then(|r| {
         let done = matches!(
             r.outcomes.as_slice(),

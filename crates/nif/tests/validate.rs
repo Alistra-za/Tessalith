@@ -295,15 +295,33 @@ fn external_emittance_match_or_no_bsx() {
         Value::U32(1 << 29),
     );
     none(&warnings(&both), EXT);
-    // No BSXFlags on the root: still a warning, but no fix.
+}
+
+/// No game mesh has the flag without a BSXFlags block on its root: the warning stays, and its fix adds the block.
+#[test]
+fn external_emittance_without_bsxflags_offers_to_add_them() {
     let b = put(
         scenes::emit_scene("BSX", 0x83, false),
         2,
         Field::Slsf1,
         Value::U32(1 << 29),
     );
-    let x = only(&warnings(&b), EXT, Level::Warn);
-    assert!(x.fix.is_none());
+    let fix = only(&warnings(&b), EXT, Level::Warn).fix.clone();
+    let Some(Op::AddExtra {
+        kind, name, value, ..
+    }) = &fix
+    else {
+        panic!("{fix:?}")
+    };
+    assert_eq!(
+        (&kind[..], &name[..], value),
+        ("BSXFlags", "BSX", &ExtraValue::Bsx(0x200))
+    );
+    let fixed = apply(&b, &[fix.unwrap()]).unwrap();
+    assert_eq!(fixed.outcomes, [nif::edit::Outcome::Applied]);
+    let after = warnings(&fixed.bytes);
+    none(&after, EXT);
+    none(&after, "BSXFlags must be named BSX");
 }
 
 /// Meshes UI T5b: heel data on the root warns (the game ignores it there); on a later shape it warns that the first
