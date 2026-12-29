@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Reloading project files dismisses the crash-restore notice when it clears the Undo step.
 - Fixed: During export, **Clear read-only flag** confirms the change and keeps approvals and any queued **Overwrite**.
 - Fixed: The incomplete-scan warning stays until both mesh evidence and known paths have been read, even if an edit interrupts the refresh.
 - Fixed: After a failed switch to Vanilla, the set editor’s **Format** menu no longer lets you pick an sRGB format.

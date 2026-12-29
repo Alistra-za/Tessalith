@@ -1498,9 +1498,10 @@ pub struct AppModel {
     settings_error: Option<String>,
     /// What the last recovery snapshot was taken at (audit item 11).
     recovery_key: Option<RecoveryKey>,
-    /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
-    /// and the recoveries it restored, for the toast's Undo.
-    crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
+    /// Note FB5: the depth and push count that identify the toast's Undo step.
+    crash_restore: Option<(usize, u64)>,
+    /// A single-document reload drops Undo, but Save still needs the other document's candidates.
+    restored_files: Vec<crate::crash_log::RecoveryFound>,
     /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
@@ -2221,6 +2222,7 @@ impl AppModel {
             settings_error: None,
             recovery_key: None,
             crash_restore: None,
+            restored_files: Vec::new(),
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
             drawer_epoch: 0,
@@ -3600,9 +3602,8 @@ impl AppModel {
                 self.forget_new_sets();
                 self.last_inputs = None;
                 // The crash edits the open restored (Note FB5): their files stay for the next open of the folder.
-                self.history.clear();
-                self.crash_restore = None;
-                self.messages.crash_restore_gone();
+                self.clear_history();
+                self.restored_files.clear();
                 // An export queued behind the cancelled plan has no folder to run on (AG129).
                 self.export_after_plan = false;
                 self.queued_intent = None;
@@ -5604,7 +5605,7 @@ impl AppModel {
             self.prune_recipe_marks();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
-                _ => self.history.clear(),
+                _ => self.clear_history(),
             }
             self.refresh_banner();
         }
@@ -8259,6 +8260,16 @@ impl AppModel {
         );
     }
 
+    fn clear_history(&mut self) {
+        self.history.clear();
+        self.dismiss_crash_restore();
+    }
+
+    fn dismiss_crash_restore(&mut self) {
+        self.crash_restore = None;
+        self.messages.crash_restore_gone();
+    }
+
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
     /// One with the document's text is discarded (FS-C105, Note SY1); a read-only document is left alone (the banner names its file). The files
@@ -8270,9 +8281,9 @@ impl AppModel {
         }
         use crate::crash_log::{self, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
-        self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
-        self.messages.crash_restore_gone();
+        self.dismiss_crash_restore();
+        self.restored_files.clear();
         // What an earlier load showed: a document this one opens read-only shows nothing, so its files stay.
         self.offered_recovery.clear();
         let paths = [
@@ -8484,7 +8495,8 @@ impl AppModel {
         self.automatic_step = None;
         self.history.crash_step = restored_sets.map(|prefs| (self.history.pushes, prefs));
         if self.history.undo.len() > before {
-            self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
+            self.crash_restore = Some((self.history.undo.len(), self.history.pushes));
+            self.restored_files = restored;
             self.messages.notify_with(
                 messages::Severity::Info,
                 "Restored unsaved edits from the crash",
@@ -8496,21 +8508,16 @@ impl AppModel {
     /// Note FB5: the crash-restore step is the top of the undo stack: at its depth, with nothing pushed since (an
     /// undo and redo of it push nothing).
     pub(crate) fn crash_restore_on_top(&self) -> bool {
-        self.crash_restore
-            .as_ref()
-            .is_some_and(|(depth, pushes, _)| {
-                self.history.undo.len() == *depth && self.history.pushes == *pushes
-            })
+        self.crash_restore == Some((self.history.undo.len(), self.history.pushes))
     }
 
     /// The restore toast's Undo (Note FB5): takes back the restore step and discards the recoveries it restored (Note
     /// LY: each file only while it holds the text written), since the user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
     /// Ctrl+Z keeps the files.)
     pub fn undo_crash_restore(&mut self) {
-        let Some((_, _, files)) = self.crash_restore.as_ref() else {
+        if self.crash_restore.is_none() {
             return;
-        };
-        let files = files.clone();
+        }
         if !self.crash_restore_on_top() {
             self.messages.notify(
                 messages::Severity::Info,
@@ -8522,6 +8529,7 @@ impl AppModel {
             return;
         }
         self.crash_restore = None;
+        let files = std::mem::take(&mut self.restored_files);
         self.undo();
         for mut rec in files {
             // The toast still stands after a Save, which may have ended the right (Note SH3).
@@ -9477,8 +9485,8 @@ impl AppModel {
         }
     }
 
-    /// Note FC10 (item 27): `Clear read-only flag`. Only this project's `sdc.toml` or `sdc-project.toml`; then the
-    /// reload only when nothing is unsaved and no export is using the documents.
+    /// Clear the read-only flag on this project's settings or sets file (FC10). Reload only
+    /// when nothing is unsaved and no export is using the documents.
     pub fn clear_read_only_flag(&mut self, path: &std::path::Path) -> Result<(), String> {
         if self.saves_nothing() {
             return Err(export_mode::SAVES_NOTHING.into());
@@ -9748,7 +9756,7 @@ impl AppModel {
             self.end_recovery_rights(&path);
         }
         self.drop_saved_later_note();
-        self.history.clear();
+        self.clear_history();
         if restore {
             self.apply_recovery();
         }
@@ -10061,12 +10069,10 @@ impl AppModel {
 
     /// `crash_log::discard_on_save` for the document at `path`, with its notes logged.
     fn discard_saved_recovery(&mut self, path: &Path) {
-        if let Some((_, _, files)) = &self.crash_restore {
-            for rec in files {
-                let held = self.held_recovery.get(path).map(String::as_str);
-                for note in rec.retire_named(path, &self.offered_recovery, held) {
-                    self.messages.log(messages::Severity::Warning, note);
-                }
+        for rec in &self.restored_files {
+            let held = self.held_recovery.get(path).map(String::as_str);
+            for note in rec.retire_named(path, &self.offered_recovery, held) {
+                self.messages.log(messages::Severity::Warning, note);
             }
         }
         for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
@@ -10130,7 +10136,7 @@ impl AppModel {
                     self.prune_recipe_marks();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
-                    self.history.clear();
+                    self.clear_history();
                     self.refresh_banner();
                     self.replan();
                 }
@@ -10163,6 +10169,7 @@ impl AppModel {
                     self.drop_undo_note();
                     self.forget_set_moves();
                     self.history.clear_keeping_switch();
+                    self.dismiss_crash_restore();
                     self.prune_recipe_marks();
                     self.refresh_target_mod();
                     self.refresh_banner();
@@ -10284,12 +10291,12 @@ impl AppModel {
             if let Some(p) = self.project.as_mut() {
                 p.reload();
                 self.drop_undo_note();
-                self.history.clear();
+                self.clear_history();
             }
             if let Some(s) = self.sets_doc.as_mut() {
                 s.reload();
                 self.drop_undo_note();
-                self.history.clear();
+                self.clear_history();
             }
         }
         self.open_folder(root);

@@ -2333,3 +2333,26 @@ fn an_older_recovery_with_nothing_to_restore_goes_without_a_warning() {
     assert!(!rec.exists(), "removed");
     assert!(warnings(&m).is_empty(), "{:?}", warnings(&m));
 }
+
+#[test]
+fn reloads_that_drop_the_restore_step_dismiss_its_undo_notice() {
+    let notices = ["settings", "project", "both", "hand edit"].map(|route| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, _, rec) = crashed_both(d.path(), ORIGINAL, ORIGINAL, SETS_CRASHED);
+        assert!(restore_toast(&m));
+        match route {
+            "settings" => m.resolve_external_change(DocKind::SdcToml, false),
+            "project" => m.resolve_external_change(DocKind::Project, false),
+            "both" => m.resolve_rename_conflict(false),
+            _ => {
+                std::fs::write(m.root.as_ref().unwrap().join("sdc.toml"), CRASHED).unwrap();
+                assert_eq!(m.check_sources(), 1);
+            }
+        }
+        idle(&mut m);
+        assert!(!m.can_undo(), "{route}");
+        assert!(rec.exists(), "{route}");
+        restore_toast(&m)
+    });
+    assert_eq!(notices, [false; 4]);
+}
