@@ -882,7 +882,11 @@ mod tests {
         #[cfg(not(windows))]
         let made = std::os::unix::fs::symlink(&target, &link);
         if let Err(e) = made {
-            eprintln!("skipped: symbolic links unavailable ({e})");
+            assert!(
+                cfg!(windows) && e.raw_os_error() == Some(1314),
+                "cannot create symbolic link: {e}"
+            );
+            eprintln!("skipped: missing privilege to create a symbolic link ({e})");
             return;
         }
         assert!(!preview_writes(&link, b"old", true, |_| true));
@@ -943,7 +947,11 @@ mod tests {
         #[cfg(not(windows))]
         let made = std::os::unix::fs::symlink(&path, &link);
         if let Err(e) = made {
-            eprintln!("skipped: symbolic links unavailable ({e})");
+            assert!(
+                cfg!(windows) && e.raw_os_error() == Some(1314),
+                "cannot create symbolic link: {e}"
+            );
+            eprintln!("skipped: missing privilege to create a symbolic link ({e})");
             return;
         }
         let mut fin = Finishing::default();

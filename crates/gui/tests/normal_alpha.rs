@@ -3381,55 +3381,66 @@ fn ending_a_share_leaves_the_users_data_under_another_spelling() {
     );
 }
 
-/// N8-b (finding 2, NS15): regular `armor/steel` borrows slot 2 from PBR `pbr/iron`, which owns `iron_n` and also
-/// borrows `pbr/gold`'s. Steel reads the normal iron's entry exports, gold's, as the set resolver fills it: `gold_n`
-/// gets `data` and is listed, `iron_n` is untouched.
+/// NS15: only steel is regular, so its resolved slot must name exactly the normal that gets automatic Data.
 #[test]
 fn a_lenders_borrow_first_chain_writes_the_file_the_regular_set_reads() {
-    use sdc_gui::model::sets::{SlotFill, SlotKind};
+    use sdc_gui::model::sets::{set_views, SlotFill, SlotKind};
+    const STEEL: &str = "armor/steel";
+    const IRON: &str = "pbr/iron";
+    const GOLD: &str = "pbr/gold";
     const GOLD_N: &str = "pbr/gold_n.png";
-    let d = tempfile::tempdir().unwrap();
-    two_sets_files(d.path());
-    let pbr = d.path().join("textures/pbr");
-    ImageBuffer::from_fn(64, 64, |_, _| Rgb([200u8, 160, 40]))
-        .save(pbr.join("gold.png"))
-        .unwrap();
-    bumpy_n(&pbr.join("gold_n.png"));
-    ImageBuffer::from_fn(64, 64, |_, _| Rgb([100u8, 0, 255]))
-        .save(pbr.join("gold_rmaos.png"))
-        .unwrap();
-    let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    m.edit_docs("seed", None, true, |_, s| {
-        s.set_borrow("pbr/iron", 2, Some("pbr/gold"));
-        s.set_borrow("armor/steel", 2, Some("pbr/iron"));
-    });
-    settle(&mut m);
-    let views = sdc_gui::model::sets::set_views(&m);
-    let normal = |id: &str| {
-        views
-            .iter()
-            .find(|v| v.id == id)
-            .and_then(|v| v.slots.get(&SlotKind::Normal).cloned())
-    };
-    assert_eq!(
-        normal("armor/steel"),
-        Some(SlotFill::Borrowed {
-            from: "pbr/gold".into(),
-            item: GOLD_N.into()
-        }),
-        "precondition: steel reads the normal iron's entry exports"
-    );
-    assert_eq!(
-        normal("pbr/iron"),
-        Some(SlotFill::Borrowed {
-            from: "pbr/gold".into(),
-            item: GOLD_N.into()
-        }),
-        "precondition: iron's own card shows its borrow"
-    );
-    assert_eq!(held(&m, GOLD_N, "alpha.policy"), Some(json!("data")));
-    assert_eq!(auto_data(&m), vec![GOLD_N.to_string()]);
-    assert_eq!(held(&m, IRON_N, "alpha.policy"), None);
+    for (case, first, second, third, expected) in [
+        ("chain", IRON, Some(GOLD), None, Some((GOLD, GOLD_N))),
+        ("loop", IRON, Some(GOLD), Some(IRON), Some((GOLD, GOLD_N))),
+        ("mutual", IRON, Some(STEEL), None, Some((IRON, IRON_N))),
+        ("self", STEEL, None, None, None),
+        ("gone", IRON, Some("pbr/gone"), None, Some((IRON, IRON_N))),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        two_sets_files(d.path());
+        let pbr = d.path().join("textures/pbr");
+        ImageBuffer::from_fn(64, 64, |_, _| Rgb([200u8, 160, 40]))
+            .save(pbr.join("gold.png"))
+            .unwrap();
+        bumpy_n(&pbr.join("gold_n.png"));
+        ImageBuffer::from_fn(64, 64, |_, _| Rgb([100u8, 0, 255]))
+            .save(pbr.join("gold_rmaos.png"))
+            .unwrap();
+        let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
+        // A missing target must predate the share. A newly named target may still be waiting for a plan.
+        if second == Some("pbr/gone") {
+            m.edit_docs("gone", None, true, |_, s| s.set_borrow(IRON, 2, second));
+            settle(&mut m);
+        }
+        m.edit_docs("share", None, true, |_, s| {
+            s.set_borrow(IRON, 2, second);
+            s.set_borrow(GOLD, 2, third);
+            s.set_borrow(STEEL, 2, Some(first));
+        });
+        settle(&mut m);
+        let views = set_views(&m);
+        let normal = |id: &str| {
+            let card = views.iter().find(|v| v.id == id).unwrap();
+            match card.slots.get(&SlotKind::Normal) {
+                Some(SlotFill::Borrowed { from, item }) => Some((from.as_str(), item.as_str())),
+                _ => None,
+            }
+        };
+        let slot = normal(STEEL);
+        let listed: Vec<_> = slot.map(|(_, key)| key).into_iter().collect();
+        assert_eq!(auto_data(&m), listed, "{case}");
+        assert_eq!(slot, expected, "{case}");
+        if second == Some(GOLD) {
+            assert_eq!(normal(IRON), Some((GOLD, GOLD_N)), "{case}");
+        }
+        for key in [IRON_N, GOLD_N] {
+            assert_eq!(
+                held(&m, key, "alpha.policy"),
+                listed.contains(&key).then(|| json!("data")),
+                "{case}: {key}"
+            );
+        }
+    }
 }
 
 /// N8-b (finding 3): renaming the LENDER retargets the regular set's borrow to an id the running plan does not know

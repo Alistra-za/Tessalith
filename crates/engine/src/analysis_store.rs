@@ -861,8 +861,12 @@ mod tests {
             let target = dir.path().join("target.bin");
             std::fs::write(&target, b"x").unwrap();
             let link = dir.path().join(".sdc-x.tmp");
-            if std::os::windows::fs::symlink_file(&target, &link).is_err() {
-                eprintln!("skipped: cannot create a file symlink here (no privilege)");
+            if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
+                assert!(
+                    e.raw_os_error() == Some(1314),
+                    "cannot create symbolic link: {e}"
+                );
+                eprintln!("skipped: missing privilege to create a symbolic link ({e})");
                 return;
             }
             // Age the link itself, not its target.

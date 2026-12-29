@@ -6796,10 +6796,7 @@ fn check_job_at_borrower_destination(key: &str) {
         assert_ne!(output, &dst);
         let target = dst.parent().unwrap();
         std::fs::create_dir_all(target).unwrap();
-        if let Err(e) = try_dir_link(output.parent().unwrap(), target) {
-            eprintln!("Skipping junction export test: {e}");
-            return;
-        }
+        try_dir_link(output.parent().unwrap(), target).expect("mklink /J");
         assert_eq!(
             output.parent().unwrap().canonicalize().unwrap(),
             target.canonicalize().unwrap()

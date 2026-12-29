@@ -190,7 +190,7 @@ fn set_id(m: &AppModel) -> String {
 
 fn settle(h: &mut Harness<'static, AppModel>) {
     h.run();
-    h.state_mut().wait_idle(Duration::from_secs(60));
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     h.run();
 }
 

@@ -71,7 +71,7 @@ mod steps;
 mod support;
 
 use app_data_guard::ProtectedRoots;
-use app_harness::{adapter_name, redirect_app_data, settle, H};
+use app_harness::{adapter_name, redirect_app_data, H};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -242,7 +242,7 @@ fn run(a: Args, roots: &ProtectedRoots) -> Result<i32, String> {
     let ms_fixture = t0.elapsed().as_millis();
     if let Some((w, hh)) = a.size {
         h.set_size(eframe::egui::vec2(w, hh));
-        settle(&mut h, 4);
+        fixtures::settled(&mut h, 4)?;
     }
     let start = h.ctx.content_rect().size(); // run.json `size`: what -Replay and -Collect start from
     let render = manifest::load(&manifest::repo_root().join("docs/img/gui/shots.toml")).render;
@@ -253,7 +253,7 @@ fn run(a: Args, roots: &ProtectedRoots) -> Result<i32, String> {
         } else {
             eframe::egui::Theme::Dark
         });
-        settle(&mut h, 2);
+        fixtures::settled(&mut h, 2)?;
     }
     let adapter = adapter_name();
     let comparable = adapter == render.adapter;

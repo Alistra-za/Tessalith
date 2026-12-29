@@ -287,18 +287,18 @@ fn a_taken_output_path_lists_every_map_once() {
     );
 }
 
-/// A link to the folder `to` at `link`; false when this machine makes none.
-fn linked(link: &Path, to: &Path) -> bool {
+fn linked(link: &Path, to: &Path) {
     #[cfg(windows)]
     let made = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(link)
         .arg(to)
         .output()
-        .is_ok_and(|o| o.status.success());
+        .expect("run mklink /J");
+    #[cfg(windows)]
+    assert!(made.status.success(), "mklink /J failed: {made:?}");
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(to, link).is_ok();
-    made
+    std::os::unix::fs::symlink(to, link).expect("create directory symlink");
 }
 
 #[test]
@@ -316,10 +316,7 @@ fn unreadable_entries_are_listed() {
         })
         .collect();
     for l in &links {
-        if !linked(l, &gone) {
-            eprintln!("skipped: no junction here");
-            return;
-        }
+        linked(l, &gone);
     }
     std::fs::remove_dir(&gone).unwrap();
     // The second request walks the links twice, the second time under a root spelled with the other separator.
@@ -756,10 +753,7 @@ fn an_entry_a_later_folder_cannot_read_is_listed_once() {
     let target = |name: &str| d.path().join(name);
     for name in ["gone1", "gone2", "gone3"] {
         png(&target(name).join("wall.png"), 16, 16, GREY);
-        if !linked(&m.join("textures").join(name), &target(name)) {
-            eprintln!("skipped: no junction here");
-            return;
-        }
+        linked(&m.join("textures").join(name), &target(name));
     }
     std::fs::remove_dir_all(target("gone1")).unwrap();
     let s = also_support::also_with(

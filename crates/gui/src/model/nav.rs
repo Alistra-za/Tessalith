@@ -202,7 +202,6 @@ impl AppModel {
         hits
     }
 
-    /// A texture or set picked in the palette: the same as clicking it, and its column scrolls to it.
     /// The item in the open folder whose game path is `norm` (a mesh's texture path, any case, extension ignored).
     /// shortcut: a linear scan per path, run for the 3D panels' missing paths and Meshes' listed texture paths only when
     /// that list or the items change (`SdcApp::route_3d`); index it if a list grows.
@@ -225,6 +224,7 @@ impl AppModel {
             .map(|i| i.key.clone())
     }
 
+    /// A texture or set picked in the palette: the same as clicking it, and its column scrolls to it.
     pub fn palette_pick(&mut self, pick: &Pick) {
         match pick {
             Pick::Action(_) => {}

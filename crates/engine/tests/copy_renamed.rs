@@ -588,7 +588,10 @@ fn an_old_file_that_is_a_link_is_encoded() {
             let req = request(d.path());
             assert_encoded(vec![("a file link", d, req)]);
         }
-        Err(e) => eprintln!("skipped: no file link can be made here: {e}"),
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: missing privilege to create a symbolic link ({e})")
+        }
+        Err(e) => panic!("cannot create file symlink: {e}"),
     }
 }
 

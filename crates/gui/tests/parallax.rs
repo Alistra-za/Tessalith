@@ -78,7 +78,7 @@ fn editor(mut m: AppModel, set: &str) -> Harness<'static, AppModel> {
 
 fn settle(h: &mut Harness<'static, AppModel>) {
     h.run();
-    h.state_mut().wait_idle(Duration::from_secs(60));
+    assert!(h.state_mut().wait_idle(Duration::from_secs(60)));
     h.run();
 }
 

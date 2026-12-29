@@ -2970,7 +2970,7 @@ struct MoveHits {
 }
 
 /// Blank: every set. All digits: that position only, never a name (I1), and no row when it is outside 1..=N.
-/// Anything else: the sets whose folded id or label holds the folded query.
+/// Other queries match any part of the folded set id.
 fn move_to_hits(views: &[SetView], query: &str) -> MoveHits {
     let q = engine::sets::fold_id(query.trim());
     if q.is_empty() || !q.chars().all(|c| c.is_ascii_digit()) {

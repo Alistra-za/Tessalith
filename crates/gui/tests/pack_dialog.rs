@@ -662,8 +662,14 @@ fn a_linked_pack_record_is_refused_without_a_question() {
     std::fs::create_dir_all(file.join("_sdc")).unwrap();
     std::fs::copy(real.join(archive), file.join(archive)).unwrap();
     let record = Path::new("_sdc").join("pack-x.json");
-    // Needs Developer Mode or an elevated run; the junction above always runs.
-    if std::os::windows::fs::symlink_file(real.join(&record), file.join(&record)).is_ok() {
+    if let Err(e) = std::os::windows::fs::symlink_file(real.join(&record), file.join(&record)) {
+        assert_eq!(
+            e.raw_os_error(),
+            Some(1314),
+            "cannot create file symlink: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
+    } else {
         let why = refused(&mut ready(&input, &file));
         assert!(why.contains("is a link"), "{why}");
     }

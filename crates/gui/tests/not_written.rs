@@ -317,7 +317,11 @@ fn review_lists_an_approved_copy_and_not_a_linked_one() {
     #[cfg(not(windows))]
     let made = std::os::unix::fs::symlink(d.path().join("nowhere.dds"), &copy);
     if let Err(e) = made {
-        eprintln!("skipped: this account cannot create a symbolic link ({e})");
+        assert!(
+            cfg!(windows) && e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     assert!(!in_review(&mut m), "a dangling link is not written");
@@ -1425,7 +1429,11 @@ fn review_previews_a_linked_pgpatcher_json_as_not_written() {
     std::fs::write(&target, FOREIGN_JSON).unwrap();
     std::fs::remove_file(&p).unwrap();
     if let Err(e) = std::os::windows::fs::symlink_file(&target, &p) {
-        eprintln!("skipped: this account cannot create a symbolic link ({e})");
+        assert!(
+            cfg!(windows) && e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     // NIF edits send the export to Review and leave the documents alone.

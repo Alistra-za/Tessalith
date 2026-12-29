@@ -1048,7 +1048,11 @@ mod tests {
             return;
         }
         if let Err(e) = file_link(&probe, &out.join("probe link.txt")) {
-            eprintln!("skipped: symbolic links cannot be made here ({e})");
+            assert!(
+                cfg!(windows) && e.raw_os_error() == Some(1314),
+                "cannot create symbolic link: {e}"
+            );
+            eprintln!("skipped: missing privilege to create a symbolic link ({e})");
             return;
         }
         let (written, link) = (out.join("\u{3c3}.png"), out.join("\u{3c2}.png"));
@@ -1105,15 +1109,7 @@ mod tests {
         ];
         inputs(d.path(), &files);
         let (a, way) = (d.path().join("a"), d.path().join("way"));
-        let made = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&way)
-            .arg(&a)
-            .output();
-        if !made.is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: a junction cannot be created here");
-            return;
-        }
+        junction(&way, &a);
         let (from, to) = (a.join("dilated"), d.path().join("moved"));
         let calls = std::cell::Cell::new(0);
         let (f, t) = (from.clone(), to.clone());
@@ -1175,9 +1171,8 @@ mod tests {
                 [unread, out].map(|p| d.path().join(p).components().collect::<PathBuf>());
             std::fs::create_dir_all(d.path().join("tex")).unwrap();
             std::fs::create_dir_all(d.path().join("library")).unwrap();
-            if out.ends_with("maps") && !junction(&out, &d.path().join("library")) {
-                eprintln!("skipped: a junction cannot be created here");
-                continue;
+            if out.ends_with("maps") {
+                junction(&out, &d.path().join("library"));
             }
             std::fs::create_dir_all(&out).unwrap();
             std::fs::write(out.join("rock.png"), b"theirs").unwrap();
@@ -1371,13 +1366,16 @@ mod tests {
         (found, files::hook::LISTED.with_borrow(Vec::len))
     }
 
-    fn junction(link: &Path, target: &Path) -> bool {
+    fn junction(link: &Path, target: &Path) {
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(link)
             .arg(target)
             .output();
-        made.is_ok_and(|o| o.status.success())
+        assert!(
+            made.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {made:?}"
+        );
     }
 
     /// Catches a walk that lists a folder once for each folder the `*` before a `..` matches.
@@ -1413,10 +1411,7 @@ mod tests {
             inputs(&tex, &[("maps", "rock", "png")]);
             let [link, target] =
                 [link, target].map(|p| tex.join(p).components().collect::<PathBuf>());
-            if !junction(&link, &target) {
-                eprintln!("skipped: a junction cannot be created here");
-                return;
-            }
+            junction(&link, &target);
             let (found, listed) = found_by(&tex, "", true);
             assert_eq!((found.len(), listed), (1, 2), "{found:?}");
         }
@@ -1436,10 +1431,7 @@ mod tests {
             .unwrap();
         let before = std::fs::read(&theirs).unwrap();
         for sub in ["A", "B"] {
-            if !junction(&tex.join(sub).join("shared"), &d.path().join("library")) {
-                eprintln!("skipped: a junction cannot be created here");
-                return;
-            }
+            junction(&tex.join(sub).join("shared"), &d.path().join("library"));
         }
         let pattern = tex.join("*/shared/*/../../rock.png");
         let (code, _) = collect(DilateArgs {
@@ -1466,10 +1458,7 @@ mod tests {
         let tex = d.path().join("tex");
         inputs(&tex, &[("maps", "rock", "png")]);
         for link in ["loop", "back"] {
-            if !junction(&tex.join("maps").join(link), &tex) {
-                eprintln!("skipped: a junction cannot be created here");
-                return;
-            }
+            junction(&tex.join("maps").join(link), &tex);
         }
         let (found, listed) = found_by(&tex, "*/*/*/../../..", true);
         assert_eq!((found.len(), listed), (1, 6), "{found:?}");
@@ -1485,10 +1474,7 @@ mod tests {
         inputs(&tex, &[("", "rock", "png"), ("dilated", "done", "png")]);
         let (found, _) = found_by(&tex, "*/../rock.png", false);
         assert_eq!(found.len(), 1, "{found:?}");
-        if !junction(&tex.join("way"), &tex.join("dilated")) {
-            eprintln!("skipped: a junction cannot be created here");
-            return;
-        }
+        junction(&tex.join("way"), &tex.join("dilated"));
         for (pattern, recursive) in [("", true), ("*", false), ("*/*.png", false)] {
             let (found, _) = found_by(&tex, pattern, recursive);
             assert!(

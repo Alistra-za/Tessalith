@@ -641,7 +641,7 @@ thread_local! {
     static RENDER_START: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
-/// Test seam: run `f` in `run_inner` after the destination was observed and before the texture is rendered.
+/// Test seam after observing the destination and before rendering the texture.
 #[cfg(test)]
 #[must_use = "the hook is removed when this guard drops"]
 pub struct RenderHook;
@@ -868,10 +868,10 @@ mod tests {
             .arg(out.join("armor"))
             .arg(&elsewhere)
             .output();
-        if !made.is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: a junction cannot be created here");
-            return;
-        }
+        assert!(
+            made.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {made:?}"
+        );
         let segs = ["textures", "armor", "x.dds"];
         let why = mask_path(&out, &segs, 1, "x").unwrap_err();
         assert!(why.contains("link"), "{why}");
@@ -1179,7 +1179,7 @@ mod tests {
         assert!(Pattern::parse("  ", false).is_err());
     }
 
-    // The NIF team's test builder (inline-module `path` is relative to `src/uv/tests/`), for a mesh `run_inner` reads.
+    // The NIF team's test builder. The inline module resolves `path` relative to `src/uv/tests/`.
     #[allow(
         clippy::allow_attributes_without_reason,
         reason = "the NIF team's test helper; its own allows are theirs, and their crates do not opt in to the workspace lints"

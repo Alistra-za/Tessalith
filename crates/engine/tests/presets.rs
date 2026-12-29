@@ -927,8 +927,12 @@ fn a_dangling_preset_link_warns_naming_it() {
     let made = std::os::windows::fs::symlink_file(d.path().join("gone.toml"), &link);
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(d.path().join("gone.toml"), &link);
-    if made.is_err() {
-        eprintln!("skipped: cannot create a symlink here (Windows without Developer Mode)");
+    if let Err(e) = made {
+        assert!(
+            cfg!(windows) && e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     let w = PresetRegistry::builtin().unwrap().add_dir(d.path());

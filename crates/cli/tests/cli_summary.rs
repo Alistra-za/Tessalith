@@ -270,8 +270,7 @@ Left out (2):
     );
 }
 
-/// Makes a junction to a folder that is gone, or says why this machine can't.
-fn dangling(dir: &Path, link: &str) -> Result<(), String> {
+fn dangling(dir: &Path, link: &str) {
     let target = dir.join("target");
     std::fs::create_dir_all(&target).unwrap();
     let made = std::process::Command::new("cmd")
@@ -280,10 +279,10 @@ fn dangling(dir: &Path, link: &str) -> Result<(), String> {
         .arg(&target)
         .output();
     std::fs::remove_dir(&target).unwrap();
-    match made {
-        Ok(o) if o.status.success() => Ok(()),
-        other => Err(format!("{other:?}")),
-    }
+    assert!(
+        made.as_ref().is_ok_and(|o| o.status.success()),
+        "mklink /J failed: {made:?}"
+    );
 }
 
 #[test]
@@ -294,10 +293,7 @@ fn unreadable_entries_are_named() {
     said(d.path(), &CONVERT, 0);
     for folder in ["mod", "bare"] {
         for i in 0..4 {
-            if let Err(e) = dangling(d.path(), &format!("{folder}/gone{i}")) {
-                eprintln!("skipped: no junction here ({e})");
-                return;
-            }
+            dangling(d.path(), &format!("{folder}/gone{i}"));
         }
     }
     let e = said(d.path(), &CONVERT, 0);
@@ -1722,10 +1718,7 @@ fn inspect_of_an_empty_folder_says_so() {
         format!("{nothing}\n")
     );
     for i in 0..4 {
-        if let Err(e) = dangling(d.path(), &format!("empty/gone{i}")) {
-            eprintln!("skipped: no junction here ({e})");
-            return;
-        }
+        dangling(d.path(), &format!("empty/gone{i}"));
     }
     let unread = |t: &str| {
         let list = t.split_once("Could not be read (4):\n").expect(t).1;

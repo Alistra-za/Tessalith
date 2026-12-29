@@ -2881,7 +2881,11 @@ mod tests {
         let (target, link) = (d.path().join("theirs.bin"), d.path().join("a.bin"));
         fs::write(&target, b"x").unwrap();
         if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
-            eprintln!("skipped: this account cannot create a symbolic link ({e})");
+            assert!(
+                e.raw_os_error() == Some(1314),
+                "cannot create symbolic link: {e}"
+            );
+            eprintln!("skipped: missing privilege to create a symbolic link ({e})");
             return;
         }
         // Following the link would hash the target's bytes, which match.
@@ -2908,10 +2912,7 @@ mod tests {
         );
         fs::create_dir(&target).unwrap();
         fs::write(&file, b"x").unwrap();
-        if let Err(e) = make_junction(&junction, &target) {
-            eprintln!("skipped: mklink could not make a junction ({e})");
-            return;
-        }
+        make_junction(&junction, &target).expect("mklink /J");
         let open = |p: &Path| {
             File::options()
                 .access_mode(0)
@@ -2937,10 +2938,7 @@ mod tests {
         );
         fs::create_dir(&target).unwrap();
         fs::write(&file, b"x").unwrap();
-        if let Err(e) = make_junction(&junction, &target) {
-            eprintln!("skipped: mklink could not make a junction ({e})");
-            return;
-        }
+        make_junction(&junction, &target).expect("mklink /J");
         assert!(link_at(&junction).unwrap());
         assert!(!link_at(&target).unwrap());
         assert!(!link_at(&file).unwrap());
@@ -2988,18 +2986,13 @@ mod tests {
         fs::write(target.join("theirs.bin"), b"theirs").unwrap();
         fs::write(&p, b"old ours").unwrap();
         let old = sha(b"old ours");
-        let made = Arc::new(Mutex::new(None));
-        let (m, q, t) = (made.clone(), p.clone(), target.clone());
+        let (q, t) = (p.clone(), target.clone());
         // After the judgement and before the final re-check, the user puts a junction at the output path.
         let _h = on_before_swap(&p, move || {
             fs::remove_file(&q).unwrap();
-            *m.lock().unwrap() = Some(make_junction(&q, &t));
+            make_junction(&q, &t).expect("mklink /J");
         });
         let r = publish(&p, b"new ours", &claim_recorded(&old), None).unwrap();
-        if let Some(Err(e)) = made.lock().unwrap().take() {
-            eprintln!("skipped: mklink could not make a junction ({e})");
-            return;
-        }
         let nw = refused(r);
         assert_eq!((nw.reason, nw.disk_sha256), (NotWrittenReason::Link, None));
         assert!(fs::symlink_metadata(&p).unwrap().is_symlink());
@@ -3042,7 +3035,11 @@ mod tests {
         let (target, link) = (d.path().join("theirs.bin"), d.path().join("a.bin"));
         fs::write(&target, b"old ours").unwrap();
         if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
-            eprintln!("skipped: this account cannot create a symbolic link ({e})");
+            assert!(
+                e.raw_os_error() == Some(1314),
+                "cannot create symbolic link: {e}"
+            );
+            eprintln!("skipped: missing privilege to create a symbolic link ({e})");
             return;
         }
         // Following the link, the bytes match the record.
@@ -3061,10 +3058,7 @@ mod tests {
         let (target, junction) = (d.path().join("target"), d.path().join("a.bin"));
         fs::create_dir(&target).unwrap();
         fs::write(target.join("theirs.bin"), b"x").unwrap();
-        if let Err(e) = make_junction(&junction, &target) {
-            eprintln!("skipped: mklink could not make a junction ({e})");
-            return;
-        }
+        make_junction(&junction, &target).expect("mklink /J");
         // An empty read would hash to this.
         assert_eq!(remove_if(&junction, &sha(b"")).unwrap(), Removed::Different);
         assert!(fs::symlink_metadata(&junction).unwrap().is_symlink());

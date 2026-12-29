@@ -1461,11 +1461,15 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn link_manifest(manifest: &Manifest, target: &Manifest) -> Result<PathBuf, String> {
+    fn link_manifest(manifest: &Manifest, target: &Manifest) -> PathBuf {
         std::fs::create_dir_all(manifest.dir()).unwrap();
-        let file_error = match std::os::windows::fs::symlink_file(target.path(), manifest.path()) {
-            Ok(()) => return Ok(manifest.path().to_owned()),
-            Err(e) => e,
+        match std::os::windows::fs::symlink_file(target.path(), manifest.path()) {
+            Ok(()) => return manifest.path().to_owned(),
+            Err(e) => assert_eq!(
+                e.raw_os_error(),
+                Some(1314),
+                "cannot create file symlink: {e}"
+            ),
         };
         std::fs::remove_dir(manifest.dir()).unwrap();
         let junction = std::process::Command::new("cmd")
@@ -1473,13 +1477,11 @@ mod tests {
             .arg(manifest.dir())
             .arg(target.dir())
             .output();
-        if junction.as_ref().is_ok_and(|o| o.status.success()) {
-            Ok(manifest.dir().to_owned())
-        } else {
-            Err(format!(
-                "file symlink unavailable ({file_error}); junction failed ({junction:?})"
-            ))
-        }
+        assert!(
+            junction.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {junction:?}"
+        );
+        manifest.dir().to_owned()
     }
 
     #[test]
@@ -1764,13 +1766,7 @@ mod tests {
         let target = Manifest::at(&d.path().join("other"));
         let bytes = b"{\"user\":\"keep\"}\n";
         write_manifest(&target, bytes);
-        let link = match link_manifest(&manifest, &target) {
-            Ok(link) => link,
-            Err(e) => {
-                eprintln!("skipped: {e}");
-                return;
-            }
-        };
+        let link = link_manifest(&manifest, &target);
         let linked_to = std::fs::read_link(&link).unwrap();
 
         let result = manifest.append(&record("wall.dds"));
@@ -1791,13 +1787,7 @@ mod tests {
         let target = Manifest::at(&d.path().join("other"));
         let bytes = compactable(b"");
         write_manifest(&target, &bytes);
-        let link = match link_manifest(&manifest, &target) {
-            Ok(link) => link,
-            Err(e) => {
-                eprintln!("skipped: {e}");
-                return;
-            }
-        };
+        let link = link_manifest(&manifest, &target);
         let linked_to = std::fs::read_link(&link).unwrap();
 
         assert!(

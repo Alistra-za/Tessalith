@@ -261,9 +261,15 @@ pub fn plain_harness_no_mo2(m: AppModel) -> H {
     build(app, None, false)
 }
 
-/// Frames with real time between them, so workers (thumbnails, previews, plans) land. True when the model went idle
-/// within 60 s; most callers ignore it.
-pub fn settle(h: &mut H, frames: usize) -> bool {
+/// Frames with real time between them, so workers (thumbnails, previews, plans) land.
+#[track_caller]
+pub fn settle(h: &mut H, frames: usize) {
+    assert!(try_settle(h, frames), "model still busy after 60 s");
+}
+
+/// For the UI walk, which reports the screen and step on timeout.
+#[must_use]
+pub fn try_settle(h: &mut H, frames: usize) -> bool {
     for _ in 0..frames {
         h.run_steps(1);
         std::thread::sleep(Duration::from_millis(40));

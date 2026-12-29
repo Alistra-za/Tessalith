@@ -998,13 +998,11 @@ fn a_refused_preset_is_known_by_the_id_it_declares() {
         .args(["/C", "mklink", "/J"])
         .args([&named, &dir.join("gone")])
         .output()
-        .is_ok_and(|o| o.status.success());
+        .expect("run mklink /J");
+    #[cfg(windows)]
+    assert!(made.status.success(), "mklink /J failed: {made:?}");
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(dir.join("gone"), &named).is_ok();
-    if !made {
-        eprintln!("skipped: a link cannot be created here");
-        return;
-    }
+    std::os::unix::fs::symlink(dir.join("gone"), &named).expect("create dangling symlink");
     r.preset = Some("mine".into());
     let says = says(r);
     assert!(says.starts_with(&lead(&named)), "{says}");
