@@ -2337,11 +2337,9 @@ pub fn draw(
     // `dropped`: the set let go over a card this frame, with that card's index (R1).
     let (mut dropped, mut hovered) = (None, None);
     let ctx = ui.ctx().clone();
-    // The set being dragged (a peek: the payload stays for the reorder).
-    let dragged: Option<String> = egui::DragAndDrop::payload::<DragSet>(&ctx).map(|p| p.0.clone());
-    let dragged_index = dragged
-        .as_deref()
-        .and_then(|d| views.iter().position(|v| v.id == d));
+    let dragged = egui::DragAndDrop::payload::<DragSet>(&ctx);
+    let index_of = |id: &str| views.iter().position(|v| v.id == id);
+    let dragged_index = dragged.as_ref().and_then(|d| index_of(&d.0));
     // Laid-out cards by full index, for the insertion line.
     let mut rects: HashMap<usize, egui::Rect> = HashMap::new();
     let gap = ui.spacing().item_spacing;
@@ -2539,7 +2537,7 @@ pub fn draw(
                         release,
                         shift: shift(),
                         frame_x,
-                        dragging: dragged.as_deref() == Some(v.id.as_str()),
+                        dragging: dragged_index == Some(index),
                         selected,
                         bulk: sel_sets.len() >= 2,
                         id,
@@ -2631,8 +2629,7 @@ pub fn draw(
         // No line over the set's own place or its own group. A later member over a card outside its group keeps the
         // line, though the set stays (Note RN1).
         let moving = dragged_index.zip(hovered).filter(|&(from, to)| {
-            let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
-            reorder_target(Some(ids[from]), Some(to), &ids, &grouped).is_some()
+            reorder_target(Some(from), Some(to), views.len(), &st.groups).is_some()
         });
         if let Some((from, to)) = moving {
             if let Some((r, y)) = rects
@@ -2685,10 +2682,8 @@ pub fn draw(
     if resized {
         ctx.request_repaint();
     }
-    let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
-    if editing.reorder {
-        let (dropped, target) = dropped.unzip();
-        if let Some((id, to)) = reorder_target(dropped.as_deref(), target, &ids, &grouped) {
+    if let Some((id, target)) = dropped.filter(|_| editing.reorder) {
+        if let Some(to) = reorder_target(index_of(&id), Some(target), views.len(), &st.groups) {
             acts.push(Act::Reorder(id, to));
         }
     }
@@ -3090,35 +3085,26 @@ fn take_image(ctx: &egui::Context) -> Option<Dropped> {
     }
 }
 
-/// Where a dragged set goes: `released` is the set let go this frame, `hovered` the index of the pill it was let go
-/// on, `grouped` each id's group (empty without groups). Nothing happens when there is no target or the set is
-/// dropped on itself.
+/// Both indices are in the full view order. Only the first member moves a group as a block (HS14).
 fn reorder_target(
-    released: Option<&str>,
+    from: Option<usize>,
     hovered: Option<usize>,
-    ids: &[&str],
-    grouped: &[Option<usize>],
-) -> Option<(String, usize)> {
-    let (id, mut to) = (released?, hovered?);
-    if *ids.get(to)? == id {
+    count: usize,
+    groups: &GroupsCache,
+) -> Option<usize> {
+    let (from, to) = (from?, hovered?);
+    if to >= count || from == to {
         return None;
     }
-    let from = ids.iter().position(|i| *i == id)?;
-    // Note HS14: a group's first member takes its block along, and `moved_order` counts `to` without the block.
-    let g = grouped.get(from).copied().flatten();
-    let first = g.is_some() && (from == 0 || grouped[from - 1] != g);
-    let rest = if first {
-        grouped[from + 1..].iter().take_while(|x| **x == g).count()
+    let group = groups.grouped.get(from).copied().flatten();
+    let first = group.filter(|_| from == 0 || groups.grouped[from - 1] != group);
+    // moved_order counts the destination without the rest of the block.
+    let rest = first.map_or(0, |g| groups.totals[g] - 1);
+    if to < from {
+        Some(to)
     } else {
-        0
-    };
-    if to > from {
-        if to <= from + rest {
-            return None;
-        }
-        to -= rest;
+        (to > from + rest).then(|| to - rest)
     }
-    Some((id.to_string(), to))
 }
 
 /// What a pill reports back: the set dropped on it this frame (R1: detected on the target, since the source card
@@ -5863,15 +5849,9 @@ mod tests {
 
     #[test]
     fn a_released_handle_over_another_pill_reorders_to_its_index() {
-        let v = ["a", "b", "c"];
-        assert_eq!(
-            reorder_target(Some("a"), Some(2), &v, &[]),
-            Some(("a".to_string(), 2))
-        );
-        assert_eq!(
-            reorder_target(Some("c"), Some(0), &v, &[]),
-            Some(("c".to_string(), 0))
-        );
+        let g = GroupsCache::default();
+        assert_eq!(reorder_target(Some(0), Some(2), 3, &g), Some(2));
+        assert_eq!(reorder_target(Some(2), Some(0), 3, &g), Some(0));
     }
 
     #[test]
@@ -5922,27 +5902,26 @@ mod tests {
 
     #[test]
     fn no_release_no_target_or_a_drop_on_itself_does_nothing() {
-        let v = ["a", "b"];
-        assert_eq!(reorder_target(None, Some(1), &v, &[]), None);
-        assert_eq!(reorder_target(Some("a"), None, &v, &[]), None);
-        assert_eq!(reorder_target(Some("a"), Some(0), &v, &[]), None);
-        assert_eq!(reorder_target(Some("a"), Some(9), &v, &[]), None);
+        let g = GroupsCache::default();
+        assert_eq!(reorder_target(None, Some(1), 2, &g), None);
+        assert_eq!(reorder_target(Some(0), None, 2, &g), None);
+        assert_eq!(reorder_target(Some(0), Some(0), 2, &g), None);
+        assert_eq!(reorder_target(Some(0), Some(9), 2, &g), None);
     }
 
     #[test]
     fn a_groups_first_member_dropped_below_counts_without_its_block() {
-        let v = ["a", "b", "c", "x", "d", "e"];
-        let g = [None, Some(0), Some(0), Some(0), None, None];
-        let t = |id, to| reorder_target(Some(id), Some(to), &v, &g);
-        assert_eq!(t("b", 4), Some(("b".to_string(), 2)));
-        assert_eq!(t("b", 2), None, "a drop on its own block does nothing");
-        assert_eq!(t("b", 3), None, "a drop on its own block does nothing");
-        assert_eq!(t("b", 0), Some(("b".to_string(), 0)));
-        assert_eq!(
-            t("c", 4),
-            Some(("c".to_string(), 4)),
-            "a later member moves alone"
-        );
-        assert_eq!(t("a", 4), Some(("a".to_string(), 4)));
+        let g = GroupsCache {
+            grouped: Arc::new(vec![None, Some(0), Some(0), Some(0), None, None]),
+            totals: vec![3],
+            ..Default::default()
+        };
+        let t = |from, to| reorder_target(Some(from), Some(to), 6, &g);
+        assert_eq!(t(1, 4), Some(2));
+        assert_eq!(t(1, 2), None, "a drop on its own block does nothing");
+        assert_eq!(t(1, 3), None, "a drop on its own block does nothing");
+        assert_eq!(t(1, 0), Some(0));
+        assert_eq!(t(2, 4), Some(4), "a later member moves alone");
+        assert_eq!(t(0, 4), Some(4));
     }
 }

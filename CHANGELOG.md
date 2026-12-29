@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Dragging a set over another card no longer copies the whole list of set names on each frame.
 - Fixed: Opening a folder from Recent or the folder picker now takes in the text you’re typing, including in a popped-out window, before asking about unsaved edits.
 - Fixed: Copy settings skips BC7 weighting when the source’s changed texture type still needs a successful plan.
 - Fixed: `sdc export --dry-run` flags a blocked record for new hair and CS skin JSON and for a borrowed copy whose source will be encoded again.
