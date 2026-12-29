@@ -1530,6 +1530,8 @@ pub struct AppModel {
     /// Note SH3: the recovery files the last load put before the user, as `(path, sha256)`: with those this process wrote, the only
     /// ones a Save removes.
     offered_recovery: std::collections::BTreeSet<(PathBuf, String)>,
+    /// VH8: a saved document's hash may retire a dated record but never authorizes deletion.
+    recovery_release: std::collections::BTreeMap<PathBuf, String>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
     /// Bumped by `open_folder`: the UI then drops its Sets column modal and Slot commands (trace-debug #52).
@@ -2244,6 +2246,7 @@ impl AppModel {
             restored_files: Vec::new(),
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
+            recovery_release: Default::default(),
             drawer_epoch: 0,
             folder_epoch: 0,
             user_config: None,
@@ -8361,6 +8364,7 @@ impl AppModel {
         self.restored_files.clear();
         // What an earlier load showed: a document this one opens read-only shows nothing, so its files stay.
         self.offered_recovery.clear();
+        self.recovery_release.clear();
         let paths = [
             self.project.as_ref().map(|p| p.path().to_path_buf()),
             self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
@@ -10152,7 +10156,15 @@ impl AppModel {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
-        for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
+        let pending = self.recovery_release.remove(path);
+        let (notes, retry) =
+            crate::crash_log::discard_on_save(path, &self.offered_recovery, pending.as_ref());
+        if let Some(sha) = retry {
+            self.offered_recovery
+                .remove(&(crate::crash_log::recovery_path(path), sha.clone()));
+            self.recovery_release.insert(path.to_owned(), sha);
+        }
+        for note in notes {
             self.messages.log(messages::Severity::Warning, note);
         }
         self.retire_gone_recoveries(Some(path));
@@ -10177,6 +10189,7 @@ impl AppModel {
         let prefix = prefix.to_string_lossy();
         self.offered_recovery
             .retain(|(at, _)| !at.to_string_lossy().starts_with(&*prefix));
+        self.recovery_release.remove(doc);
         crate::crash_log::forget_written(doc);
     }
 

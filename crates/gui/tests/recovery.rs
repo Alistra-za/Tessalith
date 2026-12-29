@@ -1242,6 +1242,57 @@ fn an_index_that_cannot_be_written_keeps_the_recovery_and_warns_again() {
         );
     }
 }
+
+#[cfg(windows)]
+fn retry_rotation(locked: &str, share: u32) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _) = crashed(d.path(), ORIGINAL, CRASHED);
+    let newer = crash(&file, "# another crash\n");
+    let dated = file_holding(&file, CRASHED);
+    let index = file.with_file_name("sdc.toml.recovery.index.json");
+    let path = match locked {
+        "primary" => &newer,
+        "dated" => &dated,
+        _ => &index,
+    };
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(share)
+        .open(path)
+        .unwrap();
+    let moved = |m: &AppModel| {
+        warnings(m)
+            .iter()
+            .filter(|w| w.contains("restored edits moved"))
+            .count()
+    };
+    m.save().unwrap();
+    let early = moved(&m);
+    drop(held);
+    m.set_target(engine::config::Target::Vanilla);
+    m.save().unwrap();
+    assert_eq!((early, moved(&m)), (0, 1), "{locked}");
+    assert_eq!(std::fs::read_to_string(dated).unwrap(), CRASHED);
+    assert_eq!(std::fs::read_to_string(newer).unwrap(), "# another crash\n");
+    let records = std::fs::read_to_string(index).unwrap();
+    assert!(!records.contains(&engine::publish::sha256_hex(CRASHED.as_bytes())));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rotated_restore_waits_for_the_index_write() {
+    retry_rotation("index", 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rotated_restore_waits_for_a_readable_file() {
+    for path in ["primary", "dated", "index"] {
+        retry_rotation(path, 0);
+    }
+}
+
 /// The first document's Save must not forget what the load showed for the second.
 #[test]
 fn a_save_keeps_a_rotated_restore_but_never_offers_it_again() {
@@ -2419,4 +2470,30 @@ fn saving_after_a_single_reload_retires_the_other_files_named_alternative() {
     assert!(!chosen.exists());
     assert_eq!(holding(&root, older).len(), 1);
     assert!(!index.exists(), "the named alternative stayed indexed");
+}
+
+#[cfg(windows)]
+#[test]
+fn rotation_retry_does_not_claim_a_later_copy_at_the_plain_name() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _) = crashed(d.path(), ORIGINAL, CRASHED);
+    let newer = crash(&file, "# another crash\n");
+    let dated = file_holding(&file, CRASHED);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&newer)
+        .unwrap();
+    m.save().unwrap();
+    drop(held);
+    crash(&file, CRASHED);
+    m.set_target(engine::config::Target::Vanilla);
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(newer).unwrap(), CRASHED);
+    assert_eq!(std::fs::read_to_string(dated).unwrap(), CRASHED);
+    let index = file.with_file_name("sdc.toml.recovery.index.json");
+    assert!(std::fs::read_to_string(index)
+        .unwrap()
+        .contains(&engine::publish::sha256_hex(CRASHED.as_bytes())));
 }

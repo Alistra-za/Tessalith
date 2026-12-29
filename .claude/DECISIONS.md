@@ -5202,3 +5202,5 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **VH6 Also paths (VA3).** Only duplicate groups containing a file whose mapping changes in the Also phase use the special path conflict rule. Other groups keep their duplicate reports. If exactly one plain input competes with kept landscape maps, only that plain input may create the file. This exception never permits replacement, even on an explicit overwrite. Multiple plain inputs or competing kept maps alone remain duplicates.
 
 - **VH7 Overwrite (RD3).** While checking recorded readers, a queued Overwrite may follow only the plan that check requests. An unrelated generation cancels the approval even if it finishes between polls.
+
+- **VH8 Recovery (TX2, SH3).** After an incomplete read or failed index update, keep the saved document and hash only to retry releasing the dated copy’s record. This grants no right to delete a recovery. A later plain copy with that hash keeps the record. Name the dated file on successful release.
