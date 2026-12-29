@@ -264,7 +264,7 @@ impl AppModel {
     }
 
     /// The sets as the engine groups them now, grouped once per plan and `sdc.toml` revision.
-    fn grouped(&self) -> Option<Rc<Regrouped>> {
+    pub(super) fn grouped(&self) -> Option<Rc<Regrouped>> {
         let rev = self.project.as_ref()?.rev();
         let cached = {
             let mut cache = self.own_cache.borrow_mut();

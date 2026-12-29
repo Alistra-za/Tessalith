@@ -1060,6 +1060,41 @@ fn rename_refuses_the_name_of_a_deleted_automatic_set() {
 }
 
 #[test]
+fn rename_respects_hidden_automatic_sets_from_aliases_and_details() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &[
+            "stone.png",
+            "rock_nrml.png",
+            "landscape/sand_detail.png",
+            "landscape/clay_detailnorm.png",
+        ],
+        "",
+    );
+    let presets = tempfile::tempdir().unwrap();
+    std::fs::write(
+        presets.path().join("mine.toml"),
+        "schema_version = 1\nid = 'mine'\nversion = '1.0.0'\nbase = 'cs-quality'\n[suffix_aliases]\nnrml = 'n'\n",
+    )
+    .unwrap();
+    m.user_presets = Some(presets.path().to_path_buf());
+    m.replan();
+    idle(&mut m);
+    for id in ["rock", "landscape/sand", "landscape/clay"] {
+        assert!(m.delete_set(id), "{id}");
+        idle(&mut m);
+        assert!(!set_views(&m).iter().any(|s| s.id == id));
+        assert_eq!(
+            m.rename_set("stone", id),
+            Err(format!(
+                "{id} is still the automatic set of a file; pick another name"
+            ))
+        );
+    }
+}
+
+#[test]
 fn rename_refuses_the_name_of_an_automatic_set_emptied_by_a_move() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());

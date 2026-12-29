@@ -5545,22 +5545,20 @@ impl AppModel {
                 .and_then(|e| e.renamed_from.as_deref())
                 .is_some_and(|f| same_id(f, &new_id))
         });
-        if !own_original && self.taken_ids().contains(&fold_id(&new_id)) {
+        let folded = fold_id(&new_id);
+        if !own_original && self.taken_ids().contains(&folded) {
             return Err(format!("a set {new_id} already exists"));
         }
-        // Note HS11: the engine still makes a file's automatic set, card or not (deleted, or emptied by a move), when
-        // it applies the rename, so it refuses the rename and the set's entry is left naming no files. A created set's
-        // rename is not sent to the engine as a Rename. A file's id follows its input name (`[inputs] read_as`).
-        // shortcut: the id is predicted with `base_of` (no preset aliases, no `_detail` join); upgrade to
-        // `engine::group::group_sets_with` over the file list if it mis-predicts.
+        // HS11: Rename precedes moves and deletions. Even an emptied automatic set can block it.
+        // A created set sends no Rename, and the engine's automatic ids are already folded.
         if !own_original
             && !v.created
-            && self.items.iter().any(|i| {
-                let read = self
-                    .read_as_of(&i.key)
-                    .map_or_else(|| i.key.clone(), |a| a.replace('\\', "/"));
-                i.kind != ItemKind::Packed && same_id(&auto_id(&read), &new_id)
-            })
+            && self
+                .grouped()
+                .ok_or(PLAN_AGAIN)?
+                .auto
+                .iter()
+                .any(|(id, _)| *id == folded)
         {
             return Err(format!(
                 "{new_id} is still the automatic set of a file; pick another name"
