@@ -261,6 +261,7 @@ fn undecided_summary_is_reused_by_settled_review_frames() {
     assert_eq!(hot_calls(Hot::UndecidedBuilds) - before, 0);
 }
 
+/// Guards against stale Undecided rows after exclusions, no-set edits or scope changes without a replan.
 #[test]
 fn undecided_summary_follows_run_filters_without_a_plan() {
     use sdc_gui::model::set_groups::GroupTarget;
@@ -292,6 +293,7 @@ fn undecided_summary_follows_run_filters_without_a_plan() {
     assert_eq!(m.generation(), generation);
 }
 
+/// Guards against showing a decided file as Undecided until the full plan catches up with a partial.
 #[test]
 fn undecided_summary_follows_a_type_pick_on_the_partial_plan() {
     let d = tempfile::tempdir().unwrap();

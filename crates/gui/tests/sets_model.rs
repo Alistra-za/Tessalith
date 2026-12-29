@@ -7409,6 +7409,78 @@ borrow.slot06 = "landscape/rock01"
 }
 
 #[test]
+fn share_move_follows_the_lender_through_undo_and_redo() {
+    lost_during_move(ROCK, "stone/boulder");
+}
+
+#[test]
+fn share_move_follows_the_borrower_through_undo_and_redo() {
+    lost_during_move("landscape/leaf", "garden/fern");
+}
+
+fn lost_during_move(from: &str, to: &str) {
+    for step in 0..3 {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let at = m.root.as_ref().unwrap().join("landscape/rock01_normal.png");
+        for n in 0..=step {
+            if n == step {
+                std::fs::remove_file(&at).unwrap();
+            }
+            match n {
+                0 => m.rename_set(from, to).unwrap(),
+                1 => m.undo(),
+                _ => m.redo(),
+            }
+            idle(&mut m);
+        }
+        let id = if step == 1 { from } else { to };
+        let borrower = if from == ROCK { "landscape/leaf" } else { id };
+        let lender = if from == ROCK { id } else { ROCK };
+        assert_eq!(borrow_of(&m, borrower, 2).as_deref(), Some(lender));
+        assert_eq!(
+            lost_lines(&m),
+            [LEAF_LOST.replace("landscape/leaf", borrower)],
+            "step {step}"
+        );
+    }
+}
+
+#[test]
+fn share_move_uses_folded_lender_ids() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    std::fs::remove_file(m.root.as_ref().unwrap().join("landscape/rock01_normal.png")).unwrap();
+    m.edit_docs("spelling", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some(r"Landscape\ROCK01"))
+    });
+    idle(&mut m);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+#[test]
+fn share_move_takes_uncertain_evidence_to_an_input_alias() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let at = m.root.as_ref().unwrap().join("landscape/rock01_normal.png");
+    std::fs::write(&at, b"broken").unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(m.item("landscape/rock01_normal.png").unwrap().unreadable);
+    assert!(lost_lines(&m).is_empty());
+    std::fs::remove_file(at).unwrap();
+    assert!(rename_inputs(
+        &mut m,
+        &[("landscape/leaf.png", "garden/fern.png")]
+    ));
+    idle(&mut m);
+    assert_eq!(
+        lost_lines(&m),
+        [LEAF_LOST.replace("landscape/leaf", "garden/fern")]
+    );
+}
+
+#[test]
 fn share_history_uses_the_last_landing_on_reload() {
     for (pending, failed) in [(false, false), (true, false), (false, true)] {
         let d = tempfile::tempdir().unwrap();
@@ -7442,6 +7514,8 @@ fn share_history_uses_the_last_landing_on_reload() {
     }
 }
 
+/// Undo must not invent a loan. The second half guards against carrying a real loan into
+/// another folder with the same set ids and file names.
 #[test]
 fn share_history_does_not_lend_a_file_to_an_undo_or_another_folder() {
     let d = tempfile::tempdir().unwrap();
@@ -7501,6 +7575,7 @@ fn share_history_ignores_a_partial_from_before_reload() {
     assert_eq!(lost_lines(&m), [LEAF_LOST]);
 }
 
+/// Guards against replacing the last loan with an empty snapshot when the sets document cannot be read.
 #[test]
 fn share_history_survives_an_unreadable_sets_document() {
     let d = tempfile::tempdir().unwrap();

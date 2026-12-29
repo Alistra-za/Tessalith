@@ -58,6 +58,7 @@ fn request(inputs: &Path, out: &Path, target: Target) -> BatchRequest {
     r
 }
 
+mod also_support;
 #[path = "common/plan_events.rs"]
 mod plan_events;
 use plan_events::plan_events as plan;
@@ -2503,6 +2504,95 @@ fn a_shared_landscape_height_is_looked_up_not_walked() {
     // One entry each time, for the few times a job is asked about: walking the four owners examines far more.
     let seen = visits::get(Row::HeightOwners);
     assert!(seen > 0 && seen <= 4 * packed, "{seen}");
+}
+
+/// As in sdc convert with Also, there are no GUI paths. Both phases must report both inputs.
+#[test]
+fn also_clash_unchanged_paths_keep_duplicate_reports() {
+    let (_d, inputs, loc) = also_support::project(|root| {
+        also_support::steel(root);
+        png(
+            &root.join("textures/pbr/arm/steel_normal.png"),
+            16,
+            16,
+            [165, 115, 240, 255],
+        );
+    });
+    let req = request(&inputs, &loc, Target::Cs);
+    let spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    let (result, events) = also_support::also(req, &spec);
+    assert!(result.unwrap().error.is_none());
+    let mut duplicates = events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e.kind,
+                EventKind::FileSkipped {
+                    code: Some(Code::InDuplicate),
+                    ..
+                }
+            )
+        })
+        .map(|e| e.job.as_deref().unwrap())
+        .collect::<Vec<_>>();
+    duplicates.sort();
+    let pbr = "textures/pbr/arm/steel_n.dds";
+    let vanilla = "Mod Vanilla/textures/pbr/arm/steel_n.dds";
+    assert_eq!(duplicates, [vanilla, vanilla, pbr, pbr]);
+}
+
+/// Without a stored name, removing just the automatic PBR prefix restores the source name.
+/// The moved normal and its old set's own normal then have the same canonical output.
+#[test]
+fn also_clash_without_a_stored_name() {
+    use engine::sets::{OutputKey, SetEdit};
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("Mod");
+    let dir = inputs.join("textures/wall");
+    png(&dir.join("brick_n.png"), 16, 16, [167, 89, 235, 255]);
+    png(&dir.join("brick_normal.png"), 16, 16, [128, 128, 255, 255]);
+    png(&dir.join("stone_rmaos.png"), 16, 16, [128, 0, 217, 255]);
+    let moved = "textures/wall/brick_normal.png";
+    let key = OutputKey::File(moved.into());
+    let mut req = request(&inputs, &d.path().join("out"), Target::Cs);
+    req.overrides = vec![
+        parse_set("file:**/brick_normal.png.subtype=pbr_normal").unwrap(),
+        parse_set("file:**/brick_n.png.subtype=normal").unwrap(),
+    ];
+    req.set_edits.push(SetEdit::Move {
+        file: moved.into(),
+        to: "textures/wall/stone".into(),
+    });
+    req.set_shaders
+        .insert("textures/wall/stone".into(), Shader::Pbr);
+    req.set_shaders
+        .insert("textures/wall/brick".into(), Shader::Default);
+    let (main, _) = plan(req.clone());
+    assert_eq!(
+        main.skipped
+            .iter()
+            .filter(|s| s.code == Some(Code::InDuplicate))
+            .count(),
+        2
+    );
+    req.output_paths
+        .insert(key.clone(), "textures/pbr/wall/stone_n.dds".into());
+    let mut spec = also_support::spec(d.path(), also_support::BOTH);
+    spec.pbr_only.insert(key, None);
+    let (result, events) = also_support::also(req, &spec);
+    assert!(result.unwrap().error.is_none());
+    let codes = event_codes(&events);
+    assert!(codes.contains(&Code::DerivePathConflict), "{codes:?}");
+    assert!(!events.iter().any(|e| matches!(
+        e.kind,
+        EventKind::FileSkipped {
+            code: Some(Code::InDuplicate),
+            ..
+        }
+    )));
+    let bytes =
+        |folder| std::fs::read(d.path().join(folder).join("textures/wall/brick_n.dds")).unwrap();
+    assert!(bytes("Mod PBR") == bytes("Mod Vanilla"));
 }
 
 #[test]

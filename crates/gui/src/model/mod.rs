@@ -11130,8 +11130,7 @@ mod tests {
         assert_eq!(inputs, sets::linear::engine_inputs(&m));
     }
 
-    /// Final fix (parked from Task 8): a splice of more than 32 sets builds every view instead, and either way the
-    /// result equals a fresh build.
+    /// A bulk edit must pay only for the full build, without indexing the sets for a discarded splice.
     #[test]
     fn a_splice_of_more_than_32_sets_builds_whole() {
         let d = tempfile::tempdir().unwrap();
@@ -11144,12 +11143,18 @@ mod tests {
             })
             .collect();
         m.invalidate_views();
+        let start = hot_calls(Hot::ShareProbes);
         let fresh = sets::views(&m);
+        let full = hot_calls(Hot::ShareProbes) - start;
         for (n, whole) in [(32, false), (33, true)] {
             let scope: BTreeSet<String> = m.sets.iter().take(n).map(|s| s.key.clone()).collect();
             let mut v = (*fresh).clone();
             let builds = m.view_builds.get();
+            let start = hot_calls(Hot::ShareProbes);
             sets::splice_views(&m, &mut v, &scope);
+            if whole {
+                assert_eq!(hot_calls(Hot::ShareProbes) - start, full);
+            }
             assert_eq!(m.view_builds.get() - builds, u64::from(whole), "{n} sets");
             assert_eq!(v, *fresh, "{n} sets");
         }

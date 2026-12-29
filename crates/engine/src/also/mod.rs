@@ -1618,6 +1618,7 @@ fn run_phases(
             if r.own_exports.is_empty() && r.export_root.is_some() {
                 r.own_exports.push(spec.location.clone());
             }
+            r.also_paths_changed = !spec.pbr_only.is_empty();
             for (key, path) in &spec.pbr_only {
                 r.prefixed_outputs.remove(key);
                 match path {

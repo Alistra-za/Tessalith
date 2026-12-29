@@ -233,6 +233,8 @@ pub struct BatchRequest {
     /// Track A (DECISIONS Note CN): replace each PBR set's jobs with derived vanilla or complex-material jobs. `None`
     /// (the default) plans as before (C6).
     pub derive: Option<crate::derive::DeriveRequest>,
+    /// The Also phase changed output paths from the PBR plan, so new clashes need TA12.
+    pub also_paths_changed: bool,
     /// Track A (Note CN): the folder discovery skips in place of `output_root` (the Also export location, which
     /// holds the PBR, Vanilla and CM folders). `None` skips `output_root` as before.
     pub skip_root: Option<PathBuf>,
@@ -353,6 +355,7 @@ impl BatchRequest {
             profile: None,
             low_detail: LowDetailMode::Off,
             derive: None,
+            also_paths_changed: false,
             skip_root: None,
             own_exports: vec![],
             own_layout_only: false,
@@ -505,6 +508,7 @@ impl BatchRequest {
             profile: _, // stage timing; not a planning input
             low_detail,
             derive,
+            also_paths_changed,
             skip_root,
             own_exports,
             own_layout_only,
@@ -517,7 +521,7 @@ impl BatchRequest {
             folder_guard: _,
             shown: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 41] = [
+        let fields: [&dyn std::fmt::Debug; 42] = [
             inputs,
             output_root,
             target,
@@ -555,6 +559,7 @@ impl BatchRequest {
             dry_run,
             low_detail,
             derive,
+            also_paths_changed,
             skip_root,
             own_exports,
             own_layout_only,
@@ -3847,7 +3852,15 @@ impl Engine {
                 && !no_set.contains(&f.path)
                 && (f.kind != InputKind::Dds || reencodes(&ctx, f))
         };
-        let dups = crate::group::duplicate_outputs_with(&files, counts);
+        let mut dups = crate::group::duplicate_outputs_with(&files, counts);
+        let changed = req.also_paths_changed && !dups.is_empty();
+        if let Some(d) = req.derive.as_ref().filter(|_| changed) {
+            let replaced = crate::derive::plan::replaced_members(d);
+            dups.retain_mut(|group| {
+                group.retain(|&i| !replaced.contains(files[i].path.as_path()));
+                group.len() > 1
+            });
+        }
         // Note GW1: two detail maps of one host write different files for one slot.
         let details = crate::group::duplicate_details(
             &sets,
@@ -5073,13 +5086,7 @@ impl Engine {
                     .map(|j| key(&j.output))
                     .chain(failed[failed_before..].iter().map(|f| key(&f.output)))
                     .collect();
-                let members: BTreeSet<&Path> = d
-                    .sets
-                    .iter()
-                    .flat_map(|s| &s.members)
-                    .chain(&d.drop)
-                    .map(PathBuf::as_path)
-                    .collect();
+                let members = crate::derive::plan::members(d);
                 derive_own = files
                     .iter()
                     .filter(|f| {

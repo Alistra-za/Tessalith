@@ -2,10 +2,10 @@
 
 ## Unreleased
 
-- Fixed: Review reuses the Undecided list and its button state between frames, reducing work in large projects.
+- Fixed: Review is more responsive with many Undecided textures.
 - Fixed: For PBR sets with a saved output name and an automatic match, Vanilla and Complex Material copies keep their source folder. Earlier copies stay on disk.
 - Fixed: Reload and Undo report a lost share only for a set that previously shared the file.
-- Fixed: Editing the first set in a long chain of shared textures takes less work, as does rebuilding the set cards.
+- Fixed: Set cards update faster after edits at the start of a long chain of shared textures.
 - Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
 - Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.
 - Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.

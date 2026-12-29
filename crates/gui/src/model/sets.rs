@@ -2563,6 +2563,13 @@ fn owns_of(v: &SetView, shared: &HashMap<&str, Vec<&str>>) -> Vec<SlotKind> {
 /// and the ownership marks of every view sharing an output with them. Equal to `build_views` on the same model
 /// (pinned by `fast_replan::views_after_a_partial_equal_a_fresh_build`).
 pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTreeSet<String>) {
+    // shortcut: above 32 sets, including borrowers, all cards are rebuilt. Only a bulk edit or
+    // a widely shared change pays for that refresh, once per partial plan. Revisit the cutoff
+    // if a profile shows card builds delaying those edits.
+    if scope.len() > 32 || m.renaming().is_some() {
+        *views = build_views(m);
+        return;
+    }
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let root = m.sets_root();
     let mut by_key = HashMap::with_capacity(m.sets.len());
@@ -2588,8 +2595,6 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
     // rebuilds every view too: a link reads another set's output path, and the splice does not know which sets it
     // reads; upgrade when a splice can name the sets a link reads.
     if card_moves
-        || m.renaming().is_some()
-        || scope.len() > 32
         || entries
             .iter()
             .any(|e| e.txst.is_some() || has_slot_link(&e.settings))
@@ -4365,6 +4370,15 @@ impl AppModel {
         count
     }
 
+    /// Both ends follow the same simultaneous moves as the cards, even while the file is unreadable.
+    pub(super) fn map_share_ids(&mut self, to: impl Fn(&str) -> String) {
+        let landed = self.landed_shares.iter_mut().flat_map(|b| &mut b.shares);
+        for s in landed.chain(&mut self.uncertain_shares) {
+            s.set = to(&s.set);
+            s.line = to(&s.line);
+        }
+    }
+
     /// Before a landing, new share lines can still see the previous plan's items (VA2).
     pub(super) fn shares_landed(&mut self) {
         if self.toml_unusable() || self.sets_doc.as_ref().is_some_and(SetsDoc::read_only) {
@@ -4443,7 +4457,7 @@ impl AppModel {
                 .get(&s.set)
                 .and_then(|&i| entries[i].borrow.get(&s.slot));
             let Some(v) = cards.get(&s.set) else { continue };
-            if line != Some(&s.line)
+            if !line.is_some_and(|id| id == &s.line || same_id(id, &s.line))
                 || v.slots
                     .iter()
                     .any(|(k, f)| k.slot_number() == Some(s.slot) && f.is_filled())
