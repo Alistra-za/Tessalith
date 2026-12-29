@@ -522,10 +522,10 @@ pub fn to_text(doc: &Map<String, Value>) -> String {
 }
 
 /// A recorded profile on disk.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct LeftProfile {
-    /// Its size and date when it was read; `None`: unreadable.
-    stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    /// Last successful read. None until we know whether the file names a normal (TR1).
+    pub(super) stamp: Option<(u64, Option<std::time::SystemTime>)>,
     /// The recorded hash, and whether the file holds other bytes, which no export replaces unasked.
     sha: String,
     pub(super) edited: bool,
@@ -533,12 +533,10 @@ pub(crate) struct LeftProfile {
     pub(super) normals: Vec<String>,
 }
 
-/// The normals the profile at `path` names; `None` when it can't be read.
-fn read_normals(path: &Path) -> Option<Vec<String>> {
-    let doc: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+fn read_normals(doc: &Value) -> Vec<String> {
     let keys = ["normalTexture", "detailNormalTexture"];
     let named = keys.iter().filter_map(|k| doc.get(k)?.as_str());
-    Some(named.map(normal_key).collect())
+    named.map(normal_key).collect()
 }
 
 /// What an export about to start writes once it has ended (computed when it starts, like the CS PBR files).
@@ -907,9 +905,9 @@ pub fn finish(
         .into_iter()
         .filter(|_| !p.scoped)
     {
-        let unread = match read_normals(&path) {
+        let unread = match read_json(&path) {
             Some(_) => "",
-            None => ". It can't be read, so a normal it names may now be written as BC5",
+            None => ". Tessalith can't read it. Check the file and try again.",
         };
         fin.notes.push(format!(
             "{}: no set writes this XPMF profile any more; the file was left in place{unread}",
@@ -938,47 +936,51 @@ impl AppModel {
             jsons,
             super::pbr_export::read_coat_normals,
         );
-        profiles | jsons
+        if profiles || jsons {
+            super::pbr_export::drop_blocks(self);
+        }
+        profiles || jsons
     }
+}
+
+fn read_json(path: &Path) -> Option<(Value, String)> {
+    let bytes = std::fs::read(path).ok()?;
+    Some((
+        serde_json::from_slice(&bytes).ok()?,
+        engine::publish::sha256_hex(&bytes),
+    ))
 }
 
 /// Brings `left` up to the files `records` name, each read once for a size, a date and a record; `true` when it moved.
 fn reread(
     left: &mut std::collections::BTreeMap<PathBuf, LeftProfile>,
     records: Option<std::collections::BTreeMap<String, String>>,
-    read: fn(&Path) -> Option<Vec<String>>,
+    read: fn(&Value) -> Vec<String>,
 ) -> bool {
     let mut before = std::mem::take(left);
     let was = before.clone();
     for (path, sha) in records.iter().flatten() {
         let path = PathBuf::from(path);
-        let old = before.remove(&path);
+        let old = before.remove(&path).unwrap_or_default();
         let stamp = match std::fs::metadata(&path) {
             Ok(f) => (f.len(), f.modified().ok()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                left.extend(old.map(|o| (path.clone(), o)));
+                left.insert(path, old);
                 continue;
             }
         };
-        let now = match old {
-            Some(o) if o.stamp == Some(stamp) && o.sha == *sha => o,
-            old => {
-                let bytes = std::fs::read(&path).ok();
-                let edited = bytes
-                    .as_ref()
-                    .is_some_and(|b| engine::publish::sha256_hex(b) != *sha);
-                let (stamp, normals) = match read(&path) {
-                    Some(n) => (Some(stamp), n),
-                    None => (None, old.map(|o| o.normals).unwrap_or_default()),
-                };
-                LeftProfile {
-                    stamp,
-                    sha: sha.clone(),
-                    edited,
-                    normals,
-                }
+        let now = if old.stamp == Some(stamp) && old.sha == *sha {
+            old
+        } else if let Some((doc, hash)) = read_json(&path) {
+            LeftProfile {
+                stamp: Some(stamp),
+                sha: sha.clone(),
+                edited: hash != *sha,
+                normals: read(&doc),
             }
+        } else {
+            old
         };
         left.insert(path, now);
     }

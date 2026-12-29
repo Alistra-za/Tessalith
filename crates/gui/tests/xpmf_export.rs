@@ -931,6 +931,93 @@ fn with_moss(dir: &Path) -> (AppModel, PathBuf, String) {
     (m, dds, named)
 }
 
+fn record_reader(m: &mut AppModel, path: &Path, pgp: bool, named: &str) {
+    use sdc_gui::sets_doc::HashTable;
+    let (table, doc) = if pgp {
+        (
+            HashTable::Pgp,
+            json!([{"multilayer": true, "coat_normal": true, "slot7": named.replace('/', "\\")}]),
+        )
+    } else {
+        (HashTable::Xpmf, json!({"normalTexture": named}))
+    };
+    std::fs::write(path, doc.to_string()).unwrap();
+    let record = [(record_key(path), sha256_of(path).unwrap())].into();
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .record_table(table, &record, &Default::default())
+        .unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_first_read_stops_only_a_two_channel_normal() {
+    use engine::config::{ColorTag, Format};
+    use sdc_gui::model::pbr_export::export_blocks;
+    use std::os::windows::fs::OpenOptionsExt;
+    for pgp in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, dds, named) = with_moss(d.path());
+        let path = d.path().join("reader.json");
+        record_reader(&mut m, &path, pgp, &named);
+        let lock = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap()
+        };
+        let held = lock();
+        assert!(export_blocks(&m).is_empty());
+        export(&mut m);
+        assert!(
+            !dds.exists(),
+            "wrote {:?} despite locked reader",
+            dds_format(&dds)
+        );
+        let blocks = export_blocks(&m);
+        assert!(
+            blocks
+                .iter()
+                .any(|b| b.text.contains("reader.json") && b.text.contains("try again")),
+            "{blocks:?}"
+        );
+        m.close_review();
+        m.set_format(
+            "pbr/landscape/rock01_normal.png",
+            Format::Bc7,
+            ColorTag::Unorm,
+        );
+        idle_long(&mut m);
+        export_only(&mut m, PBR_ID);
+        assert!(
+            m.item("pbr/landscape/rock01_normal.png")
+                .unwrap()
+                .job
+                .as_ref()
+                .unwrap()
+                .output
+                .exists(),
+            "{}",
+            m.status_line
+        );
+        drop(held);
+        export(&mut m);
+        let bc7 = engine::dds::DdsPixelFormat::Bc7 { srgb: false };
+        assert_eq!(dds_format(&dds), bc7);
+        std::fs::remove_file(&dds).unwrap();
+        std::fs::write(
+            &path,
+            format!("{} ", std::fs::read_to_string(&path).unwrap()),
+        )
+        .unwrap();
+        let _held = lock();
+        export(&mut m);
+        assert_eq!(dds_format(&dds), bc7, "last known answer");
+    }
+}
+
 fn export_only(m: &mut AppModel, id: &str) {
     let views = sdc_gui::model::sets::views(m);
     let key = views.iter().find(|v| v.id == id).unwrap().key.clone();

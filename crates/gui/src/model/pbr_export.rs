@@ -556,6 +556,28 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
     }
     out.extend(path_collisions(m));
     if m.target == Target::Cs {
+        // A reader outside this run counts too, but only a two-channel output in the run can lose blue (TR1).
+        let mut unread = m
+            .left_profiles
+            .iter()
+            .chain(&m.left_jsons)
+            .filter(|(_, file)| file.stamp.is_none())
+            .peekable();
+        if unread.peek().is_some()
+            && m.primary_items().any(|i| {
+                i.job.as_ref().is_some_and(|j| {
+                    j.profile.subtype == Subtype::PbrNormal
+                        && engine::config::stores_two_channels(j.profile.format)
+                })
+            })
+        {
+            for (path, _) in unread {
+                out.push(general(format!(
+                    "Tessalith can't read {} to check which normal maps need their blue channel. Make the file readable and try again.",
+                    path.display()
+                ), ""));
+            }
+        }
         // A set whose entry the statics rule drops writes nothing, so it cannot block the JSON (design §5.1).
         let entries: Vec<EntryInput> = written_json_entries(m)
             .into_iter()
@@ -994,14 +1016,10 @@ pub(super) fn pgp_json_path(m: &AppModel, root: &Path) -> PathBuf {
         .join(format!("{}.json", json_name(m)))
 }
 
-/// The coat normals the PGPatcher JSON at `path` names; `None` when it can't be read.
-pub(super) fn read_coat_normals(path: &Path) -> Option<Vec<String>> {
+pub(super) fn read_coat_normals(doc: &Value) -> Vec<String> {
     let mut out = vec![];
-    coat_paths(
-        &serde_json::from_slice(&std::fs::read(path).ok()?).ok()?,
-        &mut out,
-    );
-    Some(out)
+    coat_paths(doc, &mut out);
+    out
 }
 
 fn coat_paths(v: &Value, out: &mut Vec<String>) {
