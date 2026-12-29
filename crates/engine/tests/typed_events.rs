@@ -67,13 +67,15 @@ fn file_planned_round_trips_as_a_typed_job() {
         assert_eq!(e.schema, 2);
         let text = serde_json::to_string(e).unwrap();
         assert!(!text.contains("opaque_alpha"), "{text}");
+        assert!(!text.contains("\"offer\""), "{text}");
         let back: EngineEvent = serde_json::from_str(&text).unwrap();
-        // The planner's opacity fact is not written, so a job read back has it off (Note PC4); the rest is equal.
+        // The planner's opacity fact (Note PC4) and its offers (Note TY4) are not written; the rest is equal.
         let mut read = e.clone();
         let EventKind::FilePlanned { job } = &mut read.kind else {
             unreachable!("filtered by its kind")
         };
         opaque += usize::from(std::mem::take(&mut job.opaque_alpha));
+        job.offer = Default::default();
         assert_eq!(back, read);
         seen += 1;
     }
