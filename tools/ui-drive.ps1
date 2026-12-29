@@ -44,8 +44,10 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandArgumentPassing = 'Standard'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo '.claude\scratch\ui_drive.exe'
+. (Join-Path $PSScriptRoot 'profile-paths.ps1')
 
 function Assert-EmptyOut([string]$Dir) {
+    Assert-NotUserData ([IO.Path]::GetFullPath($Dir, (Get-Location).ProviderPath))
     $entry = Get-Item -LiteralPath $Dir -Force -ErrorAction Ignore
     if ($entry -and (-not $entry.PSIsContainer -or
             (Get-ChildItem -LiteralPath $Dir -Force | Select-Object -First 1))) {

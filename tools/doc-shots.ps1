@@ -20,6 +20,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'profile-paths.ps1')
 
 function Read-Summary([string]$dir) {
     $tsv = Join-Path $dir 'summary.tsv'
@@ -47,6 +48,7 @@ if (-not $Out) { $Out = Join-Path $env:TEMP ("doc-shots-" + (Get-Date -Format 'y
 # Absolute before the guard: the run below changes to the repo root, so a relative -Out would be checked in one
 # folder and written in another.
 $Out = [System.IO.Path]::GetFullPath($Out, (Get-Location).ProviderPath)
+Assert-NotUserData $Out
 $outEntry = Get-Item -LiteralPath $Out -Force -ErrorAction Ignore
 if ($outEntry -and (-not $outEntry.PSIsContainer -or
         (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1))) {

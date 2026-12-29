@@ -1,4 +1,4 @@
-# Shared protected-path helpers (spec 7.8), dot-sourced by profile-run.ps1 and profile-purge.ps1.
+# Shared protected-path helpers (spec 7.8), dot-sourced by the profile-*.ps1 scripts, doc-shots.ps1 and ui-drive.ps1.
 # Not run on its own. Nothing here writes, deletes or moves anything.
 
 function Split-Components([string]$p) {
@@ -49,6 +49,16 @@ function Get-ProtectedList {
         (Join-Path $env:APPDATA 'sdc'),
         (Join-Path $env:LOCALAPPDATA 'sdc')
     )
+}
+
+# The folders the Rust test tools refuse (crates/gui/tests/support/app_data_guard.rs), for a script to ask before it
+# creates anything there. $dir is absolute.
+function Assert-NotUserData([string]$dir) {
+    foreach ($base in $env:APPDATA, $env:LOCALAPPDATA) {
+        if ($base -and (Test-Contained $dir (Join-Path $base 'sdc'))) {
+            throw "$dir is inside $(Join-Path $base 'sdc'), which test tools never touch"
+        }
+    }
 }
 
 # Returns the reason a RunRoot is refused, or $null.
