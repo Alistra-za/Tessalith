@@ -1676,6 +1676,7 @@ enum Kind {
     DonorRead,
     Hash,
     Read,
+    BeforeRecipe,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1840,6 +1841,17 @@ pub(crate) fn walk_folder(path: &Path) {
 /// The `on_walk_entry` seam.
 pub(crate) fn walk_entry(path: &Path) {
     run_hook(Kind::WalkEntry, path);
+}
+
+/// Run `f` when packing is about to plan the recipe whose first source is `path`.
+#[cfg(feature = "test-hooks")]
+pub fn on_before_recipe(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::BeforeRecipe, path, f)
+}
+
+/// The `on_before_recipe` seam.
+pub(crate) fn before_recipe(path: &Path) {
+    run_hook(Kind::BeforeRecipe, path);
 }
 
 /// The hook for `kind` at `path`, run outside the registry's lock (a hook does I/O and may register others).

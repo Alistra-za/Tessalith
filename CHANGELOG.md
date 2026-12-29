@@ -8,6 +8,7 @@
 - **Subsurface** is now a tick under **Features**, like the other features. Its group shows only while it is on (or still holds a colour or opacity), with **Type**: Standard or Foliage.
 - With **Subsurface** set to Foliage, **Hair** and **Multilayer** are now greyed out, as they are with Standard.
 - **Turn off subsurface** in Problems now turns off Foliage too.
+- Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
 
 ## 3.7.0
 

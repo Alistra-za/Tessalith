@@ -79,7 +79,7 @@ pub fn assemble_derived_rough(job: &DeriveJob) -> Result<(Assembled, f64), PackE
             msg: format!("a {} job has no {what}", job.kind.id()),
         })?;
         let (img, info) = load_image(p)?;
-        // `check_sizes` read the headers; a file replaced since then is caught here. The albedo's alpha is the
+        // `check_file_sizes` read the headers; a file replaced since then is caught here. The albedo's alpha is the
         // output's, so its colour is interpolated weighted by it.
         Ok::<_, PackError>((fit_source(img, dims, true, canvas, p)?, info))
     };

@@ -238,6 +238,17 @@ fn enum_ids_do_not_allocate() {
     assert_eq!(calls, 0, "enum ids made {calls} allocation calls");
 }
 
+/// The bulk panel asks per texture and per option: a list is built once, and a later call only copies it.
+#[test]
+fn an_allowed_encodings_list_is_built_once() {
+    use engine::{config::Target, policy::allowed_encodings};
+    let _x = exclusive();
+    let first = allowed_encodings(Subtype::Diffuse, Target::Cs);
+    let (again, calls, _) = counted_here(|| allowed_encodings(Subtype::Diffuse, Target::Cs));
+    assert_eq!(again, first);
+    assert_eq!(calls, 1, "{calls} allocation calls for a stored list");
+}
+
 /// `helper.fills` is read for every file with one, so finding a target builds no id.
 #[test]
 fn a_fill_target_is_parsed_without_allocating() {
@@ -546,10 +557,10 @@ fn the_unmatched_key_check_builds_nothing_without_keys() {
     assert_eq!(without, 0);
 }
 
-/// A plan with no explicit packed output path reads no recipe source's file header in the output prepass; one explicit
-/// path still brings the full prepass back (every recipe is compared against it, DECISIONS AF7).
+/// Packing's size checks read each source's header once while planning a recipe with no pre-packed file, also when an explicit packed path has every recipe checked before
+/// any is planned (DECISIONS AF7).
 #[test]
-fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
+fn a_plan_reads_each_recipe_source_header_once() {
     use engine::sets::OutputKey;
     let _x = exclusive();
     let (_fx, session, req) = planned();
@@ -568,24 +579,19 @@ fn the_packed_output_prepass_runs_only_for_an_explicit_path() {
         .find(|j| j.pack.is_some())
         .expect("a packed job");
     let key = OutputKey::Packed {
-        set: packed.set_key.clone(),
+        set: engine::sets::set_id(&req.output_root, &packed.set_key),
         suffix: packed.pack.as_ref().unwrap().kind.suffix().to_string(),
     };
-    let rel = packed
-        .output
-        .strip_prefix(&req.output_root)
-        .unwrap()
-        .to_path_buf();
+    let rel = std::path::PathBuf::from("moved/packed.dds");
     let mut explicit = req;
-    explicit.output_paths.insert(key, rel);
-    let (_, some) = plan(explicit);
-    eprintln!("recipe header probes: {none} with no explicit path, {some} with one");
-    assert_eq!(none, 0);
+    explicit.output_paths.insert(key, rel.clone());
+    let (moved, some) = plan(explicit);
+    // The key matched: a job writes the explicit path.
+    assert!(moved.jobs.iter().any(|j| j.output.ends_with(&rel)));
+    eprintln!("recipe header reads: {none} with no explicit path, {some} with one");
+    assert_eq!(none, 8);
     // The fixture plans 5 recipes over 8 sources (one recipe writes no job; the jobs hold the other 4 and 7).
-    assert_eq!(
-        some, 8,
-        "an explicit path must bring the whole prepass back"
-    );
+    assert_eq!(some, 8, "each header is read once");
 }
 
 /// Reading a manifest takes each optional field of a record from the parsed line without cloning it first (hot-path

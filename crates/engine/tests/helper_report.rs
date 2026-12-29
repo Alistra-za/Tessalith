@@ -528,20 +528,39 @@ fn every_offered_packed_channel_is_accepted() {
     }
 }
 
-/// A fuzz map is never offered the green of `_rmaos`, its metallic.
+/// A fuzz map is never offered the green of `_rmaos`, its metallic. It is offered the green of `_rfaos` only where
+/// packing still takes it once set by hand: a hand fill stops the map counting as the set's fuzz source, so `auto`
+/// then builds an `_rmaos`.
 #[test]
-fn a_fuzz_map_is_not_offered_the_metallic_channel() {
-    let d = tempfile::tempdir().unwrap();
-    rgb(d.path(), "x.png");
-    checker(d.path(), "x_mask.png", 0, 255);
-    toml(
-        d.path(),
-        "[files.\"textures/a/x_mask\"]\nhelper.role = \"fuzz\"\n",
-    );
-    let p = plan(d.path(), &[DIFFUSE]);
-    let options = &report(&p, "x_mask.png").options;
+fn a_fuzz_map_is_offered_only_a_green_that_lands() {
     let at = |suffix, channel| FillTarget::Packed { suffix, channel };
-    assert!(!options.contains(&at("rmaos", 1)), "{options:?}");
+    for (sets, offered) in [
+        (&[DIFFUSE][..], false),
+        (&[DIFFUSE, "packing.recipe=rfaos"], true),
+        (&[DIFFUSE, "set:textures/a/x.shader=advanced_skin"], true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        rgb(d.path(), "x.png");
+        checker(d.path(), "x_mask.png", 0, 255);
+        let role = "[files.\"textures/a/x_mask\"]\nhelper.role = \"fuzz\"\n";
+        toml(d.path(), role);
+        let options = report(&plan(d.path(), sets), "x_mask.png").options.clone();
+        assert!(!options.contains(&at("rmaos", 1)), "{options:?}");
+        assert_eq!(
+            options.contains(&at("rfaos", 1)),
+            offered,
+            "{sets:?}: {options:?}"
+        );
+        for t in options {
+            if !matches!(t, FillTarget::Packed { channel: 1, .. }) {
+                continue;
+            }
+            let fill = format!("helper.fills = [\"{}\"]\n", t.id());
+            toml(d.path(), &format!("{role}{fill}"));
+            let h = report(&plan(d.path(), sets), "x_mask.png").clone();
+            assert!(h.fills.contains(&t), "{sets:?}: {h:#?}");
+        }
+    }
 }
 
 /// The packed channels a helper is offered are those of the file packing would build: `_rfaos` beside a hand-set fuzz

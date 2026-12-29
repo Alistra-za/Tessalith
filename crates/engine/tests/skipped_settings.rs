@@ -688,6 +688,47 @@ fn a_clean_project_is_checked_once() {
     assert_eq!(up_front_checks(), before.0 + 2);
 }
 
+/// A bulk edit writes one value for thousands of files: each type's profile is built once per (field, value).
+#[test]
+fn a_repeated_files_value_is_checked_once() {
+    use engine::api::file_value_checks;
+    let d = fixture();
+    let text: String = (0..300)
+        .map(|i| {
+            let value = if i % 2 == 0 {
+                "format = \"bc7\""
+            } else {
+                "mips.levels = 3"
+            };
+            format!("[files.\"{i}.png\"]\n{value}\nreencode = true\n")
+        })
+        .collect();
+    let mut r = req(&d);
+    r.project_config_inline = Some(ConfigFile::parse(&text, "sdc.toml").unwrap());
+    let engine = Engine::new().unwrap();
+    let before = file_value_checks();
+    engine.check(r).unwrap();
+    assert_eq!(
+        file_value_checks() - before,
+        2 * engine::config::Subtype::ALL.len()
+    );
+}
+
+/// The error of a bad value that many files have names the first of them.
+#[test]
+fn a_repeated_bad_files_value_names_its_first_key() {
+    let d = fixture();
+    let text = "[files.\"a.png\"]\nformat = \"bc7\"\n[files.\"b.png\"]\nformat = \"bc9\"\n\
+                [files.\"c.png\"]\nformat = \"bc9\"\n[files.\"d.png\"]\nalpha.threshold = \"x\"\n";
+    let mut r = req(&d);
+    r.project_config_inline = Some(ConfigFile::parse(text, "sdc.toml").unwrap());
+    let Err(EngineError::Config(m)) = plan(r).map(|_| ()) else {
+        panic!("the plan stops");
+    };
+    assert!(m.starts_with("[files.\"b.png\"] format=\"bc9\":"), "{m}");
+    assert!(!m.contains("c.png") && !m.contains("d.png"), "{m}");
+}
+
 /// A timing report counts as written.
 #[test]
 fn an_open_choice_leaves_no_timing_report() {
