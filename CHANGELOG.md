@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
+- Fixed: The set preview encodes up to two textures at a time to limit memory use on large sets.
 
 ## 3.7.0
 

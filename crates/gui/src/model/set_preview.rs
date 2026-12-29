@@ -54,6 +54,9 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// D5: the preview's encode size cap. The old `[render3d] set_preview_max` key in `gui.toml` is ignored (Note GJ8).
 pub const DEFAULT_CAP: u32 = 2048;
+/// Each job can hold a full-size float source and mip chain before the preview cap applies (Note TG1).
+/// shortcut: two runs bound the overlap for ordinary sets. Use a byte budget if a pair of large maps exhausts memory.
+const MAX_RUNNING: usize = 2;
 pub const WAITS_FOR_EXPORT: &str = "Preview encoding waits for the export to finish";
 pub const WAITS_FOR_PLAN: &str =
     "Preview encoding waits until sdc.toml is fixed and the folder is planned again";
@@ -363,6 +366,7 @@ pub struct Member {
     pub slot: MemberSlot,
     pub state: EncState,
     source: Source,
+    /// Still set while Encoding waits for a slot.
     due: Option<Instant>,
     /// The live encode's generation; 0 = none (every change that supersedes an encode zeroes it).
     token: u64,
@@ -403,10 +407,12 @@ fn spawn_encode(
     source: Source,
     run: Run,
     cancel: CancelToken,
+    running: Arc<()>,
 ) {
     spawn(
         tx,
         move || {
+            let _running = running;
             let t0 = Instant::now();
             let result = encode_member(&session, &source, run.cap, run.mode, &cancel).and_then(
                 |(mut dds, rdo_skipped)| {
@@ -510,6 +516,8 @@ pub struct Encoder {
     /// An export is running (02 §2.3), or `sdc.toml` can't be used (Note PV): nothing starts.
     pub paused: bool,
     next_token: u64,
+    /// Each worker keeps a clone even if its member is cancelled or removed.
+    running: Arc<()>,
     #[cfg(feature = "test-hooks")]
     hold: bool,
     /// A/B is in use: the user has flipped the mode once this session (kept across sets). Until then only the
@@ -786,6 +794,7 @@ impl Encoder {
             mode: PreviewMode::default(),
             paused: false,
             next_token: 0,
+            running: Arc::new(()),
             #[cfg(feature = "test-hooks")]
             hold: false,
             ab: false,
@@ -880,7 +889,7 @@ impl Encoder {
     /// Note PV: `sdc.toml` can't be used: every running encode stops, its old bytes stay on show, and it is due again.
     pub fn stop(&mut self, now: Instant) {
         for mem in self.members.values_mut() {
-            if mem.token != 0 {
+            if mem.token != 0 || matches!(mem.state, EncState::Encoding(_)) {
                 if let Some(c) = mem.cancel.take() {
                     c.cancel();
                 }
@@ -986,9 +995,8 @@ impl Encoder {
         }
     }
 
-    /// Starts every due encode, one thread each (a set has at most 9 members). Nothing starts while `paused` or
-    /// without a session. With A/B in use and every member settled, the missing other-mode copies encode
-    /// next (a DDS input has none to make).
+    /// At most MAX_RUNNING encodes, including cancelled workers still finishing. The rest stay due.
+    /// The other A/B mode waits for all shown members to settle.
     pub fn pump(&mut self, session: Option<&Arc<Session>>, now: Instant, paused: bool) {
         self.paused = paused;
         let Some(session) = session else {
@@ -997,10 +1005,22 @@ impl Encoder {
         if paused {
             return;
         }
+        let mut free = MAX_RUNNING.saturating_sub(Arc::strong_count(&self.running) - 1);
+        #[cfg(feature = "test-hooks")]
+        if self.hold {
+            free = usize::MAX; // Injected completions have no worker.
+        }
         for (kind, mem) in self.members.iter_mut() {
             if mem.due.is_none_or(|d| d > now) {
                 continue;
             }
+            if free == 0 {
+                if !matches!(mem.state, EncState::Encoding(_)) {
+                    mem.state = EncState::Encoding(mem.state.shown().cloned());
+                }
+                continue;
+            }
+            free -= 1;
             mem.due = None;
             self.next_token += 1;
             let token = self.next_token;
@@ -1026,6 +1046,7 @@ impl Encoder {
                 mem.source.clone(),
                 run,
                 cancel,
+                self.running.clone(),
             );
         }
         if !self.ab || !self.members.values().all(|m| m.state.settled()) {
@@ -1041,6 +1062,10 @@ impl Encoder {
             {
                 continue;
             }
+            if free == 0 {
+                break;
+            }
+            free -= 1;
             self.next_token += 1;
             let token = self.next_token;
             mem.alt_token = token;
@@ -1062,6 +1087,7 @@ impl Encoder {
                 mem.source.clone(),
                 run,
                 cancel,
+                self.running.clone(),
             );
         }
     }
@@ -3276,6 +3302,92 @@ mod tests {
             rdo_skipped: false,
             rebuilt: Some((id + 1, Arc::new(vec![id as u8 + 1]))),
         })
+    }
+
+    fn four_due(now: Instant, other: bool) -> Encoder {
+        let mut enc = Encoder::new(DEFAULT_CAP);
+        enc.ab = other;
+        for kind in SlotKind::ALL.into_iter().take(4) {
+            enc.members.insert(
+                kind,
+                Member {
+                    slot: MemberSlot {
+                        kind,
+                        item: N.into(),
+                        job_key: N.into(),
+                        status: "Ready".into(),
+                        sig: "s".into(),
+                        paths: vec![N.into()],
+                    },
+                    state: if other {
+                        EncState::Fresh(encoded(10))
+                    } else {
+                        EncState::NotEncoded
+                    },
+                    source: Source::Blocked("no"),
+                    due: (!other).then_some(now),
+                    token: 0,
+                    cap: DEFAULT_CAP,
+                    mode: PreviewMode::Encoded,
+                    cancel: None,
+                    alt: None,
+                    alt_token: 0,
+                    alt_cancel: None,
+                    alt_err: false,
+                },
+            );
+        }
+        enc
+    }
+
+    #[test]
+    fn four_due_encodes_all_finish_in_either_mode() {
+        let session = Arc::new(Session::new().unwrap());
+        for other in [false, true] {
+            let now = Instant::now();
+            let mut enc = four_due(now, other);
+            assert_eq!(enc.members.len(), 4);
+            while enc.busy() {
+                assert!(now.elapsed() < Duration::from_secs(60));
+                enc.pump(Some(&session), now, false);
+                enc.poll();
+                std::thread::yield_now();
+            }
+            assert!(enc.members.values().all(|m| if other {
+                m.alt_err
+            } else {
+                matches!(m.state, EncState::Failed(_))
+            }));
+        }
+    }
+
+    #[test]
+    fn four_due_members_wait_for_cancelled_workers_to_exit() {
+        let now = Instant::now();
+        let mut enc = four_due(now, false);
+        let session = Arc::new(Session::new().unwrap());
+        let (_first, second) = (enc.running.clone(), enc.running.clone());
+        enc.pump(Some(&session), now, false);
+        assert!(enc.members.values().all(|m| m.token == 0
+            && m.due == Some(now)
+            && matches!(m.state, EncState::Encoding(_))));
+        drop(second);
+        enc.pump(Some(&session), now, false);
+        assert_eq!(enc.members.values().filter(|m| m.token != 0).count(), 1);
+        enc.stop(now);
+        assert!(enc
+            .members
+            .values()
+            .all(|m| m.due == Some(now) && matches!(m.state, EncState::Stale(_))));
+    }
+
+    #[test]
+    fn four_due_background_copies_start_two_and_keep_the_others_pending() {
+        let now = Instant::now();
+        let mut enc = four_due(now, true);
+        enc.pump(Some(&Arc::new(Session::new().unwrap())), now, false);
+        assert_eq!(enc.members.values().filter(|m| m.alt_token != 0).count(), 2);
+        assert!(enc.busy());
     }
 
     fn loaded(id: i64, materials: Vec<MaterialState>) -> Arc<LoadedNif> {

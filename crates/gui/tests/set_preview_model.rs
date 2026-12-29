@@ -529,6 +529,43 @@ fn started() -> (
     (d, m, enc, slots)
 }
 
+#[test]
+fn four_due_members_start_two_and_queue_two_until_stopped() {
+    let (_d, m, mut enc, slots) = started();
+    let now = Instant::now();
+    let four = SlotKind::ALL
+        .into_iter()
+        .take(4)
+        .map(|kind| {
+            let mut slot = slots[0].clone();
+            slot.kind = kind;
+            slot
+        })
+        .collect();
+    enc.sync(&m, four, now, true);
+    enc.pump(m.session.as_ref(), now, false);
+    assert!(kinds_of(&enc).iter().all(|&k| enc.token_of(k) != 0));
+    enc.stop(now);
+    enc.hold_workers(false);
+    enc.pump(m.session.as_ref(), now, false);
+    assert_eq!(
+        kinds_of(&enc)
+            .iter()
+            .filter(|&&k| enc.token_of(k) != 0)
+            .count(),
+        2
+    );
+    assert!(enc
+        .members
+        .values()
+        .all(|m| matches!(m.state, EncState::Encoding(_))));
+    enc.stop(now);
+    assert!(enc
+        .members
+        .values()
+        .all(|m| matches!(m.state, EncState::Stale(_))));
+}
+
 fn fake() -> Result<(Vec<u8>, f64), String> {
     Ok((b"DDS fake".to_vec(), 1.0))
 }
