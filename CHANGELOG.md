@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: while a new scan still reads the plugins, another window no longer pairs the new meshes with the records of the scan before; the plugins count as not read until the scan has read them.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
 - Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.
