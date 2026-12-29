@@ -5055,3 +5055,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TR4 The worker that opens the export folder checks that it is still a directory immediately before starting Explorer.** A stale answer alone cannot launch a file (ST1, IY4).
 - **TR5 If a crash leaves the newest two recoveries without their partners, look for the newest eligible pair before retiring either record.** Both texts must be restorable and name each other. A later standalone edit, a partner already in its document or an unread recovery keeps the existing SH3 and SY rules.
 - **TR6 Collision advice follows the winning path.** A record mapping takes precedence over a stored output name on every target where the mapping applies.
+- **TR7 A superseded Old names check stops between directory entries and replacement hashes.** A read or hash already under way may finish.
