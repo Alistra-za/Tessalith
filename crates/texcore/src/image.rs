@@ -1,6 +1,39 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Round a stored value to the nearest 8-bit code, clamping to `[0, 1]` first.
+/// NaN maps to 0.
+#[inline]
+pub fn code8(v: f32) -> u8 {
+    // `f32::round` is a library call on baseline x86-64, and `as` checks for overflow. Adding 2^23 leaves the nearest
+    // whole number, ties to even, in the low mantissa bits; a tie that went down is moved up. Exact for 0..=255.
+    const SHIFT: f32 = 8_388_608.0;
+    let x = if v > 0.0 { v } else { 0.0 };
+    let x = if x < 1.0 { x } else { 1.0 } * 255.0;
+    let shifted = x + SHIFT;
+    (shifted.to_bits() + u32::from(x - (shifted - SHIFT) >= 0.5)) as u8
+}
+
+/// The widest spread, in 8-bit codes, that still counts as one value (Note FM36).
+pub const FLAT_CODES: i32 = 4;
+
+/// Bit order for [`differing_pairs`], RGB pairs first.
+pub const CHANNEL_PAIRS: [(usize, usize); 6] = [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)];
+
+/// Accumulate channel pairs that differ by more than four codes anywhere. EXR straight
+/// samples are available only before un-premultiplication, so both reads use this rule.
+#[inline]
+pub fn differing_pairs(mut differing_pairs: u8, code: &[[u8; 4]]) -> u8 {
+    for (i, (a, b)) in CHANNEL_PAIRS.into_iter().enumerate() {
+        if differing_pairs & (1 << i) == 0
+            && code.iter().any(|c| c[a].abs_diff(c[b]) > FLAT_CODES as u8)
+        {
+            differing_pairs |= 1 << i;
+        }
+    }
+    differing_pairs
+}
+
 /// Float RGBA image, row-major. Values are in the stage's own domain (stored, linear light, vector, …).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rgba32F {

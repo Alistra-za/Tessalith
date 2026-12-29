@@ -62,7 +62,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 5db2c35c | crates/engine/src/policy.rs | Only two inputs per thread are kept folded. A third interleaved input folds again on every call. | A derived job and its source are matched against one override in turn. | A caller interleaves more files. |
 | 55691602 | crates/engine/src/policy.rs | A cross cube's swizzled alpha is not judged, so it can be lost without a word. | Unused cells are never written; only the source's alpha is judged. | A user meets it. |
 | fd3fdc67 | crates/engine/src/policy.rs | +inf is counted with NaN, so +inf blocks too. | Blocking is the conservative outcome. | A user meets it. |
-| 4e72600f | crates/engine/src/policy.rs | A swizzle mixing varying channels uses the source RGB spread in place of the selected pair's spread. | The analysis holds no other pair of spreads. | The analysis version changes for another reason. |
 | 1dd05a66 | crates/engine/src/policy.rs | Alpha taken from a colour channel receives no BC1 soft-alpha share warning. | Colour channels have no histogram. | A user encounters this case. |
 | 319b1e13 | crates/engine/src/publish.rs | Rust case tables differ from NTFS upcase tables, so names may fold differently. | The fold only blocks and never grants alone (FS-C31). | A real collision is found. |
 | 08860ef9 | crates/engine/src/publish.rs | Non-Windows has no share modes, so a write before the stamp is read is stamped. | Windows is the supported target. | not stated |

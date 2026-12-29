@@ -39,6 +39,7 @@ pub struct ExrStored {
     pub min_bits: [u32; 3],
     pub max_bits: [u32; 3],
     pub nonfinite: [u64; 3],
+    pub differing_pairs: u8,
 }
 
 impl ExrStored {
@@ -217,7 +218,12 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
         let mut nonfinite = [0u64; 3];
+        let mut differing_pairs = 0;
         for p in &mut px {
+            if differing_pairs != 0b11_1111 {
+                differing_pairs =
+                    crate::image::differing_pairs(differing_pairs, &[p.map(crate::image::code8)]);
+            }
             for c in 0..3 {
                 if p[c].is_finite() {
                     min[c] = min[c].min(p[c]);
@@ -238,6 +244,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         Some(ExrStored {
             min_bits: bits(min),
             max_bits: bits(max),
+            differing_pairs,
             nonfinite,
         })
     } else {
