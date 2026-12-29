@@ -5171,7 +5171,6 @@ impl MeshesModel {
             .filter_map(|e| Some((e.data_path.clone(), self.refusal(e)?)))
             .collect();
         let is_refused = |path: &str| refused.iter().any(|(p, _)| p == path);
-        self.nif_made_in_run.retain(|(path, _)| !wanted(path));
         let mut rows = self.nif_review_rows_with(approvals);
         rows.retain(|r| wanted(&r.path));
         // Used up, but for the rows this export leaves alone.
@@ -5227,6 +5226,8 @@ impl MeshesModel {
                 if let (Some(f), None, Some(a)) = (r.foreign, r.answer, approved) {
                     let path = self.session(&r.path).map(|e| e.export_path.clone());
                     if let Some(path) = path.filter(|p| a.absent.contains(p)) {
+                        // kept until `take_nif_stale`, so a row listed again keeps being watched
+                        self.nif_made_in_run.retain(|(data, _)| *data != r.path);
                         self.nif_made_in_run.push((r.path.clone(), path.clone()));
                         self.nif_refused.push(ExportOutcome::Foreign {
                             path,

@@ -24676,8 +24676,12 @@ fn a_nif_changed_after_it_was_listed_is_refused_again() {
     assert!(holds(&out_path, b"changed"));
     assert_eq!(
         nif_rows_listed(&h),
-        [(out_path, Some(sha256_hex(b"changed")))]
+        [(out_path.clone(), Some(sha256_hex(b"changed")))]
     );
+    // the row listed again goes with its file too
+    std::fs::remove_file(&out_path).unwrap();
+    h.run_steps(4);
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
 }
 
 #[test]
