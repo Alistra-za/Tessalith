@@ -565,18 +565,14 @@ fn a_scan_path_that_does_not_exist_is_named() {
     assert!(!err.contains("Meshes scan"), "{err}");
 }
 
-#[test]
-fn a_winning_copy_inside_a_bsa_is_read() {
+fn scanned_wall(f: &Fx, r: &Path, names: &[&str]) -> Command {
     // An MO2 instance whose mod A has a plugin and the BSA beside it (a BSA loads with its plugin).
-    let f = Fx::new();
-    let inst = mscommon::instance_fixture("+A\n");
-    let r = inst.path();
     let n = nif("textures/wall.dds", 0, &[texels(128, 256, 128, 256)]);
-    put(
-        r,
-        "mods/A/A.bsa",
-        &mscommon::bsa(&[("meshes\\m", "wall.nif", &n)]),
-    );
+    let entries: Vec<_> = names
+        .iter()
+        .map(|&name| ("meshes\\m", name, n.as_slice()))
+        .collect();
+    put(r, "mods/A/A.bsa", &mscommon::bsa(&entries));
     put(r, "mods/A/A.esp", &esphelp::plugin(0, &[], &[]));
     put(r, "profiles/Default/plugins.txt", b"*A.esp\n");
     let db = f.d.path().join("scan.db");
@@ -595,6 +591,14 @@ fn a_winning_copy_inside_a_bsa_is_read() {
         .arg(&db)
         .arg("--out")
         .arg(f.out());
+    c
+}
+
+#[test]
+fn a_winning_copy_inside_a_bsa_is_read() {
+    let f = Fx::new();
+    let inst = mscommon::instance_fixture("+A\n");
+    let mut c = scanned_wall(&f, inst.path(), &["wall.nif"]);
     let (code, out, err) = run(&mut c);
     assert_eq!(code, 0, "{err}");
     assert!(
@@ -602,6 +606,23 @@ fn a_winning_copy_inside_a_bsa_is_read() {
         "{out}"
     );
     assert_eq!(f.png("wall_uvmask.png").get_pixel(200, 200).0[0], 255);
+}
+
+#[test]
+fn a_cut_archive_reports_the_cause_for_each_mesh() {
+    let f = Fx::new();
+    let inst = mscommon::instance_fixture("+A\n");
+    let mut c = scanned_wall(&f, inst.path(), &["wall.nif", "other.nif"]);
+    put(inst.path(), "mods/A/A.bsa", b"BSA\0");
+    let (_, _, err) = run(&mut c);
+    for mesh in ["wall.nif", "other.nif"] {
+        assert!(
+            err.lines().any(|line| line.contains(mesh)
+                && line.contains("A.bsa")
+                && line.contains("file ends inside its header or tables")),
+            "{err}"
+        );
+    }
 }
 
 #[test]
