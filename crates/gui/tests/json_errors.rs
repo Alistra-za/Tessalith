@@ -71,6 +71,82 @@ fn search(h: &mut Harness<'static, AppModel>, text: &str) {
 }
 
 #[test]
+fn json_issues_keep_their_order_spelling_and_owner() {
+    use sdc_gui::model::pbr_export::json_issues;
+    let d = tempfile::tempdir().unwrap();
+    let m = broken(d.path());
+    let all = json_issues(&m, &[ROCK, LEAF]);
+    let text = format!("{FOLIAGE} (_s)");
+    assert_eq!(
+        all.errors,
+        [(LEAF.into(), text.clone()), (ROCK.into(), text.clone())]
+    );
+    assert_eq!(all.warnings.len(), 1);
+    let (id, warning) = &all.warnings[0];
+    assert_eq!(id, LEAF);
+    assert!(warning.contains("Delete wins") && !warning.starts_with(LEAF));
+    assert!(all.general_errors.is_empty() && all.general_warnings.is_empty());
+
+    let one = json_issues(&m, &[r"Landscape\ROCK01"]);
+    assert_eq!(one.errors, all.errors[1..]);
+    assert!(one.warnings.is_empty());
+    assert_eq!(one.general_errors, [format!("{LEAF}: {text}")]);
+    assert_eq!(one.general_warnings, [format!("{LEAF}: {warning}")]);
+}
+
+fn many_entries(dir: &std::path::Path, n: usize) -> AppModel {
+    use std::fmt::Write as _;
+
+    let mut files = vec![];
+    let mut toml = String::new();
+    for i in 0..n {
+        for (suffix, kind) in [("", "albedo"), ("_normal", "normal")] {
+            let file = format!("landscape/p{i:04}{suffix}.png");
+            writeln!(toml, "[files.\"{file}\"]\nsubtype = \"pbr_{kind}\"").unwrap();
+            files.push(file);
+        }
+    }
+    let names = files.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut m = textures_fixture(dir, &names, &toml);
+    m.edit_docs("Foliage", None, true, move |_, d| {
+        for i in 0..n {
+            d.set_value(
+                &format!("landscape/p{i:04}"),
+                "subsurface_foliage",
+                Some(json!(true)),
+            );
+        }
+    });
+    idle(&mut m);
+    m.json_editor_open = true;
+    m
+}
+
+#[test]
+fn json_issues_fold_ids_once_per_entry_and_issue() {
+    use engine::sets::id_folds;
+    use sdc_gui::model::pbr_export::{json_issues, written_json_entries};
+    let folds = |n| {
+        let d = tempfile::tempdir().unwrap();
+        let m = many_entries(d.path(), n);
+        let entries = written_json_entries(&m);
+        assert_eq!(entries.len(), n);
+        let ids: Vec<_> = entries.iter().map(|(v, _)| v.id.as_str()).collect();
+        // Warm the caches of export blocks and pitfalls. Only issue placement counts.
+        let issues = json_issues(&m, &ids);
+        assert_eq!(issues.errors.len(), n);
+        let before = id_folds();
+        let all = json_issues(&m, &ids);
+        let general = json_issues(&m, &[]);
+        assert_eq!((all.errors.len(), general.general_errors.len()), (n, n));
+        id_folds() - before
+    };
+    let counts = [100, 200].map(folds);
+    eprintln!("Issue placement at 100 and 200 entries: {counts:?} folds");
+    assert!(counts[0] <= 400 && counts[1] <= 800, "{counts:?}");
+}
+
+#[test]
 fn an_error_shows_under_its_entry_and_an_unowned_one_in_general() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(broken(d.path()));

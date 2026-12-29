@@ -1835,11 +1835,26 @@ impl JsonIssues {
 
 /// Sorts the blocks and the pitfalls onto `entry_ids` (the sets that have an entry), by set id.
 pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
-    let views = set_views(m);
+    use std::cell::LazyCell;
+
+    let views = super::sets::views(m);
+    let entries = LazyCell::new(|| {
+        entry_ids
+            .iter()
+            .map(|id| fold_id(id))
+            .collect::<HashSet<_>>()
+    });
+    let json = LazyCell::new(|| {
+        views
+            .iter()
+            .filter(|v| v.json)
+            .map(|v| fold_id(&v.id))
+            .collect::<HashSet<_>>()
+    });
     let mut out = JsonIssues::default();
     let mut place = |i: ExportIssue, error: bool| {
-        let owned = entry_ids.iter().any(|e| same_id(e, &i.set_id));
-        if owned {
+        let id = fold_id(&i.set_id);
+        if entries.contains(&id) {
             // "<set id>: <message>" shows as the message, under the entry that says whose it is.
             let text = i.text.strip_prefix(&format!("{}: ", i.set_id));
             let text = text.unwrap_or(&i.text).to_string();
@@ -1849,7 +1864,7 @@ pub fn json_issues(m: &AppModel, entry_ids: &[&str]) -> JsonIssues {
                 &mut out.warnings
             };
             to.push((i.set_id, text));
-        } else if i.set_id.is_empty() || views.iter().any(|v| v.json && same_id(&v.id, &i.set_id)) {
+        } else if i.set_id.is_empty() || json.contains(&id) {
             let to = if error {
                 &mut out.general_errors
             } else {

@@ -1148,7 +1148,7 @@ fn built(ui: &egui::Ui, model: &AppModel) -> Built {
         spots: Arc::new(error_spots(&entries, &issues, &lines)),
         lines: Arc::new(lines),
         issues: Arc::new(issues),
-        entries: Arc::new(entries.clone()),
+        entries: Arc::new(entries),
     };
     ui.data_mut(|d| d.insert_temp(id, b.clone()));
     b
