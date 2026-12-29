@@ -57,7 +57,7 @@ The alternative knee is the first point where the marginal saving drops below on
 | Bc3ColourAlpha | 0.41 / 0.48 / 0.66 | 0.47 | 1.86 / 1.09 |
 | BC5 normal proxy | 0.67 / 0.78 / 1.11 | 1.11 | 0.99 / 0.73 |
 
-At the same endpoints the guarded knees were 0.64 / 0.95 / 1.10 for BC7 colour-alpha, 0.19 / 0.31 / 0.31 for BC3 colour-alpha and 0.51 / 0.70 / 0.84 for BC7 data. Their alternative knees were 1.28, 0.19 and 0.70. The prototype had a small LZ4 match-reach pricing bias. The production confirmation below uses the corrected core.
+At the same endpoints the guarded knees were 0.64 / 0.95 / 1.10 for BC7 colour-alpha, 0.19 / 0.31 / 0.31 for BC3 colour-alpha and 0.51 / 0.70 / 0.84 for BC7 data. Their alternative knees were 1.28, 0.19 and 0.70. The guarded prominences were 0.2838 for BC7 colour-alpha and 0.4138 for BC3 colour-alpha. The prototype had a small LZ4 match-reach pricing bias. The production confirmation below uses the corrected core.
 
 ## What happens to alpha?
 

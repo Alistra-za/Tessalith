@@ -81,7 +81,6 @@ def generate(knees, alpha, data, strong, production, nr2):
         f"// phase2/confirm/step3.csv SHA-256: {production_hash}",
         f"// tools/rdo-table-nr2.csv SHA-256: {nr2_hash}",
         "// Colour knees: 0.01 dB grid, D = 3 dB (or measured span), P >= 0.10.",
-        "// Knee intervals: 1000 bootstrap draws, seed 1, 95% percentile interval; none for Bc1Perceptual and Bc1Data.",
         "// Normal levels (Bc7Normal and the retired shared Bc7Data row) use pooled angle budgets of +2.5%, +5%, +10%; Bc7Normal Strong is +33% (Note NS). Bc5Data failed qualification.",
         "// Colour-alpha rows use RGB loss for data alpha. Bc7Data guards data alpha.",
         "// Bc1Colour's Strong uses the filtered arm (sigma_r 4) and Task 10's measured record saving S.",
