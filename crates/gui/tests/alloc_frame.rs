@@ -98,6 +98,27 @@ fn a_reading_of_the_project_checks_each_distinct_value_once() {
     );
 }
 
+#[test]
+fn reading_a_thousand_numeric_file_values_only_copies_the_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let keys: Vec<_> = (0..1_000).map(|i| format!("many/t{i}.png")).collect();
+    let toml: String = keys
+        .iter()
+        .map(|k| format!("[files.\"{k}\"]\nresize_floor = 32\n"))
+        .collect();
+    std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+    let p = sdc_gui::project::ProjectDoc::open(d.path());
+    assert!(p.skipped().is_empty());
+    let (sum, calls, _) = counted(|| {
+        keys.iter()
+            .map(|k| p.file_value(k, "resize_floor").unwrap().as_u64().unwrap())
+            .sum::<u64>()
+    });
+    assert_eq!(sum, 32_000);
+    eprintln!("1,000 numeric file values: {calls} allocations");
+    assert!(calls <= keys.len() as u64, "{calls} allocations");
+}
+
 /// Redirects the app-data folders to `tmp` and holds the lock for as long as the guard lives: the variables are
 /// process-wide, and a sibling test's redirect between the `set_var` and a read would put this one's scan store in
 /// the sibling's folder.

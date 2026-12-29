@@ -735,11 +735,37 @@ pub(crate) fn not_toml(text: &str) -> Option<String> {
 }
 
 pub(crate) fn toml_to_json(v: &Item) -> Option<Json> {
-    let text = match v {
-        Item::Value(v) => format!("v = {v}"),
-        _ => return None,
-    };
-    let t: toml::Table = toml::from_str(&text).ok()?;
+    fn convert(v: &Value) -> Option<Json> {
+        Some(match v {
+            Value::String(s) => Json::from(s.value().as_str()),
+            Value::Integer(n) => Json::from(*n.value()),
+            Value::Float(n) => Json::from(*n.value()),
+            Value::Boolean(b) => Json::from(*b.value()),
+            Value::Datetime(d) => serde_json::to_value(d.value()).ok()?,
+            Value::Array(a) => Json::Array(a.iter().map(convert).collect::<Option<_>>()?),
+            Value::InlineTable(t) => Json::Object(
+                t.iter()
+                    .map(|(k, v)| {
+                        // TOML's deserializer reserves this key for a date object.
+                        if k == "$__toml_private_datetime" {
+                            return None;
+                        }
+                        Some((k.to_owned(), convert(v)?))
+                    })
+                    .collect::<Option<_>>()?,
+            ),
+        })
+    }
+
+    let v = v.as_value()?;
+    // A value lifted out of a list can carry a newline before it, invalid after a standalone '='.
+    let prefix = v.decor().prefix().and_then(RawString::as_str).unwrap_or("");
+    if prefix.trim_matches([' ', '\t']).is_empty() {
+        if let Some(json) = convert(v) {
+            return Some(json);
+        }
+    }
+    let t: toml::Table = toml::from_str(&format!("v = {v}")).ok()?;
     serde_json::to_value(&t["v"]).ok()
 }
 
@@ -3302,6 +3328,45 @@ pub(crate) fn write_error(path: &Path, e: std::io::Error) -> SaveError {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn value_json_keeps_the_standalone_toml_reading() {
+        let doc: DocumentMut = r#"
+reserved = { "$__toml_private_datetime" = "not a date" }
+day = 2026-12-25
+stamp = 2026-12-25T13:24:58Z
+sizes = [3, # first
+    42, -1.25, nan, +inf]
+table = { name = "x", inner.flag = true, "a.b" = [9] }
+text = """one
+two""" # beside the value
+[other]
+"#
+        .parse()
+        .unwrap();
+        let date = |s: &str| json!({"$__toml_private_datetime": s});
+        for (key, expected) in [
+            ("day", date("2026-12-25")),
+            ("stamp", date("2026-12-25T13:24:58Z")),
+            ("sizes", json!([3, 42, -1.25, null, null])),
+            (
+                "table",
+                json!({"name": "x", "inner": {"flag": true}, "a.b": [9]}),
+            ),
+            ("text", json!("one\ntwo")),
+        ] {
+            assert_eq!(toml_to_json(&doc[key]), Some(expected), "{key}");
+        }
+        assert_eq!(toml_to_json(&doc["other"]), None);
+        assert_eq!(toml_to_json(&doc["reserved"]), None);
+        // A list element lifted out on its own can carry the previous line's comment and newline.
+        assert_eq!(toml_to_json(&doc["sizes"][1]), None);
+        let mut v = Value::from(17);
+        v.decor_mut().set_suffix(" # next to it\n");
+        assert_eq!(toml_to_json(&Item::Value(v.clone())), Some(json!(17)));
+        v.decor_mut().set_prefix("\n ");
+        assert_eq!(toml_to_json(&Item::Value(v)), None);
+    }
 
     /// Catches a comment lost with a list that stands inside an inline table, where the caller can't place it.
     #[test]
