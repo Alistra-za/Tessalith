@@ -3846,22 +3846,10 @@ pub fn locked_items(m: &AppModel) -> BTreeMap<String, String> {
     out
 }
 
-/// What `slot_gives` says for a slot the set has no file for.
+/// What `slot_gives_of` says for a slot the set has no file for.
 pub const NOTHING: &str = "nothing";
 
-/// What set `set` itself gives at slot `n` (the Slot commands window, the slot menu): the file names of its own
-/// slot cards there, or "nothing".
-pub fn slot_gives(m: &AppModel, set: &str, n: u8) -> String {
-    #[cfg(feature = "test-hooks")]
-    super::hot(super::Hot::SlotNameLookups);
-    let views = views(m);
-    let Some(v) = views.iter().find(|v| same_id(&v.id, set)) else {
-        return String::new();
-    };
-    slot_gives_of(m, v, n)
-}
-
-/// `slot_gives` for the set's view `v`, for a caller that has found it already.
+/// The set's own file names at slot `n`, or "nothing".
 pub fn slot_gives_of(m: &AppModel, v: &SetView, n: u8) -> String {
     let names: Vec<String> = SlotKind::ALL
         .iter()

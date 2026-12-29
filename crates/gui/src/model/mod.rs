@@ -403,8 +403,6 @@ pub enum Hot {
     RecipeSearches,
     /// `AppModel::review_json`, which copies every line.
     JsonCopies,
-    /// `slot_gives`, which finds its set by name.
-    SlotNameLookups,
     /// `AppModel::row_reveal_with`, which owns the path it chooses.
     RevealCopies,
     /// `PlanView::build`'s sort key, one lowercased key per call.
