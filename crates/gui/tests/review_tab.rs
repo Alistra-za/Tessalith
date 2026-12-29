@@ -244,6 +244,70 @@ fn export_opens_the_review_tab_and_no_modal() {
     h.get_by_label("Review");
 }
 
+#[test]
+fn undecided_summary_is_reused_by_settled_review_frames() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.open_review();
+    let mut h = harness(m);
+    h.run();
+    let n = h.state().undecided();
+    assert!(n > 0);
+    let before = hot_calls(Hot::UndecidedBuilds);
+    h.step();
+    h.step();
+    h.get_by_label(&format!("Undecided ({n})"));
+    assert_eq!(hot_calls(Hot::UndecidedBuilds) - before, 0);
+}
+
+#[test]
+fn undecided_summary_follows_run_filters_without_a_plan() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let key = m.item(ROCK).unwrap().set_key.clone().unwrap();
+    let all = m.undecided_keys();
+    let rock = all
+        .iter()
+        .filter(|k| m.item(k).unwrap().set_key.as_ref() == Some(&key))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(rock.contains(&ROCK.to_string()) && rock.len() < all.len());
+    let generation = m.generation();
+    m.move_to_group(&["landscape/rock01".into()], GroupTarget::New("out".into()))
+        .unwrap();
+    m.set_group_excluded("out", true).unwrap();
+    assert_eq!(m.undecided_keys().len(), all.len() - rock.len());
+    m.set_group_excluded("out", false).unwrap();
+    assert_eq!(m.undecided_keys(), all);
+    m.sets_doc.as_mut().unwrap().set_no_set(ROCK, true);
+    assert!(!m.undecided_keys().iter().any(|k| k == ROCK));
+    m.sets_doc.as_mut().unwrap().set_no_set(ROCK, false);
+    assert_eq!(m.undecided_keys(), all);
+    m.export_sets([key].into(), "Rock".into());
+    assert_eq!(m.undecided_keys(), rock);
+    m.close_review();
+    assert_eq!(m.undecided_keys(), all);
+    assert_eq!(m.generation(), generation);
+}
+
+#[test]
+fn undecided_summary_follows_a_type_pick_on_the_partial_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    let has_rock = |m: &AppModel| m.undecided_keys().iter().any(|k| k == ROCK);
+    assert!(has_rock(&m));
+    crate::packed_tables::fast_only(&mut m, |m| m.set_field(ROCK, "subtype", json!("diffuse")));
+    assert!(!has_rock(&m));
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    assert!(!has_rock(&m));
+}
+
 /// Review C9 (Note FB4): the headings carry their counts.
 #[test]
 fn the_review_headings_count_what_blocks_and_what_waits() {

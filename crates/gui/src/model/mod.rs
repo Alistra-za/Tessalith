@@ -395,6 +395,8 @@ pub fn item_scans() -> u64 {
 pub enum Hot {
     /// Ownership and lender candidates examined when building set views.
     ShareProbes,
+    /// Scans to collect Review's undecided textures.
+    UndecidedBuilds,
     /// Keyed item lookups.
     ItemLookups,
     /// `AppModel::recipe_set`, which searches the skip list.
@@ -1103,11 +1105,20 @@ pub(crate) type CachedReasons = (
     Option<Arc<bottom::Problem>>,
 );
 
+/// Item indices are valid only for this plan and run (VA4).
+#[derive(Default)]
+pub(crate) struct UndecidedSummary {
+    pub indices: Vec<usize>,
+    pub any_suggestion: bool,
+    pub any_alpha: bool,
+}
+
 /// The cached set views, export blocks and delete-section hits, valid for `key` only.
 #[derive(Default)]
 pub(crate) struct ViewCache {
     pub key: Option<ViewKey>,
     pub views: Option<Arc<Vec<sets::SetView>>>,
+    undecided: Option<Arc<UndecidedSummary>>,
     active: Option<Arc<ResolvedSelection>>,
     /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
     owner: Option<(String, Option<usize>)>,
@@ -5229,12 +5240,45 @@ impl AppModel {
         true
     }
 
+    pub(crate) fn undecided_summary(&self) -> Arc<UndecidedSummary> {
+        cached(
+            self,
+            |c| c.undecided.clone(),
+            |c, v| c.undecided = Some(v),
+            || {
+                #[cfg(feature = "test-hooks")]
+                {
+                    hot(Hot::UndecidedBuilds);
+                    count_item_scans(self.items.len());
+                }
+                let mut summary = UndecidedSummary::default();
+                for (index, item) in self.items.iter().enumerate() {
+                    if item.status != ItemStatus::NeedsDecision || !self.item_in_run(item) {
+                        continue;
+                    }
+                    summary.indices.push(index);
+                    // FI11: Accept all takes type suggestions only. Alpha needs the user's answer.
+                    for d in &item.decisions {
+                        match d {
+                            Decision::Subtype { suggested: Some(_) } => {
+                                summary.any_suggestion = true
+                            }
+                            Decision::AlphaMeaning => summary.any_alpha = true,
+                            _ => {}
+                        }
+                    }
+                }
+                Arc::new(summary)
+            },
+        )
+    }
+
     /// Keys of the undecided textures, in list order.
     pub fn undecided_keys(&self) -> Vec<String> {
-        self.items
+        self.undecided_summary()
+            .indices
             .iter()
-            .filter(|i| i.status == ItemStatus::NeedsDecision && self.item_in_run(i))
-            .map(|i| i.key.clone())
+            .map(|&i| self.items[i].key.clone())
             .collect()
     }
 
@@ -6995,6 +7039,10 @@ impl AppModel {
         *self.views.borrow_mut() = ViewCache {
             key: Some(key),
             views,
+            // Only a tile or check refresh leaves the item indices and decisions intact.
+            undecided: carried
+                .undecided
+                .filter(|_| self.item_content_rev != self.items_rev),
             blocks,
             asks,
             ..Default::default()
@@ -7208,12 +7256,7 @@ impl AppModel {
     }
 
     pub fn undecided(&self) -> usize {
-        #[cfg(feature = "test-hooks")]
-        count_item_scans(self.items.len());
-        self.items
-            .iter()
-            .filter(|i| i.status == ItemStatus::NeedsDecision && self.item_in_run(i))
-            .count()
+        self.undecided_summary().indices.len()
     }
 
     /// End the multi-selection; the revision keeps counting up.
