@@ -386,7 +386,8 @@ impl BatchRequest {
 
     // A conversion has one output root. Inspection can still list unrelated folders (Note TI1).
     fn check_prefixes(&self) -> Result<(), EngineError> {
-        if self.inputs.len() < 2 {
+        // `prepare` names an input that doesn't exist; its prefix would only hide that.
+        if self.inputs.len() < 2 || self.inputs.iter().any(|i| !i.exists()) {
             return Ok(());
         }
         let export = self.export_root.as_ref().unwrap_or(&self.output_root);

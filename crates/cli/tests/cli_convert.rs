@@ -3250,6 +3250,13 @@ fn mixed_file_and_folder_prefixes_use_the_actual_export_root() {
         assert!(msg.contains("one by one"), "{msg}");
     }
     assert!(!fx.p("file-first").exists() && !fx.p("folder-first").exists());
+    let missing = fx.p("in/missing");
+    for (a, b) in [(&missing, &folder), (&folder, &missing)] {
+        let o = convert(a, b, "missing");
+        let msg = String::from_utf8_lossy(&o.stderr);
+        assert_eq!(o.status.code(), Some(2), "{msg}");
+        assert!(msg.contains("input not found"), "{msg}");
+    }
     assert!(convert(&folder, &same, "matched").status.success());
     assert!(fx.p("matched/textures/a/shield.dds").is_file());
     assert!(convert(&file, &same, "flat").status.success());
