@@ -277,8 +277,7 @@ pub(super) struct OwnCache {
     pub sources: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
     /// `AppModel::named_files`.
     pub named: std::cell::OnceCell<HashMap<String, Vec<String>>>,
-    /// `AppModel::grouped`, at the `sdc.toml` revision too.
-    pub grouped: std::cell::OnceCell<Option<std::rc::Rc<engine::skeleton::Regrouped>>>,
+    pub grouped: Option<super::input_name::Grouped>,
     /// `AppModel::read_names`, at the `sdc.toml` revision too.
     pub read_names: std::cell::OnceCell<HashMap<String, String>>,
 }
@@ -290,7 +289,7 @@ impl OwnCache {
         } else if self.rev.1 != doc {
             self.rows.clear();
             self.read_names.take();
-            self.grouped.take();
+            self.grouped = None;
         }
         self.rev = (items, doc);
     }

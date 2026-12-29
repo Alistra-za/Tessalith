@@ -18,7 +18,6 @@ use engine::policy::ResolvedJob;
 use engine::skeleton::{Regrouped, PACKED_SUFFIXES};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::Rc;
 
 /// The role each channel of a packed output holds, R to A, where a fill can stand in for a missing source.
 /// `ChannelSource::Default` carries no role, so this table names it. The env-mask `_m` and the parallax map have
@@ -208,23 +207,6 @@ impl AppModel {
     fn recipe_pair(&self, key: &str, base: &str) -> [RowTables<'static>; 2] {
         let base = self.item(key).and_then(|i| i.recipe_base()).unwrap_or(base);
         ["rfaos", "rmaos"].map(|s| self.packed_tables(&format!("{base}_{s}")))
-    }
-
-    /// The sets as the engine groups them now, grouped once per plan and `sdc.toml` revision.
-    pub(super) fn grouped(&self) -> Option<Rc<Regrouped>> {
-        let rev = self.project.as_ref()?.rev();
-        let cached = {
-            let mut cache = self.own_cache.borrow_mut();
-            cache.sync(self.items_rev(), rev);
-            cache.grouped.get().cloned()
-        };
-        if let Some(g) = cached {
-            return g;
-        }
-        let now = self.regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[]);
-        let now = now.ok().map(Rc::new);
-        let _ = self.own_cache.borrow().grouped.set(now.clone());
-        now
     }
 
     /// The switch of the set `base` from the recipe `current` to `new`, or why it cannot be made: its choice, or a fill it

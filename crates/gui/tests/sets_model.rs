@@ -7755,3 +7755,31 @@ fn clear_after_a_failed_plan_counts_all_cube_faces() {
     assert_eq!(borrow_of(&m, ROCK, 2), None);
     assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
 }
+
+#[test]
+fn rename_rechecks_automatic_sets_after_a_shader_only_edit() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["rock.png", "skin_n.png", "skin_wet.png", "sand.png"],
+        "",
+    );
+    m.set_shader("skin", Some(Shader::AdvancedSkin));
+    idle(&mut m);
+    assert!(m.delete_set("sand"));
+    idle(&mut m);
+    assert_eq!(m.set_of_item_probe("skin_wet.png").unwrap().id, "skin");
+    let reserved = |id: &str| {
+        Err(format!(
+            "{id} is still the automatic set of a file; pick another name"
+        ))
+    };
+    assert_eq!(m.rename_set("rock", "sand"), reserved("sand"));
+    let rev = m.project.as_ref().unwrap().rev();
+    m.hold_plan_results = true;
+    // A direct sets edit isolates the shader from automatic writes to the normal's type.
+    m.edit_docs("shader", None, true, |_, s| s.set_shader("skin", None));
+    assert_eq!(m.project.as_ref().unwrap().rev(), rev);
+    assert_eq!(m.rename_set("rock", "skin_wet"), reserved("skin_wet"));
+}
