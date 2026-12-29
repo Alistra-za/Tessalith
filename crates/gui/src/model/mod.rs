@@ -1535,6 +1535,8 @@ pub struct AppModel {
     dds_thumbs_asked: std::collections::HashMap<PathBuf, SourceStamp>,
     /// DDS tile images the decoder refused, with the stamp it refused (not read again until the file changes).
     dds_thumbs_failed: std::collections::HashMap<PathBuf, SourceStamp>,
+    /// Shared by all DDS tile workers since the last open or reload.
+    dds_thumbs_cancel: CancelToken,
     /// Paths sent to `spawn_dds_thumbs` so far (tests: a re-plan reuses the cache).
     #[cfg(feature = "test-hooks")]
     pub dds_thumb_requests: usize,
@@ -2153,6 +2155,7 @@ impl AppModel {
             dds_thumbs: Default::default(),
             dds_thumbs_asked: Default::default(),
             dds_thumbs_failed: Default::default(),
+            dds_thumbs_cancel: CancelToken::default(),
             #[cfg(feature = "test-hooks")]
             dds_thumb_requests: 0,
             check_state: Default::default(),
@@ -2499,9 +2502,7 @@ impl AppModel {
         self.stats.borrow_mut().clear();
         self.folder_looks.get_mut().stale();
         // Note FI1: the previous folder's DDS tile images.
-        self.dds_thumbs.clear();
-        self.dds_thumbs_asked.clear();
-        self.dds_thumbs_failed.clear();
+        self.clear_dds_thumbs();
         self.drawer_epoch += 1;
         self.folder_epoch += 1;
         self.dropped_fills.clear();
@@ -5448,9 +5449,7 @@ impl AppModel {
     /// Plan again after sources changed on disk; the session cache reloads only the changed files.
     pub fn reload_changed(&mut self) {
         // Note FI1: the DDS tile images are read again with the reload.
-        self.dds_thumbs.clear();
-        self.dds_thumbs_asked.clear();
-        self.dds_thumbs_failed.clear();
+        self.clear_dds_thumbs();
         self.replan();
     }
 
@@ -6482,6 +6481,13 @@ impl AppModel {
         producers
     }
 
+    fn clear_dds_thumbs(&mut self) {
+        std::mem::take(&mut self.dds_thumbs_cancel).cancel();
+        self.dds_thumbs.clear();
+        self.dds_thumbs_asked.clear();
+        self.dds_thumbs_failed.clear();
+    }
+
     /// Note FI1: a DDS tile with no image takes the cached one when its stamp matches; the rest are decoded on one
     /// worker (none asked twice while out). In export mode nobody sees them.
     fn request_dds_thumbs(&mut self) {
@@ -6511,7 +6517,7 @@ impl AppModel {
             self.dds_thumb_requests += ask.len();
         }
         self.dds_thumbs_asked.extend(ask.iter().cloned());
-        spawn_dds_thumbs(self.tx.clone(), ask);
+        spawn_dds_thumbs(self.tx.clone(), ask, self.dds_thumbs_cancel.clone());
     }
 
     /// Note FI1: a DDS tile image landed. True when an item took it. An
@@ -9981,6 +9987,15 @@ mod tests {
     pub(super) fn bare_model() -> AppModel {
         let session = Arc::new(Session::new().expect("an encoder session"));
         AppModel::new(GuiSettings::default(), None, session)
+    }
+
+    #[test]
+    fn reloading_stops_the_dds_workers_and_leaves_a_fresh_token() {
+        let mut m = bare_model();
+        let old = m.dds_thumbs_cancel.clone();
+        m.reload_changed();
+        assert!(old.is_cancelled());
+        assert!(!m.dds_thumbs_cancel.is_cancelled());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Engine work off the UI thread (M3a spec §3): every call runs on its own thread with a fresh `CancelToken`,
+//! Engine work off the UI thread (M3a spec §3): each call runs on its own thread,
 //! catches panics at the thread boundary (spec §7.6) and reports through one channel the UI drains each frame.
 use crate::model::export::{ExportDetail, RunDetail, RunFailure};
 use crate::model::items::PlanView;
@@ -741,9 +741,16 @@ pub fn spawn_dds(
 /// shortcut: `dds_thumbnail` reads the whole file (`fs::read`), so a folder of 4K DDS reads every byte once per
 /// session; read the header and the tail mips only, or keep the thumbs in the DZ analysis disk cache, if open time
 /// shows it.
-pub fn spawn_dds_thumbs(tx: Sender<WorkerMsg>, paths: Vec<(PathBuf, SourceStamp)>) {
+pub fn spawn_dds_thumbs(
+    tx: Sender<WorkerMsg>,
+    paths: Vec<(PathBuf, SourceStamp)>,
+    cancel: CancelToken,
+) {
     spawn_guarded(tx, "dds thumbnails", move |tx| {
         for (path, stamp) in paths {
+            if cancel.is_cancelled() {
+                return;
+            }
             // A decoder panic fails this file only (it lands as a refused file, not read again), not the batch.
             let thumb =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dds_thumbnail(&path)))
@@ -787,6 +794,19 @@ mod tests {
     use engine::overrides::parse_set;
     use engine::presets::{AlsoTarget, ExportConfig};
     use std::path::Path;
+
+    #[test]
+    fn a_cancelled_dds_worker_sends_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("input.dds");
+        std::fs::write(&path, b"invalid").unwrap();
+        let stamp = SourceStamp::of(&path).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = CancelToken::default();
+        cancel.cancel();
+        spawn_dds_thumbs(tx, vec![(path, stamp)], cancel);
+        assert_eq!(rx.iter().count(), 0);
+    }
 
     fn png(path: &Path, px: [u8; 3]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

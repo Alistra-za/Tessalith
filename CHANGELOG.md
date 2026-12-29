@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Opening another folder or reloading stops the old DDS tile workers after the current file.
 - Fixed: Loading DDS tile images no longer rebuilds the Sets list or searches every texture for each image.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
