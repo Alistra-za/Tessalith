@@ -368,20 +368,11 @@ pub(super) fn prepare_export(m: &AppModel) -> Option<PendingHair> {
     }
     // A third spelling can revive a stale packed record. Only competing layouts need a hash before the run.
     let folds: HashSet<_> = before.iter().map(|n| path_key(n)).collect();
-    let all = !m.leaves_sets_out();
-    let mut vanilla = Alike::default();
-    if !all && p.is_none() {
-        for j in m.primary_items().filter_map(|i| i.job.as_ref()) {
-            vanilla.push(&j.output, ());
-        }
-    }
-    let owned = p.as_ref().map_or(&vanilla, |p| &p.owned);
     let mut ordinary = Alike::default();
     for e in entries.values().filter(|e| !packed(e)) {
         let n = manifest_root.join(&e.output);
         if below(&root, &n)
             && folds.contains(&path_key(&n))
-            && (all || owned.get(&n).is_some())
             && matches!(written_subtype(&entries, &manifest_root, &n), Ok(Some(_)))
         {
             ordinary.push(&n.with_extension("json"), ());
