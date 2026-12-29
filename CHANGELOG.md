@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Copy settings skips BC7 weighting when the source’s changed texture type still needs a successful plan.
 - Fixed: `sdc export --dry-run` flags a blocked record for new hair and CS skin JSON and for a borrowed copy whose source will be encoded again.
 - Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
 - Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.

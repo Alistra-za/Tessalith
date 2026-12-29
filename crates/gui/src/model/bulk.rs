@@ -2283,6 +2283,15 @@ impl AppModel {
         }
         // Note PP: so can a copied format take a packed normal's legacy header away.
         self.rejudge(&mut writes, to, |f| f == "header");
+        // The BC7 row shows the resolved pair. Neither an older profile nor an unseen document edit
+        // is the value the user chose to copy (Note TS5).
+        if let Some(wait) = self.type_wait(&dirty, from) {
+            for (_, _, plan) in writes.iter_mut().filter(|w| w.0 == WEIGHTING) {
+                for (_, change) in plan {
+                    *change = Change::Skip(wait.into());
+                }
+            }
+        }
         // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
         // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
         // destination's is, that one does not; the user copies the weighting again once the plan lands.

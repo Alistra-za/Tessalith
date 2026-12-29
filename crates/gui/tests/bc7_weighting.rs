@@ -806,3 +806,44 @@ fn a_copied_weighting_overrides_what_the_same_copy_brings_in() {
     assert_eq!(encode_params(&m, LEAF), (false, Some(Bc7Weights::Alpha16)));
     assert_eq!(m.history.undo.len(), steps + 1, "one step");
 }
+
+#[test]
+fn a_failed_source_retype_cannot_copy_the_old_bc7_row() {
+    use sdc_gui::model::sets::PLAN_AGAIN;
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    for whole in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready(d.path());
+        let leaf = "landscape/leaf.png";
+        m.set_field(ROCK, WEIGHTING, json!("alpha16"));
+        idle(&mut m);
+        let before = own(&m, leaf);
+        m.hold_plan_results = true;
+        m.edit_docs("new type and weighting", None, true, |p, _| {
+            p.set_file_value(ROCK, "subtype", &json!("height"));
+            p.set_file_value(ROCK, "encoder.perceptual", &json!(false));
+            if whole {
+                p.set_file_value(ROCK, WEIGHTING, &json!("alpha4"));
+            } else {
+                p.clear_file_value(ROCK, WEIGHTING);
+            }
+        });
+        m.handle_held(WorkerMsg::Planned {
+            generation: m.generation(),
+            result: Err(PlanFailure {
+                message: "the plan failed".into(),
+                exit_code: 3,
+            }),
+        });
+        m.apply_copy_settings(ROCK, &[leaf.into()], &[WEIGHTING.into()]);
+        assert_eq!(own(&m, leaf), before);
+        assert!(
+            m.bulk
+                .report
+                .as_deref()
+                .is_some_and(|r| r.contains(PLAN_AGAIN)),
+            "{:?}",
+            m.bulk.report
+        );
+    }
+}
