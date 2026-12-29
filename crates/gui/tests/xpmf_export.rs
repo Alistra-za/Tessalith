@@ -941,6 +941,92 @@ fn export_only(m: &mut AppModel, id: &str) {
     idle_long(m);
 }
 
+pub(crate) fn without_textures(dir: &Path) -> AppModel {
+    use engine::config::{GreenConvention, Subtype};
+    use sdc_gui::model::cs_pbr::Kind;
+    use sdc_gui::model::Answer;
+    let root = dir.join("project");
+    support::colour(&root.join("data/rock01.png"), 90);
+    support::colour(&root.join("moss.png"), 60);
+    support::flat_png(&root, "moss_normal.png", [128, 128, 255]);
+    let mut m = support::opened_as_the_app(root, dir.join("export"));
+    m.decide("data/rock01.png", Answer::Subtype(Subtype::Diffuse));
+    m.decide("moss.png", Answer::Subtype(Subtype::Diffuse));
+    m.decide("moss_normal.png", Answer::Subtype(Subtype::PbrNormal));
+    m.decide("moss_normal.png", Answer::Green(GreenConvention::Directx));
+    idle_long(&mut m);
+    m.set_shader("moss", Some(engine::shader::Shader::Landscape));
+    m.set_shader("data/rock01", Some(engine::shader::Shader::Landscape));
+    idle_long(&mut m);
+    m.add_cs_block("data/rock01", Kind::Mato);
+    m.set_cs_edids("data/rock01", Kind::Mato, &["SnowMat1P".into()]);
+    m.set_xpmf_on("data/rock01", true);
+    idle_long(&mut m);
+    m
+}
+
+#[test]
+fn without_textures_the_sets_own_output_wins_a_folded_name_clash() {
+    let d = tempfile::tempdir().unwrap();
+    support::colour(&d.path().join("project/rock01.png"), 30);
+    let mut m = without_textures(d.path());
+    m.decide(
+        "rock01.png",
+        sdc_gui::model::Answer::Subtype(engine::config::Subtype::Diffuse),
+    );
+    idle_long(&mut m);
+    let pending = prepare(&m).unwrap();
+    assert_eq!(pending.own_textures[FILE], ["data/rock01.dds"]);
+    export_only(&mut m, "data/rock01");
+    assert!(!m.output_root().join("rock01.dds").exists());
+    assert!(m.output_root().join("data/rock01.dds").is_file());
+    assert_eq!(
+        read_doc(&profile_path(&m))["diffuseTexture"],
+        "data/rock01.dds"
+    );
+}
+
+#[test]
+fn without_textures_a_profile_waits_for_a_missing_dds() {
+    check_flat_lender(false);
+}
+
+#[test]
+fn without_textures_a_profile_waits_for_a_lent_bc5_normal() {
+    check_flat_lender(true);
+}
+
+fn check_flat_lender(on_disk: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = without_textures(d.path());
+    let dds = m.output_root().join("moss_n.dds");
+    let moss = m.item("moss_normal.png").unwrap().job.as_ref().unwrap();
+    assert_eq!(moss.output, dds);
+    assert_eq!(moss.profile.subtype, engine::config::Subtype::PbrNormal);
+    let why = if on_disk {
+        let (mut other, bc5, _) = with_moss(&d.path().join("other"));
+        export(&mut other);
+        std::fs::create_dir_all(m.output_root()).unwrap();
+        std::fs::copy(bc5, &dds).unwrap();
+        assert_eq!(dds_format(&dds), engine::dds::DdsPixelFormat::Bc5);
+        "moss_n.dds is still BC5: export moss too"
+    } else {
+        "moss_n.dds was not exported"
+    };
+    m.set_xpmf_value(
+        "data/rock01",
+        "detailNormalTexture",
+        Some(json!("moss_n.dds")),
+    );
+    idle_long(&mut m);
+    export_only(&mut m, "data/rock01");
+    assert_eq!(dds.is_file(), on_disk);
+    assert!(m.output_root().join("data/rock01.dds").is_file());
+    assert!(!profile_path(&m).exists(), "profile written despite {why}");
+    let said = format!("{:?} {}", m.export.files, notes(&m));
+    assert!(said.contains(why), "{said}");
+}
+
 fn spellings(named: &str) -> Vec<String> {
     let stem = named
         .strip_prefix("textures/")

@@ -3,12 +3,12 @@
 //! one. No egui types.
 use super::bottom::BottomTab;
 use super::history::exact_key;
-use super::{pbr_export, sets, AppModel};
+use super::{pbr_export, sets, txst_map, xpmf_json, AppModel};
 use crate::sets_doc::HashTable;
 use engine::config::{Subtype, Target};
 use engine::events::EventKind;
 use engine::manifest::Manifest;
-use engine::publish::{observe, path_key, Observation};
+use engine::publish::{fold_key, observe, path_key, Observation};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,7 +183,7 @@ fn shared(subtype: Subtype, source: &str) -> String {
     format!("\u{1}{subtype:?}\u{1}{source}")
 }
 
-/// A path as a slot or a JSON file names it: what follows its last `textures` folder, `/`-separated, lower case.
+/// What follows the last `textures` folder, `/`-separated, lower case (SZ2).
 fn game_tail(path: &str) -> String {
     let path = path.replace('\\', "/").to_lowercase();
     let at = match path.rfind("/textures/") {
@@ -204,35 +204,81 @@ fn named_by_stem(tail: &str, names: &HashSet<String>) -> bool {
     names.contains(bare) || names.contains(&format!("pbr/{bare}"))
 }
 
-/// Every string of `value`.
-fn strings_of(value: &serde_json::Value, names: &mut HashSet<String>) {
+/// Only the general JSON search includes stems. A profile or an explicit slot names a single file.
+#[derive(Default)]
+struct Names {
+    general: HashSet<String>,
+    profiles: HashSet<String>,
+    slots: HashSet<String>,
+}
+
+impl Names {
+    fn contains(&self, root: &Path, file: &Path) -> bool {
+        if !self.general.is_empty() && file.iter().any(|c| c.eq_ignore_ascii_case("textures")) {
+            let tail = game_tail(&file.to_string_lossy());
+            if self.general.contains(&tail) || named_by_stem(&tail, &self.general) {
+                return true;
+            }
+        }
+        if self.profiles.is_empty() && self.slots.is_empty() {
+            return false;
+        }
+        let Some(rel) = xpmf_json::data_rel(root, file) else {
+            return false;
+        };
+        if !self.profiles.is_empty() && self.profiles.contains(&xpmf_json::output_key(&rel)) {
+            return true;
+        }
+        // Only a slot string gets an implied textures prefix, never the output (3b-F6).
+        if self.slots.is_empty() {
+            return false;
+        }
+        let mut game = txst_map::game_rel(&rel).replace('/', "\\");
+        game.make_ascii_lowercase();
+        self.slots.contains(&game)
+    }
+}
+
+/// Every string and key, with its field name for explicit PGPatcher slots.
+fn strings_of(value: &serde_json::Value, field: &str, add: &mut impl FnMut(&str, &str)) {
     use serde_json::Value;
     match value {
-        Value::String(s) => {
-            names.insert(game_tail(s));
-        }
-        Value::Array(all) => all.iter().for_each(|v| strings_of(v, names)),
+        Value::String(s) => add(field, s),
+        Value::Array(all) => all.iter().for_each(|v| strings_of(v, "", add)),
         Value::Object(all) => {
             for (key, v) in all {
-                names.insert(game_tail(key));
-                strings_of(v, names);
+                add("", key);
+                strings_of(v, key, add);
             }
         }
         _ => {}
     }
 }
 
-/// Every string of the JSON files below `folders`, as `game_tail`. A file that doesn't parse is cut at its quotes: it
+/// Every string of the JSON files below `folders`. A file that doesn't parse is cut at its quotes: it
 /// still names what it names. False: a folder or a file could not be read, so what it names isn't known.
-fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) -> bool {
+fn named_in_json(folders: &[PathBuf], names: &mut Names) -> bool {
     let mut all = true;
+    let xpmf = format!("/{}", fold_key(xpmf_json::FOLDER));
     let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut left: Vec<PathBuf> = folders.to_vec();
     let mut seen = HashSet::new();
     while let Some(dir) = left.pop() {
-        if !seen.insert(path_key(&dir)) {
+        let key = path_key(&dir);
+        let profile = key.ends_with(&xpmf);
+        if !seen.insert(key) {
             continue;
         }
+        let pgp = dir.iter().any(|c| c.eq_ignore_ascii_case("PBRNIFPatcher"));
+        let mut add = |field: &str, s: &str| {
+            if profile {
+                names.profiles.insert(xpmf_json::texture_key(s, '/'));
+            } else if pgp && sets::SLOT_KEYS.contains(&field) {
+                names.slots.insert(txst_map::slot_path_key(s));
+            } else {
+                names.general.insert(game_tail(s));
+            }
+        };
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) => {
@@ -263,12 +309,12 @@ fn named_in_json(folders: &[PathBuf], names: &mut HashSet<String>) -> bool {
                 };
                 let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
                 if let Ok(value) = serde_json::from_slice(json) {
-                    strings_of(&value, names);
+                    strings_of(&value, "", &mut add);
                     continue;
                 }
                 let text = String::from_utf8_lossy(&bytes).replace("\\\\", "/");
                 let text = text.replace("\\/", "/");
-                names.extend(text.split('"').map(game_tail));
+                text.split('"').for_each(|s| add("", s));
             }
         }
     }
@@ -313,7 +359,7 @@ struct Look {
     /// Where a manifest can lie below one of them: the folder itself, and with the `textures` part of the project's path
     /// (Note SK5 changed which).
     prefixes: Vec<PathBuf>,
-    /// The paths typed into slots, as `game_tail`.
+    /// The paths typed into slots, as `slot_path_key`.
     slots: HashSet<String>,
     hashes: Hashes,
     /// OldNames::turn, and its value for this look.
@@ -473,7 +519,10 @@ impl Look {
         if !all {
             old.clear();
         }
-        let mut named = std::mem::take(&mut self.slots);
+        let mut named = Names {
+            slots: std::mem::take(&mut self.slots),
+            ..Default::default()
+        };
         if !old.is_empty() && !self.stale() {
             let mut folders = self.folders.clone();
             folders.push(self.export.clone());
@@ -493,15 +542,8 @@ impl Look {
                 break;
             }
             let record = &records[key];
-            // Where the file lies says what names it: a file below no `textures` folder has no game path.
-            let tail = game_tail(&old.to_string_lossy());
-            let in_textures = old
-                .components()
-                .any(|c| c.as_os_str().eq_ignore_ascii_case("textures"));
-            if in_textures && (named.contains(&tail) || named_by_stem(&tail, &named)) {
-                continue;
-            }
-            if !reached_plainly(&self.folders[record.folder], old) {
+            let root = &self.folders[record.folder];
+            if named.contains(root, old) || !reached_plainly(root, old) {
                 continue;
             }
             let Some((disk, _)) = self.hashed(old).filter(|(_, sha)| *sha == record.sha256) else {
@@ -663,7 +705,7 @@ impl AppModel {
         let views = sets::views(self);
         let slots = (views.iter())
             .flat_map(|v| (1..=sets::LAST_SLOT).filter_map(|n| sets::slot_string(&v.settings, n)))
-            .map(game_tail)
+            .map(txst_map::slot_path_key)
             .collect();
         let borrowed: HashSet<String> = match self.target {
             Target::Cs => HashSet::new(),

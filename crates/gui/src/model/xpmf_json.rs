@@ -231,6 +231,11 @@ pub(super) fn texture_key(path: &str, separator: char) -> String {
     key
 }
 
+/// The export-relative path may include a mod folder (SZ3) or have no textures folder (HQ2).
+pub(super) fn output_key(rel: &str) -> String {
+    texture_key(game_rel(rel), '/')
+}
+
 /// The planned-output index uses backslashes.
 pub(super) fn normal_key(path: &str) -> String {
     texture_key(path, '\\')
@@ -658,13 +663,11 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
     }
     let vs = views(m);
     let sets = Index::new(&vs, &entries);
-    // The project's own outputs, by folded game path: their places below the folder; with `vanilla`, the Vanilla
-    // folder's names for them.
     let outputs = |vanilla: Option<&Places>| -> BTreeMap<String, String> {
         m.items
             .iter()
             .filter_map(|i| texture_rel(&p.root, i.job.as_ref()?, vanilla))
-            .map(|r| (game_rel(&r).to_ascii_lowercase(), r))
+            .map(|r| (output_key(&r), r))
             .collect()
     };
     let places = match p.vanilla {
@@ -703,7 +706,6 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
             }
         };
         let rel = format!("{FOLDER}/{name}");
-        // The profile built for one folder, its text, and the texture paths among the outputs of that folder.
         let build = |vanilla: Option<&Places>, outputs: &BTreeMap<String, String>| {
             let doc = profile_in(m, &sets, e, vanilla)?;
             let text = refusal(&sets, e, &doc)?;
@@ -715,13 +717,12 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
                     let t = texture_key(doc.get(*k)?.as_str()?, '/');
                     let job = view.and_then(|v| slot_job(m, v.slots.get(slot)));
                     job.and_then(|j| texture_rel(&p.root, j, vanilla))
-                        .filter(|r| game_rel(r).eq_ignore_ascii_case(&t))
+                        .filter(|r| output_key(r) == t)
                         .or_else(|| outputs.get(&t).cloned())
                 })
                 .collect();
             Ok::<_, String>((text, own))
         };
-        // The set gets a copy in the Vanilla folder (when the tick is on).
         let keeps = || sets.view(&e.id).is_some_and(|v| vanilla_keeps(m, v));
         let skipped = m.also_skipped(&e.id);
         let copy = !skipped && keeps();

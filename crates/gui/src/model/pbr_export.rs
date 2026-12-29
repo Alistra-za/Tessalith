@@ -14,7 +14,8 @@ use crate::pgp::prefix::{
     pitfalls_and_keys, subsurface_pitfalls,
 };
 use crate::pgp::settings::{
-    blocked_by, enabled_key, feature_key, feature_on, Feature, Settings, FEATURE_KEYS,
+    blocked_by, enabled_key, feature_key, feature_on, sub_mode, Feature, Settings, SubMode,
+    FEATURE_KEYS, FOLIAGE_KEY,
 };
 use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, live, to_text, EntryInput};
@@ -685,6 +686,9 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
 /// What turns the feature `f` of `v` off. A Community Shaders block of the set gives the entry its glint and replaces the
 /// set's own key (`cs_pbr::overlay`).
 fn off_key(m: &AppModel, v: &SetView, f: Feature) -> String {
+    if f == Feature::Subsurface && sub_mode(&v.settings) == SubMode::Conflict {
+        return format!("subsurface = false and {FOLIAGE_KEY} = false");
+    }
     if f == Feature::Glint && m.cs_block(&v.id, super::cs_pbr::Kind::Txst).is_some() {
         return "glintParameters.enabled = false in [sets.cs_txst]".into();
     }
