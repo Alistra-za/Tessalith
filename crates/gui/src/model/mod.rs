@@ -11196,6 +11196,51 @@ mod tests {
         assert_eq!(m.pick_waits_cached(), Some(sets::PICK_PLAN_AGAIN));
     }
 
+    #[test]
+    fn packed_entry_owners_follow_display_order_without_scanning() {
+        let d = tempfile::tempdir().unwrap();
+        let m = packed_named_model(d.path());
+        let mut views = (*sets::views(&m)).clone();
+        let packed = m
+            .items
+            .iter()
+            .find(|i| {
+                matches!(
+                    sets::item_output_key(&views, i),
+                    Some(OutputKey::Packed { .. })
+                )
+            })
+            .unwrap();
+        let mut first = views
+            .iter()
+            .find(|v| v.members.contains(&packed.key))
+            .unwrap()
+            .clone();
+        first.id = "first".into();
+        views.insert(0, first);
+        let owners = sets::packed_owners(&views);
+        for item in &m.items {
+            assert_eq!(
+                sets::item_output_key_in(&owners, item),
+                sets::item_output_key(&views, item)
+            );
+        }
+        assert!(
+            matches!(sets::item_output_key_in(&owners, packed), Some(OutputKey::Packed { set, .. }) if set == "first")
+        );
+        views.retain(|v| !v.members.contains(&packed.key));
+        assert_eq!(
+            sets::item_output_key_in(&sets::packed_owners(&views), packed),
+            None
+        );
+        assert_eq!(sets::item_output_key(&views, packed), None);
+        assert!(sets::OWNER_SCANS.get() > 0);
+        sets::OWNER_SCANS.set(0);
+        assert!(!pbr_export::json_entries(&m).is_empty());
+        assert!(!pbr_export::prepare(&m).unwrap().entries.is_empty());
+        assert_eq!(sets::OWNER_SCANS.get(), 0);
+    }
+
     /// Final fix I1: the indexed `engine_inputs` and `output_candidates` equal the linear scans they replaced, on a
     /// project with a packed output, explicit (prefix) outputs, a named set and mirrored outputs.
     #[test]

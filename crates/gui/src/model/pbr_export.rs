@@ -2,7 +2,7 @@
 use super::bottom::Fix;
 use super::export::{Finishing, Row, RowState};
 use super::sets::{
-    add_stored_names, engine_inputs, feature_slots, has_slot_clear, has_slot_link, item_output_key,
+    add_stored_names, engine_inputs, feature_slots, has_slot_clear, has_slot_link,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
     projected_slot, set_views, slot_kind, slot_string, JsonFile, Missing, SetView, SlotFill,
     SlotKind,
@@ -91,12 +91,12 @@ pub fn json_name(m: &AppModel) -> String {
 /// The output path of the texture filling a slot, when it has one.
 fn fill_path<'a>(
     item: &str,
-    views: &[SetView],
+    owners: &HashMap<&str, &str>,
     paths: &'a BTreeMap<OutputKey, PathBuf>,
     m: &AppModel,
 ) -> Option<&'a PathBuf> {
     m.item(item)
-        .and_then(|it| item_output_key(views, it))
+        .and_then(|it| item_output_key_in(owners, it))
         .and_then(|k| paths.get(&k))
 }
 
@@ -110,7 +110,7 @@ fn same_slot_file(requested: &str, written: &str) -> bool {
 /// wins.
 fn slots_of(
     v: &SetView,
-    views: &[SetView],
+    owners: &HashMap<&str, &str>,
     paths: &BTreeMap<OutputKey, PathBuf>,
     m: &AppModel,
     roots: &[PathBuf; 2],
@@ -127,7 +127,7 @@ fn slots_of(
         // A file no explicit path places (Note RL2) is named where it is written: at its game path.
         let json_only = v.json && !v.pbr;
         let Some(it) = m.item(item) else { continue };
-        let key = item_output_key(views, it);
+        let key = item_output_key_in(owners, it);
         let requested = match key.as_ref().and_then(|k| paths.get(k)) {
             // Note HQ6: an explicit path is under the export folder, as the JSON names it.
             Some(p) => p.clone(),
@@ -237,7 +237,7 @@ fn lock_empty_slots(v: &SetView, slots: &BTreeMap<u8, String>, s: &mut Settings)
 /// (a borrowed slot, or PGPatcher's default `<prefix>_<suffix>.dds`), so Export blocks (unless `slotN` is set).
 fn unresolved_slots(
     v: &SetView,
-    views: &[SetView],
+    owners: &HashMap<&str, &str>,
     paths: &BTreeMap<OutputKey, PathBuf>,
     m: &AppModel,
 ) -> Vec<(u8, Option<String>)> {
@@ -259,7 +259,7 @@ fn unresolved_slots(
         if !json_keeps_fill(v, *kind) {
             continue;
         }
-        if fill_path(item, views, paths, m).is_none() {
+        if fill_path(item, owners, paths, m).is_none() {
             out.push((n, from));
         }
     }
@@ -310,7 +310,7 @@ pub fn json_entries(m: &AppModel) -> Vec<(SetView, EntryInput)> {
 pub(super) fn candidate_entry(
     m: &AppModel,
     full: &SetView,
-    views: &[SetView],
+    owners: &HashMap<&str, &str>,
     paths: &BTreeMap<OutputKey, PathBuf>,
     roots: &[PathBuf; 2],
 ) -> WrittenEntry {
@@ -325,18 +325,18 @@ pub(super) fn candidate_entry(
     } else {
         full
     };
-    let (input, winners) = entry_for(v, views, paths, m, roots);
+    let (input, winners) = entry_for(v, owners, paths, m, roots);
     WrittenEntry { input, winners }
 }
 
 fn entry_for(
     v: &SetView,
-    views: &[SetView],
+    owners: &HashMap<&str, &str>,
     paths: &BTreeMap<OutputKey, PathBuf>,
     m: &AppModel,
     roots: &[PathBuf; 2],
 ) -> (EntryInput, BTreeMap<u8, SlotKind>) {
-    let (slots, winners) = slots_of(v, views, paths, m, roots);
+    let (slots, winners) = slots_of(v, owners, paths, m, roots);
     let mut settings = crate::model::auto_flags::resolved_for(
         v.json,
         feature_slots(v),
@@ -402,10 +402,11 @@ pub(super) fn for_json_entry(
         return;
     }
     let views = super::sets::views(m);
+    let owners = packed_owners(&views);
     let (_, paths) = engine_inputs(m);
     let roots = super::sets::output_roots(m);
     for v in views.iter().filter(|v| include(m, v)) {
-        visit(v, candidate_entry(m, v, &views, &paths, &roots));
+        visit(v, candidate_entry(m, v, &owners, &paths, &roots));
     }
 }
 
@@ -589,12 +590,13 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
             // duplicate or an unusable prefix is already a block of its own).
             if out.is_empty() {
                 let views = set_views(m);
+                let owners = packed_owners(&views);
                 let (_, paths) = engine_inputs(m);
                 for v in views
                     .iter()
                     .filter(|v| v.json && m.pgp_entry_wanted(v) && m.view_in_run(v))
                 {
-                    for text in unresolved_texts(v, &views, &paths, m) {
+                    for text in unresolved_texts(v, &owners, &paths, m) {
                         out.push(issue(
                             v,
                             text,
@@ -623,11 +625,11 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
 /// The blocks `unresolved_slots` raises for one set, each starting with its id.
 fn unresolved_texts(
     v: &SetView,
-    views: &[SetView],
+    owners: &HashMap<&str, &str>,
     paths: &BTreeMap<OutputKey, PathBuf>,
     m: &AppModel,
 ) -> Vec<String> {
-    unresolved_slots(v, views, paths, m)
+    unresolved_slots(v, owners, paths, m)
         .into_iter()
         .map(|(n, from)| match from {
             Some(from) => format!(
@@ -1045,7 +1047,7 @@ fn coat_paths(v: &Value, out: &mut Vec<String>) {
 
 fn dependency(
     m: &AppModel,
-    views: &[SetView],
+    owners: &HashMap<&str, &str>,
     roots: &[PathBuf; 2],
     f: JsonFile<'_>,
     entry: &EntryInput,
@@ -1077,7 +1079,8 @@ fn dependency(
     let slot = number
         .filter(|&n| entry.written_slot(n).is_some())
         .map(|n| {
-            let projected = projected_slot(m, roots, item, item_output_key(views, item).as_ref());
+            let projected =
+                projected_slot(m, roots, item, item_output_key_in(owners, item).as_ref());
             let game = projected.unwrap_or_else(|| {
                 // A legacy output outside textures also needs the installed copy the reader opens.
                 let game = slot_path_key(&super::sets::written_game_path(job).replace('/', "\\"));
@@ -1347,11 +1350,12 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
     // 3b-F7, 3b-F12: a set outside the run gates nothing (Note HF9). One with a stored slot command gets its entry
     // only when its own checks pass; one with none is not checked, as on main.
     let (_, paths) = engine_inputs(m);
+    let owners = packed_owners(&views);
     let refused = |v: &SetView| -> Option<String> {
         let mut why = set_blocks(m, v).into_iter().map(|i| i.text);
         let text = why
             .next()
-            .or_else(|| unresolved_texts(v, &views, &paths, m).into_iter().next())?;
+            .or_else(|| unresolved_texts(v, &owners, &paths, m).into_iter().next())?;
         let prefix = format!("{}: ", v.id);
         Some(text.strip_prefix(&prefix).unwrap_or(&text).to_string())
     };
@@ -1369,9 +1373,9 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
         {
             Some(why) => held.push((v.id.clone(), why)),
             None => {
-                let (e, winners) = entry_for(v, &views, &paths, m, &roots);
+                let (e, winners) = entry_for(v, &owners, &paths, m, &roots);
                 let deps = json_files(v)
-                    .filter_map(|f| dependency(m, &views, &roots, f, &e, &winners))
+                    .filter_map(|f| dependency(m, &owners, &roots, f, &e, &winners))
                     .chain({
                         let line = borrowed_line(&views, v);
                         let lenders = line.iter().map(|(_, from)| *from);
