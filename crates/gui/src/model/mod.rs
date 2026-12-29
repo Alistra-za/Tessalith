@@ -9627,13 +9627,7 @@ impl AppModel {
             self.discard_saved_recovery(&path);
             wrote = true;
         }
-        // TE5: Overwrite both files also replaces the other window's settings under
-        // the old name when the rename had no local settings to move.
-        if let Some(s) = self
-            .sets_doc
-            .as_mut()
-            .filter(|s| s.needs_save() || (overwrite && !s.read_only()))
-        {
+        if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
             if let Err(e) = s.save(overwrite) {
                 if let Some(p) = self.project.as_mut() {
                     p.type_alpha_edit = type_alpha;
