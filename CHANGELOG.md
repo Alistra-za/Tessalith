@@ -38,12 +38,7 @@
 - The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
-- Fixed: Planning large projects does less work after Cancel and when filling alpha from many opacity maps.
-- Fixed: Planning a Vanilla export with many unused raw maps avoids searching every job for each warning.
-- Fixed: Editing one file reuses the project’s no-set list and final shader choices.
-- Fixed: Planning projects with many renamed sets builds each pair of names once.
-- Fixed: A six-face cubemap in a large project uses less memory while checking for duplicate outputs.
-- Fixed: Checking filenames for cubemap face tags avoids making a lowercase copy of every stem.
+- Planning a large project does less work: after one edit, after Cancel, and with many opacity maps, unused raw maps or renamed sets.
 
 ## 3.7.0
 
