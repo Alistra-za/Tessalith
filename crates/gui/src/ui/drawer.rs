@@ -546,7 +546,7 @@ pub fn warnings_hover(model: &AppModel, r: &crate::model::export::Row) -> String
     let (done, open): (Vec<_>, Vec<_>) = r
         .warnings
         .iter()
-        .partition(|w| export_warning_marked(model, &r.job_key, w));
+        .partition(|w| export_warning_marked(model, r, w));
     let lines = |ws: Vec<&engine::codes::Warning>| ws.into_iter().map(warning_line).collect();
     with_marked(lines(open), lines(done)).join("\n")
 }

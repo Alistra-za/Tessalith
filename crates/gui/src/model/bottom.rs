@@ -162,6 +162,7 @@ pub fn intended_key(at: &At, kind: &str, shown: &str) -> IntendedKey {
         At::Texture(k) => format!("texture:{k}"),
         At::Set { id, .. } => format!("set:{id}"),
         At::File(k) => format!("file:{k}"),
+        At::AlsoFile(k) => format!("also-file:{k}"),
         At::Project => "project".into(),
         At::Nif(p) => format!("nif:{p}"),
     };
@@ -355,47 +356,23 @@ fn marked_code(m: &AppModel, at: &At, w: &engine::codes::Warning) -> bool {
     }
 }
 
-/// Final fix wave A6: whether the last export's warning `w` on the file `job_key` is marked, read where its row is: on
-/// the texture's row when the one live item of that file has a warning of the same code (the File loop of
-/// `build_problems` leaves the warning to it), else on the File row.
-pub fn export_warning_marked(m: &AppModel, job_key: &str, w: &engine::codes::Warning) -> bool {
-    has_mark_of(m, w.code) && {
-        let mut of = m.items.iter().filter(|i| i.job_key == job_key);
-        let first = of.next();
-        marked_on(m, first.filter(|_| of.next().is_none()), job_key, w)
+fn file_at(r: &super::export::Row) -> At {
+    if r.also {
+        At::AlsoFile(r.job_key.clone())
+    } else {
+        At::File(r.job_key.clone())
     }
 }
 
-/// `export_warning_marked` once a mark of the code exists; `live` is the one item of that file, if there is just one.
-fn marked_on(
-    m: &AppModel,
-    live: Option<&items::TextureItem>,
-    job_key: &str,
-    w: &engine::codes::Warning,
-) -> bool {
-    let on_texture = live
-        .filter(|i| i.status != ItemStatus::NeedsDecision)
-        .and_then(|i| i.warnings.iter().find(|x| x.code == w.code).map(|x| (i, x)));
-    match on_texture {
-        Some((i, x)) => marked_code(m, &At::Texture(i.key.clone()), x),
-        None => marked_code(m, &At::File(job_key.to_string()), w),
-    }
-}
-
-/// Plan 3c Task 17a (F3): how many of a last-export row's warnings are not marked as intended
-/// (`export_warning_marked`): the Files row's "n warnings" and the Has warnings filter.
-pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usize {
-    r.warnings
-        .iter()
-        .filter(|w| !export_warning_marked(m, &r.job_key, w))
-        .count()
-}
-
-/// Note RJ2: how many last-export rows have an open warning (`open_export_warnings`), and how many of them failed. It runs at every change of the
-/// export's rows, so the items are indexed once, and only when a warning can be marked.
-pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
+/// Note DP4: only a primary file with a single owner can share the live texture's warning.
+fn live_items<'a>(
+    m: &'a AppModel,
+) -> impl Fn(&super::export::Row) -> Option<&'a items::TextureItem> {
     let live = std::cell::OnceCell::new();
-    let live_of = |job_key: &str| -> Option<&items::TextureItem> {
+    move |r| {
+        if r.also {
+            return None;
+        }
         let index = live.get_or_init(|| {
             let mut by: HashMap<&str, Option<&items::TextureItem>> = HashMap::new();
             for i in &m.items {
@@ -405,12 +382,58 @@ pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
             }
             by
         });
-        index.get(job_key).copied().flatten()
-    };
+        index.get(r.job_key.as_str()).copied().flatten()
+    }
+}
+
+pub fn export_warning_marked(
+    m: &AppModel,
+    r: &super::export::Row,
+    w: &engine::codes::Warning,
+) -> bool {
+    has_mark_of(m, w.code) && {
+        let live = if r.also {
+            None
+        } else {
+            let mut of = m.items.iter().filter(|i| i.job_key == r.job_key);
+            of.next().filter(|_| of.next().is_none())
+        };
+        marked_on(m, live, r, w)
+    }
+}
+
+fn marked_on(
+    m: &AppModel,
+    live: Option<&items::TextureItem>,
+    r: &super::export::Row,
+    w: &engine::codes::Warning,
+) -> bool {
+    let on_texture = live
+        .filter(|i| i.status != ItemStatus::NeedsDecision)
+        .and_then(|i| i.warnings.iter().find(|x| x.code == w.code).map(|x| (i, x)));
+    match on_texture {
+        Some((i, x)) => marked_code(m, &At::Texture(i.key.clone()), x),
+        None => marked_code(m, &file_at(r), w),
+    }
+}
+
+/// Plan 3c Task 17a (F3): how many of a last-export row's warnings are not marked as intended
+/// (`export_warning_marked`): the Files row's "n warnings" and the Has warnings filter.
+pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usize {
+    r.warnings
+        .iter()
+        .filter(|w| !export_warning_marked(m, r, w))
+        .count()
+}
+
+/// Note RJ2: how many last-export rows have an open warning (`open_export_warnings`), and how many of them failed. It runs at every change of the
+/// export's rows, so the items are indexed once, and only when a warning can be marked.
+pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
+    let live_of = live_items(m);
     let open = |r: &crate::model::export::Row| {
         r.warnings
             .iter()
-            .any(|w| !(has_mark_of(m, w.code) && marked_on(m, live_of(&r.job_key), &r.job_key, w)))
+            .any(|w| !(has_mark_of(m, w.code) && marked_on(m, live_of(r), r, w)))
     };
     let mut n = (0, 0);
     for r in m.export.rows.iter().filter(|r| open(r)) {
@@ -434,8 +457,10 @@ pub enum At {
         key: String,
         id: String,
     },
-    /// A job key.
+    /// A primary job key.
     File(String),
+    /// An Also folder and its job key. The same string can name a primary file.
+    AlsoFile(String),
     Project,
     /// Note FC3: a NIF, by its data-relative path.
     Nif(String),
@@ -1804,21 +1829,12 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         // Note DP4: the live item row is the current truth and carries the fix, so a same-code copy of it from
         // the last export is dropped. Only when the job maps to exactly one item (None = several share a job_key).
         // Built once, and only when some export row has a listed warning (no per-row scan of all items).
-        let mut owners: Option<HashMap<&str, Option<&super::items::TextureItem>>> = None;
+        let live_of = live_items(m);
         for r in &m.export.rows {
             if !r.warnings.iter().any(file_row) {
                 continue;
             }
-            let owners = owners.get_or_insert_with(|| {
-                let mut map = HashMap::new();
-                for i in &m.items {
-                    map.entry(i.job_key.as_str())
-                        .and_modify(|e| *e = None)
-                        .or_insert(Some(i));
-                }
-                map
-            });
-            let live = owners.get(r.job_key.as_str()).copied().flatten();
+            let live = live_of(r);
             for w in r.warnings.iter().filter(|w| file_row(w)) {
                 if live.is_some_and(|i| {
                     i.status != ItemStatus::NeedsDecision
@@ -1831,7 +1847,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                     Some(_) => Level::Check,
                     None => Level::Warning,
                 };
-                let at = At::File(r.job_key.clone());
+                let at = file_at(r);
                 // Review E25: with Rebuild Z now on, the file on disk is still short until the next export rewrites
                 // it, so the row is a queued note with no button (the engine never raises it with Rebuild Z on).
                 let rebuilt = live

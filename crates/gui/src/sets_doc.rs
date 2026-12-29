@@ -970,10 +970,10 @@ fn marked_set(v: &Value) -> Option<String> {
     Some(intended_of(v)?.subject.strip_prefix("set:")?.to_string())
 }
 
-/// `subject` with a `set:` id, a `texture:` item key or a `file:` job key folded as set ids and `[files]` keys fold
+/// `subject` with a `set:` id, a `texture:` item key or a primary or Also job key folded as set ids and `[files]` keys fold
 /// (Note BF): two subjects naming one set or file compare equal. A `nif:` game path is left as it is.
 fn fold_subject(subject: &str) -> String {
-    for kind in ["set:", "texture:", "file:"] {
+    for kind in ["set:", "texture:", "file:", "also-file:"] {
         if let Some(key) = subject.strip_prefix(kind) {
             return format!("{kind}{}", fold_id(key));
         }

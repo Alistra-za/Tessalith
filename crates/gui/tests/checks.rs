@@ -1350,3 +1350,19 @@ fn a_packed_normals_contradiction_offers_no_type() {
         assert_eq!(row.fix.is_none(), packed, "{:?}", row.fix);
     }
 }
+
+#[test]
+fn an_also_check_counts_its_own_file_without_admitting_a_primary_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = landscape_pair(d.path());
+    let job = m.item("test/a_p.png").unwrap().job_key.clone();
+    let primary = done_row(&job, vec![Warning::new(Code::ChkLowDetail, "low")]);
+    let mut also = primary.clone();
+    also.also = true;
+    m.export.rows = vec![also];
+    m.invalidate_views();
+    assert_eq!(checks_summary(&m), Some(summary_text(1, 1, 0)));
+    m.export.rows.push(primary);
+    m.invalidate_views();
+    assert_eq!(checks_summary(&m), Some(summary_text(4, 2, 1)));
+}

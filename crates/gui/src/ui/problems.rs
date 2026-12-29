@@ -54,7 +54,7 @@ pub fn row_id(p: &Problem) -> egui::Id {
 
 /// A row's accessible name: where, then what (Note FB9).
 pub(super) fn row_name(p: &Problem) -> String {
-    format!("{}: {}", row_subject(p), p.shown())
+    format!("{}: {}", link_text(p), p.shown())
 }
 
 /// Review E29: room left after a row's sentence, so a row exactly as wide as its content never flips between two
@@ -75,16 +75,15 @@ fn lead_width(ui: &egui::Ui, p: &Problem) -> f32 {
             .size()
             .x
     };
-    super::status::DOT_SIZE + width(link_text(p)) + width(&p.shown())
+    super::status::DOT_SIZE + width(&link_text(p)) + width(&p.shown())
 }
 
 /// The text of a row's link (a plain label for the project), as `row_ui` draws it and `lead_width` measures it.
-fn link_text(p: &Problem) -> &str {
+fn link_text(p: &Problem) -> std::borrow::Cow<'_, str> {
     match &p.at {
-        At::Texture(k) | At::File(k) | At::Nif(k) => k.as_str(),
-        At::Set { id, .. } if id.is_empty() => "Unnamed set",
-        At::Set { id, .. } => id.as_str(),
-        At::Project => "Project",
+        At::AlsoFile(k) => format!("Also: {k}").into(),
+        At::Set { id, .. } if id.is_empty() => "Unnamed set".into(),
+        _ => row_subject(p).into(),
     }
 }
 
@@ -113,7 +112,7 @@ fn row_decides(m: &AppModel, p: &Problem) -> bool {
 /// What a row is about, as its name starts: the texture, file or NIF key, the set id, or "Project".
 pub(crate) fn row_subject(p: &Problem) -> &str {
     match &p.at {
-        At::Texture(k) | At::File(k) | At::Nif(k) => k.as_str(),
+        At::Texture(k) | At::File(k) | At::AlsoFile(k) | At::Nif(k) => k.as_str(),
         At::Set { id, .. } => id.as_str(),
         At::Project => "Project",
     }
@@ -386,6 +385,7 @@ enum Act {
     /// The source set and, from Go to set, the slot or file to outline (review E10).
     Set(SetTarget, Option<SlotTarget>),
     File(String),
+    AlsoFile(String),
     Pick(RowPick),
     Apply(Fix, At),
     Filter(Option<ProblemsFilter>),
@@ -1045,8 +1045,8 @@ fn row_ui(ui: &mut egui::Ui, c: &RowsIn, i: usize, out: &mut RowsOut) {
                     dot(ui, status);
                     let link = link_text(p);
                     if matches!(p.at, At::Project) {
-                        ui.label(link);
-                    } else if ui.link(link).clicked() {
+                        ui.label(link.as_ref());
+                    } else if ui.link(link.as_ref()).clicked() {
                         a = match &p.at {
                             At::Texture(k) => {
                                 let field = p.code.and_then(|c| {
@@ -1056,6 +1056,7 @@ fn row_ui(ui: &mut egui::Ui, c: &RowsIn, i: usize, out: &mut RowsOut) {
                             }
                             At::Set { key, id } => Some(Act::Set(SetTarget::of(key, id), None)),
                             At::File(k) => Some(Act::File(k.clone())),
+                            At::AlsoFile(k) => Some(Act::AlsoFile(k.clone())),
                             // A NIF's link opens it, as its fix does.
                             At::Nif(_) => p.fix.clone().map(|f| Act::Apply(f, p.at.clone())),
                             At::Project => None,
@@ -1405,18 +1406,26 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                 None => super::navigate(ui.ctx(), model, move |_, m| m.go_to_target(target, slot)),
             }
         }
-        // Re-check A5: a Vanilla or CM row of the last Also export names no texture; its file is shown in Explorer.
-        Some(Act::File(k)) => match model.also_file(&k) {
-            Some(f) => {
-                if let Err(e) = model.reveal(&f) {
-                    model.status_line = e;
+        Some(Act::File(k)) => super::navigate(ui.ctx(), model, move |ctx, m| {
+            m.select_job(&k);
+            super::header::set_meshes_view(ctx, false);
+        }),
+        Some(Act::AlsoFile(k)) => {
+            let file = model
+                .export
+                .also_outputs
+                .get(&k)
+                .map(std::path::PathBuf::from)
+                .or_else(|| model.also_file(&k));
+            match file {
+                Some(f) => {
+                    if let Err(e) = model.reveal(&f) {
+                        model.status_line = e;
+                    }
                 }
+                None => model.status_line = format!("{k} is not on disk"),
             }
-            None => super::navigate(ui.ctx(), model, move |ctx, m| {
-                m.select_job(&k);
-                super::header::set_meshes_view(ctx, false);
-            }),
-        },
+        }
         Some(Act::Pick(r @ RowPick::Select(_))) => {
             super::navigate(ui.ctx(), model, move |_, m| apply(m, r))
         }
