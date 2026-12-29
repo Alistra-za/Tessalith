@@ -457,6 +457,10 @@ pub enum Hot {
     DefaultBuilds,
     /// Files visited to find the live owner of an export warning.
     WarningVisits,
+    /// Set views visited for the texture menu's selection count.
+    SetTotalVisits,
+    /// Builds of the Outputs list for Rename.
+    OutputKeyBuilds,
     /// Not a counter: how many there are. Keep it last.
     Count,
 }
@@ -1162,6 +1166,7 @@ pub(crate) struct ViewCache {
     pub flagged: Option<Arc<bottom::Flagged>>,
     /// Note GI: the XPMF card's values of one set (by id), `xpmf_json::card_values`.
     pub xpmf_card: Option<(String, Arc<xpmf_json::CardValues>)>,
+    pub inspector: Option<(String, Arc<Vec<inspector::InspectorRow>>)>,
     /// `cs_skin_json::skin_json_plan`'s plan.
     pub cs_skin: Option<Arc<cs_skin_json::Plan>>,
     /// `hair_json::plan`.

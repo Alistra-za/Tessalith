@@ -170,6 +170,9 @@ pub(crate) struct PlanCache {
     key: (super::ViewKey, u64),
     dialog: RenameDialog,
     plan: Arc<RenamePlan>,
+    selection: super::Selection,
+    selection_rev: u64,
+    outputs: bool,
 }
 
 const PACKED: &str = "skipped (a packed output has no file of its own)";
@@ -701,12 +704,20 @@ impl AppModel {
         if sets > 0 {
             return sets;
         }
-        let items = self.selected_items();
+        let mut remaining: HashSet<_> = self.selected_items().into_iter().collect();
         let views = views(self);
         let mut ids: HashSet<&str> = HashSet::new();
-        for k in &items {
-            if let Some(v) = views.iter().find(|v| v.members.iter().any(|m| m == k)) {
-                ids.insert(&v.id);
+        for v in views.iter() {
+            if remaining.is_empty() {
+                break;
+            }
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::SetTotalVisits);
+            // Only the first set of a shared texture counts, including sets with no output rename.
+            for k in &v.members {
+                if remaining.remove(k) {
+                    ids.insert(&v.id);
+                }
             }
         }
         ids.len()
@@ -716,6 +727,10 @@ impl AppModel {
     /// textures, or every member of the selected sets; Outputs takes the selected PGPatcher PBR sets (HJ1; empty
     /// when none qualify), or the PBR sets of the selected textures.
     pub fn rename_keys(&self, mode: RenameMode) -> Vec<String> {
+        #[cfg(feature = "test-hooks")]
+        if mode == RenameMode::Outputs {
+            super::hot(super::Hot::OutputKeyBuilds);
+        }
         let views = views(self);
         let sets = self.selected_set_views(&views);
         let items = self.selected_items();
@@ -791,26 +806,36 @@ impl AppModel {
         }
     }
 
-    /// `plan_rename(self, d)` for drawing: the last plan again while the dialog and everything the plan reads are as
-    /// they were (the key `views()` uses, which covers the items, the sets, the target and the scan, and the project
-    /// document's revision for the `[inputs]` aliases). Apply never uses it: `apply_rename` plans for itself.
-    pub fn rename_plan_cached(&self, d: &RenameDialog) -> Arc<RenamePlan> {
+    /// The preview and whether the dialog offers Outputs. The view key covers items, sets, target and scan,
+    /// the project revision covers aliases, and the selection decides which sets can be renamed.
+    /// Apply always plans for itself.
+    pub fn rename_plan_cached(&self, d: &RenameDialog) -> (Arc<RenamePlan>, bool) {
         let key = (
             self.view_key(),
             self.project.as_ref().map_or(0, |p| p.rev()),
         );
         if let Some(c) = self.rename_cache.borrow().as_ref() {
-            if c.key == key && c.dialog == *d {
-                return c.plan.clone();
+            if c.key == key
+                && c.dialog == *d
+                && c.selection == self.selection
+                && c.selection_rev == self.multi.selection_rev
+            {
+                return (c.plan.clone(), c.outputs);
             }
         }
         let plan = Arc::new(plan_rename(self, d));
+        // Outputs follows the live selection even while Inputs keeps its original rows.
+        let outputs =
+            d.mode == RenameMode::Outputs || !self.rename_keys(RenameMode::Outputs).is_empty();
         *self.rename_cache.borrow_mut() = Some(PlanCache {
             key,
             dialog: d.clone(),
             plan: plan.clone(),
+            selection: self.selection.clone(),
+            selection_rev: self.multi.selection_rev,
+            outputs,
         });
-        plan
+        (plan, outputs)
     }
 
     /// Drop the cached plan (the dialog closed); nothing reads a stale one, the key is checked on every use.

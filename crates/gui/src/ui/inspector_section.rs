@@ -2,10 +2,11 @@
 //! drawer used to hold. Drawing only; it reads the model and edits nothing.
 use super::group::{collapsing_group, GroupHead};
 use crate::model::fields::provenance_text;
-use crate::model::inspector::{inspector_rows, InspectorRow};
+use crate::model::inspector::inspector_rows;
 use crate::model::AppModel;
 use eframe::egui;
 use serde_json::Value;
+use std::sync::Arc;
 
 /// Slack kept off the inspector grid's width for the scroll bar and the grid's own cell padding (rule 3.7).
 const GRID_MARGIN: f32 = 24.0;
@@ -88,11 +89,22 @@ fn body(ui: &mut egui::Ui, model: &AppModel, key: &str) {
     {
         ui.data_mut(|d| d.insert_temp(only_differences_id(), only));
     }
-    let rows: Vec<InspectorRow> = inspector_rows(job, session.engine().registry())
-        .into_iter()
+    let rows = crate::model::cached(
+        model,
+        |c| {
+            c.inspector
+                .as_ref()
+                .filter(|(k, _)| k == key)
+                .map(|(_, rows)| rows.clone())
+        },
+        |c, rows| c.inspector = Some((key.to_owned(), rows)),
+        || Arc::new(inspector_rows(job, session.engine().registry())),
+    );
+    let mut filtered = rows
+        .iter()
         .filter(|r| !only || r.differs_from_base)
-        .collect();
-    if rows.is_empty() {
+        .peekable();
+    if filtered.peek().is_none() {
         ui.weak("Nothing differs from the base preset.");
         return;
     }
@@ -104,7 +116,7 @@ fn body(ui: &mut egui::Ui, model: &AppModel, key: &str) {
         .striped(true)
         .max_col_width(col)
         .show(ui, |ui| {
-            for r in rows {
+            for r in filtered {
                 let text = |s: String| {
                     if r.differs_from_base {
                         egui::RichText::new(s).strong()

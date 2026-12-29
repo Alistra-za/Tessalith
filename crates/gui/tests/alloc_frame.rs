@@ -98,6 +98,27 @@ fn a_reading_of_the_project_checks_each_distinct_value_once() {
     );
 }
 
+#[test]
+fn reading_a_thousand_numeric_file_values_only_copies_the_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let keys: Vec<_> = (0..1_000).map(|i| format!("many/t{i}.png")).collect();
+    let toml: String = keys
+        .iter()
+        .map(|k| format!("[files.\"{k}\"]\nresize_floor = 32\n"))
+        .collect();
+    std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
+    let p = sdc_gui::project::ProjectDoc::open(d.path());
+    assert!(p.skipped().is_empty());
+    let (sum, calls, _) = counted(|| {
+        keys.iter()
+            .map(|k| p.file_value(k, "resize_floor").unwrap().as_u64().unwrap())
+            .sum::<u64>()
+    });
+    assert_eq!(sum, 32_000);
+    eprintln!("1,000 numeric file values: {calls} allocations");
+    assert!(calls <= keys.len() as u64, "{calls} allocations");
+}
+
 /// Redirects the app-data folders to `tmp` and holds the lock for as long as the guard lives: the variables are
 /// process-wide, and a sibling test's redirect between the `set_var` and a read would put this one's scan store in
 /// the sibling's folder.
@@ -121,9 +142,8 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
 // figures.
 const FRAME_CALLS: u64 = 3_100;
 
-// Measured 2026-12-24, 5 frames: 4624 calls in each, with the category rows (Note RC6). Now and then a frame makes 1 to 3
-// more, so the budget is the measured count plus a margin of 10 calls.
-const PRESET_FRAME_CALLS: u64 = 4_634;
+// Measured 2026-12-29: 3,004 calls per frame with two or 50 rules, plus 10 calls (Note PN2).
+const PRESET_FRAME_CALLS: u64 = 3_014;
 // Measured 2026-12-24: 662 calls more with the 12 rows of the categories open, 908 when each frame made their options and
 // labels. The same margin of 10 calls.
 const CATEGORY_ROWS_CALLS: u64 = 672;
@@ -131,9 +151,9 @@ const CATEGORY_ROWS_CALLS: u64 = 672;
 /// The demo's BC7 colour map the panel frame selects.
 const PANEL_KEY: &str = "architecture/stone/stonewall.png";
 
-// Measured 2026-11-25 (bc7e Task 8, BC7-C42), 5 runs of the binary, 5 frames each: 6786 calls in all 25 frames with
-// the texture panel open. 6786 * 1.10 = 7465, rounded up to two significant figures.
-const PANEL_FRAME_CALLS: u64 = 7_500;
+// Measured 2026-12-29: 6,127 calls in all 25 frames with the inspector open. Keep the margin smaller than
+// one rebuild of its rows (331 calls).
+const PANEL_FRAME_CALLS: u64 = 6_400;
 
 // The calls an open About Tessalith… dialog adds to a settled frame (its modal, ten labels and two links: egui's own
 // widget text; the dialog's own code allocates nothing, its one-button footer included). The count is exact and the same
@@ -225,6 +245,11 @@ fn the_rdo_notice_does_not_add_allocations_to_the_3d_status_text() {
 
 #[test]
 fn a_settled_preset_frame_reuses_the_effort_hint() {
+    preset_frame(0);
+    preset_frame(48);
+}
+
+fn preset_frame(extra: usize) {
     use sdc_gui::{model::AppModel, settings::GuiSettings};
 
     let dir = tempfile::tempdir().unwrap();
@@ -242,7 +267,7 @@ overrides = { encoder = { effort = 'ultrafast' } }
 [[rules]]
 match = { suffix = 'd' }
 overrides = { encoder = { effort = 'max' } }
-"#,
+"#.to_string() + &"[[rules]]\nmatch = { suffix = 'n' }\noverrides = { encoder = { effort = 'max' } }\n".repeat(extra),
     )
     .unwrap();
     let mut model = AppModel::placeholder(GuiSettings::default());
@@ -263,10 +288,13 @@ overrides = { encoder = { effort = 'max' } }
     h.get_by_label_contains("_d — ").click();
     h.run();
     h.get_by_label_contains("inherits: Max\nSet here: Ultra fast");
+    h.get_by_label(&format!("Other rules ({}, read-only)", extra + 1));
 
     let calls = std::array::from_fn::<_, 5, _>(|_| counted(|| h.step()).1);
     let largest = *calls.iter().max().unwrap();
-    eprintln!("settled preset frame: calls {calls:?}, largest {largest} calls");
+    eprintln!(
+        "settled preset frame with {extra} extra rules: calls {calls:?}, largest {largest} calls"
+    );
     assert!(
         largest <= PRESET_FRAME_CALLS,
         "the preset frame made {largest} allocation calls, budget {PRESET_FRAME_CALLS}"
@@ -912,6 +940,75 @@ fn pbr_landscape_sets(dir: &std::path::Path, n: usize, extra: &str) -> sdc_gui::
     support::textures_fixture(dir, &refs, &toml)
 }
 
+#[test]
+fn a_skin_slot_menu_allocates_only_for_candidates() {
+    use sdc_gui::model::{
+        bulk::MenuAction,
+        sets::{views, SlotKind},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let measure = |n| {
+        let root = tmp.path().join(format!("case{n}"));
+        let m = pbr_landscape_sets(&root, n, "");
+        let all = views(&m);
+        let mut body = all[0].clone();
+        // The slot menu only needs the empty skin slot. The other sets have no wet or detail maps.
+        body.skin = true;
+        let (menu, calls, _) = counted(|| m.slot_menu_of(&body, SlotKind::SkinWet));
+        assert!(menu
+            .0
+            .iter()
+            .any(|e| e.action == MenuAction::FromAnotherSet));
+        calls
+    };
+    let (small, large) = (measure(100), measure(1_000));
+    eprintln!("skin menu over 100 and 1,000 sets: {small}, {large} calls");
+    assert_eq!(small, large);
+}
+
+#[test]
+fn a_still_input_rename_checks_output_availability_once() {
+    use sdc_gui::model::{hot_calls, rename::RenameMode, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), 8, "");
+    m.select_item("landscape/p0000.png");
+    m.open_rename(RenameMode::Inputs);
+    let before = hot_calls(Hot::OutputKeyBuilds);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1500.0, 900.0))
+        .build_ui_state(|ui, m| sdc_gui::ui::dialogs::draw(ui.ctx(), m), m);
+    h.run_steps(2);
+    h.get_by_label("Outputs");
+    let builds = hot_calls(Hot::OutputKeyBuilds) - before;
+    eprintln!("Rename Outputs builds: {builds}");
+    assert_eq!(builds, 1);
+    h.state_mut().clear_selection();
+    h.run_steps(2);
+    assert!(h.query_by_label("Outputs").is_none());
+}
+
+#[test]
+fn an_open_texture_menu_visits_each_set_once() {
+    use sdc_gui::model::{bulk::MenuAction, hot_calls, sets::views, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), PBR_SETS, "");
+    m.select_item("landscape/p0000.png");
+    m.select_all_visible();
+    assert!(m.selected_items().len() >= 3 * PBR_SETS);
+    let before = hot_calls(Hot::SetTotalVisits);
+    let menu = m.item_menu();
+    let visits = hot_calls(Hot::SetTotalVisits) - before;
+    assert!(menu.iter().any(|e| e.action == MenuAction::RenameOutputs));
+    eprintln!("texture menu over {PBR_SETS} sets visited {visits} views");
+    assert_eq!(visits, views(&m).len() as u64);
+}
+
 /// H08 (Note PJ3): the Slot commands dialog describes the eight slots of the set it has found, not of the set it looks
 /// up again by name eight times, each lookup folding ids across the list.
 #[test]
@@ -1239,14 +1336,11 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
         "5 settled Review frames made {lookups} item lookups, budget {REVIEW_LOOKUPS}"
     );
 }
-// Measured 2026-12-26, 5 frames: 3661 calls in each; 24389 while every row was laid out. 3661 * 1.10 = 4028, rounded up
-// to two significant figures.
-const REVIEW_FRAME_CALLS: u64 = 4_100;
-// Measured 2026-12-27: 31,958 calls. 31958 * 1.10 = 35154, rounded up to two significant figures.
-const REVIEW_REFRESH_CALLS: u64 = 36_000;
-// Measured 2026-12-26: 10,250 lookups in 5 frames, two per undecided texture and one per row laid out; 15,190 while every
-// row was. 10250 * 1.10 = 11275, rounded up to two significant figures.
-const REVIEW_LOOKUPS: u64 = 12_000;
+// Measured 2026-12-29 with the shared summary (Note VA4), plus 10% rounded up to two significant figures.
+// Five frames at 2,652 calls each, 31,179 on refresh and 240 item lookups across the five settled frames.
+const REVIEW_FRAME_CALLS: u64 = 3_000;
+const REVIEW_REFRESH_CALLS: u64 = 35_000;
+const REVIEW_LOOKUPS: u64 = 270;
 
 /// Items one settled Textures frame may visit in whole-list counts: the undecided link and the changed-on-disk row read
 /// the filter counts and a stored count, so they scan nothing.
@@ -1651,6 +1745,7 @@ fn a_settled_frame_stays_within_its_allocation_budget() {
         assert!(m.save_pending());
     }
     app_harness::quiet(&mut h);
+    h.get_by_label("Show only what differs from sdc-base");
     let guard = h
         .query_all_by_role_and_label(Role::CheckBox, "Channel guard A")
         .count();

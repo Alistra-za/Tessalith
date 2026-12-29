@@ -515,6 +515,7 @@ pub struct PresetsModel {
     pub draft: Option<Draft>,
     /// Recomputed after each change: the rows, and what loading the draft through the engine says.
     rows: Vec<Row>,
+    pub(crate) hand_rule_count: usize,
     categories: Vec<CategoryRow>,
     status: Result<(), String>,
     /// The target the rows resolve under: the preset's, its base chain's, else `fallback`.
@@ -615,6 +616,7 @@ impl PresetsModel {
             rows_fallback: fallback,
             draft: None,
             rows: vec![],
+            hand_rule_count: 0,
             categories: vec![],
             status: Ok(()),
             target: fallback,
@@ -967,7 +969,7 @@ impl PresetsModel {
             "format" => b.format_rule,
             _ => b.tag_rule,
         }?;
-        let i = (0..self.rules().len())
+        let i = (0..self.draft_rules().len())
             .filter(|i| !self.is_left_out(*i))
             .nth(n)?;
         (at? < i).then_some(i)
@@ -1025,7 +1027,7 @@ impl PresetsModel {
     /// ↺ in a branch: `field` goes from every entry of the branch that holds it, so none stays in force (Note SE1); an
     /// emptied entry goes (Note AP).
     pub fn clear_branch_field(&mut self, st: Subtype, suffix: &str, field: &str) {
-        let rules = self.rules();
+        let rules = self.draft_rules();
         let holds = |i: &usize| {
             let o = rules[*i].get("overrides").and_then(toml::Value::as_table);
             o.is_some_and(|o| {
@@ -1034,7 +1036,7 @@ impl PresetsModel {
                     .any(|k| get_at(o, &k.split('.').collect::<Vec<_>>()).is_some())
             })
         };
-        let at = self.branch_rules(&rules, st, suffix).into_iter();
+        let at = self.branch_rules(rules, st, suffix).into_iter();
         let at = at.filter(holds).map(Some).collect();
         self.edit_branch(st, suffix, at, |_, sub| drop_field(sub, field));
     }
@@ -1065,7 +1067,7 @@ impl PresetsModel {
         at.sort_unstable_by(|a, b| b.cmp(a));
         at.dedup();
         let alias = self.aliases().iter().any(|(a, _)| a == sfx);
-        let rules = self.rules();
+        let rules = self.draft_rules();
         let insert = if alias {
             rules.len()
         } else {
@@ -1115,11 +1117,6 @@ impl PresetsModel {
         });
     }
 
-    fn rules(&self) -> Vec<toml::Value> {
-        self.draft_rules().to_vec()
-    }
-
-    /// [`Self::rules`] without the copy, for what a frame reads.
     fn draft_rules(&self) -> &[toml::Value] {
         self.draft
             .as_ref()
@@ -1213,11 +1210,15 @@ impl PresetsModel {
             .any(|s| s.path.len() == 2 && s.path[0] == "rules" && s.path[1] == i)
     }
 
-    /// The draft's rules that are not branches, as TOML: kept as they are and shown read-only (AP4).
-    pub fn hand_rules(&self) -> Vec<String> {
-        self.rules()
+    fn other_rules(&self) -> impl Iterator<Item = &toml::Value> {
+        self.draft_rules()
             .iter()
             .filter(|r| self.branch_key(r).is_none())
+    }
+
+    /// The draft's rules that are not branches, as TOML: kept as they are and shown read-only (AP4).
+    pub fn hand_rules(&self) -> Vec<String> {
+        self.other_rules()
             .map(|r| {
                 r.as_table()
                     .and_then(|t| toml::to_string(t).ok())
@@ -1229,9 +1230,10 @@ impl PresetsModel {
     /// Reset preset (AM9, AP5, RC6): drop `[categories]`, `[subtypes]` and every branch rule; names, aliases and
     /// other rules stay, and so does a rule that can't be used (Note PV).
     pub fn reset_all(&mut self) {
-        let rules = self.rules().into_iter().enumerate();
+        let rules = self.draft_rules().iter().enumerate();
         let (kept, keep): (Vec<usize>, Vec<toml::Value>) = rules
             .filter(|(i, r)| self.branch_key(r).is_none() || self.is_left_out(*i))
+            .map(|(i, r)| (i, r.clone()))
             .unzip();
         self.edit_rules(|t, places| {
             *places = kept.iter().map(|i| places[*i]).collect();
@@ -1434,6 +1436,7 @@ impl PresetsModel {
         self.changed_on_disk = false;
         let Some(d) = &self.draft else {
             self.rows.clear();
+            self.hand_rule_count = 0;
             self.categories.clear();
             self.unusable.clear();
             self.unusable_text.clear();
@@ -1476,6 +1479,7 @@ impl PresetsModel {
                 Subtype::ALL.map(|st| suffixes_of(st, target)).to_vec(),
             );
         }
+        self.hand_rule_count = self.other_rules().count();
         // Every rule a plan sees for this preset, in order: the chain's (base first), then the draft's (AP11).
         let rules: Vec<&engine::presets::Rule> = match (&parsed, &chain) {
             (Ok(p), Ok(c)) => c.iter().flat_map(|x| &x.rules).chain(&p.rules).collect(),
