@@ -3539,7 +3539,7 @@ pub(crate) fn resized_warning(from: (u32, u32), to: (u32, u32), p: &Profile) -> 
 
 /// Whether `--allow` can lift the blocking `code` of `job`: CFG-UNAVAILABLE only where the type has a fallback to accept,
 /// FMT-CS-SKIN-LOADER never (the file would load as nothing in CS).
-pub(crate) fn allow_lifts(job: &ResolvedJob, code: Code) -> bool {
+pub fn allow_lifts(job: &ResolvedJob, code: Code) -> bool {
     match code {
         Code::FmtCsSkinLoader => false,
         Code::CfgUnavailable => matches!(

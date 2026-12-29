@@ -1431,11 +1431,15 @@ fn dx10_texture3d_without_volume_flags_is_unsupported() {
 #[test]
 fn the_header_read_agrees_with_the_full_read() {
     let agree = |b: &[u8]| {
+        let head = read_dds_header(&b[..b.len().min(DDS_HEADER_MAX)], b.len() as u64);
         let full = read_dds(b).map(|mut f| {
+            assert_eq!(
+                head.as_ref().unwrap().payload_offset(),
+                b.len() - f.data.len()
+            );
             f.data.clear();
             f
         });
-        let head = read_dds_header(&b[..b.len().min(DDS_HEADER_MAX)], b.len() as u64);
         assert_eq!(
             format!("{head:?}"),
             format!("{full:?}"),
