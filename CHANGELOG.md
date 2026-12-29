@@ -5,6 +5,7 @@
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
 - After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, or that the target mod isn't in the scan. Scan again to get the records.
 - An open path list no longer filters every scanned path each frame.
+- The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 
 ## 3.7.0
 

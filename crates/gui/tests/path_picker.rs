@@ -1,9 +1,14 @@
-//! The searchable path list (`ui::path_picker`): when it filters.
+//! The searchable path list (`ui::path_picker`): when it filters, and the JSON
+//! editor's use of it.
+use crate::support;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
-use sdc_gui::ui::path_picker;
+use sdc_gui::model::known_paths::KnownPaths;
+use sdc_gui::model::AppModel;
+use sdc_gui::ui::{path_picker, State};
 use std::sync::Arc;
+use support::*;
 
 /// The list alone over `n` names `t/00000.dds`.
 fn picker(n: usize) -> Harness<'static, Arc<Vec<String>>> {
@@ -39,4 +44,63 @@ fn an_open_picker_filters_only_when_the_list_or_the_text_changes() {
     h.run();
     h.get_by_label("u/00007.dds");
     assert_eq!(path_picker::filter_passes(), before + 2, "a changed list");
+}
+
+/// The known paths with one texture used in slot 2.
+fn known(name: &str) -> KnownPaths {
+    KnownPaths {
+        textures: [(format!("textures/{name}.dds"), 1 << 1)].into(),
+        ..KnownPaths::default()
+    }
+}
+
+/// A new scan's list can live where the old one did; the picker must not take it for the old one.
+#[test]
+fn the_json_editor_picker_lists_the_new_scan_at_a_reused_address() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_known(known("first"));
+    m.open_json_editor();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1600.0, 1200.0))
+        .build_ui_state(
+            |ui, (m, s): &mut (AppModel, State)| sdc_gui::ui::draw_with(ui, m, s),
+            (m, State::default()),
+        );
+    h.run();
+    h.query_all_by_label("+ key").next().unwrap().click();
+    h.run();
+    h.query_all_by_label_contains("Match")
+        .last()
+        .unwrap()
+        .click();
+    h.run();
+    h.query_all_by_label("Match: exact, slot 2 (Normal)")
+        .last()
+        .unwrap()
+        .click();
+    h.run();
+    h.run();
+    let open = |h: &mut Harness<'static, (AppModel, State)>| {
+        h.query_all_by_label("▾").last().unwrap().click();
+        h.run();
+        h.run();
+    };
+    open(&mut h);
+    h.get_by_label("textures/first");
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.query_by_label("textures/first").is_none(), "closed");
+    let m = &mut h.state_mut().0;
+    // What a new scan at the same address looks like: the list changes in place and `evidence_rev` moves, as
+    // `set_known` moves it. The allocator gives no way to force the reuse through `set_known` itself.
+    let at = Arc::as_ptr(&m.known);
+    *Arc::make_mut(&mut m.known) = known("second");
+    m.evidence_rev += 1;
+    assert_eq!(Arc::as_ptr(&m.known), at, "premise: the same address");
+    open(&mut h);
+    h.get_by_label("textures/second");
 }

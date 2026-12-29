@@ -449,7 +449,8 @@ fn known(
     which: &str,
     make: impl FnOnce() -> Vec<String>,
 ) -> Arc<Vec<String>> {
-    let key = (Arc::as_ptr(&model.known) as usize, model.items_rev());
+    // `set_known` moves `evidence_rev`: a revision, not the Arc's address, which a new list can reuse.
+    let key = (model.evidence_rev as usize, model.items_rev());
     path_picker::cached(ui, which, key, make)
 }
 
