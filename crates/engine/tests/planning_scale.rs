@@ -943,7 +943,7 @@ fn a_large_cancel_does_not_scan_the_list_per_member() {
     let mut counts = vec![];
     for n in [5000, 10000] {
         let files: Vec<_> = (0..n)
-            .map(|i| file(&format!("s{i}"), "colour.png"))
+            .map(|i| file(&format!("s{i}"), "s_roughness.png"))
             .collect();
         let sets: Vec<_> = (0..n)
             .map(|i| set(&format!("s{i}"), vec![i], vec![]))
@@ -969,9 +969,12 @@ fn a_large_cancel_does_not_scan_the_list_per_member() {
             )
         });
         assert!(plan.candidates.is_empty());
+        assert_eq!(plan.failed_recipes.len(), n);
+        assert_eq!(plan.lost.len(), n);
         counts.push(visits::get(Row::CancelledPaths));
     }
-    assert_eq!(counts, [10000, 20000]);
+    // One index entry per path and one lookup each for the member and recipe.
+    assert_eq!(counts, [15000, 30000]);
 }
 
 #[test]
