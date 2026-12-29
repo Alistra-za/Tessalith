@@ -66,6 +66,8 @@ pub struct SdcApp {
     /// A close that `logic` held because its poll ended a job: the next `ui` does that job's follow-up work, then
     /// closes if nothing holds the close (Note IQ4, ruling C11).
     close_wanted: bool,
+    /// A close that waits for the Open folder look (Note IQ4).
+    close_after_look: bool,
     /// Per 3D panel (meshes, set), the missing texture paths and `items_rev` its `missing_items` were built for.
     missing_for: [(Vec<String>, u64); 2],
     /// Test seam (the UI driver, Note HM3): `Some` records Explorer requests instead of spawning explorer.exe.
@@ -108,6 +110,7 @@ impl SdcApp {
         SdcApp {
             seen_folder_epoch: model.folder_epoch,
             close_wanted: false,
+            close_after_look: false,
             missing_for: [(vec![], u64::MAX), (vec![], u64::MAX)],
             model,
             meshes,
@@ -481,6 +484,31 @@ impl SdcApp {
         }
     }
 
+    /// The app's own close, once the Open folder request has been served.
+    fn close_window(&mut self, ctx: &egui::Context) {
+        match self.archives.open_folder_pending() {
+            true => self.close_after_look = true,
+            false => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    /// Pack starts once the Archives page has let go of its destination (Note OP1).
+    fn start_released_pack(&mut self) {
+        if self.archives.take_check_failed() {
+            self.model.messages.notify(
+                crate::model::messages::Severity::Warning,
+                "could not start a thread to check the folder, so nothing was started".to_owned(),
+            );
+        }
+        if !self.model.pack_checking() {
+            self.archives.cancel_pack_release();
+        } else if self.archives.take_pack_released() {
+            self.model.start_pack();
+        } else if !self.archives.pack_waiting() {
+            self.model.cancel_pack();
+        }
+    }
+
     fn pack_dialog_up(&self) -> bool {
         use crate::model::Dialog;
         matches!(self.model.dialog, Some(Dialog::Pack | Dialog::PackRunning))
@@ -570,6 +598,13 @@ impl eframe::App for SdcApp {
     /// from its commands alone, so a guard in `ui` would let that close through (tB3 I1, Note IQ4).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !ctx.input(|i| i.viewport().close_requested()) {
+            // Note OP1: a minimized window draws no frame, and a Create or Pack may wait for a look.
+            if ctx.input(|i| i.viewport().minimized == Some(true))
+                && (self.archives.create_checking() || self.model.pack_checking())
+            {
+                self.archives.poll();
+                self.start_released_pack();
+            }
             return;
         }
         // A Pack, export, extract or Create result already queued ends its job before the close is judged; otherwise the
@@ -612,6 +647,7 @@ impl eframe::App for SdcApp {
         self.update_surface_cap(&ctx);
         self.poll_model();
         let closing = self.close_wanted
+            || self.close_after_look
             || self.archives.close_question
             || ctx.input(|i| i.viewport().close_requested());
         if !closing {
@@ -831,7 +867,7 @@ impl eframe::App for SdcApp {
         if self.model.take_close_ready() {
             self.close_wanted = false;
             if self.archives.job_running() || !self.archives.blocks_close() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.close_window(&ctx);
             }
         }
         // The archive job that held a close has ended: the ordinary close runs again, so an unsaved edit, an export
@@ -839,13 +875,13 @@ impl eframe::App for SdcApp {
         if self.archives.take_close_ready() {
             self.close_wanted = false;
             if self.model.request_close() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                self.close_window(&ctx);
             }
         }
         // Ruling C11: the close `logic` held for a job's end, now that this frame's polls and the follow-up work above
         // are done. It closes once, here, unless the ordinary checks hold it (they ask, or show a recovery report).
         if std::mem::take(&mut self.close_wanted) && !self.close_held(&ctx) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.close_window(&ctx);
         }
         // S-shader-10: a finished scan may change what the meshes report (re-plans when the evidence changed).
         // Trace-debug #41: after a cancel or failure the store reads empty; keep the evidence on screen.
@@ -974,12 +1010,8 @@ impl eframe::App for SdcApp {
             self.model.pack_check();
             self.archives.release_for_pack(&self.model.pack.draft.dest);
         }
-        // Pack starts once the page has let go, in the click's own frame unless a disk is slow (Note OP1).
-        if !self.model.pack_checking() {
-            self.archives.cancel_pack_release();
-        } else if self.archives.take_pack_released() {
-            self.model.start_pack();
-        }
+        // In the click's own frame unless a disk is slow.
+        self.start_released_pack();
         // A "Open in Textures" click of this frame.
         self.route_3d(&ctx);
         for v3 in [&mut self.meshes.v3, &mut self.state.set3d.v3] {
@@ -1008,6 +1040,14 @@ impl eframe::App for SdcApp {
                         p.display()
                     ),
                 );
+            }
+        }
+        if self.close_after_look {
+            if self.archives.open_folder_pending() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            } else {
+                self.close_after_look = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
         // Explorer requests the drawer and the menus queued this frame (Task 5).

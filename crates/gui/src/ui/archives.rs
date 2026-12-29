@@ -380,8 +380,8 @@ fn open_button(ui: &mut egui::Ui, text: &str, off: Option<&str>, act: &mut Optio
 }
 
 /// No archive yet (Note IN14): the drop target, Open archive…, what the page is for, then the recent archives, each
-/// as the file's name with its folder beside it. While a Create runs (`creating`), `ArchivesModel::open` looks at the
-/// archive's folder on the window's thread, so a link whose archive may be on an offline share is off then.
+/// as the file's name with its folder beside it. While a Create runs (`creating`), a link whose look hasn't answered is
+/// off (Note IN14).
 fn empty_state(
     ui: &mut egui::Ui,
     recent: &[RecentRow],

@@ -6705,3 +6705,109 @@ fn a_pack_waits_for_the_look_before_it_releases_and_starts() {
         }
     }
 }
+
+#[test]
+fn a_pack_or_create_with_no_thread_to_check_with_says_so() {
+    use sdc_gui::model::archives::PageTab;
+    use sdc_gui::model::PackState;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input.clone());
+    let said = |h: &app_harness::H| {
+        h.state()
+            .model
+            .messages
+            .entries()
+            .filter(|e| e.text.contains("could not start a thread"))
+            .count()
+    };
+    h.state_mut().archives.fail_look_in = Some(0);
+    press_pack(&mut h, &dest, "Mod");
+    h.run_steps(4);
+    assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+    assert_eq!(said(&h), 1, "Pack");
+    h.state_mut().model.close_pack_result();
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.fail_look_in = Some(0);
+    a.start_create();
+    h.run_steps(4);
+    assert!(!h.state().archives.job_running());
+    assert_eq!(said(&h), 2, "Create");
+}
+
+#[test]
+fn a_minimized_window_starts_the_pack_it_waited_for() {
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let looks = gate.clone();
+    h.state_mut().archives.look_gate = Some(std::sync::Arc::new(move || drop(looks.lock())));
+    let held = gate.lock().unwrap();
+    press_pack(&mut h, &dest, "Mod");
+    h.run_steps(3);
+    assert!(!h.state().model.pack.running(), "premise: waiting");
+    drop(held);
+    let mut raw = minimized_close();
+    for v in raw.viewports.values_mut() {
+        v.events.clear();
+    }
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !h.state().model.pack.running() {
+        app_harness::logic_only(&mut h, &raw);
+        assert!(std::time::Instant::now() < end, "no pack while minimized");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// M4: a close that waited for a job's end also waits for the Open folder look, but not for ever.
+#[test]
+fn a_close_waits_a_little_for_the_open_folder_look() {
+    use engine::api::{BatchSummary, CancelToken};
+    for answers in [true, false] {
+        app_data();
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 3);
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let looks = gate.clone();
+        h.state_mut().shell_log = Some(vec![]);
+        h.state_mut().archives.look_gate = Some(std::sync::Arc::new(move || drop(looks.lock())));
+        let held = gate.lock().unwrap();
+        let m = &mut h.state_mut().model;
+        m.export.running = Some(CancelToken::default());
+        m.queue_export_done(Ok(BatchSummary::default()));
+        h.state_mut().archives.open_folder_request = Some(d.path().to_path_buf());
+        close_pass(&mut h, true);
+        h.run_steps(1);
+        assert!(
+            !sent(&h, is_close),
+            "answers {answers}: closed before the look"
+        );
+        let held = if answers {
+            drop(held);
+            None
+        } else {
+            Some(held)
+        };
+        let start = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            if sent(&h, is_close) {
+                break;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "no close"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let opened = h.state().shell_log.as_ref().is_some_and(|l| !l.is_empty());
+        assert_eq!(opened, answers);
+        drop(held);
+    }
+}

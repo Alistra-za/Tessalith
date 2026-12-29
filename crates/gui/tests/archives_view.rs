@@ -11089,6 +11089,7 @@ fn a_create_waits_for_the_look_before_it_closes_the_open_archive_and_starts() {
         assert!(!m.blocks_close(), "a look holds no close");
         m.start_create();
         m.set_create_input(fx.dir.path().to_path_buf());
+        m.create.name = "Later".into();
         if reopened {
             m.open(bsa.clone());
             poll_for(&mut m, "the archive again", done);
@@ -11097,6 +11098,10 @@ fn a_create_waits_for_the_look_before_it_closes_the_open_archive_and_starts() {
         finish_create(&mut m);
         assert!(opened(&m).is_none(), "released before the run");
         create_ok(&m);
+        assert!(
+            matches!(&m.job, Job::Created { options, .. } if options.name == "MyMod"),
+            "the options of the click"
+        );
         assert_eq!(
             m.create_problem(),
             None,
@@ -11136,20 +11141,171 @@ fn a_create_joins_a_replaced_open_worker_off_the_window_thread() {
     let (hold, held) = channel::<()>();
     m.hold_messages.push_back(held);
     // Held with its archive open, then replaced by a newer open.
-    m.open(bsa.clone());
-    m.open(bsa);
-    poll_for(&mut m, "the archive", done);
+    replace_a_held_open(&mut m, bsa);
     m.look_gate = Some(std::sync::Arc::new(|| {}));
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(5));
-        drop(hold);
-    });
-    let start = Instant::now();
     m.start_create();
-    m.poll();
-    assert!(start.elapsed() < Duration::from_secs(4), "the frame waited");
+    poll_a_while(&mut m);
     assert!(!m.job_running(), "the worker still holds its archive");
-    release.join().unwrap();
+    drop(hold);
     finish_create(&mut m);
     create_ok(&m);
+}
+
+/// Polls for a second: whatever can be answered meanwhile has been.
+fn poll_a_while(m: &mut ArchivesModel) {
+    let start = Instant::now();
+    poll_for(m, "a second", |_| start.elapsed() > Duration::from_secs(1));
+}
+
+/// A Create tab with a Mod folder and a destination chosen.
+fn chosen(fx: &Fx) -> ArchivesModel {
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(my_mod(fx));
+    m
+}
+
+#[test]
+fn create_is_off_while_a_dropped_folder_or_the_link_is_being_checked() {
+    let fx = Fx::new();
+    let other = fx.dir.path().join("Other");
+    std::fs::create_dir(&other).unwrap();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let mut m = chosen(&fx);
+    hold_looks(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.drop_folders(std::slice::from_ref(&other));
+    assert_eq!(m.create_problem().as_deref(), Some(CHECKING), "drop");
+    drop(held);
+    poll_for(&mut m, "the drop", |m| {
+        m.create.input.as_deref() == Some(other.as_path())
+    });
+
+    let mut m = chosen(&fx);
+    hold_export_look(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.set_project_export(Some(&other));
+    m.use_project_export();
+    assert_eq!(m.create_problem().as_deref(), Some(CHECKING), "link");
+    drop(held);
+    poll_for(&mut m, "the link", |m| {
+        m.create.input.as_deref() == Some(other.as_path())
+    });
+}
+
+#[test]
+fn the_last_drop_wins() {
+    let fx = Fx::new();
+    let (a, b) = (fx.dir.path().join("A"), fx.dir.path().join("B"));
+    for p in [&a, &b] {
+        std::fs::create_dir(p).unwrap();
+    }
+    let (a_bsa, b_bsa) = (fx.put("A.bsa", b"a"), fx.put("B.bsa", b"b"));
+    for (first, second) in [(a, b), (a_bsa, b_bsa)] {
+        let gates: [std::sync::Arc<std::sync::Mutex<()>>; 2] = Default::default();
+        let mut m = chosen(&fx);
+        let held_first = gates[0].lock().unwrap();
+        let held_second = gates[1].lock().unwrap();
+        hold_looks(&mut m, &gates[0]);
+        m.drop_folders(std::slice::from_ref(&first));
+        hold_looks(&mut m, &gates[1]);
+        m.drop_folders(std::slice::from_ref(&second));
+        drop(held_first);
+        poll_a_while(&mut m);
+        drop(held_second);
+        poll_a_while(&mut m);
+        match &m.browse {
+            Browse::Empty => assert_eq!(m.create.input.as_deref(), Some(second.as_path())),
+            Browse::Failed { path, .. } => assert_eq!(path, &second),
+            _ => panic!("the second drop opened nothing"),
+        }
+    }
+}
+
+#[test]
+fn an_open_or_a_dismissed_result_keeps_a_choice_being_checked() {
+    let fx = Fx::new();
+    let mut m = chosen(&fx);
+    let alias = my_mod(&fx).join("..").join("MyMod");
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    hold_looks(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.set_create_input(alias.clone());
+    m.open(fx.dir.path().join("none.bsa"));
+    drop(held);
+    poll_a_while(&mut m);
+    assert_eq!(m.create.input.as_deref(), Some(alias.as_path()));
+}
+
+#[test]
+fn closing_leaves_a_survey_that_never_answers() {
+    let fx = Fx::new();
+    let stuck = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let held = stuck.lock().unwrap();
+    let mut m = ArchivesModel::default();
+    m.survey_stuck = Some(stuck.clone());
+    m.set_tab(PageTab::Create);
+    m.set_create_input(my_mod(&fx));
+    m.poll();
+    assert_eq!(m.surveys_started(), 1, "premise");
+    let (done, dropped) = channel();
+    std::thread::spawn(move || {
+        drop(m);
+        let _ = done.send(());
+    });
+    let closed = dropped.recv_timeout(Duration::from_secs(5));
+    drop(held);
+    closed.expect("the drop returns");
+}
+
+#[test]
+fn a_join_with_no_thread_keeps_the_handles() {
+    let fx = Fx::new();
+    let (mut m, bsa) = over_an_open_archive(&fx);
+    let (hold, held) = channel::<()>();
+    m.hold_messages.push_back(held);
+    replace_a_held_open(&mut m, bsa);
+    m.look_gate = Some(std::sync::Arc::new(|| {}));
+    // The look at the folders starts; the join finds no thread.
+    m.fail_look_in = Some(1);
+    m.start_create();
+    poll_a_while(&mut m);
+    assert!(!m.job_running() && !m.create_checking(), "nothing started");
+    m.start_create();
+    poll_a_while(&mut m);
+    assert!(!m.job_running(), "the worker still holds its archive");
+    drop(hold);
+    finish_create(&mut m);
+}
+
+#[test]
+fn an_open_during_a_create_with_no_thread_fails() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let options = vfs::archive::CreateOptions {
+        input: my_mod(&fx),
+        name: "MyMod".into(),
+        dest: dest.clone(),
+        max_size: 1 << 30,
+        mode: Mode::Lz4,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    };
+    let mut m = ArchivesModel::default();
+    m.show_question_for_tests(options, Vec::new());
+    m.fail_look_in = Some(0);
+    m.open(dest.join("MyMod.bsa"));
+    assert!(matches!(m.browse, Browse::Failed { .. }));
+}
+
+/// Opens `bsa` with its worker held on the next `hold_messages` receiver, then opens it again over that one.
+fn replace_a_held_open(m: &mut ArchivesModel, bsa: PathBuf) {
+    m.open(bsa.clone());
+    // The worker has to reach its hold: told to stop before that, it ends by itself.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!m.open_worker_finished(), "premise: the worker is held");
+    m.open(bsa);
+    poll_for(m, "the archive", done);
 }

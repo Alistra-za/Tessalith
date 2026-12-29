@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, extract, game_path, rule_hint, rule_key, Archive,
     CreateError, CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, Fate,
@@ -1876,8 +1876,14 @@ impl Default for PageLooks {
 #[derive(Default)]
 pub struct ArchivesModel {
     looks: PageLooks,
-    /// The `input_seq` of a chosen Mod folder whose look has not answered.
+    /// The `input_seq` of the Mod folder choice (Choose…, a drop, the link) that waits for a look; Create is off.
     input_look: Option<u64>,
+    /// Moves on every drop, so an older drop's archive is not opened after a newer one.
+    drop_seq: u64,
+    /// When the Open folder look that has not answered was started.
+    open_look: Option<Instant>,
+    /// A Create or Pack found no thread to check with, for `take_check_failed`.
+    check_failed: bool,
     /// The `draft_id` of each Leave out a file… look that has not answered.
     exclude_looks: Vec<u64>,
     /// Moves on every landed result.
@@ -1990,7 +1996,7 @@ pub struct ArchivesModel {
     project_export_there: bool,
     /// The looks at `project_export` (Note ST1).
     pub export_looks: super::looks::FolderLooks,
-    /// The link click that waits for a look: the folder, and the input choice and pick generation it was made in.
+    /// The link click that waits for a look: the folder, its choice's `input_seq` and the draft it was made in.
     use_export: Option<(PathBuf, u64, u64)>,
     /// Moves on every choice of the Mod folder.
     input_seq: u64,
@@ -2055,6 +2061,12 @@ pub struct ArchivesModel {
     /// Tests: every look of the page calls this first, on its thread, and no frame waits for it.
     #[cfg(feature = "test-hooks")]
     pub look_gate: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Tests: the look after this many others finds no thread.
+    #[cfg(feature = "test-hooks")]
+    pub fail_look_in: Option<usize>,
+    /// Tests: the next survey worker waits for this lock first and sees no stop flag meanwhile.
+    #[cfg(feature = "test-hooks")]
+    pub survey_stuck: Option<Arc<std::sync::Mutex<()>>>,
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
@@ -2100,6 +2112,13 @@ impl ArchivesModel {
     /// Note OP1: `work` looks at a disk on its own thread, which is never joined, and `poll` runs what it returns. False
     /// when no thread could be started. Under `test-hooks` with no test gate the answer is taken at once.
     fn look(&mut self, work: impl FnOnce() -> Answer + Send + 'static) -> bool {
+        #[cfg(feature = "test-hooks")]
+        if let Some(n) = self.fail_look_in.take() {
+            match n.checked_sub(1) {
+                Some(left) => self.fail_look_in = Some(left),
+                None => return false,
+            }
+        }
         let (tx, ctx) = (self.looks.tx.clone(), self.repaint.clone());
         #[cfg(feature = "test-hooks")]
         let gate = self.look_gate.clone();
@@ -2150,7 +2169,8 @@ impl ArchivesModel {
             if let Some(parent) = path.parent().map(Path::to_owned) {
                 let dest = options.dest.clone();
                 self.browse = Browse::Opening(path.clone());
-                self.look(move || {
+                let shown = path.clone();
+                let started = self.look(move || {
                     let same = same_folder(&parent, &dest) == Some(true);
                     Box::new(move |m: &mut ArchivesModel| {
                         if generation != m.generation {
@@ -2168,6 +2188,12 @@ impl ArchivesModel {
                         }
                     })
                 });
+                if !started {
+                    self.browse = Browse::Failed {
+                        path: shown,
+                        message: "could not start a thread to look at its folder".into(),
+                    };
+                }
                 return;
             }
         }
@@ -2591,46 +2617,96 @@ impl ArchivesModel {
         if self.picker.busy() {
             return;
         }
-        self.use_export = self
-            .project_export
-            .clone()
-            .map(|p| (p, self.input_seq, self.pick_generation));
+        if let Some(p) = self.project_export.clone() {
+            self.use_export = Some((p, self.new_choice(), self.draft_id));
+        }
         self.recheck_project_export();
+    }
+
+    /// A choice of the Mod folder is made: it replaces any that still waits.
+    fn new_choice(&mut self) -> u64 {
+        self.input_seq += 1;
+        self.input_look = Some(self.input_seq);
+        self.input_seq
+    }
+
+    fn end_choice(&mut self, ticket: u64) -> bool {
+        let current = self.input_look == Some(ticket);
+        if current {
+            self.input_look = None;
+        }
+        current
+    }
+
+    /// The link click is over with no folder chosen.
+    fn end_link(&mut self) {
+        if let Some((_, ticket, _)) = self.use_export.take() {
+            self.end_choice(ticket);
+        }
     }
 
     /// A drop on the page. The first `.bsa` file opens in Browse; else, while the Create tab shows, the first folder is
     /// the Mod folder, as Choose… sets it, and nothing while a dialog is open, whose later answer would undo it.
     pub fn drop_folders(&mut self, paths: &[PathBuf]) {
         let paths = paths.to_vec();
-        let asked = (self.input_seq, self.pick_generation, self.generation);
-        self.look(move || {
+        self.drop_seq += 1;
+        // Whether it holds a folder is not known yet: on Create the drop counts as a choice from now on.
+        let ticket = (self.tab == PageTab::Create).then(|| self.new_choice());
+        let (drop, generation, draft) = (self.drop_seq, self.generation, self.draft_id);
+        let started = self.look(move || {
             let archive = dropped_archive(&paths).cloned();
             let folder = match archive {
                 Some(_) => None,
                 None => paths.into_iter().find(|p| p.is_dir()),
             };
             Box::new(move |m: &mut ArchivesModel| {
-                if asked != (m.input_seq, m.pick_generation, m.generation) {
-                    return;
-                }
+                let current = ticket.is_some_and(|t| m.end_choice(t));
                 if let Some(p) = archive {
-                    m.set_tab(PageTab::Browse);
-                    m.open(p);
+                    if drop == m.drop_seq && generation == m.generation {
+                        m.set_tab(PageTab::Browse);
+                        m.open(p);
+                    }
                 } else if let Some(folder) = folder {
-                    if m.tab == PageTab::Create && m.claim_input_choice() {
+                    let fits = current && draft == m.draft_id && m.tab == PageTab::Create;
+                    if fits && m.claim_input_choice() {
                         m.set_create_input(folder);
                     }
                 }
             })
         });
+        if let (false, Some(t)) = (started, ticket) {
+            self.end_choice(t);
+        }
     }
 
     /// The Open folder request: a thread asks whether `path` is (still) a folder, `take_open_folder` has the answer.
     pub fn look_open_folder(&mut self, path: PathBuf) {
+        self.open_look = Some(Instant::now());
         self.look(move || {
             let folder = path.is_dir();
-            Box::new(move |m: &mut ArchivesModel| m.open_folder_answer = Some((path, folder)))
+            Box::new(move |m: &mut ArchivesModel| {
+                m.open_look = None;
+                m.open_folder_answer = Some((path, folder));
+            })
         });
+    }
+
+    /// Whether a close should still wait to serve **Open folder** (Note IQ4): at most half a second for its look.
+    pub fn open_folder_pending(&self) -> bool {
+        self.open_folder_request.is_some()
+            || self
+                .open_look
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+    }
+
+    /// Whether the Pack that asked still waits.
+    pub fn pack_waiting(&self) -> bool {
+        self.pack_wait.is_some()
+    }
+
+    /// True once after a Create or Pack found no thread to check its destination with.
+    pub fn take_check_failed(&mut self) -> bool {
+        std::mem::take(&mut self.check_failed)
     }
 
     pub fn take_open_folder(&mut self) -> Option<(PathBuf, bool)> {
@@ -2671,6 +2747,13 @@ impl ArchivesModel {
 
     /// Takes what the export folder's looks have answered, and finishes a link click that waited for it.
     fn export_landed(&mut self) {
+        let moved = self
+            .use_export
+            .as_ref()
+            .is_some_and(|(folder, ..)| self.project_export.as_ref() != Some(folder));
+        if moved {
+            self.end_link();
+        }
         let Some(p) = &self.project_export else {
             self.project_export_there = false;
             return;
@@ -2682,20 +2765,22 @@ impl ArchivesModel {
             .flatten()
             .is_some_and(|k| k.is_dir());
         if !answered {
+            if self.export_looks.failed(p) {
+                self.end_link();
+            }
             return;
         }
-        let Some((folder, seq, pick)) = self.use_export.take() else {
+        let Some((folder, ticket, draft)) = self.use_export.take() else {
             return;
         };
-        if self.project_export.as_ref() == Some(&folder)
+        if self.end_choice(ticket)
             && self.project_export_there
-            && (seq, pick) == (self.input_seq, self.pick_generation)
+            && draft == self.draft_id
             && self.claim_input_choice()
         {
             self.set_create_input(folder);
         }
     }
-
     /// Tests: how many times the rows were built.
     #[cfg(feature = "test-hooks")]
     pub fn rows_built(&self) -> u64 {
@@ -2954,7 +3039,13 @@ impl ArchivesModel {
         let reads = self.survey_reads.take();
         #[cfg(feature = "test-hooks")]
         let not_on = self.survey_not_on.take();
+        #[cfg(feature = "test-hooks")]
+        let stuck = self.survey_stuck.take();
         let work = move || {
+            #[cfg(feature = "test-hooks")]
+            if let Some(stuck) = stuck {
+                drop(stuck.lock());
+            }
             #[cfg(feature = "test-hooks")]
             assert_ne!(
                 not_on,
@@ -3320,22 +3411,18 @@ impl ArchivesModel {
             }
         };
         // Which folder it is decides what becomes of the picked files, so nothing changes until the answer.
-        let asked = (self.input_seq, self.pick_generation, self.draft_id);
-        self.input_look = Some(self.input_seq);
+        let (ticket, draft) = (self.input_seq, self.draft_id);
+        self.input_look = Some(ticket);
         let started = self.look(move || {
             let same = same_folder(&old, &folder) == Some(true);
             Box::new(move |m: &mut ArchivesModel| {
-                if m.input_look != Some(asked.0) {
-                    return;
-                }
-                m.input_look = None;
-                if (m.pick_generation, m.draft_id) == (asked.1, asked.2) && m.no_job_runs() {
+                if m.end_choice(ticket) && draft == m.draft_id && m.no_job_runs() {
                     m.choose_input(folder, same);
                 }
             })
         });
         if !started {
-            self.input_look = None;
+            self.end_choice(ticket);
         }
     }
 
@@ -3415,7 +3502,6 @@ impl ArchivesModel {
         };
         #[cfg(feature = "test-hooks")]
         let as_kind = self.leaf_kind;
-        let pick = self.pick_generation;
         self.exclude_looks.push(id);
         let started = self.look(move || {
             // Resolve the containing folder before folding the key. Keep the file name as picked.
@@ -3431,7 +3517,7 @@ impl ArchivesModel {
                 if let Some(at) = m.exclude_looks.iter().position(|&d| d == id) {
                     m.exclude_looks.remove(at);
                 }
-                if id == m.draft_id && pick == m.pick_generation && m.no_job_runs() {
+                if id == m.draft_id && m.no_job_runs() {
                     m.exclude_looked(rel, kind);
                 }
             })
@@ -3638,9 +3724,12 @@ impl ArchivesModel {
 
     /// Each was told to stop when it was replaced; none may still hold its archive open.
     fn join_stale(&mut self, who: Who) {
-        let handles = std::mem::take(&mut self.stale_open);
+        // Shared, so a thread that can't start does not take the handles with it.
+        let held = Arc::new(std::sync::Mutex::new(std::mem::take(&mut self.stale_open)));
+        let theirs = held.clone();
         self.joining += 1;
         let started = self.look(move || {
+            let handles = std::mem::take(&mut *theirs.lock().unwrap_or_else(|e| e.into_inner()));
             for h in handles {
                 let _ = h.join();
             }
@@ -3652,12 +3741,15 @@ impl ArchivesModel {
         });
         if !started {
             self.joining -= 1;
+            self.stale_open
+                .append(&mut held.lock().unwrap_or_else(|e| e.into_inner()));
             self.drop_wait(who);
         }
     }
 
     /// No thread to check with: nothing starts.
     fn drop_wait(&mut self, who: Who) {
+        self.check_failed = true;
         match who {
             Who::Create => self.create_wait = None,
             Who::Pack => self.pack_wait = None,
@@ -4597,10 +4689,17 @@ impl CreateRules {
 
 impl Drop for ArchivesModel {
     fn drop(&mut self) {
-        // The survey checks its flag before each entry (and every 10 ms while a test holds it), so the join is short.
+        // The survey checks its flag before each entry, so it ends at once, unless a disk doesn't answer: it only
+        // reads, so the close leaves it then.
         if let Some(job) = self.survey_job.take() {
             job.cancel.store(true, Ordering::Relaxed);
-            let _ = job.handle.join();
+            let end = Instant::now() + Duration::from_millis(500);
+            while !job.handle.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if job.handle.is_finished() {
+                let _ = job.handle.join();
+            }
         }
         if matches!(self.job, Job::Creating { .. }) {
             self.cancel_job();
