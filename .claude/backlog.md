@@ -5,12 +5,13 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-177
+- Next number: bug-187
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-186 | 2026-12-28 | last bugs review 2 | new | JSON editor: when a colour pill moves to another row while the user types in it (more digits, a resized window), its fields get new ids, the focus goes and the typed value is dropped. Smallest fix: one fixed scope for the colour fields in both layouts. | Important, edge case | `crates/gui/src/ui/pgp_fields.rs` `control`, `ui/color.rs` | open |
 | bug-176 | 2026-12-28 | Q-1 review 2 | 8 | Automatic packing puts a fuzz map in the green of `_rfaos`; adding another channel by hand in the helper panel stores that green as a hand pick too, the recipe turns to `_rmaos`, and packing refuses the green. Trace: `.superpowers/sdd/2026-12-26-backlog-q1/review2.md`. | Important, normal use | `crates/gui/src/model/helpers.rs`, `ui/helper_panel.rs` | open |
 | bug-175 | 2026-12-28 | shortcut audit | 1b0aa1fc | ~~`sdc uv`: a slanted triangle that repeats more than 16 times marks the whole sheet as covered, so the mask is full, the padding warnings are gone and `sdc dilate` fills nothing. Smallest fix: walk the triangle's own rows.~~ | Important, edge case | `crates/cli/src/uv.rs` `draw_mesh` | done (Note TI) |
 | bug-174 | 2026-12-28 | shortcut audit | 42e108da | An automatic Keep alpha (`data`) stays on a PBR normal after its regular share ended in a step where a set had no shader yet: the normal stays BC7, and a BC5 or RG8 pick is refused until the user clears the alpha policy (JS7 names the leftover, the BC5 default is newer). | Minor, normal use | `crates/gui/src/model/shared_alpha.rs` | open |
