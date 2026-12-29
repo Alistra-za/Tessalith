@@ -20,9 +20,7 @@ use crate::pgp::writer::{document, entry_node};
 use engine::api::CancelToken;
 use engine::config::{stores_two_channels, Format, Subtype};
 use engine::dds::{
-    dds_bytes, dxgi_format, read_dds, resolve_header, DdsDesc, DDPF_FOURCC, DDSCAPS_COMPLEX,
-    DDSCAPS_MIPMAP, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_HEIGHT, DDSD_MIPMAPCOUNT, DDSD_PITCH,
-    DDSD_PIXELFORMAT, DDSD_WIDTH,
+    dds_bytes, dxgi_format, header_bytes, read_dds, resolve_header, DdsDesc, ResolvedHeader,
 };
 use engine::decode::decode_level_rgba;
 use engine::image::Rgba32F;
@@ -54,6 +52,10 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// D5: the preview's encode size cap. The old `[render3d] set_preview_max` key in `gui.toml` is ignored (Note GJ8).
 pub const DEFAULT_CAP: u32 = 2048;
+/// Each job can hold a full-size float source and mip chain before the preview cap applies (Note TG1).
+/// shortcut: the limit counts jobs, not bytes, so two 16K maps still load together. Maps up to 4K, the usual size, need
+/// little beside that. Use a byte budget when a user's preview runs out of memory or starts to page.
+const MAX_RUNNING: usize = 2;
 pub const WAITS_FOR_EXPORT: &str = "Preview encoding waits for the export to finish";
 pub const WAITS_FOR_PLAN: &str =
     "Preview encoding waits until sdc.toml is fixed and the folder is planned again";
@@ -88,8 +90,8 @@ pub fn variant_of(m: PreviewMode) -> Variant {
     }
 }
 
-pub fn cap_text(cap: u32) -> String {
-    format!("Preview at {cap} px, export writes full size")
+pub fn cap_text() -> String {
+    format!("Preview at {DEFAULT_CAP} px, export writes full size")
 }
 
 /// The canonical render path (`textures/…`, lower case, `/`) of a texture path in any form.
@@ -363,27 +365,33 @@ pub struct Member {
     pub slot: MemberSlot,
     pub state: EncState,
     source: Source,
+    /// Still set while Encoding waits for a slot.
     due: Option<Instant>,
-    /// The live encode's generation; 0 = none (every change that supersedes an encode zeroes it).
-    token: u64,
-    /// The cap the live encode runs at, and the cap the shown bytes were made at.
-    cap: u32,
-    /// The mode of the live encode, and of the shown bytes (as `cap`).
     mode: PreviewMode,
-    cancel: Option<CancelToken>,
-    /// A/B: the other mode's Fresh bytes at the current cap and signature (a DDS input: the same bytes).
+    active: Option<Active>,
+    /// A/B: the other mode's Fresh bytes for the current signature (a DDS input: the same bytes).
     alt: Option<Arc<Encoded>>,
-    /// The other mode's background encode: its generation (0 = none) and cancel, and whether it failed (not retried
-    /// until the member changes).
-    alt_token: u64,
-    alt_cancel: Option<CancelToken>,
+    background: Option<Active>,
+    /// A failed background encode waits for a member change before retrying.
     alt_err: bool,
+}
+
+#[derive(Debug)]
+struct Active {
+    token: u64,
+    cancel: CancelToken,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        // A worker can outlive its member or even the encoder.
+        self.cancel.cancel();
+    }
 }
 
 struct EncDone {
     kind: SlotKind,
     token: u64,
-    cap: u32,
     mode: PreviewMode,
     result: Result<Encoded, String>,
 }
@@ -393,7 +401,6 @@ struct EncDone {
 struct Run {
     kind: SlotKind,
     token: u64,
-    cap: u32,
     mode: PreviewMode,
 }
 
@@ -403,12 +410,14 @@ fn spawn_encode(
     source: Source,
     run: Run,
     cancel: CancelToken,
+    running: Arc<()>,
 ) {
     spawn(
         tx,
         move || {
+            let _running = running;
             let t0 = Instant::now();
-            let result = encode_member(&session, &source, run.cap, run.mode, &cancel).and_then(
+            let result = encode_member(&session, &source, DEFAULT_CAP, run.mode, &cancel).and_then(
                 |(mut dds, rdo_skipped)| {
                     // Note PP: blue and alpha hold the flow, and no shader of the preview reads them so.
                     if holds_hair_flow(&source) {
@@ -423,7 +432,6 @@ fn spawn_encode(
             EncDone {
                 kind: run.kind,
                 token: run.token,
-                cap: run.cap,
                 mode: run.mode,
                 result,
             }
@@ -431,7 +439,6 @@ fn spawn_encode(
         move |e| EncDone {
             kind: run.kind,
             token: run.token,
-            cap: run.cap,
             mode: run.mode,
             result: Err(format!("internal error in a preview encode: {e}")),
         },
@@ -439,31 +446,25 @@ fn spawn_encode(
 }
 
 impl Member {
-    fn cancel_all(&self) {
-        for c in [&self.cancel, &self.alt_cancel].into_iter().flatten() {
-            c.cancel();
-        }
+    fn clear_alt(&mut self) {
+        self.background = None;
+        self.alt = None;
+        self.alt_err = false;
     }
 
-    /// The other mode's copy and encode are void (source, settings or cap changed).
-    fn clear_alt(&mut self) {
-        if let Some(c) = self.alt_cancel.take() {
-            c.cancel();
-        }
-        self.alt = None;
-        self.alt_token = 0;
-        self.alt_err = false;
+    fn needs_alt(&self) -> bool {
+        self.alt.is_none()
+            && !self.alt_err
+            && matches!(self.state, EncState::Fresh(_))
+            && !matches!(self.source, Source::Dds(_))
     }
 
     /// The mode flips. The other copy is Fresh: swap the two states, no work. Otherwise as before the A/B (the
     /// member goes stale, old bytes on show, encodes again), except that the old Fresh bytes are kept as the other
     /// copy and an other-mode encode already running becomes the live one.
-    fn flip(&mut self, mode: PreviewMode, cap: u32, now: Instant) {
+    fn flip(&mut self, mode: PreviewMode, now: Instant) {
+        self.active = None;
         if let Some(alt) = self.alt.take() {
-            if let Some(c) = self.cancel.take() {
-                c.cancel();
-            }
-            self.token = 0;
             self.due = None;
             let old = std::mem::replace(&mut self.state, EncState::Fresh(alt));
             self.alt = match old {
@@ -471,26 +472,19 @@ impl Member {
                 _ => None,
             };
             self.mode = mode;
-            self.cap = cap;
             return;
         }
         let kept = match &self.state {
             EncState::Fresh(e) => Some(e.clone()),
             _ => None,
         };
-        if let Some(c) = self.cancel.take() {
-            c.cancel();
-        }
-        self.token = 0;
         if matches!(self.state, EncState::Blocked(_)) {
             return;
         }
         let shown = self.state.shown().cloned();
-        self.cap = cap;
         self.mode = mode;
-        if self.alt_token != 0 {
-            self.token = std::mem::take(&mut self.alt_token);
-            self.cancel = self.alt_cancel.take();
+        self.active = self.background.take();
+        if self.active.is_some() {
             self.due = None;
             self.state = EncState::Encoding(shown);
         } else {
@@ -505,11 +499,12 @@ impl Member {
 /// The selected set's encodes, one per filled slot.
 pub struct Encoder {
     pub members: BTreeMap<SlotKind, Member>,
-    pub cap: u32,
     mode: PreviewMode,
     /// An export is running (02 §2.3), or `sdc.toml` can't be used (Note PV): nothing starts.
     pub paused: bool,
     next_token: u64,
+    /// Each worker keeps a clone even if its member is cancelled or removed.
+    running: Arc<()>,
     #[cfg(feature = "test-hooks")]
     hold: bool,
     /// A/B is in use: the user has flipped the mode once this session (kept across sets). Until then only the
@@ -575,33 +570,21 @@ fn as_sampled(mut levels: Vec<Rgba32F>, format: Format) -> Vec<Rgba32F> {
 }
 
 /// An uncompressed DX10 DDS of `levels` (mip 0 first, tightly packed): `R8G8B8A8_UNORM[_SRGB]`, or
-/// `R16G16B16A16_FLOAT` when `hdr`. The engine only writes BCn, so this is the preview's own writer.
+/// `R16G16B16A16_FLOAT` when `hdr`.
 pub fn uncompressed_dds(levels: &[Rgba32F], hdr: bool, srgb: bool) -> Result<Vec<u8>, String> {
     let first = levels.first().ok_or("no levels to write")?;
-    let (w, h, mips) = (first.width, first.height, levels.len() as u32);
-    let bpp: u32 = if hdr { 8 } else { 4 };
-    let dxgi: u32 = match (hdr, srgb) {
-        (true, _) => 10,
-        (false, false) => 28,
-        (false, true) => 29,
+    let desc = DdsDesc {
+        width: first.width,
+        height: first.height,
+        format: if hdr { Format::Rgba16f } else { Format::Rgba8 },
+        srgb: srgb && !hdr,
+        header: ResolvedHeader::Dx10,
     };
-    let mut hd = [0u32; 31];
-    hd[0] = 124;
-    hd[1] = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_PITCH;
-    if mips > 1 {
-        hd[1] |= DDSD_MIPMAPCOUNT;
-    }
-    (hd[2], hd[3], hd[4], hd[5], hd[6]) = (h, w, w * bpp, 1, mips);
-    (hd[18], hd[19], hd[20]) = (32, DDPF_FOURCC, u32::from_le_bytes(*b"DX10"));
-    hd[26] = DDSCAPS_TEXTURE
-        | if mips > 1 {
-            DDSCAPS_COMPLEX | DDSCAPS_MIPMAP
-        } else {
-            0
-        };
-    let mut out = b"DDS ".to_vec();
-    for v in hd.into_iter().chain([dxgi, 3, 0, 1, 0]) {
-        out.extend_from_slice(&v.to_le_bytes());
+    let mut out = header_bytes(&desc, levels.len() as u32).map_err(|e| e.to_string())?;
+    if !hdr {
+        // Format::Rgba8 exports BGRA (Note S4). The preview stores RGBA, so only DX10's format word differs.
+        let dxgi = engine::dds::DdsPixelFormat::Rgba8 { srgb }.dxgi();
+        out[128..132].copy_from_slice(&dxgi.to_le_bytes());
     }
     for l in levels {
         for c in l.px.iter().flatten() {
@@ -777,15 +760,15 @@ fn same_bytes(a: &MemberSlot, b: &MemberSlot) -> bool {
     a.item == b.item && a.job_key == b.job_key && a.status == b.status && a.sig == b.sig
 }
 
-impl Encoder {
-    pub fn new(cap: u32) -> Encoder {
+impl Default for Encoder {
+    fn default() -> Self {
         let (tx, rx) = channel();
         Encoder {
             members: BTreeMap::new(),
-            cap,
             mode: PreviewMode::default(),
             paused: false,
             next_token: 0,
+            running: Arc::new(()),
             #[cfg(feature = "test-hooks")]
             hold: false,
             ab: false,
@@ -794,7 +777,9 @@ impl Encoder {
             rx,
         }
     }
+}
 
+impl Encoder {
     pub fn mode(&self) -> PreviewMode {
         self.mode
     }
@@ -813,7 +798,7 @@ impl Encoder {
                 mem.mode = mode;
                 continue;
             }
-            mem.flip(mode, self.cap, now);
+            mem.flip(mode, now);
         }
     }
 
@@ -831,13 +816,19 @@ impl Encoder {
     /// Test seam: the generation of `kind`'s other-mode background encode (0 = none).
     #[cfg(feature = "test-hooks")]
     pub fn alt_token_of(&self, kind: SlotKind) -> u64 {
-        self.members.get(&kind).map_or(0, |m| m.alt_token)
+        self.members
+            .get(&kind)
+            .and_then(|m| m.background.as_ref())
+            .map_or(0, |r| r.token)
     }
 
     /// Test seam: the generation of `kind`'s live encode (0 = none).
     #[cfg(feature = "test-hooks")]
     pub fn token_of(&self, kind: SlotKind) -> u64 {
-        self.members.get(&kind).map_or(0, |m| m.token)
+        self.members
+            .get(&kind)
+            .and_then(|m| m.active.as_ref())
+            .map_or(0, |r| r.token)
     }
 
     /// Test seam: while held, `pump` does its bookkeeping but starts no worker, so every completion is `inject`ed.
@@ -848,14 +839,8 @@ impl Encoder {
 
     /// Test seam: delivers a completion as a worker would, so tests control the order.
     #[cfg(feature = "test-hooks")]
-    pub fn inject(
-        &self,
-        kind: SlotKind,
-        token: u64,
-        cap: u32,
-        result: Result<(Vec<u8>, f64), String>,
-    ) {
-        self.inject_as(kind, token, cap, self.mode, result);
+    pub fn inject(&self, kind: SlotKind, token: u64, result: Result<(Vec<u8>, f64), String>) {
+        self.inject_as(kind, token, self.mode, result);
     }
 
     /// Test seam: [`Encoder::inject`] for a completion produced under `mode`.
@@ -864,14 +849,12 @@ impl Encoder {
         &self,
         kind: SlotKind,
         token: u64,
-        cap: u32,
         mode: PreviewMode,
         result: Result<(Vec<u8>, f64), String>,
     ) {
         let _ = self.tx.send(EncDone {
             kind,
             token,
-            cap,
             mode,
             result: result.map(|(dds, ms)| Encoded::new(dds, ms, false, None)),
         });
@@ -880,15 +863,11 @@ impl Encoder {
     /// Note PV: `sdc.toml` can't be used: every running encode stops, its old bytes stay on show, and it is due again.
     pub fn stop(&mut self, now: Instant) {
         for mem in self.members.values_mut() {
-            if mem.token != 0 {
-                if let Some(c) = mem.cancel.take() {
-                    c.cancel();
-                }
-                mem.token = 0;
+            if mem.active.take().is_some() || matches!(mem.state, EncState::Encoding(_)) {
                 mem.state = EncState::Stale(mem.state.shown().cloned());
                 mem.due = Some(now);
             }
-            if mem.alt_token != 0 {
+            if mem.background.is_some() {
                 mem.clear_alt();
             }
         }
@@ -896,34 +875,15 @@ impl Encoder {
 
     /// Another set: cancel and forget every member.
     pub fn reset(&mut self) {
-        for m in self.members.values() {
-            m.cancel_all();
-        }
         self.members.clear();
     }
-}
 
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        for m in self.members.values() {
-            m.cancel_all();
-        }
-    }
-}
-
-impl Encoder {
     /// The set's members now. A new member, or one whose item, status or signature changed, is encoded again: at
     /// once when `immediate` (a new selection), else after [`DEBOUNCE`] (an edit, 02 §2.4), with its old bytes still
     /// on show. A path-only change keeps the bytes. Members that left are cancelled.
     pub fn sync(&mut self, m: &AppModel, slots: Vec<MemberSlot>, now: Instant, immediate: bool) {
         let keep: Vec<SlotKind> = slots.iter().map(|s| s.kind).collect();
-        self.members.retain(|k, mem| {
-            let stay = keep.contains(k);
-            if !stay {
-                mem.cancel_all();
-            }
-            stay
-        });
+        self.members.retain(|k, _| keep.contains(k));
         let due = if immediate { now } else { now + DEBOUNCE };
         for slot in slots {
             let source = m
@@ -935,11 +895,7 @@ impl Encoder {
                 _ => None,
             };
             match self.members.get_mut(&slot.kind) {
-                Some(mem)
-                    if same_bytes(&mem.slot, &slot)
-                        && mem.cap == self.cap
-                        && mem.mode == self.mode =>
-                {
+                Some(mem) if same_bytes(&mem.slot, &slot) && mem.mode == self.mode => {
                     mem.slot = slot
                 }
                 Some(mem) => {
@@ -947,12 +903,8 @@ impl Encoder {
                     if blocked.is_some() != matches!(mem.state, EncState::Blocked(_)) {
                         self.scene_dirty = true;
                     }
-                    if let Some(c) = mem.cancel.take() {
-                        c.cancel();
-                    }
-                    mem.token = 0;
+                    mem.active = None;
                     mem.clear_alt();
-                    mem.cap = self.cap;
                     mem.mode = self.mode;
                     mem.state = match blocked {
                         Some(w) => EncState::Blocked(w),
@@ -971,13 +923,10 @@ impl Encoder {
                             state: blocked.map_or(EncState::NotEncoded, EncState::Blocked),
                             due: blocked.is_none().then_some(due),
                             source,
-                            token: 0,
-                            cap: self.cap,
+                            active: None,
                             mode: self.mode,
-                            cancel: None,
                             alt: None,
-                            alt_token: 0,
-                            alt_cancel: None,
+                            background: None,
                             alt_err: false,
                         },
                     );
@@ -986,9 +935,8 @@ impl Encoder {
         }
     }
 
-    /// Starts every due encode, one thread each (a set has at most 9 members). Nothing starts while `paused` or
-    /// without a session. With A/B in use and every member settled, the missing other-mode copies encode
-    /// next (a DDS input has none to make).
+    /// At most MAX_RUNNING encodes, including cancelled workers still finishing. The rest stay due.
+    /// The other A/B mode waits for all shown members to settle.
     pub fn pump(&mut self, session: Option<&Arc<Session>>, now: Instant, paused: bool) {
         self.paused = paused;
         let Some(session) = session else {
@@ -997,71 +945,60 @@ impl Encoder {
         if paused {
             return;
         }
-        for (kind, mem) in self.members.iter_mut() {
-            if mem.due.is_none_or(|d| d > now) {
-                continue;
-            }
-            mem.due = None;
+        let mut free = MAX_RUNNING.saturating_sub(Arc::strong_count(&self.running) - 1);
+        #[cfg(feature = "test-hooks")]
+        if self.hold {
+            free = usize::MAX; // Injected completions have no worker.
+        }
+        let background = self.ab && self.settled();
+        let mode = if background {
+            self.mode.other()
+        } else {
+            self.mode
+        };
+        for (&kind, mem) in &mut self.members {
+            let slot = if background {
+                if free == 0 {
+                    break;
+                }
+                if mem.background.is_some() || !mem.needs_alt() {
+                    continue;
+                }
+                &mut mem.background
+            } else {
+                if mem.due.is_none_or(|d| d > now) {
+                    continue;
+                }
+                // Waiting must not show a stale warning or move the frame on an A/B flip.
+                if !matches!(mem.state, EncState::Encoding(_)) {
+                    mem.state = EncState::Encoding(mem.state.shown().cloned());
+                }
+                if free == 0 {
+                    continue;
+                }
+                mem.due = None;
+                mem.mode = mode;
+                &mut mem.active
+            };
+            free -= 1;
             self.next_token += 1;
             let token = self.next_token;
-            mem.token = token;
-            mem.cap = self.cap;
-            mem.mode = self.mode;
             let cancel = CancelToken::default();
-            mem.cancel = Some(cancel.clone());
-            mem.state = EncState::Encoding(mem.state.shown().cloned());
+            *slot = Some(Active {
+                token,
+                cancel: cancel.clone(),
+            });
             #[cfg(feature = "test-hooks")]
             if self.hold {
                 continue;
             }
-            let run = Run {
-                kind: *kind,
-                token,
-                cap: self.cap,
-                mode: self.mode,
-            };
             spawn_encode(
                 self.tx.clone(),
                 session.clone(),
                 mem.source.clone(),
-                run,
+                Run { kind, token, mode },
                 cancel,
-            );
-        }
-        if !self.ab || !self.members.values().all(|m| m.state.settled()) {
-            return;
-        }
-        let other = self.mode.other();
-        for (kind, mem) in self.members.iter_mut() {
-            if mem.alt.is_some()
-                || mem.alt_token != 0
-                || mem.alt_err
-                || !matches!(mem.state, EncState::Fresh(_))
-                || matches!(mem.source, Source::Dds(_))
-            {
-                continue;
-            }
-            self.next_token += 1;
-            let token = self.next_token;
-            mem.alt_token = token;
-            let cancel = CancelToken::default();
-            mem.alt_cancel = Some(cancel.clone());
-            #[cfg(feature = "test-hooks")]
-            if self.hold {
-                continue;
-            }
-            let run = Run {
-                kind: *kind,
-                token,
-                cap: self.cap,
-                mode: other,
-            };
-            spawn_encode(
-                self.tx.clone(),
-                session.clone(),
-                mem.source.clone(),
-                run,
-                cancel,
+                self.running.clone(),
             );
         }
     }
@@ -1074,7 +1011,6 @@ impl Encoder {
         while let Ok(EncDone {
             kind,
             token,
-            cap,
             mode,
             result,
         }) = self.rx.try_recv()
@@ -1082,38 +1018,28 @@ impl Encoder {
             let Some(mem) = self.members.get_mut(&kind) else {
                 continue;
             };
-            // The other mode's background encode.
-            if token != 0 && mem.alt_token == token {
-                mem.alt_cancel = None;
-                mem.alt_token = 0;
+            if mem.background.as_ref().is_some_and(|r| r.token == token) {
+                mem.background = None;
                 match result {
-                    Ok(e) if cap == self.cap && mode != self.mode => {
+                    Ok(e) if mode != self.mode => {
                         mem.alt = Some(Arc::new(e));
                     }
-                    Ok(_) => {} // made at another cap or mode than now: the next pump encodes it again
+                    Ok(_) => {}
                     Err(_) => mem.alt_err = true,
                 }
                 continue;
             }
-            // Superseded: a newer edit, a block, a cap change (all zero or replace the token).
-            if mem.token == 0 || mem.token != token {
+            if mem.active.as_ref().is_none_or(|r| r.token != token) {
                 continue;
             }
-            // The live encode ran at another cap or mode than the current one: useless, schedule it again.
-            if cap != self.cap || mode != self.mode {
-                if let Some(c) = mem.cancel.take() {
-                    c.cancel();
-                }
-                mem.token = 0;
-                mem.cap = self.cap;
+            mem.active = None;
+            if mode != self.mode {
                 mem.mode = self.mode;
                 mem.state = EncState::Stale(mem.state.shown().cloned());
                 mem.due = Some(Instant::now());
                 changed = true;
                 continue;
             }
-            mem.cancel = None;
-            mem.token = 0;
             mem.state = match result {
                 Ok(e) => {
                     let e = Arc::new(e);
@@ -1145,14 +1071,7 @@ impl Encoder {
 
     /// An other-mode copy is running or still to be started.
     fn alt_pending(&self) -> bool {
-        self.ab
-            && self.members.values().any(|m| {
-                m.alt_token != 0
-                    || (m.alt.is_none()
-                        && !m.alt_err
-                        && matches!(m.state, EncState::Fresh(_))
-                        && !matches!(m.source, Source::Dds(_)))
-            })
+        self.ab && self.members.values().any(Member::needs_alt)
     }
 
     /// An encode is running (its completion is still to drain).
@@ -1161,7 +1080,7 @@ impl Encoder {
             && self
                 .members
                 .values()
-                .any(|m| m.token != 0 || m.alt_token != 0)
+                .any(|m| m.active.is_some() || m.background.is_some())
     }
 
     /// Whether sdc will produce `norm` for this set (a member that can be encoded serves it): PGPatcher's
@@ -1989,7 +1908,7 @@ pub struct SetPreview {
 impl Default for SetPreview {
     /// No IO and no threads: no store path, disabled.
     fn default() -> SetPreview {
-        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        let mut s = SetPreview::from_settings(None);
         s.enabled = false;
         s
     }
@@ -1997,7 +1916,7 @@ impl Default for SetPreview {
 
 impl SetPreview {
     /// `store_path`: the scan DB. Opens nothing until shown.
-    pub fn new(store_path: Option<PathBuf>, cap: u32) -> SetPreview {
+    pub fn from_settings(store_path: Option<PathBuf>) -> SetPreview {
         let (tx, rx) = channel();
         SetPreview {
             v3: {
@@ -2005,7 +1924,7 @@ impl SetPreview {
                 v.panel = "set_preview";
                 v
             },
-            enc: Encoder::new(cap),
+            enc: Encoder::default(),
             enabled: true,
             store_path,
             fp: None,
@@ -3241,9 +3160,10 @@ impl SetPreview {
 }
 
 impl SetPreview {
-    /// The app's instance: the scan DB path and the D5 cap. No IO.
-    pub fn from_settings(store_path: Option<PathBuf>) -> SetPreview {
-        SetPreview::new(store_path, DEFAULT_CAP)
+    #[cfg(feature = "test-hooks")]
+    pub fn new(store_path: Option<PathBuf>, cap: u32) -> SetPreview {
+        assert_eq!(cap, DEFAULT_CAP);
+        Self::from_settings(store_path)
     }
 }
 
@@ -3276,6 +3196,125 @@ mod tests {
             rdo_skipped: false,
             rebuilt: Some((id + 1, Arc::new(vec![id as u8 + 1]))),
         })
+    }
+
+    #[test]
+    fn source_headers_match_the_engine_except_for_rgba_byte_order() {
+        use engine::dds::{header_bytes, ResolvedHeader};
+        let levels = [Rgba32F::new(6, 4, [0.25; 4]), Rgba32F::new(3, 2, [0.5; 4])];
+        for (format, srgb, dxgi) in [
+            (Format::Rgba8, false, 28u32),
+            (Format::Rgba8, true, 29),
+            (Format::Rgba16f, false, 10),
+        ] {
+            let desc = DdsDesc {
+                width: 6,
+                height: 4,
+                format,
+                srgb,
+                header: ResolvedHeader::Dx10,
+            };
+            for n in 1..=2 {
+                let bytes = uncompressed_dds(&levels[..n], format.is_hdr(), srgb).unwrap();
+                let mut expected = header_bytes(&desc, n as u32).unwrap();
+                expected[128..132].copy_from_slice(&dxgi.to_le_bytes());
+                assert_eq!(&bytes[..148], expected);
+            }
+        }
+    }
+
+    fn four_due(now: Instant, other: bool) -> Encoder {
+        let mut enc = Encoder {
+            ab: other,
+            ..Default::default()
+        };
+        for kind in SlotKind::ALL.into_iter().take(4) {
+            enc.members.insert(
+                kind,
+                Member {
+                    slot: MemberSlot {
+                        kind,
+                        item: N.into(),
+                        job_key: N.into(),
+                        status: "Ready".into(),
+                        sig: "s".into(),
+                        paths: vec![N.into()],
+                    },
+                    state: if other {
+                        EncState::Fresh(encoded(10))
+                    } else {
+                        EncState::NotEncoded
+                    },
+                    source: Source::Blocked("no"),
+                    due: (!other).then_some(now),
+                    active: None,
+                    mode: PreviewMode::Encoded,
+                    alt: None,
+                    background: None,
+                    alt_err: false,
+                },
+            );
+        }
+        enc
+    }
+
+    #[test]
+    fn four_due_encodes_all_finish_in_either_mode() {
+        let session = Arc::new(Session::new().unwrap());
+        for other in [false, true] {
+            let now = Instant::now();
+            let mut enc = four_due(now, other);
+            assert_eq!(enc.members.len(), 4);
+            while enc.busy() {
+                assert!(now.elapsed() < Duration::from_secs(60));
+                enc.pump(Some(&session), now, false);
+                enc.poll();
+                std::thread::yield_now();
+            }
+            assert!(enc.members.values().all(|m| if other {
+                m.alt_err
+            } else {
+                matches!(m.state, EncState::Failed(_))
+            }));
+        }
+    }
+
+    #[test]
+    fn four_due_members_wait_for_cancelled_workers_to_exit() {
+        let now = Instant::now();
+        let mut enc = four_due(now, false);
+        let session = Arc::new(Session::new().unwrap());
+        let (_first, second) = (enc.running.clone(), enc.running.clone());
+        enc.pump(Some(&session), now, false);
+        assert!(enc.members.values().all(|m| m.active.is_none()
+            && m.due == Some(now)
+            && matches!(m.state, EncState::Encoding(_))));
+        drop(second);
+        enc.pump(Some(&session), now, false);
+        assert_eq!(
+            enc.members.values().filter(|m| m.active.is_some()).count(),
+            1
+        );
+        enc.stop(now);
+        assert!(enc
+            .members
+            .values()
+            .all(|m| m.due == Some(now) && matches!(m.state, EncState::Stale(_))));
+    }
+
+    #[test]
+    fn four_due_background_copies_start_two_and_keep_the_others_pending() {
+        let now = Instant::now();
+        let mut enc = four_due(now, true);
+        enc.pump(Some(&Arc::new(Session::new().unwrap())), now, false);
+        assert_eq!(
+            enc.members
+                .values()
+                .filter(|m| m.background.is_some())
+                .count(),
+            2
+        );
+        assert!(enc.busy());
     }
 
     fn loaded(id: i64, materials: Vec<MaterialState>) -> Arc<LoadedNif> {
@@ -3316,7 +3355,7 @@ mod tests {
             sig: "s".into(),
             paths: vec![N.into()],
         };
-        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        let mut s = SetPreview::from_settings(None);
         s.entry = Some(entry_node(&entry).to_value());
         s.fp = Some(SetFingerprint {
             set_key: "k".into(),
@@ -3350,13 +3389,10 @@ mod tests {
                 state: EncState::Fresh(encoded(10)),
                 source: Source::Blocked("not encoded in this test"),
                 due: None,
-                token: 0,
-                cap: DEFAULT_CAP,
+                active: None,
                 mode: PreviewMode::Encoded,
-                cancel: None,
                 alt: Some(encoded(20)),
-                alt_token: 0,
-                alt_cancel: None,
+                background: None,
                 alt_err: false,
             },
         );
@@ -3398,7 +3434,7 @@ mod tests {
             br#"{"format":"CommunityShaders.SkinMaterial","version":1,"textures":{"wet":"textures/w.dds"}}"#,
         )
         .unwrap();
-        let s = SetPreview::new(None, DEFAULT_CAP);
+        let s = SetPreview::from_settings(None);
         let json = "textures/pbr/x/rock_n.csskin.json";
         s.vfs_cache.borrow_mut().extend([
             (json.to_string(), Some(FileSource::Loose(file))),
@@ -3605,13 +3641,10 @@ mod tests {
             state: EncState::Fresh(stored(30)),
             source: normal.source.clone(),
             due: None,
-            token: 0,
-            cap: normal.cap,
+            active: None,
             mode: normal.mode,
-            cancel: None,
             alt: Some(stored(40)),
-            alt_token: 0,
-            alt_cancel: None,
+            background: None,
             alt_err: false,
         };
         s.enc.members.insert(SlotKind::Height, height);

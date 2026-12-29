@@ -1432,6 +1432,9 @@ ARCHIVED (superseded by Note GW3, 2026-11-07)
 
 ## Note FY — backlog batch B8: gui refactors and dead code (main team, 2026-11-04)
 
+ARCHIVED (wording before the edit; superseded in part by Note FY2, 2026-12-28)
+- **FY2 The preview decodes each mip on its first read (L12).** `PreviewOut.decoded` is `Decoded`, one `OnceLock` per mip, filled by `PreviewOut::decoded_mip` for the readout, the heatmap job and the no-BC fallback upload; an encode with the heatmap off and no readout decodes none. A DDS input is lazy too, in its own pixel layout. Trade-off: where the upload takes the CPU path whatever the GPU says (a cube, an uncompressed layout, a base mip that is not a multiple of 4), `decode_if_cpu_path` decodes every mip on the worker before the hand-off, as before. A BC encode stays lazy, so on an adapter without BC support its fallback upload decodes on the UI thread, and a pixel readout's first read of a mip decodes that mip there; a UI read of a mip that a heatmap job is decoding waits for it (`OnceLock`; `shortcut:` note on the method). `decode_levels` and `decode_faces` (named in FT4) are gone: `decode_mip` decodes one mip of one face or of a cube's six (the cross, DT16). Test `preview_model::encoding_is_off_by_default_and_encode_now_encodes_once` counts decoded mips (test-hooks).
+
 ARCHIVED (wording before the edit; superseded in part by Note GV2, 2026-11-07)
 - **FY5 One auto-flag entry point (L57).** `checks`, `from_normal` (two sites) pass `auto_flags::hint` to `resolved_for`, as the PGPatcher export and Parameters panel do; `auto_flags` and `resolved` (no scan evidence) exist only under `test-hooks`. A PBR grass set's checks and generate-from-normal now read the grass-only auto keys as its export does (test `auto_flags::a_pbr_grass_sets_checks_read_the_keys_its_export_writes`); the visible result of those readers (`height_neutral`) is the same, because a grass shader is `Half` either way.
 

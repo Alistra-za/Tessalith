@@ -549,12 +549,8 @@ fn a_set_encode_stops_with_the_plan_and_runs_after_the_repair() {
     assert_ne!(running, 0, "premise");
     break_on_disk(&mut m, &toml);
     m.select_item(ROCK);
-    s.enc.inject(
-        Diffuse,
-        running,
-        DEFAULT_CAP,
-        Ok((b"DDS late".to_vec(), 1.0)),
-    );
+    s.enc
+        .inject(Diffuse, running, Ok((b"DDS late".to_vec(), 1.0)));
     poll(&mut s, &m);
     assert_eq!(s.enc.token_of(Diffuse), 0, "stopped, and none starts");
     assert!(!matches!(

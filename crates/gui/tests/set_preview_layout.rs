@@ -726,7 +726,7 @@ fn details_is_collapsed_by_default_and_holds_the_tech_lines() {
     for t in [JSON_WINS, sdc_gui::model::viewport3d::FEATURES_LABEL] {
         assert!(h.query_by_label(t).is_none(), "{t} is in Details");
     }
-    assert!(h.query_by_label(&cap_text(2048)).is_none());
+    assert!(h.query_by_label(&cap_text()).is_none());
     let tall = h.get_by_label(FRAME_LABEL).rect().height();
     h.get_by_label("Details").click();
     h.run_steps(3);
@@ -735,7 +735,7 @@ fn details_is_collapsed_by_default_and_holds_the_tech_lines() {
         sdc_gui::ui::viewport3d::SET_DETAILS
     ));
     h.get_by_label(JSON_WINS);
-    h.get_by_label(&cap_text(2048));
+    h.get_by_label(&cap_text());
     assert!(
         h.query_by_label("Timings").is_none(),
         "the Timings panel is gone"

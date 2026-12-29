@@ -23,6 +23,7 @@ use crate::quantize::stored_rgb;
 use crate::skeleton::Skeleton;
 use crate::sources::Sources;
 use crate::validate::{validate, ValidationInput, ValidationSummary};
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -833,9 +834,11 @@ fn stored_source(
     domain: Domain,
     display: Option<HdrDisplay>,
 ) -> SourcePreview {
-    for p in levels.iter_mut().flat_map(|l| l.px.iter_mut()) {
-        let rgb = stored_rgb(p, domain);
-        p[..3].copy_from_slice(&rgb);
+    for level in &mut levels {
+        level.px.par_iter_mut().for_each(|p| {
+            let rgb = stored_rgb(p, domain);
+            p[..3].copy_from_slice(&rgb);
+        });
     }
     SourcePreview {
         first_level,
@@ -934,6 +937,32 @@ fn normal_lengths(dds_bytes: &[u8], levels: usize) -> Vec<NormalLenStats> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transfer_rows_store_rgb_on_every_level() {
+        use super::*;
+        let dims = vec![(37, 19), (18, 9)];
+        let levels: Vec<_> = dims
+            .iter()
+            .map(|&(w, h)| {
+                let mut img = Rgba32F::new(w, h, [0.0; 4]);
+                for (i, q) in img.px.iter_mut().enumerate() {
+                    let v = i as f32 / (w * h) as f32;
+                    *q = [v, 1.0 - v, v * v, 0.75 * v];
+                }
+                img
+            })
+            .collect();
+        let out = stored_source(0, dims, levels.clone(), Domain::LinearLight, None);
+        assert_eq!(out.levels.len(), 2);
+        for (src, dst) in levels.iter().zip(out.levels) {
+            assert_eq!(src.px.len(), dst.px.len());
+            for (q, actual) in src.px.iter().zip(dst.px) {
+                let [r, g, b] = stored_rgb(q, Domain::LinearLight);
+                assert_eq!(actual.map(f32::to_bits), [r, g, b, q[3]].map(f32::to_bits));
+            }
+        }
+    }
+
     #[test]
     fn session_is_send_and_sync() {
         fn check<T: Send + Sync>() {}

@@ -9,6 +9,8 @@
 - With **Subsurface** set to Foliage, **Hair** and **Multilayer** are now greyed out, as they are with Standard.
 - **Turn off subsurface** in Problems now turns off Foliage too.
 - Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
+- Fixed: The set preview encodes up to two textures at a time to limit memory use on large sets.
+- Fixed: Checking a pixel in the texture preview no longer decodes the whole mip on the window thread.
 
 ## 3.7.0
 

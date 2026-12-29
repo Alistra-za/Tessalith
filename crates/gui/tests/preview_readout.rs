@@ -51,6 +51,40 @@ fn out(
     }
 }
 
+#[test]
+fn point_reads_match_full_decodes_without_filling_the_mip() {
+    use sdc_gui::model::preview::Decoded;
+    let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+    let (w, h) = (11, 7);
+    use engine::dds::DdsPixelFormat as Dds;
+    let layouts = Format::ALL.map(|f| (f, f.pixel_format(false)));
+    for (format, fmt) in layouts.into_iter().chain([
+        (Format::Rgba8, Dds::Rgba8 { srgb: true }),
+        (Format::Rgba8, Dds::Bgrx8),
+        (Format::Rgba8, Dds::La8),
+        (Format::Rgba8, Dds::R16),
+        (Format::Rgba16f, Dds::Rgba32f),
+    ]) {
+        let mut o = out(1, vec![(22, 14), (w, h)], vec![], vec![], format);
+        o.result.srgb = false;
+        let data: Vec<_> = (0..fmt.checked_level_size(w, h).unwrap())
+            .map(|i| ((i * 37 + 13) % 119) as u8)
+            .collect();
+        let full = engine::decode::decode_level_rgba(fmt, w, h, &data).unwrap();
+        o.result.levels = vec![data];
+        o.decoded = Decoded::lazy(fmt, 1);
+        let o = Arc::new(o);
+        m.preview.encoded = EncodedState::Done(o.clone());
+        for (x, y) in [(9, 6), (5, 2), (0, 4), (10, 0)] {
+            let actual = m.preview_texel(1, (x, y)).encoded.unwrap();
+            assert_eq!(actual, full[(y * w + x) as usize], "{format:?} at {x},{y}");
+            assert_eq!(o.decoded.decoded_count(), 0, "{format:?} at {x},{y}");
+        }
+        assert_eq!(m.preview_texel(1, (w, 0)).encoded, None);
+        assert_eq!(m.preview_texel(0, (0, 0)).encoded, None);
+    }
+}
+
 fn opts() -> ReadoutOpts {
     ReadoutOpts {
         channel: Channel::Rgba,
