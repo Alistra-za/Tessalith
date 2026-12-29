@@ -24566,6 +24566,110 @@ fn conflicts_on_two_shapes_of_one_name_are_told_apart() {
     assert_eq!(told, shapes.map(number));
 }
 
+// ---- bug-56: a NIF another program made during the run is listed under Not written ----
+
+/// Review's Export pressed with no file at the NIF's export path, `b"theirs"` made there while the textures run, and
+/// every frame until it has all ended.
+fn made_during_the_run() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    AppH,
+    std::path::PathBuf,
+    Vec<u8>,
+) {
+    let (t, d, mut h) = review_app();
+    let (_, out_path, out) = nif_out(&h);
+    assert!(!out_path.exists(), "premise: absent at the press");
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    finish_reviews_export(&mut h);
+    (t, d, h, out_path, out)
+}
+
+#[test]
+fn a_nif_made_during_the_run_is_listed_and_untouched_without_approval() {
+    let (_t, _d, mut h, out_path, _out) = made_during_the_run();
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path.clone(), Some(sha256_hex(b"theirs")))]
+    );
+    h.run_steps(4);
+    assert!(holds(&out_path, b"theirs"));
+    h.state_mut().model.keep_not_written();
+    h.run_steps(4);
+    assert!(holds(&out_path, b"theirs"), "Keep leaves it");
+}
+
+#[test]
+fn a_listed_nif_made_during_the_run_is_written_once_approved() {
+    let (_t, _d, mut h, out_path, out) = made_during_the_run();
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    assert!(holds(&out_path, b"theirs"), "not before Review's Export");
+    h.state_mut().model.export_from_review();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, &out), "the approved overwrite wrote it");
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
+#[test]
+fn a_nif_changed_after_it_was_listed_is_refused_again() {
+    let (_t, _d, mut h, out_path, _out) = made_during_the_run();
+    std::fs::write(&out_path, b"changed").unwrap();
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    h.state_mut().model.export_from_review();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"changed"));
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path, Some(sha256_hex(b"changed")))]
+    );
+}
+
+#[test]
+fn a_listed_nif_row_goes_with_its_file_or_its_edit() {
+    for gone in [true, false] {
+        let (_t, _d, mut h, out_path, _out) = made_during_the_run();
+        assert_eq!(nif_rows_listed(&h).len(), 1, "premise");
+        if gone {
+            std::fs::remove_file(&out_path).unwrap();
+        } else {
+            while h.state_mut().meshes.edit.as_mut().unwrap().undo() {}
+        }
+        h.run_steps(4);
+        assert!(nif_rows_listed(&h).is_empty(), "file gone: {gone}");
+        assert_eq!(out_path.exists(), !gone, "nothing written or removed");
+    }
+}
+
+/// A NIF that was there at the press, Tessalith's own, and replaced during the run is skipped as before: Messages
+/// only.
+#[test]
+fn a_nif_there_at_the_press_and_replaced_during_the_run_is_not_listed() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    export_from_review(&mut h);
+    assert!(out_path.exists(), "premise: written once");
+    tick(&mut h.state_mut().meshes, 77.5);
+    h.state_mut().meshes.edit.as_mut().unwrap().flush();
+    h.run_steps(4);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"theirs"));
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
 /// Outside Edit, In game / Source is greyed while a scan runs, not silently dead.
 #[test]
 fn the_side_toggle_is_greyed_while_a_scan_runs() {

@@ -815,6 +815,7 @@ impl eframe::App for SdcApp {
             };
             self.model.nif_export_result(result);
         }
+        self.model.drop_nif_rows(&self.meshes.take_nif_stale()); // Note OS
         if let Some(path) = self.model.nif_diff_request.take() {
             self.model.centre_over_meshes = false;
             self.meshes.show_nif_diff(&path);

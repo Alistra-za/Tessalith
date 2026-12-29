@@ -4870,6 +4870,34 @@ impl MeshesModel {
         std::mem::take(&mut self.nif_written)
     }
 
+    /// Note OS: the listed NIFs made during a run that have no row to show any more: the file is gone (or is
+    /// Tessalith's now), or no edit would write it.
+    pub fn take_nif_stale(&mut self) -> Vec<PathBuf> {
+        let mut listed = std::mem::take(&mut self.nif_made_in_run);
+        let mut stale = vec![]; // asked every frame: nothing is allocated while all rows hold
+        listed.retain(|(data, path)| {
+            let holds = (|| {
+                let Some(e) = self.session(data) else {
+                    // a closed edit whose draft is still to be read
+                    let unread = |c: &ClosedEdit| c.session.is_none() && c.failed.is_none();
+                    return self.closed.get(&badge_key(data)).is_some_and(unread);
+                };
+                let is_open = (self.edit.as_ref()).is_some_and(|o| std::ptr::eq(o, e));
+                e.export_path == *path
+                    && e.pending()
+                    && self
+                        .disk_state(e, is_open)
+                        .map_or(true, |s| s.foreign.is_some())
+            })();
+            if !holds {
+                stale.push(path.clone());
+            }
+            holds
+        });
+        self.nif_made_in_run = listed;
+        stale
+    }
+
     /// Note GH9 (Q2, Q4): why the 3D view's `Export this NIF` is off, which is its hover; None = on. The row is the
     /// same one Review lists, so its `blocked` text is the reason.
     pub fn quick_export_block(&self) -> Option<String> {
@@ -5143,6 +5171,7 @@ impl MeshesModel {
             .filter_map(|e| Some((e.data_path.clone(), self.refusal(e)?)))
             .collect();
         let is_refused = |path: &str| refused.iter().any(|(p, _)| p == path);
+        self.nif_made_in_run.retain(|(path, _)| !wanted(path));
         let mut rows = self.nif_review_rows_with(approvals);
         rows.retain(|r| wanted(&r.path));
         // Used up, but for the rows this export leaves alone.
@@ -5194,6 +5223,18 @@ impl MeshesModel {
                 _ => None,
             };
             if let Some(why) = why {
+                // Note OS: no file at the press, one there now and no answer for it: listed too.
+                if let (Some(f), None, Some(a)) = (r.foreign, r.answer, approved) {
+                    let path = self.session(&r.path).map(|e| e.export_path.clone());
+                    if let Some(path) = path.filter(|p| a.absent.contains(p)) {
+                        self.nif_made_in_run.push((r.path.clone(), path.clone()));
+                        self.nif_refused.push(ExportOutcome::Foreign {
+                            path,
+                            disk_sha256: Some(hex::encode(f)),
+                            reason: engine::publish::NotWrittenReason::ChangedDuringExport,
+                        });
+                    }
+                }
                 skipped.push(format!("{}: {why}", r.path));
                 continue;
             }

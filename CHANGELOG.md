@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: when another program makes a NIF at your edit's export path while the textures export, the Files tab lists it under **Not written**, where you can choose to overwrite it.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
 - Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.

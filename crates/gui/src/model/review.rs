@@ -285,6 +285,8 @@ pub(crate) struct ReviewedNif {
     pub(crate) nifs: Vec<(String, u64)>,
     /// Note RD: the overwrite approvals the press carried; they answer for this one export.
     pub(crate) approvals: Option<super::Approvals>,
+    /// Note OS: those of `paths` with no file at the press.
+    pub(crate) absent: Vec<PathBuf>,
 }
 
 impl ReviewWrites {
@@ -1822,7 +1824,11 @@ impl AppModel {
         paths: Vec<PathBuf>,
         approvals: Option<super::Approvals>,
     ) -> ReviewedNif {
+        let gone = |p: &&PathBuf| {
+            std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        };
         ReviewedNif {
+            absent: paths.iter().filter(gone).cloned().collect(),
             paths,
             approvals,
             nifs: (self.nif_rows.iter().filter(|r| nif_row_written(r)))
@@ -1904,6 +1910,19 @@ impl AppModel {
             let mut rows = std::mem::take(&mut self.export.not_written);
             rows.retain(|r| !settled(r));
             rows.extend(result.refused);
+            self.export.replace_not_written(rows);
+        }
+    }
+
+    /// Note OS: the NIF rows of `paths` are stale; they leave the not-written list.
+    pub(crate) fn drop_nif_rows(&mut self, paths: &[PathBuf]) {
+        let stale = |r: &super::export::NotWrittenRow| {
+            r.kind == super::export::RowKind::Nif && paths.contains(&r.entry.path)
+        };
+        // Every frame asks, and no frame walks the list (FS-C72).
+        if !paths.is_empty() && self.export.not_written.iter().any(stale) {
+            let mut rows = std::mem::take(&mut self.export.not_written);
+            rows.retain(|r| !stale(r));
             self.export.replace_not_written(rows);
         }
     }
