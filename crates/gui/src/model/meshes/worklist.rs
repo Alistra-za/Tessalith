@@ -5,6 +5,7 @@ use nif::edit::validate::{new_errors, Level, Target, Warning};
 use nif::edit::{Anchor, Op, Outcome, Role};
 use nif::fields::Field;
 use nif::model::ShapeModel;
+use std::collections::{HashMap, HashSet};
 
 /// How a NIF row weighs: `Blocks` stops that NIF's export, `Info` is a note that never blocks; Problems
 /// still lists it as an Info row with its tab's fix button (Note FC3).
@@ -152,16 +153,18 @@ fn op_shape(e: &NifEdit, at: &Anchor, t: &Target) -> Option<String> {
 
 /// Marks the rows whose text more than one shape has (`NifProblem::several`).
 fn count_shapes(e: &NifEdit, rows: &mut [NifProblem]) {
-    let on = |text: &str| {
-        let targets = rows
-            .iter()
-            .filter(|r| r.text == text)
-            .filter_map(|r| r.target.as_ref());
-        let targets: Vec<_> = targets.collect();
-        let shows = |s: &&ShapeModel| targets.iter().any(|t| e.shows(s, t));
-        e.model.shapes.iter().filter(shows).count()
-    };
-    let several: Vec<bool> = rows.iter().map(|r| on(&r.text) > 1).collect();
+    // by text, once: a scan of the rows for each row grows with the cube of the shapes
+    let mut on: HashMap<&str, HashSet<u32>> = HashMap::new();
+    for r in rows.iter() {
+        if let Some(t) = &r.target {
+            let shows = e.model.shapes.iter().filter(|s| e.shows(s, t));
+            on.entry(&r.text)
+                .or_default()
+                .extend(shows.map(|s| s.block));
+        }
+    }
+    let covers = |r: &NifProblem| on.get(r.text.as_str()).is_some_and(|s| s.len() > 1);
+    let several: Vec<bool> = rows.iter().map(covers).collect();
     for (r, several) in rows.iter_mut().zip(several) {
         r.several = several;
     }
