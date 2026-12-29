@@ -776,12 +776,12 @@ impl Indexed {
     }
 }
 
-/// Whether `name` is one of Tessalith's recovery names for the document whose recovery is named `rec`: `rec` itself,
-/// `rec.new-<digits>`, or `rec.<8 digits>T<6 digits>-<digits>`.
 fn digits(b: &[u8]) -> bool {
     !b.is_empty() && b.iter().all(u8::is_ascii_digit)
 }
 
+/// Whether `name` is one of Tessalith's recovery names for the document whose recovery is named `rec`: `rec` itself,
+/// `rec.new-<digits>`, or `rec.<8 digits>T<6 digits>-<digits>`.
 fn is_recovery_name(rec: &str, name: &str) -> bool {
     let Some(rest) = name.strip_prefix(rec) else {
         return false;
