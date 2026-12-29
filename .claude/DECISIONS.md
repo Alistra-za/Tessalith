@@ -4990,3 +4990,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note TF — Fuzz maps a set cannot use (owner, 2026-12-28)
 
 - **TF1 Shared maps on CS (JQ51).** When the lender packs the shared fuzz map and the PBR borrower lacks its own `_f`, the borrower gets `PACK-UNUSED-INPUT` on the set because the packed source has no separate job. When the lender converts the map and the borrower's fuzz mask defaults, the existing `PACK-DEFAULTED` reason gives the same advice to add a separate map.
+- **TF2 Rule-typed maps on CS.** A rule typing a `_fuzz` or `_sheen` image as `pbr_fuzz` leaves the shader pick unchanged. The final shader check includes the ready output by name, so Glow reports `SHADER-EXTRA-MAP` and PBR reads the file without a warning.

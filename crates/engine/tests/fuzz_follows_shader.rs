@@ -1091,6 +1091,66 @@ fn a_fuzz_map_and_nothing_else_picks_pbr() {
     }
 }
 
+fn rule_fuzz() -> TempDir {
+    fixture(
+        &["rock01.png", "rock01_g.png", "rock01_fuzz.png"],
+        "[[rules]]\nmatch.glob = 'rock01_fuzz.png'\nsubtype = 'pbr_fuzz'\n",
+    )
+}
+
+#[test]
+fn a_rule_typed_fuzz_map_is_listed_once_by_its_written_name_under_glow() {
+    let d = rule_fuzz();
+    for explicit in [false, true] {
+        let mut r = request(&d);
+        if explicit {
+            r.set_shaders.insert("rock01".into(), Shader::Glow);
+        }
+        let (p, warnings) = warnings_for(r, "rock01.png");
+        assert_eq!(shader(&p), Shader::Glow);
+        let fuzz = job(&p, "rock01_fuzz.png");
+        assert!(matches!(
+            fuzz.provenance.get("subtype"),
+            Some(Provenance::Rule(_))
+        ));
+        assert_eq!(fuzz.profile.subtype, Subtype::PbrFuzz);
+        assert!(matches!(fuzz.status, JobStatus::Ready));
+        assert_eq!(out_name(fuzz), "rock01_f.dds");
+        let rows: Vec<_> = warnings
+            .iter()
+            .filter(|w| w.message.contains("rock01_f"))
+            .collect();
+        assert_eq!(rows.len(), 1, "{explicit:?}: {warnings:?}");
+        assert_eq!(rows[0].code, Code::ShaderExtraMap);
+        assert_eq!(rows[0].data["member"], "rock01_f.dds");
+        assert_eq!(rows[0].data["shader"], "glow");
+    }
+}
+
+#[test]
+fn a_rule_typed_fuzz_map_has_no_extra_row_when_pbr_reads_it_or_cs_is_off() {
+    let d = rule_fuzz();
+    for (target, pick) in [
+        (Target::Cs, Shader::Pbr),
+        (Target::Vanilla, Shader::Glow),
+        (Target::Vanilla, Shader::ComplexMaterial),
+    ] {
+        let mut r = request(&d);
+        r.target = Some(target);
+        r.set_shaders.insert("rock01".into(), pick);
+        let (p, warnings) = warnings_for(r, "rock01.png");
+        assert_eq!(shader(&p), pick);
+        let fuzz = job(&p, "rock01_fuzz.png");
+        if target == Target::Cs {
+            assert_eq!(out_name(fuzz), "rock01_f.dds");
+        }
+        assert!(
+            !warnings.iter().any(|w| w.message.contains("rock01_f")),
+            "{warnings:?}"
+        );
+    }
+}
+
 /// Fuzz-1a, Fuzz-3: the fuzz map is the lowest evidence. A `_g` picks Glow with or without it; the `_g` stays
 /// `glow`, and the fuzz map is listed unused with the automatic shader named.
 #[test]

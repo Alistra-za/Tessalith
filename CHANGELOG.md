@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.
+- Fixed: When a rule converts a fuzz map for a set that uses Glow, the plan names the DDS file that Glow ignores.
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
 - Fixed: the result of **Pack…** gives archive sizes as **Create** and `sdc pack` do (1.5 GiB, not 1536.0 MiB).
 - Fixed: the Ctrl+K palette no longer lists a **Messages** row that does nothing while the Messages tab is unavailable.

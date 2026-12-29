@@ -288,6 +288,26 @@ fn picking_the_shader_a_set_already_has_writes_nothing() {
     assert_eq!(m.history.undo.len(), steps);
 }
 
+#[test]
+fn a_rule_typed_fuzz_map_shows_its_written_name_in_the_glow_note() {
+    let d = tempfile::tempdir().unwrap();
+    let m = open_with(
+        d.path(),
+        &["rock01_g.png", "rock01_fuzz.png"],
+        "[[rules]]\nmatch.glob = 'm/rock01_fuzz.png'\nsubtype = 'pbr_fuzz'\n",
+        AcceptSuggestions::None,
+    );
+    assert_eq!(job_out(&m, FUZZ), "rock01_f.dds");
+    let rows = problems(&m);
+    let mut notes = rows.iter().filter(|r| r.text.contains("rock01_f.dds"));
+    let note = notes.next().unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(
+        note.is_note() && note.code == Some(Code::ShaderExtraMap) && note.text.contains("glow"),
+        "{note:?}"
+    );
+    assert!(notes.next().is_none(), "{rows:?}");
+}
+
 /// Fuzz-18: High, Auto reads PBR (nothing recorded on the fuzz map), then an explicit Glow: the fuzz map is unused.
 #[test]
 fn high_auto_pbr_then_an_explicit_glow_leaves_the_fuzz_map_unused() {
