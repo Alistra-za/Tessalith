@@ -252,9 +252,58 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                     ui.weak("No PBR set has an entry yet.");
                 }
                 general_box(ui, issues, &mut nav);
+                // Tab needs the actual widget order. Shift+Tab applies its focus on the following pass.
+                let tab = ui.input(|i| i.key_pressed(egui::Key::Tab));
+                let tabbing = std::mem::replace(&mut nav.tab, tab) || tab;
+                let requested = super::pgp_fields::focus_request(ui.ctx());
                 for (v, _) in shown.iter().map(|&i| &entries[i]) {
-                    set_entry(ui, model, v, &hits, &built.lines, &mut nav, &mut acts);
+                    let id = ui.scope_id().with(("json-entry", epoch, &v.id, &v.key));
+                    let top = ui.cursor().top();
+                    let width = ui.available_width();
+                    let jump = matches!(&nav.scroll, Some(Spot::Entry(s)) if *s == v.id)
+                        || requested.as_ref().is_some_and(|(s, _)| *s == v.id);
+                    // The first layout at this width measures each entry, including wrapped pills.
+                    // Keep the owner of a popup or keyboard focus through the pass in which it loses it.
+                    if let Some((w, height, false)) =
+                        ui.data(|d| d.get_temp::<(f32, f32, bool)>(id))
+                    {
+                        if w == width
+                            && !tabbing
+                            && !jump
+                            && (top > ui.clip_rect().bottom()
+                                || top + height < ui.clip_rect().top())
+                        {
+                            ui.skip_ahead_auto_ids(1);
+                            ui.add_space(height);
+                            continue;
+                        }
+                    }
+                    let layer = ui.layer_id();
+                    let popups = |ui: &egui::Ui| {
+                        ui.ctx().viewport(|v| {
+                            v.this_pass
+                                .layers
+                                .get(&layer)
+                                .map_or(0, |l| l.open_popups.len())
+                        })
+                    };
+                    let before = popups(ui);
+                    let row = ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                        set_entry(ui, model, v, &hits, &built.lines, &mut nav, &mut acts);
+                    });
                     ui.add_space(6.0);
+                    let focus = ui
+                        .memory(|m| m.focused())
+                        .and_then(|f| ui.ctx().viewport(|v| v.this_pass.widgets.get(f).copied()))
+                        .filter(|w| {
+                            w.layer_id == layer && row.response.rect.contains(w.rect.center())
+                        });
+                    if let Some(w) = focus.filter(|_| tabbing) {
+                        ui.scroll_to_rect(w.rect, None);
+                    }
+                    let active = focus.is_some() || popups(ui) > before;
+                    let height = ui.cursor().top() - top;
+                    ui.data_mut(|d| d.insert_temp(id, (width, height, active)));
                 }
                 if !sections.is_empty() {
                     ui.label(egui::RichText::new("Delete sections").strong());
@@ -1164,6 +1213,7 @@ enum Spot {
 /// The editor's view state: the search text, the folded entries and where Next error is.
 #[derive(Clone, Default)]
 struct Nav {
+    tab: bool,
     query: String,
     closed: BTreeSet<String>,
     current: Option<Spot>,

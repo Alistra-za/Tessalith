@@ -147,6 +147,89 @@ fn json_issues_fold_ids_once_per_entry_and_issue() {
 }
 
 #[test]
+fn a_large_editor_draws_only_nearby_entries_and_reaches_the_last_error() {
+    use sdc_gui::ui::pgp_fields::context_builds;
+    let draw = |n| {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = harness(many_entries(d.path(), n));
+        h.get_by_label(&format!("showing {n} of {n}"));
+        let before = context_builds();
+        h.step();
+        (d, h, context_builds() - before)
+    };
+    let small = draw(100).2;
+    let (_d, mut h, large) = draw(300);
+    eprintln!("drawn: {small}, {large}");
+    assert!(
+        (1..40).contains(&small) && (1..40).contains(&large),
+        "drawn: {small}, {large}"
+    );
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F8);
+    h.run_steps(20);
+    let last = h.get_by_label("landscape/p0299");
+    assert!((100.0..900.0).contains(&last.rect().center().y));
+    search(&mut h, "p0173");
+    h.get_by_label("showing 1 of 300");
+    h.get_by_label("landscape/p0173");
+}
+
+fn scroll_past_first(h: &mut Harness<'static, AppModel>) {
+    h.hover_at(egui::pos2(980.0, 650.0));
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -1800.0),
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+        modifiers: Default::default(),
+    });
+    h.run_steps(15);
+    assert!(h.get_by_label("landscape/p0000").rect().bottom() < 0.0);
+}
+
+#[test]
+fn scrolling_keeps_a_draft_and_tab_reaches_the_next_entry() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(many_entries(d.path(), 40));
+    h.query_all_by_label("Match path").next().unwrap().focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("unfinished".into()));
+    h.run_steps(2);
+    scroll_past_first(&mut h);
+    let field = h.query_all_by_label("Match path").next().unwrap();
+    assert!(field.is_focused());
+    assert!(field
+        .accesskit_node()
+        .value()
+        .unwrap()
+        .contains("unfinished"));
+    h.query_all_by_label("+ key").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(12);
+    let focused = h
+        .query_all_by_label("Collapse")
+        .find(|n| n.is_focused())
+        .unwrap();
+    assert!(
+        (focused.rect().center().y - h.get_by_label("landscape/p0001").rect().center().y).abs()
+            < 8.0
+    );
+}
+
+#[test]
+fn scrolling_keeps_an_open_key_menu() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(many_entries(d.path(), 40));
+    h.query_all_by_label("+ key").next().unwrap().click();
+    h.run();
+    h.get_by_label("Match");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::F8);
+    h.run_steps(20);
+    assert!(h.get_by_label("landscape/p0000").rect().bottom() < 0.0);
+    h.get_by_label("Match");
+}
+
+#[test]
 fn an_error_shows_under_its_entry_and_an_unowned_one_in_general() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness(broken(d.path()));

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: After measuring the entries, PGPatcher JSON skips off-screen rows while you scroll through a large project.
 - Fixed: Editing a number in PGPatcher JSON takes less work when many sets have errors or warnings.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
