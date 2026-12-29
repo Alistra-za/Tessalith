@@ -869,27 +869,31 @@ fn an_also_folder_named_pbr_leaves_the_primary_rows_alone() {
 fn an_up_to_date_also_row_shows_its_output() {
     let d = tempfile::tempdir().unwrap();
     let mut m = also_project(d.path());
+    m.set_also_tick(AlsoTarget::Cm, true);
+    idle_long(&mut m);
     whole(&mut m);
     whole(&mut m);
-    let folder = m.also_folders()[1]
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let shown: Vec<_> = (m.export.rows.iter())
-        .filter(|r| r.job_key.starts_with(&format!("{folder}/")))
-        .map(|r| {
-            let p = m.row_reveal_path(r, &mut |p| p.is_file());
-            (r.job_key.clone(), p.map(PathBuf::from))
-        })
-        .collect();
-    assert!(!shown.is_empty(), "{}", notes(&m));
-    assert!(
-        shown.iter().all(|(_, p)| p
-            .as_ref()
-            .is_some_and(|p| p.extension() == Some("dds".as_ref()))),
-        "{shown:?}"
-    );
+    let [_, vanilla, cm] = m.also_folders();
+    let mut shown = std::collections::BTreeMap::new();
+    for r in m.export.rows.iter().filter(|r| r.also) {
+        let path = m.row_reveal_path(r, &mut |p| p.is_file());
+        shown.insert(r.job_key.clone(), path);
+    }
+    for (folder, rel) in [
+        (&vanilla, "textures/arm/steel.dds"),
+        (&vanilla, "textures/arm/steel_n.dds"),
+        (&vanilla, "textures/clutter/cup.dds"),
+        (&vanilla, "textures/clutter/cup_n.dds"),
+        (&cm, "textures/arm/steel_m.dds"),
+    ] {
+        let key = format!("{}/{rel}", folder.file_name().unwrap().to_string_lossy());
+        let expected = folder.join(rel);
+        assert_eq!(
+            shown.get(&key),
+            Some(&Some(expected.as_path())),
+            "{shown:?}"
+        );
+    }
 }
 
 /// Note HF11: an excluded PBR grass set is in `[export] skip` too, so Review's CM text does not promise its
