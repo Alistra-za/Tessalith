@@ -144,18 +144,19 @@ pub(super) fn preview_writes(
 /// entry; an old spelling that is a link or another file is never touched (FS-C29). Spec C14: the rename follows the
 /// write, so a file `may_replace` keeps keeps its old spelling too, and is not listed. The third value: the publish step settles the file now (writes or adopts it), so the
 /// finisher names its record (FS-C61, FS-C63).
-pub(super) fn guarded_plan(
+fn guarded_plan(
+    names: &mut super::history::FolderNames,
     path: &Path,
     text: Option<&str>,
     out: &mut BTreeMap<String, String>,
     approved: Option<&str>,
     link: bool,
 ) -> (Option<bool>, bool, bool) {
-    use super::history::{put_record, record_for, recorded, renamed_twin};
+    use super::history::{put_record, record_for, recorded};
     let last = record_for(out, path).map(str::to_owned);
     let claim = approved.or(last.as_deref());
     // On a case-insensitive disk `path` reads the twin, so `may_replace` answers for that file.
-    let renamed = renamed_twin(path).is_some();
+    let renamed = names.renames(path);
     let Some(text) = text else {
         // FS-C47, FS-C99: `publish` refuses a link before it hashes, so a link is neither listed nor recorded.
         let changes = !link && (renamed || super::review::may_change(path, claim));
@@ -184,13 +185,14 @@ pub(super) fn plan_guarded<P: Guarded>(
 ) -> (BTreeMap<String, String>, bool) {
     let mut out = super::history::normalized_records(recorded);
     let mut run = false;
+    let mut names = super::history::FolderNames::default();
     for (_, files) in p.planned(written) {
         for (path, text) in files {
             let approved = approved_for(approvals, &path);
             // FS-C47: the entry itself, as `publish` asks it (once per planned file and build).
             let link = matches!(engine::publish::link_at(&path), Ok(true));
             let (listed, by_run, settled) =
-                guarded_plan(&path, text.as_deref(), &mut out, approved, link);
+                guarded_plan(&mut names, &path, text.as_deref(), &mut out, approved, link);
             run |= by_run;
             if settled {
                 done.push(path.clone());
@@ -464,6 +466,49 @@ mod tests {
     use super::*;
     use engine::publish::{sha256_hex, NotWrittenReason};
 
+    #[test]
+    fn json_folder_listings_are_local_to_one_pass() {
+        use super::super::{
+            cs_pbr_export::PendingCs,
+            history::{orphans, LISTS},
+        };
+        let counts = [100, 200].map(|n| {
+            let d = tempfile::tempdir().unwrap();
+            let p = PendingCs {
+                root: d.path().into(),
+                files: (0..n)
+                    .map(|i| (format!("a{i}.json"), "new".into()))
+                    .collect(),
+                ..Default::default()
+            };
+            let mut records = BTreeMap::new();
+            for (name, _) in &p.files {
+                records.extend(recorded_at(&d.path().join(name), b"old"));
+            }
+            LISTS.set(0);
+            let mut list = vec![];
+            plan_guarded(
+                &p,
+                &records,
+                &Approvals::new(),
+                &|_| false,
+                &mut list,
+                &mut vec![],
+            );
+            assert_eq!(list.len(), n);
+            let preview = LISTS.replace(0);
+            assert_eq!(orphans(&records, d.path(), std::iter::empty()).len(), n);
+            let report = LISTS.replace(0);
+            let path = d.path().join("a0.json");
+            std::fs::write(&path, "foreign").unwrap();
+            assert!(!write(&path, &mut records).0);
+            assert_eq!(std::fs::read(&path).unwrap(), b"foreign");
+            assert_eq!(LISTS.get(), 1);
+            (preview, report)
+        });
+        assert_eq!(counts, [(1, 1), (1, 1)]);
+    }
+
     /// `bytes` at `path`, recorded as Tessalith's.
     fn recorded_at(path: &Path, bytes: &[u8]) -> BTreeMap<String, String> {
         std::fs::write(path, bytes).unwrap();
@@ -717,7 +762,14 @@ mod tests {
             .unwrap();
         let before = out.clone();
         assert_eq!(
-            guarded_plan(&path, Some("new"), &mut out, None, false),
+            guarded_plan(
+                &mut Default::default(),
+                &path,
+                Some("new"),
+                &mut out,
+                None,
+                false
+            ),
             (None, false, false)
         );
         assert_eq!(out, before, "no record for a kept file");
@@ -742,14 +794,28 @@ mod tests {
             let by_run = text.is_none();
             let mut out = recorded();
             assert_eq!(
-                guarded_plan(&path, text, &mut out, approved, false),
+                guarded_plan(
+                    &mut Default::default(),
+                    &path,
+                    text,
+                    &mut out,
+                    approved,
+                    false
+                ),
                 (Some(by_run), by_run, !by_run),
                 "control {text:?} {approved:?}"
             );
             let mut out = recorded();
             let before = out.clone();
             assert_eq!(
-                guarded_plan(&path, text, &mut out, approved, true),
+                guarded_plan(
+                    &mut Default::default(),
+                    &path,
+                    text,
+                    &mut out,
+                    approved,
+                    true
+                ),
                 (None, false, false),
                 "link {text:?} {approved:?}"
             );
@@ -759,12 +825,26 @@ mod tests {
         let dangling = d.path().join("gone.json");
         let mut out = BTreeMap::new();
         assert_eq!(
-            guarded_plan(&dangling, Some("new"), &mut out, None, true),
+            guarded_plan(
+                &mut Default::default(),
+                &dangling,
+                Some("new"),
+                &mut out,
+                None,
+                true
+            ),
             (None, false, false)
         );
         assert!(out.is_empty());
         assert_eq!(
-            guarded_plan(&dangling, None, &mut out, None, true),
+            guarded_plan(
+                &mut Default::default(),
+                &dangling,
+                None,
+                &mut out,
+                None,
+                true
+            ),
             (None, false, false)
         );
         assert!(!preview_writes(&dangling, b"new", true, |_| true));
@@ -775,7 +855,14 @@ mod tests {
         // FS-C99 (Note NS1): a link is never written or adopted, equal bytes included.
         let mut out = BTreeMap::new();
         assert_eq!(
-            guarded_plan(&path, Some("old"), &mut out, None, true),
+            guarded_plan(
+                &mut Default::default(),
+                &path,
+                Some("old"),
+                &mut out,
+                None,
+                true
+            ),
             (None, false, false)
         );
         let key = super::super::history::record_key(&path);
@@ -811,7 +898,14 @@ mod tests {
         std::fs::write(&plain, b"old").unwrap();
         let mut out = BTreeMap::new();
         assert_eq!(
-            guarded_plan(&plain, Some("old"), &mut out, None, false),
+            guarded_plan(
+                &mut Default::default(),
+                &plain,
+                Some("old"),
+                &mut out,
+                None,
+                false
+            ),
             (None, false, true)
         );
         let key = super::super::history::record_key(&plain);
@@ -887,7 +981,14 @@ mod tests {
         }
         let mut out = BTreeMap::new();
         assert_eq!(
-            guarded_plan(&path, Some("text"), &mut out, None, false),
+            guarded_plan(
+                &mut Default::default(),
+                &path,
+                Some("text"),
+                &mut out,
+                None,
+                false
+            ),
             (Some(false), false, true)
         );
         // Control: the export adopts the file and renames it.
