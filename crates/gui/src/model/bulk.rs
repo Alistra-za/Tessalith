@@ -3270,21 +3270,25 @@ impl AppModel {
         off: &Option<String>,
     ) -> Vec<MenuEntry> {
         let id = v.id.clone();
-        let folder = |k: &str| k.rsplit_once('/').map_or("", |(d, _)| d).to_string();
-        // The set's folder is where its files are; a renamed set's id may name another (or none), so it counts too.
-        let mut here: Vec<String> = v.members.iter().map(|k| folder(k)).collect();
-        here.push(folder(&id));
+        fn folder(k: &str) -> &str {
+            k.rsplit_once('/').map_or("", |(d, _)| d)
+        }
+        // A renamed set's id may name another folder, so both it and the files' folders count.
+        let here = v.members.iter().map(|k| folder(k)).chain([folder(&id)]);
         let tail = format!("_{}", kind.suffix());
         let toml_off = self.toml_read_only_reason();
         let mut moves = vec![];
         for i in &self.items {
             let typed = slot_of(i) == Some(kind);
-            let named = i.waiting
-                && i.input
-                    .file_stem()
-                    .is_some_and(|s| s.to_string_lossy().to_lowercase().ends_with(&tail));
-            let dir = folder(&i.key);
-            if !(typed || named) || !here.iter().any(|h| same_id(h, &dir)) {
+            let named = || {
+                i.waiting
+                    && i.input.file_stem().is_some_and(|s| {
+                        let stem = s.to_string_lossy();
+                        stem.get(stem.len().saturating_sub(tail.len())..)
+                            .is_some_and(|end| end.eq_ignore_ascii_case(&tail))
+                    })
+            };
+            if !(typed || named()) || !here.clone().any(|h| same_id(h, folder(&i.key))) {
                 continue;
             }
             let owner = views.iter().find(|o| o.members.iter().any(|k| k == &i.key));
@@ -3309,10 +3313,12 @@ impl AppModel {
         }
         let links: Vec<MenuEntry> = views
             .iter()
-            .filter(|o| !same_id(&o.id, &id))
             .flat_map(|o| o.members.iter().map(move |k| (o, k)))
             .filter_map(|(o, k)| {
                 let it = self.item(k).filter(|i| slot_of(i) == Some(kind))?;
+                if same_id(&o.id, &id) {
+                    return None;
+                }
                 Some(MenuEntry {
                     action: MenuAction::SlotBorrow {
                         set: id.clone(),

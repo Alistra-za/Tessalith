@@ -941,6 +941,33 @@ fn pbr_landscape_sets(dir: &std::path::Path, n: usize, extra: &str) -> sdc_gui::
 }
 
 #[test]
+fn a_skin_slot_menu_allocates_only_for_candidates() {
+    use sdc_gui::model::{
+        bulk::MenuAction,
+        sets::{views, SlotKind},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let measure = |n| {
+        let root = tmp.path().join(format!("case{n}"));
+        let m = pbr_landscape_sets(&root, n, "");
+        let all = views(&m);
+        let mut body = all[0].clone();
+        // The slot menu only needs the empty skin slot. The other sets have no wet or detail maps.
+        body.skin = true;
+        let (menu, calls, _) = counted(|| m.slot_menu_of(&body, SlotKind::SkinWet));
+        assert!(menu
+            .0
+            .iter()
+            .any(|e| e.action == MenuAction::FromAnotherSet));
+        calls
+    };
+    let (small, large) = (measure(100), measure(1_000));
+    eprintln!("skin menu over 100 and 1,000 sets: {small}, {large} calls");
+    assert_eq!(small, large);
+}
+
+#[test]
 fn an_open_texture_menu_visits_each_set_once() {
     use sdc_gui::model::{bulk::MenuAction, hot_calls, sets::views, Hot};
     let tmp = tempfile::tempdir().unwrap();
