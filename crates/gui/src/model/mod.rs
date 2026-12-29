@@ -393,7 +393,7 @@ pub fn item_scans() -> u64 {
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy)]
 pub enum Hot {
-    /// `AppModel::item`.
+    /// Keyed item lookups.
     ItemLookups,
     /// `AppModel::recipe_set`, which searches the skip list.
     RecipeSearches,
@@ -1522,7 +1522,7 @@ pub struct AppModel {
     /// Game paths selected by PBR prefixes and TXST mappings. Only a successful full plan installs its paths.
     slot_paths: BTreeMap<engine::sets::OutputKey, PathBuf>,
     pending_slot_paths: BTreeMap<engine::sets::OutputKey, PathBuf>,
-    /// Advances on item changes and on checks-only updates to Problems rows.
+    /// Advances on item changes, check results and DDS tile images.
     items_rev: u64,
     /// The last `items_rev` from an item or set invalidation.
     item_content_rev: u64,
@@ -3615,9 +3615,9 @@ impl AppModel {
                 msg => self.handle(msg),
             }
         }
-        // Note FI1: one invalidation for every DDS tile image of this poll (the tile cache keys on the revision).
+        // Note FI1: the tile cache keys on the revision. Set views read no tile images.
         if thumbs_landed {
-            self.invalidate_views();
+            self.rows_changed();
         }
         self.start_queued_overwrite();
         // Note HF10: a queued scoped export that was dropped or cancelled above takes its scope with it.
@@ -6514,7 +6514,7 @@ impl AppModel {
         spawn_dds_thumbs(self.tx.clone(), ask);
     }
 
-    /// Note FI1: a DDS tile image landed. True when an item took it (the caller invalidates the views once). An
+    /// Note FI1: a DDS tile image landed. True when an item took it. An
     /// error keeps only the refused stamp (not read again until the file changes): the tile stays grey and the
     /// preview gives the reason.
     fn dds_thumb_landed(
@@ -6530,19 +6530,19 @@ impl AppModel {
             self.dds_thumbs_failed.insert(path, stamp);
             return false;
         };
-        let mut took = false;
-        for item in self
-            .items
-            .iter_mut()
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let Some(item) = self
+            .item_position(&items::key_of(root, &path))
+            .and_then(|n| self.items.get_mut(n))
             .filter(|i| i.kind == ItemKind::Dds && i.input == path && i.stamp == Some(stamp))
-        {
-            item.thumb = Some(thumb.clone());
-            took = true;
-        }
-        if took {
-            self.dds_thumbs.insert(path, (stamp, thumb));
-        }
-        took
+        else {
+            return false;
+        };
+        item.thumb = Some(thumb.clone());
+        self.dds_thumbs.insert(path, (stamp, thumb));
+        true
     }
 
     /// Note FI1: DDS tile images are still being decoded (the window keeps polling).
@@ -6735,8 +6735,8 @@ impl AppModel {
         };
     }
 
-    /// `invalidate_views` for a change that leaves the items and sets as they are (the artist checks' results):
-    /// Problems builds again, the set views and the export blocks and asks (which read no check) are kept.
+    /// `invalidate_views` for a change that leaves the items and sets as they are (check results or tile images):
+    /// Problems builds again, the set views and the export blocks and asks are kept.
     pub(crate) fn rows_changed(&mut self) {
         let old_key = self.view_key();
         let carried = std::mem::take(&mut *self.views.borrow_mut());
@@ -6923,12 +6923,15 @@ impl AppModel {
         }
     }
 
-    pub fn item(&self, key: &str) -> Option<&TextureItem> {
+    fn item_position(&self, key: &str) -> Option<usize> {
         #[cfg(feature = "test-hooks")]
         hot(Hot::ItemLookups);
-        self.item_index
-            .get(key)
-            .and_then(|&i| self.items.get(i))
+        self.item_index.get(key).copied()
+    }
+
+    pub fn item(&self, key: &str) -> Option<&TextureItem> {
+        self.item_position(key)
+            .and_then(|i| self.items.get(i))
             .filter(|i| i.key == key)
     }
 

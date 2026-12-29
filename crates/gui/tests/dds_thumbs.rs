@@ -107,6 +107,59 @@ fn wait_thumbs(m: &mut sdc_gui::model::AppModel) {
     assert!(!m.dds_thumbs_pending(), "tile images still decoding");
 }
 
+#[test]
+fn landed_tiles_keep_the_views_and_find_each_item_once() {
+    use sdc_gui::model::{hot_calls, pbr_export, sets, Hot};
+    use sdc_gui::worker::WorkerMsg;
+    use std::sync::Arc;
+
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    std::fs::create_dir_all(root.join("landscape/Deep")).unwrap();
+    let keys = ["landscape/stored.dds", "landscape/Deep/other.dds"];
+    for key in keys {
+        red_dds(&root.join(key), Format::Bc1, 256, 9);
+    }
+    let mut m = opened(d.path());
+    wait_thumbs(&mut m);
+    m.poll();
+    let views = sets::views(&m);
+    let blocks = pbr_export::export_blocks(&m);
+    let builds = sets::view_builds(&m);
+    let rev = m.items_rev();
+    let send = |m: &sdc_gui::model::AppModel, key: &str, stale: bool| {
+        let item = m.item(key).unwrap();
+        let mut stamp = item.stamp.unwrap();
+        stamp.size += u64::from(stale);
+        let tile = Arc::new((**item.thumb.as_ref().unwrap()).clone());
+        m.sender()
+            .send(WorkerMsg::DdsThumb {
+                path: item.input.clone(),
+                stamp,
+                thumb: Ok(tile.clone()),
+            })
+            .unwrap();
+        tile
+    };
+    let tiles = keys.map(|k| send(&m, k, false));
+    let before = hot_calls(Hot::ItemLookups);
+    m.poll();
+    let lookups = hot_calls(Hot::ItemLookups) - before;
+    assert_eq!(m.items_rev(), rev + 1);
+    assert_eq!(views, sets::views(&m));
+    assert_eq!((sets::view_builds(&m) - builds, lookups), (0, 2));
+    assert!(Arc::ptr_eq(&blocks, &pbr_export::export_blocks(&m)));
+    send(&m, keys[0], true);
+    m.poll();
+    assert_eq!(m.items_rev(), rev + 1);
+    for (key, tile) in keys.into_iter().zip(tiles) {
+        assert!(Arc::ptr_eq(
+            m.item(key).unwrap().thumb.as_ref().unwrap(),
+            &tile
+        ));
+    }
+}
+
 /// A BC1 header relabelled DXT3 (BC2, which the decoder refuses) with zeroed DXT3-sized data.
 fn bc2_dds(path: &Path, size: u32, levels: usize) {
     red_dds(path, Format::Bc1, size, levels);
