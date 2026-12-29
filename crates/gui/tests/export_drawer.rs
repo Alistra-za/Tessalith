@@ -253,7 +253,7 @@ fn big() -> ExportModel {
 fn the_filters_combine_with_and() {
     let mut m = AppModel::placeholder(GuiSettings::default());
     m.export = big();
-    let n = |f: FileFilter| m.export.rows.iter().filter(|r| f.matches(&m, r)).count();
+    let n = |f: FileFilter| FilesIndex::default().len(&m, f);
     let failed_only = FileFilter {
         failed_only: true,
         ..Default::default()
@@ -790,4 +790,46 @@ fn problems_rebuild_only_at_the_edges_of_a_running_export() {
     m.export.running = None;
     problems(&m);
     assert_eq!(problems_builds(&m) - before, 2);
+}
+
+#[test]
+fn the_warning_filter_indexes_live_owners_once() {
+    use sdc_gui::model::bottom::{intended_key, At};
+    use sdc_gui::model::{code_text, hot_calls, Hot};
+    let visits = [100, 200].map(|n| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = support::opened(d.path());
+        let item = m.items[0].clone();
+        m.items.clear();
+        let code = Code::ChkGreenGuess;
+        for i in 0..n {
+            discovered(&mut m.export, i);
+            let job = format!("t/f{i:05}.dds");
+            let mut file = item.clone();
+            file.key = format!("t/f{i:05}.png");
+            file.job_key = job.clone();
+            file.warnings.clear();
+            m.export.on_event(ev(
+                0,
+                &job,
+                &file.key,
+                EventKind::Warning(Warning::new(code, "guess")),
+            ));
+            m.items.push(file);
+        }
+        let mark = intended_key(
+            &At::File("t/f00000.dds".into()),
+            code.as_str(),
+            &code_text::shown_for(Some(code), "guess"),
+        );
+        m.sets_doc.as_mut().unwrap().set_intended(&mark, true);
+        let f = FileFilter {
+            has_warnings: true,
+            ..Default::default()
+        };
+        let before = hot_calls(Hot::WarningVisits);
+        assert_eq!(FilesIndex::default().len(&m, f), n - 1);
+        hot_calls(Hot::WarningVisits) - before
+    });
+    assert_eq!(visits, [100, 200]);
 }

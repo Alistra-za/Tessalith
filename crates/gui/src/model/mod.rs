@@ -455,6 +455,8 @@ pub enum Hot {
     ProfileChecks,
     /// Builds of the project's default output names.
     DefaultBuilds,
+    /// Files visited to find the live owner of an export warning.
+    WarningVisits,
     /// Not a counter: how many there are. Keep it last.
     Count,
 }

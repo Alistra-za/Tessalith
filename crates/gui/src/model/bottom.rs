@@ -376,6 +376,8 @@ fn live_items<'a>(
         let index = live.get_or_init(|| {
             let mut by: HashMap<&str, Option<&items::TextureItem>> = HashMap::new();
             for i in &m.items {
+                #[cfg(feature = "test-hooks")]
+                super::hot(super::Hot::WarningVisits);
                 by.entry(&i.job_key)
                     .and_modify(|e| *e = None)
                     .or_insert(Some(i));
@@ -418,7 +420,7 @@ fn marked_on(
 }
 
 /// Plan 3c Task 17a (F3): how many of a last-export row's warnings are not marked as intended
-/// (`export_warning_marked`): the Files row's "n warnings" and the Has warnings filter.
+/// (`export_warning_marked`): the Files row's "n warnings".
 pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usize {
     r.warnings
         .iter()
@@ -426,15 +428,18 @@ pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usiz
         .count()
 }
 
-/// Note RJ2: how many last-export rows have an open warning (`open_export_warnings`), and how many of them failed. It runs at every change of the
-/// export's rows, so the items are indexed once, and only when a warning can be marked.
-pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
+pub(super) fn has_open_warning(m: &AppModel) -> impl Fn(&super::export::Row) -> bool + '_ {
     let live_of = live_items(m);
-    let open = |r: &crate::model::export::Row| {
+    move |r| {
         r.warnings
             .iter()
             .any(|w| !(has_mark_of(m, w.code) && marked_on(m, live_of(r), r, w)))
-    };
+    }
+}
+
+/// Note RJ2: how many last-export rows have an open warning, and how many of them failed.
+pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
+    let open = has_open_warning(m);
     let mut n = (0, 0);
     for r in m.export.rows.iter().filter(|r| open(r)) {
         n.0 += 1;
