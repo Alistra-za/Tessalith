@@ -906,6 +906,12 @@ fn an_excluded_grass_set_gives_also_no_grass() {
     m.set_shader(&steel, Some(engine::shader::Shader::PbrGrass));
     idle_long(&mut m);
     assert!(m.also_grass());
+    m.set_skip_also(&steel, true);
+    idle_long(&mut m);
+    assert!(!m.also_grass());
+    m.set_skip_also(&steel, false);
+    idle_long(&mut m);
+    assert!(m.also_grass());
     group(&mut m, "Grass", &[&steel]);
     m.set_group_excluded("Grass", true).unwrap();
     assert!(!m.also_grass(), "the excluded grass set writes nothing");
@@ -915,6 +921,8 @@ fn an_excluded_grass_set_gives_also_no_grass() {
         .skip
         .iter()
         .any(|s| engine::sets::same_id(s, &steel)));
+    m.set_group_excluded("Grass", false).unwrap();
+    assert!(m.also_grass());
 }
 
 // ---- The scope's life ----

@@ -2750,3 +2750,26 @@ fn mapped_views_join_records_through_an_index() {
         );
     }
 }
+
+#[test]
+fn review_checks_grass_without_reading_all_groups_again() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
+    m.set_shader("landscape/p0000", Some(engine::shader::Shader::PbrGrass));
+    support::idle(&mut m);
+    assert!(m.also_grass());
+    let ids: Vec<_> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids, GroupTarget::New("Big".into()))
+        .unwrap();
+    m.set_group_excluded("Big", true).unwrap();
+    assert!(!m.also_grass());
+    let (grass, calls, _) = counted(|| m.also_grass());
+    assert!(!grass);
+    eprintln!("grouped Review grass check: {calls} allocation calls");
+    assert_eq!(calls, 0);
+}

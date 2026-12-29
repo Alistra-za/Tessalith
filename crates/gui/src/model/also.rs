@@ -312,17 +312,16 @@ impl AppModel {
 
     /// Task 13 M3: a PBR grass set is not skipped, so the CM folder gets its complex-grass stack (Review's CM text).
     pub fn also_grass(&self) -> bool {
-        let skip = self.also_run_config().skip;
         sets::views(self).iter().any(|v| {
             v.shader
                 .as_ref()
                 .is_some_and(|p| p.shader == Shader::PbrGrass)
-                && !skip.iter().any(|s| engine::sets::same_id(s, &v.id))
+                && !self.excluded_sets().contains(&v.key)
+                && !self.also_skipped(&v.id)
         })
     }
 
-    /// `also_config` with the excluded groups' sets added to `skip` (Note HF11): the rebased `write_only` already keeps
-    /// their files out, and the list keeps `also_grass` and any later reader of `skip` right.
+    /// Note HF11: the export's `skip` list includes the sets of excluded groups.
     fn also_run_config(&self) -> ExportConfig {
         let mut cfg = self.also_config();
         cfg.skip.extend(
