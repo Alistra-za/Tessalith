@@ -494,7 +494,7 @@ fn review_lists_the_blocker_and_its_choose_button_picks_the_folder() {
         0
     );
     h.get_by_label("Choose the export folder…").click();
-    h.run();
+    h.step();
     wait_picker(h.state_mut());
     idle(h.state_mut());
     assert_eq!(h.state().export_folder_chosen(), Some(out));

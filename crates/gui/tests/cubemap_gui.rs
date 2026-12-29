@@ -941,7 +941,7 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.get_by_label("Save…").click();
-        h.run();
+        h.step();
         wait_picker(h.state());
         h.state_mut().poll();
         assert_eq!(
@@ -983,7 +983,7 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.get_by_label("Save…").click();
-        h.run();
+        h.step();
         wait_picker(h.state());
         h.state_mut().poll();
         h.run();
@@ -1012,13 +1012,13 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.get_by_label("Save…").click();
-        h.run();
+        h.step();
+        wait_picker(h.state());
         h.get_by_label("Cancel").click();
         h.run();
         assert_eq!(h.state().dialog, None);
         // Another dialog opened meanwhile stays open.
         h.state_mut().dialog = Some(Dialog::Error("other".into()));
-        wait_picker(h.state());
         h.state_mut().poll();
         assert!(!target.exists(), "nothing is written after a cancel");
         assert_eq!(h.state().dialog, Some(Dialog::Error("other".into())));
@@ -1053,7 +1053,7 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         wait_picker(h.state());
         let asked = f.asked.lock().unwrap();
         assert_eq!(asked.len(), 1, "Enter is Save…");

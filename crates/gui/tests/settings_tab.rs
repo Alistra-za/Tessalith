@@ -402,7 +402,7 @@ fn the_export_folder_buttons_choose_and_open() {
 
     h.get_by_role_and_label(Role::Button, "Choose export folder")
         .click();
-    h.run();
+    h.step();
     let end = std::time::Instant::now() + Duration::from_secs(10);
     while h.state().picker.busy() {
         assert!(std::time::Instant::now() < end, "the dialog never closed");

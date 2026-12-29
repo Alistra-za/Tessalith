@@ -1416,8 +1416,9 @@ fn a_cancelled_picker_keeps_the_previous_mode() {
     let mut h = harness(v);
     open_view_menu(&mut h);
     h.get_by_label("HDRI file…").click();
-    h.run();
+    h.step();
     poll_answer(&mut h, &backend, 1);
+    h.run();
     assert_eq!(h.state().look.mode, v3::BgMode::Solid);
     assert!(h.state().hdri_file().is_none());
     // A file loaded and in use: Change… cancelled keeps the file and the mode.
@@ -1425,8 +1426,9 @@ fn a_cancelled_picker_keeps_the_previous_mode() {
     poll_until_h(&mut h, "file A", |v| v.hdri_file().is_some());
     h.run();
     h.get_by_label("Change…").click();
-    h.run();
+    h.step();
     poll_answer(&mut h, &backend, 2);
+    h.run();
     assert_eq!(h.state().look.mode, v3::BgMode::Hdri);
     assert_eq!(h.state().hdri_file(), Some(a.as_path()));
 }
