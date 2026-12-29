@@ -973,3 +973,61 @@ fn a_large_cancel_does_not_scan_the_list_per_member() {
     }
     assert_eq!(counts, [10000, 20000]);
 }
+
+#[test]
+fn vanilla_unused_warnings_visit_jobs_once() {
+    let mut counts = vec![];
+    for n in [5000, 10000] {
+        let files: Vec<_> = (0..n)
+            .map(|i| file(&format!("s{i}"), "s_roughness.png"))
+            .collect();
+        let sets: Vec<_> = (0..n)
+            .map(|i| set(&format!("s{i}"), vec![i], vec![]))
+            .collect();
+        let mut jobs: Vec<_> = files
+            .iter()
+            .zip(&sets)
+            .map(|(f, s)| {
+                let mut j = job(
+                    f,
+                    &s.key,
+                    Subtype::GenericData,
+                    JobStatus::PackingInput {
+                        role: RawMap::Roughness,
+                    },
+                );
+                j.set_key.clone_from(&s.key);
+                j.warnings.push(
+                    engine::codes::Warning::new(Code::InPackingInput, "waiting")
+                        .with_data(serde_json::json!(f.game_path)),
+                );
+                j
+            })
+            .collect();
+        visits::reset();
+        let plan = with_ctx(|ctx| {
+            pack(
+                &ResolveCtx {
+                    target: Target::Vanilla,
+                    preset: "vanilla-quality",
+                    ..*ctx
+                },
+                &sets,
+                &files,
+                &mut jobs,
+                &Default::default(),
+            )
+        });
+        assert!(plan.candidates.is_empty());
+        assert_eq!(jobs.len(), n);
+        for (j, f) in jobs.iter().zip(&files) {
+            assert_eq!(j.warnings.len(), 1);
+            let w = &j.warnings[0];
+            assert_eq!(w.code, Code::PackUnusedInput);
+            assert_eq!(w.data, f.game_path);
+            assert_eq!(w.message,"s_roughness.png: vanilla packs only an env-mask _m, from a metallic or specular source; not converted");
+        }
+        counts.push(visits::get(Row::RetagJobs));
+    }
+    assert_eq!(counts, [5000, 10000]);
+}

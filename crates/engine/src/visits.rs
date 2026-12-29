@@ -60,6 +60,8 @@ pub enum Row {
     FillLookups,
     /// Packing pass 1, cancelled paths visited and looked up.
     CancelledPaths,
+    /// Packing jobs visited to apply raw-input warnings.
+    RetagJobs,
     /// `discover::find`: walks of the inputs.
     Discoveries,
     /// `derive::plan::plan_derived`: owners of a kept height examined for a packed job.
