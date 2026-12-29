@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Editing the first set in a long chain of shared textures takes less work, as does rebuilding the set cards.
 - Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
 - Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.
 - Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.

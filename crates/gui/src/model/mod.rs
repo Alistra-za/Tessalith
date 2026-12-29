@@ -393,6 +393,8 @@ pub fn item_scans() -> u64 {
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy)]
 pub enum Hot {
+    /// Ownership and lender candidates examined when building set views.
+    ShareProbes,
     /// Keyed item lookups.
     ItemLookups,
     /// `AppModel::recipe_set`, which searches the skip list.
@@ -11101,6 +11103,53 @@ mod tests {
             assert_eq!(m.view_builds.get() - builds, u64::from(whole), "{n} sets");
             assert_eq!(v, *fresh, "{n} sets");
         }
+    }
+
+    #[test]
+    fn share_chain_view_work_scales_with_the_sets() {
+        let work = |n: usize| {
+            let d = tempfile::tempdir().unwrap();
+            let id = |i| format!("s{i:02}");
+            let rgb = image::RgbImage::from_fn(64, 64, |x, y| {
+                image::Rgb([(x * 4) as u8, (y * 4) as u8, 90u8])
+            });
+            for i in 0..n {
+                rgb.save(d.path().join(id(i) + ".png")).unwrap();
+            }
+            image::RgbImage::from_pixel(64, 64, image::Rgb([128u8, 128, 255]))
+                .save(d.path().join(id(n - 1) + "_n.png"))
+                .unwrap();
+            let mut m = bare_model();
+            m.open_folder(d.path().to_owned());
+            assert!(m.wait_idle(Duration::from_secs(60)));
+            let doc = m.sets_doc.as_mut().unwrap();
+            for i in 1..n {
+                doc.set_borrow(&id(i - 1), 2, Some(&id(i)));
+            }
+            m.invalidate_views();
+            let count = || hot_calls(Hot::ShareProbes);
+            let start = count();
+            let mut views = (*sets::views(&m)).clone();
+            let full = count() - start;
+            assert_eq!(views.len(), n);
+            let head = views.iter().find(|v| v.id == id(0)).unwrap();
+            assert!(head.borrows_slot(2));
+            let set = m.sets.iter_mut().find(|s| s.key == head.key).unwrap();
+            set.rfaos_inherited = !set.rfaos_inherited;
+            let scope = BTreeSet::from([set.key.clone()]);
+            let builds = m.view_builds.get();
+            let start = count();
+            sets::splice_views(&m, &mut views, &scope);
+            let splice = count() - start;
+            assert_eq!(builds, m.view_builds.get());
+            m.invalidate_views();
+            assert_eq!(views, *sets::views(&m));
+            (full, splice)
+        };
+        let (a, b) = work(16);
+        let (c, d) = work(64);
+        eprintln!("16 -> 64 sets: full {a} -> {c}, splice {b} -> {d}");
+        assert!(a > 0 && b > 0 && c <= 5 * a && d <= 5 * b);
     }
 
     /// A partial over one set of a chain of shares rebuilds every borrower, so a long chain builds every view.

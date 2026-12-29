@@ -1756,10 +1756,7 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     let root = m.sets_root();
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     // The first entry of each folded id, as `entry_of` finds it (a duplicate id never wins).
-    let mut first_of: HashMap<String, usize> = HashMap::with_capacity(entries.len());
-    for (i, e) in entries.iter().enumerate() {
-        first_of.entry(fold_id(&e.id)).or_insert(i);
-    }
+    let first_of = share_entries(&entries);
     // A set whose rename waits for its plan has its entry under the new id.
     let first_entry = |id: &str| first_of.get(&fold_id(m.doc_id(id))).map(|&i| &entries[i]);
     let order = m.sets_doc.as_ref().map(|d| d.order()).unwrap_or_default();
@@ -1824,8 +1821,9 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     link_slots(m, &mut views);
     finish_empty(&mut views);
     let owners = owners(&views);
+    let shared = shared_items(&owners);
     for v in &mut views {
-        v.owns = owns_of(v, &owners);
+        v.owns = owns_of(v, &shared);
     }
     views
 }
@@ -2522,12 +2520,31 @@ pub fn set_outputs(v: &SetView) -> &[(Option<SlotKind>, String, PathBuf)] {
     &v.outputs
 }
 
+/// Keep the item order of `owners` within each owner's marks.
+fn shared_items(owners: &Ownership) -> HashMap<&str, Vec<&str>> {
+    let mut shared = HashMap::new();
+    for ((item, users), owner) in owners {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        if let Some(id) = owner.as_deref().filter(|_| users.len() > 1) {
+            shared
+                .entry(id)
+                .or_insert_with(Vec::new)
+                .push(item.as_str());
+        }
+    }
+    shared
+}
+
 /// The slots of `v` whose output it owns while another set also uses it.
-fn owns_of(v: &SetView, owners: &Ownership) -> Vec<SlotKind> {
-    owners
-        .iter()
-        .filter(|((_, users), owner)| owner.as_deref() == Some(v.id.as_str()) && users.len() > 1)
-        .filter_map(|((item, _), _)| {
+fn owns_of(v: &SetView, shared: &HashMap<&str, Vec<&str>>) -> Vec<SlotKind> {
+    #[cfg(feature = "test-hooks")]
+    super::hot(super::Hot::ShareProbes);
+    shared
+        .get(v.id.as_str())
+        .into_iter()
+        .flatten()
+        .filter_map(|&item| {
             v.slots
                 .iter()
                 .find(|(_, f)| f.item() == Some(item))
@@ -2541,16 +2558,26 @@ fn owns_of(v: &SetView, owners: &Ownership) -> Vec<SlotKind> {
 /// and the ownership marks of every view sharing an output with them. Equal to `build_views` on the same model
 /// (pinned by `fast_replan::views_after_a_partial_equal_a_fresh_build`).
 pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTreeSet<String>) {
-    // shortcut: the lookups below are linear in the sets per scope set; a partial over many sets (a bulk edit)
-    // builds every view instead. Index the sets by key if a big bulk edit's frame shows in a profile.
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let root = m.sets_root();
-    let set_of = |key: &str| m.sets.iter().find(|s| s.key == key);
+    let mut by_key = HashMap::with_capacity(m.sets.len());
+    for s in &m.sets {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        by_key.entry(s.key.as_str()).or_insert(s);
+    }
+    let set_of = |key: &str| by_key.get(key).copied();
     // Note GY5: a scope set whose card comes or goes changes the list itself.
-    let card_moves = scope.iter().filter_map(|k| set_of(k)).any(|s| {
-        let shown = views.iter().any(|v| v.key == s.key);
-        shown == card_hidden(m, &entries, &root, s)
-    });
+    let mut shown = HashSet::new();
+    let mut next = vec![];
+    for v in views.iter().filter(|v| scope.contains(&v.key)) {
+        shown.insert(&v.key);
+        next.push(fold_id(&v.id));
+    }
+    let card_moves = scope
+        .iter()
+        .filter_map(|k| set_of(k))
+        .any(|s| shown.contains(&s.key) == card_hidden(m, &entries, &root, s));
     // shortcut: a mapped project rebuilds every view (a fill reads other sets' paths); index writers by path if a
     // project with many mapped sets shows it in a profile. A project with a linked slot (a non-empty string `slotN`)
     // rebuilds every view too: a link reads another set's output path, and the splice does not know which sets it
@@ -2565,18 +2592,6 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         *views = build_views(m);
         return;
     }
-    let scope_ids: Vec<String> = views
-        .iter()
-        .filter(|v| scope.contains(&v.key))
-        .map(|v| v.id.clone())
-        .collect();
-    // From the plan, as `build_views` reads them before any borrow.
-    let own = |from: &str, n: u8| {
-        let v = views.iter().find(|v| same_id(&v.id, from))?;
-        Some(set_of(&v.key).and_then(|s| own_in_slot(&own_fills(m, &s.members), n)))
-    };
-    let lender_borrow =
-        |id: &str, n: u8| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
     // Note JN1: a chain's far end reads the scope set's files too, so every hop is rebuilt (pinned by
     // fast_replan::views_after_a_partial_equal_a_fresh_build).
     let mut lends_to: HashMap<String, Vec<String>> = HashMap::new();
@@ -2586,7 +2601,6 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             to.push(fold_id(&e.id));
         }
     }
-    let mut next: Vec<String> = scope_ids.iter().map(|id| fold_id(id)).collect();
     let mut rebuild: HashSet<String> = HashSet::new();
     while let Some(id) = next.pop() {
         next.extend(lends_to.remove(&id).unwrap_or_default());
@@ -2603,6 +2617,30 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         *views = build_views(m);
         return;
     }
+    let first = share_entries(&entries);
+    let entry = |id: &str| first.get(&fold_id(id)).map(|&i| &entries[i]);
+    let lender_borrow = |id: &str, n: u8| {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        entry(id)?.borrow.get(&n).cloned()
+    };
+    // Only a borrower needs the index. Its lenders can span the whole project even for a one-card splice.
+    let lenders = std::cell::OnceCell::new();
+    let own = |from: &str, n: u8| {
+        let index = lenders.get_or_init(|| {
+            let mut index = HashMap::with_capacity(views.len());
+            for v in views.iter() {
+                #[cfg(feature = "test-hooks")]
+                super::hot(super::Hot::ShareProbes);
+                index.entry(fold_id(&v.id)).or_insert(v);
+            }
+            index
+        });
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        let v = index.get(&fold_id(from))?;
+        Some(set_of(&v.key).and_then(|s| own_in_slot(&own_fills(m, &s.members), n)))
+    };
     let mut rebuilt = vec![];
     let by_key = ItemsByKey::new(&m.items);
     let mut lent = Lent::new();
@@ -2612,7 +2650,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             Some(s) => base_view(m, &root, s),
             None => SetView::new(old.key.clone(), old.id.clone(), vec![]),
         };
-        if let Some(e) = entry_of(&entries, &v.id) {
+        if let Some(e) = entry(&v.id) {
             entry_view(m, &by_key, &mut v, e, &own, &lender_borrow, &mut lent);
         }
         finish_view(m, &mut v, None);
@@ -2652,12 +2690,9 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         .flat_map(|&i| views[i].slots.values().filter_map(SlotFill::item))
         .collect();
     let owners: Ownership = owners_of(views, |it| items.contains(it));
-    let owns: Vec<Vec<SlotKind>> = marked
-        .iter()
-        .map(|&i| owns_of(&views[i], &owners))
-        .collect();
-    for (i, o) in marked.into_iter().zip(owns) {
-        views[i].owns = o;
+    let shared = shared_items(&owners);
+    for i in marked {
+        views[i].owns = owns_of(&views[i], &shared);
     }
 }
 
@@ -3647,6 +3682,8 @@ pub(super) struct ShareSnapshot {
 fn share_entries(entries: &[SetEntry]) -> HashMap<String, usize> {
     let mut first = HashMap::with_capacity(entries.len());
     for (i, e) in entries.iter().enumerate() {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
         first.entry(fold_id(&e.id)).or_insert(i);
     }
     first
