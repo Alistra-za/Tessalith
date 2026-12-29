@@ -888,9 +888,14 @@ impl CsPbrScan {
         self.sync(now);
         let known = *self.plugins_unread.borrow();
         known.unwrap_or_else(|| {
+            let opened_here = self.store.borrow().is_none();
             let u = self
                 .with_store(db, |s| s.plugins_unread().map_err(|e| e.to_string()))
                 .unwrap_or(false);
+            // `poll` asks too, and no frame may follow it for a while: an open database can't be replaced.
+            if opened_here {
+                self.new_frame();
+            }
             *self.plugins_unread.borrow_mut() = Some(u);
             u
         })

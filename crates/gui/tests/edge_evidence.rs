@@ -229,6 +229,20 @@ fn evidence_a_project_cannot_say_is_not_sent_or_written() {
     }
 }
 
+/// Note OR1: a poll that looks at a moved database lets go of it, so another window or program can replace it.
+#[test]
+fn a_poll_does_not_keep_the_scan_database_open() {
+    let mut f = open(&["a/wall.png"], AUTO);
+    scan(&f.db, &[(WALL, &[0])]);
+    f.read_scan();
+    // Another window's scan moves the file's time.
+    let file = std::fs::File::options().write(true).open(&f.db).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    drop(file);
+    f.m.poll();
+    std::fs::remove_file(&f.db).unwrap();
+}
+
 #[test]
 fn a_recorded_edge_is_not_rewritten_and_setting_it_back_to_auto_decides_again() {
     let mut f = open(&["a/wall.png"], AUTO);
