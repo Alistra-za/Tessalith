@@ -4,7 +4,7 @@
 
 - Fixed: After a plan fails, you can try again in the set editor by picking a setting, even the value still on screen.
 - Fixed: If **Fix path** can no longer find the set after an edit, it names the missing set and leaves the selection alone.
-- Fixed: **Files** labels **Also** outputs. Clicking one follows its source, including any face of a cubemap. A helper opens **Helpers**. A failed recipe that shares the helper’s key opens its own set.
+- Fixed: **Files** labels **Also** outputs. Clicking one follows its source, including any face of a cubemap. A helper opens **Helpers**. A failed packed texture that a helper belongs to opens its own set.
 - Fixed: **Also** files and main export files with the same name have separate warnings, marks and counts. Set your marks on **Also** files again.
 - Fixed: When the scan says the plugins haven’t been read, **Problems**, **CS PBR records** and **PBR Landscape** no longer say that no texture set uses the texture.
 - Fixed: When this window reads new scan results from another window, automatic picks and the **Tag as grass** hint update even after a stopped scan. If the read fails, **Problems** keeps the warning.
