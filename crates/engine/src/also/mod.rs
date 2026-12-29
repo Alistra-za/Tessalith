@@ -767,15 +767,18 @@ fn keep_new_unread(
 /// A job as its events name it: its key and its input.
 type Ended = (String, Option<String>);
 
+/// A folded key can name distinct files on disk. Keep their original paths for the final walk.
+type WrittenFiles = BTreeMap<String, Vec<PathBuf>>;
+
 /// P4: the files (keys relative to the phase's folder, as the walk makes them) a phase wrote, found up to date or
 /// kept under `--on-existing skip`, copies included. It is the first sink under the phase's `Reporter`.
 struct Recorder {
     inner: Arc<dyn EventSink>,
-    keys: Arc<Mutex<BTreeSet<String>>>,
+    keys: Arc<Mutex<WrittenFiles>>,
     folder: PathBuf,
     /// The keys of the planned outputs, by [\Ended\]: only the output says where a job writes, as a relative
     /// folder's spelling can start a job key too, so two jobs can share one. An up-to-date or skip event names those two.
-    planned: Mutex<HashMap<Ended, Vec<String>>>,
+    planned: Mutex<HashMap<Ended, Vec<PathBuf>>>,
 }
 
 impl EventSink for Recorder {
@@ -783,14 +786,17 @@ impl EventSink for Recorder {
         if let Some(k) = &ev.job {
             match &ev.kind {
                 EventKind::FilePlanned { job } => {
-                    let output = output_key(&self.folder, &job.output);
+                    let output = job.output.clone();
                     let mut planned = crate::api::lock(&self.planned);
                     let job = (k.clone(), ev.path.clone());
                     planned.entry(job).or_default().push(output);
                 }
                 EventKind::FileDone { output, .. } => {
                     let written = output_key(&self.folder, Path::new(output));
-                    crate::api::lock(&self.keys).insert(written);
+                    crate::api::lock(&self.keys)
+                        .entry(written)
+                        .or_default()
+                        .push(output.into());
                 }
                 EventKind::FileSkipped {
                     kind: SkipKind::UpToDate | SkipKind::OnExistingSkip,
@@ -798,7 +804,12 @@ impl EventSink for Recorder {
                 } => {
                     let job = (k.clone(), ev.path.clone());
                     if let Some(outputs) = crate::api::lock(&self.planned).get(&job) {
-                        crate::api::lock(&self.keys).extend(outputs.iter().cloned());
+                        let mut keys = crate::api::lock(&self.keys);
+                        for path in outputs {
+                            keys.entry(output_key(&self.folder, path))
+                                .or_default()
+                                .push(path.clone());
+                        }
                     }
                 }
                 _ => {}
@@ -914,7 +925,7 @@ fn folder_name(folder: &Path) -> String {
 /// Final review I3: in each folder that ran, every file this run did not write or find up to date (`keys`) is kept
 /// and gets a `NOT_WRITTEN` note. Files the walk could not see get one note for the folder. A walk
 /// `cancel` cut short adds no note, not even for the folders before the cut (Note PX).
-fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3], cancel: &CancelToken) {
+fn note_unwritten_files(s: &mut AlsoSummary, keys: &[WrittenFiles; 3], cancel: &CancelToken) {
     let mut notes = vec![];
     let ran: Vec<usize> = s.phases.iter().map(|(p, _)| *p as usize).collect();
     for i in ran {
@@ -926,7 +937,13 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3], cance
         }
         let mut left: Vec<_> = files
             .into_iter()
-            .filter(|f| !keys[i].contains(&output_key(&folder, f)))
+            .filter(|f| {
+                !keys[i].get(&output_key(&folder, f)).is_some_and(|paths| {
+                    paths
+                        .iter()
+                        .any(|p| p == f || crate::publish::same_file(p, f).unwrap_or(false))
+                })
+            })
             .collect();
         left.sort();
         for f in left {
@@ -1360,7 +1377,7 @@ pub fn run_also_listed(
 pub struct AlsoRun {
     /// The phases' summary: no walk note yet.
     pub summary: AlsoSummary,
-    keys: [Arc<Mutex<BTreeSet<String>>>; 3],
+    keys: [Arc<Mutex<WrittenFiles>>; 3],
     dry_run: bool,
 }
 
@@ -1388,7 +1405,7 @@ pub fn start_also_listed(
 ) -> Result<AlsoRun, Stopped> {
     let req = base.request();
     refuse_plan_only(req)?;
-    let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
+    let keys: [Arc<Mutex<WrittenFiles>>; 3] = Default::default();
     let dry_run = req.dry_run;
     let folders = folders(spec, &project_name(&req.inputs)?);
     let recorder = |i: usize, inner: Arc<dyn EventSink>| -> Arc<dyn EventSink> {
@@ -1430,7 +1447,9 @@ pub fn finish_also(run: AlsoRun, extra: &[PathBuf], cancel: &CancelToken) -> Als
     for (folder, keys) in s.folders.iter().zip(&mut keys).take(2) {
         let under = format!("{}/", norm(folder));
         for p in extra.iter().filter(|p| norm(p).starts_with(&under)) {
-            keys.insert(output_key(folder, p));
+            keys.entry(output_key(folder, p))
+                .or_default()
+                .push(p.clone());
         }
     }
     if finished {
@@ -2095,7 +2114,7 @@ mod tests {
             not_written: None,
         };
         for ended in [done, up_to_date] {
-            let keys = Arc::new(Mutex::new(BTreeSet::new()));
+            let keys = Arc::new(Mutex::new(WrittenFiles::new()));
             let rec = Recorder {
                 inner: Arc::new(NullSink),
                 keys: keys.clone(),
@@ -2116,7 +2135,7 @@ mod tests {
                 ended,
             );
             // Only the file of the job that ended, so the other stays a leftover.
-            let keys: Vec<String> = crate::api::lock(&keys).iter().cloned().collect();
+            let keys: Vec<String> = crate::api::lock(&keys).keys().cloned().collect();
             assert_eq!(keys, ["textures/a.dds"]);
         }
     }

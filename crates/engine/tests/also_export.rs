@@ -2979,6 +2979,36 @@ fn extra_files_in_the_vanilla_folder_are_not_noted() {
     assert_eq!(s.exit_code(), 0, "{:?}", s.notes);
 }
 
+#[test]
+fn a_foreign_file_with_the_same_folded_name_is_kept_and_noted() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let run = start_also(
+        &Engine::new().unwrap(),
+        &engine::session::AnalysisCache::default(),
+        request(&m, &loc),
+        &sp,
+        Arc::new(VecSink::default()),
+        &CancelToken::default(),
+    )
+    .unwrap();
+    // These lower to the same key even on a volume that cannot create Rock.dds beside rock.dds.
+    let written = loc.join("Mod Vanilla/İ.dds");
+    let foreign = loc.join("Mod Vanilla/i\u{307}.dds");
+    std::fs::write(&written, b"ours").unwrap();
+    std::fs::File::create_new(&foreign).unwrap();
+    std::fs::write(&foreign, b"theirs").unwrap();
+    let s = finish_also(run, &[written], &CancelToken::default());
+    assert!(
+        s.notes
+            .contains(&format!("Mod Vanilla/i\u{307}.dds: {NOT_WRITTEN}")),
+        "{:?}",
+        s.notes
+    );
+    assert!(!s.notes.iter().any(|n| n.contains("İ.dds")));
+    assert_eq!(std::fs::read(foreign).unwrap(), b"theirs");
+}
+
 /// Final review I3 (Note FM: only the `NOT_WRITTEN` note is left): a file the run neither wrote nor found up to date
 /// is kept and noted, in the folder that ran.
 #[test]
