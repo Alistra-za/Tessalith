@@ -421,7 +421,10 @@ pub const SCREENS: &[Screen] = &[
             select_set(h, "architecture/stone/cobble");
         },
         steps: &[],
-        // The editor and the Sets chip both offer Pin. Only a menu inside the editor counts.
+        // The Sets chip also offers Pin, so the command must start to the right of the Sets panel
+        // (the_sets_columns_slot_menu_is_not_the_editors).
+        // Limit: the marker identifies the editor's slot menu on cobble. It cannot tell which slot
+        // opened it because the title here is just RMAOS and the Pin command has no slot number.
         act: Some(|h| right_click_in_editor(h, "RMAOS")),
         marker: &[
             has("textures/architecture/stone/cobble"),

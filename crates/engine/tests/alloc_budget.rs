@@ -346,27 +346,48 @@ fn a_skeleton_patch_stays_within_its_allocation_budget() {
 fn an_unrelated_skipped_target_costs_no_helper_lookup_allocations() {
     use engine::helper::{plan::FillPlan, report::reports};
     let _x = exclusive();
-    let (reg, overrides, input) = policy_ctx_fixture("helper.role", "fuzz", 1);
+    let reg = engine::presets::PresetRegistry::builtin().unwrap();
     let allow = Default::default();
-    let ctx = policy_ctx(&reg, &overrides, None, &allow);
+    let ctx = policy_ctx(&reg, &[], None, &allow);
     let (_, _, set) = facts_parts();
     let sets = [set];
-    let files = [input];
     let kinds = [("x".to_string(), engine::pack::RecipeKind::Rfaos)].into();
-    let count = |fills: &FillPlan| {
-        counted_here(|| reports(&ctx, &sets, &files, &[], fills, &kinds, &Default::default()))
+    let refused = [("y".into(), "x_fuzz.png".into())].into();
+    // Hand roles cost different amounts to parse. Read both roles from the file name.
+    let count = |name: &str, fills: &FillPlan| {
+        let files = [engine::discover::InputFile {
+            path: name.into(),
+            rel: name.into(),
+            game_path: format!("textures/{name}"),
+            output: "x.dds".into(),
+            kind: engine::discover::InputKind::Image,
+            real_rel: None,
+        }];
+        counted_here(|| reports(&ctx, &sets, &files, &[], fills, &kinds, &refused))
     };
     let mut fills = FillPlan::default();
-    count(&fills);
-    let (before, bare, _) = count(&fills);
+    count("x_fuzz.png", &fills);
+    let (before, bare, _) = count("x_fuzz.png", &fills);
     assert_eq!(before.len(), 1);
+    assert_eq!(
+        before[0].role,
+        engine::helper::HelperRole::Raw(RawMap::Fuzz)
+    );
     fills
         .skipped_targets
-        .insert(("y".into(), "x.png".into()), vec![]);
-    let (after, with, _) = count(&fills);
+        .insert(("y".into(), "x_fuzz.png".into()), vec![]);
+    let (after, with, _) = count("x_fuzz.png", &fills);
     assert_eq!(before, after);
-    eprintln!("helper report allocations: {bare} bare, {with} with unrelated target");
+    // Only fuzz checks refused_green, so two fuzz reports would both pay for a cloned lookup key.
+    let (ao, non_fuzz, _) = count("x_ao.png", &fills);
+    assert_eq!(ao.len(), 1);
+    assert_eq!(ao[0].role, engine::helper::HelperRole::Raw(RawMap::Ao));
+    assert_eq!(ao[0].options, before[0].options);
+    eprintln!(
+        "helper report allocations: {bare} bare, {with} with unrelated target, {non_fuzz} AO"
+    );
     assert_eq!(with, bare);
+    assert_eq!(with, non_fuzz);
 }
 
 /// Bytes a warm `cs-compact` plan allocates for a 512 px `foo_n.png` beside a kept BC1 `foo.dds` of `side` px.
