@@ -1286,9 +1286,8 @@ fn a_rename_without_an_undo_step_still_asks_about_both_files() {
     }
 }
 
-/// Two sets read as one: which of them a setting under an old id belongs to is unclear, so nothing is asked for it.
 #[test]
-fn a_restored_rename_that_merges_two_sets_matches_none() {
+fn a_restored_rename_that_merges_two_sets_protects_the_displaced_id() {
     let d = tempfile::tempdir().unwrap();
     let files = ["a/rock.png", "a/wall_ao.png"];
     let mut m = support::textures_fixture(d.path(), &files, "");
@@ -1300,6 +1299,41 @@ fn a_restored_rename_that_merges_two_sets_matches_none() {
     let mut m = reopened(&m);
     another_window(&m, "a/wall", 0.5);
     assert!(m.unsaved(), "premise");
-    m.save().unwrap();
-    assert_eq!(m.dialog, None);
+
+    assert!(m.save().is_err());
+    assert_eq!(m.dialog, Some(Dialog::RenameConflict));
+}
+
+fn restored_split(dir: &Path, planned: bool) {
+    let mut m = support::textures_fixture(dir, &["a/rock.png", "a/rock_ao.png"], "");
+    assert!(rename_inputs(&mut m, &[("a/rock.png", "a/stone.png")]));
+    idle_long(&mut m);
+    for (file, text) in m.recovery_snapshot() {
+        sdc_gui::crash_log::write_recovery_one(&file, &text).unwrap();
+    }
+    let mut again = AppModel::new(m.settings.clone(), None, session());
+    again.open_folder(m.root.clone().unwrap());
+    if planned {
+        idle_long(&mut again);
+    } else {
+        // The worker can finish at any time. Keep the saving side on a fresh session until it has asked.
+        again.session = Some(session());
+    }
+    another_window(&again, "a/rock", 0.5);
+    let path = again.project.as_ref().unwrap().path().to_owned();
+    let before = std::fs::read(&path).ok();
+    assert!(again.unsaved());
+    assert!(again.save().is_err());
+    assert_eq!(again.dialog, Some(Dialog::RenameConflict));
+    assert_eq!(std::fs::read(path).ok(), before);
+}
+
+#[test]
+fn a_restored_split_protects_the_saved_id() {
+    restored_split(tempfile::tempdir().unwrap().path(), true);
+}
+
+#[test]
+fn a_restored_split_asks_before_the_first_plan() {
+    restored_split(tempfile::tempdir().unwrap().path(), false);
 }

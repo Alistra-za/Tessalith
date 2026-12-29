@@ -4989,6 +4989,7 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TE2 The sharing sets follow a packed output with its raw maps (amends JN2).** When the drop dialog's Move or a new set takes the last raw map a set packs, the sets sharing that packed slot from it share it from the target set, in the same undo step. While the set keeps another raw map of the pack, they stay.
 - **TE3 A type pick takes the share to the new slot number (amends JN6).** A sharing set moves from `borrow.slot<old>` to `borrow.slot<new>`, in the pick's undo step, when it has no file and no share line in the new number and locks neither. Nothing moves when the lender has another file in the old or the new number, while a plan is pending or failed, or for a type reset.
 - **TE4 What can't follow is named.** When a plan lands and a shared slot is empty although its line stayed, because the file is gone from disk or has another slot or none now, one Info message names the sets and the files. The line stays (HE3). A file that can't be asked about is not called gone, and a renamed file is never matched to its new name.
+- **TE5 Saving recovered input names.** When the saved and current input names differ, protect every saved automatic set whose members no longer have the same id together, including splits and merges. If the sets file changed on disk and the comparison is unavailable, ask about both files. History can still cause an extra question after a rename back.
 
 ## Note TJ — Set edits and automatic choices (builder, 2026-12-28)
 

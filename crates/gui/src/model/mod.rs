@@ -9433,7 +9433,10 @@ impl AppModel {
         let Some(root) = self.root.as_ref().filter(|_| s.changed_on_disk()) else {
             return Ok(false);
         };
-        let ids = self.ids_renamed_since_save();
+        let Some(ids) = self.ids_renamed_since_save() else {
+            // Recovery may have restored aliases before this session has a plan to compare.
+            return Ok(true);
+        };
         if ids.is_empty() {
             return Ok(false);
         }
@@ -9449,19 +9452,21 @@ impl AppModel {
     }
 
     /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with.
-    fn ids_renamed_since_save(&self) -> Vec<String> {
+    fn ids_renamed_since_save(&self) -> Option<Vec<String>> {
         use engine::sets::fold_id;
         let names = |text: &str| ProjectDoc::from_snapshot(text).map(|p| p.read_as_all());
-        let Some(saved) = self.project.as_ref().map(|p| names(p.saved_text())) else {
-            return vec![];
-        };
+        let project = self.project.as_ref()?;
+        let saved = names(project.saved_text())?;
+        if saved == project.read_as_all() {
+            return Some(vec![]);
+        }
         // Newest first: each step's state on the far side, and its moves towards the present.
         type Moves = crate::sets_doc::SetMoves;
         let since = |steps: &mut dyn Iterator<Item = (&history::Snapshot, (Moves, Moves))>| {
             let mut moves = vec![];
             for (state, m) in steps {
                 moves.push(m);
-                if names(&state.sdc_toml) == saved {
+                if names(&state.sdc_toml).as_ref() == Some(&saved) {
                     return Some(moves);
                 }
             }
@@ -9506,33 +9511,31 @@ impl AppModel {
         saved_as.retain(|now, was| *now != fold_id(was));
         // Also by the names alone: a restored rename's step carries no moves, and a reload drops the steps.
         let mut ids: Vec<String> = saved_as.into_values().chain(left).collect();
-        ids.extend(self.ids_renamed_by_inputs());
+        ids.extend(self.ids_renamed_by_inputs()?);
         ids.sort_unstable();
         ids.dedup();
-        ids
+        Some(ids)
     }
 
-    /// The saved ids of the automatic sets whose files, all of them and no other, are under another id with the input
-    /// names there are now. A set that was split or merged matches none.
-    fn ids_renamed_by_inputs(&self) -> Vec<String> {
-        let saved = (self.project.as_ref()).and_then(|p| ProjectDoc::from_snapshot(p.saved_text()));
-        let Some(saved) = saved else {
-            return vec![];
-        };
-        let group = |p| self.regrouped(p, self.sets_doc.as_ref(), &[]);
-        let (Ok(was), Ok(now)) = (group(Some(&saved)), group(self.project.as_ref())) else {
-            return vec![];
-        };
+    /// Note TE5. A split or merge can displace a saved id even when one part still uses it.
+    fn ids_renamed_by_inputs(&self) -> Option<Vec<String>> {
+        let saved = ProjectDoc::from_snapshot(self.project.as_ref()?.saved_text())?;
+        let group = |p| self.regrouped(p, self.sets_doc.as_ref(), &[]).ok();
+        let was = group(Some(&saved))?;
+        let now = group(self.project.as_ref())?;
         let now: HashMap<&[usize], &str> = (now.auto.iter())
             .map(|(id, set)| (set.members.as_slice(), id.as_str()))
             .collect();
-        (was.auto.iter())
-            .filter(|(id, set)| {
-                let to = now.get(set.members.as_slice());
-                to.is_some_and(|to| !engine::sets::same_id(to, id))
-            })
-            .map(|(id, _)| id.clone())
-            .collect()
+        Some(
+            was.auto
+                .iter()
+                .filter(|(id, set)| {
+                    now.get(set.members.as_slice())
+                        .is_none_or(|to| !engine::sets::same_id(to, id))
+                })
+                .map(|(id, _)| id.clone())
+                .collect(),
+        )
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).
