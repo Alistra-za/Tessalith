@@ -1140,7 +1140,7 @@ fn packed_sets(dir: &Path, n: usize) -> (AppModel, Vec<String>) {
 }
 
 /// A lookup of each file in every set per write would cost sixteen times as much on four times the sets.
-/// ViewCache.views must survive these file edits. Rebuilding the batch index can cost zero item lookups,
+/// The batch may rebuild ViewCache.views once, not once per file. Rebuilding the batch index can cost zero item lookups,
 /// so a_bulk_edit_looks_up_each_set_and_each_refusal_once guards BatchOnce.views separately.
 #[test]
 fn leaving_skin_albedo_in_bulk_keeps_item_lookups_linear() {
@@ -1163,7 +1163,8 @@ fn leaving_skin_albedo_in_bulk_keeps_item_lookups_linear() {
         let before = hot_calls(Hot::ItemLookups);
         m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("gray")));
         let lookups = hot_calls(Hot::ItemLookups) - before;
-        assert_eq!(view_builds(&m) - builds, 0, "rebuilt cached set views");
+        // Taking the automatic RFAOS marks back (TV) changes the sets file, once for the batch.
+        assert_eq!(view_builds(&m) - builds, 1, "rebuilt set views");
         for k in &keys {
             assert_eq!(
                 m.project.as_ref().unwrap().file_value(k, "subtype"),

@@ -56,7 +56,9 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     let parsed = std::cell::Cell::new(false);
     let (out, r) = held(ui, id, came_in, busy, true, |ui, v| {
         let r = ui.add(
+            // egui's own speed for whole numbers is 0.25, which also swallows an arrow key.
             egui::DragValue::new(v)
+                .speed(1.0)
                 .range(range)
                 .custom_parser(|s| {
                     let n = parse_number(s);
