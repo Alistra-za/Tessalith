@@ -7,6 +7,9 @@
 - Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.
 - Fixed: If another crash moved restored edits to a dated file, Save keeps and names that file. Reopening won’t restore those edits over the save.
 - Fixed: A crash recovery with the same final comment as `sdc.toml` no longer triggers an unsaved edits warning when the saved file lacks a final line break.
+- Fixed: `sdc nif info` shows the vertices and triangles of a skinned SE shape instead of 0, and none where its skin partition is damaged.
+- Fixed: `sdc nif check` and the Meshes view warn about "External_Emittance does not match BSX ExternalEmit" only once per mesh, when a lighting shader has the flag and BSXFlags do not; no fix clears the bit any more, a mesh without BSXFlags gets a fix that adds them, and the help no longer says that every finding has a fix.
+- Fixed: while a new scan still reads the plugins, another window no longer pairs the new meshes with the records of the scan before; the plugins count as not read until the scan has read them.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
 - Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.

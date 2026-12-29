@@ -880,6 +880,23 @@ pub(crate) fn extra_op(
             if !EDITABLE.contains(&kind.as_str()) {
                 return Err(format!("{kind} extra data is read-only"));
             }
+            // Note OV: the engine reads one BSXFlags named BSX, so adding it where the root has a block edits that one.
+            if at.role == Role::Root && kind == "BSXFlags" && name == "BSX" {
+                if m.root_bsx_unreadable() {
+                    return Err("the root's BSXFlags block can't be read".into());
+                }
+                let found = m
+                    .extras_of(net)
+                    .into_iter()
+                    .find(|x| &*x.kind == "BSXFlags");
+                if let Some((x, Some(ExtraValue::Bsx(old)), ExtraValue::Bsx(new))) =
+                    found.map(|x| (x.block, &x.value, value))
+                {
+                    doc.patch(x, 4, &(old | new).to_le_bytes())
+                        .map_err(|e| e.to_string())?;
+                    return Ok(Outcome::Applied);
+                }
+            }
             let nm = enc(doc.string(&crate::text::win1252(name)?))?;
             let si = match value {
                 ExtraValue::Str(s) => enc(doc.string(&crate::text::win1252(s)?))?,

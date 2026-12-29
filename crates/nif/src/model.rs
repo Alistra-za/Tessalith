@@ -72,6 +72,8 @@ pub struct NifModel {
     pub unshown: Vec<i32>,
     pub interps: BTreeMap<u32, Interp>,
     pub extras: BTreeMap<u32, Extra>,
+    /// BSXFlags blocks that can't be read, so are not in `extras`.
+    pub bad_bsx: Vec<u32>,
     pub sequences: Vec<Sequence>,
     /// Every readable NiControllerManager: how many sequences it lists (Note CU8).
     pub managers: BTreeMap<u32, usize>,
@@ -103,6 +105,14 @@ impl NifModel {
                 .iter()
                 .flat_map(|s| &s.blocks)
                 .any(|cb| cb.controller == ctrl as i32)
+    }
+
+    /// Whether the root lists a BSXFlags block that can't be read.
+    pub fn root_bsx_unreadable(&self) -> bool {
+        let listed = self.root_net.iter().flat_map(|n| &n.extra);
+        listed
+            .filter_map(|&e| u32::try_from(e).ok())
+            .any(|e| self.bad_bsx.contains(&e))
     }
 
     /// The net's extra-data blocks in list order; null and unreadable refs are skipped.
@@ -145,6 +155,7 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
         unshown: vec![],
         interps: BTreeMap::new(),
         extras: BTreeMap::new(),
+        bad_bsx: vec![],
         sequences: vec![],
         managers: BTreeMap::new(),
         problems: vec![],
@@ -226,7 +237,12 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
                 Ok(x) => {
                     m.extras.insert(i as u32, x);
                 }
-                Err(e) => p.push(format!("block {i}: {e}")),
+                Err(e) => {
+                    if kind == b"BSXFlags" {
+                        m.bad_bsx.push(i as u32);
+                    }
+                    p.push(format!("block {i}: {e}"))
+                }
             }
         } else if kind == b"NiControllerSequence" {
             match ctrl::read_sequence(&h, b, i) {

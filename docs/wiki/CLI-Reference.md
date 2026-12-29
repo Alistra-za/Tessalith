@@ -1041,7 +1041,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 | Command | What it does |
 |---|---|
 | `info` | Shapes, shaders, flags, texture slots, nodes, extra data, clips. |
-| `check` | What is wrong with a mesh, each with its fix. It doesn't look for the textures. |
+| `check` | What is wrong with a mesh, each with its fix, if there is one. It doesn't look for the textures. |
 | `diff <old> <new>` | The blocks and fields in which two meshes differ. |
 | `dump` | Every field of every block, collision and animation included. `--block 5` shows one block, `--full` long lists whole. |
 | `render` | [Pictures](#draw-a-mesh) of a mesh, as the 3D view shows it. |

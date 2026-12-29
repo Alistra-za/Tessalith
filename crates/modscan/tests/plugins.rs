@@ -647,6 +647,41 @@ fn the_scan_runs_the_plugin_pass_for_mo2_only() {
     );
 }
 
+/// A second window on the store reads during a rescan's plugin pass: the new meshes are never beside old records.
+#[test]
+fn a_rescan_reads_as_unread_until_its_plugin_pass_has_finished() {
+    let d = load_order(ORDER);
+    let db = d.path().join("scan.db");
+    let mut store = Store::open(&db).unwrap();
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    full_run(&mut store, src);
+    assert!(!store.plugins_unread().unwrap());
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    let seen = std::cell::RefCell::new(vec![]);
+    let progress = |p: modscan::scan::Progress| {
+        if p.phase == "plugins" {
+            let other = Store::open(&db).unwrap();
+            seen.borrow_mut().push((
+                other.plugins_unread().unwrap(),
+                one_i64(&other, "SELECT count(*) FROM rec_winner", []),
+            ));
+        }
+    };
+    run(
+        &src,
+        &mut store,
+        &AtomicBool::new(false),
+        &progress,
+        &|| vec![],
+    )
+    .unwrap();
+    let seen = seen.into_inner();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|&s| s == (true, 0)), "{seen:?}");
+    assert!(!store.plugins_unread().unwrap());
+    assert!(one_i64(&store, "SELECT count(*) FROM rec_winner", []) > 0);
+}
+
 /// Ruling R13/F-5: a cancel during the plugin pass ends the run Ok with a note and no plugin stats.
 #[test]
 fn cancel_during_the_plugin_pass_is_a_noted_ok() {

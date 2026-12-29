@@ -24,7 +24,7 @@ pub enum NifCmd {
         #[command(flatten)]
         common: Common,
     },
-    /// List what is wrong with a mesh, each with its fix. Exit 4 when one is an error.
+    /// List what is wrong with a mesh, each with its fix, if there is one. Exit 4 when one is an error.
     ///
     /// It doesn't look for the textures.
     Check {

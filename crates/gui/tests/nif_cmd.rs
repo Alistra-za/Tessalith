@@ -191,6 +191,109 @@ fn what_cannot_start_is_a_usage_error() {
     assert_eq!(rows, []);
 }
 
+/// A skinned SE shape counts 0 in its own block; its vertices and triangles are in the skin partition.
+#[test]
+fn info_counts_a_skinned_shape_from_its_partition() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+    let good = std::fs::read(format!("{dir}TestNifFile_Skinned_SE.nif")).unwrap();
+    let counts = |b: &[u8]| {
+        let p = put(d.path(), "a.nif", b);
+        let (_, rows) = run(info, &[&p], false);
+        let [Row::Info(i)] = rows.as_slice() else {
+            panic!("{rows:?}");
+        };
+        let s = i.shapes.iter().find(|s| s.block == 3).unwrap();
+        (s.skinned, s.vertices, s.triangles, i.problems.clone())
+    };
+    let (skinned, vertices, triangles, problems) = counts(&good);
+    assert_eq!(
+        (skinned, vertices, triangles),
+        (true, Some(136), Some(68)),
+        "{problems:?}"
+    );
+    let h = nif::header::Header::parse(&good).unwrap();
+    let part = (0..h.sizes.len())
+        .find(|i| h.kind(*i) == b"NiSkinPartition")
+        .unwrap();
+    // The partition's data size: not a whole number of vertices, then none at all.
+    let at = h.offsets()[part] + 4;
+    let size = u32::from_le_bytes(good[at..at + 4].try_into().unwrap());
+    let mut bad = good.clone();
+    bad[at..at + 4].copy_from_slice(&(size + 1).to_le_bytes());
+    let (_, vertices, triangles, problems) = counts(&bad);
+    assert_eq!((vertices, triangles), (None, None));
+    assert!(
+        problems.iter().any(|p| p.contains("multiple")),
+        "{problems:?}"
+    );
+    let mut doc = nif::write::NifDoc::open(&good).unwrap();
+    let mut body = doc.block(part as u32).to_vec();
+    body.drain(20..20 + size as usize);
+    body[4..8].copy_from_slice(&0u32.to_le_bytes());
+    doc.set_block(part as u32, body);
+    let (_, vertices, triangles, _) = counts(&doc.bytes());
+    assert_eq!((vertices, triangles), (None, None));
+}
+
+/// Whatever byte of a partition's head is wrong, or wherever its block is cut: the right counts or none.
+#[test]
+fn info_never_counts_a_damaged_partition_wrong() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+    let mut wrong = std::collections::BTreeMap::new();
+    for name in [
+        "TestNifFile_Skinned_SE.nif",
+        "TestNifFile_Skinned_Dynamic_SE.nif",
+    ] {
+        let good = std::fs::read(format!("{dir}{name}")).unwrap();
+        let counts = |b: &[u8]| {
+            let p = put(d.path(), "a.nif", b);
+            let (_, rows) = run(info, &[&p], false);
+            match rows.as_slice() {
+                [Row::Info(i)] => i
+                    .shapes
+                    .iter()
+                    .find(|s| s.block == 3)
+                    .map(|s| (s.vertices, s.triangles)),
+                _ => None,
+            }
+        };
+        let right = counts(&good).unwrap();
+        assert_eq!(right, (Some(136), Some(68)), "{name}");
+        let h = nif::header::Header::parse(&good).unwrap();
+        let part = (0..h.sizes.len())
+            .find(|i| h.kind(*i) == b"NiSkinPartition")
+            .unwrap();
+        let (at, n) = (h.offsets()[part], h.sizes[part] as usize);
+        let data = u32::from_le_bytes(good[at + 4..at + 8].try_into().unwrap()) as usize;
+        let mut check = |what: String, b: &[u8]| {
+            if let Some(got) = counts(b) {
+                if got != right && got != (None, None) {
+                    wrong.entry((name, got)).or_insert(what);
+                }
+            }
+        };
+        for o in (0..20).chain(20 + data..(20 + data + 60).min(n)) {
+            for v in [0u8, 1, 0x7f, 0xff] {
+                let mut b = good.clone();
+                b[at + o] = v;
+                check(format!("byte {o} = {v}"), &b);
+            }
+        }
+        for len in (0..n).step_by((n / 60).max(1)) {
+            let mut doc = nif::write::NifDoc::open(&good).unwrap();
+            doc.set_block(part as u32, good[at..at + len].to_vec());
+            check(format!("cut to {len}"), &doc.bytes());
+        }
+        // The last triangle points past the vertices: one triangle fewer would be a wrong count.
+        let mut b = good.clone();
+        b[at + n - 2..at + n].copy_from_slice(&[0xFF, 0xFF]);
+        check("a triangle past the vertices".into(), &b);
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 #[test]
 fn info_shows_what_set_takes() {
     let d = tempfile::tempdir().unwrap();
@@ -421,6 +524,20 @@ fn a_fix_is_given_as_set_takes_it() {
     let fixes: Vec<_> = findings.iter().filter_map(|f| f.fix.as_deref()).collect();
     let bsx = |f: &&str| f.starts_with("set BSXFlags to 643 (") && f.contains("ExternalEmit");
     assert!(fixes.iter().any(bsx), "{findings:?}");
+    // Without the block, the fix says what it adds.
+    let b = with(
+        &scenes::emit_scene("BSX", 0x83, false),
+        "flag.External_Emittance=on",
+    );
+    let p = put(d.path(), "b.nif", &b);
+    let Row::Check { findings, .. } = run(check, &[&p], false).1.remove(0) else {
+        panic!();
+    };
+    let fixes: Vec<_> = findings.iter().filter_map(|f| f.fix.as_deref()).collect();
+    assert!(
+        fixes.contains(&"add BSXFlags 512 (ExternalEmit)"),
+        "{findings:?}"
+    );
 }
 
 #[test]

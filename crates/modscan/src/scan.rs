@@ -534,14 +534,12 @@ fn scan_body(
             }
         }
     }
+    // The NIF winners are new by now: the old record winners go before any reader can see the new origins, so the
+    // store reads as unread until the plugin pass has finished.
+    store.unload_plugins()?;
     // Commit point: only a run that got here makes its origins readable (the plugin pass below needs them enabled).
-    let committed = enable_run(store, &loose_ids, &enable_bsa_ids)
-        .and_then(|()| store.delete_unseen(&seen).map(drop));
-    if let Err(e) = committed {
-        // The NIF winners are new by now, so the old record winners go; the first error wins.
-        let _ = store.unload_plugins();
-        return Err(e);
-    }
+    enable_run(store, &loose_ids, &enable_bsa_ids)?;
+    store.delete_unseen(&seen)?;
     resolve_ms += lap(&mut t);
     report.phase_ms.push(("resolve", resolve_ms));
     report.phase_ms.push(("textures", textures_ms));
@@ -559,19 +557,16 @@ fn scan_body(
                     report.phase_ms.push(("plugins", p.ms));
                     report.plugins = Some(p);
                 }
-                Err(ScanError::Cancelled) => {
-                    // Winners were replaced above; the old rec_winner rows would still name the old load order's winners.
-                    store.unload_plugins()?;
-                    report.notes.push(PLUGINS_CANCELLED.into());
-                }
+                // A cancel comes before the pass resolves anything, so no record winners exist.
+                Err(ScanError::Cancelled) => report.notes.push(PLUGINS_CANCELLED.into()),
                 Err(e) => {
-                    // As for a cancel; the first error wins.
+                    // The pass can fail after it resolved; the first error wins.
                     let _ = store.unload_plugins();
                     return Err(e);
                 }
             }
         }
-        Source::Folder(_) => store.unload_plugins()?,
+        Source::Folder(_) => {}
     }
     Ok(report)
 }

@@ -117,8 +117,7 @@ fn read_plugin(a: &Found, cancel: &AtomicBool) -> Result<PluginFacts, String> {
 }
 
 /// The plugin pass (spec §2.2): find the active plugins through the MO2 origins, parse the changed ones in parallel
-/// (one plugin per rayon task), drop the ones that left, then resolve load-order FormIDs and winners when anything
-/// changed (ruling R1).
+/// (one plugin per rayon task), drop the ones that left, then resolve load-order FormIDs and winners (ruling R1).
 pub fn scan_plugins(
     inst: &Instance,
     loose: &[LooseOrigin],
@@ -165,7 +164,8 @@ pub fn scan_plugins(
         })
         .collect();
     st.cached = active.len() - work.len();
-    // The NIF winners are already the new ones: a kill during the reads must not leave the old record winners.
+    // A kill during the reads must not leave the old record winners. `scan::run` has unloaded them already; this
+    // covers a direct call.
     if !work.is_empty() {
         store.unload_plugins()?;
     }
@@ -220,7 +220,7 @@ pub fn scan_plugins(
         return Err(ScanError::Cancelled);
     }
     let names: Vec<String> = active.iter().map(|a| a.name.clone()).collect();
-    let removed = store.retain_plugins(&names)?;
+    store.retain_plugins(&names)?;
     let rows = store.plugin_rows()?;
     let order: Vec<&PluginRow> = names
         .iter()
@@ -265,20 +265,12 @@ pub fn scan_plugins(
             i64::from(mask),
         ]);
     }
-    let same = work.is_empty()
-        && removed == 0
-        && order
-            .iter()
-            .enumerate()
-            .all(|(i, r)| r.lo_index == Some(i as i64));
-    if !same {
-        let lo: Vec<(i64, i64)> = order
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.id, i as i64))
-            .collect();
-        store.resolve_plugins(&lo, &map)?;
-    }
+    let lo: Vec<(i64, i64)> = order
+        .iter()
+        .enumerate()
+        .map(|(i, r)| (r.id, i as i64))
+        .collect();
+    store.resolve_plugins(&lo, &map)?;
     st.records = store.plugin_record_count()?;
     st.ms = t.elapsed().as_millis() as u64;
     Ok(st)
