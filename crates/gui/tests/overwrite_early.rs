@@ -736,7 +736,7 @@ fn a_reload_drops_the_overwrite() {
     let (mut m, a, held) = queued(d.path());
     let starts = m.drawer_epoch;
     m.reload_documents();
-    assert_eq!(dropped(&m), because("the project was reloaded"));
+    assert_eq!(dropped(&m), because("Reload was requested"));
     idle_plan(&mut m);
     end(&mut m, held);
     nothing_started(&m, &a, starts);

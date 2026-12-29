@@ -2102,6 +2102,8 @@ pub struct AppModel {
     planning: Option<CancelToken>,
     /// See `drop_edits_to_close`.
     plan_if_kept: bool,
+    /// A focus check saw another window's save during an export. Recheck after the last writer (TX3).
+    hand_edit_waiting: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
     /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
@@ -2524,6 +2526,7 @@ impl AppModel {
             generation: 0,
             planning: None,
             plan_if_kept: false,
+            hand_edit_waiting: false,
             plan_failed: false,
             plan_exit_code: None,
             edit_seq: 0,
@@ -3764,6 +3767,13 @@ impl AppModel {
         // Note FI1: the tile cache keys on the revision. Set views read no tile images.
         if thumbs_landed {
             self.rows_changed();
+        }
+        if self.hand_edit_waiting && !self.export.in_flight() {
+            self.hand_edit_waiting = false;
+            if self.take_hand_edit() {
+                self.replan_hand_edit();
+                changed = true;
+            }
         }
         self.start_queued_overwrite();
         // Note HF10: a queued scoped export that was dropped or cancelled above takes its scope with it.
@@ -5554,6 +5564,12 @@ impl AppModel {
             .as_ref()
             .is_some_and(|p| (!self.unsaved() || !p.needs_save()) && p.changed_on_disk());
         if hand_edited {
+            if self.export.in_flight() {
+                self.hand_edit_waiting = true;
+                self.export.approvals.clear();
+                self.drop_queued_overwrite(dropped::PLAN);
+                return false;
+            }
             let was_unusable = self.toml_unusable();
             self.reread_toml();
             match &self.project {
@@ -9517,8 +9533,32 @@ impl AppModel {
         }
     }
 
+    /// The finishers still use the original documents. Checking the disk target alone
+    /// misses both a crash restore and changes between that check and the reload (TX3).
+    fn reload_held(&mut self, includes_sets: bool) -> bool {
+        if !self.export.in_flight() {
+            return false;
+        }
+        self.export.approvals.clear();
+        self.drop_queued_overwrite("Reload was requested");
+        let retry = "Reload after the export ends";
+        self.status_line = if includes_sets
+            && self
+                .sets_doc
+                .as_ref()
+                .is_some_and(|s| s.target_mod().is_some())
+        {
+            target_mod::TARGET_HELD
+        } else {
+            retry
+        }
+        .into();
+        self.messages.notify(messages::Severity::Info, retry);
+        true
+    }
+
     fn reload_both(&mut self, restore: bool) {
-        if self.reload_moves_target() {
+        if self.reload_held(true) {
             self.dialog = None;
             return;
         }
@@ -9887,6 +9927,9 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
+        if !overwrite && self.reload_held(matches!(which, DocKind::Project)) {
+            return;
+        }
         if overwrite && (self.saves_nothing() || self.refuse_unusable_save().is_err()) {
             return;
         }
@@ -9920,9 +9963,6 @@ impl AppModel {
                 }
             }
             DocKind::Project => {
-                if !overwrite && self.reload_moves_target() {
-                    return;
-                }
                 let Some(s) = self.sets_doc.as_mut() else {
                     return;
                 };
