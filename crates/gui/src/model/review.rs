@@ -687,6 +687,7 @@ impl AppModel {
 
     /// Open Review (its answers are kept when it is already open) and show its tab.
     pub fn open_review(&mut self) {
+        self.look_at_profiles();
         self.open_review_with(None);
     }
 
@@ -699,11 +700,10 @@ impl AppModel {
         }
     }
 
-    /// `open_review` for an overwrite (Note LY): Review holds `intent` (an open Review's earlier one is replaced) and
+    /// The caller has already asked for the readers (TR3). Review holds `intent` (Note LY) and
     /// previews what its approvals do. While it waits here, a NIF row it approves reads as answered (`take_nif_review`),
     /// so Review's gate does not ask it again.
     pub(crate) fn open_review_with(&mut self, intent: Option<super::ExportIntent>) {
-        self.look_at_profiles();
         let unwritable = self.also_toml_unwritable();
         if self.review.is_none() {
             self.currency.reconciled = false;
@@ -2311,9 +2311,8 @@ impl AppModel {
 
     /// The front half of Review's Export (`how` keeps the scope and the plan it was confirmed for), also run when a
     /// mesh read it waited for lands. Note NW8: it writes only the plan whose rows Review showed at the press; a press
-    /// during a plan, or one that meets a newer plan, writes nothing and the user presses again over the new rows. Only
-    /// a mesh read (AF4) is waited for, and the press is checked again when it lands (`run_continue` compares the
-    /// edits too).
+    /// during a plan, or one that meets a newer plan, writes nothing and the user presses again over the new rows.
+    /// After a mesh read (AF4) or a reader check (TR3), check the press again, including the edits in `run_continue`.
     pub(super) fn continue_review(&mut self, how: Continue) {
         if self.refuse_failed_export_plan() {
             self.intent_dropped(how.carries_intent());

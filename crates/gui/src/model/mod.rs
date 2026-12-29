@@ -447,6 +447,8 @@ pub enum Hot {
     TailWalks,
     /// The JSON files read again for an Also export's walk.
     WalkListReads,
+    /// Recorded-reader checks sent to a worker.
+    ProfileChecks,
     /// Not a counter: how many there are. Keep it last.
     Count,
 }
@@ -484,12 +486,77 @@ struct Half {
     missed: Vec<PathBuf>,
     /// `Discovery::seen`.
     seen: Vec<crate::crash_log::Seen>,
-    /// The hash of a recovery left out that a later load can still restore.
+    /// A refusal already named in Messages that may be lifted on a later load.
     waits: Option<String>,
 }
 
-/// An interrupted pair can leave the two newest texts unrelated. Only fall back when both
-/// would be refused. A newer standalone edit or a partner already in the document wins (SY2).
+/// SY2: a saved partner counts only if that document stays as it is. A matching
+/// recovery skipped before reaching an older edit (held) takes precedence over that edit.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Partner {
+    Missing,
+    Saved,
+    Alone,
+    Held,
+    Beside,
+}
+
+fn partner(partners: &[String], other: &Half, beside: Option<&str>) -> Partner {
+    if partners.is_empty() || partners.iter().any(String::is_empty) {
+        return Partner::Alone;
+    }
+    if other.read_only {
+        return Partner::Missing;
+    }
+    if let Some(chosen) = beside {
+        return if partners.iter().any(|p| p == chosen) {
+            Partner::Beside
+        } else {
+            Partner::Missing
+        };
+    }
+    if partners.iter().any(|p| other.held.contains(p)) {
+        return Partner::Held;
+    }
+    let saved = engine::publish::sha256_hex(other.doc_text.as_bytes());
+    if partners
+        .iter()
+        .any(|p| *p == saved || other.nothing.contains(p))
+    {
+        Partner::Saved
+    } else {
+        Partner::Missing
+    }
+}
+
+/// Judge the two possible singles against the original documents, before dropping
+/// either candidate. Two edits relying on different saved texts cannot be combined.
+fn offers(a: &Half, b: &Half) -> [bool; 2] {
+    let first = a.found.as_ref().map(|(_, r)| r);
+    let second = b.found.as_ref().map(|(_, r)| r);
+    if let (Some(left), Some(right)) = (first, second) {
+        if partner(&left.partners, b, Some(right.chosen_sha256())) != Partner::Missing
+            && partner(&right.partners, a, Some(left.chosen_sha256())) != Partner::Missing
+        {
+            return [true, true];
+        }
+    }
+    let alone = |r: Option<&crate::crash_log::RecoveryFound>, other: &Half| {
+        r.map_or(Partner::Missing, |r| partner(&r.partners, other, None))
+    };
+    let (left, right) = (alone(first, b), alone(second, a));
+    if left == Partner::Missing && right == Partner::Missing {
+        return [false, false];
+    }
+    let time = |h: &Half| {
+        let chosen = &h.found.as_ref()?.1.chosen;
+        h.seen.iter().find(|s| s.path == *chosen)?.modified
+    };
+    let take_left = left > right || (left == right && time(a) >= time(b));
+    [take_left, !take_left]
+}
+
+/// Fallback is only for two candidates that cannot be offered, together or separately.
 fn choose_complete_pair(
     halves: &mut [Option<Half>; 2],
     sets: Option<&crate::sets_doc::SetsDoc>,
@@ -500,18 +567,7 @@ fn choose_complete_pair(
     let (Some((_, first)), Some((_, second))) = (&a.found, &b.found) else {
         return;
     };
-    let parted = |partners: &[String], other: &Half, chosen: &str| {
-        let saved = engine::publish::sha256_hex(other.doc_text.as_bytes());
-        !partners.is_empty()
-            && partners
-                .iter()
-                .all(|p| !p.is_empty() && p != chosen && *p != saved && !other.nothing.contains(p))
-    };
-    if !a.missed.is_empty()
-        || !b.missed.is_empty()
-        || !parted(&first.partners, b, second.chosen_sha256())
-        || !parted(&second.partners, a, first.chosen_sha256())
-    {
+    if !a.missed.is_empty() || !b.missed.is_empty() || offers(a, b) != [false, false] {
         return;
     }
 
@@ -569,46 +625,30 @@ fn choose_complete_pair(
     }
 }
 
-/// Note SY2: takes out of `halves` each recovery whose partner, the other file's text written with it, is neither
-/// restored beside it nor already in that file. `said` gets a warning for each.
+/// Only the chosen combination grants Save or Undo rights. A competing recovery
+/// may be half of another complete pair, even when the newest two are unrelated.
 fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: &mut Vec<String>) {
     use crate::crash_log::{self, Apart};
-    // Twice: taking one out can part the other from it.
-    for i in [0, 1, 0, 1] {
-        let [a, b] = halves;
-        let (mine, other) = if i == 0 { (a, b) } else { (b, a) };
-        let (Some(mine), Some(other)) = (mine, other) else {
-            return;
-        };
-        let Some((_, rec)) = &mine.found else {
-            continue;
-        };
-        // An empty one: the text was also written alone.
-        let partners = &rec.partners;
-        let Some(partner) = partners
-            .last()
-            .filter(|_| !partners.iter().any(String::is_empty))
-        else {
-            continue;
-        };
-        let beside = other.found.as_ref().map(|(_, r)| r.chosen_sha256());
-        if partners.iter().any(|p| beside == Some(p)) {
+    let [Some(a), Some(b)] = halves else { return };
+    let offer = offers(a, b);
+    for (i, take) in offer.into_iter().enumerate() {
+        if take {
             continue;
         }
-        if partners.iter().any(|p| other.held.contains(p)) {
-            // An older text isn't put over the newer one the file holds.
-            other.found = None;
+        let (mine, other) = if i == 0 {
+            (&mut *a, &*b)
+        } else {
+            (&mut *b, &*a)
+        };
+        let Some((_, rec)) = mine.found.take() else {
+            continue;
+        };
+        if partner(&rec.partners, other, None) != Partner::Missing {
             continue;
         }
-        let in_file = engine::publish::sha256_hex(other.doc_text.as_bytes());
-        if beside.is_none()
-            && partners
-                .iter()
-                .any(|p| *p == in_file || other.nothing.contains(p))
-        {
+        let Some(partner) = rec.partners.last() else {
             continue;
-        }
-        let sha = rec.chosen_sha256().to_string();
+        };
         let file = other.seen.iter().find(|s| s.sha256 == *partner);
         let why = if other.read_only {
             Apart::ReadOnly
@@ -630,16 +670,21 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
             file.map(|s| s.path.as_path()),
             &why,
         ));
-        if matches!(why, Apart::ReadOnly | Apart::Unread) || !mine.missed.is_empty() {
-            mine.waits = Some(sha);
+        let sha = rec.chosen_sha256();
+        if other.read_only
+            || !other.missed.is_empty()
+            || !mine.missed.is_empty()
+            || other
+                .seen
+                .iter()
+                .any(|s| s.eligible && rec.partners.contains(&s.sha256))
+        {
+            mine.waits = Some(sha.to_owned());
         } else {
-            // Note RS3's way: the files are the user's from now on, so no Save removes them.
-            crash_log::release(&mine.path, &sha, notes);
-            if *partner != in_file {
-                crash_log::release(&other.path, partner, notes);
-            }
+            // Only this text is known to have no usable partner. The reverse
+            // does not follow, since a hash may name several partners (SY2).
+            crash_log::release(&mine.path, sha, notes);
         }
-        mine.found = None;
     }
 }
 
@@ -649,13 +694,12 @@ fn kept_for_a_partner(mine: &Half, other: Option<&Half>) -> Vec<String> {
     let Some(other) = other else {
         return vec![];
     };
-    let chosen = other.found.as_ref().map(|(_, r)| r.chosen_sha256());
     let live: Vec<_> = other
         .seen
         .iter()
         .filter(|s| {
             other.read_only
-                || chosen == Some(s.sha256.as_str())
+                || (s.eligible && !other.nothing.contains(&s.sha256))
                 || other.waits.as_ref() == Some(&s.sha256)
         })
         .collect();
@@ -1289,7 +1333,7 @@ struct HeldExport {
 /// E3: the whole project's keyed header terms and the keys they were read under.
 type WholeAnswer = (ViewKey, ProblemsKey, review::WholeTerms);
 
-/// E3 (rulings 3c-26, 3c-30): what a waiting whole-project click was made against. When its plan lands, any of these
+/// E3 (rulings 3c-26, 3c-30): what a waiting click was made against. When its plan lands, any of these
 /// that moved sends it to Review instead of writing: a safe answer for a change no clear site knows about. An input
 /// that moves none of these starts a plan the click waits for, or is read fresh by the gate.
 #[derive(Debug, Clone, PartialEq)]
@@ -1909,10 +1953,9 @@ pub struct AppModel {
     /// Note LY: the overwrite intent of the export `export_after_plan` waits with, taken at delivery. It is set and
     /// cleared with `export_after_plan`, so no later export can read it.
     queued_intent: Option<ExportIntent>,
-    /// E3: a WHOLE-PROJECT click (the header's Export, the "export" action) waits for the plan in flight, with what it
-    /// was made against (ruling 3c-26); no scoped click ever sets it (3c-25). `settle_queued` runs it through
-    /// `write_gate` when the plan settles, which compares it before anything else.
-    armed: Option<ArmedWrite>,
+    /// A click and its file count. Only a whole-project click may wait for an existing plan
+    /// (3c-25). A settled scoped click may wait for its own reader check (TR3).
+    armed: Option<(ArmedWrite, usize)>,
     /// E3: `writes_without_review()` as the last settled plan answered it, held while a plan is pending.
     settled_writes_now: bool,
     /// E3: `export_files()` as the last settled plan counted it; the held write-now label shows it.
@@ -2656,7 +2699,7 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner(); // a read-only document's held recovery file
         self.refresh_target_mod();
-        self.refresh_left_profiles();
+        self.load_profile_readers();
         self.replan();
         // E3: a new folder has no settled answer; the label reads Review until its plan settles.
         (self.settled_writes_now, self.settled_export_files) = (false, 0);
@@ -3501,7 +3544,7 @@ impl AppModel {
             }
             None => {
                 self.root = None;
-                self.profile_look = None;
+                self.clear_profile_readers();
                 self.project = None;
                 self.sets_doc = None;
                 self.forget_new_sets();
@@ -4051,6 +4094,8 @@ impl AppModel {
         self.finish_cm_json(cm);
         let xpmf = self.pending_xpmf.take();
         self.finish_xpmf(xpmf);
+        // The end check can serve the Overwrite only if it can start in this poll.
+        self.export.queued_readers = self.export.queued.is_some() && !self.full_plan_pending();
         self.refresh_left_profiles();
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
@@ -4246,6 +4291,7 @@ impl AppModel {
         }
         self.export.leave_out(same_name);
         if in_flight {
+            self.export.queued_readers = false;
             self.export.queued = Some(intent);
             return Ok(());
         }
@@ -4304,10 +4350,8 @@ impl AppModel {
         );
     }
 
-    /// Note RD: the one place a waiting Overwrite starts: the first poll after its export's last producer, as a click
-    /// then would, but only at once. It does not wait for a plan: what lands meanwhile could void it, and a void
-    /// approval would leave an ordinary export (`approved_scope`). An edit of the project voids it as soon as it is
-    /// made.
+    /// RD3: after the last producer, wait for the reader check and any plan it starts.
+    /// Check the approval again on each poll. A void approval must never start an ordinary export.
     fn start_queued_overwrite(&mut self) {
         if self.export.queued.is_none() {
             return;
@@ -4315,7 +4359,8 @@ impl AppModel {
         if self.project_changed_in_run() {
             return self.drop_queued_overwrite(dropped::PROJECT);
         }
-        if self.export.in_flight() || self.profile_look.is_some() {
+        if self.export.in_flight() {
+            self.export.queued_readers = false;
             return;
         }
         let void = if self.export.cancelled {
@@ -4335,13 +4380,24 @@ impl AppModel {
         if let Some(why) = void {
             return self.drop_queued_overwrite(why);
         }
-        // Note RL11: its own export's end asked for a new look. A plan in flight drops it below, as before.
-        if !self.full_plan_pending() {
-            let scope = (self.export.queued.as_ref()).and_then(|i| i.scope.as_ref());
-            let scope = scope.map(|s| self.hosted(s));
-            if slot_paths::answers_due(self, scope.as_ref()) {
-                return;
+        if self.full_plan_pending() {
+            if !self.export.queued_readers {
+                self.drop_queued_overwrite(dropped::PLAN);
             }
+            return;
+        }
+        let scope = self.export.queued.as_ref().and_then(|i| i.scope.as_ref());
+        let scope = scope.map(|s| self.hosted(s));
+        if slot_paths::answers_due(self, scope.as_ref()) {
+            self.export.queued_readers = false;
+            return;
+        }
+        if !self.export.queued_readers {
+            self.export.queued_readers = true;
+            self.look_at_profiles();
+        }
+        if self.profile_look.is_some() || self.full_plan_pending() {
+            return;
         }
         let Some(mut intent) = self.export.queued.take() else {
             return;
@@ -4525,6 +4581,7 @@ impl AppModel {
     /// unchanged scope included), and the overwrite held by Review is dropped.
     fn drop_intents(&mut self) {
         self.export_click_ends_overwrite();
+        self.disarm_write();
         self.export_after_plan = false;
         self.continue_after_plan = None;
         self.look_wait = None;
@@ -4731,29 +4788,27 @@ impl AppModel {
         if self.root.is_none() || self.refuse_failed_export_plan() {
             return;
         }
-        // Ruling 3c-25: what the click is is decided here, never inferred from the scope when a plan lands. Only a
-        // whole-project click may wait for a write; a scoped one opens its scoped Review instead.
         let whole = self.export_scope().is_none();
-        let pending = self.full_plan_pending() || self.queued_looks();
-        if self.export_without_review() && (!pending || (whole && self.settled_writes_now)) {
-            self.look_at_profiles();
+        let pending =
+            self.full_plan_pending() || slot_paths::answers_due(self, self.export_scope());
+        if !pending {
+            self.expand_scope_hosts();
         }
-        let looks = !self.full_plan_pending() && self.queued_looks();
-        if looks || self.full_plan_pending() {
-            // A settled click saw the live count, even if the preference changed after the last plan.
-            let fresh = !pending && looks;
-            if whole && (fresh || self.settled_writes_now) {
-                if fresh {
-                    self.settled_export_files = self.export_files();
-                }
-                self.arm();
-                self.delivery_due = looks;
-            } else {
-                self.open_review();
-            }
+        if !self.export_without_review() || (pending && !(whole && self.settled_writes_now)) {
+            self.open_review();
             return;
         }
-        self.expand_scope_hosts();
+        self.look_at_profiles();
+        if self.full_plan_pending() || self.queued_looks() {
+            let files = if pending {
+                self.settled_export_files
+            } else {
+                self.export_files()
+            };
+            self.armed = Some((self.armed_now(false), files));
+            self.delivery_due = !self.full_plan_pending();
+            return;
+        }
         self.write_gate(false);
     }
 
@@ -4761,7 +4816,7 @@ impl AppModel {
     /// settled at once (`export_decided`) and for the click that waited (`settle_queued`, `waited`). Nothing earlier is
     /// passed in, and the armed click is taken on entry; only the source walk below arms it again. The order is fixed:
     /// - an open dialog drops the click, waiting or not;
-    /// - a waiting click compares what it was made against (`ArmedWrite`), and finds no scope set and no Review open,
+    /// - a waiting click compares what it was made against (`ArmedWrite`), and finds the same scope and no Review open,
     ///   or opens Review;
     /// - the source walk: a changed source plans again with a whole-project click armed (with what it was made
     ///   against at the click, ruling 3c-39), or opens the scoped Review. A hand edit of `sdc.toml`, with a session
@@ -4776,25 +4831,25 @@ impl AppModel {
             return;
         }
         if waited {
-            let made_for = armed.as_ref().is_some_and(|a| {
+            let made_for = armed.as_ref().is_some_and(|(a, _)| {
                 let now = self.armed_now(a.replanned);
-                a.matches_click(&now)
+                a.matches_click(&now) && !(a.replanned && self.export_scope().is_some())
             });
-            if !made_for || self.export_scope().is_some() || self.review.is_some() {
-                self.open_review();
+            if !made_for || self.review.is_some() {
+                self.open_review_with(None);
                 return;
             }
         }
         if !self.export_without_review() {
-            self.open_review();
+            self.open_review_with(None);
             return;
         }
         // Ruling 3c-39: what the click was made against is read once, at the click: the armed value of a click that
         // waited, or, for one settled at once, now, before the walk. A re-arm keeps it and sets only `replanned`, so
         // the destination confirmed at the click is the only one a later landing can match.
-        let made_for = match armed {
+        let (made_for, files) = match armed {
             Some(a) if waited => a,
-            _ => self.armed_now(false),
+            _ => (self.armed_now(false), self.settled_export_files),
         };
         let replanned = made_for.replanned;
         let (n, hand_edited) = self.read_sources();
@@ -4808,25 +4863,26 @@ impl AppModel {
                 if hand_edited {
                     self.replan();
                 }
-                self.open_review();
+                self.open_review_with(None);
             } else if !hand_edited && self.export_scope().is_some() {
-                self.open_review();
+                self.open_review_with(None);
             } else {
-                self.armed = Some(ArmedWrite {
-                    replanned: true,
-                    ..made_for
-                });
+                self.armed = Some((
+                    ArmedWrite {
+                        replanned: true,
+                        ..made_for
+                    },
+                    files,
+                ));
                 self.replan();
             }
             return;
         }
         // Ruling 3c-18: the filesystem-derived terms are read fresh, here and nowhere before.
-        if self.writes_without_review_fresh()
-            && (!waited || self.export_files() == self.settled_export_files)
-        {
+        if self.writes_without_review_fresh() && (!waited || self.export_files() == files) {
             self.write_now();
         } else {
-            self.open_review();
+            self.open_review_with(None);
         }
     }
 
@@ -4843,12 +4899,7 @@ impl AppModel {
         }
     }
 
-    /// E3: a whole-project click waits for the plan in flight (`settle_queued` takes it to `write_gate`).
-    fn arm(&mut self) {
-        self.armed = Some(self.armed_now(false));
-    }
-
-    /// A waiting whole-project write is cancelled where the user is told (a project change, a failed plan, a closed
+    /// A waiting write is cancelled where the user is told (a project change, a failed plan, a closed
     /// folder, AF4). Safety does not rest on these sites: `write_gate` compares the armed click when it lands.
     fn disarm_write(&mut self) {
         self.armed = None;
@@ -4884,7 +4935,7 @@ impl AppModel {
         }
     }
 
-    /// E3: a waiting whole-project click settles with the plan that really settles, through the one gate
+    /// E3, TR3: a waiting click settles with the plan that really settles, through the one gate
     /// (`write_gate`); then the settled answer is held again, unless the gate started the next plan.
     fn settle_queued(&mut self) {
         if self.armed.is_some() {
@@ -4985,7 +5036,7 @@ impl AppModel {
         let blocks = pbr_export::export_blocks(self);
         // Notes FO2, PV: the export would run with what is used meanwhile; Review lists the choice and keeps Export off.
         if !blocks.is_empty() || self.export_hold().is_some() {
-            self.open_review();
+            self.open_review_with(None);
             return true;
         }
         false
@@ -8152,8 +8203,9 @@ impl AppModel {
                 |t: &str| recovery_kind(sets, t, &path, &half.doc_text).0 == Recovery::Empty;
             let doc = path.file_name().unwrap_or_default().to_string_lossy();
             let seen = &half.seen;
-            for kept in crash_log::set_aside(&path, offered, &waits, seen, &nothing, &mut notes) {
-                unrestored.push(crash_log::set_aside_note(&doc, &kept));
+            let named = crash_log::set_aside(&path, offered, &waits, seen, &nothing, &mut notes);
+            for kept in &named {
+                unrestored.push(crash_log::set_aside_note(&doc, kept));
             }
             // Owner 2026-12-08 ("Warn + keep"): a recovery this load could not read may be an edit nobody saw, so
             // it is kept and Messages names it.
@@ -8165,15 +8217,22 @@ impl AppModel {
                 }
             }
             // A recovery that waits for its partner keeps the hold that lets it past the age test.
-            if read_all && half.waits.is_none() {
+            let displaced_hold = self.held_recovery.get(&path).is_some_and(|held| {
+                !half.nothing.contains(held)
+                    && !half.unrestorable.contains(held)
+                    && chosen.as_ref().is_none_or(|(_, sha)| sha != held)
+                    && seen.iter().any(|s| s.sha256 == *held)
+            });
+            if read_all && half.waits.is_none() && !displaced_hold {
                 // Note NP2: the hold goes only after a discovery that read everything. A named file this load could not
                 // read is older than the fixed document, so without the hold the reopen its warning asks for would
                 // not offer it.
                 self.held_recovery.remove(&path);
             }
-            // The toast's Undo can discard only the recovery this load actually offered (SH3).
+            // Save may age out a named alternative. Undo still filters by the offered path and hash.
             *slot = half.found.map(|(text, mut rec)| {
-                rec.candidates.retain(|(p, _)| *p == rec.chosen);
+                rec.candidates
+                    .retain(|(p, _)| *p == rec.chosen || named.contains(p));
                 (text, rec)
             });
         }
@@ -9461,7 +9520,7 @@ impl AppModel {
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
-        self.refresh_left_profiles();
+        self.load_profile_readers();
     }
 
     fn reread_toml(&mut self) {
@@ -9759,6 +9818,14 @@ impl AppModel {
 
     /// `crash_log::discard_on_save` for the document at `path`, with its notes logged.
     fn discard_saved_recovery(&mut self, path: &Path) {
+        if let Some((_, _, files)) = &self.crash_restore {
+            for rec in files {
+                let held = self.held_recovery.get(path).map(String::as_str);
+                for note in rec.retire_named(path, &self.offered_recovery, held) {
+                    self.messages.log(messages::Severity::Warning, note);
+                }
+            }
+        }
         for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
             self.messages.log(messages::Severity::Warning, note);
         }
@@ -9845,6 +9912,7 @@ impl AppModel {
                     self.history.clear_keeping_switch();
                     self.refresh_target_mod();
                     self.refresh_banner();
+                    self.load_profile_readers();
                     self.replan();
                 }
             }
@@ -10047,6 +10115,54 @@ mod tests {
     pub(super) fn bare_model() -> AppModel {
         let session = Arc::new(Session::new().expect("an encoder session"));
         AppModel::new(GuiSettings::default(), None, session)
+    }
+
+    #[test]
+    fn a_cancelled_first_open_leaves_no_recorded_readers() {
+        let folder = reader_folder();
+        let mut m = bare_model();
+        m.hold_plan_results = true;
+        m.defer_profile_answers = true;
+        m.open_folder(folder.path().to_owned());
+        let start = Instant::now();
+        while !m.profiles_landed() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::yield_now();
+        }
+        assert_eq!((m.left_profiles.len(), m.left_jsons.len()), (1, 1));
+        m.cancel_open();
+        assert!(m.root.is_none());
+        assert!(m.left_profiles.is_empty() && m.left_jsons.is_empty());
+    }
+
+    fn reader_folder() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("reader.json");
+        std::fs::write(&path, "{}").unwrap();
+        let path = history::record_key(&path);
+        let text = format!(
+            "[project.xpmf_sha256]\n'{path}' = 'a'\n[project.pgp_json_sha256]\n'{path}' = 'b'\n"
+        );
+        std::fs::write(folder.path().join("sdc-project.toml"), text).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_new_folder_waits_without_the_previous_recorded_readers() {
+        let a = reader_folder();
+        let b = reader_folder();
+        let mut m = bare_model();
+        m.defer_profile_answers = true;
+        m.open_folder(a.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!((m.left_profiles.len(), m.left_jsons.len()), (1, 1));
+        m.open_folder(b.path().to_owned());
+        assert!(m.profile_look.is_some());
+        assert!(m.left_profiles.is_empty() && m.left_jsons.is_empty());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!((m.left_profiles.len(), m.left_jsons.len()), (1, 1));
+        m.reload_documents();
+        assert!(m.left_profiles.is_empty() && m.left_jsons.is_empty());
     }
 
     #[test]

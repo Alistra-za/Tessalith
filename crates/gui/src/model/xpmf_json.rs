@@ -928,8 +928,35 @@ pub(super) struct ProfileLook {
     again: bool,
 }
 
+#[test]
+fn a_disconnected_profile_worker_leaves_an_open_question_alone() {
+    use super::Dialog;
+    let mut m = AppModel::placeholder(Default::default());
+    m.dialog = Some(Dialog::CloseUnsaved);
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(tx);
+    m.profile_look = Some(ProfileLook { rx, again: false });
+    assert!(m.profiles_landed());
+    assert!(matches!(m.dialog, Some(Dialog::CloseUnsaved)));
+    assert!(m
+        .messages
+        .entries()
+        .any(|e| e.text.contains("couldn't check")));
+}
+
 impl AppModel {
-    /// A new document or newly written records supersede any look at the earlier records.
+    /// A locked reader may keep its last answer only within the same loaded project (TR1).
+    pub(super) fn clear_profile_readers(&mut self) {
+        self.profile_look = None;
+        self.keep_profiles(Default::default());
+    }
+
+    pub(super) fn load_profile_readers(&mut self) {
+        self.clear_profile_readers();
+        self.look_at_profiles();
+    }
+
+    /// Newly written records supersede any look at the earlier records.
     pub(super) fn refresh_left_profiles(&mut self) {
         self.profile_look = None;
         self.look_at_profiles();
@@ -964,6 +991,8 @@ impl AppModel {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ProfileChecks);
         let _worker = std::thread::Builder::new()
             .name("profile look".into())
             .spawn(move || {
@@ -1013,9 +1042,13 @@ impl AppModel {
             }
             Err(_) => {
                 self.drop_waiting_export();
-                self.dialog = Some(super::Dialog::Error(
-                    "Tessalith couldn't check the recorded profiles. Try exporting again.".into(),
-                ));
+                self.drop_queued_overwrite(super::dropped::FAILED);
+                let why = "Tessalith couldn't check the recorded profiles. Try exporting again.";
+                if self.dialog.is_none() {
+                    self.dialog = Some(super::Dialog::Error(why.into()));
+                } else {
+                    self.messages.log(super::messages::Severity::Error, why);
+                }
             }
         }
         true

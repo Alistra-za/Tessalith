@@ -345,6 +345,131 @@ fn a_recovery_written_alone_is_judged_alone() {
 }
 
 #[test]
+fn a_saved_partner_beats_an_unrelated_recovery_without_losing_the_pair() {
+    for partner in [SETS, &format!("# same settings\n{SETS}")] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, toml, sets) = project(d.path());
+        crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+        let later = "# later\ntarget = \"cs\"\n";
+        if partner == SETS {
+            // The second publication fails. No recovery of the saved text exists.
+            crash_both(&toml, later, &toml.join("sdc-project.toml"), partner);
+        } else {
+            crash_both(&toml, later, &sets, partner);
+            set_age(&crash_log::recovery_path(&sets), 2 * 86_400);
+        }
+        let mut m = open(&root);
+        assert_eq!(texts(&m), [later, SETS], "{}", warned(&m));
+        for (doc, text) in [(&toml, TOML_EDIT), (&sets, SETS_EDIT)] {
+            assert_named_and_indexed(&m, doc, text);
+        }
+        assert_eq!(texts(&open(&root)), [later, SETS]);
+        m.undo_crash_restore();
+        assert_eq!(texts(&open(&root)), [TOML_EDIT, SETS_EDIT]);
+    }
+}
+
+fn assert_named_and_indexed(m: &sdc_gui::model::AppModel, doc: &std::path::Path, text: &str) {
+    let seen = crash_log::discover(doc, None, &[]).seen;
+    let sha = engine::publish::sha256_hex(text.as_bytes());
+    let file = seen
+        .iter()
+        .find(|s| s.sha256 == sha)
+        .unwrap_or_else(|| panic!("not indexed: {text:?}, {}", warned(m)));
+    assert_eq!(std::fs::read_to_string(&file.path).unwrap(), text);
+    let name = file.path.file_name().unwrap().to_str().unwrap();
+    assert!(warned(m).contains(name), "{name}: {}", warned(m));
+}
+
+#[test]
+fn a_failed_first_write_does_not_hide_an_edit_whose_partner_was_saved() {
+    for reverse in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, toml, sets) = project(d.path());
+        crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+        let (saved, text, failed, other) = if reverse {
+            (&toml, TOML_EDIT, &sets, "# later\ntarget = \"cs\"\n")
+        } else {
+            (
+                &sets,
+                SETS_EDIT,
+                &toml,
+                "[project]\njson_name = \"later\"\n",
+            )
+        };
+        set_age(&crash_log::recovery_path(saved), 60);
+        std::fs::write(saved, text).unwrap();
+        set_age(saved, 30);
+        crash_both(&failed.join("missing"), "# missing\n", saved, other);
+        let m = open(&root);
+        assert_eq!(texts(&m), [TOML_EDIT, SETS_EDIT], "{}", warned(&m));
+        assert!(warned(&m).contains("missing"), "{}", warned(&m));
+        assert_eq!(holding(&root, other), 1);
+        assert_eq!(texts(&open(&root)), [TOML_EDIT, SETS_EDIT]);
+    }
+}
+
+#[test]
+fn two_edits_that_each_need_the_saved_partner_are_offered_separately() {
+    for newer_toml in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, toml, sets) = project(d.path());
+        crash_both(&toml, TOML_EDIT, &toml.join("missing"), SETS);
+        crash_both(&sets.join("missing"), TOML, &sets, SETS_EDIT);
+        let (older, text) = if newer_toml {
+            (&sets, SETS_EDIT)
+        } else {
+            (&toml, TOML_EDIT)
+        };
+        set_age(&crash_log::recovery_path(older), 60);
+        let mut m = open(&root);
+        let left = [TOML_EDIT, SETS];
+        let right = [TOML, SETS_EDIT];
+        assert_eq!(texts(&m), if newer_toml { left } else { right });
+        assert_named_and_indexed(&m, older, text);
+        m.undo_crash_restore();
+        assert_eq!(texts(&open(&root)), if newer_toml { right } else { left });
+    }
+}
+
+#[test]
+fn a_held_partner_keeps_the_displaced_edit_available() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_log::write_recovery_one(&sets, SETS_EDIT).unwrap();
+    crash_both(&toml, TOML_EDIT, &sets, &format!("# same\n{SETS}"));
+    let mut m = open(&root);
+    assert_eq!(texts(&m), [TOML_EDIT, SETS]);
+    assert_named_and_indexed(&m, &sets, SETS_EDIT);
+    m.undo_crash_restore();
+    assert_eq!(texts(&open(&root)), [TOML, SETS_EDIT]);
+}
+
+#[test]
+fn a_standalone_edit_leaves_the_complete_pair_indexed_for_undo() {
+    for first in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let (root, toml, sets) = project(d.path());
+        crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+        let expected = if first {
+            let text = "# alone\ntarget = \"cs\"\n";
+            crash_log::write_recovery_one(&toml, text).unwrap();
+            [text, SETS]
+        } else {
+            let text = "[project]\njson_name = \"alone\"\n";
+            crash_log::write_recovery_one(&sets, text).unwrap();
+            [TOML, text]
+        };
+        let mut m = open(&root);
+        assert_eq!(texts(&m), expected, "{}", warned(&m));
+        assert_named_and_indexed(&m, &toml, TOML_EDIT);
+        assert_named_and_indexed(&m, &sets, SETS_EDIT);
+        m.undo_crash_restore();
+        assert_eq!(texts(&open(&root)), [TOML_EDIT, SETS_EDIT]);
+    }
+}
+
+#[test]
 fn an_interrupted_pair_leaves_the_last_complete_pair_to_restore() {
     let d = tempfile::tempdir().unwrap();
     let (root, toml, sets) = project(d.path());

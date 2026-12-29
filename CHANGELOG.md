@@ -41,11 +41,13 @@
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 - Planning a large project does less work: after one edit, after Cancel, and with many opacity maps, unused raw maps or renamed sets.
-- Fixed: If Tessalith has never been able to read a recorded XPMF profile or PGPatcher JSON, Export names the file before a PBR normal can lose its blue channel.
+- If a recorded XPMF profile or PGPatcher JSON can't be read on the first check, Export names the file before a PBR normal can lose its blue channel. `sdc export` and `--json` give the same fix.
 - Fixed: Returning to the window while Tessalith plans keeps the Changed on disk marks for files edited after the plan read them.
-- Fixed: Tessalith checks recorded XPMF profiles and PGPatcher JSON files for edits when you return to the window, open Review or ask to export.
+- Tessalith checks recorded XPMF profiles and PGPatcher JSON files when you return to the window, open **Review** or ask to export. A waiting **Overwrite** checks when it can start.
+- **Export set** and **Export group** honor **Export without review** when only the check of recorded files is pending.
+- Opening or reloading a project clears the previous reader list. If the check fails, an open dialog stays in place and **Messages** reports the failure.
 - Fixed: Open export folder checks the folder again just before starting Explorer, even after the window has been minimized.
-- Fixed: After a crash interrupts the second recovery file, Tessalith offers the last complete pair of edits and names the unpaired file in Messages.
+- After an interrupted crash recovery write, Tessalith can restore an edit whose partner is already saved. Other edits that can still be restored stay indexed and **Messages** names their files.
 - Fixed: When two outputs share a path set by a record mapping, `sdc export` points to the mapping that controls it.
 - Fixed: Old names stops checking JSON files and replacement textures when a newer check is waiting.
 

@@ -1034,6 +1034,210 @@ fn edit_reader(path: &Path, named: &str) {
     std::fs::write(path, json!({"normalTexture": named}).to_string()).unwrap();
 }
 
+fn checks() -> u64 {
+    sdc_gui::model::hot_calls(sdc_gui::model::Hot::ProfileChecks)
+}
+
+fn settled_export(entry: &str) {
+    use crate::partial_export::{group, keys};
+    use sdc_gui::ui::actions;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a", "b", "c"]);
+    m.defer_profile_answers = true;
+    let reader = d.path().join("reader.json");
+    record_reader(&mut m, &reader, false, "");
+    group(&mut m, "Pair", &["g/a", "g/b"]);
+    m.set_export_without_review(true);
+    idle_long(&mut m);
+    assert!(m.writes_without_review());
+    let before = checks();
+    match entry {
+        "set" => m.export_sets(keys(&m, &["g/a"]), "Export set".into()),
+        "group" => m.export_group("Pair"),
+        "header" => m.header_export_clicked(),
+        "action" => {
+            assert!(actions::keys_text("export").is_empty());
+            actions::run("export", &mut m, &Default::default());
+        }
+        "direct" => m.export_clicked(),
+        _ => unreachable!(),
+    }
+    assert!(m.review.is_none(), "{entry} opened Review");
+    assert!(m.export_queued() && m.export.running.is_none(), "{entry}");
+    idle_long(&mut m);
+    assert!(m.review.is_none(), "{entry}: {}", m.status_line);
+    let wrote = |name| {
+        m.output_root()
+            .join(format!("textures/g/{name}.dds"))
+            .is_file()
+    };
+    assert!(wrote("a"), "{entry}: {}", m.status_line);
+    assert_eq!(wrote("b"), entry != "set", "{entry}");
+    assert_eq!(wrote("c"), !matches!(entry, "set" | "group"), "{entry}");
+    assert_eq!(
+        checks() - before,
+        2,
+        "one check before and one after {entry}"
+    );
+}
+
+#[test]
+fn a_deferred_reader_keeps_export_set_out_of_review() {
+    settled_export("set");
+}
+
+#[test]
+fn a_deferred_reader_keeps_export_group_out_of_review() {
+    settled_export("group");
+}
+
+#[test]
+fn a_deferred_reader_checks_each_whole_export_once_before_writing() {
+    for entry in ["header", "action", "direct"] {
+        settled_export(entry);
+    }
+}
+
+#[test]
+fn a_deferred_reader_resumes_review_even_beside_a_scan_read() {
+    for scan in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, dds, _, _) = edited_reader(d.path());
+        m.open_review();
+        idle_long(&mut m);
+        let _read = scan.then(|| support::scan_read_pending(&mut m));
+        let before = checks();
+        m.export_from_review();
+        assert!(m.export_queued() && m.export.running.is_none());
+        idle_long(&mut m);
+        assert!(dds.is_file(), "scan {scan}: {}", m.status_line);
+        assert_eq!(checks() - before, 2, "a queued Continue never checks twice");
+    }
+}
+
+fn overwrite_moss(queued: bool) {
+    use crate::not_written::{nif_row, tick_all};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, dds, path, named) = edited_reader(d.path());
+    std::fs::create_dir_all(dds.parent().unwrap()).unwrap();
+    std::fs::write(&dds, b"foreign").unwrap();
+    if queued {
+        m.set_nif_review_rows(vec![nif_row(r"meshes\x.nif")]);
+    }
+    m.open_review();
+    idle_long(&mut m);
+    m.export_from_review();
+    idle_long(&mut m);
+    assert_eq!(std::fs::read(&dds).unwrap(), b"foreign");
+    assert!(m.export.not_written.iter().any(|r| r.entry.path == dds));
+    tick_all(&mut m);
+    let before = checks();
+    if queued {
+        assert!(m.take_nif_export_due());
+        m.overwrite_not_written().unwrap();
+        assert_eq!(m.export.queued_overwrite(), Some(1));
+        edit_reader(&path, &named);
+        m.nif_export_result(Default::default());
+        m.set_nif_review_rows(vec![]);
+    } else {
+        edit_reader(&path, &named);
+        m.overwrite_not_written().unwrap();
+        assert!(m.export_queued());
+    }
+    idle_long(&mut m);
+    assert_eq!(
+        dds_format(&dds),
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
+    assert_eq!(checks() - before, 2, "one check at start and one at finish");
+}
+
+#[test]
+fn a_deferred_reader_checks_an_immediate_overwrite() {
+    overwrite_moss(false);
+}
+
+#[test]
+fn a_deferred_reader_checks_overwrite_after_the_last_nif() {
+    overwrite_moss(true);
+}
+
+#[test]
+fn a_deferred_reader_shares_the_end_check_with_an_immediately_ready_overwrite() {
+    use crate::not_written::{output, tick_all};
+    use crate::overwrite_early::{hold, until};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a", "b"]);
+    m.defer_profile_answers = true;
+    record_reader(&mut m, &d.path().join("reader.json"), false, "");
+    m.export_clicked();
+    idle_long(&mut m);
+    let a = output(&m, "a");
+    std::fs::write(&a, b"foreign").unwrap();
+    support::colour(&d.path().join("textures/g/b.png"), 200);
+    m.replan();
+    idle_long(&mut m);
+    let held = hold(&output(&m, "b"));
+    m.export_clicked();
+    until(&mut m, "a is listed", |m| !m.export.not_written.is_empty());
+    assert!(m.export.running.is_some());
+    tick_all(&mut m);
+    m.overwrite_not_written().unwrap();
+    let before = checks();
+    drop(held);
+    idle_long(&mut m);
+    assert!(crate::not_written::is_dds(&a));
+    assert_eq!(
+        checks() - before,
+        2,
+        "one shared check and the retry's end check"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn an_unread_reader_has_a_whole_command_fix() {
+    use crate::command_run::{request, run};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (m, _, path, _) = edited_reader(d.path());
+    let _held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap();
+    let result = run(&request(m.root.as_ref().unwrap()));
+    let issue = result
+        .blocks
+        .iter()
+        .find(|i| i.text.contains("reader.json"))
+        .unwrap_or_else(|| panic!("{:?}", result.blocks));
+    assert_eq!(issue.fix, "Make the file readable and try again.");
+    assert_eq!(json!(issue)["fix"], "Make the file readable and try again.");
+}
+
+#[test]
+fn an_external_project_reload_replaces_the_recorded_readers() {
+    use sdc_gui::model::DocKind;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, named) = with_moss(d.path());
+    m.defer_profile_answers = true;
+    m.save().unwrap();
+    let path = d.path().join("reader.json");
+    edit_reader(&path, &named);
+    let file = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let key = record_key(&path);
+    std::fs::write(&file, format!("[project.xpmf_sha256]\n'{key}' = 'a'\n")).unwrap();
+    assert_eq!(moss_format(&m), engine::config::Format::Bc5);
+    m.resolve_external_change(DocKind::Project, false);
+    idle_long(&mut m);
+    assert_eq!(moss_format(&m), engine::config::Format::Bc7);
+    std::fs::write(file, "[project]\n").unwrap();
+    m.resolve_external_change(DocKind::Project, false);
+    idle_long(&mut m);
+    assert_eq!(moss_format(&m), engine::config::Format::Bc5);
+}
+
 fn moss_format(m: &AppModel) -> engine::config::Format {
     m.item("pbr/landscape/moss_normal.png")
         .unwrap()

@@ -380,6 +380,8 @@ struct Look {
     hashes: Hashes,
     /// OldNames::turn, and its value for this look.
     turn: (Arc<AtomicU64>, u64),
+    #[cfg(test)]
+    supersede_on_hash: bool,
 }
 
 impl Look {
@@ -404,6 +406,10 @@ impl Look {
             .lock()
             .unwrap()
             .insert(path.to_path_buf(), entry);
+        #[cfg(test)]
+        if self.supersede_on_hash {
+            self.turn.0.fetch_add(1, Ordering::Relaxed);
+        }
         Some((disk, sha))
     }
 
@@ -785,6 +791,8 @@ impl AppModel {
                 slots,
                 hashes: x.hashes.clone(),
                 turn: (x.turn.clone(), x.turn.fetch_add(1, Ordering::Relaxed) + 1),
+                #[cfg(test)]
+                supersede_on_hash: false,
             };
             let (tx, rx) = channel();
             std::thread::spawn(move || tx.send(look.answer(recorded)));
@@ -845,8 +853,12 @@ mod tests {
         }
         let copies = Copies::new();
         assert_eq!(look.old_files(&copies, &records).len(), 1);
+        assert_eq!(look.hashes.lock().unwrap().len(), 2);
         look.hashes.lock().unwrap().clear();
-        look.turn.0.fetch_add(1, Ordering::Relaxed);
+        look.supersede_on_hash = true;
+        look.old_files(&copies, &records);
+        assert_eq!(look.hashes.lock().unwrap().len(), 1);
+        look.hashes.lock().unwrap().clear();
         look.old_files(&copies, &records);
         assert!(look.hashes.lock().unwrap().is_empty());
     }

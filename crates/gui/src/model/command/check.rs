@@ -2,7 +2,7 @@
 //! Export, and what the window only finds out by the files an export leaves out.
 use super::super::items::{alpha_asked, Decision, ItemStatus};
 use super::super::pbr_export::{
-    broken_links, export_asks, export_blocks, ExportIssue, ON_SKIN_CARD,
+    broken_links, export_asks, export_blocks, ExportIssue, ON_SKIN_CARD, READER_FIX,
 };
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
@@ -323,10 +323,18 @@ fn general(text: impl Into<String>, fix: impl Into<String>) -> Issue {
 fn of_model(i: &ExportIssue) -> Issue {
     let sets = [Some(&i.set_id), i.other.as_ref()].into_iter().flatten();
     let text = i.text.strip_suffix(ON_SKIN_CARD).unwrap_or(&i.text);
+    let (text, fix) = if i.toml.is_empty() {
+        match text.strip_suffix(READER_FIX) {
+            Some(why) => (why.trim_end(), READER_FIX.to_owned()),
+            None => (text, String::new()),
+        }
+    } else {
+        (text, format!("In sdc-project.toml, {}", i.toml))
+    };
     Issue {
         sets: sets.filter(|s| !s.is_empty()).cloned().collect(),
         text: text.to_string(),
-        fix: format!("In sdc-project.toml, {}", i.toml),
+        fix,
     }
 }
 

@@ -1003,8 +1003,7 @@ pub fn apart_note(
 /// Note SH3: after a load, which removes a recovery here and nowhere else. `offered` is the recovery restored into the
 /// editor; those of the hashes `waits` are left alone (Note SY1). Each other recorded one is removed when its text is
 /// the document's, or holds `nothing` to restore beside it, or is the offered one's while that is still at its path;
-/// else it is the user's from now on: its record is dropped and it is returned, to be named. One that can't be read
-/// keeps its record.
+/// otherwise it is named. A displaced edit can still be offered on a later open (TR5).
 pub fn set_aside(
     file: &Path,
     offered: Option<(&Path, &str)>,
@@ -1052,7 +1051,9 @@ pub fn set_aside(
             && !holds_text(&c.bytes, [read.as_deref(), editor().map(str::as_bytes)])
             && !std::str::from_utf8(&c.bytes).is_ok_and(nothing)
         {
-            index.record(Op::Drop(c.sha256));
+            if !seen.iter().any(|s| s.eligible && s.sha256 == c.sha256) {
+                index.record(Op::Drop(c.sha256));
+            }
             kept.push(c.path);
             continue;
         }
@@ -1172,6 +1173,43 @@ pub enum Recovery {
 }
 
 impl RecoveryFound {
+    /// A Save can make an edit already named in Messages too old to offer again.
+    /// Retire only its record, never its file. Undo does not change the document's age.
+    pub(crate) fn retire_named(
+        &self,
+        file: &Path,
+        offered: &BTreeSet<(PathBuf, String)>,
+        held: Option<&str>,
+    ) -> Vec<String> {
+        let mut notes = vec![];
+        if self.file != file
+            || self.candidates.len() < 2
+            || !self
+                .candidates
+                .iter()
+                .any(|c| c.0 == self.chosen && offered.contains(c))
+        {
+            return notes;
+        }
+        let now = discover(file, held, &[]);
+        if !now.unread.is_empty() {
+            return notes;
+        }
+        for (path, sha) in &self.candidates {
+            if *path != self.chosen
+                && sha != self.chosen_sha256()
+                && now
+                    .seen
+                    .iter()
+                    .any(|s| s.path == *path && s.sha256 == *sha && s.modified.is_some())
+                && !now.seen.iter().any(|s| s.sha256 == *sha && s.eligible)
+            {
+                release(file, sha, &mut notes);
+            }
+        }
+        notes
+    }
+
     /// The hash `chosen`'s record holds; empty only if `chosen` is not among `candidates`, which [`discover`] never
     /// builds, and which then matches no record (the safe direction for a held exemption).
     pub fn chosen_sha256(&self) -> &str {
@@ -1240,6 +1278,9 @@ pub struct Discovery {
 /// One recorded recovery as a discovery saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
+    pub(crate) modified: Option<std::time::SystemTime>,
+    /// Passed discovery's age check, including an NP2 hold.
+    pub(crate) eligible: bool,
     /// Bytes matched to this index entry, so pair selection never needs a second read (TR5).
     pub(crate) text: Option<String>,
     pub sha256: String,
@@ -1282,6 +1323,7 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
     let doc_time = std::fs::metadata(file).and_then(|m| m.modified()).ok();
     let (all, unread) = candidates(file, &index.index);
     let older = |c: &Candidate| doc_time.is_some_and(|d| c.modified.is_none_or(|t| t <= d));
+    let eligible = |c: &Candidate| held == Some(c.sha256.as_str()) || !older(c);
     let partners_of = |sha: &str| -> Vec<String> {
         let rows = index.index.together.iter();
         rows.filter(|(s, _)| s == sha)
@@ -1291,6 +1333,8 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
     let seen = all
         .iter()
         .map(|c| Seen {
+            modified: c.modified,
+            eligible: eligible(c),
             text: std::str::from_utf8(&c.bytes).ok().map(str::to_owned),
             sha256: c.sha256.clone(),
             path: c.path.clone(),
@@ -1301,10 +1345,7 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
     let mut found: Vec<Candidate> = all
         .into_iter()
         .filter(|c| !skip.contains(&c.path))
-        .filter(|c| {
-            held == Some(c.sha256.as_str())
-                || doc_time.is_none_or(|d| c.modified.is_some_and(|t| t > d))
-        })
+        .filter(eligible)
         .collect();
     found.sort_by_key(|c| std::cmp::Reverse((c.modified, c.order)));
     // The text is the bytes hashed and matched, read once.
@@ -1423,7 +1464,7 @@ pub fn unread_notes(
     notes
 }
 
-/// Note SH3: a recovery the load did not put before the user, and will not touch again.
+/// Note SH3: a recovery the load did not put before the user.
 pub fn set_aside_note(doc: &str, kept: &Path) -> String {
     format!(
         "{} holds other unsaved edits of {doc} from a crash. Tessalith keeps the file: copy what you need from it by \
@@ -1720,7 +1761,12 @@ mod tests {
                 .collect();
             assert_eq!(held.len(), 1, "waiting {waiting}: {named:?}");
             if waiting {
-                let found = discover(&doc, None, &[]).found.expect("still recorded");
+                // TR5 keeps the newer, unoffered edit indexed too. Look behind it for the waiting one.
+                let newest = discover(&doc, None, &[]).found.expect("newer edit");
+                assert_eq!(newest.text, "a = 2\n");
+                let found = discover(&doc, None, &[newest.chosen])
+                    .found
+                    .expect("still recorded");
                 assert_eq!(found.text, "a = 1\n");
             }
         }

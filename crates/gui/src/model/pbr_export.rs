@@ -517,6 +517,7 @@ pub(super) fn drop_blocks(m: &AppModel) {
 
 /// The end of a skin value's text, for the window alone.
 pub(super) const ON_SKIN_CARD: &str = " Fix it on the skin card.";
+pub(super) const READER_FIX: &str = "Make the file readable and try again.";
 
 fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
     // Note RS5: alone, since the document it leaves is empty and says nothing about the sets.
@@ -573,7 +574,7 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
         {
             for (path, _) in unread {
                 out.push(general(format!(
-                    "Tessalith can't read {} to check which normal maps need their blue channel. Make the file readable and try again.",
+                    "Tessalith can't read {} to check which normal maps need their blue channel. {READER_FIX}",
                     path.display()
                 ), ""));
             }

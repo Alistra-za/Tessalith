@@ -101,6 +101,10 @@ fn listed(r: &ExportResult, states: &[FileState]) -> BTreeSet<PathBuf> {
 
 const NEW: &[FileState] = &[FileState::Written, FileState::Created];
 
+// A foreign edit that is still readable as JSON. A malformed recorded reader can stop
+// the command before it gets to the overwrite decision (TR1).
+const FOREIGN: &[u8] = br#"{"mine":true}"#;
+
 /// One PBR set with its PGPatcher JSON, a plain and a complex material set: nothing to answer.
 pub(crate) fn clean(d: &Path) -> PathBuf {
     saved(crate::also_export::project(d))
@@ -293,7 +297,7 @@ fn the_plan_is_what_the_run_does() {
             Copy | Hair => assert!(by_run(&changed), "{:?}: {changed:?}", c.kind),
             _ => assert_eq!(changed, REPLACED, "{:?}", c.kind),
         }
-        std::fs::write(&path, b"mine").unwrap();
+        std::fs::write(&path, FOREIGN).unwrap();
         let edited = own(&req);
         assert!(
             matches!(edited, OutputState::Kept(_)),
@@ -798,9 +802,13 @@ fn a_cancelled_dry_run_lists_nothing() {
 #[cfg(windows)]
 #[test]
 fn a_json_that_cannot_be_read_says_why() {
+    use engine::config::{ColorTag, Format};
     use std::os::windows::fs::OpenOptionsExt;
     let d = tempfile::tempdir().unwrap();
-    let root = clean(d.path());
+    // Reach the file operation even when the recorded JSON is locked (TR1).
+    let mut m = crate::also_export::project(d.path());
+    m.set_format("textures/pbr/arm/steel_n.png", Format::Bc7, ColorTag::Unorm);
+    let root = saved(m);
     let req = request(&root);
     run(&req);
     let json = dry(&req).planned;
@@ -1546,14 +1554,14 @@ fn overwrite_foreign_replaces_dds_json_and_copies() {
         })
     };
     let check = |root: &Path, path: &Path, replaced| {
-        std::fs::write(path, b"mine").unwrap();
+        std::fs::write(path, FOREIGN).unwrap();
         let of = |r: &ExportResult| r.files.iter().find(|f| f.path == path).unwrap().state;
         let r = run(root, false);
         assert_eq!((of(&r), r.exit_code), (FileState::Kept, 1), "{r:#?}");
-        assert_eq!(std::fs::read(path).unwrap(), b"mine");
+        assert_eq!(std::fs::read(path).unwrap(), FOREIGN);
         let r = run(root, true);
         assert_eq!(of(&r), replaced, "{r:#?}");
-        assert_ne!(std::fs::read(path).unwrap(), b"mine");
+        assert_ne!(std::fs::read(path).unwrap(), FOREIGN);
         // The rest is up to date and nobody's but Tessalith's.
         let r = run(root, false);
         assert_eq!(of(&r), FileState::Current, "{r:#?}");
