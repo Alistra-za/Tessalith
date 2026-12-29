@@ -115,6 +115,73 @@ fn the_meshes_that_decided_the_alpha_are_marked() {
     assert!(decided(&read(&users, true)).is_empty());
 }
 
+/// Each copy has a distinct path and one shape. Only the strictest test and the blending shape decide.
+#[test]
+fn used_by_marks_the_shapes_that_decide_mesh_alpha() {
+    use sdc_gui::model::meshes::mesh_evidence;
+    const KEY: &str = "textures/a/wall";
+    const TEX: &str = "textures/a/wall.dds";
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("scan.db");
+    let cut = Some(1 << 9);
+    db_with(
+        &db,
+        TEX,
+        &[
+            ("low.nif", "Low", 1, 1, cut, Some(70)),
+            ("high.nif", "High", 1, 2, cut, Some(160)),
+            ("blend.nif", "Blend", 1, 3, Some(1), Some(0)),
+            ("plain.nif", "Plain", 1, 4, None, None),
+            ("pbr.nif", "TruePBR", 1, 5, Some(1), None),
+            ("derived.nif", "Derived", 1, 6, Some(1), None),
+            ("normal.nif", "Slot 1", 1, 7, Some(1), None),
+            ("effect.nif", "Effect", 1, 8, Some(1), None),
+        ],
+    );
+    // Copy ids equal path ids. The four eligible shapes come first in mesh_evidence path order.
+    modscan::store::Store::open(&db)
+        .unwrap()
+        .conn()
+        .execute_batch(
+            "UPDATE shape SET slsf2 = 1 << 23 WHERE copy_id = 6;
+             UPDATE nif_copy SET is_derived = 1 WHERE id = 7;
+             INSERT INTO texset(id, n, t1) VALUES (2, 2, 1);
+             INSERT INTO tex_use(tex_path_id, texset_id, slot) VALUES (1, 2, 1);
+             UPDATE shape SET texset_id = 2 WHERE copy_id = 8;
+             UPDATE shape SET shader_kind = 2 WHERE copy_id = 9;",
+        )
+        .unwrap();
+    let (_, alpha, _) = mesh_evidence(&db, &[KEY.into()].into()).unwrap();
+    let evidence = &alpha[KEY];
+    let flags: Vec<_> = evidence
+        .iter()
+        .map(|a| (a.blend, a.test, a.threshold))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (false, true, 70),
+            (false, true, 160),
+            (true, false, 0),
+            (false, false, 0)
+        ]
+    );
+    let users = read_users(&db, "a/wall.png", TEX, true);
+    assert_eq!(users.error, None);
+    assert_eq!(users.total_copies, 8);
+    assert_eq!(users.rows.len(), 8);
+    let cutoff = engine::shader::mesh_alpha_policy(evidence).unwrap().1;
+    for row in users.rows {
+        let [copy] = row.copies.as_slice() else {
+            panic!("{row:?}")
+        };
+        let shape = evidence.get((copy.copy_id - 2) as usize);
+        let decides = shape.is_some_and(|a| a.blend || (a.test && Some(a.threshold) == cutoff));
+        assert_eq!(copy.decided_alpha, decides, "{}", row.nif);
+        assert_eq!(row.decided_alpha, decides, "{}", row.nif);
+    }
+}
+
 #[test]
 fn the_list_stops_at_200_and_counts_the_rest() {
     let names: Vec<String> = (0..USED_BY_CAP + 5)
