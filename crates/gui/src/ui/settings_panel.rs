@@ -2920,6 +2920,8 @@ fn used_by_group(
     }
 }
 
+const REENCODE_HOVER: &str = "Decode it and encode it again with this project's settings. Block-compressed files lose some quality.";
+
 /// Draw texture `key`'s settings on `surface`. The preview strip (`Surface::Strip`) keeps the decision box, the Format
 /// row and the Alpha, Mipmaps and Compression groups, without provenance text.
 pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface) {
@@ -3042,18 +3044,17 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 ItemStatus::NeedsDecision | ItemStatus::Ready => ui.label(""),
             };
             if kind == ItemKind::Dds {
-                ui.label(
-                    "Already a DDS file: it is left as it is and not written to the export.",
-                );
+                ui.label("Already a DDS file: it is left as it is and not written to the export.");
                 // Note FI3: the S6 `reencode` selector from a button, not a hand edit.
-                let mut hover = String::from(
-                    "Decode it and encode it again with this project's settings. Block-compressed files lose some quality."
-                );
+                let mut hover = String::from(REENCODE_HOVER);
                 if writes_into_source(ui.ctx(), model, key, &job_key) {
                     hover.push_str(" It cannot be written into the folder it comes from.");
                 }
                 let r = ui
-                    .add_enabled(reencode_off.is_none(), egui::Button::new("Re-encode this file"))
+                    .add_enabled(
+                        reencode_off.is_none(),
+                        egui::Button::new("Re-encode this file"),
+                    )
                     .on_hover_text(hover);
                 let r = match &reencode_off {
                     Some(why) => super::disabled_reason(r, why),
