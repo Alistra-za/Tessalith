@@ -323,7 +323,8 @@ impl Listing {
             req.on_existing,
             OnExisting::IfChanged | OnExisting::Reencode
         ) && stands();
-        let state = match (req.on_existing, to_write(req, output)) {
+        let read = req.on_existing != OnExisting::Skip && !can_stand;
+        let state = match (req.on_existing, destination(req, output, read)) {
             (OnExisting::Skip, _) if std::fs::metadata(output).is_ok() => {
                 OutputState::Kept(SKIPPED_EXISTING.into())
             }
@@ -611,10 +612,20 @@ pub fn kept(reason: NotWrittenReason) -> OutputState {
 /// `WillWrite`, unless what is at `output` is known to stop the write: the refusals and errors of `publish` that need no
 /// claim.
 pub(crate) fn to_write(req: &BatchRequest, output: &Path) -> OutputState {
+    destination(req, output, false)
+}
+
+/// A waiting copy that cannot stay current is read in full even under an overwrite scope.
+fn destination(req: &BatchRequest, output: &Path, read: bool) -> OutputState {
     let unreadable = |e: std::io::Error| kept(NotWrittenReason::Unreadable(e.to_string()));
     match std::fs::symlink_metadata(output) {
         Ok(m) if m.is_symlink() => kept(NotWrittenReason::Link),
         Ok(m) if m.is_dir() => OutputState::Failed("a folder has this name".into()),
+        Ok(_) if read => match observe(output) {
+            Observation::Unreadable(e) => kept(NotWrittenReason::Unreadable(e)),
+            Observation::Present { .. } => OutputState::WillWrite { exists: true },
+            Observation::Absent => OutputState::WillWrite { exists: false },
+        },
         Ok(_) => match open(output) {
             Ok(_) => OutputState::WillWrite { exists: true },
             Err(e) => unreadable(e),

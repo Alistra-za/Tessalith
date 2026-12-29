@@ -1537,7 +1537,7 @@ fn the_lists_opens_of_a_destination_are_counted() {
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let req = request(&m, &loc);
     export(&req, Some(&sp));
-    // The PBR file is due, so its copy is only asked whether it opens.
+    // The PBR file is missing, so the copy needs one full read.
     std::fs::remove_file(loc.join("Mod PBR").join(CUP)).unwrap();
     let van = [loc.join("Mod Vanilla").join(CUP)];
     let (_, _, read) = reads(&[], &van, || look(&req, Some(&sp)).unwrap());
@@ -1580,6 +1580,23 @@ fn a_locked_copy_of_a_changed_source_is_a_failure() {
     export(&req, Some(&sp));
     png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
     let _held = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("could not be read")),
+        "{got:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_byte_locked_copy_of_a_changed_source_is_a_failure() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let _held = byte_lock(&loc.join("Mod Vanilla").join(CUP));
     let rows = listed_then_run(&req, Some(&sp));
     let got = state(&rows, &format!("Vanilla {CUP}"));
     assert!(

@@ -4505,6 +4505,9 @@ ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-27)
 ## Note SK - What a folder's records and the project's own exports decide (main team, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+- **SK1 The inventory reads to its end, once, every destination the run reads:** each existing one it writes over, whatever the overwrite scope, an unrecorded one it keeps and a current one due a check in place. So such a file that opens and can't be read is not listed as to be written, Kept or Current. Other destinations are only opened, a Vanilla copy that waits for its PBR file among them, which can therefore be listed as the run's to decide although the run will fail on it. Both pass `publish::on_read`. A copy that waits for its PBR file and can't be opened is the run's to decide only while that file's record is current and the copy's own would then still be up to date.
+
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
 - **SK2 Nothing is published into a folder whose `manifest.lock` can't be written** (a folder there, or a file that can't be opened for writing). The inventory, a run before it loads the manifest and the Also copies ask (`Manifest::check_appendable`), which creates nothing. A reader (`load`, `read`: Review, slot paths, the hair JSON, `convert --dry-run`) is not stopped.
 
 ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-27)
