@@ -227,7 +227,7 @@ impl Skeleton {
             let packs = (plan.jobs.iter()).filter(|j| j.pack.is_some() || key_refused(j));
             clash_sets.extend(packs.map(|j| j.set_key.clone()));
         }
-        let pack_keys = pack_keys(&prepared.req, &plan.jobs);
+        let pack_keys = pack_keys(&plan.jobs);
         let mut outs = HashSet::new();
         let shared_output = !prepared.files.iter().all(|f| outs.insert(fold(&f.output)));
         Skeleton {
@@ -252,10 +252,9 @@ impl Skeleton {
     /// for a `[files]` key of a packed output (Note PY7).
     pub(crate) fn writer_clash(&self, scope: &BTreeSet<String>, plan: &Plan) -> bool {
         let root = &self.prepared.req.output_root;
-        let req = &self.prepared.req;
-        let mut keys = pack_keys(req, &plan.jobs).into_keys();
+        let mut keys = pack_keys(&plan.jobs).into_keys();
         if keys.any(|k| (self.pack_keys.get(&k)).is_some_and(|set| !scope.contains(set)))
-            || !key_clashes(req, &plan.jobs, |_| true).is_empty()
+            || !key_clashes(&plan.jobs, |_| true).is_empty()
         {
             return true;
         }

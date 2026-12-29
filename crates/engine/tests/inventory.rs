@@ -2293,7 +2293,7 @@ fn a_packed_file_refused_for_its_key_is_not_made() {
         for f in ["src/rock_roughness.png", "maps/stone_roughness.png"] {
             png(&at(f), 16, 16, [128, 128, 128, 255]);
         }
-        let toml = "[inputs.\"textures/pbr/src/other.png\"]\nas = \"textures/pbr/b/rock.png\"\n";
+        let toml = "[inputs.\"textures/pbr/src/other.png\"]\nas = \"textures/pbr/b/rock.png\"\n[files.\"textures/pbr/src/rock_rmaos\"]\nmips.filter = \"box\"\n";
         std::fs::write(m.join("sdc.toml"), toml).unwrap();
     });
     let mut req = request(&m, &loc.join("out"));

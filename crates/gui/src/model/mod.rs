@@ -3296,19 +3296,24 @@ impl AppModel {
                 // landed here yet may not be: it is dropped, and that full plan lands behind it.
                 let landed = |k: &String| self.sets.iter().any(|s| &s.key == k);
                 let keys: BTreeSet<&String> = view.sets.iter().map(|s| &s.key).collect();
-                // An item that stands for a job of another set too: the partial has the one of its own sets alone.
+                // A partial sees only its own sets. When an output needs a qualified name
+                // or would take another set's name, wait for the full plan (TV1).
                 let new: BTreeSet<String> = view.items.iter().map(|i| i.key.clone()).collect();
                 // Sorted, as the set iterates: each pack is looked up, not scanned for.
                 let sorted: Vec<&String> = new.iter().collect();
                 let shared = self.items.iter().any(|i| {
-                    !i.other_sources.is_empty()
-                        && sorted
-                            .binary_search_by(|k| {
-                                #[cfg(feature = "test-hooks")]
-                                SHARED_VISITS.with(|c| c.set(c.get() + 1));
-                                (**k).cmp(&i.key)
-                            })
-                            .is_ok()
+                    i.packed_settings.is_some()
+                        || (i.kind == ItemKind::Packed
+                            && i.set_key.as_ref().is_some_and(|k| !scope.contains(k))
+                            && new.contains(&i.key))
+                        || !i.other_sources.is_empty()
+                            && sorted
+                                .binary_search_by(|k| {
+                                    #[cfg(feature = "test-hooks")]
+                                    SHARED_VISITS.with(|c| c.set(c.get() + 1));
+                                    (**k).cmp(&i.key)
+                                })
+                                .is_ok()
                 });
                 if scope.iter().all(|k| keys.contains(k))
                     && keys.iter().all(|k| landed(k))
@@ -3518,7 +3523,7 @@ impl AppModel {
         // An entry names its texture as `engine::overrides::path_key_matches` tells: any case (Note BF), and also
         // without the extension. A packed output's is in its virtual name alone.
         let full = match self.packed_job(key) {
-            Some(j) => items::virtual_key(key, j).to_lowercase(),
+            Some(j) => items::virtual_key(self.settings_key(key), j).to_lowercase(),
             None => key.to_lowercase(),
         };
         let stem = crate::project::without_ext(&full);

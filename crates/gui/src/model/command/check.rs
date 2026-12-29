@@ -795,8 +795,7 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
     if !allow.is_empty() {
         // The lists of all tables that match are joined, so any of the texture's own takes it, beside what it has.
         let doc = m.project.as_ref();
-        let table = doc.and_then(|d| d.file_table_key(&i.key));
-        let table = table.unwrap_or_else(|| i.key.clone());
+        let table = m.hand_table(&i.key, "allow");
         let had = doc.and_then(|d| d.exact_value(&table, "allow"));
         let had = had.iter().flat_map(|v| v.as_array().into_iter().flatten());
         let mut all: Vec<String> = had.filter_map(|v| Some(v.as_str()?.to_string())).collect();

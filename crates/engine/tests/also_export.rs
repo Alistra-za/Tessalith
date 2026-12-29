@@ -4279,7 +4279,9 @@ fn a_set_refused_for_its_key_is_not_derived() {
             let read_as = |f: &str, to: &str| {
                 format!("[inputs.\"textures/pbr/src/{f}.png\"]\nas = \"textures/pbr/b/{to}.png\"\n")
             };
-            let toml = read_as("other", base) + &read_as("other_n", &format!("{base}_n"));
+            let toml = read_as("other", base)
+                + &read_as("other_n", &format!("{base}_n"))
+                + "[files.\"textures/pbr/src/rock_rmaos\"]\nmips.filter = \"box\"\n";
             std::fs::write(m.join("sdc.toml"), toml).unwrap();
         });
         let mut req = request(&m, &loc);

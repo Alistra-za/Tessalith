@@ -215,18 +215,19 @@ impl AppModel {
     fn recipe_switch(
         &self,
         p: &ProjectDoc,
+        item: &str,
         base: &str,
         current: RecipeKind,
         new: RecipeKind,
     ) -> Result<Switch, String> {
         let from = format!("{base}_{}", current.suffix());
-        let [rfaos, rmaos] = self.recipe_pair(&from, base);
+        let [rfaos, rmaos] = self.recipe_pair(item, base);
         let (recipe_to, recipe_other) = match new {
             RecipeKind::Rfaos => (rfaos, rmaos),
             _ => (rmaos, rfaos),
         };
         let key = self
-            .item(&from)
+            .item(item)
             .and_then(|i| i.recipe_names.as_ref())
             .map(|n| {
                 if new == RecipeKind::Rfaos {
@@ -239,9 +240,9 @@ impl AppModel {
             .unwrap_or_else(|| format!("{base}_{}", new.suffix()));
         let to = self.packed_tables(&key);
         let other = self.packed_tables(&from);
-        let job = self.packed_job(&from);
+        let job = self.packed_job(item);
         // The fill in force: a table under another extension can hold one that sorts after it and never applied.
-        let applied = job.map(|_| RowTables::Own(self.file_tables(&from)));
+        let applied = job.map(|_| RowTables::Own(self.file_tables(item)));
         let sources = || applied.iter().chain([&other]);
         let (mut fills, mut notes) = (vec![], vec![]);
         let roles: Vec<RawMap> = (channel_roles(new).into_iter().flatten())
@@ -375,7 +376,7 @@ impl AppModel {
         let keys = self.items.iter().filter_map(|i| {
             let job = i.job.as_ref().filter(|j| j.pack.is_some())?;
             let first = *at.get(&key_of(&root, &job.input).to_lowercase())?;
-            let entry = PackedEntry::of(i.key.clone())?;
+            let entry = PackedEntry::of(i.settings_key().to_owned())?;
             // A shared or a joined helper has another name than the output: the set's own files tell.
             (was[first].as_deref() == Some(entry.base())).then_some((entry.lower, is[first]?))
         });
@@ -460,7 +461,10 @@ impl AppModel {
     /// refuse, or write over a recipe that can't be used, which only the user's own pick of it does (Note PV). Nothing for
     /// a choice it makes no switch for: one the maps cannot build keeps the recipe there is.
     pub(super) fn recipe_off(&self, packed_key: &str, choice: PackRecipe) -> Option<String> {
-        let (new, (base, current)) = (kind_of(choice)?, split_packed_key(packed_key)?);
+        let (new, (base, current)) = (
+            kind_of(choice)?,
+            split_packed_key(self.settings_key(packed_key))?,
+        );
         let p = self.project.as_ref()?;
         if self.target != Target::Cs
             || p.read_only()
@@ -468,18 +472,22 @@ impl AppModel {
         {
             return None;
         }
-        self.recipe_switch(p, base, current, new).err().or_else(|| {
-            let mut pair = self.recipe_pair(packed_key, base).into_iter();
-            let place = pair.find_map(|t| t.skipped(p, "packing.recipe"))?;
-            Some(unusable(&place))
-        })
+        self.recipe_switch(p, packed_key, base, current, new)
+            .err()
+            .or_else(|| {
+                let mut pair = self.recipe_pair(packed_key, base).into_iter();
+                let place = pair.find_map(|t| t.skipped(p, "packing.recipe"))?;
+                Some(unusable(&place))
+            })
     }
 
     /// The recipe a packed output was explicitly given: the `_rfaos` key wins, then the `_rmaos` key, then the
     /// output's own resolved `packing.recipe` (a project or preset value). `Auto` when nobody chose.
     pub fn explicit_recipe(&self, packed_key: &str) -> PackRecipe {
-        let (Some(p), Some((base, _))) = (self.project.as_ref(), split_packed_key(packed_key))
-        else {
+        let (Some(p), Some((base, _))) = (
+            self.project.as_ref(),
+            split_packed_key(self.settings_key(packed_key)),
+        ) else {
             return PackRecipe::Auto;
         };
         let [on_rfaos, on_rmaos] = (self.recipe_pair(packed_key, base))
@@ -603,8 +611,10 @@ impl AppModel {
     /// This is what `clear_packing_recipe` can clear, so it decides whether Clear recipe is offered; a recipe from
     /// the project or a preset is out of its reach.
     pub fn recipe_written(&self, packed_key: &str) -> bool {
-        let (Some(p), Some((base, _))) = (self.project.as_ref(), split_packed_key(packed_key))
-        else {
+        let (Some(p), Some((base, _))) = (
+            self.project.as_ref(),
+            split_packed_key(self.settings_key(packed_key)),
+        ) else {
             return false;
         };
         if self.target != Target::Cs {
@@ -619,7 +629,7 @@ impl AppModel {
     /// `_rfaos`), as one undo step; the shader and the maps decide the recipe again. Fills stay where
     /// they are. Does nothing for a non-packed key, off the cs target or on a read-only `sdc.toml`.
     pub fn clear_packing_recipe(&mut self, packed_key: &str) {
-        let Some((base, _)) = split_packed_key(packed_key) else {
+        let Some((base, _)) = split_packed_key(self.settings_key(packed_key)) else {
             return;
         };
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
@@ -654,8 +664,10 @@ impl AppModel {
         packed_key: &str,
         choice: PackRecipe,
     ) -> Option<String> {
-        let (Some(new), Some((base, current))) = (kind_of(choice), split_packed_key(packed_key))
-        else {
+        let (Some(new), Some((base, current))) = (
+            kind_of(choice),
+            split_packed_key(self.settings_key(packed_key)),
+        ) else {
             return None;
         };
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
@@ -673,7 +685,7 @@ impl AppModel {
             recipe_other,
             fills,
             notes,
-        } = match self.recipe_switch(p, base, current, new) {
+        } = match self.recipe_switch(p, packed_key, base, current, new) {
             Ok(s) => s,
             Err(why) => return Some(why),
         };

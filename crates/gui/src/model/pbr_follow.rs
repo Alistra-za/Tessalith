@@ -191,7 +191,12 @@ impl AppModel {
             };
             return Some(why.into());
         }
-        let recipe = follow_to(&packed, inherited, was, skin(new))?;
+        let recipe = follow_to(
+            self.item(&packed)?.settings_key(),
+            inherited,
+            was,
+            skin(new),
+        )?;
         self.recipe_off(&packed, recipe)
     }
 
@@ -251,7 +256,8 @@ impl AppModel {
             return None;
         }
         let (packed, inherited) = self.lead_packed(key, index)?;
-        follow_to(&packed, inherited, was, new).map(|recipe| (packed, recipe))
+        follow_to(self.item(&packed)?.settings_key(), inherited, was, new)
+            .map(|recipe| (packed, recipe))
     }
     /// The RMAOS-slot output of the set whose own Diffuse-slot member `key` is, unless a pre-packed image is among its
     /// sources: that keeps its own layout, and the engine reads no recipe then (CO109).

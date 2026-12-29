@@ -669,7 +669,7 @@ fn a_key_clash_does_not_ask_who_gave_the_names() {
     }
 }
 
-/// Without a set edit a shared key is a clash only where an entry sets both outputs by its exact key. Catches a refusal
+/// With or without a set edit a shared key is a clash only where an entry sets both outputs by its exact key. Catches a refusal
 /// where both get the same defaults, or a value a glob gives them on purpose, and a miss of an entry that sets no value of
 /// the output's own: a recipe under the other name, an accepted code.
 #[test]
@@ -691,11 +691,16 @@ fn a_shared_key_without_an_entry_is_no_clash() {
         (entry("rock_rmaos", "allow = []"), 255, false),
     ];
     for (extra, ao, clash) in cases {
-        let (d, toml) = aliased("b/rock_roughness.png");
-        let r = inline(&d, Target::Cs, &[], &format!("{toml}{extra}"));
-        let (got, refused) = both_ao(&d, r);
-        assert_eq!(got, [Some(ao), (!clash).then_some(ao)], "{extra}");
-        assert_eq!(refused.len(), usize::from(clash), "{extra}");
+        let edit = SetEdit::Create {
+            set: "mine/boulder".into(),
+        };
+        for edits in [&[][..], &[edit]] {
+            let (d, toml) = aliased("b/rock_roughness.png");
+            let r = inline(&d, Target::Cs, edits, &format!("{toml}{extra}"));
+            let (got, refused) = both_ao(&d, r);
+            assert_eq!(got, [Some(ao), (!clash).then_some(ao)], "{extra}");
+            assert_eq!(refused.len(), usize::from(clash), "{extra}");
+        }
     }
     let (d, toml) = aliased("b/rock_roughness.png");
     let mut r = inline(&d, Target::Cs, &[], &toml);
@@ -835,7 +840,7 @@ fn a_refused_output_is_no_size_reference() {
             ("src/other.png", 20),
             (maps[0].as_str(), 90),
         ];
-        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/other.png\"]\n\
+        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/rock_rmaos\"]\nmips.filter = \"box\"\n[files.\"src/other.png\"]\n\
                     resize = \"half\"\nresize_relative_to = \"slot6\"\nresize_floor = 4\n";
         let d = project(&files, toml);
         let small = d.path().join("in").join(&maps[1]);
@@ -897,7 +902,7 @@ fn a_refused_output_is_no_map_of_the_set_it_borrows_from() {
         ("src/stone_x.png", 200),
     ];
     let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/stone_x.png\"]\nhelper.role = \"roughness\"\n\
-                [files.\"src/stone_rmaos\"]\npacking.enabled = false\n";
+                [files.\"src/rock_rmaos\"]\nmips.filter = \"box\"\n[files.\"src/stone_rmaos\"]\npacking.enabled = false\n";
     let d = project(&files, toml);
     let edits = [
         moved("src/stone_x.png", "src/stone"),
@@ -955,7 +960,7 @@ fn a_key_clash_is_seen_under_any_letters_and_paths() {
             ("maps/stone_roughness.png", 200),
         ];
         let toml = format!(
-            "[inputs.\"src/other.png\"]\nas = \"b/{}.png\"\n",
+            "[inputs.\"src/other.png\"]\nas = \"b/{}.png\"\n[files.\"src/{base}_rmaos\"]\nmips.filter = \"box\"\n",
             base.to_lowercase()
         );
         let d = project(&files, &toml);
@@ -986,8 +991,7 @@ fn a_fast_replan_sees_a_new_key_clash() {
     let create = SetEdit::Create {
         set: "mine/boulder".into(),
     };
-    let alias = "[inputs.\"src/stone_metallic.png\"]\nas = \"b/rock_metallic.png\"\n\
-                 [files.\"src/rock_m\"]\nmips.filter = \"box\"\n";
+    let alias = "[inputs.\"src/stone_metallic.png\"]\nas = \"b/rock_metallic.png\"\n";
     for (stone, edits, alias) in [
         (maps, vec![moved(maps, "b/rock")], ""),
         (src, vec![shared(src, "b/rock")], ""),
@@ -1001,7 +1005,7 @@ fn a_fast_replan_sees_a_new_key_clash() {
             (stone, 200),
         ];
         let d = project(&files, "");
-        let toml = format!("{alias}[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{stone}\"]\nsubtype = \"diffuse\"\n");
+        let toml = format!("{alias}[files.\"src/rock_m\"]\nmips.filter = \"box\"\n[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{stone}\"]\nsubtype = \"diffuse\"\n");
         let rep = Reporter::new(std::sync::Arc::new(NullSink), "names");
         let (session, cancel) = (Session::new().unwrap(), CancelToken::default());
         let r = inline(&d, Target::Vanilla, &edits, &toml);

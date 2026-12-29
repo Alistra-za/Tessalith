@@ -57,7 +57,9 @@ pub use engine::policy::allow_lifts as ack_clears;
 
 #[derive(Debug, Clone)]
 pub struct TextureItem {
-    /// The `[files]` key: project-relative, packed outputs without extension.
+    /// The original settings key when the packed output needs a qualified identity.
+    pub(super) packed_settings: Option<Box<str>>,
+    /// The short name for a unique item, otherwise the qualified output (TV1).
     pub key: String,
     /// The output key (`""` when the item has no output).
     pub job_key: String,
@@ -83,8 +85,7 @@ pub struct TextureItem {
     /// `analysis`; `None` wherever `analysis` is, and for a derived job.
     pub source: Option<engine::image::SourceInfo>,
     pub changed_on_disk: bool,
-    /// The files, with the stamps the plan took, of the jobs whose items have this one's key and so aren't listed: two
-    /// packed outputs can share one.
+    /// Sources and stamps of other jobs represented by this item.
     pub other_sources: Vec<(PathBuf, Option<SourceStamp>)>,
     /// The file's stamp when it was listed. Only DDS inputs carry one: the engine plans no job for them, so
     /// nothing else records what they looked like; an item with a job is checked against the job's stamps.
@@ -99,12 +100,16 @@ pub struct TextureItem {
 }
 
 impl TextureItem {
+    pub(crate) fn settings_key(&self) -> &str {
+        self.packed_settings.as_deref().unwrap_or(&self.key)
+    }
+
     pub(super) fn recipe_base(&self) -> Option<&str> {
         self.recipe_names
             .as_ref()
             .map(|n| n.entry_base.as_str())
-            .or_else(|| self.key.strip_suffix("_rmaos"))
-            .or_else(|| self.key.strip_suffix("_rfaos"))
+            .or_else(|| self.settings_key().strip_suffix("_rmaos"))
+            .or_else(|| self.settings_key().strip_suffix("_rfaos"))
     }
 
     /// An item with no job, set, thumbnail, analysis, stamp or helper report, and nothing decided or warned.
@@ -117,6 +122,7 @@ impl TextureItem {
     ) -> TextureItem {
         TextureItem {
             key,
+            packed_settings: None,
             job_key: String::new(),
             game_path: None,
             input,
@@ -578,6 +584,27 @@ impl PlanView {
                 )
             });
         }
+        // Output names can change between plans. Keep the short identity for ordinary projects
+        // so a path edit preserves selection, history references and preview caches (TV1).
+        let mut packed = std::collections::HashMap::new();
+        let mut qualify = vec![];
+        for (n, i) in items
+            .iter()
+            .enumerate()
+            .filter(|(_, i)| i.kind == ItemKind::Packed)
+        {
+            let first = packed.entry(i.key.as_str()).or_insert(n);
+            if items[*first].job_key != i.job_key {
+                qualify.extend([*first, n]);
+            }
+        }
+        for n in qualify {
+            let i = &mut items[n];
+            if i.packed_settings.is_none() {
+                let id = format!("packed: {}", i.job_key);
+                i.packed_settings = Some(std::mem::replace(&mut i.key, id).into_boxed_str());
+            }
+        }
         // De-duplicate by key (a raw source can feed two recipes): keep the first. A failure item is also keyed by its
         // set: a failed recipe whose first source is another set's helper must not be dropped for the helper (Note NW5). The
         // same for a refused one, whose job has its first source as input: by its output too, since two of a set can have one
@@ -730,6 +757,10 @@ impl PlanView {
 }
 
 impl super::AppModel {
+    pub(super) fn settings_key<'a>(&'a self, key: &'a str) -> &'a str {
+        self.item(key).map_or(key, TextureItem::settings_key)
+    }
+
     /// The texture's message list (the settings panel's): its warnings and its check results.
     pub fn item_messages(&self, key: &str) -> Vec<Warning> {
         let mut ws = self

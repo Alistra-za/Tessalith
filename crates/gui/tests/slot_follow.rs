@@ -2326,7 +2326,7 @@ fn a_refused_recipe_takes_the_question_from_its_own_set_alone() {
     use crate::slot_links::{B, E};
     const PATH: &str = r"textures\kit\helm_f.dds";
     let d = tempfile::tempdir().unwrap();
-    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"textures/s/cape_rmaos\"]\nmips.filter = \"box\"\n";
     std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
     let sets = [
         ("textures/s/cape", &["", "_n", "_roughness"][..], ""),
@@ -2357,7 +2357,7 @@ fn a_refused_recipe_in_a_set_filled_with_add_asks_nothing() {
     use crate::slot_links::B;
     const PATH: &str = r"textures\kit\helm_f.dds";
     let d = tempfile::tempdir().unwrap();
-    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"textures/s/cape_rmaos\"]\nmips.filter = \"box\"\n";
     std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
     let sets = [
         ("textures/s/cape", &["", "_n", "_roughness"][..], ""),
@@ -2857,7 +2857,7 @@ fn a_borrow_of_a_borrow_of_a_refused_file_gets_no_entry_either() {
     use crate::slot_links::{B, E};
     const F: &str = "textures/s/far";
     let d = tempfile::tempdir().unwrap();
-    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"textures/s/cape_rmaos\"]\nmips.filter = \"box\"\n";
     std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
     let borrow = |from: &str| format!("[sets.borrow]\nslot6 = \"{from}\"");
     let (from_b, from_e) = (borrow(B), borrow(E));
@@ -2887,7 +2887,7 @@ fn a_refused_recipe_outside_the_run_stops_the_command_only_without_its_file() {
     use sdc_gui::model::command::inventory::inspect;
     const F: &str = "textures/s/far";
     let d = tempfile::tempdir().unwrap();
-    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"textures/s/cape_rmaos\"]\nmips.filter = \"box\"\n";
     std::fs::write(d.path().join("sdc.toml"), toml).unwrap();
     let borrow = |from: &str| format!("[sets.borrow]\nslot6 = \"{from}\"");
     let (from_b, from_e) = (borrow(B), borrow(E));

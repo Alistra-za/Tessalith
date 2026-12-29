@@ -292,8 +292,7 @@ pub(super) fn input_matches(m: &AppModel) -> HashMap<String, InputMatch> {
         let cube = item.job.as_ref().and_then(|j| j.cube.as_ref());
         faces.extend((cube.filter(|c| c.sources.len() == 6)).map(|c| &c.sources));
     }
-    // Packed outputs from the producers, not the items: two with one first source share an item key, and only one is an
-    // item.
+    // Producers carry the virtual name with its source extension, including aliases.
     for p in m.producers.values().flatten() {
         if let Some(name) = &p.virtual_key {
             add(name, InputMatch::Packed, InputMatch::Packed);

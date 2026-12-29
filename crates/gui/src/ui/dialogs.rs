@@ -314,7 +314,8 @@ fn copy_settings(
         .filter_map(|(field, on)| {
             // Note PU: the key of a source that is gone can read as another texture's.
             source?;
-            let value = crate::model::bulk::copy_value(project?, job, from, field)?;
+            let value =
+                crate::model::bulk::copy_value(project?, job, source?.settings_key(), field)?;
             let value = match value {
                 serde_json::Value::String(s) => s,
                 v => v.to_string(),
