@@ -1758,6 +1758,160 @@ fn a_read_only_lock_does_not_fail_a_copy_already_skipped() {
     ));
 }
 
+#[cfg(windows)]
+fn three_copies(m: &Path) {
+    for name in ["a", "b", "c"] {
+        gradient(&m.join(format!("textures/{name}.png")));
+    }
+}
+
+#[cfg(windows)]
+fn refuse_copy_records(van: &Path) {
+    let lock = van.join("_sdc/manifest.lock");
+    let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(lock, permissions).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_refused_copy_lock_leaves_current_and_skipped_copies_alone_in_either_order() {
+    use engine::unmade::Why;
+    for mode in [OnExisting::IfChanged, OnExisting::Skip] {
+        for (due, stays) in [("a", "c"), ("c", "a")] {
+            let (_d, m, loc) = project(three_copies);
+            let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+            let mut req = request(&m, &loc);
+            export(&req, Some(&sp));
+            req.on_existing = mode;
+            let van = loc.join("Mod Vanilla");
+            let key = |name: &str| format!("textures/{name}.dds");
+            // The middle copy waits for its PBR file and enters the list before both plain copies.
+            std::fs::remove_file(loc.join("Mod PBR").join(key("b"))).unwrap();
+            for name in [due, "b"] {
+                std::fs::remove_file(van.join(key(name))).unwrap();
+            }
+            refuse_copy_records(&van);
+            let rows = look(&req, Some(&sp)).unwrap();
+            assert_eq!(state(&rows, "Pbr textures/b.dds"), NEW);
+            let (sum, events) = also(req, &sp);
+            let sum = sum.unwrap();
+            let failed = |e: &&EngineEvent| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::AlsoPhaseFailed);
+            assert_eq!(events.iter().filter(failed).count(), 1);
+            let listed = |name| state(&rows, &format!("Vanilla {}", key(name)));
+            let skipped = mode == OnExisting::Skip;
+            let expected = says(&listed(stays));
+            assert_eq!(expected, if skipped { "kept" } else { "current" });
+            let kept = format!("Mod Vanilla/{}", key(stays));
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.job.as_ref() == Some(&kept) && did(&e.kind) == Some(expected)),
+                "{mode:?} {stays}: {:?}",
+                sum.unmade
+            );
+            for name in [due, "b"] {
+                assert!(matches!(listed(name), Failed(why) if why.contains("manifest.lock")));
+                let output = van.join(key(name));
+                assert!(!output.exists());
+                assert!(
+                    sum.unmade
+                        .iter()
+                        .any(|u| u.why == Why::NotRun && u.output.as_ref() == Some(&output)),
+                    "{:?}",
+                    sum.unmade
+                );
+            }
+            assert_eq!(
+                sum.unmade.len(),
+                2 + usize::from(skipped),
+                "{:?}",
+                sum.unmade
+            );
+            if skipped {
+                assert!(sum
+                    .unmade
+                    .iter()
+                    .any(|u| u.why == Why::LeftOut && u.output == Some(van.join(key(stays)))));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_cancel_after_a_refused_copy_lock_still_stops_the_remaining_copies() {
+    struct CancelAtB(CancelToken);
+    impl EventSink for CancelAtB {
+        fn emit(&self, e: &EngineEvent) {
+            if e.job.as_deref() == Some("Mod Vanilla/textures/b.dds")
+                && did(&e.kind) == Some("current")
+            {
+                self.0.cancel();
+            }
+        }
+    }
+    let (_d, m, loc) = project(three_copies);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let van = loc.join("Mod Vanilla");
+    std::fs::remove_file(van.join("textures/a.dds")).unwrap();
+    refuse_copy_records(&van);
+    let cancel = CancelToken::default();
+    let sum = also_with(req, &sp, Arc::new(CancelAtB(cancel.clone())), &cancel).unwrap();
+    assert!(cancel.is_cancelled());
+    assert!(
+        matches!(sum.error, Some((Phase::Vanilla, ref why, _)) if why.contains("manifest.lock"))
+    );
+    assert_eq!(sum.unmade.len(), 2, "{:?}", sum.unmade);
+    assert!(sum
+        .unmade
+        .iter()
+        .any(|u| u.is_cancelled() && u.output == Some(van.join("textures/c.dds"))));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_refused_copy_lock_fails_a_waiting_copy_at_a_dangling_link_even_under_skip() {
+    let (d, m, loc) = project(|m| gradient(&m.join("textures/cup.png")));
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let van = loc.join("Mod Vanilla");
+    let key = "textures/cup.dds";
+    let link = van.join(key);
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_file(loc.join("Mod PBR").join(key)).unwrap();
+    let target = d.path().join("absent");
+    // A junction gives the same dangling entry on Windows without file symlink privileges.
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    assert_eq!(
+        std::fs::metadata(&link).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    refuse_copy_records(&van);
+    req.on_existing = OnExisting::Skip;
+    let rows = look(&req, Some(&sp)).unwrap();
+    let sum = also(req, &sp).0.unwrap();
+    assert!(
+        matches!(sum.error, Some((Phase::Vanilla, ref why, _)) if why.contains("manifest.lock")),
+        "{sum:?}"
+    );
+    assert!(link.is_symlink() && !target.exists());
+    let got = state(&rows, &format!("Vanilla {key}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+}
+
 /// A read-only lock file keeps every record from being written too, in a Vanilla folder before its first copy.
 #[cfg(windows)]
 #[test]

@@ -4653,3 +4653,7 @@ ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 
 ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 - **TE3 A type pick takes the share to the new slot number (amends JN6).** An explicit pick moves a share in the same Undo step only when the borrower can use the destination (slots 9 and 10 require a skin or shared set), has no file, share line or record fill there and locks neither slot. The lender must lend its own file, leave no other file in the old slot and have just that file in the new slot without borrowing there. Count all files taking the type in a bulk pick together. Nothing follows a reset or a pick while a plan is pending or failed.
+
+ARCHIVED (wording before the edit, superseded in part by Note TO, 2026-12-28)
+- **TO2 Record preflight.** A queued encode or check in place needs the lock before dispatch. Vanilla copies check independently before the first publication attempt, including an equal-byte refresh. A phase with only skips or current files needs no append. Optional compaction checks the lock separately before it can create anything. A refusal leaves already reported skips out of the pending work.
+- **TO6 Also walk.** A folded output key only selects candidates. A different spelling needs a same-file check before the walk can omit it, including extra JSON files.

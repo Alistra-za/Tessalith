@@ -26,7 +26,7 @@ use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
 use crate::publish::{
-    observe, publish, NotWritten, NotWrittenReason, Observation, Outcome, Written,
+    entry_identity, observe, publish, NotWritten, NotWrittenReason, Observation, Outcome, Written,
 };
 use crate::session::AnalysisCache;
 use crate::sets::OutputKey;
@@ -910,6 +910,15 @@ fn folder_name(folder: &Path) -> String {
         .into_owned()
 }
 
+fn matches_written(paths: &[PathBuf], file: &Path) -> bool {
+    paths.iter().any(|p| p == file)
+        || entry_identity(file).is_ok_and(|id| {
+            paths
+                .iter()
+                .any(|p| entry_identity(p).is_ok_and(|written| written == id))
+        })
+}
+
 /// Final review I3: in each folder that ran, every file this run did not write or find up to date (`keys`) is kept
 /// and gets a `NOT_WRITTEN` note. Files the walk could not see get one note for the folder. A walk
 /// `cancel` cut short adds no note, not even for the folders before the cut (Note PX).
@@ -923,16 +932,27 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[WrittenFiles; 3], cancel: &
         if cancel.is_cancelled() {
             return;
         }
-        let mut left: Vec<_> = files
-            .into_iter()
-            .filter(|f| {
-                !keys[i].get(&output_key(&folder, f)).is_some_and(|paths| {
-                    paths
-                        .iter()
-                        .any(|p| p == f || crate::publish::same_file(p, f).unwrap_or(false))
-                })
-            })
-            .collect();
+        // A single match can differ in every folder's casing. Only a second entry makes its identity matter.
+        let mut first = HashMap::new();
+        let mut left = Vec::new();
+        for file in files {
+            let Some((key, paths)) = keys[i].get_key_value(&output_key(&folder, &file)) else {
+                left.push(file);
+                continue;
+            };
+            match first.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(Some(file));
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    for f in slot.get_mut().take().into_iter().chain([file]) {
+                        if !matches_written(paths, &f) {
+                            left.push(f);
+                        }
+                    }
+                }
+            }
+        }
         left.sort();
         for f in left {
             let rel = slash(f.strip_prefix(&folder).unwrap_or(&f));
@@ -1123,27 +1143,32 @@ fn copy_state(
 /// metadata call at the stamp lookup and, after the skip and up-to-date checks, one hash before the twin is read.
 /// `publish` replaces it only when it was present then and the copy's own record, or the scope, makes it ours: a file
 /// kept is listed in `sum.not_written` (and counted in `sum.skipped`), and the caller carries the list into the
-/// phase's run. Each copy ends with one terminal event; counts go into `sum`. The record is the twin's (cs profile,
-/// hash and preset included; Note CN33, review L1), with the hash and stamp of the file published. `existing` is the
-/// reading of the records the copies were chosen by: a newer one could vouch for a file chosen without it (Note PB3).
+/// phase's run. Copies due under a refused lock return to `plan` as not started. Each completed copy has one terminal
+/// event and counts in `sum`. The record is the twin's (cs profile, hash and preset included; Note CN33, review L1),
+/// with the hash and stamp of the file published. `existing` holds the records the copies were chosen by. A newer one
+/// could vouch for a file chosen without it (Note PB3).
 /// `encoders` is today's names. A copy whose record alone is out of date (Note PC5) takes the same path: its bytes are
 /// proved equal and adopted, its record is written again, and it counts as up to date (Note NS20).
 fn do_copies(
-    copies: &[Copy],
+    copies: Vec<Copy>,
     existing: &BTreeMap<String, ManifestEntry>,
     encoders: &EncoderVersions,
-    plan: &Plan,
+    plan: &mut Plan,
     rep: &Reporter,
     cancel: &CancelToken,
     sum: &mut BatchSummary,
 ) -> Result<u32, EngineError> {
     let req = &plan.request;
     let root = &req.output_root;
+    if let Err(e) = req.guard_folders(copies.iter().map(|c| c.job.output.as_path())) {
+        plan.jobs.extend(copies.into_iter().map(|c| c.job));
+        return Err(e);
+    }
     crate::publish::before_copies(root);
     plan.sources.look_again();
     let manifest = Manifest::at(root);
     let mut copied = 0;
-    let mut checked = false;
+    let mut appendable = None;
     for c in copies {
         let job = &c.job;
         let key = output_key(root, &job.output);
@@ -1159,7 +1184,7 @@ fn do_copies(
             continue;
         }
         let mine = planned_record(existing, req, &job.output);
-        let (presence, dest_stamp, look) = look_at_copy(c, mine, req, encoders);
+        let (presence, dest_stamp, look) = look_at_copy(&c, mine, req, encoders);
         let skipped = |sum: &mut BatchSummary, kind: SkipKind, code, reason: String| {
             emit(EventKind::FileSkipped {
                 kind,
@@ -1192,12 +1217,13 @@ fn do_copies(
             }
             CopyLook::Write { refresh } => refresh,
         };
-        // The Vanilla encode run starts after the copies. Even a refresh appends under this lock.
-        if !checked {
-            manifest.check_appendable().map_err(|e| {
-                EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
-            })?;
-            checked = true;
+        // Even a refresh appends. After a refusal only due copies belong in the stopped plan.
+        if appendable
+            .get_or_insert_with(|| manifest.check_appendable())
+            .is_err()
+        {
+            plan.jobs.push(c.job);
+            continue;
         }
         let fail = |sum: &mut BatchSummary, stage: Stage, error: String| {
             sum.unmade
@@ -1221,7 +1247,7 @@ fn do_copies(
             || observe(&job.output),
         );
         crate::publish::before_copy_read(&job.output);
-        let (bytes, rec) = match read_twin(c) {
+        let (bytes, rec) = match read_twin(&c) {
             Ok(twin) => twin,
             Err((stage, error)) => {
                 fail(sum, stage, error);
@@ -1325,6 +1351,14 @@ fn do_copies(
             copied_from: None,
         });
         copied += 1;
+    }
+    if let Some(Err(e)) = appendable {
+        plan.cancelled.append(&mut sum.cancelled);
+        plan.cancelled_to.append(&mut sum.cancelled_to);
+        return Err(EngineError::Fatal(format!(
+            "manifest {}: {e}",
+            manifest.path().display()
+        )));
     }
     Ok(copied)
 }
@@ -1913,26 +1947,17 @@ fn run_phases(
     }
     // The copies' events must come before the phase's `batch_done`.
     let mut vsum = BatchSummary::default();
-    let copied = vreq
-        .guard_folders(copies.iter().map(|c| c.job.output.as_path()))
-        .and_then(|()| {
-            do_copies(
-                &copies,
-                &van_records,
-                &encoders,
-                &vplan,
-                &vrep,
-                cancel,
-                &mut vsum,
-            )
-        });
-    s.copied = match copied {
+    s.copied = match do_copies(
+        copies,
+        &van_records,
+        &encoders,
+        &mut vplan,
+        &vrep,
+        cancel,
+        &mut vsum,
+    ) {
         Ok(n) => n,
         Err(e) => {
-            let skipped = (vsum.up_to_date + vsum.skipped_intentional) as usize;
-            vplan
-                .jobs
-                .extend(copies.into_iter().skip(skipped).map(|c| c.job));
             failed(&mut s, Phase::Vanilla, e, &[]);
             s.unmade = vplan.not_run();
             s.unmade.extend(vsum.unmade);
@@ -2213,6 +2238,23 @@ mod tests {
         };
         super::note_unwritten_files(&mut s, &Default::default(), &CancelToken::default());
         s.notes
+    }
+
+    #[test]
+    fn a_folded_link_is_distinct_from_its_target() {
+        let d = tempfile::tempdir().unwrap();
+        let written = d.path().join("İ.dds");
+        let link = d.path().join("i\u{307}.dds");
+        // A junction exercises the same comparison without file symlink privileges.
+        if let Err(e) = std::os::windows::fs::symlink_file(&written, &link) {
+            assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+            std::fs::create_dir(&written).unwrap();
+            junction(&link, &written).unwrap();
+        } else {
+            std::fs::write(&written, b"ours").unwrap();
+        }
+        assert!(crate::publish::same_file(&written, &link).unwrap());
+        assert!(!super::matches_written(&[written], &link));
     }
 
     /// Note NW4: an entry that is gone when it is looked at (here a name Windows enumerates but cannot find again: it

@@ -350,7 +350,7 @@ impl Listing {
             }
             state => state,
         };
-        let skipped = req.on_existing == OnExisting::Skip && matches!(state, OutputState::Kept(_));
+        let skipped = matches!(&state, OutputState::Kept(why) if why == SKIPPED_EXISTING);
         if !skipped && !can_stand {
             self.copy_record();
         }

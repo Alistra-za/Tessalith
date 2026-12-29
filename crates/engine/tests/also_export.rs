@@ -3061,6 +3061,35 @@ fn extra_files_in_the_vanilla_folder_are_not_noted() {
 }
 
 #[test]
+fn a_single_folded_match_needs_no_open_of_the_planned_spelling() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let van = loc.join("Mod Vanilla");
+    std::fs::create_dir_all(van.join("Textures")).unwrap();
+    let run = start_also(
+        &Engine::new().unwrap(),
+        &engine::session::AnalysisCache::default(),
+        request(&m, &loc),
+        &sp,
+        Arc::new(VecSink::default()),
+        &CancelToken::default(),
+    )
+    .unwrap();
+    // A spelling that cannot be opened even on NTFS distinguishes a folded match from an identity check.
+    let extra = van.join("textures/İ.json");
+    let disk = van.join("Textures/i\u{307}.json");
+    std::fs::write(&extra, b"{}").unwrap();
+    std::fs::rename(&extra, &disk).unwrap();
+    assert!(!extra.exists());
+    let s = finish_also(run, &[extra], &CancelToken::default());
+    assert!(
+        !s.notes.iter().any(|n| n.contains(NOT_WRITTEN)),
+        "{:?}",
+        s.notes
+    );
+}
+
+#[test]
 fn a_foreign_file_with_the_same_folded_name_is_kept_and_noted() {
     let (_d, m, loc) = project(cup);
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
