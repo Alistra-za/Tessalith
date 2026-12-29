@@ -4,9 +4,6 @@ use super::{cube_dir, sample, Cube};
 use crate::image::Rgba32F;
 use std::f32::consts::{PI, TAU};
 
-/// Unit direction of texel `(x, y)` of a face of `n` texels: the function a chain is driven by.
-pub type DirFn<'a> = &'a (dyn Fn(usize, u32, u32, u32) -> [f32; 3] + Sync);
-
 /// 2x2 box mips of one `size`² face down to 1x1, mip 0 included (render3d's `hdri::mip_chain`). Panics unless
 /// `size` is a power of two and `face` holds `size`² texels. Note NU4.
 pub fn box_face_chain(face: &[[f32; 4]], size: u32) -> Vec<Vec<[f32; 4]>> {
@@ -66,11 +63,6 @@ pub fn box_chain(base: &Cube) -> Vec<Cube> {
 /// texel centres. A box chain alone kept bright lights sharp at the rough mips: oily streaks on rough skin (owner
 /// 2026-11-02). Panics unless `base.size` is a power of two. Note NU4.
 pub fn specular_chain(base: &Cube) -> Vec<Cube> {
-    specular_chain_with(base, &cube_dir)
-}
-
-/// [`specular_chain`] with its own texel direction.
-pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
     let src = box_chain(base);
     // Solid angle of one mip-0 texel.
     let wt = 4.0 * PI / (6 * base.size * base.size) as f32;
@@ -80,7 +72,7 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
         let r = l as f32 / last as f32;
         out.push(sample::build(base.size >> l, |f, x, y| {
             let n = base.size >> l;
-            prefilter(&src, dir(f, x, y, n), r, wt)
+            prefilter(&src, cube_dir(f, x, y, n), r, wt)
         }));
     }
     out
@@ -91,11 +83,6 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
 /// lobe as colour (an `rgba8` cube may carry data in it). Roughness 0 (or NaN) returns the base. The source mips sum
 /// f32 taps, so values must stay far below `f32::MAX` (the engine clamps every cube channel to ±2^123 first, Note NU6). Note NU4.
 pub fn prefilter_cube(base: Cube, roughness: f32) -> Cube {
-    prefilter_cube_with(base, roughness, 1.0)
-}
-
-/// [`prefilter_cube`] with the source-mip bias (CS adds 1 to the mip its PDF picks).
-pub(crate) fn prefilter_cube_with(base: Cube, roughness: f32, lod_bias: f64) -> Cube {
     if roughness.is_nan() || roughness <= 0.0 {
         return base;
     }
@@ -107,7 +94,7 @@ pub(crate) fn prefilter_cube_with(base: Cube, roughness: f32, lod_bias: f64) -> 
     // by up to about 1e-4 texel, which an exposed neighbour turns into a visible error at a blur far narrower than a
     // texel.
     let snap = 1e-3 * std::f64::consts::FRAC_PI_2 / size as f64 / 3.0;
-    let taps = lobe_taps(roughness as f64, wt, lod_bias, snap);
+    let taps = lobe_taps(roughness as f64, wt, snap);
     sample::build(size, |f, x, y| {
         lobe(
             &src,
@@ -134,7 +121,9 @@ struct Tap {
 /// to -1 below `a2` of about 6e-8 in f32), the reflected direction is built from the angle-doubling terms rather
 /// than `2 (n.h) h - n`, and the PDF's LOD uses `(d / alpha)^2` so `alpha^4` never underflows. The mip clamps to 0
 /// smoothly as the roughness falls, so the limit is the source texel itself.
-fn lobe_taps(r: f64, wt: f64, lod_bias: f64, snap: f64) -> Vec<Tap> {
+fn lobe_taps(r: f64, wt: f64, snap: f64) -> Vec<Tap> {
+    // CS adds one level to the source mip selected by the PDF.
+    const LOD_BIAS: f64 = 1.0;
     const SAMPLES: u32 = 16;
     let alpha = r * r;
     let a2 = alpha * alpha;
@@ -156,7 +145,7 @@ fn lobe_taps(r: f64, wt: f64, lod_bias: f64, snap: f64) -> Vec<Tap> {
         // pdf = a2 / (pi d^2) / 4 with d = sin^2 + a2 cos^2; ws = 1 / (SAMPLES pdf) = 4 pi (d / alpha)^2 / SAMPLES.
         let d = sin2 + a2 * cos2;
         let ws = 4.0 * std::f64::consts::PI * (d / alpha).powi(2) / f64::from(SAMPLES);
-        let raw = 0.5 * (ws / wt).log2() + lod_bias;
+        let raw = 0.5 * (ws / wt).log2() + LOD_BIAS;
         // Weight of the true tap against the texel centre: 0 within half the snap radius, rising linearly to 1 at
         // it, so the result is continuous in the blur (a hard snap jumped a full 8-bit step beside an exposed texel).
         let w = if raw <= 0.0 {
