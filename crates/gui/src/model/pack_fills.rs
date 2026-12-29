@@ -195,7 +195,7 @@ pub struct PendingRecipe {
     pub(super) key: String,
     diffuse: String,
     set: String,
-    own: Vec<String>,
+    match_name: String,
     direct: bool,
 }
 
@@ -216,9 +216,12 @@ pub(super) struct Switch {
 }
 
 impl AppModel {
-    fn recipe_pair(&self, key: &str, base: &str) -> [RowTables<'static>; 2] {
-        let base = self.item(key).and_then(|i| i.recipe_base()).unwrap_or(base);
-        ["rfaos", "rmaos"].map(|s| self.packed_tables(&format!("{base}_{s}")))
+    fn recipe_pair(&self, key: Option<&str>, base: &str) -> [RowTables<'static>; 2] {
+        let base = key
+            .and_then(|k| self.item(k))
+            .and_then(|i| i.recipe_base())
+            .unwrap_or(base);
+        ["rfaos", "rmaos"].map(|s| self.packed_tables(key, &format!("{base}_{s}")))
     }
 
     /// The switch of the set `base` from the recipe `current` to `new`, or why it cannot be made: its choice, or a fill it
@@ -234,7 +237,7 @@ impl AppModel {
         before: Option<&PendingRecipe>,
     ) -> Result<Switch, String> {
         let from = format!("{base}_{}", current.suffix());
-        let [rfaos, rmaos] = self.recipe_pair(item, base);
+        let [rfaos, rmaos] = self.recipe_pair(Some(item), base);
         let (recipe_to, recipe_other) = match new {
             RecipeKind::Rfaos => (rfaos, rmaos),
             _ => (rmaos, rfaos),
@@ -251,14 +254,23 @@ impl AppModel {
             })
             .cloned()
             .unwrap_or_else(|| format!("{base}_{}", new.suffix()));
-        let to = self.packed_tables(&key);
-        let other = self.packed_tables(&from);
+        let to = self.packed_tables(Some(item), &key);
+        let other = self.packed_tables(Some(item), &from);
+        if to.unnamed() || recipe_to.unnamed() || self.reserved_pack(&from.to_lowercase()) {
+            return Err(NAME_TAKEN.into());
+        }
         let job = self.packed_job(item);
         // The fill in force: a table under another extension can hold one that sorts after it and never applied.
         let applied = job.map(|_| {
             let mut tables = self.file_tables(item);
             if let Some(before) = before {
-                tables.own.clone_from(&before.own);
+                // New tables can appear during the wait. Only the old output's extension was active.
+                tables.own = other
+                    .own(p)
+                    .iter()
+                    .filter(|k| engine::overrides::path_key_matches(k, &before.match_name))
+                    .cloned()
+                    .collect();
             }
             RowTables::Own(tables)
         });
@@ -336,9 +348,6 @@ impl AppModel {
                 .then(|| recipe_other.shared_sets(p, "packing.recipe"))
                 .flatten()
         };
-        if to.unnamed() || recipe_to.unnamed() {
-            return Err(NAME_TAKEN.into());
-        }
         let off = recipe_to.why(p, "packing.recipe").or_else(wins);
         match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.why(p, f))) {
             Some(why) => Err(why.to_string()),
@@ -503,7 +512,7 @@ impl AppModel {
         self.recipe_switch(p, packed_key, base, current, new, None)
             .err()
             .or_else(|| {
-                let mut pair = self.recipe_pair(packed_key, base).into_iter();
+                let mut pair = self.recipe_pair(Some(packed_key), base).into_iter();
                 let place = pair.find_map(|t| t.skipped(p, "packing.recipe"))?;
                 Some(unusable(&place))
             })
@@ -516,7 +525,9 @@ impl AppModel {
         else {
             return PackRecipe::Auto;
         };
-        let [on_rfaos, on_rmaos] = (self.recipe_pair(packed_key, base))
+        // A read by the old spelling after a switch may have no item left under that key.
+        let owner = self.item(packed_key).map(|i| i.key.as_str());
+        let [on_rfaos, on_rmaos] = (self.recipe_pair(owner, base))
             .map(|t| written_recipe(t.own_value(p, "packing.recipe")));
         if on_rfaos != PackRecipe::Auto {
             return on_rfaos;
@@ -651,7 +662,7 @@ impl AppModel {
             return false;
         }
         let written = |value| written_recipe(value) != PackRecipe::Auto;
-        let mut pair = self.recipe_pair(packed_key, base).into_iter();
+        let mut pair = self.recipe_pair(Some(packed_key), base).into_iter();
         pair.any(|t| t.any_own(p, "packing.recipe", written))
     }
 
@@ -665,7 +676,7 @@ impl AppModel {
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return;
         }
-        let pair = self.recipe_pair(packed_key, base);
+        let pair = self.recipe_pair(Some(packed_key), base);
         let mark = self.recipe_mark(packed_key);
         self.edit_docs("Packing recipe", None, true, move |p, s| {
             if let Some(mark) = mark {
@@ -756,7 +767,7 @@ impl AppModel {
             key: i.key.clone(),
             diffuse: diffuse.to_owned(),
             set: set.clone(),
-            own: self.file_tables(packed).own,
+            match_name: super::file_tables::match_name(&i.key, i.job.as_ref()).into_owned(),
             direct: i
                 .job
                 .as_ref()
@@ -768,13 +779,22 @@ impl AppModel {
             .push((super::history::Follow::Recipe(Box::new(pending)), merge));
     }
 
-    pub(super) fn landed_recipe(&self, pending: &PendingRecipe) -> Option<Switch> {
+    pub(super) fn landed_recipe(&mut self, pending: &PendingRecipe) -> Option<Switch> {
+        if self.own_subtype(&pending.diffuse).as_ref()?.as_str()? != "skin_albedo"
+            || self.item(&pending.diffuse)?.set_key.as_ref()? != &pending.set
+        {
+            return None;
+        }
+        if self.disputed_rfaos(&pending.set) || self.reserved_pack(&pending.key.to_lowercase()) {
+            self.messages
+                .notify(super::messages::Severity::Info, NAME_TAKEN);
+            return None;
+        }
         let (item, _) = self.lead_packed(&pending.diffuse, &|| self.view_index())?;
         let landed = self.item(&item)?;
         let (base, current) = split_packed_key(&pending.key)?;
         let p = self.project.as_ref()?;
-        if self.own_subtype(&pending.diffuse).as_ref()?.as_str()? != "skin_albedo"
-            || landed.set_key.as_ref()? != &pending.set
+        if landed.set_key.as_ref()? != &pending.set
             || landed.job.as_ref()?.pack.as_ref()?.kind != RecipeKind::Rfaos
             || self.recipe_written(&item)
             || !self
@@ -785,7 +805,7 @@ impl AppModel {
             || p.read_only()
             || self.target != Target::Cs
             || self
-                .recipe_pair(&item, base)
+                .recipe_pair(Some(&item), base)
                 .iter()
                 .any(|t| t.skipped(p, "packing.recipe").is_some())
         {

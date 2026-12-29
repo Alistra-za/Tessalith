@@ -1312,3 +1312,40 @@ fn the_note_keeps_its_width_and_the_control_shrinks_first() {
         }
     }
 }
+
+#[test]
+fn settings_format_and_tag_follow_a_failed_mode_switch() {
+    use sdc_gui::model::fields::NOT_VALID;
+    let choices = [Target::Vanilla, Target::Cs].map(|to| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = model(d.path());
+        if to == Target::Cs {
+            m.set_target(Target::Vanilla);
+        } else {
+            m.decide(KEY, Answer::Subtype(Subtype::PbrAlbedo));
+        }
+        idle_long(&mut m);
+        assert_ne!(m.target, to);
+        m.hold_plan_results = true;
+        m.set_target(to);
+        crate::sets_model::fail_the_plan(&mut m);
+        m.hold_plan_results = false;
+        let mut h = harness(m, 1280.0);
+        let tag = !widget(&h, Role::ComboBox, "DDS tag")
+            .accesskit_node()
+            .is_disabled();
+        open_combo(&mut h, "Format");
+        let invalid = format_option(&format!("BC7{NOT_VALID}"), Format::Bc7);
+        let locked = h
+            .query_by_label(&invalid)
+            .is_some_and(|n| n.accesskit_node().is_disabled());
+        let hdr = h
+            .query_by_label(&format_option(
+                format_name(Format::Rgba16f),
+                Format::Rgba16f,
+            ))
+            .is_some();
+        (tag, locked, hdr)
+    });
+    assert_eq!(choices, [(false, true, false), (true, false, true)]);
+}

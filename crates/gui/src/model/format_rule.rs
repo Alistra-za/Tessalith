@@ -202,11 +202,12 @@ impl super::AppModel {
             && pair.is_some_and(|e| {
                 super::fields::hides_format(job, e.0) || (new_normal && stores_two_channels(e.0))
             });
+        let target = self.type_target();
         pair.is_none_or(|e| {
             !hidden
-                && allowed(st, self.target).contains(&e)
+                && allowed(st, target).contains(&e)
                 && super::fields::format_option_lock(
-                    self.target,
+                    target,
                     st,
                     i.source.as_ref(),
                     i.analysis.as_ref().map(|a| a.alpha),

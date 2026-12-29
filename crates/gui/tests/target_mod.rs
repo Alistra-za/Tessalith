@@ -2638,7 +2638,7 @@ fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
     assert!(sdc_gui::model::sets::views(&first).len() > 1, "premise");
     assert!(unread_rows(&first).is_empty(), "no scan at all");
     run_scan(inst.path(), &off, &|_| {});
-    first.poll();
+    idle(&mut first);
     assert!(unread_rows(&first).is_empty(), "full scan");
 
     let d2 = tempfile::tempdir().unwrap();
@@ -2705,7 +2705,7 @@ fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
     }
 
     run_scan(inst.path(), &off, &|_| {});
-    first.poll();
+    idle(&mut first);
     assert!(unread_rows(&first).is_empty(), "gone after a full scan");
     modscan::scan::run(
         &modscan::scan::Source::Folder(inst.path().join("mods/A")),
@@ -2715,7 +2715,7 @@ fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
         &|| vec![],
     )
     .unwrap();
-    first.poll();
+    idle(&mut first);
     assert!(unread_rows(&first).is_empty(), "a Folder scan");
 }
 
@@ -2781,8 +2781,8 @@ fn a_stopped_window_recovers_after_another_windows_scan() {
     );
     m.poll();
     assert!(!m.scan_store_unsettled);
-    assert!(unread_rows(&m).is_empty());
     idle(&mut m);
+    assert!(unread_rows(&m).is_empty());
 }
 
 #[test]
@@ -2805,8 +2805,8 @@ fn a_failed_scan_look_keeps_the_warning_and_retries_at_the_next_checkpoint() {
         &|_| {},
     );
     m.poll();
-    assert!(unread_rows(&m).is_empty());
     idle(&mut m);
+    assert!(unread_rows(&m).is_empty());
 }
 
 #[test]

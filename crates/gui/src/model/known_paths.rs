@@ -222,7 +222,7 @@ impl AppModel {
             return;
         }
         self.known_pending = false;
-        self.cs_pbr.paths_failed = result.is_err();
+        self.cs_pbr.paths_stale = result.is_err();
         match result {
             Ok(k) => {
                 self.scan_db_error = None;

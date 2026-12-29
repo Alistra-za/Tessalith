@@ -663,6 +663,7 @@ mod tests {
             created_file: None,
             type_alpha: false,
             normal_prunes: Default::default(),
+            released_normals: Vec::new(),
             follow: Vec::new(),
             auto_fixed: Vec::new(),
             set_moves: Vec::new(),

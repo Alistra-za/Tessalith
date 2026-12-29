@@ -296,7 +296,7 @@ pub(super) fn input_matches(m: &AppModel) -> HashMap<String, InputMatch> {
     }
     // Packed outputs from the producers, not the items: two with one first source share an item key, and only one is an
     // item.
-    for p in m.producers.values().flatten() {
+    for p in m.producers.values().flatten().filter(|p| p.packed()) {
         if let Some(name) = &p.virtual_key {
             add(name, InputMatch::Packed, InputMatch::Packed);
         }

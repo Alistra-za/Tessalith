@@ -4773,3 +4773,9 @@ ARCHIVED (wording before the edit: a scan now clears the old records before its 
 ARCHIVED (wording before the edit, superseded in part by Note TZ, 2026-12-29)
 - **TZ1** Meshes and the set preview use the ON fallback while a worker looks up the profiles and the textures they name. Only the requesting scene takes the answer, once. The worker checks the 1 MiB limit before reading a loose file or extracting an archive entry (both stored and decoded sizes).
 - **TZ2** Each viewport reuses the last successful answer, including misses, for the same scan database and candidate paths. Run **Scan** in Meshes after editing a file or changing the MO2 profile or game folder. A completed scan drops the answers and archive indexes. When a different candidate list needs a lookup, the worker reuses bytes and indexes for unchanged source paths, lengths and modification times. A read error is reported and retried on the next build.
+
+ARCHIVED (wording before the edit, superseded in part by Note VD, 2026-12-29)
+- **VD1 Packed names (PY7).** A recipe edit can use a table matched by one packed output only if that output belongs to the edited set. The plan still refuses duplicate names.
+- **VD4 Fill steps (TW6).** After a failed plan, leaving a fill box commits a final Up or Down step even at the displayed value. A later text edit must parse. Esc cancels.
+- **VD5 Format (TW6).** The set editor’s format list, source check and the texture write guard use the explicit target in the document. An invalid current pair stays visible but disabled in the list.
+- **VD7 Permissions during export (TX3).** Clearing a project file’s read-only flag leaves the documents in place and preserves approvals and queued Overwrite. Only an actual reload request invokes the reload guard.

@@ -672,3 +672,53 @@ fn a_failed_plan_allows_typing_the_fill_from_the_last_plan() {
         Some(json!(93))
     );
 }
+
+#[test]
+fn a_failed_plan_allows_stepping_back_to_the_last_fill() {
+    use egui::Key;
+    use engine::config::RawMap;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    m.set_pack_fill(PACKED, RawMap::Metallic, Some(93));
+    idle(&mut m);
+    let mut h = failed_edit(m, |m| m.set_pack_fill(PACKED, RawMap::Metallic, Some(74)));
+    for end in [Key::Escape, Key::Tab] {
+        widget(&h, Role::SpinButton, "metallic fill").focus();
+        h.run_steps(3);
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(!h.state().plan_wait());
+        }
+        h.key_press(end);
+        h.run_steps(4);
+        let commit = end == Key::Tab;
+        let doc = h.state().project.as_ref().unwrap();
+        assert_eq!(
+            doc.file_value(PACKED, "packing.fill.metallic"),
+            Some(json!(if commit { 93 } else { 74 })),
+            "{end:?}"
+        );
+        assert_eq!(h.state().plan_wait(), commit);
+    }
+}
+
+#[test]
+fn a_failed_mode_change_uses_the_new_mode_for_format_picks() {
+    use engine::config::{ColorTag, Format, Target};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = failed_edit(rock(d.path()), |m| m.set_target(Target::Vanilla));
+    assert_eq!(h.state().target, Target::Cs);
+    widget(&h, Role::ComboBox, "Diffuse format").click();
+    h.run_steps(3);
+    let label = sdc_gui::model::fields::format_label(Format::Bc7, ColorTag::Srgb);
+    let stray = format!("{label}{}", sdc_gui::model::fields::NOT_VALID);
+    let offered = [&label, &stray].into_iter().any(|name| {
+        h.query_by_label(&format_option(name, Format::Bc7))
+            .is_some_and(|n| !n.accesskit_node().is_disabled())
+    });
+    let before = h.state().project.as_ref().unwrap().text();
+    h.state_mut().set_format(ROCK, Format::Bc7, ColorTag::Srgb);
+    let written = h.state().project.as_ref().unwrap().text() != before;
+    assert_eq!((offered, written), (false, false));
+}

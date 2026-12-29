@@ -963,12 +963,13 @@ fn pair_written(
 /// diffuse with its normal map), every format any of them allows, in first-seen order: a pick then reaches only the
 /// textures that allow it (`NOT_ALLOWED`, K of N).
 pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
+    let target = m.type_target();
     let lists: Vec<Vec<Format>> = keys
         .iter()
         .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
         .map(|j| {
             let mut formats: Vec<Format> = vec![];
-            for (f, _) in super::format_rule::allowed(j.profile.subtype, m.target) {
+            for (f, _) in super::format_rule::allowed(j.profile.subtype, target) {
                 if !formats.contains(&f) {
                     formats.push(f);
                 }
@@ -996,7 +997,7 @@ pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
 
 /// The target `skip_of` judges a write of `field` by. The other fields' choices come from the landed jobs.
 fn judged_by(m: &AppModel, field: &str) -> Target {
-    if field == "subtype" {
+    if matches!(field, "subtype" | "format" | "color.tag") {
         m.type_target()
     } else {
         m.target
@@ -1071,7 +1072,7 @@ fn plan_edit(
     keys.iter()
         .map(|k| {
             let job = m.item(k).and_then(|i| i.job.as_ref());
-            let view = job.and_then(|j| field_view(m.target, j, field));
+            let view = job.and_then(|j| field_view(target, j, field));
             let wait = waits.then(|| m.type_wait(&dirty, k)).flatten();
             let tables = m.row_tables(k, field);
             let off = table_off(m, wait, job, &tables, field, *op == BulkOp::Clear);
@@ -1379,6 +1380,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     // A texture of a selection that is all cubemaps, for the rows that change none of their pixels.
     let mut cube = None;
     let mut all_cubes = true;
+    let target = m.type_target();
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
         cube = job
@@ -1407,7 +1409,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
         let tables = m.row_tables(k, "");
         let bake_tables = std::cell::LazyCell::new(|| m.row_tables(k, VARIANCE_BAKE));
         // One profile serialisation per texture, not one per row.
-        let views = job.map_or_else(Vec::new, |j| views_of(&fields, m.target, j));
+        let views = job.map_or_else(Vec::new, |j| views_of(&fields, target, j));
         for (n, row) in rows.iter_mut().enumerate() {
             if row.formats_differ {
                 continue;
@@ -1428,11 +1430,10 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             let slot = locked.get(k).map(String::as_str);
             let off = table_off(m, type_wait, job, tables, row.field, false);
             let lock = slot.or(off.as_deref());
-            // E14: the textures a write of each option reaches, by the rule the plan applies.
             for (_, v, reach) in &mut row.option_reach {
                 let write = BulkOp::Set(v.clone());
                 *reach += usize::from(
-                    skip_of(job, view, row.field, Some(&write), lock, m.target, facts).is_none(),
+                    skip_of(job, view, row.field, Some(&write), lock, target, facts).is_none(),
                 );
             }
             // Counted apart from `applies`: a shared table can refuse the pick and leave the reset.
@@ -1441,11 +1442,11 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
                 // A locked row of a loose texture counts for nothing here, as `applies` has it.
                 let op = resets_by_table(job, row.field).then_some(&BulkOp::Clear);
                 let lock = slot.or(type_wait.filter(|_| waits_for_type(row.field)));
-                let off = skip_of(job, view, row.field, op, lock, m.target, facts);
+                let off = skip_of(job, view, row.field, op, lock, target, facts);
                 let owns = || (m.project.as_ref()).is_some_and(|p| tables.owns(p, row.field));
                 row.edited += usize::from(off.is_none() && owns());
             }
-            match skip_of(job, view, row.field, None, lock, m.target, facts) {
+            match skip_of(job, view, row.field, None, lock, target, facts) {
                 Some(r) => match row.skipped.iter_mut().find(|e| e.0 == r) {
                     Some(e) => e.1 += 1,
                     None => row.skipped.push((r, 1)),
@@ -1570,13 +1571,14 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
             .map(|(v, l)| (l.to_string(), Value::from(*v)))
             .collect(),
         "color.tag" => {
+            let target = m.type_target();
             let mut tags: Vec<ColorTag> = vec![];
             for j in keys
                 .iter()
                 .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
             {
                 let (requested, _) = requested_pair(&j.profile);
-                for ((f, t), label) in encoding_options(m.target, &j.profile) {
+                for ((f, t), label) in encoding_options(target, &j.profile) {
                     let own = f == requested && !label.ends_with(NOT_VALID);
                     if own && t != ColorTag::NotApplicable && !tags.contains(&t) {
                         tags.push(t);
@@ -2000,6 +2002,7 @@ impl AppModel {
         };
         let mut plan = plan;
         let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
+        let target = judged_by(self, field);
         let changed = self.batch_edit(&format!("{verb} {label} on {}", textures(written)), |m| {
             if field == "subtype" && matches!(op, BulkOp::Set(_)) {
                 m.note_type_picks(&plan);
@@ -2014,7 +2017,7 @@ impl AppModel {
                         // pair and the weighting cleanup); a bare pick of the format it already has stays a plain
                         // write, which an equal value turns into no edit.
                         let write = m.item(k).and_then(|i| i.job.as_ref()).and_then(|j| {
-                            let e = pair_written(j, m.target, field, v)?;
+                            let e = pair_written(j, target, field, v)?;
                             (encoding_of(field, v).is_some() || e != requested_pair(&j.profile))
                                 .then_some(e)
                         });
@@ -2793,13 +2796,14 @@ impl AppModel {
         let floor_stop = rows.iter().find_map(|r| r.floor_stop.as_deref());
         let size_no_effect = floor_stop.or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
+            let target = self.type_target();
             BULK_GROUPS
                 .into_iter()
                 .filter(|&g| rows.iter().any(|r| panel_group(r.field) == Some(g)))
                 .map(|g| {
                     (
                         g,
-                        bulk_summary(g, &rows, self.target, &j.profile, size_no_effect),
+                        bulk_summary(g, &rows, target, &j.profile, size_no_effect),
                     )
                 })
                 .collect()

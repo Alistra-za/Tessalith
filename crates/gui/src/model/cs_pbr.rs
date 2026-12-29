@@ -677,8 +677,8 @@ pub struct CsPbrScan {
     /// Cache even a failed probe until the stamp moves, Refresh or a landed evidence read.
     plugins_unread: Cell<Option<Result<bool, ()>>>,
     /// The two workers land independently. Neither can vouch for the other's read.
-    pub(super) votes_failed: bool,
-    pub(super) paths_failed: bool,
+    pub(super) votes_stale: bool,
+    pub(super) paths_stale: bool,
     /// Last successful probe or the stamp this window already started reading (Note TW1).
     observed: Option<(Stamp, bool)>,
     /// The database stamp the cached reads came from.
@@ -884,7 +884,7 @@ impl CsPbrScan {
 
     pub fn refresh(&mut self) {
         self.clear_cache();
-        if self.votes_failed || self.paths_failed {
+        if self.votes_stale || self.paths_stale {
             self.observed = Some((*self.stamp.borrow(), true));
         }
     }
@@ -960,6 +960,15 @@ impl AppModel {
         (self.cs_pbr).supply(self.scan_db.as_deref(), self.scan_stamp, norm)
     }
 
+    pub(super) fn refresh_scan_evidence(&mut self) {
+        // A plan can cancel the mesh read even at the same checkpoint. It must read again (VD6).
+        self.votes_read = None;
+        self.cs_pbr.votes_stale = true;
+        self.cs_pbr.paths_stale = true;
+        self.refresh_mesh_votes(false);
+        self.refresh_known_paths();
+    }
+
     /// A second checkpoint can change the winners without an intervening unread frame (Note TW1).
     pub(super) fn reread_once_the_scan_is_whole(&mut self) {
         if self.scan_running || self.scan_db.is_none() {
@@ -979,8 +988,7 @@ impl AppModel {
         let previous = self.cs_pbr.observed.replace((now, unread));
         if !unread && previous.is_some_and(|(then, was_unread)| then != now || was_unread) {
             self.scan_store_unsettled = false;
-            self.refresh_mesh_votes(false);
-            self.refresh_known_paths();
+            self.refresh_scan_evidence();
         }
     }
 
@@ -988,8 +996,8 @@ impl AppModel {
     pub(crate) fn records_unknown(&self) -> bool {
         self.scan_store_unsettled
             || (self.scan_stamp.is_some()
-                && (self.cs_pbr.votes_failed
-                    || self.cs_pbr.paths_failed
+                && (self.cs_pbr.votes_stale
+                    || self.cs_pbr.paths_stale
                     || self
                         .cs_pbr
                         .plugins_unread(self.scan_db.as_deref(), self.scan_stamp)

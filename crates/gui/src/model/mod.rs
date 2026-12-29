@@ -1292,11 +1292,11 @@ pub struct RowOwn {
     pub alpha: bool,
     /// After a failed plan the switch must toggle the document's pick even if the job still shows its opposite.
     pub parallax_pick: Option<bool>,
+    pub parallax: TableState,
     /// The rows below are answered for a packed output alone.
     pub format_off: Option<&'static str>,
     /// Why an acknowledgement has no table to go to.
     pub ack_off: Option<&'static str>,
-    pub parallax: TableState,
     /// Its fill values, by channel (R to A).
     pub fills: [TableState; 4],
 }
@@ -1515,9 +1515,10 @@ pub struct AppModel {
     settings_error: Option<String>,
     /// What the last recovery snapshot was taken at (audit item 11).
     recovery_key: Option<RecoveryKey>,
-    /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
-    /// and the recoveries it restored, for the toast's Undo.
-    crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
+    /// Note FB5: the depth and push count that identify the toast's Undo step.
+    crash_restore: Option<(usize, u64)>,
+    /// A single-document reload drops Undo, but Save still needs the other document's candidates.
+    restored_files: Vec<crate::crash_log::RecoveryFound>,
     /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
@@ -2240,6 +2241,7 @@ impl AppModel {
             settings_error: None,
             recovery_key: None,
             crash_restore: None,
+            restored_files: Vec::new(),
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
             drawer_epoch: 0,
@@ -3066,8 +3068,7 @@ impl AppModel {
             self.scans_finished += 1;
             self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
             self.cs_pbr.scan_ended(self.scan_stamp, true);
-            self.refresh_mesh_votes(false);
-            self.refresh_known_paths();
+            self.refresh_scan_evidence();
             self.refresh_target_mod();
         } else if self.scan_store_unsettled {
             self.cs_pbr.scan_ended(self.scan_stamp, false);
@@ -3171,7 +3172,7 @@ impl AppModel {
         let inputs = self.votes_inputs.take();
         // Keeping the previous values while a scan runs does not repair a failed read.
         if inputs.is_some() {
-            self.cs_pbr.votes_failed = result.is_err();
+            self.cs_pbr.votes_stale = result.is_err();
         }
         self.votes_read = result.is_ok().then_some(inputs).flatten();
         let changed = match result {
@@ -3626,9 +3627,8 @@ impl AppModel {
                 self.forget_new_sets();
                 self.last_inputs = None;
                 // The crash edits the open restored (Note FB5): their files stay for the next open of the folder.
-                self.history.clear();
-                self.crash_restore = None;
-                self.messages.crash_restore_gone();
+                self.clear_history();
+                self.restored_files.clear();
                 // An export queued behind the cancelled plan has no folder to run on (AG129).
                 self.export_after_plan = false;
                 self.queued_intent = None;
@@ -3680,7 +3680,7 @@ impl AppModel {
     }
 
     pub fn busy(&self) -> bool {
-        self.working() || self.slot_look.out()
+        self.working() || self.slot_look.out() || (self.known_pending && self.cs_pbr.paths_stale)
     }
 
     /// `busy`, apart from a look at the slot paths: a disk that hangs may never let that one end.
@@ -5662,7 +5662,7 @@ impl AppModel {
             self.prune_recipe_marks();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
-                _ => self.history.clear(),
+                _ => self.clear_history(),
             }
             self.refresh_banner();
         }
@@ -8326,6 +8326,16 @@ impl AppModel {
         );
     }
 
+    fn clear_history(&mut self) {
+        self.history.clear();
+        self.dismiss_crash_restore();
+    }
+
+    fn dismiss_crash_restore(&mut self) {
+        self.crash_restore = None;
+        self.messages.crash_restore_gone();
+    }
+
     /// Note FB5: after the documents load, each one's newest crash recovery (Note LY: found through its index, at
     /// `.recovery` or a fallback name) is loaded into it as one Undo step (`Restore crash edits`) and a toast says so.
     /// One with the document's text is discarded (FS-C105, Note SY1); a read-only document is left alone (the banner names its file). The files
@@ -8337,9 +8347,9 @@ impl AppModel {
         }
         use crate::crash_log::{self, discover, Recovery};
         const LABEL: &str = "Restore crash edits";
-        self.crash_restore = None;
         // Its notice names no folder: left on screen, its Undo would take back the restore made below.
-        self.messages.crash_restore_gone();
+        self.dismiss_crash_restore();
+        self.restored_files.clear();
         // What an earlier load showed: a document this one opens read-only shows nothing, so its files stay.
         self.offered_recovery.clear();
         let paths = [
@@ -8556,7 +8566,8 @@ impl AppModel {
         self.automatic_step = None;
         self.history.crash_step = restored_sets.map(|prefs| (self.history.pushes, prefs));
         if self.history.undo.len() > before {
-            self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
+            self.crash_restore = Some((self.history.undo.len(), self.history.pushes));
+            self.restored_files = restored;
             self.messages.notify_with(
                 messages::Severity::Info,
                 "Restored unsaved edits from the crash",
@@ -8568,21 +8579,16 @@ impl AppModel {
     /// Note FB5: the crash-restore step is the top of the undo stack: at its depth, with nothing pushed since (an
     /// undo and redo of it push nothing).
     pub(crate) fn crash_restore_on_top(&self) -> bool {
-        self.crash_restore
-            .as_ref()
-            .is_some_and(|(depth, pushes, _)| {
-                self.history.undo.len() == *depth && self.history.pushes == *pushes
-            })
+        self.crash_restore == Some((self.history.undo.len(), self.history.pushes))
     }
 
     /// The restore toast's Undo (Note FB5): takes back the restore step and discards the recoveries it restored (Note
     /// LY: each file only while it holds the text written), since the user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
     /// Ctrl+Z keeps the files.)
     pub fn undo_crash_restore(&mut self) {
-        let Some((_, _, files)) = self.crash_restore.as_ref() else {
+        if self.crash_restore.is_none() {
             return;
-        };
-        let files = files.clone();
+        }
         if !self.crash_restore_on_top() {
             self.messages.notify(
                 messages::Severity::Info,
@@ -8594,6 +8600,7 @@ impl AppModel {
             return;
         }
         self.crash_restore = None;
+        let files = std::mem::take(&mut self.restored_files);
         self.undo();
         for mut rec in files {
             // The toast still stands after a Save, which may have ended the right (Note SH3).
@@ -8741,26 +8748,25 @@ impl AppModel {
                 .owns(doc, "alpha.policy"),
             ..Default::default()
         };
+        let tables = RowTables::Own(tables);
+        let state = |f: &str| TableState {
+            own: tables.owns(doc, f),
+            off: tables.off(doc, f),
+        };
         if self
             .item(item)
             .and_then(|i| i.job.as_ref())
             .is_some_and(|j| j.profile.subtype == Subtype::ComplexMaterial)
         {
-            own.parallax_pick = self
-                .row_tables(item, "alpha.parallax")
+            own.parallax = state("alpha.parallax");
+            own.parallax_pick = tables
                 .value(doc, "alpha.parallax")
                 .and_then(|v| v.as_bool());
         }
         let job = self.packed_job(item);
         if let Some((job, pack)) = job.and_then(|j| Some((j, j.pack.as_ref()?))) {
-            let tables = RowTables::Own(tables);
-            let state = |f: &str| TableState {
-                own: tables.owns(doc, f),
-                off: tables.off(doc, f),
-            };
             own.format_off = tables.off(doc, "format");
             own.ack_off = tables.acknowledge_off(doc);
-            own.parallax = state("alpha.parallax");
             let fill = |r| {
                 let mut names = pack_fills::fill_fields(r);
                 let mut own = names.next().map_or_else(Default::default, |f| state(&f));
@@ -9550,22 +9556,19 @@ impl AppModel {
         }
     }
 
-    /// Note FC10 (item 27): `Clear read-only flag`. Only this project's `sdc.toml` or `sdc-project.toml`; then the
-    /// documents are reloaded when nothing is unsaved (unsaved edits are kept for the Save the flag refused).
+    /// Clear the read-only flag on this project's settings or sets file (FC10). Reload only
+    /// to retry a load error on this file while idle, with no unsaved changes (VD7).
     pub fn clear_read_only_flag(&mut self, path: &std::path::Path) -> Result<(), String> {
         if self.saves_nothing() {
             return Err(export_mode::SAVES_NOTHING.into());
         }
-        let ours = [
-            self.project.as_ref().map(|p| p.path()),
-            self.sets_doc.as_ref().map(|s| s.path()),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|p| p == path);
-        if !ours {
+        let rejected = if let Some(p) = self.project.as_ref().filter(|p| p.path() == path) {
+            p.read_only()
+        } else if let Some(s) = self.sets_doc.as_ref().filter(|s| s.path() == path) {
+            s.read_only()
+        } else {
             return Err(format!("{} is not this project's file", path.display()));
-        }
+        };
         let fail = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut perm = std::fs::metadata(path).map_err(fail)?.permissions();
         #[allow(
@@ -9577,6 +9580,11 @@ impl AppModel {
         self.refresh_banner();
         if self.unsaved() {
             self.status_line = "Read-only flag cleared: Save to write your changes".into();
+        } else if !rejected || self.busy() || self.export.in_flight() || self.export_queued() {
+            // A permissions change is no request to reload or revoke the export's approvals (VD7).
+            let cleared = "Read-only flag cleared";
+            self.status_line = cleared.into();
+            self.messages.notify(messages::Severity::Info, cleared);
         } else {
             self.reload_documents();
         }
@@ -9816,7 +9824,7 @@ impl AppModel {
             self.end_recovery_rights(&path);
         }
         self.drop_saved_later_note();
-        self.history.clear();
+        self.clear_history();
         if restore {
             self.apply_recovery();
         }
@@ -10129,12 +10137,10 @@ impl AppModel {
 
     /// `crash_log::discard_on_save` for the document at `path`, with its notes logged.
     fn discard_saved_recovery(&mut self, path: &Path) {
-        if let Some((_, _, files)) = &self.crash_restore {
-            for rec in files {
-                let held = self.held_recovery.get(path).map(String::as_str);
-                for note in rec.retire_named(path, &self.offered_recovery, held) {
-                    self.messages.log(messages::Severity::Warning, note);
-                }
+        for rec in &self.restored_files {
+            let held = self.held_recovery.get(path).map(String::as_str);
+            for note in rec.retire_named(path, &self.offered_recovery, held) {
+                self.messages.log(messages::Severity::Warning, note);
             }
         }
         for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
@@ -10198,7 +10204,7 @@ impl AppModel {
                     self.prune_recipe_marks();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
-                    self.history.clear();
+                    self.clear_history();
                     self.refresh_banner();
                     self.replan();
                 }
@@ -10231,6 +10237,7 @@ impl AppModel {
                     self.drop_undo_note();
                     self.forget_set_moves();
                     self.history.clear_keeping_switch();
+                    self.dismiss_crash_restore();
                     self.prune_recipe_marks();
                     self.refresh_target_mod();
                     self.refresh_banner();
@@ -10352,12 +10359,12 @@ impl AppModel {
             if let Some(p) = self.project.as_mut() {
                 p.reload();
                 self.drop_undo_note();
-                self.history.clear();
+                self.clear_history();
             }
             if let Some(s) = self.sets_doc.as_mut() {
                 s.reload();
                 self.drop_undo_note();
-                self.history.clear();
+                self.clear_history();
             }
         }
         self.open_folder(root);
@@ -10491,6 +10498,116 @@ mod tests {
         m.check_sources();
         assert!(m.hand_edit_waiting);
         m
+    }
+
+    #[test]
+    fn clearing_a_flag_keeps_review_and_saved_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("sdc.toml");
+        std::fs::write(&file, "target = \"cs\"\n").unwrap();
+        let mut m = bare_model();
+        m.open_folder(root.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        m.set_target(Target::Vanilla);
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        m.save().unwrap();
+        m.open_review();
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.can_undo() && m.review.is_some() && !m.unsaved());
+        for unrelated in [None, Some("Settings were not read".to_owned())] {
+            m.kept_banner = unrelated;
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&file, permissions).unwrap();
+            m.refresh_banner();
+            m.clear_read_only_flag(&file).unwrap();
+            assert_eq!(
+                (m.can_undo(), m.review.is_some(), m.full_plan_pending()),
+                (true, true, false)
+            );
+            assert_eq!(m.status_line, "Read-only flag cleared");
+        }
+    }
+
+    #[test]
+    fn clearing_a_flag_retries_a_rejected_file_only_when_idle() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("sdc-project.toml");
+        std::fs::write(&file, "[[broken\n").unwrap();
+        let mut m = bare_model();
+        m.open_folder(root.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.banner.is_some() && !m.unsaved());
+        std::fs::write(&file, "[project]\n").unwrap();
+        let clear = |m: &mut AppModel| {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&file, permissions).unwrap();
+            m.refresh_banner();
+            m.clear_read_only_flag(&file).unwrap();
+        };
+        m.export_after_plan = true;
+        m.queued_intent = Some(ExportIntent {
+            approvals: [("b".into(), ("b.dds".into(), "cd".into()))].into(),
+            scope: None,
+            revision: 0,
+            nif_approvals: Approvals::new(),
+        });
+        m.export.approvals = [("a".into(), ("a.json".into(), "ab".into()))].into();
+        clear(&mut m);
+        assert_eq!(
+            (
+                m.export_queued(),
+                m.queued_intent.is_some(),
+                m.export.approvals.len()
+            ),
+            (true, true, 1)
+        );
+        assert_eq!(m.status_line, "Read-only flag cleared");
+        m.export_after_plan = false;
+        m.queued_intent = None;
+        m.export.approvals.clear();
+        m.votes_pending = Some((m.votes_gen, false));
+        clear(&mut m);
+        assert!(m.sets_doc.as_ref().unwrap().read_only());
+        m.votes_pending = None;
+        clear(&mut m);
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.banner.is_none() && !m.sets_doc.unwrap().read_only());
+    }
+
+    #[test]
+    fn clearing_a_flag_preserves_a_running_exports_approvals() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("sdc.toml");
+        std::fs::write(&file, "target = \"cs\"\n").unwrap();
+        let mut m = bare_model();
+        m.open_folder(root.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        m.save().unwrap();
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+        m.refresh_banner();
+        assert!(m.banner.is_none() && !m.unsaved());
+        m.export.running = Some(Default::default());
+        m.export.approvals = [("a".into(), ("a.json".into(), "ab".into()))].into();
+        m.export.queued = Some(ExportIntent {
+            approvals: [("b".into(), ("b.dds".into(), "cd".into()))].into(),
+            scope: None,
+            revision: 0,
+            nif_approvals: Approvals::new(),
+        });
+        m.clear_read_only_flag(&file).unwrap();
+        assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
+        assert_eq!(
+            (
+                m.status_line.as_str(),
+                m.export.approvals.len(),
+                m.export.queued_overwrite()
+            ),
+            ("Read-only flag cleared", 1, Some(1))
+        );
     }
 
     #[test]
@@ -11428,8 +11545,43 @@ mod tests {
         for _ in 0..4 {
             m.poll();
         }
+        assert!(m.wait_idle(Duration::from_secs(30)));
         assert!(!m.records_unknown());
         assert_eq!((m.votes_gen, m.known_gen), (before.0 + 1, before.1 + 1));
+    }
+
+    #[test]
+    fn a_scan_warning_waits_for_both_reads_even_if_a_plan_drops_one() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        drop(modscan::store::Store::open(&db).unwrap());
+        m.scan_stamp = cs_pbr::stamp(Some(&db), 0);
+        m.refresh_mesh_votes(false);
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        // Another window finished at the same checkpoint before this one reported Busy.
+        m.scan_started();
+        m.scan_finished(false, false);
+        m.reread_once_the_scan_is_whole();
+        assert!(m.known_pending && m.votes_pending.is_some());
+        let pending = m.records_unknown();
+        m.known_paths_landed(m.known_gen, Ok(Default::default()));
+        m.drop_pending_votes();
+        m.no_plan_lands();
+        let dropped = m.records_unknown();
+        m.refresh_mesh_votes(true);
+        let retried = m.votes_pending.is_some();
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(!m.records_unknown());
+
+        m.scan_started();
+        m.scan_finished(true, false);
+        m.votes_landed(m.votes_gen, Ok(Default::default()));
+        let paths_only = m.records_unknown();
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(!m.records_unknown());
+        assert_eq!([pending, dropped, retried, paths_only], [true; 4]);
     }
 
     #[test]
@@ -11519,6 +11671,7 @@ mod tests {
         m.scan_finished(true, false);
         let reads = (m.votes_gen, m.known_gen);
         m.poll();
+        assert!(m.wait_idle(Duration::from_secs(30)));
         assert!(!m.records_unknown());
         assert_eq!((m.votes_gen, m.known_gen), reads);
     }

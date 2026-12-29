@@ -11,6 +11,14 @@
 - Fixed: Obsolete automatic RFAOS entries stay out of `sdc-project.toml` when you undo and reapply **Restore crash edits**.
 - Fixed: If you pick Skin albedo, Diffuse, then Skin albedo before planning finishes, undoing the last two picks keeps your fills.
 - Fixed: Undoing a duplicate, a move and an input rename leaves a previously clean project free of unsaved changes.
+- Fixed: Reloading project files dismisses the crash-restore notice when it clears the Undo step.
+- Fixed: **Clear read-only flag** keeps Undo, Review and queued exports unless it retries a failed load while idle with no unsaved edits.
+- Fixed: The incomplete-scan warning stays until Tessalith finishes reading shader data and texture paths from the scan, even if an edit interrupts the refresh.
+- Fixed: If planning fails after a Mode change, **Format** and **DDS tag** follow the selected Mode in the set editor, texture settings and bulk edits.
+- Fixed: After a failed plan, stepping a fill away and back with the arrow keys and leaving the box applies the displayed value. Esc cancels.
+- Fixed: After resetting **Enable parallax** on a loose complex material, the reset button disappears even if planning fails.
+- Fixed: A packing recipe switch waiting for a fuzz map keeps a fill added during the wait, even if another file extension has an older fill.
+- Fixed: If a packing recipe switch would use another set’s packed texture name, Tessalith refuses the switch and keeps both sets’ fills.
 - Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
 - Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.
 - Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.

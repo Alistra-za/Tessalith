@@ -146,7 +146,7 @@ pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
 
 /// The name the tables of texture `item`, whose job is `job`, match. A packed output's key has no extension and matches by
 /// its virtual file name, so a dot in the key is part of the name.
-fn match_name<'a>(item: &'a str, job: Option<&ResolvedJob>) -> Cow<'a, str> {
+pub(super) fn match_name<'a>(item: &'a str, job: Option<&ResolvedJob>) -> Cow<'a, str> {
     match job.filter(|j| j.pack.is_some()) {
         Some(j) => virtual_key(item, j).into(),
         None => item.into(),
@@ -266,6 +266,14 @@ pub(crate) fn clear_own(doc: &mut ProjectDoc, own: &[String], fields: &[&str]) {
     }
 }
 
+/// A loose input can block a write without another set claiming the recipe (VD1).
+#[derive(Clone, Copy, PartialEq)]
+enum PackClaim {
+    Packed,
+    Refused,
+    Disputed,
+}
+
 /// `AppModel::row_owns` by item at one items and `sdc.toml` revision, and what is read of the landed files at that items
 /// revision.
 #[derive(Default)]
@@ -273,6 +281,7 @@ pub(super) struct OwnCache {
     rev: (u64, u64),
     pub rows: HashMap<String, RowOwn>,
     inputs: std::cell::OnceCell<HashMap<String, InputMatch>>,
+    claims: std::cell::OnceCell<HashMap<String, PackClaim>>,
     /// The items `pack_fills` reads as sources of each set, by set key (indices into `AppModel::items`).
     pub sources: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
     /// `AppModel::named_files`.
@@ -687,6 +696,57 @@ impl AppModel {
         }
     }
 
+    /// A deferred switch may itself have lost the name, leaving no packed item in this set (VD1).
+    pub(super) fn disputed_rfaos(&self, set: &str) -> bool {
+        self.producers
+            .get(set)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| without_ext(p.virtual_key.as_deref()?))
+            .any(|name| {
+                name.ends_with("_rfaos")
+                    && self.pack_claim(&name.to_lowercase()) == Some(PackClaim::Disputed)
+            })
+    }
+
+    pub(super) fn reserved_pack(&self, bare: &str) -> bool {
+        matches!(
+            self.pack_claim(bare),
+            Some(PackClaim::Refused | PackClaim::Disputed)
+        )
+    }
+
+    // Count recipe claims separately from the inputs a loose table matches.
+    fn pack_claim(&self, bare: &str) -> Option<PackClaim> {
+        let mut cache = self.own_cache.borrow_mut();
+        cache.sync(
+            self.items_rev(),
+            self.project.as_ref().map_or(0, ProjectDoc::rev),
+        );
+        cache
+            .claims
+            .get_or_init(|| {
+                let mut claims = HashMap::new();
+                for p in self.producers.values().flatten() {
+                    let Some(name) = p.virtual_key.as_deref() else {
+                        continue;
+                    };
+                    let stem = without_ext(name).unwrap_or(name).to_lowercase();
+                    claims
+                        .entry(stem)
+                        .and_modify(|c| *c = PackClaim::Disputed)
+                        .or_insert(if p.packed() {
+                            PackClaim::Packed
+                        } else {
+                            PackClaim::Refused
+                        });
+                }
+                claims
+            })
+            .get(bare)
+            .copied()
+    }
+
     /// Whether the table name `k` names no second texture of the landed plan.
     pub(super) fn alone(&self, k: &str) -> bool {
         !matches!(self.input_match(k), Some(InputMatch::Multiple))
@@ -695,7 +755,8 @@ impl AppModel {
     /// The tables of the packed output `key`, planned or not, found by its name alone: its first source, whose extension
     /// the engine puts behind the name, is known only once it is planned (Note PU11). So a table counts without an
     /// extension or with that of any image, and an edit writes the one without, which the engine applies for each.
-    pub(super) fn packed_tables(&self, key: &str) -> RowTables<'static> {
+    /// Only a read by name without a landed item may omit the owner.
+    pub(super) fn packed_tables(&self, item: Option<&str>, key: &str) -> RowTables<'static> {
         let Some(doc) = &self.project else {
             return RowTables::Own(FileTables::default());
         };
@@ -705,7 +766,25 @@ impl AppModel {
             all.extend(doc.spellings(&format!("{bare}.{ext}")));
         }
         all.sort();
-        let alone = |k: &String| matches!(self.input_match(k), None | Some(InputMatch::Packed));
+        if self.reserved_pack(&bare) {
+            return RowTables::Own(FileTables {
+                all,
+                ..Default::default()
+            });
+        }
+        // A lone producer of the proposed name can belong to another set (PY7).
+        let alone = |k: &String| match self.input_match(k) {
+            None => true,
+            Some(InputMatch::Packed) if item.is_none() => true,
+            Some(InputMatch::Packed) => item
+                .and_then(|key| self.item(key))
+                .and_then(|i| self.producers.get(i.set_key.as_ref()?))
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.virtual_key.as_deref())
+                .any(|name| engine::overrides::path_key_matches(k, name)),
+            _ => false,
+        };
         let own: Vec<String> = all.iter().filter(|k| alone(k)).cloned().collect();
         let named = own.iter().filter(|k| k.to_lowercase() == bare);
         let there = writable(doc, named).cloned();

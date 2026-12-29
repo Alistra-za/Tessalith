@@ -1173,6 +1173,9 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
         .map(|(e, label)| (json!(e), label))
         .collect();
     let current = json!(requested_pair(p));
+    let invalid = options
+        .iter()
+        .any(|(v, label)| v == &current && label.ends_with(NOT_VALID));
     let marked = p.stores_bc3_colour_as_bc1();
     let shown = marked.then(|| egui::RichText::new(BC3_STORAGE_LABEL));
     let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));
@@ -1183,7 +1186,8 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
         OptionExtra {
             off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
                 .or_else(|| landscape_bc1_lock(cx.job, cx.analysis, pick).map(String::from))
-                .or_else(|| cx.retype.off(pick).map(String::from)),
+                .or_else(|| cx.retype.off(pick).map(String::from))
+                .or_else(|| (invalid && v == &current).then(|| NOT_VALID.trim().to_owned())),
             bpp: Some(crate::model::fields::bpp(pick, Some(p))),
         }
     };
@@ -2159,6 +2163,7 @@ pub fn first_screen_problems(
 /// Everything the panel reads per frame that only an input change moves: the rows' views and the eight header
 /// summaries (`panel_cache`).
 struct PanelCache {
+    target: Target,
     views: Vec<FieldView>,
     summaries: Vec<(PanelGroup, GroupSummary)>,
     /// `AppModel::floor_stop_text`.
@@ -2204,7 +2209,8 @@ fn panel_cache(
             return slot.cache.clone();
         }
     }
-    let mut views = panel_groups::panel_views(model.target, job);
+    let target = model.type_target();
+    let mut views = panel_groups::panel_views(target, job);
     let bake = |f: &str| matches!(f, VARIANCE_BAKE | BAKE_LIMIT);
     // Note PU: the landed provenance also names a table the texture shares with another, which these rows leave alone.
     let own = |v: &&mut FieldView| crate::model::uses_applied(Some(job), v.field);
@@ -2236,7 +2242,7 @@ fn panel_cache(
         .map(|g| {
             (
                 g,
-                panel_groups::summary(g, &views, model.target, &job.profile, &extra),
+                panel_groups::summary(g, &views, target, &job.profile, &extra),
             )
         })
         .collect();
@@ -2261,6 +2267,7 @@ fn panel_cache(
         v.edited = doc.is_some_and(|p| tables.owns(p, v.field));
     }
     let cache = Arc::new(PanelCache {
+        target,
         views,
         summaries,
         floor_stop,
@@ -2959,7 +2966,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             .map(|i| i.key.clone()),
         _ => None,
     };
-    let (target, busy) = (model.target, model.edit_busy());
+    let busy = model.edit_busy();
     let read_only = model.project.as_ref().is_some_and(|p| p.read_only());
     // Note FK: the panel shows the last plan; until the edit's partial plan lands (Note FL: or its full plan, when it
     // has no partial) every edit control is off, as Problems' fix buttons are (CA12), so a click is not lost to a
@@ -3103,7 +3110,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 key,
                 epoch: model.folder_epoch,
                 job,
-                target,
+                target: pc.target,
                 busy,
                 compact,
                 alpha_asked: alpha.is_some(),

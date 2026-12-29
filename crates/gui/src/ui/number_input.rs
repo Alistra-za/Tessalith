@@ -35,7 +35,7 @@ pub(super) fn exact_text<T: egui::emath::Numeric>(
 
 /// A number box named `name`; true once its value settles and differs from a known value (always after a failed plan): a drag ended, or typed
 /// text was accepted by leaving the box (Enter, Tab or a click away; Esc keeps the old value). Typing "200" is one
-/// edit, not three (Note FN2): the text is applied only when the box loses focus (`update_while_editing(false)`).
+/// edit, not three (Note FN2). After failure we parse each keystroke locally so an invalid draft cannot step.
 /// The in-progress value of a drag, or of arrow keys on the focused box, is held in egui memory, so a caller that
 /// rebuilds `value` from the model each frame still gets the final value on release or when the box is left. While
 /// `busy` (a re-plan is out) a settled value stays on show until the model hands it back (Backlog R2); `scope` (the
@@ -53,7 +53,20 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     let id = ui.next_auto_id().with(("settled_drag", scope));
     let came_in = *value;
     let mut shown = came_in;
-    let parsed = std::cell::Cell::new(false);
+    let edited = id.with("edited");
+    // DragValue consumes Up/Down and discards even an invalid draft before the parser sees it.
+    let draft = ui.data_mut(|d| d.remove_temp::<bool>(edited));
+    if !failed && draft.is_some() {
+        // A step away from the landed value also has an unsent number in held.
+        ui.data_mut(|d| d.remove::<(f64, bool)>(id));
+    }
+    if failed && draft == Some(false) && ui.memory(|m| m.has_focus(ui.next_auto_id())) {
+        ui.input_mut(|i| {
+            i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+        });
+    }
+    let parsed = std::cell::Cell::new(None);
     let (out, r) = held(ui, id, came_in, busy, true, |ui, v| {
         let r = ui.add(
             // egui's own speed for whole numbers is 0.25, which also swallows an arrow key.
@@ -62,10 +75,10 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
                 .range(range)
                 .custom_parser(|s| {
                     let n = parse_number(s);
-                    parsed.set(n.is_some());
+                    parsed.set(Some(n.is_some()));
                     n
                 })
-                .update_while_editing(false),
+                .update_while_editing(failed),
         );
         let x = v.to_f64();
         r.widget_info(|| {
@@ -80,30 +93,27 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     if !failed {
         return out.is_some();
     }
-    // DragValue suppresses changed() on a pick back to the old job's value, and parses even an
-    // untouched field on blur. Only an actual edit can replace a setting after failure (TW6).
-    let edited = id.with("edited");
-    if r.has_focus()
-        && ui.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Text(_)
-                        | egui::Event::Paste(_)
-                        | egui::Event::Cut
-                        | egui::Event::Key {
-                            key: egui::Key::Delete | egui::Key::Backspace,
-                            pressed: true,
-                            ..
-                        }
-                )
-            })
-        })
-    {
-        ui.data_mut(|d| d.insert_temp(edited, ()));
+    // A valid edit back to the landed value has no output from held. An untouched blur
+    // also parses, so only a change during focus may arm that extra commit (VD4).
+    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        return false;
     }
-    let typed = r.lost_focus() && ui.data_mut(|d| d.remove_temp::<()>(edited)).is_some();
-    out.is_some() || r.drag_stopped() || (typed && parsed.get())
+    if r.drag_stopped() || r.lost_focus() || out.is_some() {
+        if draft == Some(false) {
+            ui.data_mut(|d| d.remove::<(f64, bool)>(id));
+            return false;
+        }
+        return out.is_some() || r.drag_stopped() || draft == Some(true);
+    }
+    if r.has_focus() {
+        let edit = parsed
+            .get()
+            .or_else(|| (r.changed() && !r.dragged()).then_some(true));
+        if let Some(valid) = edit.or(draft) {
+            ui.data_mut(|d| d.insert_temp(edited, valid));
+        }
+    }
+    false
 }
 
 /// Whether Esc took the focus from the widget `r` in this pass or the one before: what was typed and not written yet goes.
@@ -330,6 +340,95 @@ mod tests {
     fn a_number_box_commits_nothing_before_it_is_left() {
         use super::gesture::arrow_held;
         assert!(arrow_held(settled, Role::SpinButton, egui::Key::ArrowUp).is_empty());
+    }
+
+    #[test]
+    fn failed_fill_edits_end_with_the_gesture() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        use egui_kittest::kittest::Queryable as _;
+        let edits = [
+            "caret",
+            "invalid",
+            "limit",
+            "drag",
+            "good plan",
+            "step then good",
+            "invalid after step",
+        ]
+        .map(|case| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::fonts::install_system_fonts(ctx).expect("system fonts");
+                })
+                .with_size(egui::vec2(300.0, 100.0))
+                .build_ui_state(
+                    move |ui, (failed, commits): &mut (bool, Vec<u8>)| {
+                        let mut v = if case == "limit" { 255 } else { 93 };
+                        if settled_drag(ui, &mut v, *failed, 0..=255, "fill", false, "t") {
+                            commits.push(v);
+                        }
+                    },
+                    (true, vec![]),
+                );
+            h.run();
+            h.get_by_role(Role::SpinButton).click();
+            h.run();
+            match case {
+                "caret" => h.key_press(Key::ArrowLeft),
+                "invalid" | "invalid after step" => {
+                    if case == "invalid after step" {
+                        h.key_press(Key::ArrowUp);
+                        h.run();
+                    }
+                    h.event(Event::Text("abc".into()));
+                    h.run();
+                    h.key_press(Key::ArrowUp);
+                }
+                "limit" => h.key_press(Key::ArrowUp),
+                _ => {
+                    h.key_press(Key::ArrowUp);
+                    h.run();
+                    if case != "step then good" {
+                        h.key_press(Key::ArrowDown);
+                        h.run();
+                    }
+                    if case == "drag" {
+                        let from = h.get_by_role(Role::SpinButton).rect().center();
+                        let to = from - egui::vec2(20.0, 0.0);
+                        let button = |pos, pressed| Event::PointerButton {
+                            pos,
+                            pressed,
+                            button: PointerButton::Primary,
+                            modifiers: Modifiers::NONE,
+                        };
+                        for event in [
+                            Event::PointerMoved(from),
+                            button(from, true),
+                            Event::PointerMoved(to),
+                            button(to, false),
+                        ] {
+                            h.event(event);
+                            h.run();
+                        }
+                        assert_eq!(h.state().1.len(), 1);
+                    }
+                    h.state_mut().0 = false;
+                    h.run_steps(2);
+                    h.key_press(Key::Tab);
+                    h.run();
+                    h.state_mut().0 = true;
+                    h.get_by_role(Role::SpinButton).focus();
+                }
+            }
+            h.run();
+            h.key_press(Key::Tab);
+            h.run_steps(4);
+            h.state().1.clone()
+        });
+        assert_eq!(
+            edits,
+            [vec![], vec![], vec![], vec![93], vec![], vec![], vec![]]
+        );
     }
 
     fn slider_box(ui: &mut egui::Ui, s: &mut St) {

@@ -302,3 +302,22 @@ fn a_failed_plan_allows_switching_parallax_back() {
         Some(json!(true))
     );
 }
+
+#[test]
+fn a_failed_parallax_reset_leaves_no_second_reset_on_a_loose_map() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture(d.path());
+    m.set_field(IRON_M, "alpha.parallax", json!(false));
+    idle(&mut m);
+    let mut h = editor(m, "m/iron");
+    h.run();
+    let reset = "Reset iron_m.png Enable parallax";
+    h.state_mut().hold_plan_results = true;
+    h.get_by_label(reset).click();
+    h.run_steps(4);
+    assert!(h.state().plan_wait());
+    crate::sets_model::fail_the_plan(h.state_mut());
+    h.run_steps(4);
+    h.get_by_label("Enable parallax");
+    assert!(h.query_by_label(reset).is_none());
+}
