@@ -572,7 +572,7 @@ fn planned(m: &AppModel, dir: &Path) -> BTreeSet<String> {
             OutputState::WillWrite { .. } | OutputState::Current | OutputState::DecidedByRun(_)
         )
     };
-    let rows = rows.unwrap().into_iter().filter(|r| made(&r.state));
+    let rows = rows.unwrap().outputs.into_iter().filter(|r| made(&r.state));
     rows.map(|r| rel(dir, &r.output)).collect()
 }
 

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc export` stops before writing when a mesh makes a set a landscape and neither competing detail map can be read.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
 - Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.

@@ -14,7 +14,7 @@ use crate::session::AnalysisCache;
 use crate::unmade::{lost_path, told, Why};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -92,7 +92,7 @@ pub fn inventory(
     mut req: BatchRequest,
     also: Option<&AlsoSpec>,
     cancel: &CancelToken,
-) -> Result<Vec<PlannedOutput>, Stopped> {
+) -> Result<Inventory, Stopped> {
     refuse_plan_only(&req)?;
     req.dry_run = true;
     req.keep_lost = true;
@@ -119,7 +119,17 @@ pub fn inventory(
         let key = |r: &PlannedOutput| r.phase as u8;
         (key(a), &a.output, &a.source).cmp(&(key(b), &b.output, &b.source))
     });
-    Ok(rows)
+    Ok(Inventory {
+        outputs: rows,
+        lost_details: list.lost_details,
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Inventory {
+    pub outputs: Vec<PlannedOutput>,
+    /// The detail maps competing for one slot per set in this run, across all its folders (Note GW1).
+    pub lost_details: BTreeMap<String, BTreeSet<PathBuf>>,
 }
 
 /// The rows of the phases seen so far.
@@ -134,6 +144,7 @@ pub(crate) struct Listing {
     claims: BTreeMap<String, Vec<Claim>>,
     /// Those who want the one detail slot of their set in that phase and get none, a list per set.
     details: Vec<Vec<Owner>>,
+    lost_details: BTreeMap<String, BTreeSet<PathBuf>>,
 }
 
 /// An owner of a contested path.
@@ -153,36 +164,31 @@ fn failure(f: &FailedFile) -> String {
     format!("{:?}: {}", f.stage, f.error)
 }
 
+fn claimant(plan: &Plan) -> impl Fn(Option<&String>, &Path, Option<String>) -> Owner + '_ {
+    let req = &plan.request;
+    move |set: Option<&String>, source: &Path, own: Option<String>| {
+        let only = req.write_only.as_ref();
+        let not_written = match set {
+            Some(s) if plan.no_set_sets.contains(s) => Some("in no set".into()),
+            Some(s) if only.is_some_and(|w| !w.contains(s)) => Some("excluded".into()),
+            _ => own,
+        };
+        Owner {
+            set: set.map_or_else(String::new, |key| {
+                crate::sets::set_id(&req.output_root, key)
+            }),
+            source: source.to_path_buf(),
+            not_written,
+        }
+    }
+}
+
 impl Listing {
     /// Must come before the phase drops the jobs it does not run, because one of those can hold a path.
     pub(crate) fn note_claims(&mut self, phase: Phase, plan: &Plan) {
-        let req = &plan.request;
-        let claim = |set: Option<&String>, source: &Path, own: Option<String>| {
-            let only = req.write_only.as_ref();
-            let not_written = match set {
-                Some(s) if plan.no_set_sets.contains(s) => Some("in no set".into()),
-                Some(s) if only.is_some_and(|w| !w.contains(s)) => Some("excluded".into()),
-                _ => own,
-            };
-            Owner {
-                set: set.map_or_else(String::new, |key| {
-                    crate::sets::set_id(&req.output_root, key)
-                }),
-                source: source.to_path_buf(),
-                not_written,
-            }
-        };
+        let claim = claimant(plan);
         self.claims.clear();
         let own = |s: &SkippedFile| claim(s.set.as_ref(), &s.path, Some(s.reason.clone()));
-        let losers = |maps: &Vec<PathBuf>| {
-            let of = |s: &&SkippedFile| duplicate(s) && maps.contains(&s.path);
-            let lost = plan.skipped.iter().filter(of).map(own);
-            // One that can't be read wants the slot too, and the run fails it instead of skipping it.
-            let failed = plan.failed.iter().filter(|f| maps.contains(&f.path));
-            let failed = failed.map(|f| claim(f.set.as_ref(), &f.path, Some(failure(f))));
-            lost.chain(failed).collect()
-        };
-        self.details = plan.lost_details.iter().map(losers).collect();
         for s in plan.skipped.iter().filter(|s| duplicate(s)) {
             let cube = plan.lost_cubes.get(&s.path);
             let due = path_key(cube.unwrap_or(&s.output));
@@ -464,6 +470,23 @@ impl Listing {
     /// The outputs `plan` names and does not make.
     fn not_ready(&mut self, phase: Phase, plan: &Plan) {
         let req = &plan.request;
+        // Unlike path claims, a detail slot belongs to one set. Only the members this phase still lists count.
+        let claim = claimant(plan);
+        let own = |s: &SkippedFile| claim(s.set.as_ref(), &s.path, Some(s.reason.clone()));
+        let losers = |maps: &Vec<PathBuf>| {
+            let of = |s: &&SkippedFile| {
+                duplicate(s) && plan.lists(s.set.as_ref()) && maps.contains(&s.path)
+            };
+            let lost = plan.skipped.iter().filter(of).map(own);
+            // One that can't be read wants the slot too, and the run fails it instead of skipping it.
+            let failed = plan
+                .failed
+                .iter()
+                .filter(|f| plan.lists(f.set.as_ref()) && maps.contains(&f.path));
+            let failed = failed.map(|f| claim(f.set.as_ref(), &f.path, Some(failure(f))));
+            lost.chain(failed).collect()
+        };
+        self.details = plan.lost_details.iter().map(losers).collect();
         for s in &plan.skipped {
             // The other kinds are inputs no output was due from.
             if s.kind() != SkipKind::Duplicate || !plan.lists(s.set.as_ref()) {
@@ -511,6 +534,12 @@ impl Listing {
                 failed: matches!(job.status, JobStatus::Error { .. }),
             };
             self.job(phase, req, job, None, state);
+        }
+        for maps in self.details.drain(..) {
+            if let [first, _, ..] = &maps[..] {
+                let files = self.lost_details.entry(first.set.clone()).or_default();
+                files.extend(maps.into_iter().map(|m| m.source));
+            }
         }
         for u in plan.unmade.iter().filter(|u| u.why == Why::Recipe) {
             if let Some(output) = &u.output {

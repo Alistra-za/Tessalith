@@ -1217,11 +1217,24 @@ fn a_disk_that_hangs_stops_no_export_that_has_its_answers() {
 /// is left out for the slot and named by nothing.
 #[test]
 fn a_detail_map_beside_an_unreadable_one_is_a_block() {
+    detail_clash(false);
+}
+
+#[test]
+fn two_unreadable_detail_maps_are_a_block() {
+    detail_clash(true);
+}
+
+fn detail_clash(both_unreadable: bool) {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
     support::colour(&root.join("a/dirt.png"), 60);
     let maps = ["a/dirt_detail.png", "a/dirt_detailnorm.png"];
-    support::flat(&root.join(maps[1]));
+    if both_unreadable {
+        std::fs::write(root.join(maps[1]), b"no image").unwrap();
+    } else {
+        support::flat(&root.join(maps[1]));
+    }
     std::fs::write(root.join(maps[0]), b"no image").unwrap();
     // A shape of the landscape type.
     let mesh = [(8, 0, 1, false, true)];
@@ -1236,6 +1249,7 @@ fn a_detail_map_beside_an_unreadable_one_is_a_block() {
     };
     let text = "a/dirt has one slot for a detail map and 2 for it, so none is written: ";
     assert_eq!(one.text, format!("{text}{}", maps.join(", ")));
+    assert!(!d.path().join("export").exists());
     assert_eq!((r.exit_code, &r.run), (1, &RunTotals::None));
 }
 
