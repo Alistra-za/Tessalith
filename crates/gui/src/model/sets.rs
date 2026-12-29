@@ -4022,8 +4022,8 @@ fn hand_over(s: &mut SetsDoc, h: &Handoff) {
 
 /// The two forms a `[files]`-style key is compared with (Note N2): `rel` lower-cased, and that without the last
 /// extension of its file name when a stem is left. `engine::overrides::KeyForms` keeps its fields private, so this
-/// repeats it for `is_no_set` and `ItemsByKey`; `is_no_set_agrees_with_the_engine_rule` holds the two together.
-fn key_forms(rel: &str) -> (String, Option<String>) {
+/// uses one GUI copy for no-set, member and shared-alpha lookups; `is_no_set_agrees_with_the_engine_rule` holds the two together.
+pub(super) fn key_forms(rel: &str) -> (String, Option<String>) {
     let full = rel.to_lowercase();
     let (dir, name) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
     let stem = match name.rsplit_once('.') {
@@ -7472,6 +7472,48 @@ mod lost_share_tests {
 #[cfg(test)]
 mod items_by_key_tests {
     use super::*;
+
+    /// `key_forms` gives exactly the keys `engine::overrides::path_key_matches` accepts.
+    #[test]
+    fn forms_match_as_the_engine_matches() {
+        let rels = [
+            "pbr/iron_n.png",
+            "PBR/Ärz_N.PNG",
+            "iron_n.png",
+            "a/.hidden",
+            "a/b.c.png",
+            "noext",
+            "a/b/",
+        ];
+        let keys = [
+            "pbr/iron_n.png",
+            "PBR/IRON_N.PNG",
+            "pbr/iron_n",
+            "pbr/iron",
+            "pbr\\iron_n.png",
+            "pbr/ärz_n.png",
+            "pbr/ärz_n",
+            "iron_n",
+            "a/.hidden",
+            "a/",
+            "a/b.c",
+            "a/b",
+            "noext",
+            "a/b/",
+        ];
+        for rel in rels {
+            let (full, stem) = key_forms(rel);
+            for key in keys {
+                let k = key.to_lowercase();
+                let ours = k == full || stem.as_deref() == Some(k.as_str());
+                assert_eq!(
+                    ours,
+                    engine::overrides::path_key_matches(key, rel),
+                    "{key} vs {rel}"
+                );
+            }
+        }
+    }
 
     fn items(keys: &[&str]) -> Vec<TextureItem> {
         keys.iter()
