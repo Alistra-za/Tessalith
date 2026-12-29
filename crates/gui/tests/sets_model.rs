@@ -7387,3 +7387,22 @@ borrow.slot06 = "landscape/rock01"
     idle(&mut m);
     assert_eq!(lines(&m), before, "{action}");
 }
+
+#[test]
+fn an_unreadable_share_waits_for_evidence() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    let at = m.item(&normal).unwrap().input.clone();
+    std::fs::write(&at, b"broken").unwrap();
+    for _ in 0..2 {
+        m.replan();
+        idle(&mut m);
+        assert!(m.item(&normal).unwrap().unreadable);
+        assert!(lost_lines(&m).is_empty(), "{:?}", lost_lines(&m));
+    }
+    std::fs::remove_file(at).unwrap();
+    m.replan();
+    idle(&mut m);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}

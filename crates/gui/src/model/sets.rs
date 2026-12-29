@@ -4288,9 +4288,10 @@ impl AppModel {
     // last plan's shares in the project if a user reports a share lost unnoticed between two sessions.
     pub(super) fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
         let (Some(before), Some(doc)) = (before, &self.sets_doc) else {
+            self.uncertain_shares.clear();
             return;
         };
-        if before.shares.is_empty() {
+        if before.shares.is_empty() && self.uncertain_shares.is_empty() {
             return;
         }
         let entries = doc.entries();
@@ -4306,7 +4307,8 @@ impl AppModel {
         }
         let mut lost = LostShares::default();
         let mut named = HashSet::new();
-        for s in before.shares {
+        let pending = std::mem::take(&mut self.uncertain_shares);
+        for s in before.shares.into_iter().chain(pending) {
             let line = first
                 .get(&s.set)
                 .and_then(|&i| entries[i].borrow.get(&s.slot));
@@ -4319,11 +4321,17 @@ impl AppModel {
                 continue;
             }
             let vanished = match self.item(&s.item) {
-                Some(i) => slot_of(i).and_then(SlotKind::slot_number) != Some(s.slot),
-                None => matches!(s.input.try_exists(), Ok(false)),
+                Some(i) if i.unreadable => None,
+                Some(i) => Some(slot_of(i).and_then(SlotKind::slot_number) != Some(s.slot)),
+                None => s.input.try_exists().ok().map(|exists| !exists),
             };
-            if !vanished {
-                continue;
+            match vanished {
+                None => {
+                    self.uncertain_shares.push(s);
+                    continue;
+                }
+                Some(false) => continue,
+                Some(true) => {}
             }
             if named.insert(&v.id) {
                 lost.sets.push(v.id.clone());

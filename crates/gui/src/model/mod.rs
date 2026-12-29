@@ -1933,6 +1933,8 @@ pub struct AppModel {
     last_inputs: Option<EngineInputs>,
     /// Membership edits applied to the sets on screen. A newer request can still be in flight.
     landed_membership: Vec<engine::sets::SetEdit>,
+    /// Last resolved shares whose source could not be read on the latest landing (TE4).
+    uncertain_shares: Vec<sets::SharedNow>,
     /// Automatic re-plans in a row because the inputs changed; bounded so a bug can never loop.
     auto_replans: u8,
     /// A cleanup waiting for the plan that shows its new defaults (the note is written then).
@@ -2362,6 +2364,7 @@ impl AppModel {
             hold_cache: Default::default(),
             last_inputs: None,
             landed_membership: Vec::new(),
+            uncertain_shares: vec![],
             auto_replans: 0,
             type_pending: None,
             type_base: None,
@@ -2545,6 +2548,7 @@ impl AppModel {
         self.sets_root = None;
         self.also_written = None;
         self.unmatched_keys.clear();
+        self.uncertain_shares.clear();
         self.ignored_keys.clear();
         self.plan_skipped = Default::default();
         self.unreadable.clear();
