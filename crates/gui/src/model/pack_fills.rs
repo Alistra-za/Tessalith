@@ -10,6 +10,7 @@ use super::file_tables::{place, table_value, unusable, RowTables};
 use super::items::{key_of, ItemKind};
 use super::AppModel;
 use crate::project::{without_ext, EntryMove, ProjectDoc};
+use crate::sets_doc::SetsDoc;
 use engine::config::{PackRecipe, RawMap, Target};
 use engine::discover::is_input_ext;
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
@@ -200,6 +201,7 @@ pub struct PendingRecipe {
 
 /// A switch to another recipe that can be made.
 pub(super) struct Switch {
+    mark: String,
     /// The key of the output it packs, and the tables of that output and of the other one.
     key: String,
     to: RowTables<'static>,
@@ -341,6 +343,9 @@ impl AppModel {
         match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.why(p, f))) {
             Some(why) => Err(why.to_string()),
             None => Ok(Switch {
+                mark: self
+                    .recipe_mark(item)
+                    .unwrap_or_else(|| format!("{}_rfaos", base.to_lowercase())),
                 key,
                 to,
                 other,
@@ -350,6 +355,12 @@ impl AppModel {
                 notes,
             }),
         }
+    }
+
+    /// The recipe follows the name the engine reads it under, even when the fills have a different name.
+    pub(super) fn recipe_mark(&self, item: &str) -> Option<String> {
+        let base = self.item(item)?.recipe_base()?;
+        Some(format!("{}_rfaos", base.to_lowercase()))
     }
 
     /// Whether `[files]` has an entry that can be a packed output's: spelled like one, and not a texture's own.
@@ -560,7 +571,11 @@ impl AppModel {
     fn recipe_unbuildable(&self, packed_key: &str, new: RecipeKind) -> Option<&'static str> {
         let item = self.item(packed_key)?;
         if item.job.as_ref()?.pack.as_ref()?.kind == new
-            || (new == RecipeKind::Rmaos && item.recipe_names.as_ref().is_some_and(|n| n.fuzz_can_start_rmaos))
+            || (new == RecipeKind::Rmaos
+                && item
+                    .recipe_names
+                    .as_ref()
+                    .is_some_and(|n| n.fuzz_can_start_rmaos))
         {
             return None;
         }
@@ -658,7 +673,11 @@ impl AppModel {
             return;
         }
         let pair = self.recipe_pair(packed_key, base);
-        self.edit_docs("Packing recipe", None, true, move |p, _| {
+        let mark = self.recipe_mark(packed_key);
+        self.edit_docs("Packing recipe", None, true, move |p, s| {
+            if let Some(mark) = mark {
+                s.set_auto_recipe(&mark, false);
+            }
             for t in &pair {
                 t.reset(p, "packing.recipe", &[]);
             }
@@ -708,8 +727,9 @@ impl AppModel {
             Err(why) => return Some(why),
         };
         self.batch_edit("Packing recipe", |m| {
-            m.edit_docs("Packing recipe", None, true, |p, _| {
+            m.edit_docs("Packing recipe", None, true, |p, s| {
                 switch.write(p, choice, current != new);
+                s.set_auto_recipe(&switch.mark, follow.is_some() && new == RecipeKind::Rfaos);
             });
             let dropped = m.batch_dropped.get_or_insert_default();
             if !switch.notes.is_empty() {
@@ -723,18 +743,22 @@ impl AppModel {
         if self.recipe_written(packed) {
             return;
         }
-        let Some(i) = self.item(packed) else {return};
-        let Some(set) = &i.set_key else {return};
+        let Some(i) = self.item(packed) else { return };
+        let Some(set) = &i.set_key else { return };
         let pending = PendingRecipe {
             key: i.settings_key().to_owned(),
             diffuse: diffuse.to_owned(),
             set: set.clone(),
             own: self.file_tables(packed).own,
-            direct: i.job.as_ref().is_some_and(|j| has_direct_fill(j, RawMap::Roughness)),
+            direct: i
+                .job
+                .as_ref()
+                .is_some_and(|j| has_direct_fill(j, RawMap::Roughness)),
         };
         let id = self.follow_id("recipe");
         let merge = self.follow_key(id);
-        self.follow.push((super::history::Follow::Recipe(Box::new(pending)), merge));
+        self.follow
+            .push((super::history::Follow::Recipe(Box::new(pending)), merge));
     }
 
     pub(super) fn landed_recipe(&self, pending: &PendingRecipe) -> Option<Switch> {
@@ -744,12 +768,19 @@ impl AppModel {
         let p = self.project.as_ref()?;
         if landed.set_key.as_ref()? != &pending.set
             || landed.job.as_ref()?.pack.as_ref()?.kind != RecipeKind::Rfaos
-            || self.recipe_written(&item) || p.read_only() || self.target != Target::Cs
-            || self.recipe_pair(&item, base).iter().any(|t| t.skipped(p, "packing.recipe").is_some())
+            || self.recipe_written(&item)
+            || p.read_only()
+            || self.target != Target::Cs
+            || self
+                .recipe_pair(&item, base)
+                .iter()
+                .any(|t| t.skipped(p, "packing.recipe").is_some())
         {
             return None;
         }
-        let switch = self.recipe_switch(p, &item, base, current, RecipeKind::Rfaos, Some(pending)).ok()?;
+        let switch = self
+            .recipe_switch(p, &item, base, current, RecipeKind::Rfaos, Some(pending))
+            .ok()?;
         (switch.key == landed.settings_key()).then_some(switch)
     }
 }
@@ -767,11 +798,13 @@ impl Switch {
                 self.other.clear(p, &[&fill_field(role)]);
             }
         }
-        self.recipe_to.set_alone(p, "packing.recipe", &json!(choice));
+        self.recipe_to
+            .set_alone(p, "packing.recipe", &json!(choice));
         self.recipe_other.reset(p, "packing.recipe", &[]);
     }
 
-    pub(super) fn finish(&self, p: &mut ProjectDoc) {
+    pub(super) fn finish(&self, p: &mut ProjectDoc, s: &mut SetsDoc) {
+        s.set_auto_recipe(&self.mark, true);
         self.write(p, PackRecipe::Rfaos, true);
     }
 

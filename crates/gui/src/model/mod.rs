@@ -3215,7 +3215,8 @@ impl AppModel {
 
     /// Whatever waited for the plan that failed or was given up goes with it.
     fn no_plan_lands(&mut self) {
-        self.follow.retain(|(f, _)| !matches!(f, history::Follow::Recipe(_)));
+        self.follow
+            .retain(|(f, _)| !matches!(f, history::Follow::Recipe(_)));
         self.next_step_pending = false;
         self.drop_waiting_export();
         self.plan_failed = true;
@@ -7569,7 +7570,7 @@ impl AppModel {
             match f {
                 history::Follow::Recipe(pending) => {
                     if let Some(switch) = self.landed_recipe(pending) {
-                        self.edit_docs("Packing recipe", None, false, |p, _| switch.finish(p));
+                        self.edit_docs("Packing recipe", None, false, |p, s| switch.finish(p, s));
                         recipes.push(switch);
                     }
                 }
@@ -7612,15 +7613,27 @@ impl AppModel {
         self.end_writes(&[]);
         self.release_batch();
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
-        let origin = self.history.undo.iter().rposition(|c| c.merge.as_deref() == Some(key));
+        let origin = self
+            .history
+            .undo
+            .iter()
+            .rposition(|c| c.merge.as_deref() == Some(key));
         if let Some(at) = origin {
-            self.history.undo[at].follow.retain(|f| !matches!(f, history::Follow::Recipe(_)));
+            self.history.undo[at]
+                .follow
+                .retain(|f| !matches!(f, history::Follow::Recipe(_)));
         }
         if !recipes.is_empty() {
-            self.dropped_fills = recipes.iter().filter_map(pack_fills::Switch::note).collect();
-            self.dropped_fills_step = origin.map_or(0, |at| self.history.undo[at].id);
+            let id = origin.map_or(0, |at| self.history.undo[at].id);
+            if self.dropped_fills_step != id {
+                self.dropped_fills.clear();
+                self.dropped_fills_step = id;
+            }
+            self.dropped_fills
+                .extend(recipes.iter().filter_map(pack_fills::Switch::note));
         }
-        let wrote = match self.history.undo.last_mut() {
+        let replay = !recipes.is_empty() && !self.history.redo.is_empty();
+        let wrote = match (self.history.undo.last_mut(), origin) {
             _ if after == before => {
                 // `touch` marked the documents dirty for an equal write (as `record_step` undoes it).
                 if let Some(p) = self.project.as_mut() {
@@ -7631,20 +7644,32 @@ impl AppModel {
                 }
                 false
             }
-            Some(last) if last.merge.as_deref() == Some(key) && last.after == before => {
+            (Some(last), _)
+                if !replay && last.merge.as_deref() == Some(key) && last.after == before =>
+            {
                 last.after = after;
                 true
             }
-            _ if !recipes.is_empty() && origin.is_some() => {
+            (_, Some(at)) if !recipes.is_empty() => {
                 // A second edit may have landed before this plan. Its Undo must keep the
                 // first edit's recipe and fills, even when it changed the other document.
-                let steps = &mut self.history.undo[origin.unwrap()..];
-                for (n, step) in steps.iter_mut().enumerate() {
-                    for state in [&mut step.before, &mut step.after].into_iter().skip(usize::from(n == 0)) {
-                        if let Some(mut p) = ProjectDoc::from_state(&state.sdc_toml, &state.skipped) {
+                let steps = self.history.undo[at..]
+                    .iter_mut()
+                    .chain(self.history.redo.iter_mut().rev());
+                for (n, step) in steps.enumerate() {
+                    for state in [&mut step.before, &mut step.after]
+                        .into_iter()
+                        .skip(usize::from(n == 0))
+                    {
+                        if let Some(mut p) = ProjectDoc::from_state(&state.sdc_toml, &state.skipped)
+                        {
+                            let mut s = self.sets_doc.as_ref().unwrap().copy();
+                            s.restore(&state.project);
                             for switch in &recipes {
-                                switch.finish(&mut p);
+                                switch.finish(&mut p, &mut s);
                             }
+                            s.flush_lists(&p);
+                            state.project = s.text();
                             state.sdc_toml = p.text();
                         }
                     }
@@ -7769,7 +7794,24 @@ impl AppModel {
         // Note FC8 ledger minor: a follow-up queued for the plan of the step undone no longer applies (a Redo queues the
         // redone step's own again, `redo`). Note NC5: a switch's unsettled pins stay while its step does (`requeue_pins`).
         let pins = self.take_pins();
-        self.follow.clear();
+        // Undoing a later edit leaves an earlier recipe waiting for its own plan. Undo
+        // ended any slider merge on the new top, so restore just this follow-up's unique key.
+        self.follow.retain(|(f, key)| {
+            if !matches!(f, history::Follow::Recipe(_)) {
+                return false;
+            }
+            let Some(step) = self
+                .history
+                .undo
+                .iter_mut()
+                .rev()
+                .find(|c| c.follow.contains(f))
+            else {
+                return false;
+            };
+            step.merge = Some(key.clone());
+            true
+        });
         self.requeue_pins(pins);
         self.reencode_follow = None;
         // Fast re-plan: a step that leaves the sets document as it is may send a partial (`replan` checks the rest).

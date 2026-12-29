@@ -947,14 +947,20 @@ fn chosen_recipe(
         // Hand fills translate between recipes for outputs. The lookup above uses their written targets (PY2).
         let fuzz = raw.iter().any(|r| r.role == RawMap::Fuzz);
         let output = |pick, kind: RecipeKind| {
-            let recipe = (raw.len() > 1 || (pick == PackRecipe::Rmaos && fuzz)).then(|| probe(pick, false)).flatten();
+            let recipe = (raw.len() > 1 || (pick == PackRecipe::Rmaos && fuzz))
+                .then(|| probe(pick, false))
+                .flatten();
             let other = recipe
                 .as_ref()
                 .filter(|r| r.kind == kind)
                 .map(first_source)
                 .filter(|&p| p != path)
                 .and_then(|p| name(&member(p)));
-            let key = format!("{}_{}", other.as_deref().unwrap_or(&entry_base), kind.suffix());
+            let key = format!(
+                "{}_{}",
+                other.as_deref().unwrap_or(&entry_base),
+                kind.suffix()
+            );
             (key, recipe.is_some_and(|r| r.kind == kind))
         };
         let (rmaos, can_rmaos) = output(PackRecipe::Rmaos, RecipeKind::Rmaos);

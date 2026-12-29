@@ -76,6 +76,9 @@ fn a_type_change_takes_no_unusable_text_along() {
         ];
         for (more, place) in cases {
             let d = tempfile::tempdir().unwrap();
+            if from == RFAOS {
+                crate::packed_tables::followed_zinc(d.path());
+            }
             let mut m = zinc_of(d.path(), &ENDS, &typed(st, &more));
             assert!(m.item(from).is_some(), "premise: {from}: {more}");
             assert!(!skipped_paths(&m).is_empty(), "premise: {more}");

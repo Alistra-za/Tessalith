@@ -61,7 +61,7 @@ fn no_record(key: &str, item: &Item) -> bool {
     match key {
         "auto_pbr" | "auto_data" => !item.is_array(),
         LAST_SHA => !item.is_str(),
-        "auto_normal" => !item.is_table_like(),
+        "auto_normal" | "auto_recipe" => !item.is_table_like(),
         _ => (SKIN_KEYS.contains(&key) || HASH_KEYS.contains(&key)) && !item.is_table_like(),
     }
 }
@@ -76,7 +76,8 @@ fn with_unread(old: &Item, key: &str, v: Option<Value>) -> Option<Value> {
         let arr = list_beside(Some(old), &strings(new.as_ref()), no_text);
         return Some(Value::Array(arr));
     }
-    let words = key == "auto_normal" || (HASH_KEYS.contains(&key) && key != LAST_SHA);
+    let words = matches!(key, "auto_normal" | "auto_recipe")
+        || (HASH_KEYS.contains(&key) && key != LAST_SHA);
     let Some(t) = old.as_table_like().filter(|_| words) else {
         return v;
     };
@@ -1073,6 +1074,8 @@ pub(crate) struct HeldLists {
     pbr: BTreeMap<usize, String>,
     pbr_at: HashMap<String, usize>,
     data: HashSet<String>,
+    recipes: BTreeMap<String, String>,
+    recipes_changed: bool,
     normal_changed: bool,
     /// By table: one that no edit changed is not written, whatever is there (Note PV).
     skin_changed: [bool; 2],
@@ -1083,7 +1086,10 @@ pub(crate) struct HeldLists {
 
 impl HeldLists {
     fn changed(&self) -> bool {
-        self.normal_changed || self.skin_changed.contains(&true) || self.pbr_changed
+        self.recipes_changed
+            || self.normal_changed
+            || self.skin_changed.contains(&true)
+            || self.pbr_changed
     }
 
     fn fill_pbr(&mut self, keys: &[String]) {
@@ -1949,6 +1955,8 @@ impl SetsDoc {
                 pbr: BTreeMap::new(),
                 pbr_at: HashMap::new(),
                 data: self.auto_data().into_iter().collect(),
+                recipes: doc_table(&self.f.doc, "auto_recipe"),
+                recipes_changed: false,
                 normal_changed: false,
                 skin_changed: [false; 2],
                 pbr_changed: false,
@@ -1993,6 +2001,9 @@ impl SetsDoc {
         if l.pbr_changed {
             let arr: Array = l.pbr.values().map(String::as_str).collect();
             self.set_project("auto_pbr", (!arr.is_empty()).then_some(Value::Array(arr)));
+        }
+        if l.recipes_changed {
+            self.set_project("auto_recipe", shas_value(&l.recipes));
         }
         if l.normal_changed {
             self.set_project("auto_normal", shas_value(&l.normal));
@@ -2765,6 +2776,35 @@ impl SetsDoc {
         }
         strings(self.f.doc.get("project").and_then(|p| p.get("auto_pbr")))
     }
+    /// Note TV3. Only an automatic change to RFAOS gives the next type change a recipe to revert.
+    pub(crate) fn auto_recipe_has(&self, key: &str) -> bool {
+        let value = match &self.lists {
+            Some(l) => l.recipes.get(key).map(String::as_str),
+            None => self
+                .f
+                .doc
+                .get("project")
+                .and_then(|p| p.get("auto_recipe"))
+                .and_then(|t| t.get(key))
+                .and_then(Item::as_str),
+        };
+        value == Some("rfaos")
+    }
+
+    pub(crate) fn set_auto_recipe(&mut self, key: &str, on: bool) {
+        if self.auto_recipe_has(key) == on {
+            return;
+        }
+        self.edit_lists(|l| {
+            if on {
+                l.recipes.insert(key.into(), "rfaos".into());
+            } else {
+                l.recipes.remove(key);
+            }
+            l.recipes_changed = true;
+        });
+    }
+
     /// Whether `auto_pbr` holds `key`.
     pub(crate) fn auto_pbr_has(&self, key: &str) -> bool {
         match &self.lists {
