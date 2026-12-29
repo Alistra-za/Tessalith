@@ -169,6 +169,7 @@ fn show_set(ctx: &egui::Context, model: &mut AppModel, set: SetRef) {
 #[derive(Clone, Copy, PartialEq)]
 struct LayoutKey {
     content: u64,
+    pending: u64,
     width: f32,
     pixels_per_point: f32,
     folded: bool,
@@ -179,6 +180,7 @@ struct LayoutKey {
 struct Measurement {
     key: LayoutKey,
     height: f32,
+    passes: u8,
     settled: bool,
     active: bool,
 }
@@ -280,6 +282,9 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                     let top = ui.cursor().top();
                     let key = LayoutKey {
                         content: built.layout_keys[i],
+                        pending: ui
+                            .data(|d| d.get_temp(pending_layout_id(epoch, &v.id)))
+                            .unwrap_or_default(),
                         width: ui.available_width(),
                         pixels_per_point,
                         folded: nav.closed.contains(&v.id),
@@ -333,7 +338,12 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                         || popups(ui) > before;
                     let height = ui.cursor().top() - top;
                     // Pills wrap using the previous pass's widths. Confirm the resulting height (TL1).
-                    let settled = previous.is_some_and(|m| (m.height - height).abs() < 0.5);
+                    // A release can still show a clamp warning. Give the idle controls another pass.
+                    // Bound retries so jitter cannot keep repainting and pulling the wheel back to a jump.
+                    let passes = previous.map_or(1, |m| m.passes.saturating_add(1));
+                    let settled = previous.is_some_and(|m| {
+                        (active || !m.active) && (passes >= 6 || (m.height - height).abs() < 0.5)
+                    });
                     measuring |= !settled;
                     ui.data_mut(|d| {
                         d.insert_temp(
@@ -341,6 +351,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                             Measurement {
                                 key,
                                 height,
+                                passes,
                                 settled,
                                 active,
                             },
@@ -476,7 +487,10 @@ fn pill<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
                 ui.horizontal_wrapped(|ui| {
                     let top = ui.cursor().top();
                     let inner = add(ui);
-                    (inner, ui.cursor().top() > top)
+                    // The colour control can wrap its mesh button inside a child scope without moving this cursor down.
+                    let wrapped = ui.cursor().top() > top
+                        || ui.min_rect().height() > 1.5 * ui.spacing().interact_size.y;
+                    (inner, wrapped)
                 })
                 .inner
             } else {
@@ -519,8 +533,24 @@ fn pending(ui: &egui::Ui, owner: &Owner) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn pending_layout_id(epoch: u64, set: &str) -> egui::Id {
+    egui::Id::unique(("json-pending-layout", epoch, set))
+}
+
 fn set_pending(ui: &egui::Ui, owner: &Owner, keys: Vec<String>) {
     let id = draft_id(ui, ("json-pending", owner.salt()));
+    // Skipped entries need the pending keys without cloning their strings or formatting an owner salt.
+    if let Owner::Set(set) = owner {
+        let epoch = ui.data(|d| d.get_temp(epoch_id())).unwrap_or_default();
+        let layout = pending_layout_id(epoch, set);
+        ui.data_mut(|d| {
+            if keys.is_empty() {
+                d.remove::<u64>(layout);
+            } else {
+                d.insert_temp(layout, egui::util::hash(&keys));
+            }
+        });
+    }
     ui.data_mut(|d| d.insert_temp(id, keys));
 }
 
@@ -1512,6 +1542,137 @@ fn issue_lines<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use egui_kittest::{kittest::Queryable, Harness};
+
+    fn editor(width: f32, read_only: bool) -> Harness<'static, AppModel> {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("textures");
+        std::fs::create_dir(&root).unwrap();
+        let mut toml = String::new();
+        for i in 0..10 {
+            let file = format!("p{i}.png");
+            image::RgbImage::new(16, 16).save(root.join(&file)).unwrap();
+            writeln!(toml, "[files.'{file}']\nsubtype = 'pbr_albedo'").unwrap();
+        }
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let session = Arc::new(engine::session::Session::new().unwrap());
+        let mut m = AppModel::new(Default::default(), None, session);
+        m.open_folder(root);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        m.edit_docs("Pills", None, true, |_, doc| {
+            doc.set_value("p0", "emissive", Some(json!(true)));
+            doc.set_value("p0", "emissive_color", Some(json!([1, 1, 1])));
+            doc.set_value("p0", "subsurface_foliage", Some(json!(true)));
+        });
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        if read_only {
+            std::fs::write(dir.path().join("sdc.toml"), "[").unwrap();
+            m.project = Some(crate::project::ProjectDoc::open(dir.path()));
+            assert!(m.sets_read_only_reason().is_some());
+        }
+        Harness::builder()
+            .with_size(egui::vec2(width, 620.0))
+            .with_context_setup(|ctx| {
+                crate::fonts::install_system_fonts(ctx).unwrap();
+            })
+            .build_ui_state(
+                move |ui, m| {
+                    let _keep = &dir;
+                    if let Some(key) =
+                        ui.data_mut(|d| d.remove_temp::<String>(egui::Id::unique("pending-test")))
+                    {
+                        set_pending(ui, &Owner::Set("p9".into()), vec![key]);
+                    }
+                    view(ui, m);
+                },
+                m,
+            )
+    }
+
+    #[test]
+    fn layout_colour_stays_wrapped_and_releases_the_wheel() {
+        let mut h = editor(540.0, true);
+        h.get_by_label("Next error").click();
+        h.run_steps(16);
+        let top = h.get_by_label("p1").rect().top();
+        h.step();
+        assert_eq!(top, h.get_by_label("p1").rect().top());
+        h.run();
+        h.hover_at(egui::pos2(450.0, 550.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(20);
+        assert!(h.get_by_label("p1").rect().top() < top - 100.0);
+    }
+
+    #[test]
+    fn layout_release_needs_an_idle_measurement() {
+        let mut h = editor(800.0, false);
+        h.run();
+        // A clamp warning can survive the release pass at exactly the active height.
+        h.ctx.data_mut(|d| {
+            for m in d.iter_mut_temp_by_type::<Measurement>() {
+                m.active = true;
+            }
+        });
+        h.step();
+        assert!(h.ctx.data(|d| d
+            .iter_temp_by_type::<Measurement>()
+            .any(|m| !m.settled && !m.active)));
+        h.run();
+        assert!(h
+            .ctx
+            .data(|d| d.iter_temp_by_type::<Measurement>().all(|m| m.settled)));
+    }
+
+    #[test]
+    fn layout_pending_key_remeasures_only_its_offscreen_entry() {
+        use super::super::pgp_fields::context_builds;
+        let mut h = editor(800.0, false);
+        h.run();
+        let before = context_builds();
+        h.step();
+        let visible = context_builds() - before;
+        for key in ["rename", "nif_filter", "match2"] {
+            h.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::unique("pending-test"), key.to_owned()));
+            let before = context_builds();
+            h.step();
+            assert_eq!(context_builds() - before, visible + 1, "{key}");
+            h.run();
+        }
+    }
+
+    #[test]
+    fn layout_jitter_stops_holding_the_scroll_target() {
+        let mut h = editor(800.0, false);
+        h.run();
+        let id = egui::Id::unique("json-editor-nav");
+        h.ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Nav>(id).scroll = Some(Spot::Entry("p0".into()))
+        });
+        for _ in 0..12 {
+            h.ctx.data_mut(|d| {
+                for m in d.iter_mut_temp_by_type::<Measurement>() {
+                    m.height += 1.0;
+                }
+            });
+            h.step();
+        }
+        assert!(h
+            .ctx
+            .data(|d| d.get_temp::<Nav>(id).unwrap().scroll.is_none()));
+        assert!(h
+            .ctx
+            .data(|d| d.iter_temp_by_type::<Measurement>().all(|m| m.settled)));
+    }
 
     /// Trace-debug wave 2 #8: the picker lists `textures/...` with `/`; a pick stores PGPatcher's `\`, and slot 1's
     /// own diffuse picked from the list stays derived.
