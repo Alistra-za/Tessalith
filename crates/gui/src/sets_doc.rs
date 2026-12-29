@@ -499,6 +499,17 @@ impl SideChanges {
         }
     }
 
+    /// A verified table settles an old spelling's removal only by exact absence.
+    /// A missing table would still fall back to the project's copy (TX4).
+    pub(crate) fn settle_removals(&mut self, doc: &SetsDoc) {
+        self.tables.retain(|kind, pending| {
+            if let Some(Json::Object(table)) = doc.side.get(kind) {
+                pending.retain(|path, hash| hash.is_some() || table.contains_key(path));
+            }
+            !pending.is_empty()
+        });
+    }
+
     /// The changes applied to the sidecar's map. Note PX: a missing table starts from the document's (`doc_shas`), since
     /// `SetsDoc::shas` reads the whole sidecar table and would hide a record only the document holds. One already there
     /// is not filled up, which could bring back a record another instance removed. A change that leaves no path still

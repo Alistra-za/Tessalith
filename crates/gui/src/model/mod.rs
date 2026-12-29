@@ -6078,15 +6078,20 @@ impl AppModel {
         changes: &crate::sets_doc::SideChanges,
     ) {
         use crate::sets_doc::SideWrite;
-        if !matches!(side, Ok(SideWrite::Written | SideWrite::Unchanged)) {
+        // Empty changes return Unchanged without reading the sidecar.
+        if changes.is_empty() || !matches!(side, Ok(SideWrite::Written | SideWrite::Unchanged)) {
             return;
         }
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return;
+        };
         self.export.list_changed();
         self.export
             .not_written
             .retain_mut(|row| match &mut row.kind {
                 export::RowKind::Sidecar { pending } => {
                     pending.forget(changes);
+                    pending.settle_removals(doc);
                     !pending.is_empty()
                 }
                 _ => true,
@@ -11265,6 +11270,66 @@ mod tests {
             selected: false,
         });
         m
+    }
+
+    #[test]
+    fn a_repaired_record_settles_only_a_verified_legacy_removal() {
+        use crate::sets_doc::{HashTable, SetsDoc};
+        let legacy = if cfg!(windows) {
+            r"C:\exp\a.json"
+        } else {
+            r"/exp\a.json"
+        };
+        let slash = legacy.replace('\\', "/");
+        for other in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(crate::sets_doc::FILE_NAME);
+            std::fs::write(
+                &file,
+                format!("[project]\ncs_pbr_sha256 = {{ '{legacy}' = 'OLD' }}\n"),
+            )
+            .unwrap();
+            let mut m = bare_model();
+            let doc = SetsDoc::open(dir.path());
+            let side = doc.sidecar_path();
+            m.sets_doc = Some(doc);
+            std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+            std::fs::write(&side, b"{").unwrap();
+            let new = BTreeMap::from([(slash.clone(), "NEW".to_string())]);
+            let touched = [slash.clone()].into();
+            m.record_run(HashTable::CsPbr, &new, &touched, true);
+            let pending = |m: &AppModel| {
+                let export::RowKind::Sidecar { pending } = &m.export.not_written[0].kind else {
+                    panic!("expected a records row");
+                };
+                pending.tables["cs_pbr_sha256"].clone()
+            };
+            assert_eq!(pending(&m)[legacy], None);
+            assert_eq!(pending(&m)[&slash].as_deref(), Some("NEW"));
+            let mut repaired = serde_json::json!({});
+            if other {
+                repaired["cs_pbr_sha256"][legacy] = "OTHER".into();
+            }
+            std::fs::write(&side, repaired.to_string()).unwrap();
+            // An empty change returns Unchanged without reading the repair.
+            m.record_run(HashTable::CsPbr, &new, &Default::default(), false);
+            assert_eq!(pending(&m)[legacy], None);
+            m.record_run(HashTable::CsPbr, &new, &touched, false);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
+            assert_eq!(disk["cs_pbr_sha256"][&slash], "NEW");
+            if other {
+                assert_eq!(disk["cs_pbr_sha256"][legacy], "OTHER");
+                assert_eq!(pending(&m), BTreeMap::from([(legacy.to_string(), None)]));
+            } else {
+                assert!(disk["cs_pbr_sha256"].get(legacy).is_none());
+                assert!(
+                    m.export.not_written.is_empty(),
+                    "{:?}",
+                    m.export.not_written
+                );
+            }
+        }
     }
 
     /// FS-C59 (fix round 2): a newer successful record of a path a carried `Sidecar` row still holds takes that path
