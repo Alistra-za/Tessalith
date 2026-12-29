@@ -2322,6 +2322,12 @@ fn after_a_waiting_click(between: Between) -> Vec<String> {
                 wrong.push(format!("the untouched click did not write: {:?}", m.dialog));
             }
         }
+        // Export set replaces the waiting click (TR3), and closing its Review leaves nothing to answer.
+        Between::ExportSetThenClose => {
+            if wrote || m.review.is_some() {
+                wrong.push("the replaced click came back".into());
+            }
+        }
         Between::DialogOpened => {
             if wrote {
                 wrong.push("wrote under an open dialog".into());

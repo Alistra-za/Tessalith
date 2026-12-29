@@ -4881,7 +4881,8 @@ impl AppModel {
         // the destination confirmed at the click is the only one a later landing can match.
         let (made_for, files) = match armed {
             Some(a) if waited => a,
-            _ => (self.armed_now(false), self.settled_export_files),
+            // The count held at the last landing can be older than this click.
+            _ => (self.armed_now(false), self.export_files()),
         };
         let replanned = made_for.replanned;
         let (n, hand_edited) = self.read_sources();
