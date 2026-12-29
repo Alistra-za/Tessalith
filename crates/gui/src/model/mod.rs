@@ -3579,9 +3579,12 @@ impl AppModel {
                 self.currency.workers.remove(request);
             }
             match msg {
-                WorkerMsg::DdsThumb { path, stamp, thumb } => {
-                    thumbs_landed |= self.dds_thumb_landed(path, stamp, thumb)
-                }
+                WorkerMsg::DdsThumb {
+                    cancel,
+                    path,
+                    stamp,
+                    thumb,
+                } => thumbs_landed |= self.dds_thumb_landed(&cancel, path, stamp, thumb),
                 #[cfg(feature = "test-hooks")]
                 msg @ (WorkerMsg::Partial { .. }
                 | WorkerMsg::Planned { .. }
@@ -6488,10 +6491,15 @@ impl AppModel {
     /// preview gives the reason.
     fn dds_thumb_landed(
         &mut self,
+        cancel: &CancelToken,
         path: PathBuf,
         stamp: SourceStamp,
         thumb: Result<Arc<Thumbnail>, String>,
     ) -> bool {
+        // A reply queued before Reload can match the new request's path and stamp.
+        if cancel.is_cancelled() {
+            return false;
+        }
         if self.dds_thumbs_asked.get(&path) == Some(&stamp) {
             self.dds_thumbs_asked.remove(&path);
         }
@@ -9949,6 +9957,79 @@ mod tests {
         m.reload_changed();
         assert!(old.is_cancelled());
         assert!(!m.dds_thumbs_cancel.is_cancelled());
+    }
+
+    #[test]
+    fn late_dds_error_after_reload() {
+        check_late_dds_reply(false, false);
+    }
+
+    #[test]
+    fn late_dds_image_after_reload() {
+        check_late_dds_reply(false, true);
+    }
+
+    #[test]
+    fn late_dds_error_after_folder_switch() {
+        check_late_dds_reply(true, false);
+    }
+
+    #[test]
+    fn late_dds_image_after_folder_switch() {
+        check_late_dds_reply(true, true);
+    }
+
+    fn check_late_dds_reply(switch: bool, valid: bool) {
+        use engine::config::Format;
+        use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+
+        let dir = tempfile::tempdir().unwrap();
+        // Both roots see the same path and stamp.
+        let folder = dir.path().join("nested");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("tile.dds");
+        let desc = DdsDesc {
+            width: 4,
+            height: 4,
+            format: Format::Bc1,
+            srgb: false,
+            header: ResolvedHeader::Legacy,
+        };
+        let bytes = if valid {
+            dds_bytes(&desc, &[vec![0; 8]]).unwrap()
+        } else {
+            b"invalid".to_vec()
+        };
+        std::fs::write(&path, bytes).unwrap();
+        let stamp = SourceStamp::of(&path).unwrap();
+        let mut m = bare_model();
+        m.open_folder(dir.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        let (tx, rx) = channel();
+        spawn_dds_thumbs(tx, vec![(path.clone(), stamp)], m.dds_thumbs_cancel.clone());
+        let reply = rx.recv().unwrap();
+        assert!(matches!(&reply, WorkerMsg::DdsThumb { thumb, .. } if thumb.is_ok() == valid));
+
+        if switch {
+            m.open_folder(folder);
+        } else {
+            m.reload_changed();
+        }
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        // Hold back the current worker's replies so only the old one reaches poll.
+        let (tx, rx) = channel();
+        let _held = std::mem::replace(&mut m.rx, rx);
+        m.dds_thumbs.clear();
+        m.dds_thumbs_failed.clear();
+        m.items.iter_mut().find(|i| i.input == path).unwrap().thumb = None;
+        m.dds_thumbs_asked.clear();
+        m.request_dds_thumbs();
+        assert_eq!(m.dds_thumbs_asked.get(&path), Some(&stamp));
+        tx.send(reply).unwrap();
+        m.poll();
+        assert!(m.dds_thumbs_failed.is_empty());
+        assert!(m.dds_thumbs.is_empty());
+        assert_eq!(m.dds_thumbs_asked.get(&path), Some(&stamp));
     }
 
     #[test]

@@ -139,6 +139,7 @@ pub enum WorkerMsg {
     },
     /// Note FI1: the tile image of the skipped DDS `path` as it was at `stamp` (`spawn_dds_thumbs`).
     DdsThumb {
+        cancel: CancelToken,
         path: PathBuf,
         stamp: SourceStamp,
         thumb: Result<Arc<Thumbnail>, String>,
@@ -753,7 +754,18 @@ pub fn spawn_dds_thumbs(
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dds_thumbnail(&path)))
                     .unwrap_or_else(|_| Err("the DDS decoder panicked".to_string()))
                     .map(Arc::new);
-            let _ = tx.send(WorkerMsg::DdsThumb { path, stamp, thumb });
+            if cancel.is_cancelled() {
+                return;
+            }
+            let reply = WorkerMsg::DdsThumb {
+                cancel: cancel.clone(),
+                path,
+                stamp,
+                thumb,
+            };
+            if tx.send(reply).is_err() {
+                return;
+            }
         }
     });
 }

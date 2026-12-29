@@ -134,6 +134,7 @@ fn landed_tiles_keep_the_views_and_find_each_item_once() {
         let tile = Arc::new((**item.thumb.as_ref().unwrap()).clone());
         m.sender()
             .send(WorkerMsg::DdsThumb {
+                cancel: Default::default(),
                 path: item.input.clone(),
                 stamp,
                 thumb: Ok(tile.clone()),
