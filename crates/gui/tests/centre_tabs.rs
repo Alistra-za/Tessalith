@@ -262,12 +262,7 @@ fn the_reset_button_stays_on_the_panel() {
         // Tall enough that the Size group is on screen.
         let h = sized_tall(width, 1600.0, edited_leaf(d.path()));
         let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre is drawn");
-        let resets: Vec<_> = h.query_all_by_label("↺").map(|n| n.rect()).collect();
-        assert_eq!(
-            resets.len(),
-            2,
-            "{width}: the edited Threshold and Resize rows' ↺: {resets:?}"
-        );
+        let resets = ["Reset Threshold", "Reset Resize"].map(|name| h.get_by_label(name).rect());
         for r in &resets {
             assert!(
                 c.expand(0.5).contains_rect(*r),

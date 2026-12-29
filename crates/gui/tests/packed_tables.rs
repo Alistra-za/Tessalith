@@ -2365,7 +2365,7 @@ fn an_edit_of_a_loose_texture_leaves_the_other_one_of_a_shared_table_alone() {
     m.select_item(PNG);
     let mut h = harness(m);
     let arrows = |h: &App| {
-        h.query_all_by_role_and_label(Role::Button, "\u{21BA}")
+        h.query_all_by_role_and_label(Role::Button, "Reset Effort")
             .count()
     };
     assert_eq!(arrows(&h), 0);

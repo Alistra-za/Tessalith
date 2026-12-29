@@ -3086,10 +3086,7 @@ fn unslotted(
                     // Note FS1: behind a plan the box still shows the value before the edit.
                     let off = wait.as_deref().or(f.lock);
                     let r = ui
-                        .add_enabled(
-                            off.is_none(),
-                            egui::Checkbox::new(&mut on, "Enable parallax"),
-                        )
+                        .add_enabled(off.is_none(), egui::Checkbox::new(&mut on, f.label))
                         .on_hover_text(PARALLAX_HOVER)
                         .on_disabled_hover_text(off.unwrap_or_default());
                     if r.changed() {
@@ -3097,8 +3094,7 @@ fn unslotted(
                     }
                     // A locked box the texture's own entry ticked (no source alpha) cannot be unticked: reset it.
                     if f.edited
-                        && ui
-                            .small_button("↺")
+                        && super::settings_panel::name_reset(ui.small_button("↺"), f.label)
                             .on_hover_text("Use the inherited value")
                             .clicked()
                     {

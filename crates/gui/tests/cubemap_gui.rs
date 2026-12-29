@@ -273,6 +273,7 @@ fn yaw_edit_writes_the_dotted_key() {
     h.run();
     settle(&mut h);
     assert_eq!(file_value(&h, "cubemap.yaw"), Some(serde_json::json!(90.0)));
+    h.get_by_label("Reset Yaw");
     h.state_mut().undo();
     settle(&mut h);
     assert_eq!(file_value(&h, "cubemap.yaw"), None, "undo removes the key");
@@ -1364,6 +1365,7 @@ fn an_inherited_face_turn_can_be_undone_in_the_section() {
         file_value(&h, "cubemap.face_rotate"),
         Some(serde_json::json!([0, 0, 0, 0, 0, 0]))
     );
+    h.get_by_role_and_label(Role::Button, "Reset Face rotation");
 }
 
 /// Note SI2: no value of the clamp means off, so an inherited one is not offered to be unticked.

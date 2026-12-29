@@ -164,7 +164,7 @@ fn a_locked_ticked_box_has_a_reset() {
     assert!(v.lock.is_some() && v.edited, "{v:?}");
     let mut h = editor(m, "m/bolt");
     h.run();
-    h.get_by_label("↺").click();
+    h.get_by_label("Reset Enable parallax").click();
     settle(&mut h);
     let m = h.state_mut();
     assert_eq!(

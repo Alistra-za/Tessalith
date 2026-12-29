@@ -2,9 +2,9 @@
 //! model call, made after drawing.
 use super::group::{collapsing_group, GroupHead};
 use super::settings_panel::{
-    column_widths, control_slot, editor, field_label, likely_buttons, offered_groups,
-    own_name_after_link, reach_combo, reset_button, reset_name, set_group_open, subtype_label,
-    switch_hover, type_options, waiting_button, RowEdit, NO_REACH_HOVER,
+    column_widths, control_slot, editor, field_label, likely_buttons, name_reset, offered_groups,
+    own_name_after_link, reach_combo, set_group_open, subtype_label, switch_hover, type_options,
+    waiting_button, RowEdit, NO_REACH_HOVER,
 };
 use crate::look::Combo036 as _;
 use crate::model::bulk::{
@@ -567,7 +567,7 @@ fn row(
             .on_disabled_hover_text(r.hover.as_str());
     }
     if r.edited > 0
-        && reset_button(ui, reset_name(r.field))
+        && name_reset(ui.small_button("↺"), r.label)
             .on_hover_text("Use the inherited value on every selected texture")
             .clicked()
     {
