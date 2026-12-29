@@ -341,7 +341,7 @@ Each flag is the first thing checked; `sdc.toml`, the user config and the defaul
 sdc convert [OPTIONS] <INPUTS>...
 ```
 
-Plans the batch, then encodes every file whose status is ready. The first input sets the [output prefix](Validation-and-Output.md#where-the-files-go), which is empty for a file. Every folder must match that prefix. If it’s nonempty, each file’s parent folder must match too. Run mismatched inputs one by one. <!-- D:TI1 -->
+Plans the batch, then encodes every file whose status is ready. The first input sets the [output prefix](Validation-and-Output.md#where-the-files-go), which is empty for a file. Every folder must match that prefix. If it’s nonempty, each file’s parent folder must match too. With `--recursive`, a folder inside an earlier one needs no match, because its files are already in. Run mismatched inputs one by one. <!-- D:TI1 -->
 
 | Flag | Default | Meaning |
 |---|---|---|
