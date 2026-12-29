@@ -5,12 +5,13 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-184
+- Next number: bug-187
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-186 | 2026-12-28 | last bugs review 2 | new | ~~JSON editor: when a colour pill moves to another row while the user types in it (more digits, a resized window), its fields get new ids, the focus goes and the typed value is dropped. Smallest fix: one fixed scope for the colour fields in both layouts.~~ | Important, edge case | `crates/gui/src/ui/pgp_fields.rs` `control`, `ui/color.rs` | done (Note TL) |
 | bug-183 | 2026-12-28 | NB-9a review 2 | N3 | NIF team. On the Archives Create tab, a second drop made while a chosen or dropped Mod folder is still being checked (slow drive) cancels that choice even when it holds no folder (a wrong file, or a `.bsa`, which opens in Browse); likewise any later drop stops an earlier dropped `.bsa` from opening. Create comes back on for the older folder. Smallest fix: keep the pending tickets in a list, and let a drop without a folder remove only its own. | Minor, edge case | `crates/gui/src/model/archives.rs` `drop_folders` | open |
 | bug-182 | 2026-12-28 | NB-9a review 2 | N4 | NIF team. **Open folder** on the Archives page does nothing and says nothing when no thread can be started, and a close waits the full half second for it. Smallest fix: on failure clear `open_look` and warn. | Minor, edge case | `crates/gui/src/model/archives.rs` `look_open_folder` | open |
 | bug-181 | 2026-12-28 | NB-9b review 2 | R2-4 | PGPatcher starting during a scan in another window empties the record winners without moving the database stamp, so this window can keep its cached "plugins read" answer and say that no texture set uses a texture (suspected, not run). Suggested fix: read `plugins_unread` with the set's facts. | Minor, edge case | gui/src/model/cs_pbr.rs:876 | open |

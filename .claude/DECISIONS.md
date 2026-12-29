@@ -5026,3 +5026,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 - **TL1 PGPatcher JSON (AG108).** Skip an off-screen entry only after two matching heights with the same contents, fold state, width and scale. Draw jump targets and keep focus, popup and drag owners through release. Tab needs the full order through the next pass for Shift+Tab.
 - **TL2 XPMF suggestions.** The Editor IDs and Exclude editor IDs pickers use the typed text and a weak reference to the winning records. This keeps a new scan from reusing a cached address while allowing the previous records to be freed.
+- **TL3 TruePBR colours (AG2).** Colour fields keep the same widget ids when their pill wraps so a resize preserves focus and the unfinished edit.

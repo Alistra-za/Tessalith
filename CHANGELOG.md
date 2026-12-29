@@ -30,6 +30,7 @@
 - Fixed: when both Subsurface switches clash with Hair or Multilayer, the suggested TOML edit names both switches.
 - After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, that the target mod isn't in the scan, or, in the hint of **Tag as grass**, that no grass record names a texture. Scan again to get the records.
 - An open path list no longer filters every scanned path each frame.
+- Fixed: The PGPatcher JSON editor keeps the colour you’re typing when the field moves to another row.
 - The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.

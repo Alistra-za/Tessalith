@@ -1,5 +1,6 @@
 //! AG2: the shared colour field (swatch + hex) and its two sites, the TruePBR colours and the 3D background grey.
 use crate::support;
+use eframe::egui::{self, accesskit::Role, Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use sdc_gui::model::viewport3d::{V3State, Viewport3d};
@@ -110,6 +111,45 @@ fn type_hex_then<S: 'static>(
     h.key_press(end);
     h.run();
     h.run();
+}
+
+#[test]
+fn moving_a_json_colour_pill_to_a_new_row_keeps_the_hex_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1800.0, 900.0))
+        .build_ui_state(sdc_gui::ui::json_editor::view, rock_with_emissive(d.path()));
+    h.run();
+    let field = h
+        .query_all_by_role(Role::TextInput)
+        .find(|n| n.value().as_deref() == Some("#0A141E"))
+        .unwrap();
+    let x = field.rect().left();
+    field.focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(egui::Event::Text("#1A2B".into()));
+    h.run();
+    assert!(hex_box_shows(&h, "#1A2B"));
+    h.set_size(egui::vec2(630.0, 900.0));
+    h.run();
+    let moved = h
+        .query_all_by_role(Role::TextInput)
+        .find(|n| n.value().as_deref() == Some("#1A2B"))
+        .expect("kept the draft");
+    assert!(moved.rect().left() < x - 100.0 && moved.is_focused());
+    h.event(egui::Event::Text("3C".into()));
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert_eq!(
+        colour(&h),
+        Some(json!([26.0 / 255.0, 43.0 / 255.0, 60.0 / 255.0]))
+    );
 }
 
 #[test]
