@@ -776,7 +776,12 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         m.project
             .as_ref()
             .map_or(0, crate::project::ProjectDoc::rev),
-        m.export.revision,
+        // File rows count only once the export has ended.
+        if m.export.running.is_some() {
+            0
+        } else {
+            m.export.revision
+        },
         m.export.running.is_some(),
         // Note FC3: an `Undo` fix is built only while its step is the top one.
         m.history.pushes,

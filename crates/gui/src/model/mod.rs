@@ -1082,7 +1082,7 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
     Some(format!("{error}{sep}{then}"))
 }
 
-/// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
+/// `(evidence_rev, project.rev(), export.revision (zero during export), export running, history.pushes, scan_stamp, scan_store_unsettled,
 /// scan_running, records_unknown, slot_look.rev)`.
 type ProblemsKey = (
     u64,

@@ -773,3 +773,21 @@ fn the_files_filters_are_pills_with_counts() {
     }
     assert_eq!(h.state().1.index.counted, 1, "counted once, not per frame");
 }
+
+#[test]
+fn problems_rebuild_only_at_the_edges_of_a_running_export() {
+    use sdc_gui::model::bottom::{problems, problems_builds};
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    problems(&m);
+    let before = problems_builds(&m);
+    m.export.running = Some(engine::api::CancelToken::default());
+    problems(&m);
+    assert_eq!(problems_builds(&m), before + 1);
+    for i in 0..100 {
+        discovered(&mut m.export, i);
+        problems(&m);
+    }
+    m.export.running = None;
+    problems(&m);
+    assert_eq!(problems_builds(&m) - before, 2);
+}
