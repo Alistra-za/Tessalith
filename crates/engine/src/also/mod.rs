@@ -1045,6 +1045,7 @@ fn copy_state(
     encoders: &EncoderVersions,
     req: &BatchRequest,
     cancel: &CancelToken,
+    copy_record: &mut bool,
 ) -> Result<OutputState, EngineError> {
     let output = &c.job.output;
     let mine = planned_record(existing, req, output);
@@ -1054,6 +1055,7 @@ fn copy_state(
         CopyLook::UpToDate => return Ok(OutputState::Current),
         CopyLook::Write { refresh } => refresh,
     };
+    *copy_record = true;
     let twin = match read_twin(c) {
         // A recorded hash was proved just now.
         Ok((bytes, _)) => match &c.twin.output_sha256 {
@@ -1104,13 +1106,14 @@ fn do_copies(
     rep: &Reporter,
     cancel: &CancelToken,
     sum: &mut BatchSummary,
-) -> u32 {
+) -> Result<u32, EngineError> {
     let req = &plan.request;
     let root = &req.output_root;
     crate::publish::before_copies(root);
     plan.sources.look_again();
     let manifest = Manifest::at(root);
     let mut copied = 0;
+    let mut checked = false;
     for c in copies {
         let job = &c.job;
         let key = output_key(root, &job.output);
@@ -1159,6 +1162,13 @@ fn do_copies(
             }
             CopyLook::Write { refresh } => refresh,
         };
+        // The Vanilla encode run starts after the copies. Even a refresh appends under this lock.
+        if !checked {
+            manifest.check_appendable().map_err(|e| {
+                EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
+            })?;
+            checked = true;
+        }
         let fail = |sum: &mut BatchSummary, stage: Stage, error: String| {
             sum.unmade
                 .push(Unmade::failed(&job.input, &job.output, stage, &error));
@@ -1286,7 +1296,7 @@ fn do_copies(
         });
         copied += 1;
     }
-    copied
+    Ok(copied)
 }
 
 /// One Also export (Note CN): check the location and the `[export]` table, then run the PBR, Vanilla and CM phases
@@ -1729,13 +1739,7 @@ fn run_phases(
     let records = |root: &Path| {
         go_on()?;
         let m = Manifest::at(root);
-        // The list alone asks: copies are listed before `judge`, and `convert --dry-run` reads here too.
-        let appendable = match listing {
-            true => m.check_appendable(),
-            false => Ok(()),
-        };
-        appendable
-            .and_then(|()| m.read())
+        m.read()
             .map_err(|e| EngineError::Fatal(format!("manifest {}: {e}", m.path().display())))
     };
     let read = records(pbr_out).and_then(|pbr| Ok((pbr, records(&vreq.output_root)?)));
@@ -1764,6 +1768,7 @@ fn run_phases(
             })
     };
     let mut copies = vec![];
+    let mut copy_record = false;
     let mut keep = vec![];
     for j in std::mem::take(&mut vplan.jobs) {
         // Note HF9: a set outside the run is neither copied nor written (`run` drops its jobs too), and its twin vouches
@@ -1794,7 +1799,7 @@ fn run_phases(
                 if own_stands(&j) {
                     keep.push(j);
                 } else {
-                    list.await_twin(&vreq, &j, &t.output, || {
+                    copy_record |= list.await_twin(&vreq, &j, &t.output, || {
                         // Written again from the same source and settings, the PBR file records what it does now.
                         let Some(e) = planned_record(&pbr_records, &pbr_req, &t.output) else {
                             return false;
@@ -1863,44 +1868,44 @@ fn run_phases(
             if cancel.is_cancelled() {
                 return Err(cancelled().into());
             }
-            let state = copy_state(c, &van_records, &encoders, &vreq, cancel)?;
+            let state = copy_state(c, &van_records, &encoders, &vreq, cancel, &mut copy_record)?;
             list.job(Phase::Vanilla, &vreq, &c.job, Some(&c.twin_output), state);
         }
-        if !list.judge(engine, Phase::Vanilla, &vplan, &van_records, cancel)? {
+        if !list.judge(
+            engine,
+            Phase::Vanilla,
+            &vplan,
+            &van_records,
+            copy_record,
+            cancel,
+        )? {
             return Ok(s);
         }
     }
-    // Before the first copy: the Vanilla run asks only once they are published.
-    let may_copy = vreq
+    // The copies' events must come before the phase's `batch_done`.
+    let mut vsum = BatchSummary::default();
+    let copied = vreq
         .guard_folders(copies.iter().map(|c| c.job.output.as_path()))
         .and_then(|()| {
-            let m = Manifest::at(&vreq.output_root);
-            match (!vreq.dry_run && !copies.is_empty()).then(|| m.check_appendable()) {
-                Some(Err(e)) => {
-                    let text = format!("manifest {}: {e}", m.path().display());
-                    Err(EngineError::Fatal(text))
-                }
-                _ => Ok(()),
-            }
+            do_copies(
+                &copies,
+                &van_records,
+                &encoders,
+                &vplan,
+                &vrep,
+                cancel,
+                &mut vsum,
+            )
         });
-    if let Err(e) = may_copy {
-        vplan.jobs.extend(copies.into_iter().map(|c| c.job));
-        failed(&mut s, Phase::Vanilla, e, &[]);
-        s.unmade = vplan.not_run();
-        return Ok(s);
-    }
-    // Review M2: the copies first, so their events come before the phase's `batch_done` (whose counts still leave
-    // them out; they are in this phase's summary).
-    let mut vsum = BatchSummary::default();
-    s.copied = do_copies(
-        &copies,
-        &van_records,
-        &encoders,
-        &vplan,
-        &vrep,
-        cancel,
-        &mut vsum,
-    );
+    s.copied = match copied {
+        Ok(n) => n,
+        Err(e) => {
+            vplan.jobs.extend(copies.into_iter().map(|c| c.job));
+            failed(&mut s, Phase::Vanilla, e, &[]);
+            s.unmade = vplan.not_run();
+            return Ok(s);
+        }
+    };
     // Review r2 I3: the copies' refusals ride in the run, so the phase's `batch_done` lists them. The run's summary
     // then holds them, and `add` brings them into `vsum` once; when the run fails they come back, and the phase's
     // failure event lists them instead of a `batch_done`.

@@ -4504,6 +4504,9 @@ ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-27)
 
 ## Note SK - What a folder's records and the project's own exports decide (main team, 2026-12-27)
 
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+- **SK2 Nothing is published into a folder whose `manifest.lock` can't be written** (a folder there, or a file that can't be opened for writing). The inventory, a run before it loads the manifest and the Also copies ask (`Manifest::check_appendable`), which creates nothing. A reader (`load`, `read`: Review, slot paths, the hair JSON, `convert --dry-run`) is not stopped.
+
 ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-27)
 - **SK5 Which paths change.** Only for a project opened at or below a `textures` folder: (a) an export folder or Also location inside another `textures` folder below the opened one, which holds nothing else: a later export wrote `build\x.dds`, and now writes `build\textures\armor\x.dds` as the first did; (b) in the window, an Also folder named `textures` inside the project: the paths are those of `sdc export`, `...\textures\armor\x.dds` for `...\x.dds`. (c) in the window, a `textures` folder that lay in the project before and is now its saved export or Also folder is no longer read as layout: with `armor\textures` the saved export folder and Also on elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The window's sources are what they were (PX25). Old names is to list the old files (D12).
 

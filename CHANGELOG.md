@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: A read-only `manifest.lock` lets an export finish when its textures and Vanilla copies are up to date.
 - Fixed: Export stops before replacing a texture if `_sdc/manifest.lock` is a broken link.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.

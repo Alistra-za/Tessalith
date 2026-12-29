@@ -1641,6 +1641,57 @@ fn an_overwrite_scope_still_finds_a_file_that_cannot_be_read() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_read_only_lock_allows_current_files_and_copies() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    for spec in [None, Some(&sp)] {
+        let out = loc.join("out");
+        let req = request(&m, if spec.is_some() { &loc } else { &out });
+        export(&req, spec);
+        let roots = match spec {
+            None => vec![out],
+            Some(_) => vec![loc.join("Mod PBR"), loc.join("Mod Vanilla")],
+        };
+        for root in &roots {
+            let lock = root.join("_sdc/manifest.lock");
+            let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(lock, permissions).unwrap();
+        }
+        let rows = look(&req, spec).unwrap();
+        assert_eq!(rows.len(), 2 * roots.len());
+        assert!(rows.iter().all(|r| r.state == Current), "{rows:?}");
+        export(&req, spec);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_validation_record_also_requires_a_writable_lock() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let mut req = request(&m, &out);
+    req.validate = false;
+    export(&req, None);
+    req.validate = true;
+    let lock = out.join("_sdc/manifest.lock");
+    let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(lock, permissions).unwrap();
+    let got = state(&look(&req, None).unwrap(), &format!("Pbr {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let error = engine.run(plan, &rep, &cancel).unwrap_err();
+    assert!(error.to_string().contains("manifest.lock"), "{error}");
+}
+
 /// A read-only lock file keeps every record from being written too, in a Vanilla folder before its first copy.
 #[cfg(windows)]
 #[test]
@@ -1689,6 +1740,13 @@ fn a_read_only_lock_file_stops_the_export_before_it_writes() {
     let stopped = engine.run(plan, &rep, &cancel);
     assert!(tree(&out) == before, "written: {stopped:?}");
     assert!(stopped.is_err(), "{stopped:?}");
+    assert_eq!(
+        state(
+            &look(&request(&m, &out), None).unwrap(),
+            &format!("Pbr {CUP_N}")
+        ),
+        Current
+    );
     read_only(&lock, false);
 }
 

@@ -6166,7 +6166,6 @@ impl Engine {
             let unusable = |e: std::io::Error| {
                 EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
             };
-            manifest.check_appendable().map_err(unusable)?;
             let existing = manifest.load().map_err(unusable)?;
             Ok((existing, thread_pool(req.jobs)?))
         };
@@ -6348,6 +6347,15 @@ impl Engine {
                     );
                 }
             }
+        }
+
+        // Both a validation in place and a publication append a record. No worker has started yet.
+        if !todo.is_empty() {
+            manifest.check_appendable().map_err(|e| Stopped {
+                error: EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display())),
+                unmade: plan.not_run(),
+                lines: vec![],
+            })?;
         }
 
         // Note RE: built only for an output that would be created, so a run whose files are all there pays nothing.
