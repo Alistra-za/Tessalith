@@ -1761,16 +1761,8 @@ fn pack_impl(
         .filter(|t| t.matched.is_some())
         .map(|t| &t.name);
     let removed = stale.iter().filter(|s| s.present).map(|s| &s.name);
-    if let Some(path) = replaced
-        .chain(removed)
-        .map(|n| dirs.dest.join(n))
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().readonly()))
-    {
-        return Err(PackError::Usage(format!(
-            "{} is read-only, so it cannot be replaced or removed; clear its Read-only attribute first",
-            path.display()
-        ))
-        .into());
+    for name in replaced.chain(removed) {
+        refuse_read_only(&dirs.dest.join(name))?;
     }
     let record_file = RecordFile {
         path: record_path,
@@ -1786,7 +1778,7 @@ fn pack_impl(
             record: record_file,
         }
         .replace(record.as_ref(), held, targets, stale, hooks, &mut notes)?;
-        check.warn_after_success(&names, hooks, &mut notes);
+        check.warn_after_success(&names, &plugins, hooks, &mut notes);
         published
     } else {
         if cancelled() {
@@ -2096,6 +2088,7 @@ impl<'a> ArchiveCheck<'a> {
                     len: meta.len(),
                     modified: meta.modified().ok(),
                 };
+                refuse_read_only(path)?;
                 let why = self.reason(name, &file, seen.len).map_err(io_at(path))?;
                 hooks.adjust_seen(&mut seen);
                 let comparable = seen.modified.is_some();
@@ -2215,6 +2208,10 @@ impl<'a> ArchiveCheck<'a> {
         if !refusals.is_empty() {
             return Err(CreateError::Foreign(refusals));
         }
+        // Again for every file that would move: found while packing, or made read-only since the first question.
+        for (row, _) in &approved {
+            refuse_read_only(&row.path)?;
+        }
         ask_archives(ask, cancelled, &late)?;
         if !late.is_empty() {
             let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
@@ -2286,7 +2283,46 @@ impl<'a> ArchiveCheck<'a> {
         Ok(held)
     }
 
-    fn warn_after_success(&self, names: &[String], hooks: &Hooks, warnings: &mut Vec<String>) {
+    /// The plugins beside the archive `name` that load it and that no record lists.
+    fn unrecorded_plugins_of(&self, name: &str, written: &[String]) -> Vec<String> {
+        let Some(mut stem) = name
+            .len()
+            .checked_sub(".bsa".len())
+            .and_then(|end| name.get(..end))
+        else {
+            return Vec::new();
+        };
+        if let Some(cut) = stem.len().checked_sub(" - Textures".len()) {
+            if stem
+                .get(cut..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(" - Textures"))
+            {
+                stem = &stem[..cut];
+            }
+        }
+        ["esp", "esm", "esl"]
+            .iter()
+            .map(|e| format!("{stem}.{e}"))
+            .filter(|plugin| {
+                let path = self.dirs.dest.join(plugin);
+                path.is_file()
+                    && !written.iter().any(|p| p.eq_ignore_ascii_case(plugin))
+                    && self
+                        .claims
+                        .protect_at(plugin, std::slice::from_ref(&path))
+                        .is_none()
+            })
+            .collect()
+    }
+
+    /// `names` and `plugins` are what this run wrote and recorded.
+    fn warn_after_success(
+        &self,
+        names: &[String],
+        plugins: &[String],
+        hooks: &Hooks,
+        warnings: &mut Vec<String>,
+    ) {
         for record in &self.claims.unreadable {
             warnings.push(format!("could not check ownership in {record}"));
         }
@@ -2311,12 +2347,35 @@ impl<'a> ArchiveCheck<'a> {
                     .protect_at(name, std::slice::from_ref(&path))
                     .is_none()
             {
+                let plugins = self.unrecorded_plugins_of(name, plugins);
+                let loads = match plugins.len() {
+                    0 => "the game still loads it beside an active plugin of its name".to_owned(),
+                    1 => format!(
+                        "{} lies beside it, unrecorded too, and the game loads the archive when that plugin is active",
+                        plugins[0]
+                    ),
+                    _ => format!(
+                        "{} lie beside it, unrecorded too, and the game loads the archive when one of them is active",
+                        plugins.join(", ")
+                    ),
+                };
                 warnings.push(format!(
-                    "{name} is here and is not recorded as Tessalith's; the game still loads it beside an active plugin of its name"
+                    "{name} is here and is not recorded as Tessalith's; {loads}"
                 ));
             }
         }
     }
+}
+
+/// A read-only file can be moved aside but not deleted.
+fn refuse_read_only(path: &Path) -> Result<(), PackError> {
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(PackError::Usage(format!(
+            "{} is read-only, so it cannot be replaced or removed; clear its Read-only attribute first",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn archive_name(path: &Path) -> &str {

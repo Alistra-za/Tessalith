@@ -143,7 +143,7 @@ fn also_location_save_report_and_target_mod_start_in_the_project() {
         "the Also folder chooser must be visible above the Review footer"
     );
     h.get_by_role_and_label(Role::Button, chooser).click();
-    h.run();
+    h.step();
     wait_picker(h.state_mut());
     h.state_mut().close_review();
     h.state_mut()
@@ -151,7 +151,7 @@ fn also_location_save_report_and_target_mod_start_in_the_project() {
     h.run();
     h.get_by_role_and_label(Role::Button, "Save report…")
         .click();
-    h.run();
+    h.step();
     wait_picker(h.state_mut());
     h.state_mut().collapse_bottom();
     h.run();
@@ -163,7 +163,7 @@ fn also_location_save_report_and_target_mod_start_in_the_project() {
     h.get_by_label("Map to target…").click();
     h.run();
     h.get_by_role_and_label(Role::Button, "Choose…").click();
-    h.run();
+    h.step();
     wait_picker(h.state_mut());
 
     let specs = specs.lock().unwrap();

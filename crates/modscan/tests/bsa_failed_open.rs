@@ -177,3 +177,23 @@ fn an_unwalkable_folder_keeps_its_cache() {
     let (rows, rep) = scan();
     assert_eq!((rows.len(), rep.parsed), (1, 0), "read from the cache");
 }
+
+/// bug-61: a cut-off archive is reported as a broken archive, not as a failed read.
+#[test]
+fn a_cut_bsa_is_reported_as_corrupt() {
+    let d = common::instance_fixture("+A\n");
+    let r = d.path();
+    let good = common::bsa(&[("meshes", "x.nif", b"x")]);
+    common::put(r, "mods/A/A.bsa", &good[..20]);
+    common::put(r, "mods/A/A.esp", &b::plugin(0, &[], &[]));
+    common::put(r, "profiles/Default/plugins.txt", b"*A.esp\n");
+    let mut s = Store::open(&r.join("scan.db")).unwrap();
+    let src = Source::Mo2(Instance::load(r, None).unwrap());
+    let rep = run(&src, &mut s, &AtomicBool::new(false), &|_| {}, &|| vec![]).unwrap();
+    assert_eq!(rep.problems.len(), 1, "{:?}", rep.problems);
+    assert!(
+        rep.problems[0].1.starts_with("corrupt archive"),
+        "{:?}",
+        rep.problems
+    );
+}

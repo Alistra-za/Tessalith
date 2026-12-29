@@ -19,6 +19,9 @@
 - Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
 - Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.
 - Fixed: After an Advanced Skin pack fails in No set, its fuzz map stays visible, its settings still match and you can clear a share in another set.
+- Fixed: a cut-off BSA is reported as a corrupt archive, and `sdc bsa list` and `extract` exit 2 for it instead of 3.
+- Fixed: Create refuses a read-only archive it would replace or remove before asking or moving anything, and `sdc bsa create --overwrite` now says `planned to replace or remove`, since a later step can still fail.
+- Fixed: when Create keeps an archive that isn't Tessalith's and unrecorded plugins of the matching name (`.esp`, `.esm` or `.esl`) lie beside it, the warning names them.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

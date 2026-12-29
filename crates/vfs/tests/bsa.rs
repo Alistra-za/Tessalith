@@ -419,3 +419,60 @@ fn a_cut_or_damaged_archive_never_panics() {
         }
     }
 }
+
+/// bug-61: an archive cut anywhere in its header or tables is bad input, never an I/O error.
+#[test]
+fn a_cut_archive_is_refused_at_every_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("cut.bsa");
+    let full = build(
+        &[
+            ("meshes", "a.nif", b"one", false),
+            ("textures", "b.dds", b"two", false),
+        ],
+        false,
+    );
+    std::fs::write(&p, &full).unwrap();
+    let tables = Bsa::open(&p)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| e.offset)
+        .min()
+        .unwrap() as usize;
+    for len in 0..tables {
+        std::fs::write(&p, &full[..len]).unwrap();
+        let r = Bsa::open(&p).map(|b| b.entries.len());
+        let ok = match &r {
+            Err(vfs::VfsError::NotBsa) => len < 4,
+            Err(vfs::VfsError::Corrupt(_)) => len >= 4,
+            _ => false,
+        };
+        assert!(ok, "length {len}: {r:?}");
+    }
+}
+
+/// bug-61: a read that fails for another reason than the file's end stays an I/O error. A lock on part of the file
+/// lets the first buffered read through and fails a later one, among the file records.
+#[cfg(windows)]
+#[test]
+fn a_locked_part_of_the_tables_is_an_io_error() {
+    use std::os::windows::io::AsRawHandle;
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("locked.bsa");
+    let names: Vec<String> = (0..600).map(|i| format!("{i:04}.nif")).collect();
+    let files: Vec<_> = names
+        .iter()
+        .map(|n| ("meshes", n.as_str(), &b"x"[..], false))
+        .collect();
+    std::fs::write(&p, build(&files, false)).unwrap();
+    assert_eq!(Bsa::open(&p).unwrap().entries.len(), 600);
+    let lock = std::fs::File::open(&p).unwrap();
+    // SAFETY: the handle is open for the whole call, which takes no pointer.
+    let locked = unsafe {
+        windows_sys::Win32::Storage::FileSystem::LockFile(lock.as_raw_handle(), 8192, 0, 1 << 20, 0)
+    };
+    assert_ne!(locked, 0);
+    let r = Bsa::open(&p).map(|b| b.entries.len());
+    assert!(matches!(r, Err(vfs::VfsError::Io(_))), "{r:?}");
+}
