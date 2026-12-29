@@ -5392,25 +5392,11 @@ impl AppModel {
             .is_some_and(|p| (!self.unsaved() || !p.needs_save()) && p.changed_on_disk());
         if hand_edited {
             let was_unusable = self.toml_unusable();
-            if let Some(p) = self.project.as_mut() {
-                p.reload();
-            }
-            if let Some(path) = self.project.as_ref().map(|p| p.path().to_path_buf()) {
-                self.end_recovery_rights(&path);
-            }
-            self.reset_type_follow();
-            self.drop_follow_ups();
-            self.drop_covered_forms();
-            self.drop_undo_note();
-            self.forget_set_moves();
+            self.reread_toml();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
                 _ => self.history.clear(),
             }
-            // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
-            self.reset_fuzz_switch();
-            // FS-C44: the JSON a running export holds was made from the text before (Note SH5).
-            self.export.approvals.clear();
             self.refresh_banner();
         }
         hand_edited
@@ -9365,37 +9351,20 @@ impl AppModel {
     fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
-        self.drop_covered_forms();
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
-        // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
         self.export_after_plan = false;
         self.queued_intent = None;
-        // FS-C44: and a running export's approvals, so its finishers grant by record only (CA17).
-        self.export.approvals.clear();
         self.disarm_write();
         self.continue_after_plan = None;
-        self.reset_type_follow();
-        if let Some(p) = self.project.as_mut() {
-            p.reload();
-        }
+        self.reread_toml();
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
+            let path = s.path().to_path_buf();
+            self.end_recovery_rights(&path);
         }
-        let paths = [
-            self.project.as_ref().map(|p| p.path().to_path_buf()),
-            self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
-        ];
-        for doc in paths.iter().flatten() {
-            self.end_recovery_rights(doc);
-        }
-        self.drop_follow_ups();
-        self.drop_undo_note();
         self.drop_saved_later_note();
-        self.forget_set_moves();
         self.history.clear();
-        // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
-        self.reset_fuzz_switch();
         if restore {
             self.apply_recovery();
         }
@@ -9403,6 +9372,23 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.refresh_left_profiles();
+    }
+
+    fn reread_toml(&mut self) {
+        if let Some(p) = self.project.as_mut() {
+            p.reload();
+            let path = p.path().to_path_buf();
+            self.end_recovery_rights(&path);
+        }
+        self.drop_covered_forms();
+        // FS-C44: the JSON a running export holds was made from the text before (Note SH5).
+        self.export.approvals.clear();
+        self.reset_type_follow();
+        self.drop_follow_ups();
+        self.drop_undo_note();
+        self.forget_set_moves();
+        // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
+        self.reset_fuzz_switch();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
@@ -9737,20 +9723,10 @@ impl AppModel {
                         Err(e) => self.save_failed(which, &e),
                     }
                 } else {
-                    p.reload();
-                    let path = p.path().to_path_buf();
-                    self.end_recovery_rights(&path);
-                    self.drop_covered_forms();
-                    self.export.approvals.clear();
+                    self.reread_toml();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
-                    self.reset_type_follow();
-                    self.drop_follow_ups();
-                    self.drop_undo_note();
-                    self.forget_set_moves();
                     self.history.clear();
-                    // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
-                    self.reset_fuzz_switch();
                     self.refresh_banner();
                     self.replan();
                 }
