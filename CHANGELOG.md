@@ -54,6 +54,7 @@
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 - Planning a large project does less work: after one edit, after Cancel, and with many opacity maps, unused raw maps or renamed sets.
+- Fixed: The 3D set preview filters BC5 and RG8 normals before rebuilding blue on TruePBR meshes and faces with Advanced Skin shading.
 
 ## 3.7.0
 

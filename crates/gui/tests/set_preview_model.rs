@@ -2735,7 +2735,7 @@ fn a_refused_alias_leaves_the_match_key_on_the_file_name() {
     );
 }
 
-// ---- Note PB8: a two-channel normal is served with its blue rebuilt where the game's shader rebuilds it ----
+// ---- Note TU1: a plain stand-in for a shader that rebuilds blue needs a fallback ----
 
 /// The normal the pushed built-in scene serves: its memory id and every texel of every mip.
 fn served_normal(s: &SetPreview) -> (u64, Vec<[u8; 4]>) {
@@ -2794,7 +2794,7 @@ fn select(m: &mut AppModel, id: &str) {
 }
 
 #[test]
-fn a_two_channel_normal_gets_its_blue_back() {
+fn only_plain_stand_ins_for_two_channel_sets_need_blue_supplied() {
     use engine::config::Format;
     use engine::shader::Shader;
     let mut wrong = vec![];
@@ -2814,7 +2814,7 @@ fn a_two_channel_normal_gets_its_blue_back() {
                     m.set_json_value("arch/wall", "slot2", Some(json!(path)));
                     "arch/leaf_n.png"
                 }
-                // Two slots serve the normal's output, and only one has a rebuilt copy (review 8-1).
+                // The same path is served by two slots (review 8-1).
                 "linked twice" => {
                     let path = member_game_path(&m, "arch/wall_n.png").unwrap();
                     m.set_json_value("arch/wall", "slot4", Some(json!(path)));
@@ -2840,11 +2840,22 @@ fn a_two_channel_normal_gets_its_blue_back() {
                     let second = &s.enc.members[&SlotKind::Height].slot;
                     assert_eq!(second.item, item, "premise, {case}");
                 }
-                let want = if item == "arch/leaf_n.png" {
+                let mut want = if item == "arch/leaf_n.png" {
                     LEAF
                 } else {
                     WALL
                 };
+                let Some(Content::Builtin { material, .. }) = s.v3.content() else {
+                    panic!("expected a built-in shape")
+                };
+                assert_eq!(material.is_pbr(), case != "advanced skin", "{case}");
+                if material.is_pbr() {
+                    want[2] = 0;
+                } else {
+                    assert_eq!(material.shader_type, 0);
+                }
+                let e = s.enc.members[&SlotKind::Normal].state.shown().unwrap();
+                assert_eq!(e.rebuilt.is_some(), !material.is_pbr(), "{case}, {mode:?}");
                 let (_, px) = served_normal(&s);
                 if !near(&px, want) {
                     wrong.push((format, case, mode, px[0]));
@@ -2852,7 +2863,122 @@ fn a_two_channel_normal_gets_its_blue_back() {
             }
         }
     }
-    assert!(wrong.is_empty(), "blue not rebuilt: {wrong:?}");
+    assert!(wrong.is_empty(), "wrong normal: {wrong:?}");
+}
+
+/// The same tilted normal on a sphere. Plain shading is a negative control for the CS defines,
+/// and the plain Advanced Skin stand-in needs the preview's fallback (Note TU1).
+#[test]
+#[ignore = "needs a D3D11 device; run render tests alone"]
+fn render_two_channel_set_normals() {
+    use engine::config::Format;
+    use render3d::{scene::Scene, Renderer, ShaderSource, ShapeStatus};
+    let normal = |format, skin| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = tilted_pair(d.path(), format);
+        if skin {
+            m.set_shader("arch/wall", Some(engine::shader::Shader::AdvancedSkin));
+            idle_for(&mut m);
+        }
+        select(&mut m, "arch/wall");
+        let mut s = SetPreview::from_settings(None);
+        run(&mut s, &m);
+        let Some(Content::Builtin {
+            material, textures, ..
+        }) = s.v3.content()
+        else {
+            panic!("expected a built-in shape")
+        };
+        let FileSource::Memory { bytes, .. } = &textures[&material.slots[1].norm] else {
+            panic!("expected a preview encode")
+        };
+        bytes.clone()
+    };
+    let bc5 = normal(Format::Bc5, false);
+    let bc7 = normal(Format::Bc7, false);
+    let fallback = normal(Format::Bc5, true);
+    assert_eq!(
+        engine::dds::read_dds(&bc5).unwrap().format,
+        engine::dds::DdsPixelFormat::Bc5
+    );
+    assert_eq!(
+        engine::dds::read_dds(&bc7).unwrap().format,
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
+    assert!(near(&texels(&bc7), WALL));
+    let flat = uncompressed_dds(
+        &[engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 1.0, 1.0])],
+        false,
+        false,
+    )
+    .unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let mut r = Renderer::with_source(ShaderSource::Bundled, cache.path().to_owned()).unwrap();
+    r.set_features_on(true);
+    println!("adapter {} warp={}", r.gpu().adapter, r.gpu().warp);
+    for (name, ty, pbr) in [
+        ("pbr", 0, true),
+        ("face", 4, false),
+        ("body", 5, false),
+        ("plain", 0, false),
+    ] {
+        let mut draw = |tag: &str, dds: &[u8]| {
+            let mut m = MaterialState::builtin_default();
+            m.shader_type = ty;
+            m.params.glossiness = 1.0;
+            if pbr {
+                m.slsf2 |= nif::material::SLSF2_TRUE_PBR;
+            }
+            let path = format!("textures/{tag}_n.dds");
+            m.set_slot_raw(1, &path.replace('/', "\\"));
+            let grey = uncompressed_dds(
+                &[engine::image::Rgba32F::new(4, 4, [0.9, 0.0, 1.0, 0.04])],
+                false,
+                false,
+            )
+            .unwrap();
+            m.set_slot_raw(5, r"textures\grey_rmaos.dds");
+            let rep = r.load_builtin(Builtin::Sphere, m, &|p| {
+                if p == path {
+                    Some(dds.to_vec())
+                } else {
+                    (p == "textures/grey_rmaos.dds").then(|| grey.clone())
+                }
+            });
+            assert!(
+                rep.errors.is_empty()
+                    && rep.compile_errors.is_empty()
+                    && !rep.missing_textures.contains(&path),
+                "{rep:?}"
+            );
+            assert_eq!(r.shapes()[0].status, ShapeStatus::Drawing);
+            r.render(&Scene::neutral(), 128, 128).unwrap()
+        };
+        let reference = draw("bc7", &bc7);
+        let error = |frame: Vec<u8>| {
+            let sum: u64 = frame
+                .iter()
+                .zip(&reference)
+                .enumerate()
+                .filter(|(i, _)| i % 4 != 3)
+                .map(|(_, (a, b))| u64::from(a.abs_diff(*b)))
+                .sum();
+            sum as f64 / (128.0 * 128.0 * 3.0)
+        };
+        let raw = error(draw("bc5", &bc5));
+        let rebuilt = error(draw("fallback", &fallback));
+        let control = error(draw("flat", &flat));
+        println!(
+            "{name} RGB MAE against BC7: BC5 {raw:.4}, fallback {rebuilt:.4}, flat {control:.4}"
+        );
+        assert!(control > rebuilt + 2.0);
+        assert!(rebuilt < 2.0);
+        if name == "plain" {
+            assert!(raw > rebuilt + 2.0);
+        } else {
+            assert!(raw < 2.0);
+        }
+    }
 }
 
 /// The borrowing set's own pick decides, not the lender's: a Default set reads the stored blue of a PBR set's normal.
@@ -2884,10 +3010,7 @@ fn a_regular_set_reads_the_stored_blue_of_a_borrowed_pbr_normal() {
         "arch/leaf_n.png",
         "premise"
     );
-    assert!(
-        e.rebuilt.is_some(),
-        "the copy exists; the set's pick refuses it"
-    );
+    assert!(e.rebuilt.is_none());
     let (id, px) = served_normal(&s);
     assert_eq!((id, px[0][2]), (e.id, 0));
 }
@@ -2913,7 +3036,7 @@ fn a_set_with_no_pick_reads_the_stored_blue() {
     assert!(!s.fp.as_ref().unwrap().rebuilds_z);
     let member = &s.enc.members[&SlotKind::Normal];
     let e = member.state.shown().unwrap();
-    assert!(e.rebuilt.is_some(), "premise: the copy exists");
+    assert!(e.rebuilt.is_none());
     let Some(Content::Builtin { textures, .. }) = s.v3.content() else {
         panic!("{:?}", s.v3.content())
     };
@@ -3003,8 +3126,7 @@ fn settled(t: &mut Live, path: &str, drawn: &mut Drawn) {
     }
 }
 
-/// A normal that goes from BC5 to BC7 and back with both A/B copies on the renderer: its rebuilt copies go and come
-/// back, after a fast re-plan and after a full plan, each on its own.
+/// The plain Advanced Skin stand-in needs the fallback after a fast re-plan and a full plan alike.
 #[test]
 fn a_format_change_drops_and_restores_the_rebuilt_copies() {
     use engine::config::{ColorTag, Format};
@@ -3013,6 +3135,8 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
     for fast in [true, false] {
         let d = tempfile::tempdir().unwrap();
         let mut m = tilted_pair(d.path(), Format::Bc5);
+        m.set_shader("arch/wall", Some(engine::shader::Shader::AdvancedSkin));
+        idle_for(&mut m);
         select(&mut m, "arch/wall");
         let mut s = SetPreview::from_settings(None);
         let cmds = s.v3.attach_test_thread();
