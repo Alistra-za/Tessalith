@@ -1120,17 +1120,11 @@ fn change_type_is_off_where_the_recipe_cannot_follow() {
     assert!(h.get_by_label(&name).accesskit_node().is_disabled());
 }
 
-/// Operation counts of a bulk edit over many sets. Catches a search of every set for each texture, an index of the sets
-/// built for each, and a search of every refusal for each planned write.
-#[test]
-fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
-    use sdc_gui::model::{hot_calls, Hot};
-    const N: usize = 120;
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path().join("textures");
+fn packed_sets(dir: &Path, n: usize) -> (AppModel, Vec<String>) {
+    let root = dir.join("textures");
     std::fs::create_dir_all(root.join("pbr")).unwrap();
     let mut toml = String::new();
-    let keys: Vec<String> = (0..N).map(|n| format!("pbr/s{n:03}.png")).collect();
+    let keys: Vec<String> = (0..n).map(|n| format!("pbr/s{n:03}.png")).collect();
     for k in &keys {
         support::flat(&root.join(k));
         support::flat(&root.join(k.replace(".png", "_roughness.png")));
@@ -1139,7 +1133,54 @@ fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
         writeln!(toml, "[inputs.\"{k}.gone\"]\nas = \"{other}\"").unwrap();
     }
     std::fs::write(root.join("sdc.toml"), toml).unwrap();
-    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    (support::opened_as_the_app(root, dir.join("export")), keys)
+}
+
+/// A lookup of each file in every set per write would cost sixteen times as much on four times the sets.
+#[test]
+fn leaving_skin_albedo_in_bulk_keeps_item_lookups_linear() {
+    use sdc_gui::model::{hot_calls, Hot};
+    let run = |n| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, keys) = packed_sets(d.path(), n);
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("skin_albedo")));
+        idle(&mut m);
+        for k in &keys {
+            assert_eq!(
+                m.item(k).unwrap().job.as_ref().unwrap().profile.subtype,
+                Subtype::SkinAlbedo,
+                "{k}"
+            );
+        }
+        let before = hot_calls(Hot::ItemLookups);
+        m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("gray")));
+        let lookups = hot_calls(Hot::ItemLookups) - before;
+        for k in &keys {
+            assert_eq!(
+                m.project.as_ref().unwrap().file_value(k, "subtype"),
+                Some(json!("gray")),
+                "{k}"
+            );
+        }
+        idle(&mut m);
+        lookups
+    };
+    let (few, many) = (run(30), run(120));
+    println!("Skin albedo to gray: 30 textures {few}, 120 textures {many} item lookups");
+    assert!(
+        few > 0 && many > few && many <= 5 * few,
+        "30 textures {few}, 120 textures {many}"
+    );
+}
+
+/// Operation counts of a bulk edit over many sets. Catches a search of every set for each texture, an index of the sets
+/// built for each, and a search of every refusal for each planned write.
+#[test]
+fn a_bulk_edit_looks_up_each_set_and_each_refusal_once() {
+    use sdc_gui::model::{hot_calls, Hot};
+    const N: usize = 120;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, keys) = packed_sets(d.path(), N);
     let counts = || [Hot::LeadVisits, Hot::ViewIndexes, Hot::RefusalTests].map(hot_calls);
     let n = N as u64;
     let start = counts();
