@@ -142,9 +142,8 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
 // figures.
 const FRAME_CALLS: u64 = 3_100;
 
-// Measured 2026-12-24, 5 frames: 4624 calls in each, with the category rows (Note RC6). Now and then a frame makes 1 to 3
-// more, so the budget is the measured count plus a margin of 10 calls.
-const PRESET_FRAME_CALLS: u64 = 4_634;
+// Measured 2026-12-29: 3,057 calls per frame reading the profile fields directly, plus 10 calls (Note PN2).
+const PRESET_FRAME_CALLS: u64 = 3_067;
 // Measured 2026-12-24: 662 calls more with the 12 rows of the categories open, 908 when each frame made their options and
 // labels. The same margin of 10 calls.
 const CATEGORY_ROWS_CALLS: u64 = 672;

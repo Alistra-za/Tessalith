@@ -842,6 +842,11 @@ pub fn value_of(p: &Profile, field: &str) -> Value {
     match field {
         "format" => return json!([p.format, p.color.tag]),
         "color.tag" => return json!(p.color.tag),
+        "resize" => return json!(p.resize),
+        "resize_relative_to" => return json!(p.resize_relative_to),
+        "resize_floor" => return json!(p.resize_floor),
+        "alpha.policy" => return json!(p.alpha.policy),
+        "mips.coverage" => return json!(p.mips.coverage),
         "mips.levels" => return json!(p.mips.levels),
         "mips.filter" => return json!(p.mips.filter),
         crate::model::fields::VARIANCE_BAKE => return json!(p.bakes_variance()),
