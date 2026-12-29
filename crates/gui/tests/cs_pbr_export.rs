@@ -5,6 +5,27 @@ use sdc_gui::model::cs_pbr_export::*;
 use serde_json::{json, Map, Value as Json};
 pub(crate) use support::projects::cs_pbr::with_blocks;
 
+#[test]
+fn cs_preparation_builds_inputs_only_for_texture_set_mirrors() {
+    use sdc_gui::model::{pbr_export, sets};
+    let builds = |mut m: sdc_gui::model::AppModel| {
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert!(!pbr_export::json_entries(&m).is_empty());
+        let before = sets::engine_input_builds();
+        prepare(&m).unwrap();
+        sets::engine_input_builds() - before
+    };
+    let plain = tempfile::tempdir().unwrap();
+    let blocks = tempfile::tempdir().unwrap();
+    assert_eq!(
+        (
+            builds(pbr_opened_plain(plain.path())),
+            builds(with_blocks(blocks.path()))
+        ),
+        (0, 1)
+    );
+}
+
 fn obj(v: Json) -> Map<String, Json> {
     v.as_object().unwrap().clone()
 }

@@ -1383,6 +1383,20 @@ fn a_warm_review_json_read_copies_no_line() {
     assert!(after <= 10, "the shared read made {after} allocation calls");
 }
 
+#[test]
+fn expired_pbr_review_allocation_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
+    support::choose_export(&mut m, tmp.path().join("export"));
+    assert!(!m.review_json().is_empty());
+    m.expire_review_json();
+    let (_, calls, _) = counted(|| m.review_json_shared());
+    eprintln!("expired PBR review: {calls} calls");
+    // 2026-12-29, 300 PBR sets: 59042 calls in three runs, plus 1%.
+    assert!(calls <= 59_633, "{calls} allocation calls");
+}
+
 /// Review prepares the JSON files again each second.
 #[test]
 fn an_expired_review_json_read_stays_within_its_allocation_budget() {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Large projects with PBR sets spend less time preparing JSON for Review and export.
 - Fixed: Large projects respond faster when you edit mapped sets, paste CS PBR settings across sets or filter exported files by warnings.
 - Fixed: Review is more responsive with many Undecided textures.
 - Fixed: For PBR sets with a saved output name and an automatic match, Vanilla and Complex Material copies keep their source folder. Earlier copies stay on disk.

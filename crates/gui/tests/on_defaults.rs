@@ -33,6 +33,34 @@ fn model(dir: &std::path::Path, edits: &[(&str, Value)]) -> AppModel {
     m
 }
 
+#[test]
+fn a_texture_block_on_the_second_entry_mirrors_the_first() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path(), &[("subsurface", json!(true))]);
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.add_cs_block(SET, Kind::Txst);
+    m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
+    m.set_cs_statics(SET, sdc_gui::model::cs_pbr::Statics::Always);
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.save().unwrap();
+    let path = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let first = format!("[[sets]]\nid = \"{SET}\"\nsubsurface = true\n\n[[sets]]");
+    std::fs::write(&path, text.replacen("[[sets]]", &first, 1)).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let entries = m.sets_doc.as_ref().unwrap().entries();
+    assert_eq!(entries.iter().filter(|e| e.id == SET).count(), 2);
+    let p = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap();
+    let (_, text) = p
+        .files
+        .iter()
+        .find(|(p, _)| p.ends_with("RockTXST.json"))
+        .unwrap();
+    let file: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(file["subsurfaceColor"], json!([1.0, 1.0, 1.0]));
+}
+
 fn harness(m: AppModel, draw: fn(&mut egui::Ui, &mut AppModel)) -> Harness<'static, AppModel> {
     let mut h = Harness::builder()
         .with_context_setup(|ctx| {

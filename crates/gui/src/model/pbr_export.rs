@@ -393,9 +393,9 @@ pub fn entries_by_set(m: &AppModel) -> Arc<BTreeMap<String, WrittenEntry>> {
     )
 }
 
-fn for_json_entry(
+pub(super) fn for_json_entry(
     m: &AppModel,
-    include: fn(&AppModel, &SetView) -> bool,
+    include: impl Fn(&AppModel, &SetView) -> bool,
     mut visit: impl FnMut(&SetView, WrittenEntry),
 ) {
     if m.target != Target::Cs {

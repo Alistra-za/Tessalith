@@ -51,12 +51,12 @@ pub fn to_text(kind: Kind, values: &Map<String, Json>) -> String {
 
 use super::cs_pbr::{valid_value, CsBlock, StaticsStatus};
 use super::history::{normalized_records, orphans};
-use super::pbr_export::{file_name_problem, json_entries};
+use super::pbr_export::{exports_json, file_name_problem, for_json_entry};
 use super::AppModel;
 use crate::sets_doc::SetEntry;
 use engine::config::Target;
 use engine::outcome::{FileKind, Omission};
-use engine::sets::same_id;
+use engine::sets::fold_id;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -164,11 +164,24 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
     // Note NA7: each set's PGPatcher entry as the writer writes it, which a texture-set file mirrors. A set whose
     // entry is written mirrors it, and so does one on statics Auto whose scan cannot be read (owner, 2026-11-29); the
     // box off and statics Never mirror nothing.
-    let written: Vec<(String, Json)> = json_entries(m)
+    // A repeated id can have the block on a later document entry than the one the view reads.
+    let txst: BTreeSet<_> = entries
         .iter()
-        .filter(|(v, _)| m.mirrors_entry(v))
-        .map(|(v, e)| (v.id.clone(), crate::pgp::writer::entry_node(e).to_value()))
+        .filter(|e| e.cs_txst.is_some() && m.in_run_id(&e.id))
+        .map(|e| fold_id(&e.id))
         .collect();
+    let mut written = BTreeMap::new();
+    if !txst.is_empty() {
+        for_json_entry(
+            m,
+            |m, v| txst.contains(&fold_id(&v.id)) && m.mirrors_entry(v),
+            |v, e| {
+                written
+                    .entry(fold_id(&v.id))
+                    .or_insert_with(|| crate::pgp::writer::entry_node(&e.input).to_value());
+            },
+        );
+    }
     // Note HF9: only the sets in the run write their files; the others' stay as they are.
     for e in entries.iter().filter(|e| m.in_run_id(&e.id)) {
         for (kind, b) in blocks(e) {
@@ -181,7 +194,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
                 .cloned()
                 .collect();
             if kind == Kind::Txst {
-                if let Some((_, entry)) = written.iter().find(|(id, _)| same_id(id, &e.id)) {
+                if let Some(entry) = written.get(&fold_id(&e.id)) {
                     mirror(&mut values, entry, &left_out);
                 }
             }
@@ -221,20 +234,20 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
     }
     // Final review M4: say once why texture-set sets got no PGPatcher entry while the scan cannot be read.
     let mut no_scan: Vec<String> = vec![];
-    for (v, _) in json_entries(m) {
-        let (why, failure) = match m.statics_status(&v) {
+    for v in super::sets::views(m).iter().filter(|v| exports_json(m, v)) {
+        let (why, failure) = match m.statics_status(v) {
             // Note BM6: a PBR Landscape set keeps its entry without a scan, so it is not left out.
-            Some(StaticsStatus::NoScan(e)) if !crate::model::sets::is_pbr_landscape(&v) => {
+            Some(StaticsStatus::NoScan(e)) if !crate::model::sets::is_pbr_landscape(v) => {
                 let why = for_export.then(|| format!("the scan database cannot be read ({e})"));
                 no_scan.push(e);
-                (why, for_export && m.view_in_run(&v))
+                (why, for_export && m.view_in_run(v))
             }
             Some(StaticsStatus::Never) => (for_export.then(|| "statics = never".into()), false),
             _ => continue,
         };
         p.omissions.extend(why.map(|why| Omission {
             kind: FileKind::PgPatcher,
-            set: v.id,
+            set: v.id.clone(),
             why,
             failure,
         }));
