@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
 - Fixed: When a hair normal changes case and stops carrying flow, export warns once if a JSON without a record still says `normal_flow` is true.
 - Fixed: After a case change, exporting one hair set clears its old packed flag even when another folder has a hard link to its normal.

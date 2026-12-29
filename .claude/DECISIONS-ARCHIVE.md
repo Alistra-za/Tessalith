@@ -4641,3 +4641,6 @@ ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 
 ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 - **TE3 A type pick takes the share to the new slot number (amends JN6).** An explicit pick moves a share in the same Undo step only when the borrower can use the destination (slots 9 and 10 require a skin or shared set), has no file, share line or record fill there and locks neither slot. The lender must lend its own file, leave no other file in the old slot and have just that file in the new slot without borrowing there. Count all files taking the type in a bulk pick together. Nothing follows a reset or a pick while a plan is pending or failed.
+
+ARCHIVED (wording before the edit, superseded in part by Note TQ, 2026-12-29)
+- **SX2 A `true` left behind is told, never changed.** When an export turns a normal the manifest had as packed into another normal type, and a JSON without a record beside it says `normal_flow: true`, the export details say so. It comes once: the next export finds no packed record.

@@ -1554,6 +1554,7 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
 fn two_spellings_of_one_packed_normal_have_one_outcome() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_spellings(d.path(), d.path());
+    assert_eq!(lines(&m).len(), 1);
     export(&mut m);
     assert_eq!(
         json_at(&m, "textures/misc/x_n.dds").as_deref(),
@@ -2163,4 +2164,41 @@ fn a_case_change_warns_once_about_an_unrecorded_packed_flag() {
     check(&m, n, false, Some(text));
     assert!(!notes(&m).contains(STALE), "{}", notes(&m));
     assert!(m.export.files.is_empty(), "{:?}", m.export.files);
+}
+
+/// Two directory entries whose names fold together, with one DDS identity and two absent JSON destinations.
+#[test]
+fn linked_packed_normals_in_one_folder_list_both_json_files() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("misc"), "other", false);
+    let mut m = open(d.path(), &root, &uncompressed("misc/", "other"));
+    let out = out(&m, "textures");
+    let manifest = engine::manifest::Manifest::at(&out);
+    std::fs::create_dir_all(manifest.path().parent().unwrap()).unwrap();
+    let names = ["\u{3c3}_n.dds", "\u{3c2}_n.dds"];
+    let [a, b] = names.map(|n| out.join(n));
+    let bytes = b"packed normal";
+    std::fs::write(&a, bytes).unwrap();
+    if b.exists() {
+        eprintln!("skipped: this volume folds the two sigmas into one file");
+        return;
+    }
+    std::fs::hard_link(&a, &b).unwrap();
+    let records = names.map(|n| {
+        serde_json::json!({
+        "schema":engine::manifest::MANIFEST_SCHEMA, "spelling":"exact", "output":n,
+        "profile":{"subtype":"hair_normal_flow"}, "output_sha256":engine::publish::sha256_hex(bytes)
+    }).to_string()
+    });
+    std::fs::write(manifest.path(), format!("{}\n{}\n", records[0], records[1])).unwrap();
+    let mut listed: Vec<_> = lines(&m).into_iter().map(|l| l.path).collect();
+    export(&mut m);
+    let mut want = [a, b].map(|n| n.with_extension("json"));
+    for json in &want {
+        assert_eq!(std::fs::read_to_string(json).unwrap(), PACKED);
+    }
+    listed.sort();
+    want.sort();
+    assert_eq!(listed, want);
 }

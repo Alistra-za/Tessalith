@@ -4910,7 +4910,7 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 ## Note SX - What Review lists of the hair JSON, and a flag left behind (backlog batch N-7, 2026-12-27)
 
 - **SX1 Review and the inventory say of a hair JSON only what is certain without reading a DDS, and leave the rest to the end of the export.** Review lists every JSON a run may write or fail, as every hair row is decided by the run: a file is taken for the type the manifest records at it or for the one its texture is planned as, since the run may write it, refuse it, keep it or be cancelled. So a listed JSON may stay unwritten. The inventory (PX31) holds those of normals a texture writes, a packed normal it finds on the disk, and for a normal no texture writes what the finisher would do now. The finisher alone reads the files and decides what is written.
-- **SX2 A `true` left behind is told, never changed.** When an export turns a normal the manifest had as packed into another normal type, and a JSON without a record beside it says `normal_flow: true`, the export details say so. It comes once: the next export finds no packed record.
+- **SX2 A `true` left behind is told, never changed.** When an export turns a normal the manifest had as packed into another normal type, and a JSON without a record beside it says `normal_flow: true`, the export details say so. The next export finds the ordinary record at the spelling the run wrote (TQ2), so the warning comes once.
 
 ## Note SS - Colours typed as whole numbers, card number boxes, and Go to set (builder, 2026-12-27)
 
@@ -5054,3 +5054,5 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TQ2 Stale flags (SX2).** Match the previous layout at the spelling the run writes first, then by the JSON’s file identity. A stale packed spelling cannot trigger a second warning once the exact record says ordinary.
 
 - **TQ3 Review (PP9).** For a removed texture, include a possible failure if the DDS no longer matches the manifest. Only export checks the bytes.
+
+- **TQ4 Review counts JSON destinations.** Two hard links with separate names can each need a JSON, even in one folder. Two spellings of one directory entry need only one.

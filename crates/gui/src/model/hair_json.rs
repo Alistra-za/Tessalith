@@ -557,23 +557,30 @@ impl PendingHair {
                 })
         };
         let mut listed: Vec<PathBuf> = vec![];
-        // By normal: the manifest can hold one file under two spellings.
-        let mut at: Alike<usize> = Alike::default();
+        // Distinct hard links have separate JSON destinations. On a case-insensitive volume two spellings of
+        // a single directory entry still give just one destination even before its JSON exists.
+        let mut at: HashMap<String, Vec<usize>> = HashMap::new();
         for r in self
             .rows
             .iter()
             .chain(&self.recorded_packed(entries.values()))
         {
             if certain(r) || may(r) {
-                match at.get(&r.normal) {
-                    // A hard link in another folder has a JSON of its own.
-                    Some(&i) if listed[i].parent() == r.json.parent() => {
-                        listed[i].clone_from(&r.json)
-                    }
-                    _ => {
-                        at.push(&r.normal, listed.len());
-                        listed.push(r.json.clone());
-                    }
+                let near = at.entry(path_key(&r.json)).or_default();
+                let same = |&i: &usize| {
+                    let old = &listed[i];
+                    let normal = old.with_extension("dds");
+                    old == &r.json
+                        || one_regular_file(&normal, &r.normal).unwrap_or(false)
+                            && std::fs::canonicalize(normal).is_ok_and(|a| {
+                                std::fs::canonicalize(&r.normal).is_ok_and(|b| a == b)
+                            })
+                };
+                if let Some(i) = near.iter().copied().find(same) {
+                    listed[i].clone_from(&r.json);
+                } else {
+                    near.push(listed.len());
+                    listed.push(r.json.clone());
                 }
             }
         }
@@ -847,8 +854,8 @@ impl super::json_finish::Guarded for PendingHair {
     fn targets(&self) -> Vec<(Option<String>, PathBuf)> {
         vec![]
     }
-    // shortcut: each row's normal and flow are read and hashed on the UI thread, once per export; move it to the export
-    // worker when a project has hundreds of hair sets.
+    // shortcut: hashing hair DDS files can pause the UI at export end. Small hair projects pay once per distinct
+    // path and Review reads no DDS bytes. Move hashing to the worker when a project has hundreds of hair sets.
     fn write(
         &self,
         recorded: &BTreeMap<String, String>,
