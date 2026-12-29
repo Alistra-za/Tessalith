@@ -5587,6 +5587,24 @@ impl Engine {
                         target,
                     );
                     warnings.extend(crate::shader::check_maps(p, target, &maps));
+                    if !set.shares.is_empty()
+                        && target == Target::Cs
+                        && p.shader.is_pbr_family()
+                        && pack::plan::has_fuzz_map(set)
+                        && !read.suffixes.contains("f")
+                    {
+                        warnings.extend(set.shares.iter().filter_map(|&i| {
+                            let f = &files[i];
+                            if !crate::group::is_fuzz_map_image(f)
+                                || pack::plan::fuzz_reading(&ctx, set, f)
+                                    != pack::plan::FuzzReading::Pbr
+                            {
+                                return None;
+                            }
+                            let lender = set_of.get(f.path.as_path())?;
+                            pack::plan::packed_fuzz_share(&index, set, lender, f, &req.output_root)
+                        }));
+                    }
                 }
             }
             rep.emit(

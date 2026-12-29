@@ -750,7 +750,14 @@ fn a_hand_set_none_role_is_an_ordinary_file_under_every_shader() {
 /// Note HH1: `a/rock`'s fuzz map shared into `b/stone`; each set has a roughness map, so it reads PBR under Auto.
 /// Planned under `shaders`.
 fn plan_shared(shaders: &[(&str, Shader)]) -> Plan {
-    let d = fixture(
+    let d = shared_fixture("");
+    let mut r = shared_request(&d);
+    r.set_shaders = shaders.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+    warnings_for(r, "stone.png").0
+}
+
+fn shared_fixture(toml: &str) -> TempDir {
+    fixture(
         &[
             "textures/a/rock.png",
             "textures/a/rock_roughness.png",
@@ -758,20 +765,17 @@ fn plan_shared(shaders: &[(&str, Shader)]) -> Plan {
             "textures/b/stone.png",
             "textures/b/stone_roughness.png",
         ],
-        "",
-    );
-    let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
-    r.recursive = true;
-    r.set_shaders = shaders.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+        toml,
+    )
+}
+
+fn shared_request(d: &TempDir) -> BatchRequest {
+    let mut r = request(d);
     r.set_edits = vec![engine::sets::SetEdit::Share {
         file: "textures/a/rock_fuzz.png".into(),
         to: "textures/b/stone".into(),
     }];
-    let rep = Reporter::new(Arc::new(VecSink::default()), "t");
-    Engine::new()
-        .unwrap()
-        .plan(r, &rep, &CancelToken::default())
-        .unwrap()
+    r
 }
 
 /// The shared fuzz map's own job: (output name, sub-type, codes).
@@ -799,7 +803,14 @@ fn a_shared_fuzz_map_is_consumed_by_a_skin_borrower_and_unused_otherwise() {
         g(j)
     );
     assert_eq!(shared_fuzz_job(&p), None);
-    let p = plan_shared(&[("textures/a/rock", Shader::Glow)]);
+    let d = shared_fixture("");
+    let mut r = shared_request(&d);
+    r.set_shaders.insert("textures/a/rock".into(), Shader::Glow);
+    let (p, warnings) = warnings_for(r, "stone.png");
+    assert!(
+        !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+        "{warnings:?}"
+    );
     assert_eq!(
         unused_reason(&p, "rock_fuzz.png"),
         "rock_fuzz.png: the glow shader of set textures/a/rock reads no fuzz map, and set textures/b/stone (pbr \
@@ -812,11 +823,7 @@ fn a_shared_fuzz_map_is_consumed_by_a_skin_borrower_and_unused_otherwise() {
     );
 }
 
-/// Known limit (Fuzz-2 with Note HH1; `pack::plan::plan_packing`'s `shortcut:`): a file has one job, so a shared
-/// fuzz map its own set converts (lender Auto, so PBR: `rock_f.dds`) is no packing source of a borrower's `_rfaos`
-/// (explicit Advanced Skin). The borrower's G takes its default and its PACK-DEFAULTED says why, naming the lender
-/// set and its shader. The mirror (lender explicit Advanced Skin packs it into its own `_rfaos`, borrower Auto reads
-/// PBR): no set writes a fuzz texture, and the borrower packs `_rmaos` without it.
+/// The lender's conversion leaves the borrower's skin mask on its default (Note TF).
 #[test]
 fn a_shared_fuzz_map_its_own_set_converts_is_no_borrowers_mask_known_limit() {
     let p = plan_shared(&[("textures/b/stone", Shader::AdvancedSkin)]);
@@ -831,15 +838,24 @@ fn a_shared_fuzz_map_its_own_set_converts_is_no_borrowers_mask_known_limit() {
         .iter()
         .find(|w| w.code == Code::PackDefaulted && w.message.contains(" G: "))
         .expect("the G PACK-DEFAULTED");
-    let why = "the shared rock_fuzz.png is converted by its own set textures/a/rock (pbr shader) and is not read \
-               here";
+    let why = "the shared rock_fuzz.png is converted by its own set textures/a/rock (pbr shader). \
+               This set needs a separate fuzz map";
     assert_eq!(
         w.message,
         format!("stone_rfaos.dds G: no fuzz source; neutral default 0; {why}")
     );
     assert_eq!(w.data["why"], why);
-    // The mirror.
-    let p = plan_shared(&[("textures/a/rock", Shader::AdvancedSkin)]);
+}
+
+#[test]
+fn a_shared_fuzz_map_packed_by_its_lender_names_the_missing_pbr_output() {
+    let d = shared_fixture("");
+    let mut r = shared_request(&d);
+    r.set_shaders
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+    patched_equals_fresh(&r, "textures/b/stone.png");
+    let (p, warnings) = warnings_for(r, "stone.png");
+    assert_eq!(p.shaders[&job(&p, "stone.png").set_key].shader, Shader::Pbr);
     let j = packed(&p, "rock_rfaos.dds").unwrap_or_else(|| panic!("{:?}", out_names(&p)));
     assert!(
         matches!(g(j), ChannelSource::Source { path, .. } if path.ends_with("rock_fuzz.png")),
@@ -857,6 +873,84 @@ fn a_shared_fuzz_map_its_own_set_converts_is_no_borrowers_mask_known_limit() {
         "{:?}",
         out_names(&p)
     );
+    let rows: Vec<_> = warnings
+        .iter()
+        .filter(|w| w.code == Code::PackUnusedInput)
+        .collect();
+    assert_eq!(rows.len(), 1, "{warnings:?}");
+    let message = &rows[0].message;
+    for part in [
+        "rock_fuzz.png",
+        "textures/a/rock",
+        "stone_f.dds",
+        "Add a separate fuzz map",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+}
+
+#[test]
+fn a_shared_fuzz_map_packed_into_rmaos_also_leaves_explicit_pbr_without_f() {
+    let d = shared_fixture(
+        "[files.'textures/a/rock_fuzz.png']\nhelper.fills = ['rmaos.b']\n\
+        [files.'textures/a/rock_rmaos'.packing]\nrecipe = 'rmaos'\n",
+    );
+    let mut r = shared_request(&d);
+    r.set_shaders
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+    r.set_shaders.insert("textures/b/stone".into(), Shader::Pbr);
+    let (p, warnings) = warnings_for(r, "stone.png");
+    let j = packed(&p, "rock_rmaos.dds").unwrap_or_else(|| panic!("{:?}", out_names(&p)));
+    assert!(matches!(&j.pack.as_ref().unwrap().channels[2],
+        ChannelSource::Source { path, .. } if path.ends_with("rock_fuzz.png")));
+    assert_eq!(shared_fuzz_job(&p), None);
+    assert!(!out_names(&p).contains(&"stone_f.dds".into()));
+    assert_eq!(
+        warnings
+            .iter()
+            .filter(|w| w.code == Code::PackUnusedInput && w.message.contains("stone_f.dds"))
+            .count(),
+        1,
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_shared_fuzz_map_needs_no_missing_file_note_when_the_set_has_its_own() {
+    for own in ["stone_fuzz.png", "stone_f.png"] {
+        let d = shared_fixture("");
+        put(d.path(), &format!("textures/b/{own}"));
+        let mut r = shared_request(&d);
+        r.set_shaders
+            .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+        r.set_shaders.insert("textures/b/stone".into(), Shader::Pbr);
+        let (p, warnings) = warnings_for(r, "stone.png");
+        assert_eq!(out_name(job(&p, own)), "stone_f.dds");
+        assert!(
+            !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_fuzz_map_has_no_pbr_share_warning_on_vanilla_or_complex_material() {
+    for pick in [None, Some(Shader::ComplexMaterial)] {
+        let d = shared_fixture("");
+        let mut r = shared_request(&d);
+        r.target = Some(Target::Vanilla);
+        if let Some(sh) = pick {
+            r.set_shaders.insert("textures/b/stone".into(), sh);
+        }
+        let (p, warnings) = warnings_for(r, "stone.png");
+        if let Some(sh) = pick {
+            assert_eq!(p.shaders[&job(&p, "stone.png").set_key].shader, sh);
+        }
+        assert!(
+            !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
+            "{warnings:?}"
+        );
+    }
 }
 
 /// Review t3 V1: a set with skin evidence (a recorded `skin_albedo` diffuse) predicts an `_rfaos` before any pick
@@ -1230,8 +1324,10 @@ fn patched_equals_fresh(req: &BatchRequest, key: &str) {
 
 /// A plan of `d` (cs, accept off) and the warnings of the `SetResolved` of the set that holds `file`.
 fn set_warnings(d: &TempDir, file: &str) -> (Plan, Vec<engine::codes::Warning>) {
-    let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
-    r.recursive = true;
+    warnings_for(request(d), file)
+}
+
+fn warnings_for(r: BatchRequest, file: &str) -> (Plan, Vec<engine::codes::Warning>) {
     let sink = Arc::new(VecSink::default());
     let p = Engine::new()
         .unwrap()

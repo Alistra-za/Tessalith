@@ -340,8 +340,6 @@ fn high_auto_pbr_then_skin_evidence_makes_the_fuzz_map_the_mask() {
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
 }
 
-/// Fuzz-2's known limit with Note HH1 (`pack::plan::plan_packing`'s `shortcut:`): the borrower's G PACK-DEFAULTED is a
-/// Note that says why the shared fuzz map is not its source (the engine's `data.why`).
 /// Two sets in `m/`: `m/rock01` (rock01.png, `_roughness`, `_fuzz`) and `m/aaa01` (aaa01.png, `_roughness`), with
 /// `sdc.toml` = `toml` and `sdc-project.toml` = `project` (where a Note HH `share` line is written), opened under
 /// `accept`.
@@ -374,7 +372,7 @@ fn a_borrowers_fuzz_default_says_why_the_shared_map_is_not_read() {
     );
     assert_eq!(job_out(&m, FUZZ), "rock01_f.dds", "the lender converts it");
     assert_eq!(code_text::row_class(Code::PackDefaulted), RowClass::Note);
-    let why = "the shared rock01_fuzz.png is converted by its own set m/rock01 (pbr shader) and is not read here";
+    let why = "the shared rock01_fuzz.png is converted by its own set m/rock01 (pbr shader). This set needs a separate fuzz map";
     let rows = problems(&m);
     let row = rows
         .iter()
@@ -2616,6 +2614,16 @@ fn a_mirror_borrowers_fuzz_slot_is_not_shown_filled() {
         "{borrower:?}"
     );
     assert!(borrower.pbr && !borrower.skin, "{borrower:?}");
+    let rows = problems(&m);
+    let mut notes = rows
+        .iter()
+        .filter(|r| r.code == Some(Code::PackUnusedInput));
+    let note = notes.next().unwrap_or_else(|| panic!("{rows:?}"));
+    assert!(
+        note.is_note() && note.text.contains("aaa01_f.dds") && note.text.contains("m/rock01"),
+        "{note:?}"
+    );
+    assert!(notes.next().is_none(), "{rows:?}");
     assert!(
         !matches!(
             borrower.slots.get(&SlotKind::Fuzz),
