@@ -944,21 +944,8 @@ pub fn defining_plugin(local: u32, own: &str, masters: &[String]) -> String {
         .map_or_else(|| own.to_string(), Clone::clone)
 }
 
-/// The records of `list` that contain every word of `query` (case-insensitive, `\` read as `/`) in their EDID, plugin,
-/// winning plugin, FormID or colour path.
-pub fn filter_records<'a>(list: &'a [TxstRecord], query: &str) -> Vec<&'a TxstRecord> {
-    record_hits(list, query)
-        .into_iter()
-        .map(|i| &list[i])
-        .collect()
-}
-
-/// [`filter_records`] as indexes into `list`, for a picker that keeps its hits between frames.
-pub fn record_hits(list: &[TxstRecord], query: &str) -> Vec<usize> {
-    hits(list, query, record_hay)
-}
-
-/// [`record_hits`] over the Map to target… rows: a record by the same fields, a mesh path or file base by its base.
+/// Map to target… rows matching every word. Records match by EDID, defining or winning plugin,
+/// FormID or colour path. Mesh paths and file bases match by base name.
 pub fn pick_hits(rows: &[TargetPick], query: &str) -> Vec<usize> {
     hits(rows, query, |p| match p {
         TargetPick::Record(r) => record_hay(r),
