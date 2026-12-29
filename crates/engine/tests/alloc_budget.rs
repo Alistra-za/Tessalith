@@ -1229,3 +1229,23 @@ fn merging_one_cube_only_folds_unrelated_outputs_once() {
     // Two allocations per fold, plus the usual 10% margin.
     assert!(small <= 11_000 && large <= 22_000);
 }
+
+#[test]
+fn checking_face_tags_does_not_copy_stems() {
+    let _x = exclusive();
+    let mut counts = vec![];
+    for n in [5000, 10000] {
+        let stems: Vec<_> = (0..n)
+            .map(|i| format!("é{i}{}", if i % 2 == 0 { "_pOsX" } else { "_roughness" }))
+            .collect();
+        let (hits, calls, _) = counted_here(|| {
+            stems
+                .iter()
+                .filter(|s| engine::cube::plan::face_tag(s).is_some())
+                .count()
+        });
+        assert_eq!(hits, n / 2);
+        counts.push(calls);
+    }
+    assert_eq!(counts, [0, 0]);
+}

@@ -23,11 +23,14 @@ pub fn face_tag(stem: &str) -> Option<(&str, usize)> {
         ("_posz", "_pz"),
         ("_negz", "_nz"),
     ];
-    let lower = stem.to_ascii_lowercase();
+    let bytes = stem.as_bytes();
     TAGS.iter().enumerate().find_map(|(k, (long, short))| {
         [long, short]
             .into_iter()
-            .find(|t| lower.len() > t.len() && lower.ends_with(*t))
+            .find(|t| {
+                bytes.len() > t.len()
+                    && bytes[bytes.len() - t.len()..].eq_ignore_ascii_case(t.as_bytes())
+            })
             .map(|t| (&stem[..stem.len() - t.len()], k))
     })
 }

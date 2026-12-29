@@ -494,6 +494,9 @@ fn face_tags_parse_both_spellings() {
     assert_eq!(face_tag("chrome_e_NZ"), Some(("chrome_e", 5)));
     assert_eq!(face_tag("chrome_e"), None);
     assert_eq!(face_tag("_px"), None);
+    assert_eq!(face_tag("_posx"), None);
+    assert_eq!(face_tag("Étoile_PoSy"), Some(("Étoile", 2)));
+    assert_eq!(face_tag("aézz"), None);
 }
 
 // ---- Task 7: batch planning of cube jobs (DECISIONS DS8) ----

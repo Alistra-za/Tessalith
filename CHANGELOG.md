@@ -43,6 +43,7 @@
 - Fixed: Editing one file reuses the project’s no-set list and final shader choices.
 - Fixed: Planning projects with many renamed sets builds each pair of names once.
 - Fixed: A six-face cubemap in a large project uses less memory while checking for duplicate outputs.
+- Fixed: Checking filenames for cubemap face tags avoids making a lowercase copy of every stem.
 
 ## 3.7.0
 
