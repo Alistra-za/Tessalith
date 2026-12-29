@@ -318,6 +318,9 @@ fn check_stamps(job: &ResolvedJob) -> Result<(), FileError> {
     }
     if let Some(b) = &job.bake {
         stamps.push((b.normal.as_path(), b.stamp));
+        if let Some(f) = &b.fill {
+            stamps.push((f.source.path.as_path(), f.source.stamp));
+        }
     }
     if let Some(f) = &job.fill {
         stamps.push((f.source.path.as_path(), f.source.stamp));

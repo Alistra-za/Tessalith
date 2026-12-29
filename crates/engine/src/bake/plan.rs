@@ -331,6 +331,7 @@ fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
         jobs[m].bake = Some(BakeJob {
             normal: normal.clone(),
             normal_profile: normal_profile.clone(),
+            fill: jobs[n].fill.clone(),
             shift,
             stamp,
             fit,

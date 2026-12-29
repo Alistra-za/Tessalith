@@ -1204,7 +1204,7 @@ fn bytes_at(path: &Path, (w, h): (u32, u32)) -> u64 {
 
 /// [`estimated_bytes`] of each of `paths` when all are brought to their common size (Note FM30): a smaller source is
 /// held enlarged, so it counts at the common size. Equal sizes give [`estimated_bytes`] unchanged.
-fn grown_bytes<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<u64> {
+pub(crate) fn grown_bytes<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<u64> {
     let each: Vec<(&Path, Option<(u32, u32)>)> = paths.map(|p| (p, input_dims(p))).collect();
     let dims: Vec<_> = each.iter().filter_map(|e| e.1).collect();
     let grown = match crate::pack::common_size(&dims) {
@@ -8157,6 +8157,7 @@ mod tests {
             j.bake = bakes.then(|| crate::bake::BakeJob {
                 normal: d.path().join("missing_n.png"),
                 normal_profile: j.profile.clone(),
+                fill: None,
                 shift: 0,
                 stamp: None,
                 fit: Some((8, 8)),
