@@ -1,5 +1,4 @@
-//! The pixel readout of the expanded preview (item 1, DECISIONS AG54-AG56): the texel under the cursor, read from
-//! the CPU images the preview already holds (the source chain and the decoded encode), never from the GPU.
+//! Stored texels under the cursor, read from CPU memory (Notes AG54–AG56, FY2).
 use crate::model::preview::{PreviewOut, SourceState};
 use crate::model::view::{channel_error, stored_error, stored_in, Channel};
 use crate::model::AppModel;
@@ -72,6 +71,32 @@ fn decoded_side(out: &PreviewOut, mip: usize) -> Option<Side<'_>> {
     Some(Side { width, height, px })
 }
 
+fn encoded_texel(out: &PreviewOut, mip: usize, (x, y): (u32, u32)) -> Option<[f32; 4]> {
+    let r = &out.result;
+    let &(w, h) = r.source.dims.get(mip)?;
+    let i = mip.checked_sub(r.source.first_level)?;
+    if x >= w || y >= h {
+        return None;
+    }
+    // OnceLock::get never waits for a heatmap worker. Cubes use the full cross layout.
+    if out.decoded.mips.get(i)?.get().is_some() || r.faces == 6 {
+        return decoded_side(out, mip)?.at((x, y));
+    }
+    let fmt = out.decoded.fmt?;
+    let data = r.levels.get(i)?;
+    // A short mip is black throughout, even where a complete block would fit (decode_chain).
+    if data.len() < fmt.checked_level_size(w, h)? {
+        return Some([0.0, 0.0, 0.0, 1.0]);
+    }
+    let side = if fmt.block_bytes().is_some() { 4 } else { 1 };
+    let bytes = fmt.level_size(side, side);
+    let block = (y / side) as usize * w.div_ceil(side) as usize + (x / side) as usize;
+    let start = block * bytes;
+    let px =
+        engine::decode::decode_level_rgba(fmt, side, side, &data[start..start + bytes]).ok()?;
+    Some(px[((y % side) * side + x % side) as usize])
+}
+
 const NAMES: [&str; 4] = ["R", "G", "B", "A"];
 
 fn channels(c: Channel) -> &'static [usize] {
@@ -126,8 +151,22 @@ pub fn texel_readout(
     texel: (u32, u32),
     o: ReadoutOpts,
 ) -> PixelReadout {
-    let s = source.and_then(|s| s.at(texel));
-    let e = encoded.and_then(|e| e.at(texel));
+    readout(
+        source.and_then(|s| s.at(texel)),
+        encoded.and_then(|e| e.at(texel)),
+        mip,
+        texel,
+        o,
+    )
+}
+
+fn readout(
+    s: Option<[f32; 4]>,
+    e: Option<[f32; 4]>,
+    mip: usize,
+    texel: (u32, u32),
+    o: ReadoutOpts,
+) -> PixelReadout {
     let stored = (e.zip(o.format)).map_or([true; 4], |(e, f)| stored_in(e, f));
     let error = (s.zip(e).zip(o.format)).map(|((s, e), f)| stored_error(s, e, f));
     // As `channel_error`: RGBA measures the colour alone.
@@ -250,7 +289,7 @@ impl AppModel {
             height: l.height,
             px: &l.px,
         });
-        let encoded = shown.and_then(|o| decoded_side(o, mip));
+        let encoded = shown.and_then(|o| encoded_texel(o, mip, texel));
         let format = shown.map(|o| o.result.format);
         let job = self
             .expanded
@@ -274,8 +313,8 @@ impl AppModel {
             (None, SourceState::Ready(s)) => s.display,
             (None, _) => None,
         };
-        texel_readout(
-            source,
+        readout(
+            source.and_then(|s| s.at(texel)),
             encoded,
             mip,
             texel,

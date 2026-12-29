@@ -4,6 +4,7 @@
 
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
 - Fixed: The set preview encodes up to two textures at a time to limit memory use on large sets.
+- Fixed: Checking a pixel in the texture preview no longer decodes the whole mip on the window thread.
 
 ## 3.7.0
 
