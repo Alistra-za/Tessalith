@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Review and export spend less time checking packed hair normals in a large export folder.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
