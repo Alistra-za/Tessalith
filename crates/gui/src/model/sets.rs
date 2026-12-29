@@ -2066,9 +2066,11 @@ fn tangent_space_normal(st: Subtype) -> bool {
 /// any tangent-space normal, since the borrower only names the lender's exported file.
 fn borrow_answers(m: &AppModel, v: &SetView, w: &Warning) -> bool {
     if w.code == Code::PackUnusedInput && w.data["missing_slot"] == "fuzz" {
-        return SlotKind::Fuzz
-            .slot_number()
-            .is_some_and(|n| v.borrows_slot(n));
+        // Slot 7 also holds coat normals, so the slot number alone is not enough.
+        return matches!(
+            v.slots.get(&SlotKind::Fuzz),
+            Some(SlotFill::Borrowed { .. })
+        );
     }
     let Some(n) = missing_map_slot(w) else {
         return false;

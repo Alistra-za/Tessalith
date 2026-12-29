@@ -2685,6 +2685,40 @@ fn a_borrowed_fuzz_slot_answers_the_packed_share_note() {
     );
 }
 
+/// A coat normal shares slot 7 with the fuzz texture (TF1).
+#[test]
+fn a_borrowed_coat_normal_does_not_answer_the_packed_share_note() {
+    use sdc_gui::model::sets::{views, SlotFill, SlotKind};
+    let d = tempfile::tempdir().unwrap();
+    let project = "[[sets]]\nid = 'm/rock01'\nshader = 'advanced_skin'\n\n\
+                   [[sets]]\nid = 'm/aaa01'\nshare = ['m/rock01_fuzz.png']\nborrow.slot7 = 'm/coat'\n";
+    let m = open_with_hook(
+        d.path(),
+        &[
+            "rock01_roughness.png",
+            "rock01_fuzz.png",
+            "aaa01.png",
+            "aaa01_roughness.png",
+            "coat.png",
+            "coat_roughness.png",
+            "coat_cnr.png",
+        ],
+        "",
+        AcceptSuggestions::None,
+        |_| std::fs::write(d.path().join("sdc-project.toml"), project).unwrap(),
+    );
+    let sets = views(&m);
+    let borrower = sets.iter().find(|v| v.id == "m/aaa01").unwrap();
+    assert!(matches!(borrower.slots.get(&SlotKind::Coat),
+        Some(SlotFill::Borrowed { item, .. }) if item == "m/coat_cnr.png"));
+    let rows = problems(&m);
+    assert!(
+        rows.iter()
+            .any(|r| r.code == Some(Code::PackUnusedInput) && r.text.contains("aaa01_f.dds")),
+        "{rows:?}"
+    );
+}
+
 /// F16 (Note JQ53, N-41), a pin of existing behaviour: a kept `x_f.dds` beside the fuzz map is the set's `_f`. The GUI
 /// never writes there (it refuses an export folder that is or holds the opened one, and a CS PBR set goes under
 /// `textures\pbr\`), so `has_f` counts it, no `pbr_fuzz` is written and the map is listed unused; `sdc convert` into
