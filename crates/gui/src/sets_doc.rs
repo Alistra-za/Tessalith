@@ -2829,10 +2829,17 @@ impl SetsDoc {
         let mut marks = doc_table(&self.f.doc, "auto_recipe");
         if prune_recipes(&mut marks, files) {
             let clean = loaded && !self.user_dirty();
+            let was_dirty = self.f.dirty;
             self.set_project("auto_recipe", shas_value(&marks));
             if clean {
                 self.f.baseline_text = self.text();
                 self.f.user_dirty = false;
+                if !was_dirty {
+                    // As after `load_seen`: the next save writes it, and nothing waits for one.
+                    self.f.dirty = false;
+                    self.sidecar_pending_save = true;
+                    self.f.saved_text.clone_from(&self.f.baseline_text);
+                }
             }
         }
     }

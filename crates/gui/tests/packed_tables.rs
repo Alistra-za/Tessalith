@@ -3014,6 +3014,22 @@ fn a_hand_edit_retires_the_recipe_mark_before_the_value_returns() {
     assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
 }
 
+/// A mark dropped on opening is no edit, so a preference saves at once.
+#[test]
+fn a_dead_recipe_mark_leaves_a_fresh_project_clean() {
+    let d = tempfile::tempdir().unwrap();
+    followed_zinc(d.path());
+    let more = "[files.\"pbr/zinc_rfaos\"]\npacking.recipe = \"rmaos\"\n";
+    let mut m = zinc_of(d.path(), &["roughness.png"], &typed("skin_albedo", more));
+    m.save().unwrap();
+    followed_zinc(d.path());
+    m.reload_documents();
+    assert!(!m.sets_doc.as_ref().unwrap().text().contains(RFAOS));
+    assert!(!m.unsaved(), "premise");
+    m.set_export_without_review(true);
+    assert!(!m.unsaved());
+}
+
 #[test]
 fn an_unwritable_recipe_mark_cannot_start_an_automatic_switch() {
     for project in [
