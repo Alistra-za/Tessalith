@@ -24700,6 +24700,47 @@ fn a_listed_nif_row_goes_with_its_file_or_its_edit() {
     }
 }
 
+/// Note OS: a rescan reads the closed edits again over several frames; a row waits for its draft, it does not go.
+#[test]
+fn a_listed_nif_row_stays_while_its_closed_edit_is_read_again() {
+    let (_t, d, mut h) = review_app();
+    let x = nif_out(&h).1;
+    put(d.path(), "mods/A/meshes/y.nif", None);
+    let m = &mut h.state_mut().meshes;
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    frames_until(&mut h, |h| !h.state().meshes.scanning());
+    edit_nif(&mut h.state_mut().meshes, "y.nif", 21.5);
+    let y = nif_out(&h).1;
+    h.state_mut().meshes.close_edit();
+    h.run_steps(4);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    for p in [&x, &y] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"theirs").unwrap();
+    }
+    finish_reviews_export(&mut h);
+    let listed = nif_rows_listed(&h);
+    assert_eq!(listed.len(), 2, "premise: {listed:?}");
+    h.state_mut().meshes.stale_drafts_for_test(&BOTH);
+    h.run_steps(1);
+    assert_eq!(nif_rows_listed(&h), listed, "not read again yet");
+    h.run_steps(4);
+    assert_eq!(nif_rows_listed(&h), listed, "read again");
+    std::fs::remove_file(&x).unwrap();
+    // a closed edit's file is looked at once in a second or two
+    std::thread::sleep(Duration::from_millis(2100));
+    h.run_steps(4);
+    assert_eq!(nif_rows_listed(&h).len(), 1, "gone with its file");
+}
+
 /// A NIF that was there at the press, Tessalith's own, and replaced during the run is skipped as before: Messages
 /// only.
 #[test]

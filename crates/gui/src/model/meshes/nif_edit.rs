@@ -4879,7 +4879,8 @@ impl MeshesModel {
             let holds = (|| {
                 let Some(e) = self.session(data) else {
                     // a closed edit whose draft is still to be read
-                    let unread = |c: &ClosedEdit| c.session.is_none() && c.failed.is_none();
+                    let unread =
+                        |c: &ClosedEdit| c.stale || c.session.is_none() && c.failed.is_none();
                     return self.closed.get(&badge_key(data)).is_some_and(unread);
                 };
                 let is_open = (self.edit.as_ref()).is_some_and(|o| std::ptr::eq(o, e));
