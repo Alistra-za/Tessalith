@@ -778,7 +778,7 @@ impl Manifest {
         self.path.parent().unwrap_or(Path::new(""))
     }
 
-    fn checked_metadata(&self) -> io::Result<Option<std::fs::Metadata>> {
+    pub(crate) fn checked_metadata(&self) -> io::Result<Option<std::fs::Metadata>> {
         if checked_entry(self.dir(), true)?.is_none() {
             return Ok(None);
         }

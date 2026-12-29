@@ -4195,6 +4195,9 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L249, 2026-
 
 ## Note PX - What an export records and reports, and the target mod (main team, 2026-12-23)
 
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+  - `sdc convert` leaves the list empty. There an Also folder named `textures` in the project can still change the paths of the others, and with Also ticks an export folder inside a `textures` folder can still move between phases and runs (SK4).
+
 ARCHIVED (wording before the edit; superseded in part by Note PX, 2026-12-25)
 - **PX8 `ExportModel::detail` keeps the whole answer of the export worker.** `ExportDetail` holds the engine's summary, or the error with its exit code and the files not made. A plain run adds the lines `convert` prints for its plan (`Session::export_listed`). `exit_code()` is the failure's, else the Also summary's, else the plain summary's. It counts no JSON file, and no cancel after the last folder.
 
@@ -4503,6 +4506,9 @@ ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-27)
 - **RF1 A list, nothing is moved.** **Old names (n)**, closed at first, stands under **Not written** when an export of this session copied files to new names (Note RE). A row is a fact from the export's own events: the old file (`file_done.copied_from`), below the export folder, in every folder of the export, and the name it was last copied to. When that name was itself copied on, the row gives the later name, unless an export wrote that name again in between. A file in the Vanilla folder that is a copy of its PBR twin (PC5) names no old file, so none is listed for it. Known limit: the engine copies the first equal file, so of a texture renamed twice the name in the middle can be left out. The section claims nothing about who uses a file, and it has no box, no dialog and no check of uses.
 
 ## Note SK - What a folder's records and the project's own exports decide (main team, 2026-12-27)
+
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+- **SK4 A folder that is only on the way to the project's own exports is not source layout** (PX25). Anything else in it, a file included, makes it layout again. Open limit: the manifest lies under the output root, so a project whose paths this or PX25 changes starts a new one there; Old names reads the old one too (SZ1). `sdc convert` with Also ticks still reads the layout anew for each folder, so there the paths can still differ between phases and runs (not fixed: `convert` goes in 4.0, and the window and `sdc export` carry the PBR folder's layout).
 
 ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
 - **SK1 The inventory reads to its end, once, every destination the run reads:** each existing one it writes over, whatever the overwrite scope, an unrecorded one it keeps and a current one due a check in place. So such a file that opens and can't be read is not listed as to be written, Kept or Current. Other destinations are only opened, a Vanilla copy that waits for its PBR file among them, which can therefore be listed as the run's to decide although the run will fail on it. Both pass `publish::on_read`. A copy that waits for its PBR file and can't be opened is the run's to decide only while that file's record is current and the copy's own would then still be up to date.

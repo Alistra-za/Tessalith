@@ -273,6 +273,31 @@ pub fn folders(spec: &AlsoSpec, project: &str) -> [PathBuf; 3] {
         .map(|n| spec.location.join(n))
 }
 
+/// The roots of the three manifests, fixed before any phase can change the source layout.
+/// A convert project can have an earlier flat manifest in just one folder (Note TO5).
+pub fn output_roots(req: &BatchRequest, spec: &AlsoSpec, folders: &[PathBuf; 3]) -> [PathBuf; 3] {
+    let Some(input) = req.inputs.first().filter(|p| p.is_dir()) else {
+        return folders.clone();
+    };
+    let convert = req.own_exports.is_empty();
+    let own = if convert {
+        std::slice::from_ref(&spec.location)
+    } else {
+        &req.own_exports
+    };
+    let prefix = crate::discover::root_prefix(input, &folders[0], own);
+    let nested =
+        convert && !prefix.as_os_str().is_empty() && crate::discover::holds(input, &spec.location);
+    folders.each_ref().map(|folder| {
+        // An unreadable flat manifest must still stop its phase, never start a new history.
+        if nested && !matches!(Manifest::at(folder).checked_metadata(), Ok(None)) {
+            folder.clone()
+        } else {
+            folder.join(&prefix)
+        }
+    })
+}
+
 /// The project name: the first input folder's name (a file input: its folder's).
 pub fn project_name(inputs: &[PathBuf]) -> Result<String, EngineError> {
     let first = inputs
@@ -1529,22 +1554,18 @@ fn run_phases(
     let want_vanilla = want_cm || cfg.also.contains(&AlsoTarget::Vanilla);
 
     // TA14: the same request (preset id included) with target vanilla; each preflighted before anything is written.
-    let pbr_checked = base.into_folder(folders[0].clone(), spec.location.clone());
+    let roots = output_roots(base.request(), spec, &folders);
+    let pbr_checked = base.into_folder(folders[0].clone(), roots[0].clone(), spec.location.clone());
     let pbr_req = pbr_checked.request().clone();
     let phase_req =
         |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
             let mut r = pbr_req.clone();
             r.target = Some(Target::Vanilla);
-            // In export mode the first folder's layout holds for all three: writing it can make a `textures` folder
-            // that a later look would take for the sources' (Note PX25).
-            match pbr_req.output_root.strip_prefix(&folders[0]) {
-                Ok(prefix) if !r.own_exports.is_empty() => {
-                    r.output_root = folders[i].join(prefix);
-                    r.export_root = r.export_root.map(|_| folders[i].clone());
-                }
-                _ => r.set_export(folders[i].clone()),
+            r.output_root = roots[i].clone();
+            r.export_root = (roots[i] != folders[i]).then(|| folders[i].clone());
+            if r.own_exports.is_empty() && r.export_root.is_some() {
+                r.own_exports.push(spec.location.clone());
             }
-            r.skip_root = Some(spec.location.clone());
             for (key, path) in &spec.pbr_only {
                 r.prefixed_outputs.remove(key);
                 match path {

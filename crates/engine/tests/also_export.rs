@@ -4303,6 +4303,63 @@ fn a_fill_target_the_vanilla_phase_skips_is_named() {
     assert_eq!(lines.len(), 1, "{lines:#?}");
 }
 
+#[test]
+fn also_inside_nested_textures_keeps_the_first_layout() {
+    let d = tempfile::tempdir().unwrap();
+    let m = d.path().join("Mod/textures/armor");
+    gradient(&m.join("cup.png"));
+    let loc = m.join("textures/build");
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    for pass in 1..=2 {
+        let req = request(&m, &loc);
+        assert!(req.own_exports.is_empty());
+        let s = also(req, &sp).0.unwrap();
+        assert_eq!(s.exit_code(), 0, "{s:#?}");
+        for folder in &s.folders[..2] {
+            let root = folder.join("textures/armor");
+            assert!(root.join("cup.dds").is_file(), "pass {pass}: {folder:?}");
+            assert!(Manifest::at(&root).path().is_file());
+            assert!(!folder.join("cup.dds").exists());
+        }
+        if pass == 2 {
+            assert_eq!(s.combined().up_to_date, 2, "{s:#?}");
+        }
+    }
+}
+
+#[test]
+fn also_inside_nested_textures_keeps_existing_manifest_roots() {
+    for split in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("Mod/textures/armor");
+        gradient(&m.join("cup.png"));
+        let loc = m.join("textures/build");
+        std::fs::create_dir_all(&loc).unwrap();
+        let other = m.join("textures/other.txt");
+        std::fs::write(&other, b"other").unwrap();
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let mut req = request(&m, &loc);
+        req.overrides.clear();
+        let s = also(req.clone(), &sp).0.unwrap();
+        assert_eq!(s.exit_code(), 0);
+        std::fs::remove_file(other).unwrap();
+        // A first convert could leave only PBR under the prefix. A later one used flat roots.
+        if split {
+            let pbr = &s.folders[0];
+            let prefixed = pbr.join("textures/armor");
+            std::fs::create_dir_all(&prefixed).unwrap();
+            for name in ["_sdc", "cup.dds"] {
+                std::fs::rename(pbr.join(name), prefixed.join(name)).unwrap();
+            }
+        }
+        let before = dds_files(&loc);
+        let s = also(req, &sp).0.unwrap();
+        assert_eq!(s.exit_code(), 0, "{s:#?}");
+        assert_eq!(s.combined().up_to_date, 2, "{s:#?}");
+        assert_eq!(dds_files(&loc), before);
+    }
+}
+
 /// A second export writes nothing and lists no file of its own as a leftover.
 #[test]
 fn a_second_export_lists_no_file_of_its_own() {

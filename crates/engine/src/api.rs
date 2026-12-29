@@ -849,9 +849,15 @@ impl Checked {
 
     /// The same request writing into `folder`, a part of the export at `location`. The caller has
     /// checked `folder` (`also::check_location`, `refuse_project_files`): no other check reads where the files go.
-    pub(crate) fn into_folder(mut self, folder: PathBuf, location: PathBuf) -> Checked {
+    pub(crate) fn into_folder(
+        mut self,
+        folder: PathBuf,
+        root: PathBuf,
+        location: PathBuf,
+    ) -> Checked {
         let from = self.req.output_root.clone();
-        self.req.set_export(folder);
+        self.req.export_root = (root != folder).then_some(folder);
+        self.req.output_root = root;
         self.req.skip_root = Some(location);
         crate::also::rebase_write_only(&mut self.req, &from);
         self

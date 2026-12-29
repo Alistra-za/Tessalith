@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc convert` keeps the same `textures` layout across Also folders and repeat runs. Existing flat manifests keep their files in place.
 - Fixed: A locked Vanilla copy can stay up to date after the PBR manifest is lost. The list leaves that decision to the run.
 - Fixed: The export list reports an unreadable Vanilla copy when a changed PBR source requires the copy to be read.
 - Fixed: A read-only `manifest.lock` lets an export finish when its textures and Vanilla copies are up to date.
