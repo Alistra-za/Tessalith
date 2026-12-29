@@ -785,7 +785,7 @@ impl AppModel {
         {
             return None;
         }
-        if self.disputed_rfaos(&pending.set) || self.reserved_pack(&pending.key.to_lowercase()) {
+        if self.disputed_rfaos(&pending.set) || self.disputed_pack(&pending.key) {
             self.messages
                 .notify(super::messages::Severity::Info, NAME_TAKEN);
             return None;
