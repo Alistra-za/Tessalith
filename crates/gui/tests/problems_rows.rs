@@ -1634,10 +1634,20 @@ fn a_failed_recipe_counts_with_its_set_not_with_its_first_source() {
 /// item's key.
 #[test]
 fn a_kept_dds_under_a_pbr_root_is_judged_by_its_game_path() {
+    let d = tempfile::tempdir().unwrap();
+    kept_glow_target(d.path(), false);
+}
+
+#[test]
+fn a_kept_glow_map_reads_the_f_of_a_pbr_fuzz_map() {
+    let d = tempfile::tempdir().unwrap();
+    kept_glow_target(d.path(), true);
+}
+
+fn kept_glow_target(dir: &std::path::Path, fuzz: bool) {
     use sdc_gui::model::nav::SlotTarget;
     use sdc_gui::model::sets::DropChoice;
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path().join("textures/pbr");
+    let root = dir.join(if fuzz { "textures" } else { "textures/pbr" });
     let kept = root.join("a/wall_g.dds");
     std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
     let level = engine::image::Rgba32F::new(4, 4, [0.5, 0.5, 0.5, 1.0]);
@@ -1651,12 +1661,22 @@ fn a_kept_dds_under_a_pbr_root_is_judged_by_its_game_path() {
         "[files.\"b/wall_g.png\"]\nsubtype = \"glow\"\n",
     )
     .unwrap();
-    let mut m = support::opened_as_the_app(root, d.path().join("export"));
+    if fuzz {
+        support::flat(&root.join("a/wall_fuzz.png"));
+    }
+    let mut m = support::opened_as_the_app(root, dir.join("export"));
     support::idle(&mut m);
     accept_drop(&mut m, "b/wall_g.png", "a/wall", DropChoice::Move).unwrap();
     support::idle(&mut m);
     m.set_shader("a/wall", Some(engine::shader::Shader::Pbr));
     support::idle(&mut m);
+    if fuzz {
+        m.decide(
+            "b/wall_g.png",
+            sdc_gui::model::Answer::Subtype(engine::config::Subtype::Glow),
+        );
+        support::idle(&mut m);
+    }
     let rows = problems(&m);
     let row = rows
         .iter()

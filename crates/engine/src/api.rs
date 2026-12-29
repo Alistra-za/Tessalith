@@ -744,6 +744,12 @@ pub struct Preflight {
     pub file_entries: bool,
 }
 
+/// A DDS the plan leaves as it is. Its shader map is absent where the map check ignores it.
+pub struct KeptInput {
+    pub game_path: String,
+    pub map: Option<crate::shader::MemberMap>,
+}
+
 pub struct Plan {
     /// Made for a `plan_only` request. `request` is the caller's to change, so the plan keeps this itself (Note PV).
     preview: bool,
@@ -758,9 +764,9 @@ pub struct Plan {
     /// Files reported before Resolve: `IN-DUPLICATE` and `IN-DDS-SKIPPED`, and `PACK-CONFLICT` (a pre-packed file
     /// replaced under `packing.prefer = raw`).
     pub skipped: Vec<SkippedFile>,
-    /// The game path of every DDS input that is not re-encoded (`IN-DDS-SKIPPED`), by its file: under the `[inputs]` alias
+    /// The game path and shader map of every DDS input that is not re-encoded (`IN-DDS-SKIPPED`), by its file: under the `[inputs]` alias
     /// where the plan took it.
-    pub kept_dds: BTreeMap<PathBuf, String>,
+    pub kept_dds: BTreeMap<PathBuf, KeptInput>,
     /// Files that could not be loaded (`DIM-TOO-LARGE`, `IN-DECODE`), or that panicked while planning (at the
     /// stage they had entered: Load, Analyse or Resolve).
     pub failed: Vec<FailedFile>,
@@ -3952,7 +3958,7 @@ impl Engine {
                 .filter(|s| in_scope(s.set.as_ref()))
                 .cloned(),
         );
-        let mut kept_paths: BTreeMap<PathBuf, String> = BTreeMap::new();
+        let mut kept_paths = BTreeMap::new();
         let mut self_overwrite: Vec<FailedFile> = vec![];
         let mut work: Vec<(&TextureSet, &InputFile)> = vec![];
         // Shared by pass 1, the 6c re-resolve and the skip below (which reads only the suffix).
@@ -3995,7 +4001,13 @@ impl Engine {
                         if slot1 == Some(1) {
                             kept_colour.push((set.key.clone(), files[i].path.clone()));
                         }
-                        kept_paths.insert(files[i].path.clone(), files[i].game_path.clone());
+                        kept_paths.insert(
+                            files[i].path.clone(),
+                            KeptInput {
+                                game_path: files[i].game_path.clone(),
+                                map: None,
+                            },
+                        );
                         skipped.push(SkippedFile {
                             path: files[i].path.clone(),
                             output: files[i].output.clone(),
@@ -5706,7 +5718,7 @@ impl Engine {
                         &index,
                         &kept_dds,
                         registry.alias_table(),
-                        target,
+                        &mut kept_paths,
                     );
                     warnings.extend(crate::shader::check_maps(p, target, &maps));
                     let reads_fuzz = || {
@@ -7032,7 +7044,7 @@ impl<'a> KeptDds<'a> {
 /// against the set it was typed with (`member_set`, Fuzz-1a's `f` from `f_sets`).
 #[allow(
     clippy::too_many_arguments,
-    reason = "the shader map check's inputs for one set, each a separate borrow from the planner's locals and registry (the resolve context, the set, the f-set ids, files, job index, skipped files, alias table, target); the function reads them, and its caller reads the result"
+    reason = "the shader map check's inputs for one set, each a separate borrow from the planner's locals and registry (the resolve context, the set, the f-set ids, files, job index, skipped files, alias table, kept map records); the caller reads the maps and the plan keeps the DDS classifications"
 )]
 fn map_members(
     ctx: &ResolveCtx,
@@ -7042,8 +7054,9 @@ fn map_members(
     jobs: &crate::shader::JobIndex,
     kept_dds: &KeptDds,
     aliases: &BTreeMap<String, String>,
-    target: Target,
+    kept_paths: &mut BTreeMap<PathBuf, KeptInput>,
 ) -> Vec<crate::shader::MemberMap> {
+    let target = ctx.target;
     let name = |p: &Path| {
         p.file_name()
             .unwrap_or_default()
@@ -7106,11 +7119,15 @@ fn map_members(
             })
             .first()
             .map(|s| s.subtype);
-            out.push(crate::shader::MemberMap {
+            let map = crate::shader::MemberMap {
                 name: name(&s.output),
                 suffix: sfx,
                 subtype,
-            });
+            };
+            if let Some(kept) = kept_paths.get_mut(&f.path) {
+                kept.map = Some(map.clone());
+            }
+            out.push(map);
         }
     }
     out.extend(jobs.in_set(&set.key).filter(|j| j.pack.is_some()).map(|j| {
@@ -7794,7 +7811,7 @@ mod tests {
                     &index,
                     &kept,
                     &BTreeMap::new(),
-                    Target::Cs,
+                    &mut BTreeMap::new(),
                 );
                 check(s, maps)
             })

@@ -63,6 +63,7 @@ pub struct TextureItem {
     pub job_key: String,
     /// A kept DDS's game path (`Plan::kept_dds`), as it has no job to say it; `None` for every other item.
     pub game_path: Option<String>,
+    pub kept_map: Option<engine::shader::MemberMap>,
     pub input: PathBuf,
     /// The file name shown under the thumbnail (packed: `<stem>.<recipe>`).
     pub name: String,
@@ -119,6 +120,7 @@ impl TextureItem {
             key,
             job_key: String::new(),
             game_path: None,
+            kept_map: None,
             input,
             name,
             set_key: None,
@@ -539,10 +541,12 @@ impl PlanView {
         let mut items = helpers;
         for s in &plan.skipped {
             let dds = s.code == Some(Code::InDdsSkipped);
+            let kept = plan.kept_dds.get(&s.path).filter(|_| dds);
             let kind = if dds { ItemKind::Dds } else { ItemKind::Image };
             items.push(TextureItem {
                 job_key: output_key(out_root, &s.output),
-                game_path: plan.kept_dds.get(&s.path).filter(|_| dds).cloned(),
+                game_path: kept.map(|k| k.game_path.clone()),
+                kept_map: kept.and_then(|k| k.map.clone()),
                 set_key: s.set.clone(),
                 // Preflight P4: GEN-REPLACED stays on the item (Info: never a Problems row) for the rival's name.
                 // SKIN-WET-GREY is a Warning: the grey `_wet` gets no job, so its row is the only place it shows.
