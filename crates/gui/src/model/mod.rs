@@ -1405,6 +1405,7 @@ struct BatchOnce {
     views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
     /// The recorded PBR members whose file is gone have left `auto_pbr`.
     gone_dropped: bool,
+    recipe_writable: std::cell::OnceCell<bool>,
     /// Members taking the same explicit type in this batch. The landed slots still hold their old types.
     type_picks: HashSet<String>,
 }
@@ -2720,6 +2721,7 @@ impl AppModel {
             self.export = export::ExportModel::default();
         }
         self.apply_recovery();
+        self.prune_recipe_marks();
         let cut = self.root.as_deref().filter(|_| !self.saves_nothing());
         if let Some(said) = cut.and_then(crate::crash_log::take_cut) {
             self.messages.notify(messages::Severity::Warning, said);
@@ -3387,6 +3389,8 @@ impl AppModel {
 
     /// Whatever waited for the plan that failed or was given up goes with it.
     fn no_plan_lands(&mut self) {
+        self.follow
+            .retain(|(f, _)| !matches!(f, history::Follow::Recipe(_)));
         self.next_step_pending = false;
         self.drop_waiting_export();
         self.plan_failed = true;
@@ -5385,6 +5389,7 @@ impl AppModel {
             landed: Default::default(),
             views: Default::default(),
             gone_dropped: false,
+            recipe_writable: Default::default(),
             type_picks: HashSet::new(),
         });
         if let Some(p) = self.project.as_mut() {
@@ -5577,6 +5582,7 @@ impl AppModel {
         if hand_edited {
             let was_unusable = self.toml_unusable();
             self.reread_toml();
+            self.prune_recipe_marks();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
                 _ => self.history.clear(),
@@ -7746,8 +7752,7 @@ impl AppModel {
 
     /// What the settled plan completes. Note NF4: a Format reset whose inherited format is not BC1 or BC3 drops the own
     /// `encoder.bc1_weights`. Note NC5: a preset switch's pins are written where the new preset gave a source BC6H it
-    /// cannot take (`preset_pin_line`). Each step's follow-ups are one snapshot folded into that step (`follow_step`), a
-    /// bulk or Copy edit's and the automatic cleanup's included. True when any wrote (a re-plan follows).
+    /// cannot take (`preset_pin_line`). Each step's follow-ups share a snapshot. True when any wrote (a re-plan follows).
     fn run_follow_ups(&mut self) -> bool {
         // Ruling R-T5b: a pin is written only while the Redo stack is empty, so no step's snapshot ever needs it. With
         // Redo entries the pins wait in `held_pins` (the file stays Blocked with its reason); once the stack is empty
@@ -7781,9 +7786,8 @@ impl AppModel {
         wrote
     }
 
-    /// One step's follow-ups (`follow`), written as one snapshot. While that step is still the top one (`key` is its
-    /// merge key) they fold into it, as the encoding cleanup folds (no push, so a Redo stack behind it stays); after
-    /// another edit they are a step of their own. True when anything changed.
+    /// A delayed recipe may join only the newest step, with no Redo branch (TV2).
+    /// Its fills come from the live document and can include edits made since that step.
     fn follow_step<'a>(
         &mut self,
         key: &str,
@@ -7802,9 +7806,18 @@ impl AppModel {
         };
         let mut label = None;
         let mut pins: Vec<PinLine> = vec![];
+        let mut recipe_notes = vec![];
+        let mut recipe = false;
         self.begin_batch();
         for f in follow {
             match f {
+                history::Follow::Recipe(pending) => {
+                    if let Some(switch) = self.landed_recipe(pending) {
+                        self.edit_docs("Packing recipe", None, false, |p, s| switch.finish(p, s));
+                        recipe = true;
+                        recipe_notes.extend(switch.note());
+                    }
+                }
                 history::Follow::FormatReset { key: k } => {
                     let left = profile_of(self, k)
                         .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING))
@@ -7844,6 +7857,7 @@ impl AppModel {
         self.end_writes(&[]);
         self.release_batch();
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
+        let can_join = !recipe || self.history.redo.is_empty();
         let wrote = match self.history.undo.last_mut() {
             _ if after == before => {
                 // `touch` marked the documents dirty for an equal write (as `record_step` undoes it).
@@ -7855,16 +7869,29 @@ impl AppModel {
                 }
                 false
             }
-            Some(last) if last.merge.as_deref() == Some(key) && last.after == before => {
+            Some(last)
+                if can_join && last.merge.as_deref() == Some(key) && last.after == before =>
+            {
                 last.after = after;
                 true
             }
+            _ if recipe => self
+                .record_step("Packing recipe", None, before, dirty, previous_type_alpha)
+                .is_some(),
             _ => {
                 let label = label.unwrap_or_else(|| field_step_label("Reset", "format"));
                 self.record_step(&label, Some(key.into()), before, dirty, previous_type_alpha)
                     .is_some()
             }
         };
+        if wrote && recipe {
+            let id = self.history.undo.last().expect("recorded step").id;
+            if self.dropped_fills_step != id {
+                self.dropped_fills.clear();
+                self.dropped_fills_step = id;
+            }
+            self.dropped_fills.extend(recipe_notes);
+        }
         if wrote && !pins.is_empty() {
             // Note FC3: the rows offer Undo while the step the pins landed in is the top one.
             let line = match pins.as_slice() {
@@ -7977,7 +8004,10 @@ impl AppModel {
         // Note FC8 ledger minor: a follow-up queued for the plan of the step undone no longer applies (a Redo queues the
         // redone step's own again, `redo`). Note NC5: a switch's unsettled pins stay while its step does (`requeue_pins`).
         let pins = self.take_pins();
-        self.follow.clear();
+        // A later step's Undo leaves the type edit pending. Undo of the type edit cancels it even across Redo.
+        self.follow.retain(|(f, _)| {
+            matches!(f, history::Follow::Recipe(_)) && (redo || !command.follow.contains(f))
+        });
         self.requeue_pins(pins);
         self.reencode_follow = None;
         // Fast re-plan: a step that leaves the sets document as it is may send a partial (`replan` checks the rest).
@@ -8136,6 +8166,10 @@ impl AppModel {
                 .take_if(|n| n.lines.iter().any(|l| l.starts_with(&line)));
         }
         self.apply_snapshot(&c, false);
+        if let Some(step) = self.history.redo.last_mut() {
+            step.follow
+                .retain(|f| !matches!(f, history::Follow::Recipe(_)));
+        }
         self.messages.delete_undone(c.id);
         self.history
             .follow_held
@@ -9226,10 +9260,11 @@ impl AppModel {
             n => format!("Remove {n} entries"),
         };
         let keys = keys.to_vec();
-        self.edit(&label, move |p| {
+        self.edit_docs(&label, None, true, move |p, s| {
             for k in &keys {
                 p.remove_file_entry(k);
             }
+            s.prune_auto_recipes(p, false);
         });
     }
 
@@ -9626,10 +9661,17 @@ impl AppModel {
         if restore {
             self.apply_recovery();
         }
+        self.prune_recipe_marks();
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.load_profile_readers();
+    }
+
+    fn prune_recipe_marks(&mut self) {
+        if let (Some(p), Some(s)) = (&self.project, &mut self.sets_doc) {
+            s.prune_auto_recipes(p, true);
+        }
     }
 
     fn reread_toml(&mut self) {
@@ -9649,8 +9691,8 @@ impl AppModel {
         self.reset_fuzz_switch();
     }
 
-    /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
-    /// `sdc-project.toml` alone drops none): what the dropped edits queued for the next plan must not write onto the
+    /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a project-only
+    /// reload drops just recipes): what the dropped edits queued for the next plan must not write onto the
     /// document just read. A queued preset pin, held or not, outlives the reload when the switch it belongs to is the
     /// preset that document holds (the switch was saved).
     fn drop_follow_ups(&mut self) {
@@ -9984,6 +10026,7 @@ impl AppModel {
                     }
                 } else {
                     self.reread_toml();
+                    self.prune_recipe_marks();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
                     self.history.clear();
@@ -10015,10 +10058,13 @@ impl AppModel {
                     self.export.approvals.clear();
                     self.drop_waiting_export();
                     self.reset_cleanup();
+                    self.follow
+                        .retain(|(f, _)| !matches!(f, history::Follow::Recipe(_)));
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.forget_set_moves();
                     self.history.clear_keeping_switch();
+                    self.prune_recipe_marks();
                     self.refresh_target_mod();
                     self.refresh_banner();
                     self.load_profile_readers();

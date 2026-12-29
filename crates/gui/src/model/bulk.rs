@@ -2460,7 +2460,13 @@ impl AppModel {
                 if !packed && typed {
                     m.clear_type_along("Reset all settings", k);
                 }
-                m.edit("Reset all settings", move |p| {
+                let mark = m.recipe_mark(k);
+                m.edit_docs("Reset all settings", None, true, move |p, s| {
+                    if let Some(mark) =
+                        mark.filter(|_| tables.own_value(p, "packing.recipe").is_some())
+                    {
+                        s.set_auto_recipe(&mark, false);
+                    }
                     let flow = FLOW_FIELDS.into_iter().chain([GUARD_A_ALIAS]);
                     let keep: Vec<&str> = flow.filter(|_| packed).chain(["allow"]).collect();
                     tables.reset_all(p, &keep);

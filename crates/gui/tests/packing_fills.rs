@@ -821,7 +821,7 @@ fn a_diffuse_made_skin_albedo_switches_the_packed_rmaos_to_rfaos() {
 fn a_diffuse_taken_off_skin_albedo_switches_the_packed_rfaos_back() {
     let d = tempfile::tempdir().unwrap();
     let mut m = fixture(d.path());
-    m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
+    m.set_field(DIFFUSE, "subtype", json!(Subtype::SkinAlbedo));
     idle(&mut m);
     assert_eq!(resolved(&m, DIFFUSE), Subtype::SkinAlbedo);
     assert!(m.item(RFAOS).is_some());
@@ -2191,6 +2191,11 @@ fn a_subtype_wide_rfaos_under_the_files_entry_keeps_the_fill() {
 fn an_rfaos_only_the_diffuse_inherits_blocks_nothing() {
     const TOML: &str = "[subtypes.skin_albedo]\npacking.recipe = \"rfaos\"\n[files.\"m/rock01_rfaos\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 99\n";
     let d = tempfile::tempdir().unwrap();
+    std::fs::write(
+        d.path().join("sdc-project.toml"),
+        "[project.auto_recipe]\n\"m/rock01_rfaos\" = \"rfaos\"\n",
+    )
+    .unwrap();
     let mut m = fixture_with(d.path(), TOML, false);
     assert_eq!(resolved(&m, DIFFUSE), Subtype::SkinAlbedo, "premise");
     m.set_field(DIFFUSE, "subtype", json!(Subtype::PbrAlbedo));
