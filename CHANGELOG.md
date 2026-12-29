@@ -15,6 +15,7 @@
 - Fixed: Export stops before replacing a texture if `_sdc/manifest.lock` is a broken link.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
+- **Problems** now warns: "The latest mod scan has no complete results: automatic grass, shader and alpha picks and maps from texture sets can be wrong. Let the scan finish, or scan your mods again, before you export".
 - Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.
 - Fixed: When a rule converts a fuzz map for a set that uses Glow, the plan names the DDS file that Glow ignores.
 - Fixed: Vanilla and CM diffuse recipes clamp linear EXR colours before converting to sRGB and enlarging the albedo. `if-changed` rebuilds Tessalith’s outputs derived from float albedos once.
