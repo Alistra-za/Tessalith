@@ -26,7 +26,7 @@ use crate::pack::{rmaos_channel, ChannelSource, RecipeKind, Slot};
 use crate::policy::{JobStatus, Provenance, ResolvedJob, SourceStamp};
 use crate::presets::{AlsoTarget, ExportConfig};
 use crate::publish::{
-    observe, publish, NotWritten, NotWrittenReason, Observation, Outcome, Written,
+    entry_identity, observe, publish, NotWritten, NotWrittenReason, Observation, Outcome, Written,
 };
 use crate::session::AnalysisCache;
 use crate::sets::OutputKey;
@@ -271,6 +271,31 @@ pub fn folders(spec: &AlsoSpec, project: &str) -> [PathBuf; 3] {
     spec.cfg
         .folder_names(project)
         .map(|n| spec.location.join(n))
+}
+
+/// The roots of the three manifests, fixed before any phase can change the source layout.
+/// A convert project can have an earlier flat manifest in just one folder (Note TO5).
+pub fn output_roots(req: &BatchRequest, spec: &AlsoSpec, folders: &[PathBuf; 3]) -> [PathBuf; 3] {
+    let Some(input) = req.inputs.first().filter(|p| p.is_dir()) else {
+        return folders.clone();
+    };
+    let convert = req.own_exports.is_empty();
+    let own = if convert {
+        std::slice::from_ref(&spec.location)
+    } else {
+        &req.own_exports
+    };
+    let prefix = crate::discover::root_prefix(input, &folders[0], own);
+    let nested =
+        convert && !prefix.as_os_str().is_empty() && crate::discover::holds(input, &spec.location);
+    folders.each_ref().map(|folder| {
+        // An unreadable flat manifest must still stop its phase, never start a new history.
+        if nested && !matches!(Manifest::at(folder).checked_metadata(), Ok(None)) {
+            folder.clone()
+        } else {
+            folder.join(&prefix)
+        }
+    })
 }
 
 /// The project name: the first input folder's name (a file input: its folder's).
@@ -707,18 +732,6 @@ impl EventSink for NoBatchWarnings {
     }
 }
 
-/// Adds the `skipped_lines` of `helpers` for each helper and target that `lines` don't name yet, whatever the reason.
-fn add_skipped(lines: &mut Vec<String>, helpers: &[crate::helper::report::HelperReport]) {
-    let named = |l: &str| {
-        l.split_once(" not filled: ")
-            .map_or(l, |(n, _)| n)
-            .to_string()
-    };
-    let mut seen: BTreeSet<String> = lines.iter().map(|l| named(l)).collect();
-    let new = crate::helper::report::skipped_lines(helpers).into_iter();
-    lines.extend(new.filter(|l| seen.insert(named(l))));
-}
-
 /// Drops from `unmade` each unreadable entry whose path is in `seen`, and adds the others to it. `unread` gives the
 /// path of an entry's text: the text holds a reason too, which can be another one the next time, and a path can hold
 /// `: `.
@@ -742,15 +755,18 @@ fn keep_new_unread(
 /// A job as its events name it: its key and its input.
 type Ended = (String, Option<String>);
 
+/// A folded key can name distinct files on disk. Keep their original paths for the final walk.
+type WrittenFiles = BTreeMap<String, Vec<PathBuf>>;
+
 /// P4: the files (keys relative to the phase's folder, as the walk makes them) a phase wrote, found up to date or
 /// kept under `--on-existing skip`, copies included. It is the first sink under the phase's `Reporter`.
 struct Recorder {
     inner: Arc<dyn EventSink>,
-    keys: Arc<Mutex<BTreeSet<String>>>,
+    keys: Arc<Mutex<WrittenFiles>>,
     folder: PathBuf,
     /// The keys of the planned outputs, by [\Ended\]: only the output says where a job writes, as a relative
     /// folder's spelling can start a job key too, so two jobs can share one. An up-to-date or skip event names those two.
-    planned: Mutex<HashMap<Ended, Vec<String>>>,
+    planned: Mutex<HashMap<Ended, Vec<PathBuf>>>,
 }
 
 impl EventSink for Recorder {
@@ -758,14 +774,17 @@ impl EventSink for Recorder {
         if let Some(k) = &ev.job {
             match &ev.kind {
                 EventKind::FilePlanned { job } => {
-                    let output = output_key(&self.folder, &job.output);
+                    let output = job.output.clone();
                     let mut planned = crate::api::lock(&self.planned);
                     let job = (k.clone(), ev.path.clone());
                     planned.entry(job).or_default().push(output);
                 }
                 EventKind::FileDone { output, .. } => {
                     let written = output_key(&self.folder, Path::new(output));
-                    crate::api::lock(&self.keys).insert(written);
+                    crate::api::lock(&self.keys)
+                        .entry(written)
+                        .or_default()
+                        .push(output.into());
                 }
                 EventKind::FileSkipped {
                     kind: SkipKind::UpToDate | SkipKind::OnExistingSkip,
@@ -773,7 +792,12 @@ impl EventSink for Recorder {
                 } => {
                     let job = (k.clone(), ev.path.clone());
                     if let Some(outputs) = crate::api::lock(&self.planned).get(&job) {
-                        crate::api::lock(&self.keys).extend(outputs.iter().cloned());
+                        let mut keys = crate::api::lock(&self.keys);
+                        for path in outputs {
+                            keys.entry(output_key(&self.folder, path))
+                                .or_default()
+                                .push(path.clone());
+                        }
                     }
                 }
                 _ => {}
@@ -886,10 +910,19 @@ fn folder_name(folder: &Path) -> String {
         .into_owned()
 }
 
+fn matches_written(paths: &[PathBuf], file: &Path) -> bool {
+    paths.iter().any(|p| p == file)
+        || entry_identity(file).is_ok_and(|id| {
+            paths
+                .iter()
+                .any(|p| entry_identity(p).is_ok_and(|written| written == id))
+        })
+}
+
 /// Final review I3: in each folder that ran, every file this run did not write or find up to date (`keys`) is kept
 /// and gets a `NOT_WRITTEN` note. Files the walk could not see get one note for the folder. A walk
 /// `cancel` cut short adds no note, not even for the folders before the cut (Note PX).
-fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3], cancel: &CancelToken) {
+fn note_unwritten_files(s: &mut AlsoSummary, keys: &[WrittenFiles; 3], cancel: &CancelToken) {
     let mut notes = vec![];
     let ran: Vec<usize> = s.phases.iter().map(|(p, _)| *p as usize).collect();
     for i in ran {
@@ -899,10 +932,38 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[BTreeSet<String>; 3], cance
         if cancel.is_cancelled() {
             return;
         }
-        let mut left: Vec<_> = files
-            .into_iter()
-            .filter(|f| !keys[i].contains(&output_key(&folder, f)))
-            .collect();
+        // A lone file under the output's name is the output, whatever the ASCII case of its folders. Any other
+        // spelling, or a second file, is compared by identity.
+        let named = |paths: &[PathBuf], f: &Path| {
+            let f = slash(f);
+            paths.iter().any(|p| slash(p).eq_ignore_ascii_case(&f))
+        };
+        let mut first = HashMap::new();
+        let mut left = Vec::new();
+        for file in files {
+            let Some((key, paths)) = keys[i].get_key_value(&output_key(&folder, &file)) else {
+                left.push(file);
+                continue;
+            };
+            match first.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) if named(paths, &file) => {
+                    slot.insert(Some(file));
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(None);
+                    if !matches_written(paths, &file) {
+                        left.push(file);
+                    }
+                }
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    for f in slot.get_mut().take().into_iter().chain([file]) {
+                        if !matches_written(paths, &f) {
+                            left.push(f);
+                        }
+                    }
+                }
+            }
+        }
         left.sort();
         for f in left {
             let rel = slash(f.strip_prefix(&folder).unwrap_or(&f));
@@ -1045,6 +1106,7 @@ fn copy_state(
     encoders: &EncoderVersions,
     req: &BatchRequest,
     cancel: &CancelToken,
+    list: &mut Listing,
 ) -> Result<OutputState, EngineError> {
     let output = &c.job.output;
     let mine = planned_record(existing, req, output);
@@ -1054,6 +1116,7 @@ fn copy_state(
         CopyLook::UpToDate => return Ok(OutputState::Current),
         CopyLook::Write { refresh } => refresh,
     };
+    list.copy_record();
     let twin = match read_twin(c) {
         // A recorded hash was proved just now.
         Ok((bytes, _)) => match &c.twin.output_sha256 {
@@ -1091,26 +1154,32 @@ fn copy_state(
 /// metadata call at the stamp lookup and, after the skip and up-to-date checks, one hash before the twin is read.
 /// `publish` replaces it only when it was present then and the copy's own record, or the scope, makes it ours: a file
 /// kept is listed in `sum.not_written` (and counted in `sum.skipped`), and the caller carries the list into the
-/// phase's run. Each copy ends with one terminal event; counts go into `sum`. The record is the twin's (cs profile,
-/// hash and preset included; Note CN33, review L1), with the hash and stamp of the file published. `existing` is the
-/// reading of the records the copies were chosen by: a newer one could vouch for a file chosen without it (Note PB3).
+/// phase's run. Copies due under a refused lock return to `plan` as not started. Each completed copy has one terminal
+/// event and counts in `sum`. The record is the twin's (cs profile, hash and preset included; Note CN33, review L1),
+/// with the hash and stamp of the file published. `existing` holds the records the copies were chosen by. A newer one
+/// could vouch for a file chosen without it (Note PB3).
 /// `encoders` is today's names. A copy whose record alone is out of date (Note PC5) takes the same path: its bytes are
 /// proved equal and adopted, its record is written again, and it counts as up to date (Note NS20).
 fn do_copies(
-    copies: &[Copy],
+    copies: Vec<Copy>,
     existing: &BTreeMap<String, ManifestEntry>,
     encoders: &EncoderVersions,
-    plan: &Plan,
+    plan: &mut Plan,
     rep: &Reporter,
     cancel: &CancelToken,
     sum: &mut BatchSummary,
-) -> u32 {
+) -> Result<u32, EngineError> {
     let req = &plan.request;
     let root = &req.output_root;
+    if let Err(e) = req.guard_folders(copies.iter().map(|c| c.job.output.as_path())) {
+        plan.jobs.extend(copies.into_iter().map(|c| c.job));
+        return Err(e);
+    }
     crate::publish::before_copies(root);
     plan.sources.look_again();
     let manifest = Manifest::at(root);
     let mut copied = 0;
+    let mut appendable = None;
     for c in copies {
         let job = &c.job;
         let key = output_key(root, &job.output);
@@ -1126,7 +1195,7 @@ fn do_copies(
             continue;
         }
         let mine = planned_record(existing, req, &job.output);
-        let (presence, dest_stamp, look) = look_at_copy(c, mine, req, encoders);
+        let (presence, dest_stamp, look) = look_at_copy(&c, mine, req, encoders);
         let skipped = |sum: &mut BatchSummary, kind: SkipKind, code, reason: String| {
             emit(EventKind::FileSkipped {
                 kind,
@@ -1159,6 +1228,14 @@ fn do_copies(
             }
             CopyLook::Write { refresh } => refresh,
         };
+        // Even a refresh appends. After a refusal only due copies belong in the stopped plan.
+        if appendable
+            .get_or_insert_with(|| manifest.check_appendable())
+            .is_err()
+        {
+            plan.jobs.push(c.job);
+            continue;
+        }
         let fail = |sum: &mut BatchSummary, stage: Stage, error: String| {
             sum.unmade
                 .push(Unmade::failed(&job.input, &job.output, stage, &error));
@@ -1181,7 +1258,7 @@ fn do_copies(
             || observe(&job.output),
         );
         crate::publish::before_copy_read(&job.output);
-        let (bytes, rec) = match read_twin(c) {
+        let (bytes, rec) = match read_twin(&c) {
             Ok(twin) => twin,
             Err((stage, error)) => {
                 fail(sum, stage, error);
@@ -1286,7 +1363,15 @@ fn do_copies(
         });
         copied += 1;
     }
-    copied
+    if let Some(Err(e)) = appendable {
+        plan.cancelled.append(&mut sum.cancelled);
+        plan.cancelled_to.append(&mut sum.cancelled_to);
+        return Err(EngineError::Fatal(format!(
+            "manifest {}: {e}",
+            manifest.path().display()
+        )));
+    }
+    Ok(copied)
 }
 
 /// One Also export (Note CN): check the location and the `[export]` table, then run the PBR, Vanilla and CM phases
@@ -1325,7 +1410,7 @@ pub fn run_also_listed(
 pub struct AlsoRun {
     /// The phases' summary: no walk note yet.
     pub summary: AlsoSummary,
-    keys: [Arc<Mutex<BTreeSet<String>>>; 3],
+    keys: [Arc<Mutex<WrittenFiles>>; 3],
     dry_run: bool,
 }
 
@@ -1353,7 +1438,7 @@ pub fn start_also_listed(
 ) -> Result<AlsoRun, Stopped> {
     let req = base.request();
     refuse_plan_only(req)?;
-    let keys: [Arc<Mutex<BTreeSet<String>>>; 3] = Default::default();
+    let keys: [Arc<Mutex<WrittenFiles>>; 3] = Default::default();
     let dry_run = req.dry_run;
     let folders = folders(spec, &project_name(&req.inputs)?);
     let recorder = |i: usize, inner: Arc<dyn EventSink>| -> Arc<dyn EventSink> {
@@ -1395,7 +1480,9 @@ pub fn finish_also(run: AlsoRun, extra: &[PathBuf], cancel: &CancelToken) -> Als
     for (folder, keys) in s.folders.iter().zip(&mut keys).take(2) {
         let under = format!("{}/", norm(folder));
         for p in extra.iter().filter(|p| norm(p).starts_with(&under)) {
-            keys.insert(output_key(folder, p));
+            keys.entry(output_key(folder, p))
+                .or_default()
+                .push(p.clone());
         }
     }
     if finished {
@@ -1519,22 +1606,18 @@ fn run_phases(
     let want_vanilla = want_cm || cfg.also.contains(&AlsoTarget::Vanilla);
 
     // TA14: the same request (preset id included) with target vanilla; each preflighted before anything is written.
-    let pbr_checked = base.into_folder(folders[0].clone(), spec.location.clone());
+    let roots = output_roots(base.request(), spec, &folders);
+    let pbr_checked = base.into_folder(folders[0].clone(), roots[0].clone(), spec.location.clone());
     let pbr_req = pbr_checked.request().clone();
     let phase_req =
         |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
             let mut r = pbr_req.clone();
             r.target = Some(Target::Vanilla);
-            // In export mode the first folder's layout holds for all three: writing it can make a `textures` folder
-            // that a later look would take for the sources' (Note PX25).
-            match pbr_req.output_root.strip_prefix(&folders[0]) {
-                Ok(prefix) if !r.own_exports.is_empty() => {
-                    r.output_root = folders[i].join(prefix);
-                    r.export_root = r.export_root.map(|_| folders[i].clone());
-                }
-                _ => r.set_export(folders[i].clone()),
+            r.output_root.clone_from(&roots[i]);
+            r.export_root = (roots[i] != folders[i]).then(|| folders[i].clone());
+            if r.own_exports.is_empty() && r.export_root.is_some() {
+                r.own_exports.push(spec.location.clone());
             }
-            r.skip_root = Some(spec.location.clone());
             for (key, path) in &spec.pbr_only {
                 r.prefixed_outputs.remove(key);
                 match path {
@@ -1585,7 +1668,8 @@ fn run_phases(
     let pbr_plan = engine.plan_checked(pbr_checked, rep, cancel, cache)?;
     // Note SQ: the later folders are made from this one's files, so it alone is compared with what Review showed.
     pbr_plan.check_shown(cancel)?;
-    s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
+    let mut skipped = crate::helper::report::SkippedTargets::default();
+    s.helper_lines = skipped.add(&pbr_plan.helpers);
     let mut unmatched = Unmatched {
         keys: pbr_plan.unmatched_keys.clone(),
         notices: pbr_plan.notices.clone(),
@@ -1703,7 +1787,7 @@ fn run_phases(
     keep_new_unread(&vplan.unread, &mut vunmade, &mut unread);
     vplan.unmade = vunmade;
     // Note NW4: a hand-set target this folder alone has no job for is said too.
-    add_skipped(&mut s.helper_lines, &vplan.helpers);
+    s.helper_lines = skipped.add(&vplan.helpers);
     drop_used(&mut s.phases, &vplan);
     unmatched.keep(&vplan);
     if !want_cm || sets.is_empty() {
@@ -1729,13 +1813,7 @@ fn run_phases(
     let records = |root: &Path| {
         go_on()?;
         let m = Manifest::at(root);
-        // The list alone asks: copies are listed before `judge`, and `convert --dry-run` reads here too.
-        let appendable = match listing {
-            true => m.check_appendable(),
-            false => Ok(()),
-        };
-        appendable
-            .and_then(|()| m.read())
+        m.read()
             .map_err(|e| EngineError::Fatal(format!("manifest {}: {e}", m.path().display())))
     };
     let read = records(pbr_out).and_then(|pbr| Ok((pbr, records(&vreq.output_root)?)));
@@ -1795,21 +1873,29 @@ fn run_phases(
                     keep.push(j);
                 } else {
                     list.await_twin(&vreq, &j, &t.output, || {
-                        // Written again from the same source and settings, the PBR file records what it does now.
-                        let Some(e) = planned_record(&pbr_records, &pbr_req, &t.output) else {
+                        let Some(mine) = planned_record(&van_records, &vreq, &j.output) else {
                             return false;
                         };
-                        let ev = ev_covers(&vreq, e, t);
-                        if currency(e, t, &encoders, &bc6h, ev) != Currency::Current {
+                        // A copy carries the PBR encode and its stamp. If that record was lost,
+                        // adoption can leave both files in place. This predicts no ownership.
+                        let twin = match planned_record(&pbr_records, &pbr_req, &t.output) {
+                            Some(e) => e.clone(),
+                            None if mine.output_sha256.is_some() => ManifestEntry {
+                                output_stamp: mine.copied_from,
+                                ..mine.clone()
+                            },
+                            None => return false,
+                        };
+                        let ev = ev_covers(&vreq, &twin, t);
+                        if currency(&twin, t, &encoders, &bc6h, ev) != Currency::Current {
                             return false;
                         }
                         let c = Copy {
                             job: j.clone(),
-                            twin: e.clone(),
+                            twin,
                             twin_output: t.output.clone(),
                         };
-                        let mine = planned_record(&van_records, &vreq, &j.output);
-                        let look = look_at_copy(&c, mine, &vreq, &encoders).2;
+                        let look = look_at_copy(&c, Some(mine), &vreq, &encoders).2;
                         matches!(look, CopyLook::UpToDate)
                     });
                 }
@@ -1863,44 +1949,35 @@ fn run_phases(
             if cancel.is_cancelled() {
                 return Err(cancelled().into());
             }
-            let state = copy_state(c, &van_records, &encoders, &vreq, cancel)?;
+            let state = copy_state(c, &van_records, &encoders, &vreq, cancel, list)?;
             list.job(Phase::Vanilla, &vreq, &c.job, Some(&c.twin_output), state);
         }
         if !list.judge(engine, Phase::Vanilla, &vplan, &van_records, cancel)? {
             return Ok(s);
         }
     }
-    // Before the first copy: the Vanilla run asks only once they are published.
-    let may_copy = vreq
-        .guard_folders(copies.iter().map(|c| c.job.output.as_path()))
-        .and_then(|()| {
-            let m = Manifest::at(&vreq.output_root);
-            match (!vreq.dry_run && !copies.is_empty()).then(|| m.check_appendable()) {
-                Some(Err(e)) => {
-                    let text = format!("manifest {}: {e}", m.path().display());
-                    Err(EngineError::Fatal(text))
-                }
-                _ => Ok(()),
-            }
-        });
-    if let Err(e) = may_copy {
-        vplan.jobs.extend(copies.into_iter().map(|c| c.job));
-        failed(&mut s, Phase::Vanilla, e, &[]);
-        s.unmade = vplan.not_run();
-        return Ok(s);
-    }
-    // Review M2: the copies first, so their events come before the phase's `batch_done` (whose counts still leave
-    // them out; they are in this phase's summary).
+    // The copies' events must come before the phase's `batch_done`.
     let mut vsum = BatchSummary::default();
-    s.copied = do_copies(
-        &copies,
+    s.copied = match do_copies(
+        copies,
         &van_records,
         &encoders,
-        &vplan,
+        &mut vplan,
         &vrep,
         cancel,
         &mut vsum,
-    );
+    ) {
+        Ok(n) => n,
+        Err(e) => {
+            failed(&mut s, Phase::Vanilla, e, &[]);
+            s.unmade = vplan.not_run();
+            s.unmade.append(&mut vsum.unmade);
+            if vsum.up_to_date + vsum.skipped > 0 {
+                s.phases.push((Phase::Vanilla, vsum));
+            }
+            return Ok(s);
+        }
+    };
     // Review r2 I3: the copies' refusals ride in the run, so the phase's `batch_done` lists them. The run's summary
     // then holds them, and `add` brings them into `vsum` once; when the run fails they come back, and the phase's
     // failure event lists them instead of a `batch_done`.
@@ -1959,6 +2036,7 @@ fn run_phases(
         list.note_claims(Phase::Cm, &cplan);
     }
     s.sets.append(&mut cplan.lost_sets);
+    s.helper_lines = skipped.add(&cplan.helpers);
     unmatched.keep(&cplan);
     unmatched.report(&mut s);
     let members: BTreeSet<&Path> = sets
@@ -1980,7 +2058,6 @@ fn run_phases(
     cunmade.retain(|u| u.why == Why::Unreadable);
     keep_new_unread(&cplan.unread, &mut cunmade, &mut unread);
     cplan.unmade = cunmade;
-    add_skipped(&mut s.helper_lines, &cplan.helpers);
     drop_used(&mut s.phases, &cplan);
     let paths: BTreeSet<String> = members
         .iter()
@@ -2061,7 +2138,7 @@ mod tests {
             not_written: None,
         };
         for ended in [done, up_to_date] {
-            let keys = Arc::new(Mutex::new(BTreeSet::new()));
+            let keys = Arc::new(Mutex::new(WrittenFiles::new()));
             let rec = Recorder {
                 inner: Arc::new(NullSink),
                 keys: keys.clone(),
@@ -2082,7 +2159,7 @@ mod tests {
                 ended,
             );
             // Only the file of the job that ended, so the other stays a leftover.
-            let keys: Vec<String> = crate::api::lock(&keys).iter().cloned().collect();
+            let keys: Vec<String> = crate::api::lock(&keys).keys().cloned().collect();
             assert_eq!(keys, ["textures/a.dds"]);
         }
     }
@@ -2175,6 +2252,23 @@ mod tests {
         };
         super::note_unwritten_files(&mut s, &Default::default(), &CancelToken::default());
         s.notes
+    }
+
+    #[test]
+    fn a_folded_link_is_distinct_from_its_target() {
+        let d = tempfile::tempdir().unwrap();
+        let written = d.path().join("İ.dds");
+        let link = d.path().join("i\u{307}.dds");
+        // A junction exercises the same comparison without file symlink privileges.
+        if let Err(e) = std::os::windows::fs::symlink_file(&written, &link) {
+            assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+            std::fs::create_dir(&written).unwrap();
+            junction(&link, &written).unwrap();
+        } else {
+            std::fs::write(&written, b"ours").unwrap();
+        }
+        assert!(crate::publish::same_file(&written, &link).unwrap());
+        assert!(!super::matches_written(&[written], &link));
     }
 
     /// Note NW4: an entry that is gone when it is looked at (here a name Windows enumerates but cannot find again: it

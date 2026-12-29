@@ -611,6 +611,18 @@ mod tests {
         );
         assert_eq!(lines[6], "Run the same create again to finish.");
         assert_eq!(code, 1);
+
+        // The code is the cause's own, not the one a cancel has.
+        let (code, text) = create_error_text(&CreateError::Moved {
+            cause: Box::new(CreateError::Pack(PackError::Io {
+                path: "release/x.bsa".into(),
+                source: std::io::ErrorKind::PermissionDenied.into(),
+            })),
+            old: vec![],
+            unrepaired: vec![],
+            record_name: "pack-x.json".into(),
+        });
+        assert_eq!(code, 3, "{text}");
     }
 
     fn rec<'a>(file: &'a [u8], data: &'a [u8], lz4: bool) -> Rec<'a> {

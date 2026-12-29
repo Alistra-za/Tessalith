@@ -243,14 +243,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             pbr_only: Default::default(),
         };
         let roots: Vec<PathBuf> = project_name(&req.inputs)
-            .map(|name| folders(&spec, &name))
+            .map(|name| engine::also::output_roots(req, &spec, &folders(&spec, &name)))
             .into_iter()
             .flatten()
-            .map(|folder| {
-                let mut req = req.clone();
-                req.set_export(folder);
-                req.output_root
-            })
             .collect();
         // `run_also` returns Ok even when the PBR phase failed (CN56), so the exit code is the summary's.
         let sum = run_also_listed(

@@ -1530,6 +1530,27 @@ fn a_locked_copy_whose_record_fits_is_the_runs_to_decide() {
     drop(held);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_locked_copy_can_stand_after_the_pbr_manifest_is_lost() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let pbr = loc.join("Mod PBR");
+    std::fs::remove_file(Manifest::at(&pbr).path()).unwrap();
+    req.overwrite = OverwriteScope::Foreign;
+    let _held = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(matches!(got, DecidedByRun(_)), "{got:?}");
+    assert!(Manifest::at(&pbr).path().is_file());
+    assert_eq!(
+        state(&look(&req, Some(&sp)).unwrap(), &format!("Vanilla {CUP}")),
+        Current
+    );
+}
+
 /// The list's own opens of a destination pass `publish::on_read`, so `converts_dry_run_does_no_new_reads` sees them.
 #[test]
 fn the_lists_opens_of_a_destination_are_counted() {
@@ -1537,7 +1558,7 @@ fn the_lists_opens_of_a_destination_are_counted() {
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let req = request(&m, &loc);
     export(&req, Some(&sp));
-    // The PBR file is due, so its copy is only asked whether it opens.
+    // The PBR file is missing, so the copy needs one full read.
     std::fs::remove_file(loc.join("Mod PBR").join(CUP)).unwrap();
     let van = [loc.join("Mod Vanilla").join(CUP)];
     let (_, _, read) = reads(&[], &van, || look(&req, Some(&sp)).unwrap());
@@ -1580,6 +1601,23 @@ fn a_locked_copy_of_a_changed_source_is_a_failure() {
     export(&req, Some(&sp));
     png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
     let _held = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("could not be read")),
+        "{got:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_byte_locked_copy_of_a_changed_source_is_a_failure() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    png(&m.join("textures/clutter/cup.png"), 16, 16, [1, 2, 3, 255]);
+    let _held = byte_lock(&loc.join("Mod Vanilla").join(CUP));
     let rows = listed_then_run(&req, Some(&sp));
     let got = state(&rows, &format!("Vanilla {CUP}"));
     assert!(
@@ -1641,6 +1679,248 @@ fn an_overwrite_scope_still_finds_a_file_that_cannot_be_read() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn a_read_only_lock_allows_current_files_and_copies() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    for spec in [None, Some(&sp)] {
+        let out = loc.join("out");
+        let req = request(&m, if spec.is_some() { &loc } else { &out });
+        export(&req, spec);
+        let roots = match spec {
+            None => vec![out],
+            Some(_) => vec![loc.join("Mod PBR"), loc.join("Mod Vanilla")],
+        };
+        for root in &roots {
+            let lock = root.join("_sdc/manifest.lock");
+            let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(lock, permissions).unwrap();
+        }
+        let rows = look(&req, spec).unwrap();
+        assert_eq!(rows.len(), 2 * roots.len());
+        assert!(rows.iter().all(|r| r.state == Current), "{rows:?}");
+        export(&req, spec);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_validation_record_also_requires_a_writable_lock() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("out");
+    let mut req = request(&m, &out);
+    req.validate = false;
+    export(&req, None);
+    req.validate = true;
+    let lock = out.join("_sdc/manifest.lock");
+    let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(lock, permissions).unwrap();
+    let got = state(&look(&req, None).unwrap(), &format!("Pbr {CUP}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+    let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
+    let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
+    let plan = engine.plan(req, &rep, &cancel).unwrap();
+    let error = engine.run(plan, &rep, &cancel).unwrap_err();
+    assert!(error.to_string().contains("manifest.lock"), "{error}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_lock_does_not_fail_a_copy_already_skipped() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let van = loc.join("Mod Vanilla");
+    std::fs::remove_file(van.join(CUP_N)).unwrap();
+    let lock = van.join("_sdc/manifest.lock");
+    let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(lock, permissions).unwrap();
+    let rows = look(&req, Some(&sp)).unwrap();
+    let (sum, events) = also(req, &sp);
+    assert!(sum.unwrap().error.is_some());
+    assert!(!van.join(CUP_N).exists());
+    let key = format!("Mod Vanilla/{CUP}");
+    assert!(events
+        .iter()
+        .any(|e| e.job.as_ref() == Some(&key) && did(&e.kind) == Some("current")));
+    assert_eq!(state(&rows, &format!("Vanilla {CUP}")), Current);
+    assert!(matches!(
+        state(&rows, &format!("Vanilla {CUP_N}")),
+        Failed(_)
+    ));
+}
+
+#[cfg(windows)]
+fn three_copies(m: &Path) {
+    for name in ["a", "b", "c"] {
+        gradient(&m.join(format!("textures/{name}.png")));
+    }
+}
+
+#[cfg(windows)]
+fn refuse_copy_records(van: &Path) {
+    let lock = van.join("_sdc/manifest.lock");
+    let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(lock, permissions).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_refused_copy_lock_leaves_current_and_skipped_copies_alone_in_either_order() {
+    use engine::unmade::Why;
+    for mode in [OnExisting::IfChanged, OnExisting::Skip] {
+        for (due, stays) in [("a", "c"), ("c", "a")] {
+            let (_d, m, loc) = project(three_copies);
+            let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+            let mut req = request(&m, &loc);
+            export(&req, Some(&sp));
+            req.on_existing = mode;
+            let van = loc.join("Mod Vanilla");
+            let key = |name: &str| format!("textures/{name}.dds");
+            // The middle copy waits for its PBR file and enters the list before both plain copies.
+            std::fs::remove_file(loc.join("Mod PBR").join(key("b"))).unwrap();
+            for name in [due, "b"] {
+                std::fs::remove_file(van.join(key(name))).unwrap();
+            }
+            refuse_copy_records(&van);
+            let rows = look(&req, Some(&sp)).unwrap();
+            assert_eq!(state(&rows, "Pbr textures/b.dds"), NEW);
+            let (sum, events) = also(req, &sp);
+            let sum = sum.unwrap();
+            let failed = |e: &&EngineEvent| matches!(&e.kind, EventKind::Warning(w) if w.code == Code::AlsoPhaseFailed);
+            assert_eq!(events.iter().filter(failed).count(), 1);
+            let listed = |name| state(&rows, &format!("Vanilla {}", key(name)));
+            let skipped = mode == OnExisting::Skip;
+            let expected = says(&listed(stays));
+            assert_eq!(expected, if skipped { "kept" } else { "current" });
+            let kept = format!("Mod Vanilla/{}", key(stays));
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e.job.as_ref() == Some(&kept) && did(&e.kind) == Some(expected)),
+                "{mode:?} {stays}: {:?}",
+                sum.unmade
+            );
+            for name in [due, "b"] {
+                assert!(matches!(listed(name), Failed(why) if why.contains("manifest.lock")));
+                let output = van.join(key(name));
+                assert!(!output.exists());
+                assert!(
+                    sum.unmade
+                        .iter()
+                        .any(|u| u.why == Why::NotRun && u.output.as_ref() == Some(&output)),
+                    "{:?}",
+                    sum.unmade
+                );
+            }
+            assert_eq!(
+                sum.unmade.len(),
+                2 + usize::from(skipped),
+                "{:?}",
+                sum.unmade
+            );
+            let (_, copies) = sum
+                .phases
+                .iter()
+                .find(|(p, _)| *p == Phase::Vanilla)
+                .unwrap();
+            assert_eq!(
+                (copies.up_to_date, copies.skipped),
+                if skipped { (0, 1) } else { (1, 0) }
+            );
+            if skipped {
+                assert!(sum
+                    .unmade
+                    .iter()
+                    .any(|u| u.why == Why::LeftOut && u.output == Some(van.join(key(stays)))));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_cancel_after_a_refused_copy_lock_still_stops_the_remaining_copies() {
+    struct CancelAtB(CancelToken);
+    impl EventSink for CancelAtB {
+        fn emit(&self, e: &EngineEvent) {
+            if e.job.as_deref() == Some("Mod Vanilla/textures/b.dds")
+                && did(&e.kind) == Some("current")
+            {
+                self.0.cancel();
+            }
+        }
+    }
+    let (_d, m, loc) = project(three_copies);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let van = loc.join("Mod Vanilla");
+    std::fs::remove_file(van.join("textures/a.dds")).unwrap();
+    refuse_copy_records(&van);
+    let cancel = CancelToken::default();
+    let sum = also_with(req, &sp, Arc::new(CancelAtB(cancel.clone())), &cancel).unwrap();
+    assert!(cancel.is_cancelled());
+    assert!(
+        matches!(sum.error, Some((Phase::Vanilla, ref why, _)) if why.contains("manifest.lock"))
+    );
+    assert_eq!(sum.unmade.len(), 2, "{:?}", sum.unmade);
+    assert!(sum
+        .unmade
+        .iter()
+        .any(|u| u.is_cancelled() && u.output == Some(van.join("textures/c.dds"))));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_refused_copy_lock_fails_a_waiting_copy_at_a_dangling_link_even_under_skip() {
+    let (d, m, loc) = project(|m| gradient(&m.join("textures/cup.png")));
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let van = loc.join("Mod Vanilla");
+    let key = "textures/cup.dds";
+    let link = van.join(key);
+    std::fs::remove_file(&link).unwrap();
+    std::fs::remove_file(loc.join("Mod PBR").join(key)).unwrap();
+    let target = d.path().join("absent");
+    // A junction gives the same dangling entry on Windows without file symlink privileges.
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    assert_eq!(
+        std::fs::metadata(&link).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    refuse_copy_records(&van);
+    req.on_existing = OnExisting::Skip;
+    let rows = look(&req, Some(&sp)).unwrap();
+    let sum = also(req, &sp).0.unwrap();
+    assert!(
+        matches!(sum.error, Some((Phase::Vanilla, ref why, _)) if why.contains("manifest.lock")),
+        "{sum:?}"
+    );
+    assert!(link.is_symlink() && !target.exists());
+    let got = state(&rows, &format!("Vanilla {key}"));
+    assert!(
+        matches!(&got, Failed(why) if why.contains("manifest.lock")),
+        "{got:?}"
+    );
+}
+
 /// A read-only lock file keeps every record from being written too, in a Vanilla folder before its first copy.
 #[cfg(windows)]
 #[test]
@@ -1686,9 +1966,23 @@ fn a_read_only_lock_file_stops_the_export_before_it_writes() {
     let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
     let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
     let plan = engine.plan(req, &rep, &cancel).unwrap();
-    let stopped = engine.run(plan, &rep, &cancel);
+    let stopped = engine.run_listed(plan, &rep, &cancel).unwrap_err();
     assert!(tree(&out) == before, "written: {stopped:?}");
-    assert!(stopped.is_err(), "{stopped:?}");
+    let pending = |path: &Path| {
+        stopped
+            .unmade
+            .iter()
+            .any(|u| u.output.as_deref() == Some(path))
+    };
+    assert!(pending(&out.join(CUP)), "{stopped:?}");
+    assert!(!pending(&out.join(CUP_N)), "{stopped:?}");
+    assert_eq!(
+        state(
+            &look(&request(&m, &out), None).unwrap(),
+            &format!("Pbr {CUP_N}")
+        ),
+        Current
+    );
     read_only(&lock, false);
 }
 

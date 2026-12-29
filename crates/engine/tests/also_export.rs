@@ -1618,7 +1618,17 @@ fn a_copy_follows_a_twin_re_encoded_to_the_same_bytes() {
         let _hook = engine::publish::on_before_copy_read(&van.join(CUP), move || {
             count.fetch_add(1, Ordering::Relaxed);
         });
+        let hashes = Arc::new(AtomicU32::new(0));
+        let count = hashes.clone();
+        let _hash = engine::publish::on_destination_hash(&van.join(CUP), move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
         also(req.clone(), &sp).0.unwrap();
+        assert_eq!(
+            hashes.load(Ordering::Relaxed),
+            0,
+            "{case}: destination hashes"
+        );
         assert_eq!(reads.load(Ordering::Relaxed), 0, "{case}");
         assert_eq!(record(&van, CUP).raw, refreshed, "{case}");
 
@@ -1942,7 +1952,7 @@ fn a_stale_copy_of_a_kept_older_twin_is_kept_with_it() {
 fn a_stale_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
     use engine::ev_scope::EvScope;
     let mut seen = vec![];
-    for stale in ["encode version", "encoder name", "profile"] {
+    for stale in ["encode version", "encoder name", "profile", "route"] {
         for ev in [EvScope::Off, EvScope::All] {
             let (_d, mut req, pbr, van) = an_exported_cup(&[
                 "file:**/cup.png.subtype=generic_data",
@@ -1953,6 +1963,7 @@ fn a_stale_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
             rerecord(&van, CUP, |r| match stale {
                 "encode version" => r.encode_version = Some("0.9.0".into()),
                 "encoder name" => r.encoders.bc7e_patch = None,
+                "route" => r.encoders.bc7e_fixes = Some("bc7e-r1-std".into()),
                 _ => {
                     r.profile.encoder.bc7_weights = None;
                     r.profile_sha256 = engine::manifest::profile_sha256(&r.profile).unwrap();
@@ -1997,6 +2008,76 @@ fn a_copy_of_other_sources_is_not_kept_with_its_twin() {
         let got = copied_and_kept(&req, &sp_for(pbr.parent().unwrap()));
         assert_eq!(got, (0, [(0, 0, 1), (1, 0, 0)]), "single source: {single}");
     }
+}
+
+#[test]
+fn a_copy_with_a_different_helper_hash_or_fill_is_not_kept() {
+    let got = ["hash", "fill"].map(|change| {
+        let (_d, m, loc) = project(mug);
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let mut req = request(&m, &loc);
+        req.overrides.extend([
+            parse_set("file:**/mug.png.subtype=diffuse").unwrap(),
+            parse_set("file:**/mug.png.alpha.policy=blend").unwrap(),
+            parse_set("file:**/mug.png.encoder.effort=max").unwrap(),
+        ]);
+        let s = also(req.clone(), &sp).0.unwrap();
+        assert_eq!(s.copied, 1, "{s:#?}");
+        let (pbr, van) = (&s.folders[0], &s.folders[1]);
+        let sources = record(pbr, MUG).sources;
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].path.ends_with("mug_opacity.png"));
+        rerecord(van, MUG, |r| {
+            assert_eq!(r.sources, sources);
+            if change == "hash" {
+                r.sources[0].sha256 = engine::publish::sha256_hex(b"other opacity");
+            } else {
+                r.sources[0].fill.as_mut().unwrap().push_str(":inv");
+            }
+        });
+        req.overrides
+            .push(parse_set("file:**/mug.png.encoder.effort=default").unwrap());
+        copied_and_kept(&req, &sp)
+    });
+    assert_eq!(got, [(0, [(0, 0, 1), (1, 0, 0)]); 2]);
+}
+
+/// An r1 and an r2 encode can coincide. The upgrade must move the copy's record without replacing its file.
+#[test]
+fn equal_bytes_refresh_the_3_5_0_copy_route() {
+    let (_d, mut req, pbr, van) = an_exported_cup(&[
+        "file:**/cup.png.subtype=generic_data",
+        "file:**/cup.png.encoder.effort=max",
+    ]);
+    let sp = sp_for(pbr.parent().unwrap());
+    let file = |folder: &Path| {
+        let path = folder.join(CUP);
+        (
+            std::fs::read(&path).unwrap(),
+            engine::policy::SourceStamp::of(&path),
+        )
+    };
+    let before = [file(&pbr), file(&van)];
+    for folder in [&pbr, &van] {
+        rerecord(folder, CUP, |r| {
+            r.schema = 2;
+            r.engine_version = "3.5.0".into();
+            r.engine_commit = "bfcb89657db6".into();
+            r.encode_version = Some("3.5.0".into());
+            r.encoders = serde_json::from_value(bare_std_encoders()).unwrap();
+        });
+    }
+    assert_eq!(copied_and_kept(&req, &sp), (0, [(0, 1, 0); 2]));
+    req.ev = engine::ev_scope::EvScope::All;
+    assert_eq!(copied_and_kept(&req, &sp), (0, [(1, 0, 0), (0, 0, 0)]));
+    for folder in [&pbr, &van] {
+        assert_eq!(
+            record(folder, CUP).raw["encoders"]["bc7e_fixes"],
+            "bc7e-r2-pdm"
+        );
+    }
+    assert_eq!([file(&pbr), file(&van)], before);
+    assert_eq!(copied_and_kept(&req, &sp), (0, [(0, 0, 0); 2]));
 }
 
 /// Note PC4: a Max data map 3.5.0 exported (its bytes and its `bc7e-r1-std`) is left alone by a plain run, twin and
@@ -2977,6 +3058,65 @@ fn extra_files_in_the_vanilla_folder_are_not_noted() {
         s.notes
     );
     assert_eq!(s.exit_code(), 0, "{:?}", s.notes);
+}
+
+#[test]
+fn a_lone_file_counts_as_the_output_only_when_its_name_differs_in_ascii_case() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let van = loc.join("Mod Vanilla");
+    std::fs::create_dir_all(van.join("Textures")).unwrap();
+    let run = start_also(
+        &Engine::new().unwrap(),
+        &engine::session::AnalysisCache::default(),
+        request(&m, &loc),
+        &sp,
+        Arc::new(VecSink::default()),
+        &CancelToken::default(),
+    )
+    .unwrap();
+    std::fs::write(van.join("Textures/Q.json"), b"{}").unwrap();
+    // One folded key, two files on NTFS too: the recorded one is gone, so this one is somebody else's.
+    std::fs::write(van.join("Textures/i\u{307}.json"), b"{}").unwrap();
+    let extra = ["textures/q.json", "textures/İ.json"].map(|f| van.join(f));
+    assert!(!extra[1].exists());
+    let s = finish_also(run, &extra, &CancelToken::default());
+    let left: Vec<_> = s.notes.iter().filter(|n| n.contains(NOT_WRITTEN)).collect();
+    assert!(
+        left.len() == 1 && left[0].contains("i\u{307}.json"),
+        "{:?}",
+        s.notes
+    );
+}
+
+#[test]
+fn a_foreign_file_with_the_same_folded_name_is_kept_and_noted() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let run = start_also(
+        &Engine::new().unwrap(),
+        &engine::session::AnalysisCache::default(),
+        request(&m, &loc),
+        &sp,
+        Arc::new(VecSink::default()),
+        &CancelToken::default(),
+    )
+    .unwrap();
+    // These lower to the same key even on a volume that cannot create Rock.dds beside rock.dds.
+    let written = loc.join("Mod Vanilla/İ.dds");
+    let foreign = loc.join("Mod Vanilla/i\u{307}.dds");
+    std::fs::write(&written, b"ours").unwrap();
+    std::fs::File::create_new(&foreign).unwrap();
+    std::fs::write(&foreign, b"theirs").unwrap();
+    let s = finish_also(run, &[written], &CancelToken::default());
+    assert!(
+        s.notes
+            .contains(&format!("Mod Vanilla/i\u{307}.dds: {NOT_WRITTEN}")),
+        "{:?}",
+        s.notes
+    );
+    assert!(!s.notes.iter().any(|n| n.contains("İ.dds")));
+    assert_eq!(std::fs::read(foreign).unwrap(), b"theirs");
 }
 
 /// Final review I3 (Note FM: only the `NOT_WRITTEN` note is left): a file the run neither wrote nor found up to date
@@ -4283,6 +4423,32 @@ fn two_unreadable_folders_are_listed_once_each() {
     assert_eq!(listed.len(), 2, "{listed:#?}");
 }
 
+#[test]
+fn skipped_helper_targets_distinguish_folders() {
+    use std::fmt::Write as _;
+    let (_d, m, loc) = project(|m| {
+        let mut config = String::new();
+        for name in ["a", "b"] {
+            let folder = m.join("textures").join(name);
+            gradient(&folder.join("cup.png"));
+            png(&folder.join("cup_mask.png"), 16, 16, [90, 90, 90, 255]);
+            writeln!(
+                config,
+                "[files.\"textures/{name}/cup_mask\"]\nhelper.role = \"specular\"\nhelper.fills = [\"diffuse.a\", \"rmaos.a\"]"
+            ).unwrap();
+        }
+        std::fs::write(m.join("sdc.toml"), config).unwrap();
+    });
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    assert!(s.error.is_none(), "{s:#?}");
+    let lines = s.helper_lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for name in ["a", "b"] {
+        let target = format!("{name}/cup_mask.png: rmaos.a not filled:");
+        assert!(lines.iter().any(|l| l.contains(&target)), "{lines:?}");
+    }
+}
+
 /// Note NW4: a hand-set fill target that only the Vanilla plan has no job for is said once, as the PBR plan's are.
 #[test]
 fn a_fill_target_the_vanilla_phase_skips_is_named() {
@@ -4301,6 +4467,63 @@ fn a_fill_target_the_vanilla_phase_skips_is_named() {
     let want = "helper cup_mask.png: rmaos.a not filled: the vanilla target packs no _rmaos";
     assert_eq!(lines.iter().filter(|l| *l == want).count(), 1, "{lines:#?}");
     assert_eq!(lines.len(), 1, "{lines:#?}");
+}
+
+#[test]
+fn also_inside_nested_textures_keeps_the_first_layout() {
+    let d = tempfile::tempdir().unwrap();
+    let m = d.path().join("Mod/textures/armor");
+    gradient(&m.join("cup.png"));
+    let loc = m.join("textures/build");
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    for pass in 1..=2 {
+        let req = request(&m, &loc);
+        assert!(req.own_exports.is_empty());
+        let s = also(req, &sp).0.unwrap();
+        assert_eq!(s.exit_code(), 0, "{s:#?}");
+        for folder in &s.folders[..2] {
+            let root = folder.join("textures/armor");
+            assert!(root.join("cup.dds").is_file(), "pass {pass}: {folder:?}");
+            assert!(Manifest::at(&root).path().is_file());
+            assert!(!folder.join("cup.dds").exists());
+        }
+        if pass == 2 {
+            assert_eq!(s.combined().up_to_date, 2, "{s:#?}");
+        }
+    }
+}
+
+#[test]
+fn also_inside_nested_textures_keeps_existing_manifest_roots() {
+    for split in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let m = d.path().join("Mod/textures/armor");
+        gradient(&m.join("cup.png"));
+        let loc = m.join("textures/build");
+        std::fs::create_dir_all(&loc).unwrap();
+        let other = m.join("textures/other.txt");
+        std::fs::write(&other, b"other").unwrap();
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let mut req = request(&m, &loc);
+        req.overrides.clear();
+        let s = also(req.clone(), &sp).0.unwrap();
+        assert_eq!(s.exit_code(), 0);
+        std::fs::remove_file(other).unwrap();
+        // A first convert could leave only PBR under the prefix. A later one used flat roots.
+        if split {
+            let pbr = &s.folders[0];
+            let prefixed = pbr.join("textures/armor");
+            std::fs::create_dir_all(&prefixed).unwrap();
+            for name in ["_sdc", "cup.dds"] {
+                std::fs::rename(pbr.join(name), prefixed.join(name)).unwrap();
+            }
+        }
+        let before = dds_files(&loc);
+        let s = also(req, &sp).0.unwrap();
+        assert_eq!(s.exit_code(), 0, "{s:#?}");
+        assert_eq!(s.combined().up_to_date, 2, "{s:#?}");
+        assert_eq!(dds_files(&loc), before);
+    }
 }
 
 /// A second export writes nothing and lists no file of its own as a leftover.

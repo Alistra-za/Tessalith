@@ -608,9 +608,24 @@ pub fn is_hdr_dds(f: DdsPixelFormat) -> bool {
 /// An HDR (BC6H, float) DDS is tone-mapped like the preview pane at 0 EV: `x / (1 + x)` per colour channel, then
 /// sRGB (Note FM31).
 pub fn dds_thumbnail(path: &std::path::Path) -> Result<engine::session::Thumbnail, String> {
+    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = file.metadata().map_err(|e| e.to_string())?.len();
+    read_dds_thumbnail(&mut file, len)
+}
+
+fn read_dds_thumbnail(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    len: u64,
+) -> Result<engine::session::Thumbnail, String> {
+    use engine::dds::{read_dds_header, DDS_HEADER_MAX};
     use engine::session::THUMB_MAX;
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let f = engine::dds::read_dds(&bytes).map_err(|e| e.to_string())?;
+    use std::io::SeekFrom;
+
+    // Validate every face and slice against this handle's length, including the mips we skip.
+    let mut head = [0; DDS_HEADER_MAX];
+    let head = &mut head[..len.min(DDS_HEADER_MAX as u64) as usize];
+    file.read_exact(head).map_err(|e| e.to_string())?;
+    let f = read_dds_header(head, len).map_err(|e| e.to_string())?;
     // The same refusals as `dds_preview`: BC2 and signed BC6H cannot be decoded.
     if f.format.as_format().is_none() && f.format.block_bytes().is_some() {
         return Err(format!(
@@ -621,7 +636,11 @@ pub fn dds_thumbnail(path: &std::path::Path) -> Result<engine::session::Thumbnai
     let dims: Vec<(u32, u32)> = f.levels.iter().map(|(w, h, _)| (*w, *h)).collect();
     let first = first_level_within(&dims, THUMB_MAX);
     let (w, h, range) = f.levels.get(first).ok_or("no mip levels")?.clone();
-    let mut px = decode_level_rgba(f.format, w, h, &f.data[range]).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start((f.payload_offset() + range.start) as u64))
+        .map_err(|e| e.to_string())?;
+    let mut data = vec![0; range.len()];
+    file.read_exact(&mut data).map_err(|e| e.to_string())?;
+    let mut px = decode_level_rgba(f.format, w, h, &data).map_err(|e| e.to_string())?;
     px.resize(w as usize * h as usize, [0.0, 0.0, 0.0, 1.0]);
     let img = engine::image::Rgba32F {
         width: w,
@@ -1036,6 +1055,40 @@ mod tests {
     use crate::model::tests::bare_model;
     use crate::model::{preview, Dialog};
     use crate::worker::WorkerMsg;
+
+    #[test]
+    fn a_dds_tile_reads_only_the_header_and_selected_mip() {
+        use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader, DDS_HEADER_MAX};
+        use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+        struct Counted(Cursor<Vec<u8>>, usize);
+        impl Read for Counted {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.0.read(buf)?;
+                self.1 += n;
+                Ok(n)
+            }
+        }
+        impl Seek for Counted {
+            fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+                self.0.seek(pos)
+            }
+        }
+
+        let desc = DdsDesc {
+            width: 512,
+            height: 512,
+            format: Format::Bc7,
+            srgb: false,
+            header: ResolvedHeader::Dx10,
+        };
+        let mips: Vec<_> = [512, 256, 128, 64].map(|s| vec![0x40; s * s]).into();
+        let bytes = dds_bytes(&desc, &mips).unwrap();
+        let len = bytes.len() as u64;
+        let mut file = Counted(Cursor::new(bytes), 0);
+        read_dds_thumbnail(&mut file, len).unwrap();
+        assert_eq!(file.1, DDS_HEADER_MAX + mips[2].len());
+    }
 
     /// Trace-debug #26: a panicking encode fails only the encode; the source read in flight still lands.
     #[test]

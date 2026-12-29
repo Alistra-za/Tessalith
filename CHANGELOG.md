@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
+- Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
+- Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.
+- Changed: The PGPatcher JSON editor stays quick in a project with hundreds of sets.
+- Fixed: When two helpers share a filename, the export summary shows their full paths and each skipped target.
+- Fixed: Also export lists separate files and links whose names differ only in case from an output it wrote.
+- Fixed: `sdc convert` keeps the same `textures` layout across Also folders and repeat runs without moving existing outputs.
+- Fixed: If Tessalith’s records for the PBR files are lost, the export list no longer marks a locked Vanilla copy as failed when it can still be current.
+- Fixed: The export list flags an unreadable Vanilla copy when a changed PBR source requires Tessalith to read it.
+- Fixed: A read-only `_sdc/manifest.lock` lets an export finish when its textures and Vanilla copies are up to date.
+- Fixed: Export stops before replacing a texture if `_sdc/manifest.lock` is a broken link.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
 - **Problems** now warns: "The latest mod scan has no complete results: automatic grass, shader and alpha picks and maps from texture sets can be wrong. Let the scan finish, or scan your mods again, before you export".
@@ -39,6 +50,7 @@
 - Fixed: when both Subsurface switches clash with Hair or Multilayer, the suggested TOML edit names both switches.
 - After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, that the target mod isn't in the scan, or, in the hint of **Tag as grass**, that no grass record names a texture. Scan again to get the records.
 - An open path list no longer filters every scanned path each frame.
+- Fixed: The PGPatcher JSON editor keeps the colour you’re typing when the field moves to another row.
 - The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.

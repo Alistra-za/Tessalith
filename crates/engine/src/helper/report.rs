@@ -42,14 +42,41 @@ pub struct HelperReport {
 /// (the GUI shows the same reasons in its helper panel). A helper that fills nothing has no `skipped_targets` (its own
 /// job's PACK-UNUSED-INPUT line says why), so it gets none here.
 pub fn skipped_lines(helpers: &[HelperReport]) -> Vec<String> {
-    helpers
-        .iter()
-        .flat_map(|h| {
-            let file = file_name(&h.path);
-            (h.skipped_targets.iter())
-                .map(move |(t, why)| format!("helper {file}: {} not filled: {why}", t.id()))
-        })
-        .collect()
+    SkippedTargets::default().add(helpers)
+}
+
+/// A later phase can skip a second helper with the same name, so keep paths until the last phase.
+#[derive(Default)]
+pub(crate) struct SkippedTargets(Vec<(PathBuf, FillTarget, String)>);
+
+impl SkippedTargets {
+    pub(crate) fn add(&mut self, helpers: &[HelperReport]) -> Vec<String> {
+        for h in helpers {
+            for (target, why) in &h.skipped_targets {
+                self.0.push((h.path.clone(), *target, why.clone()));
+            }
+        }
+        let mut names = HashMap::new();
+        for (path, _, _) in &self.0 {
+            let first = names.entry(path.file_name()).or_insert(Some(path));
+            if *first != Some(path) {
+                *first = None;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.0
+            .iter()
+            .filter(|(path, target, _)| seen.insert((path, target.id_parts())))
+            .map(|(path, target, why)| {
+                let file = if names[&path.file_name()].is_some() {
+                    file_name(path)
+                } else {
+                    crate::manifest::slash(path).into()
+                };
+                format!("helper {file}: {} not filled: {why}", target.id())
+            })
+            .collect()
+    }
 }
 
 /// The texts that say why a helper's own job converts nothing.
