@@ -89,6 +89,70 @@ sun = 2.0
 }
 
 #[test]
+fn layout_sanitizing_agrees_with_the_model() {
+    use sdc_gui::model::texture_view::{ColumnPrefs, SetFilter, SortKey};
+
+    for name in SetFilter::ALL
+        .map(SetFilter::name)
+        .into_iter()
+        .chain(["bogus"])
+    {
+        let mut l = LayoutSettings {
+            filter_set: name.into(),
+            ..Default::default()
+        };
+        l.sanitize();
+        assert_eq!(
+            l.filter_set,
+            SetFilter::from_name(name).unwrap_or_default().name()
+        );
+    }
+    for name in SortKey::ALL.map(SortKey::name).into_iter().chain(["bogus"]) {
+        let mut l = LayoutSettings {
+            sort: name.into(),
+            ..Default::default()
+        };
+        l.sanitize();
+        assert_eq!(l.sort, SortKey::from_name(name).unwrap_or_default().name());
+    }
+    let (min, max) = ColumnPrefs::TILE_RANGE;
+    for tile in [
+        min - 1.0,
+        min,
+        min + 0.5,
+        max,
+        max + 1.0,
+        f32::NAN,
+        f32::INFINITY,
+    ] {
+        let mut l = LayoutSettings {
+            tile,
+            ..Default::default()
+        };
+        l.sanitize();
+        let expected = if (min..=max).contains(&tile) {
+            tile
+        } else {
+            ColumnPrefs::TILE_DEFAULT
+        };
+        assert_eq!(l.tile, expected);
+    }
+    for id in 0..=u8::MAX {
+        let mut l = LayoutSettings {
+            preview_channel: id,
+            ..Default::default()
+        };
+        l.sanitize();
+        assert_eq!(
+            u32::from(l.preview_channel),
+            Channel::from_id(u32::from(id))
+                .unwrap_or_default()
+                .shader_id()
+        );
+    }
+}
+
+#[test]
 fn the_layout_round_trips_through_gui_toml() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("sdc/gui.toml");
