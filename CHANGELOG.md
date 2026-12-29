@@ -42,6 +42,7 @@
 - Fixed: Planning a Vanilla export with many unused raw maps avoids searching every job for each warning.
 - Fixed: Editing one file reuses the project’s no-set list and final shader choices.
 - Fixed: Planning projects with many renamed sets builds each pair of names once.
+- Fixed: A six-face cubemap in a large project uses less memory while checking for duplicate outputs.
 
 ## 3.7.0
 

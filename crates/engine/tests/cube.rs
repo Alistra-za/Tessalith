@@ -929,6 +929,13 @@ fn cube_output_collision_is_in_duplicate() {
     assert!(dup.contains(&"chrome_e.png".to_string()), "{dup:?}");
     assert!(dup.contains(&"chrome_e_posx.png".to_string()), "{dup:?}");
     assert_eq!(dup.len(), 7, "{dup:?}");
+    let mut expected = vec!["chrome_e.png".to_string()];
+    expected.extend(FACES.iter().map(|tag| format!("chrome_e_{tag}.png")));
+    expected.sort();
+    assert_eq!(dup, expected);
+    for s in &p.skipped {
+        assert_eq!(s.output.file_stem(), s.path.file_stem());
+    }
 }
 
 #[test]
