@@ -1359,7 +1359,7 @@ fn a_type_change_leaves_the_fills_of_a_recipe_it_cannot_change() {
         ] {
             let more = typed(
                 st,
-                &format!("{helper}[files.\"{key}.png\"]\n{recipe}packing.fill.ao = 40\n"),
+                &format!("{helper}[files.\"{key}\"]\n{recipe}[files.\"{key}.png\"]\npacking.fill.ao = 40\n"),
             );
             each_way(&ends, &more, to, |m, way, before| {
                 assert_eq!(code(m, key, 2), Some(40), "{way} {key}: {}", text(m));
@@ -1625,13 +1625,13 @@ fn a_switch_keeps_the_roughness_channel_under_either_name() {
                 Subtype::PbrAlbedo,
                 RFAOS,
                 RMAOS,
-                "packing.recipe = \"rfaos\"\n",
+                "[files.\"pbr/zinc_rfaos\"]\npacking.recipe = \"rfaos\"\n",
             ),
         ] {
             // On the output there is, and in a table the new one already has.
             for table in ["", &*format!("[files.\"{key}.tga\"]\n")] {
                 let more =
-                    format!("[files.\"{from}.png\"]\nresize = \"half\"\n{recipe}{table}{fills}");
+                    format!("{recipe}[files.\"{from}.png\"]\nresize = \"half\"\n{table}{fills}");
                 each_way(&["ao.png"], &typed(st, &more), to, |m, way, _| {
                     assert_eq!(code(m, key, 0), Some(want), "{way} {key}: {}", text(m));
                     assert_eq!(text(m).matches("packing.fill").count(), 1, "{}", text(m));
@@ -1832,7 +1832,7 @@ fn a_switch_finds_the_recipe_of_a_source_with_a_bare_alias() {
     std::fs::create_dir_all(&pbr).unwrap();
     grey(&pbr.join("source.png"));
     let more = "[inputs.\"pbr/source.png\"]\nas = \"pbr/zinc_roughness\"\n[files.\"pbr/zinc.png\"]\nsubtype = \"skin_albedo\"\n\
-        [files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 40\n";
+        [files.\"pbr/zinc_rfaos\"]\npacking.recipe = \"rfaos\"\n[files.\"pbr/zinc_rfaos.png\"]\npacking.fill.ao = 40\n";
     followed_zinc(d.path());
     let mut m = zinc_of(d.path(), &[], more);
     landed(&m, RFAOS, "ao");
@@ -2432,7 +2432,7 @@ fn a_type_change_takes_a_roughness_fixed_under_either_name() {
         for list in ["rmaos.r", "rfaos.r"] {
             let more = typed(
                 json!(st).as_str().unwrap(),
-                &format!("[files.\"pbr/{ROUGH}\"]\nhelper.fills = [\"{list}\"]\n[files.\"{key}.png\"]\n{recipe}packing.fill.ao = 40\n"),
+                &format!("[files.\"pbr/{ROUGH}\"]\nhelper.fills = [\"{list}\"]\n[files.\"{key}\"]\n{recipe}[files.\"{key}.png\"]\npacking.fill.ao = 40\n"),
             );
             let other = if key == RMAOS { "rfaos" } else { "rmaos" };
             let taken = format!(
@@ -2710,7 +2710,7 @@ packing.fill.ao = 40
 }
 
 #[test]
-fn the_landed_fuzz_recipe_stays_with_the_earlier_edit() {
+fn the_landed_fuzz_recipe_follows_a_later_edit_in_its_own_step() {
     let d = tempfile::tempdir().unwrap();
     let mut m = unassigned_fuzz(d.path());
     let before = text(&m);
@@ -2718,10 +2718,15 @@ fn the_landed_fuzz_recipe_stays_with_the_earlier_edit() {
     m.set_pack_fill(IRON, RawMap::Ao, Some(71));
     idle(&mut m);
     assert_eq!(code(&m, IRON, 2), Some(71));
+    assert_eq!(m.undo_label(), Some("Packing recipe"));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(code(&m, IRON, 2), Some(71));
+    assert!(!m.recipe_written(RFAOS));
     m.undo();
     idle(&mut m);
     assert_ne!(code(&m, IRON, 2), Some(71));
-    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    assert!(!m.recipe_written(RFAOS));
     m.undo();
     idle(&mut m);
     assert_eq!(text(&m), before);
@@ -2732,14 +2737,14 @@ fn the_landed_fuzz_recipe_survives_undo_of_a_later_edit_before_the_plan() {
     let d = tempfile::tempdir().unwrap();
     let mut m = unassigned_fuzz(d.path());
     m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
-    m.set_pack_fill(IRON, RawMap::Ao, Some(71));
+    m.reset_all_settings(&[RMAOS.into()]);
+    assert!(!text(&m).contains(RMAOS));
     m.undo();
+    assert!(m.can_redo());
     idle(&mut m);
     assert_eq!(code(&m, RFAOS, 2), Some(40));
-    m.redo();
-    idle(&mut m);
-    assert_eq!(code(&m, IRON, 2), Some(71));
-    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    assert!(!m.can_redo());
+    assert_eq!(m.undo_label(), Some("Packing recipe"));
     m.undo();
     m.undo();
     idle(&mut m);
@@ -2757,7 +2762,8 @@ fn the_landed_fuzz_recipe_is_cancelled_by_undo() {
     assert_eq!(text(&m), before);
     m.redo();
     idle(&mut m);
-    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    assert!(!m.recipe_written(RFAOS));
+    assert!(text(&m).contains(RMAOS));
 }
 
 #[test]
@@ -2823,4 +2829,244 @@ fn a_followed_skin_recipe_is_owned_until_the_user_picks_it() {
         let output = if user { RFAOS } else { RMAOS };
         assert_eq!(code(&m, output, 2), Some(99), "{user}: {}", text(&m));
     }
+}
+
+#[test]
+fn a_late_recipe_moves_the_latest_fill_without_changing_its_undo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    let original = text(&m);
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    let typed = text(&m);
+    m.set_pack_fill(RMAOS, RawMap::Ao, Some(99));
+    let filled = text(&m);
+    idle(&mut m);
+    assert_eq!(code(&m, RFAOS, 2), Some(99));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), filled);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), typed);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), original);
+    for _ in 0..3 {
+        m.redo();
+        idle(&mut m);
+    }
+    assert_eq!(code(&m, RFAOS, 2), Some(99));
+}
+
+#[test]
+fn a_late_recipe_does_not_rewrite_a_long_history() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    for ao in 1..=99 {
+        m.set_pack_fill(IRON, RawMap::Ao, Some(ao));
+    }
+    let states = |m: &AppModel| {
+        m.history
+            .undo
+            .iter()
+            .map(|c| (c.before.clone(), c.after.clone()))
+            .collect::<Vec<_>>()
+    };
+    let before = states(&m);
+    assert!(before.len() >= 100);
+    idle(&mut m);
+    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    let changed = states(&m)
+        .iter()
+        .zip(&before)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(changed, 0);
+}
+
+#[test]
+fn a_project_reload_drops_the_waiting_recipe() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    let file = d.path().join("textures/sdc-project.toml");
+    let current = m.sets_doc.as_ref().unwrap().text();
+    std::fs::write(file, format!("{current}\n# external edit\n")).unwrap();
+    m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
+    idle(&mut m);
+    assert!(m.item(RFAOS).is_some(), "{}", text(&m));
+    assert_eq!(m.undo_label(), None);
+    assert!(!m.recipe_written(RFAOS));
+    assert!(text(&m).contains(RMAOS));
+}
+
+#[test]
+fn an_evicted_type_step_leaves_a_separate_recipe_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    for ao in 1..=200 {
+        m.set_pack_fill(IRON, RawMap::Ao, Some(ao));
+    }
+    idle(&mut m);
+    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    assert_eq!(m.undo_label(), Some("Packing recipe"));
+}
+
+#[test]
+fn a_later_type_or_recipe_pick_wins_while_the_plan_is_out() {
+    for pick_type in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = unassigned_fuzz(d.path());
+        m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+        if pick_type {
+            m.set_field(ZINC, "subtype", json!(Subtype::Diffuse));
+        } else {
+            assert_eq!(m.set_packing_recipe(RMAOS, PackRecipe::Rmaos), None);
+        }
+        let chosen = text(&m);
+        idle(&mut m);
+        assert_eq!(text(&m), chosen);
+        assert_eq!(code(&m, RMAOS, 2), Some(40));
+    }
+}
+
+#[test]
+fn a_saved_recipe_mark_survives_export_cleaning() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &["roughness.png"], &typed("pbr_albedo", ""));
+    retype(&mut m, Subtype::SkinAlbedo);
+    m.save().unwrap();
+    let saved = std::fs::read_to_string(d.path().join("textures/sdc-project.toml")).unwrap();
+    let mut doc = saved.parse::<toml_edit::DocumentMut>().unwrap();
+    let cleaned = sdc_gui::project_clean::clean(&mut doc);
+    assert!(cleaned.skipped.is_empty(), "{cleaned:?}");
+    assert_eq!(doc["project"]["auto_recipe"][RFAOS].as_str(), Some("rfaos"));
+}
+
+#[test]
+fn a_read_only_project_leaves_the_recipe_and_fills_alone() {
+    for ends in [&["roughness.png"][..], &["metallic.png", "fuzz.png"]] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("textures");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sdc-project.toml"), "[broken").unwrap();
+        let more = typed(
+            "diffuse",
+            "[files.\"pbr/zinc_rmaos\"]\npacking.fill.ao = 58\n",
+        );
+        let mut m = zinc_of(d.path(), ends, &more);
+        assert!(m.sets_doc.as_ref().unwrap().read_only());
+        m.accept = engine::policy::AcceptSuggestions::None;
+        if ends.len() > 1 {
+            m.clear_field("pbr/zinc_fuzz.png", "subtype");
+            idle(&mut m);
+        }
+        retype(&mut m, Subtype::SkinAlbedo);
+        let p = m.project.as_ref().unwrap();
+        assert_eq!(p.file_value(ZINC, "subtype"), Some(json!("skin_albedo")));
+        assert_eq!(p.file_value(RFAOS, "packing.recipe"), None, "{ends:?}");
+        assert_eq!(p.file_value(RMAOS, "packing.fill.ao"), Some(json!(58)));
+    }
+}
+
+#[test]
+fn remove_entry_drops_only_its_recipe_mark_in_the_same_step() {
+    let d = tempfile::tempdir().unwrap();
+    followed_zinc(d.path());
+    let mut m = project(
+        d.path(),
+        "[files.\"PBR/Zinc_rfaos\"]\npacking.recipe = \"rfaos\"\n",
+    );
+    let marked = |m: &AppModel| m.sets_doc.as_ref().unwrap().text().contains(RFAOS);
+    assert!(marked(&m));
+    m.remove_unmatched_keys(&["PBR/Zinc_rfaos".into()]);
+    assert!(!marked(&m));
+    m.undo();
+    idle(&mut m);
+    assert!(marked(&m));
+    m.redo();
+    idle(&mut m);
+    assert!(!marked(&m));
+}
+
+#[test]
+fn a_hand_edit_retires_the_recipe_mark_before_the_value_returns() {
+    let d = tempfile::tempdir().unwrap();
+    followed_zinc(d.path());
+    let mut m = zinc_of(
+        d.path(),
+        &["roughness.png"],
+        &typed(
+            "skin_albedo",
+            "[files.\"pbr/zinc_rfaos\"]\npacking.recipe = \"rmaos\"\n",
+        ),
+    );
+    assert!(!m.sets_doc.as_ref().unwrap().text().contains(RFAOS));
+    m.save().unwrap();
+    let file = d.path().join("textures/sdc.toml");
+    let saved = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, saved.replace("\"rmaos\"", "\"rfaos\"")).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    retype(&mut m, Subtype::PbrAlbedo);
+    assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
+}
+
+#[test]
+fn an_unwritable_recipe_mark_cannot_start_an_automatic_switch() {
+    for project in [
+        "project = 7\n",
+        "[project]\nauto_recipe = 5\n",
+        "[project.auto_recipe]\n\"pbr/zinc_rfaos\" = 7\n",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("textures");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("sdc-project.toml"), project).unwrap();
+        let mut m = zinc_of(d.path(), &["roughness.png"], &typed("diffuse", ""));
+        retype(&mut m, Subtype::SkinAlbedo);
+        assert!(!m.recipe_written(RFAOS), "{project} {}", text(&m));
+        assert!(m.sets_doc.as_ref().unwrap().text().contains(project.trim()));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_project_defers_an_automatic_recipe() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = zinc_of(d.path(), &["roughness.png"], &typed("diffuse", ""));
+    m.save().unwrap();
+    let file = d.path().join("textures/sdc-project.toml");
+    if !file.exists() {
+        std::fs::write(&file, "[project]\n").unwrap();
+    }
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .unwrap();
+    retype(&mut m, Subtype::SkinAlbedo);
+    assert!(!m.recipe_written(RFAOS), "{}", text(&m));
+    drop(lock);
+    retype(&mut m, Subtype::Diffuse);
+    retype(&mut m, Subtype::SkinAlbedo);
+    assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
+}
+
+#[test]
+fn an_extension_recipe_does_not_belong_to_a_stale_bare_mark() {
+    let d = tempfile::tempdir().unwrap();
+    followed_zinc(d.path());
+    let more = typed(
+        "skin_albedo",
+        "[files.\"pbr/zinc_rfaos.png\"]\npacking.recipe = \"rfaos\"\npacking.fill.ao = 79\n",
+    );
+    let mut m = zinc_of(d.path(), &["roughness.png"], &more);
+    assert_eq!(code(&m, RFAOS, 2), Some(79));
+    retype(&mut m, Subtype::PbrAlbedo);
+    assert_eq!(code(&m, RFAOS, 2), Some(79));
+    assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
 }

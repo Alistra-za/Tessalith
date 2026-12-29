@@ -241,6 +241,7 @@ fn list() -> Vec<ProjectKey> {
         ("auto_pbr", V::Texts),
         ("auto_data", V::Texts),
         ("auto_normal", V::TextMap),
+        ("auto_recipe", V::TextMap),
         ("auto_skin", V::SkinTypes),
         ("auto_type", V::TypeRecords),
     ];

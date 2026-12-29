@@ -5209,11 +5209,11 @@ impl Engine {
         // Not run on a partial, as above.
         if scope.is_none() {
             if let Some((all, _)) = &mut unrefused {
-                for (i, other) in pack::plan::key_clashes(all, writes) {
+                for (i, other) in pack::plan::key_clashes(req, all, writes) {
                     pack::plan::refuse_key(&mut all[i], &other, &mut Default::default());
                 }
             }
-            for (i, other) in pack::plan::key_clashes(&jobs, writes) {
+            for (i, other) in pack::plan::key_clashes(req, &jobs, writes) {
                 let r = pack::plan::refuse_key(&mut jobs[i], &other, &mut packed.reports);
                 packed.failed_recipes.extend(r);
             }

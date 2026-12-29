@@ -1704,7 +1704,7 @@ fn a_refused_key_is_one_problem_with_both_files() {
         ("src/stone_roughness.png", true),
     ] {
         let d = tempfile::tempdir().unwrap();
-        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/rock_rmaos\"]\nmips.filter = \"box\"\n";
+        let toml = "[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n";
         let files = [
             "src/rock.png",
             "src/rock_roughness.png",

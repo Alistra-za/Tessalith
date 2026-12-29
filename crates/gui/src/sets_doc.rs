@@ -346,6 +346,27 @@ fn doc_table(doc: &toml_edit::DocumentMut, key: &str) -> BTreeMap<String, String
         .unwrap_or_default()
 }
 
+/// The automatic writer uses the bare recipe stem. An extension-specific entry, a default
+/// or the other packed name can give the same value without belonging to the switch.
+pub(crate) fn recipe_still_set(files: &crate::project::ProjectDoc, stem: &str) -> bool {
+    let mut names = files.spellings(stem);
+    names.sort();
+    files
+        .last_value(names.iter(), "packing.recipe")
+        .as_ref()
+        .and_then(Json::as_str)
+        == Some("rfaos")
+}
+
+fn prune_recipes(marks: &mut BTreeMap<String, String>, files: &crate::project::ProjectDoc) -> bool {
+    if files.read_only() {
+        return false;
+    }
+    let count = marks.len();
+    marks.retain(|k, v| v != "rfaos" || recipe_still_set(files, k));
+    marks.len() != count
+}
+
 /// A hash table of the sidecar.
 fn side_table(o: &serde_json::Map<String, Json>) -> BTreeMap<String, String> {
     o.iter()
@@ -1064,8 +1085,8 @@ pub struct SetsDoc {
     lists: Option<HeldLists>,
 }
 
-/// `auto_normal`, `auto_skin`, `auto_pbr` and `auto_data` while a batch edits them (Note PB5): each edit is a lookup, and
-/// the document gets the result once. The readers of the four lists answer from here meanwhile.
+/// `auto_normal`, `auto_recipe`, `auto_skin`, `auto_pbr` and `auto_data` while a batch edits them (Note PB5): each edit is a lookup, and
+/// the document gets the result once. Readers use the held lists until the batch ends.
 pub(crate) struct HeldLists {
     normal: BTreeMap<String, String>,
     /// `auto_skin` and `auto_type` as stored, entries nothing reads included.
@@ -1080,7 +1101,7 @@ pub(crate) struct HeldLists {
     /// By table: one that no edit changed is not written, whatever is there (Note PV).
     skin_changed: [bool; 2],
     pbr_changed: bool,
-    /// `flush_lists` drops the normals whose `[files]` value is no longer the listed word.
+    /// `flush_lists` drops the normal and recipe marks whose `[files]` value is no longer the listed word.
     prune: bool,
 }
 
@@ -1379,11 +1400,11 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LIST_WRITES: std::cell::Cell<[usize; 5]> = const { std::cell::Cell::new([0; 5]) };
+    static LIST_WRITES: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
 }
 
 /// Tests (Note PB5): how many times this thread has read one of the whole lists of what Tessalith wrote (`auto_pbr`,
-/// `auto_skin`, `auto_normal`, `auto_data`).
+/// `auto_skin`, `auto_normal`, `auto_data`, `auto_recipe`).
 #[cfg(feature = "test-hooks")]
 pub fn list_reads() -> usize {
     LIST_READS.with(std::cell::Cell::get)
@@ -1395,9 +1416,9 @@ fn list_read() {
 }
 
 /// Tests (Note PB5): how many times this thread has written `auto_pbr`, `auto_skin`, `auto_type`, `auto_normal` and
-/// `auto_data` into a document, in this order.
+/// `auto_data`, then `auto_recipe` into a document, in this order.
 #[cfg(feature = "test-hooks")]
-pub fn list_writes() -> [usize; 5] {
+pub fn list_writes() -> [usize; 6] {
     LIST_WRITES.with(std::cell::Cell::get)
 }
 
@@ -1411,6 +1432,7 @@ fn list_write(_key: &str) {
             "auto_type",
             "auto_normal",
             "auto_data",
+            "auto_recipe",
         ];
         if let Some(i) = lists.iter().position(|l| *l == _key) {
             LIST_WRITES.with(|c| {
@@ -1989,6 +2011,7 @@ impl SetsDoc {
                     == Some(w.as_str())
             });
             l.normal_changed |= l.normal.len() != n;
+            l.recipes_changed |= prune_recipes(&mut l.recipes, files);
         }
         self.write_lists(l);
     }
@@ -2791,7 +2814,31 @@ impl SetsDoc {
         value == Some("rfaos")
     }
 
-    pub(crate) fn set_auto_recipe(&mut self, key: &str, on: bool) {
+    pub(crate) fn recipe_editable(&self, key: &str) -> bool {
+        let marks = self.f.doc.get("project").and_then(|p| p.get("auto_recipe"));
+        !self.read_only()
+            && self.project_is_table()
+            && marks.is_none_or(|t| t.is_table_like() && t.get(key).is_none_or(Item::is_str))
+    }
+
+    /// On a fresh read, forgetting a dead mark is automatic. An explicit removal belongs to the user's step.
+    pub(crate) fn prune_auto_recipes(&mut self, files: &crate::project::ProjectDoc, loaded: bool) {
+        if self.read_only() {
+            return;
+        }
+        let mut marks = doc_table(&self.f.doc, "auto_recipe");
+        if prune_recipes(&mut marks, files) {
+            let clean = loaded && !self.user_dirty();
+            self.set_project("auto_recipe", shas_value(&marks));
+            if clean {
+                self.f.baseline_text = self.text();
+                self.f.user_dirty = false;
+            }
+        }
+    }
+
+    /// Record or release ownership of a recipe under its folded lookup stem.
+    pub fn set_auto_recipe(&mut self, key: &str, on: bool) {
         if self.auto_recipe_has(key) == on {
             return;
         }

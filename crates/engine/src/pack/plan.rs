@@ -7,7 +7,7 @@ use super::{
     ChannelSource, PackJob, PackSource, RawInput, RecipeKind, Slot,
 };
 use crate::analyse::{analyse, Analysis};
-use crate::api::SkippedFile;
+use crate::api::{BatchRequest, SkippedFile};
 use crate::codes::{Code, Warning};
 use crate::config::{
     GraySource, PackPrefer, PackRecipe, PackingSpec, Profile, RawMap, Subtype, Target,
@@ -145,17 +145,32 @@ fn pack_key(job: &ResolvedJob) -> Option<String> {
     Some(crate::group::fold(&name_path(job).with_file_name(stem)))
 }
 
-/// Only an entry read by both packed outputs is ambiguous (TV1).
-fn held_keys(job: &ResolvedJob) -> impl Iterator<Item = &str> {
-    job.pack
-        .iter()
-        .flat_map(|_| &job.entries)
-        .map(String::as_str)
+/// The file name of a packed output without its extension, lower-cased: also the last part of its `[files]` key.
+fn key_name(job: &ResolvedJob) -> &str {
+    let file = job.game_path.rsplit('/').next().unwrap_or_default();
+    file.rsplit_once('.').map_or(file, |(stem, _)| stem)
 }
 
-pub(crate) fn pack_keys(jobs: &[ResolvedJob]) -> HashMap<String, String> {
+/// Whether packed outputs of `req` may not have one `[files]` key even where no entry sets them both. Only the GUI makes set
+/// edits, and it has one item per key: the second output would have none, and so no path of its own (a PBR set's file would
+/// lie outside `textures/pbr`).
+fn one_key_each(req: &BatchRequest) -> bool {
+    !req.set_edits.is_empty()
+}
+
+/// The keys only one packed output may hold, of `job`: those of the entries its settings were read from and, with `own`,
+/// the one of its name. None for any other job.
+fn held_keys(job: &ResolvedJob, own: bool) -> impl Iterator<Item = Cow<'_, str>> {
+    let own = own.then(|| pack_key(job)).flatten();
+    let read = job.pack.iter().flat_map(|_| &job.entries);
+    read.map(|k| Cow::Borrowed(k.as_str()))
+        .chain(own.map(Cow::Owned))
+}
+
+/// By key, the set of the packed output of `jobs` that holds it.
+pub(crate) fn pack_keys(req: &BatchRequest, jobs: &[ResolvedJob]) -> HashMap<String, String> {
     jobs.iter()
-        .flat_map(|j| held_keys(j).map(|k| (k.to_owned(), j.set_key.clone())))
+        .flat_map(|j| held_keys(j, one_key_each(req)).map(|k| (k.into_owned(), j.set_key.clone())))
         .collect()
 }
 
@@ -163,17 +178,27 @@ pub(crate) fn pack_keys(jobs: &[ResolvedJob]) -> HashMap<String, String> {
 /// key both hold ([`held_keys`]). The output that is named after its own first source keeps it, else the first in plan
 /// order.
 pub(crate) fn key_clashes(
+    req: &BatchRequest,
     jobs: &[ResolvedJob],
     writes: impl Fn(&ResolvedJob) -> bool,
 ) -> Vec<(usize, PathBuf)> {
     let packs = || (jobs.iter().enumerate()).filter(|(_, j)| j.pack.is_some() && writes(j));
-    let mut twice: HashMap<&str, bool> = HashMap::new();
-    for key in packs().flat_map(|(_, j)| held_keys(j)) {
+    // A name's key is only built where two outputs have the name: this runs over every packed output of a full plan.
+    let mut names: HashMap<&str, bool> = HashMap::new();
+    if one_key_each(req) {
+        for (_, j) in packs() {
+            let seen = names.entry(key_name(j));
+            seen.and_modify(|t| *t = true).or_default();
+        }
+    }
+    let keys = |j| held_keys(j, names.get(key_name(j)).is_some_and(|t| *t));
+    let mut twice: HashMap<Cow<str>, bool> = HashMap::new();
+    for key in packs().flat_map(|(_, j)| keys(j)) {
         twice.entry(key).and_modify(|t| *t = true).or_default();
     }
     twice.retain(|_, t| *t);
-    let mut order: Vec<(usize, Vec<&str>)> = packs()
-        .map(|(i, j)| (i, held_keys(j).filter(|k| twice.contains_key(k)).collect()))
+    let mut order: Vec<(usize, Vec<Cow<str>>)> = packs()
+        .map(|(i, j)| (i, keys(j).filter(|k| twice.contains_key(k)).collect()))
         .filter(|(_, keys): &(_, Vec<_>)| !keys.is_empty())
         .collect();
     let own_name = |j: &ResolvedJob| {
@@ -181,7 +206,7 @@ pub(crate) fn key_clashes(
         stem.is_some_and(|s| Some(crate::group::fold(&j.input.with_file_name(s))) == pack_key(j))
     };
     order.sort_by_cached_key(|(i, _)| !own_name(&jobs[*i]));
-    let mut held: HashMap<&str, usize> = HashMap::new();
+    let mut held: HashMap<Cow<str>, usize> = HashMap::new();
     let mut out = vec![];
     for (i, keys) in order {
         // Two outputs on one path are a duplicate already.

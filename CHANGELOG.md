@@ -3,8 +3,7 @@
 ## Unreleased
 
 - Fixed: Leaving Skin albedo or choosing Auto after Advanced Skin keeps an RFAOS recipe you picked yourself.
-- Fixed: When a Skin albedo edit makes a fuzz map change the packed output, the recipe and fills follow in the same Undo step.
-- Fixed: Two sets with the same packed settings name now keep both output paths and PGPatcher entries when they share no exact setting.
+- Fixed: When Skin albedo needs a fuzz map to switch recipes, the fills follow after planning. A later edit gives the switch its own Undo step.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

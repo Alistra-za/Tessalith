@@ -66,20 +66,28 @@ fn follow_to(
     was: bool,
     new: bool,
 ) -> Option<PackRecipe> {
-    let packed = m.item(item)?.settings_key();
+    if was == new {
+        return None;
+    }
+    let mark = m.recipe_mark(item)?;
+    let sets = m.sets_doc.as_ref()?;
+    if !sets.recipe_editable(&mark) {
+        return None;
+    }
     let (from, recipe) = match (was, new) {
         (false, true) => ("_rmaos", PackRecipe::Rfaos),
         // An inherited `rfaos` is read before anything written on `_rmaos`: there is nothing to switch.
         (true, false)
             if !inherited
-                && m.sets_doc.as_ref()?.auto_recipe_has(&m.recipe_mark(item)?)
+                && sets.auto_recipe_has(&mark)
+                && crate::sets_doc::recipe_still_set(m.project.as_ref()?, &mark)
                 && m.explicit_recipe(item) == PackRecipe::Rfaos =>
         {
             ("_rfaos", PackRecipe::Rmaos)
         }
         _ => return None,
     };
-    packed.ends_with(from).then_some(recipe)
+    item.ends_with(from).then_some(recipe)
 }
 
 /// The PBR counterpart of an inferred member sub-type; `None` leaves the member alone (`height` stays `height`, and

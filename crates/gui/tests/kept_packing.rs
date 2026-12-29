@@ -701,7 +701,7 @@ fn a_channel_edit_keeps_the_list_of_a_helper_with_two_entries() {
 fn a_channel_edit_names_the_unusable_list_of_a_refused_packs_map() {
     const LENT: &str = "maps/stone_roughness.png";
     let d = tempfile::tempdir().unwrap();
-    let toml = format!("[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"src/rock_rmaos\"]\nmips.filter = \"box\"\n[files.\"{LENT}\"]\nhelper.fills = [\"rmaos.r\", \"?\"] # mine\n");
+    let toml = format!("[inputs.\"src/other.png\"]\nas = \"b/rock.png\"\n[files.\"{LENT}\"]\nhelper.fills = [\"rmaos.r\", \"?\"] # mine\n");
     let files = [
         "src/rock.png",
         "src/rock_roughness.png",

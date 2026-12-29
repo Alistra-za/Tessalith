@@ -663,7 +663,7 @@ impl AppModel {
         let (Some(i), Some(doc)) = (self.item(item), &self.project) else {
             return FileTables::default();
         };
-        let name = match_name(i.settings_key(), i.job.as_ref());
+        let name = match_name(&i.key, i.job.as_ref());
         let all = tables_of(doc, &name);
         let own: Vec<String> = all.iter().filter(|k| self.alone(k)).cloned().collect();
         let loose = self.packed_job(item).is_none().then(|| Loose {
@@ -674,7 +674,7 @@ impl AppModel {
         let new = || match &loose {
             Some(l) => l.new_names().into_iter().next(),
             None => {
-                let names = [i.settings_key(), &*name].map(String::from);
+                let names = [&i.key, &*name].map(String::from);
                 names.into_iter().find(|k| self.alone(k))
             }
         };
@@ -763,7 +763,7 @@ impl AppModel {
                 _ => tables.table(doc, f),
             }
         });
-        table.unwrap_or_else(|| self.settings_key(item).to_string())
+        table.unwrap_or_else(|| item.to_string())
     }
 
     /// Why the row `field` of `item` takes no edit (`RowTables::why`), naming the entry in the way.

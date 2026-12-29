@@ -410,7 +410,7 @@ fn the_json_names_the_packed_files_of_sets_that_swap_a_map() {
 /// `B` packs a map of another set whose key a set `S` keeps, so its packed file is refused (Note PY7).
 pub(crate) fn refused_pack(dir: &std::path::Path) -> AppModel {
     const S: &str = "textures/s/cape";
-    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"textures/s/cape_rmaos\"]\nmips.filter = \"box\"\n";
+    let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
     std::fs::write(dir.join("sdc.toml"), toml).unwrap();
     cape_project(
         dir,
@@ -432,7 +432,7 @@ fn a_set_with_a_refused_pack_is_not_in_the_json() {
     const MAP: &str = "textures/s/stone_roughness.png";
     for shared in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"textures/s/cape_rmaos\"]\nmips.filter = \"box\"\n";
+        let toml = "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n";
         std::fs::write(dir.path().join("sdc.toml"), toml).unwrap();
         let key = if shared { "share" } else { "add" };
         let mut m = cape_project(
@@ -473,7 +473,7 @@ fn each_refused_pack_of_a_set_counts() {
     for key in ["add", "share"] {
         let dir = tempfile::tempdir().unwrap();
         let toml = format!(
-            "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"textures/s/cape_rmaos\"]\nmips.filter = \"box\"\n[files.\"{MAP}\"]\nhelper.fills = [\"rmaos.r\", \"p.r\"]\n[files.\"textures/s/cape_p\"]\nmips.filter = \"box\"\n"
+            "[inputs.\"textures/s/other.png\"]\nas = \"textures/b/cape.png\"\n[files.\"{MAP}\"]\nhelper.fills = [\"rmaos.r\", \"p.r\"]\n"
         );
         std::fs::write(dir.path().join("sdc.toml"), toml).unwrap();
         let mut m = cape_project(

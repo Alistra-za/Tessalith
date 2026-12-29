@@ -407,7 +407,7 @@ impl AppModel {
         let keys = self.items.iter().filter_map(|i| {
             let job = i.job.as_ref().filter(|j| j.pack.is_some())?;
             let first = *at.get(&key_of(&root, &job.input).to_lowercase())?;
-            let entry = PackedEntry::of(i.settings_key().to_owned())?;
+            let entry = PackedEntry::of(i.key.clone())?;
             // A shared or a joined helper has another name than the output: the set's own files tell.
             (was[first].as_deref() == Some(entry.base())).then_some((entry.lower, is[first]?))
         });
@@ -492,10 +492,7 @@ impl AppModel {
     /// refuse, or write over a recipe that can't be used, which only the user's own pick of it does (Note PV). Nothing for
     /// a choice it makes no switch for: one the maps cannot build keeps the recipe there is.
     pub(super) fn recipe_off(&self, packed_key: &str, choice: PackRecipe) -> Option<String> {
-        let (new, (base, current)) = (
-            kind_of(choice)?,
-            split_packed_key(self.settings_key(packed_key))?,
-        );
+        let (new, (base, current)) = (kind_of(choice)?, split_packed_key(packed_key)?);
         let p = self.project.as_ref()?;
         if self.target != Target::Cs
             || p.read_only()
@@ -515,10 +512,8 @@ impl AppModel {
     /// The recipe a packed output was explicitly given: the `_rfaos` key wins, then the `_rmaos` key, then the
     /// output's own resolved `packing.recipe` (a project or preset value). `Auto` when nobody chose.
     pub fn explicit_recipe(&self, packed_key: &str) -> PackRecipe {
-        let (Some(p), Some((base, _))) = (
-            self.project.as_ref(),
-            split_packed_key(self.settings_key(packed_key)),
-        ) else {
+        let (Some(p), Some((base, _))) = (self.project.as_ref(), split_packed_key(packed_key))
+        else {
             return PackRecipe::Auto;
         };
         let [on_rfaos, on_rmaos] = (self.recipe_pair(packed_key, base))
@@ -648,10 +643,8 @@ impl AppModel {
     /// This is what `clear_packing_recipe` can clear, so it decides whether Clear recipe is offered; a recipe from
     /// the project or a preset is out of its reach.
     pub fn recipe_written(&self, packed_key: &str) -> bool {
-        let (Some(p), Some((base, _))) = (
-            self.project.as_ref(),
-            split_packed_key(self.settings_key(packed_key)),
-        ) else {
+        let (Some(p), Some((base, _))) = (self.project.as_ref(), split_packed_key(packed_key))
+        else {
             return false;
         };
         if self.target != Target::Cs {
@@ -666,7 +659,7 @@ impl AppModel {
     /// `_rfaos`), as one undo step; the shader and the maps decide the recipe again. Fills stay where
     /// they are. Does nothing for a non-packed key, off the cs target or on a read-only `sdc.toml`.
     pub fn clear_packing_recipe(&mut self, packed_key: &str) {
-        let Some((base, _)) = split_packed_key(self.settings_key(packed_key)) else {
+        let Some((base, _)) = split_packed_key(packed_key) else {
             return;
         };
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
@@ -706,13 +699,14 @@ impl AppModel {
         choice: PackRecipe,
         follow: Option<&str>,
     ) -> Option<String> {
-        let (Some(new), Some((base, current))) = (
-            kind_of(choice),
-            split_packed_key(self.settings_key(packed_key)),
-        ) else {
+        let (Some(new), Some((base, current))) = (kind_of(choice), split_packed_key(packed_key))
+        else {
             return None;
         };
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
+            return None;
+        }
+        if follow.is_some() && !self.recipe_writable() {
             return None;
         }
         if let Some(why) = self.recipe_unbuildable(packed_key, new) {
@@ -739,6 +733,19 @@ impl AppModel {
         None
     }
 
+    // A bulk type pick needs one file check, even when it switches many recipes.
+    fn recipe_writable(&self) -> bool {
+        let check = || {
+            self.sets_doc
+                .as_ref()
+                .is_some_and(|s| s.write_off().is_none())
+        };
+        match &self.batch_once {
+            Some(batch) => *batch.recipe_writable.get_or_init(check),
+            None => check(),
+        }
+    }
+
     fn wait_for_recipe(&mut self, diffuse: &str, packed: &str) {
         if self.recipe_written(packed) {
             return;
@@ -746,7 +753,7 @@ impl AppModel {
         let Some(i) = self.item(packed) else { return };
         let Some(set) = &i.set_key else { return };
         let pending = PendingRecipe {
-            key: i.settings_key().to_owned(),
+            key: i.key.clone(),
             diffuse: diffuse.to_owned(),
             set: set.clone(),
             own: self.file_tables(packed).own,
@@ -766,9 +773,15 @@ impl AppModel {
         let landed = self.item(&item)?;
         let (base, current) = split_packed_key(&pending.key)?;
         let p = self.project.as_ref()?;
-        if landed.set_key.as_ref()? != &pending.set
+        if self.own_subtype(&pending.diffuse).as_ref()?.as_str()? != "skin_albedo"
+            || landed.set_key.as_ref()? != &pending.set
             || landed.job.as_ref()?.pack.as_ref()?.kind != RecipeKind::Rfaos
             || self.recipe_written(&item)
+            || !self
+                .sets_doc
+                .as_ref()?
+                .recipe_editable(&self.recipe_mark(&item)?)
+            || !self.recipe_writable()
             || p.read_only()
             || self.target != Target::Cs
             || self
@@ -781,7 +794,7 @@ impl AppModel {
         let switch = self
             .recipe_switch(p, &item, base, current, RecipeKind::Rfaos, Some(pending))
             .ok()?;
-        (switch.key == landed.settings_key()).then_some(switch)
+        (switch.key == landed.key).then_some(switch)
     }
 }
 

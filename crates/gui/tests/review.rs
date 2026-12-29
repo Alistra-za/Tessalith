@@ -1010,7 +1010,7 @@ fn review_notices_a_changed_helper_and_cube_face() {
     }
 }
 
-/// `rock` and `stone`, whose packed files share a settings key but have different outputs.
+/// `rock` and `stone`, whose packed files have one item key.
 fn two_packs_of_one_key(dir: &std::path::Path) -> AppModel {
     let toml = ["stone", "stone_roughness", "stone_ao"].map(|name| {
         let read = name.replace("stone", "rock");
@@ -1030,8 +1030,8 @@ fn two_packs_of_one_key(dir: &std::path::Path) -> AppModel {
         .filter(|p| p.sources.len() > 1);
     assert_eq!(
         (packed.count(), packs.count()),
-        (2, 2),
-        "fixture: one item per output"
+        (1, 2),
+        "fixture: one item for two packs"
     );
     m
 }
@@ -1047,9 +1047,11 @@ fn change_source(m: &AppModel, name: &str) {
     f.set_modified(was + Duration::from_secs(10)).unwrap();
 }
 
-/// Review checks the sources of both outputs even when they have the same settings name.
+/// Two packed files can have one item key, and the list then keeps one of the two jobs. Review also sees a change of a
+/// source that only the other one reads. Catches a check of the kept job's sources alone, which exports the new file
+/// under the old list.
 #[test]
-fn review_notices_a_changed_source_of_either_pack_with_one_settings_key() {
+fn review_notices_a_changed_source_of_a_pack_the_list_leaves_out() {
     for changed in ["rock_roughness", "rock_ao", "stone_roughness", "stone_ao"] {
         let d = tempfile::tempdir().unwrap();
         let mut m = two_packs_of_one_key(d.path());
@@ -1071,9 +1073,10 @@ fn review_notices_a_changed_source_of_either_pack_with_one_settings_key() {
     }
 }
 
-/// A fast plan for one set alone must not lose either output while waiting for the full plan.
+/// The same while only the fast plan of an edit of one of the two sets has landed. Catches a splice whose new item stands
+/// for its own set alone.
 #[test]
-fn a_fast_plan_keeps_the_sources_of_both_packs_with_one_settings_key() {
+fn a_fast_plan_keeps_the_sources_of_a_pack_the_list_leaves_out() {
     for edited in ["a/rock.png", "a/stone.png"] {
         for changed in ["rock_roughness", "rock_ao", "stone_roughness", "stone_ao"] {
             let what = format!("{edited} edited, {changed} changed");

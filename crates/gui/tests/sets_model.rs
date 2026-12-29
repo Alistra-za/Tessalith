@@ -2982,7 +2982,6 @@ fn removing_the_last_raw_map_of_a_lent_pack_names_the_sets_that_shared_it() {
     let d = tempfile::tempdir().unwrap();
     let mut m = lent_to_leaf_and_odd(d.path());
     let rmaos = key_of(&m, "rock01_rmaos");
-    let output = m.item(&rmaos).unwrap().job_key.clone();
     let odd_rmaos = |m: &sdc_gui::model::AppModel| {
         view(&set_views(m), "landscape/odd")
             .slots
@@ -2994,15 +2993,6 @@ fn removing_the_last_raw_map_of_a_lent_pack_names_the_sets_that_shared_it() {
         m.remove_member("landscape/rock01", &k).unwrap();
         idle(&mut m);
     }
-    // Removing a map can give another pack the same settings name. The share still
-    // refers to the original output, whose item key now distinguishes the two.
-    let rmaos = m
-        .items
-        .iter()
-        .find(|i| i.job_key == output)
-        .unwrap()
-        .key
-        .clone();
     assert_eq!(
         odd_rmaos(&m),
         Some(SlotFill::Borrowed {

@@ -42,7 +42,7 @@ pub struct Command {
     pub type_alpha: bool,
     /// Automatic listing removals unique to the before or after snapshot, respectively.
     pub normal_prunes: [BTreeMap<String, String>; 2],
-    /// Note NF4: the follow-ups this step queued for its settled plan, kept so a Redo queues them again.
+    /// Note NF4: the follow-ups this step queued for its settled plan, Redo can queue pins and Format resets again.
     pub follow: Vec<Follow>,
     /// Note NS12: what the round of an Encoding follows type step of its own judged; its Undo holds the fix
     /// off for exactly these. Empty for every other step.

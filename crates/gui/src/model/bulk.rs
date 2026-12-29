@@ -1395,8 +1395,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
         }
         if let Some(j) = job.filter(|j| j.profile.subtype.receives_variance()) {
             receives_variance = true;
-            let key = m.settings_key(k);
-            let own = |f| live.and_then(|p| table_value(p, job, key, f));
+            let own = |f| live.and_then(|p| table_value(p, job, k, f));
             let on = own(VARIANCE_BAKE).map_or_else(|| j.profile.bakes_variance(), |v| v == true);
             let limit = own(BAKE_LIMIT).and_then(|v| v.as_f64());
             all_off &= type_wait.is_none()
@@ -2073,11 +2072,10 @@ impl AppModel {
         let Some(p) = self.project.as_ref() else {
             return;
         };
-        let Some(item) = self.item(&from) else { return };
-        let source = item.job.as_ref();
+        let source = self.item(&from).and_then(|i| i.job.as_ref());
         let fields: Vec<(String, bool)> = copy_rows()
             .into_iter()
-            .filter(|(f, _)| copy_value(p, source, item.settings_key(), f).is_some())
+            .filter(|(f, _)| copy_value(p, source, &from, f).is_some())
             .map(|(f, _)| (f.to_string(), true))
             .collect();
         if to.is_empty() || fields.is_empty() {
@@ -2164,11 +2162,10 @@ impl AppModel {
         // each target's sub-type and the write is `set_format`; the tag is then not copied on its own.
         // A source with a tag but no format of its own copies the tag alone (F3a ledger R15, DECISIONS AF5).
         let from_job = source.job.as_ref();
-        let name = source.settings_key();
-        let of_source = |f: &str| row_value(p, from_job, name, f);
+        let of_source = |f: &str| row_value(p, from_job, from, f);
         let pair = fields.iter().any(|f| f == "format") && of_source("format").is_some();
         let green = fields.iter().any(|f| f == GREEN_FIELD).then(|| {
-            let v = copy_value(p, from_job, name, GREEN_FIELD)?;
+            let v = copy_value(p, from_job, from, GREEN_FIELD)?;
             serde_json::from_value::<engine::config::GreenConvention>(v).ok()
         });
         let green = green.flatten();
@@ -2176,7 +2173,7 @@ impl AppModel {
             .iter()
             .filter(|f| !(pair && *f == "color.tag") && *f != GREEN_FIELD)
             .filter_map(|f| {
-                let mut v = copy_value(p, from_job, name, f)?;
+                let mut v = copy_value(p, from_job, from, f)?;
                 if f == "format" {
                     let tag = of_source("color.tag")
                         .or_else(|| from_job.map(|j| serde_json::json!(j.profile.color.tag)))?;
@@ -2918,9 +2915,8 @@ impl AppModel {
         let name = active
             .and_then(|k| self.item(k))
             .map_or(String::new(), |i| i.name.clone());
-        let has_fields = active.and_then(|k| self.item(k)).is_some_and(|i| {
-            let job = i.job.as_ref();
-            let k = i.settings_key();
+        let has_fields = active.is_some_and(|k| {
+            let job = self.item(k).and_then(|i| i.job.as_ref());
             self.project.as_ref().is_some_and(|p| {
                 copy_rows()
                     .iter()
