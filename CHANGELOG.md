@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: After a plan fails, clearing a shared slot asks you to plan again if a changed file list or type leaves another set’s source uncertain.
 - Fixed: Adding a target to an automatically packed fuzz map keeps the green channel of `_rfaos`. Undo restores the automatic recipe and targets.
 - Fixed: Picking a channel source or switching Re-encode on or off now leaves a shared `[files]` entry intact when two files differ only by extension.
 - Fixed: Rename now warns when a preset suffix or a landscape detail map still reserves the name of an emptied set.

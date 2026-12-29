@@ -6520,6 +6520,84 @@ fn a_record_of_a_later_entry_of_a_doubled_id_is_not_used() {
     }
 }
 
+#[test]
+fn clear_waits_after_a_failed_retype_in_a_borrow_chain() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
+    m.set_field(&normal, "subtype", json!("height"));
+    fail_the_plan(&mut m);
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .effective_value(&normal, "subtype"),
+        Some(json!("height"))
+    );
+    assert_eq!(
+        m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear),
+        Err(PLAN_AGAIN.into())
+    );
+    assert_eq!(
+        borrow_of(&m, "landscape/rock01", 2).as_deref(),
+        Some("landscape/rock02")
+    );
+}
+
+#[test]
+fn clear_waits_after_undo_removed_a_copy_and_the_plan_failed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a.png", "b.png", "c.png", "c_n.png"],
+        "[files.\"c_n.png\"]\nsubtype = 'normal'\n",
+    );
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("a", 2, Some("b"));
+        s.set_borrow("b", 2, Some("c"));
+    });
+    idle(&mut m);
+    assert_eq!(
+        duplicate_normal(&mut m, "c_n.png", "b"),
+        own_fill("b_n.png")
+    );
+    m.hold_plan_results = true;
+    m.undo();
+    fail_the_plan(&mut m);
+    assert!(!d.path().join("textures/b_n.png").try_exists().unwrap());
+    assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("c"));
+    assert_eq!(
+        m.set_slot_command("b", 2, SlotCommand::Clear),
+        Err(PLAN_AGAIN.into())
+    );
+    assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("c"));
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_with_a_new_normal() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.remove_member("landscape/rock01", &normal).unwrap();
+    idle(&mut m);
+    let src = &m.item(&normal).unwrap().input;
+    std::fs::copy(src, src.with_file_name("rock01_n.png")).unwrap();
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
+    assert_eq!(
+        m.set_slot_command("landscape/rock01", 2, SlotCommand::FromSet),
+        Err(PLAN_AGAIN.into())
+    );
+    assert_eq!(
+        borrow_of(&m, "landscape/leaf", 2).as_deref(),
+        Some("landscape/rock01")
+    );
+}
+
 /// The plan of the last edit fails.
 fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
     use sdc_gui::worker::{PlanFailure, WorkerMsg};

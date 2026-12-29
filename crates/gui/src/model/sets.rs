@@ -4085,7 +4085,7 @@ impl AppModel {
         }
         // Note HG: a record fill is turned off; there is no borrow line to drop.
         let fill = v.filled.contains_key(&n);
-        let to = if fill { None } else { self.passed_on(&v, n) };
+        let to = if fill { None } else { self.passed_on(&v, n)? };
         let id = v.id;
         self.edit_docs(
             &format!("Clear slot {n} of {id}"),
@@ -4565,39 +4565,71 @@ impl AppModel {
     /// Note JN4 (B2-12): the set that set `v`'s share line for slot `n` names, when `v` has no file of its own in
     /// slot number `n`: the sets sharing that slot from `v` read the file through that line, so dropping it passes
     /// them on there. `None` when `v` owns a file in that slot number or has no such line.
-    fn passed_on(&self, v: &SetView, n: u8) -> Option<String> {
+    fn passed_on(&self, v: &SetView, n: u8) -> Result<Option<String>, String> {
         let owns = if self.plan_failed {
-            self.owns_by_documents(v, n)
+            let entries = self.sets_doc.as_ref().ok_or(PLAN_AGAIN)?.entries();
+            if !entries
+                .iter()
+                .any(|e| e.borrow.get(&n).is_some_and(|id| same_id(id, &v.id)))
+            {
+                return Ok(None);
+            }
+            self.owns_by_documents(v, n).ok_or(PLAN_AGAIN)?
         } else {
             self.own_slot_numbers(v).contains(&n)
         };
-        (!owns).then(|| self.borrow_line(&v.id, n)).flatten()
+        Ok((!owns).then(|| self.borrow_line(&v.id, n)).flatten())
     }
 
-    /// `own_slot_numbers` after a failed plan: `line_wait` lets a Clear through then, and the sets of the last plan can be
-    /// older than the documents. The files of that plan are grouped again, as the documents now name and place them.
-    // shortcut: a file whose type changed since that plan counts with its old slot; upgrade if a plan that fails after a
-    // type change turns up.
-    fn owns_by_documents(&self, v: &SetView, n: u8) -> bool {
-        let Ok(now) = self.regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[]) else {
-            return self.own_slot_numbers(v).contains(&n);
-        };
-        let set = now.sets.iter().find(|(id, _)| same_id(id, &v.id));
-        let grouped: HashSet<&str> = set
-            .into_iter()
-            .flat_map(|(_, s)| s.members.iter().map(|&i| now.files[i].as_str()))
+    /// TJ4: after a failed plan, regrouping can account for moves and aliases, but its file
+    /// list and resolved types are still the last plan's. A chain must wait if either changed.
+    fn owns_by_documents(&self, v: &SetView, n: u8) -> Option<bool> {
+        let req = self.request()?;
+        let found = self.session.as_ref()?.engine().find_inputs(&req).ok()?;
+        let files: HashSet<_> = self
+            .items
+            .iter()
+            .filter(|i| i.kind != ItemKind::Packed)
+            .map(|i| &i.input)
             .collect();
-        (self.items.iter())
-            .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
-            .any(|i| {
-                // A packed output is in no grouping (a kept DDS has no slot).
-                if i.kind == ItemKind::Packed {
-                    v.members.contains(&i.key)
-                } else {
-                    grouped.contains(i.key.as_str())
+        if !found.unreadable().is_empty()
+            || files.len() != found.files.len()
+            || found.files.iter().any(|f| !files.contains(&f.path))
+        {
+            return None;
+        }
+        let now = self
+            .regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[])
+            .ok()?;
+        let set = now.sets.iter().find(|(id, _)| same_id(id, &v.id));
+        let members = set.into_iter().flat_map(|(_, s)| &s.members);
+        // A failed reply retires the pending edit sequence, but only a successful
+        // full plan clears the changed file keys.
+        let dirty: HashSet<_> = self.dirty_keys.iter().map(|k| k.to_lowercase()).collect();
+        for &index in members {
+            let key = &now.files[index];
+            let item = self.item(key)?;
+            let slot = slot_of(item).and_then(SlotKind::slot_number);
+            if !dirty.is_empty() {
+                let (full, stem) = key_forms(key);
+                if dirty.contains(&full) || stem.is_some_and(|s| dirty.contains(&s)) {
+                    let value = self.project.as_ref()?.effective_value(key, "subtype")?;
+                    let ty = serde_json::from_value(value).ok()?;
+                    if slot_kind(ty).and_then(SlotKind::slot_number) != slot {
+                        return None;
+                    }
                 }
-            })
+            }
+            if slot == Some(n) {
+                return Some(true);
+            }
+        }
+        // Packed outputs have no entry in the input grouping.
+        Some(v.members.iter().filter_map(|k| self.item(k)).any(|i| {
+            i.kind == ItemKind::Packed && slot_of(i).and_then(SlotKind::slot_number) == Some(n)
+        }))
     }
+
     /// The set that set `id`'s own share line for slot `n` names.
     fn borrow_line(&self, id: &str, n: u8) -> Option<String> {
         entry_of(&self.sets_doc.as_ref()?.entries(), id)?
@@ -6713,7 +6745,7 @@ impl AppModel {
                 );
                 return Ok(());
             }
-            let to = self.passed_on(&v, slot);
+            let to = self.passed_on(&v, slot)?;
             let id = v.id;
             self.edit_docs(
                 &format!("Clear slot {slot} of {id}"),
