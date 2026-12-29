@@ -398,7 +398,6 @@ struct EncDone {
 /// What one encode run is for.
 #[derive(Clone, Copy)]
 struct Run {
-    plain_builtin: bool,
     kind: SlotKind,
     token: u64,
     mode: PreviewMode,
@@ -423,7 +422,8 @@ fn spawn_encode(
                     if holds_hair_flow(&source) {
                         dds = rebuild_blue(&dds)?;
                     }
-                    let rebuilt = (run.plain_builtin && lacks_blue(run.kind, &source))
+                    // A/B copies must also work on a shape picked while encodes are paused (TU1).
+                    let rebuilt = lacks_blue(run.kind, &source)
                         .then(|| rebuild_blue(&dds))
                         .transpose()?;
                     Ok(Encoded::new(dds, ms(t0), rdo_skipped, rebuilt))
@@ -498,7 +498,6 @@ impl Member {
 
 /// The selected set's encodes, one per filled slot.
 pub struct Encoder {
-    plain_builtin: bool,
     pub members: BTreeMap<SlotKind, Member>,
     mode: PreviewMode,
     /// An export is running (02 §2.3), or `sdc.toml` can't be used (Note PV): nothing starts.
@@ -735,7 +734,6 @@ impl Default for Encoder {
     fn default() -> Self {
         let (tx, rx) = channel();
         Encoder {
-            plain_builtin: false,
             members: BTreeMap::new(),
             mode: PreviewMode::default(),
             paused: false,
@@ -968,12 +966,7 @@ impl Encoder {
                 self.tx.clone(),
                 session.clone(),
                 mem.source.clone(),
-                Run {
-                    kind,
-                    token,
-                    mode,
-                    plain_builtin: self.plain_builtin,
-                },
+                Run { kind, token, mode },
                 cancel,
                 self.running.clone(),
             );
@@ -2173,7 +2166,6 @@ impl SetPreview {
         if d.set {
             self.forget_mato();
             self.enc.reset();
-            self.enc.plain_builtin = fp.entry.is_none() && fp.rebuilds_z;
             self.rows.clear();
             self.notices.clear();
             self.nif_notices.clear();
@@ -2540,26 +2532,12 @@ impl SetPreview {
                     }
                 }
                 let (material, row) = self.builtin_scene();
-                // A failed match or a pick change can leave a plain stand-in after the normal already encoded.
-                let fallback = self.builtin_fallback(&material);
-                self.enc.plain_builtin = fallback.is_some();
-                if let Some(m) = self.enc.members.get_mut(&SlotKind::Normal).filter(|m| {
-                    fallback.is_some()
-                        && lacks_blue(m.slot.kind, &m.source)
-                        && matches!(&m.state, EncState::Fresh(e) if e.rebuilt.is_none())
-                }) {
-                    m.clear_alt();
-                    m.state = EncState::Stale(m.state.shown().cloned());
-                    m.due = Some(Instant::now());
-                    self.want_scene = true;
-                    return;
-                }
                 let mut textures = memory;
                 self.add_vfs(&mut textures, &[&material]);
                 self.apply_xpmf_textures(&mut textures);
                 let same = self.on_screen == Some(Shown::Builtin(b));
                 self.on_screen = Some(Shown::Builtin(b));
-                self.rebuilt = fallback.map(str::to_owned);
+                self.rebuilt = self.builtin_fallback(&material).map(str::to_owned);
                 self.serve_rebuilt(&mut textures);
                 self.next += 1;
                 self.v3.set_content(
@@ -2602,7 +2580,6 @@ impl SetPreview {
                 let same = self.on_screen == Some(Shown::Nif(c.load_copy_id));
                 self.on_screen = Some(Shown::Nif(c.load_copy_id));
                 self.rebuilt = None;
-                self.enc.plain_builtin = false;
                 self.next += 1;
                 self.v3.set_content(
                     Some(Content::Parsed {

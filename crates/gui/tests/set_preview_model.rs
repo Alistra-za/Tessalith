@@ -2793,6 +2793,76 @@ fn select(m: &mut AppModel, id: &str) {
     m.select_target(sdc_gui::model::SetTarget::Id(id.into()));
 }
 
+/// A failed PGPatcher run leaves the built-in plain. Match the normal itself so the patched
+/// and unpatched materials both name the same texture.
+fn wall_by_normal(dir: &Path, format: engine::config::Format) -> AppModel {
+    let mut m = tilted_pair(dir, format);
+    m.set_json_values(
+        "arch/wall",
+        vec![
+            ("match1".into(), Some(json!(""))),
+            ("match2".into(), Some(json!(r"pbr\arch\wall_n"))),
+        ],
+    );
+    idle_for(&mut m);
+    select(&mut m, "arch/wall");
+    m
+}
+
+#[test]
+fn a_plain_stand_in_reuses_source_encoded_on_a_patched_shape() {
+    let d = tempfile::tempdir().unwrap();
+    let m = wall_by_normal(d.path(), engine::config::Format::Bc5);
+    let mut s = SetPreview::from_settings(None);
+    s.set_crashes(vec!["bad JSON".into()]);
+    let cmds = s.v3.attach_test_thread();
+    let mut t = Live { _d: d, m, s, cmds };
+    poll_once(&mut t.s, &t.m);
+    let path = t.s.enc.members[&SlotKind::Normal].slot.paths[0].clone();
+    let mut drawn = Drawn::default();
+    settled(&mut t, &path, &mut drawn);
+    assert!(!t.s.rows[0].material.is_pbr());
+    assert!(near(&served_normal(&t.s).1, WALL));
+
+    t.s.set_crashes(vec![]);
+    settled(&mut t, &path, &mut drawn);
+    assert!(t.s.rows[0].material.is_pbr());
+    t.s.set_mode(PreviewMode::Source);
+    settled(&mut t, &path, &mut drawn);
+    let source = |d: &Drawn| texels(d.held[Variant::Source as usize].as_ref().unwrap());
+    assert_eq!(source(&drawn)[0][2], 0);
+    t.s.set_mode(PreviewMode::Encoded);
+    settled(&mut t, &path, &mut drawn);
+
+    t.s.set_crashes(vec!["bad JSON".into()]);
+    settled(&mut t, &path, &mut drawn);
+    assert!(!t.s.rows[0].material.is_pbr());
+    t.s.set_mode(PreviewMode::Source);
+    assert!(t.s.enc.settled());
+    settled(&mut t, &path, &mut drawn);
+    assert_eq!(drawn.active, Variant::Source);
+    let px = source(&drawn);
+    assert!(near(&px, WALL), "Source on the plain shape: {:?}", px[0]);
+}
+
+#[test]
+fn a_plain_stand_in_can_replace_a_patched_shape_during_export() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = wall_by_normal(d.path(), engine::config::Format::Rg8);
+    let mut s = SetPreview::from_settings(None);
+    run(&mut s, &m);
+    assert!(s.rows[0].material.is_pbr());
+    let old = builtin_key(&s);
+    m.export.running = Some(Default::default());
+    s.set_crashes(vec!["bad JSON".into()]);
+    poll_once(&mut s, &m);
+    assert!(s.enc.paused);
+    assert_ne!(builtin_key(&s), old, "still showing the patched shape");
+    assert!(!s.rows[0].material.is_pbr());
+    assert!(s.enc.settled());
+    assert!(near(&served_normal(&s).1, WALL));
+}
+
 #[test]
 fn only_plain_stand_ins_for_two_channel_sets_need_blue_supplied() {
     use engine::config::Format;
@@ -2855,7 +2925,7 @@ fn only_plain_stand_ins_for_two_channel_sets_need_blue_supplied() {
                     assert_eq!(material.shader_type, 0);
                 }
                 let e = s.enc.members[&SlotKind::Normal].state.shown().unwrap();
-                assert_eq!(e.rebuilt.is_some(), !material.is_pbr(), "{case}, {mode:?}");
+                assert!(e.rebuilt.is_some(), "{case}, {mode:?}");
                 let (_, px) = served_normal(&s);
                 if !near(&px, want) {
                     wrong.push((format, case, mode, px[0]));
@@ -3010,7 +3080,7 @@ fn a_regular_set_reads_the_stored_blue_of_a_borrowed_pbr_normal() {
         "arch/leaf_n.png",
         "premise"
     );
-    assert!(e.rebuilt.is_none());
+    assert!(e.rebuilt.is_some());
     let (id, px) = served_normal(&s);
     assert_eq!((id, px[0][2]), (e.id, 0));
 }
@@ -3036,7 +3106,7 @@ fn a_set_with_no_pick_reads_the_stored_blue() {
     assert!(!s.fp.as_ref().unwrap().rebuilds_z);
     let member = &s.enc.members[&SlotKind::Normal];
     let e = member.state.shown().unwrap();
-    assert!(e.rebuilt.is_none());
+    assert!(e.rebuilt.is_some());
     let Some(Content::Builtin { textures, .. }) = s.v3.content() else {
         panic!("{:?}", s.v3.content())
     };

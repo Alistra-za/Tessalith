@@ -3094,9 +3094,12 @@ fn unslotted(
                     }
                     // A locked box the texture's own entry ticked (no source alpha) cannot be unticked: reset it.
                     if f.edited
-                        && super::settings_panel::name_reset(ui.small_button("↺"), f.label)
-                            .on_hover_text("Use the inherited value")
-                            .clicked()
+                        && cell_reset(
+                            ui,
+                            None,
+                            || format!("Reset {name} {}", f.label),
+                            "Use the inherited value",
+                        )
                     {
                         acts.push(Act::ParallaxReset(item.key.clone()));
                     }
