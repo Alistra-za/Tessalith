@@ -93,24 +93,17 @@ pub fn collapse_arrow(ui: &mut egui::Ui, model: &mut AppModel, column: crate::ui
 
 /// A strip that can be clicked (a collapsed column, opened with it).
 pub fn strip_button(ui: &mut egui::Ui, name: &str) -> egui::Response {
-    strip_sensing(ui, name, egui::Sense::click())
-}
-
-fn strip_sensing(ui: &mut egui::Ui, name: &str, sense: egui::Sense) -> egui::Response {
-    let widget = if sense.senses_click() {
-        egui::Role::Button
-    } else {
-        egui::Role::Label
-    };
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(STRIP_WIDTH, ui.available_height()), sense);
-    response.widget_info(|| egui::WidgetInfo::labeled(widget, ui.is_enabled(), name));
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(STRIP_WIDTH, ui.available_height()),
+        egui::Sense::click(),
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     // T7: an instant press look, under the text.
     if response.is_pointer_button_down_on() {
         ui.painter()
             .rect_filled(rect, 0.0, ui.visuals().widgets.active.weak_bg_fill);
     }
-    let color = if response.hovered() && sense.senses_click() {
+    let color = if response.hovered() {
         ui.visuals().strong_text_color()
     } else {
         ui.visuals().text_color()
@@ -118,23 +111,18 @@ fn strip_sensing(ui: &mut egui::Ui, name: &str, sense: egui::Sense) -> egui::Res
     let galley =
         ui.painter()
             .layout_no_wrap(name.to_string(), egui::FontId::proportional(14.0), color);
-    // A clickable strip shows the arrow that opens it, above the name.
-    let top = if sense.senses_click() {
-        ui.painter().text(
-            egui::pos2(rect.center().x, rect.top() + 4.0),
-            egui::Align2::CENTER_TOP,
-            "▶",
-            egui::FontId::proportional(12.0),
-            color,
-        );
-        20.0
-    } else {
-        0.0
-    };
+    ui.painter().text(
+        egui::pos2(rect.center().x, rect.top() + 4.0),
+        egui::Align2::CENTER_TOP,
+        "▶",
+        egui::FontId::proportional(12.0),
+        color,
+    );
+    let arrow_height = 20.0;
     // Rotated a quarter turn counter-clockwise: the text runs upward, its top edge on the left.
     let pos = egui::pos2(
         rect.center().x - galley.size().y / 2.0,
-        rect.top() + 12.0 + top + galley.size().x,
+        rect.top() + 12.0 + arrow_height + galley.size().x,
     );
     ui.painter().add(
         egui::epaint::TextShape::new(pos, galley, color).with_angle(-std::f32::consts::FRAC_PI_2),
