@@ -238,12 +238,15 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
             shown = (0..entries.len()).collect();
         }
     }
+    ui.spacing_mut().scroll = crate::look::thin_scroll();
     json_text(ui, &built.text);
     ui.separator();
     egui::ScrollArea::vertical()
         .id_salt("json-editor-scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            // Keep fields out of the floating bar's hover strip, even when a pill wraps.
+            ui.set_max_width((ui.available_width() - ui.spacing().scroll.bar_width).max(0.0));
             ui.add_enabled_ui(read_only.is_none(), |ui| {
                 if entries.is_empty() {
                     ui.weak("No PBR set has an entry yet.");
@@ -372,7 +375,7 @@ fn pill<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
             ui.visuals().widgets.noninteractive.bg_stroke.color,
         ))
         .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| ui.horizontal(add).inner);
+        .show(ui, |ui| ui.horizontal_wrapped(add).inner);
     ui.data_mut(|d| d.insert_temp(width_id, r.response.rect.width()));
     r.inner
 }
@@ -531,7 +534,12 @@ fn match_pill(
         }
         let id = draft_id(ui, ("json-match", owner.salt(), mode.key()));
         let section = matches!(owner, Owner::Section(_)) && mode != Mode::Contains;
-        let typed = text_box(ui, id, "Match path", path, 260.0);
+        // The framed text edit starts at the cursor even if it would extend past the pill.
+        let width = 260.0_f32.min(ui.max_rect().width());
+        if ui.cursor().left() + width > ui.max_rect().right() {
+            ui.end_row();
+        }
+        let typed = text_box(ui, id, "Match path", path, width);
         if let Some(t) = typed.as_ref().filter(|t| section && names_drive(t)) {
             ui.data_mut(|d| d.insert_temp(id, t.clone()));
         }
