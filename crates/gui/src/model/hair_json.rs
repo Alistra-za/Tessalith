@@ -324,6 +324,9 @@ pub struct PendingHair {
 fn as_on_disk(mut r: HairRow) -> HairRow {
     // By the DDS too: the JSON may be deleted.
     let same = |a: &Path, b: &Path| one_regular_file(a, b).unwrap_or(false);
+    // A DDS hard link in a fold-twin folder has its own JSON and may be outside this run.
+    r.aliases
+        .sort_by_key(|(_, o)| o.parent() != r.json.parent());
     let alias = std::mem::take(&mut r.aliases)
         .into_iter()
         .find(|(_, o)| same(&r.normal, o) || same(&r.json, &o.with_extension("json")));

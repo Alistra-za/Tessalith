@@ -2070,3 +2070,50 @@ fn a_partial_export_starts_no_flag_for_a_removed_normal() {
         assert_eq!(json_at(&m, n), None, "cancel {cancel}: {}", notes(&m));
     }
 }
+
+/// Only the DDS files are hard links. The old JSON belongs to the set in its own folder regardless of writer order.
+#[cfg(windows)]
+#[test]
+fn a_linked_normal_uses_the_writer_in_the_recorded_folder() {
+    let folders = ["hair/\u{3c3}", "hair/\u{3c2}"];
+    for (mine, other) in [(0, 1), (1, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let Some(mut m) = sigma_sets(d.path()) else {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        };
+        let root = d.path().join("textures");
+        for f in folders {
+            std::fs::remove_file(root.join(f).join("x_flow.png")).unwrap();
+        }
+        let folder = root.join(folders[mine]);
+        std::fs::rename(folder.join("x_n.png"), folder.join("X_n.png")).unwrap();
+        m.replan();
+        export(&mut m);
+        let n = out(&m, SIGMA_N[mine]);
+        let twin = out(&m, SIGMA_N[other]);
+        assert_eq!(std::fs::read(&n).unwrap(), std::fs::read(&twin).unwrap());
+        std::fs::remove_file(&twin).unwrap();
+        std::fs::hard_link(&n, &twin).unwrap();
+
+        // The record from before the case change still says packed.
+        let json = n.with_extension("json");
+        std::fs::write(&json, PACKED).unwrap();
+        let key = json.to_string_lossy().replace('\\', "/");
+        let sha = engine::publish::sha256_hex(PACKED.as_bytes());
+        m.sets_doc
+            .as_mut()
+            .unwrap()
+            .record_table(HashTable::Hair, &[(key.clone(), sha)].into(), &[key].into())
+            .unwrap();
+        m.invalidate_views();
+        scope_to(&mut m, &format!("{}/x", &folders[mine]["hair/".len()..]));
+        let listed = lines(&m);
+        m.export_from_review();
+        idle_long(&mut m);
+        check(&m, SIGMA_N[mine], false, Some(CLEARED));
+        check(&m, SIGMA_N[other], false, None);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].path, json.with_file_name("X_n.json"));
+    }
+}

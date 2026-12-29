@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: After a case change, exporting one hair set clears its old packed flag even when another folder has a hard link to its normal.
 - Fixed: Review and export spend less time checking packed hair normals in a large export folder.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
