@@ -248,7 +248,7 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 75e44f58 | crates/vfs/src/archive/extract.rs | A replaced file is recognised by size and time, not a hash, so a changed edit can be replaced. | not stated | a user reports a replaced edit |
 | 009170f3 | crates/vfs/src/archive/extract.rs | A program rewriting the file between the last look and the rename loses its write. | The same window exists in every write_atomic export. | a user reports a lost edit |
 | 25685add | crates/vfs/src/fmt.rs | Off Windows the date uses UTC, not local time. | The GUI ships for Windows only. | the GUI ships on another platform |
-| ad2102e6 | crates/vfs/src/pack.rs | Split archive numbering can exceed the 255-character filename limit. A 240-character base already exceeds it at the first numbered textures archive. | not stated | Someone encounters the split-name length limit. |
+| e2f166bd | crates/vfs/src/pack.rs | A split pack of a name of 238 to 240 characters can still exceed the 255-character filename limit. | It takes a mod name of 238 characters or more. | A user reports a failed pack of such a name. |
 | ab93b0cb | crates/vfs/src/pack.rs | A first run into a new destination walks its input twice. | The extra walk happens only once, on a first run. | the walk shows in Create timings |
 | ecebf2ed | crates/vfs/src/pack.rs | Pack can leave unrecorded names out of its report, with no warning for them. | not stated | Pack must tell users about unrecorded archives it left live |
 | 3c0c4b39 | crates/vfs/src/pack.rs | Consent to replace a file uses size and time, so an edit that keeps both can be replaced. | not stated | users must tell edits apart by content |
