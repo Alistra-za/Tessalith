@@ -459,6 +459,8 @@ pub enum Hot {
     WarningVisits,
     /// Set views visited for the texture menu's selection count.
     SetTotalVisits,
+    /// Builds of the Outputs list for Rename.
+    OutputKeyBuilds,
     /// Not a counter: how many there are. Keep it last.
     Count,
 }

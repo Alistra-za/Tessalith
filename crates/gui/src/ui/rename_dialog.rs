@@ -8,7 +8,7 @@ use eframe::egui;
 
 pub fn draw(ctx: &egui::Context, model: &mut AppModel, mut d: RenameDialog) {
     // Drawing only: the cache keeps the plan across frames while nothing it reads changes; Apply plans for itself.
-    let plan = model.rename_plan_cached(&d);
+    let (plan, outputs) = model.rename_plan_cached(&d);
     let mut mode = d.mode;
     let n = d.keys.len();
     let title = match d.mode {
@@ -29,7 +29,7 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, mut d: RenameDialog) {
                     .on_hover_text("Read the files under new names (sdc.toml [inputs]); the files on disk are not touched.");
             }
             // Note HJ1: absent, not greyed, when no selected set is a PGPatcher PBR set.
-            if d.mode == RenameMode::Outputs || !model.rename_keys(RenameMode::Outputs).is_empty() {
+            if outputs {
                 ui.selectable_value(&mut mode, RenameMode::Outputs, "Outputs")
                     .on_hover_text("Give each set's outputs a new base name or folder (its PGPatcher rename); every output keeps its suffix.");
             }

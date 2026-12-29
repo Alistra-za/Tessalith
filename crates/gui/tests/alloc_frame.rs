@@ -968,6 +968,31 @@ fn a_skin_slot_menu_allocates_only_for_candidates() {
 }
 
 #[test]
+fn a_still_input_rename_checks_output_availability_once() {
+    use sdc_gui::model::{hot_calls, rename::RenameMode, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), 8, "");
+    m.select_item("landscape/p0000.png");
+    m.open_rename(RenameMode::Inputs);
+    let before = hot_calls(Hot::OutputKeyBuilds);
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1500.0, 900.0))
+        .build_ui_state(|ui, m| sdc_gui::ui::dialogs::draw(ui.ctx(), m), m);
+    h.run_steps(2);
+    h.get_by_label("Outputs");
+    let builds = hot_calls(Hot::OutputKeyBuilds) - before;
+    eprintln!("Rename Outputs builds: {builds}");
+    assert_eq!(builds, 1);
+    h.state_mut().clear_selection();
+    h.run_steps(2);
+    assert!(h.query_by_label("Outputs").is_none());
+}
+
+#[test]
 fn an_open_texture_menu_visits_each_set_once() {
     use sdc_gui::model::{bulk::MenuAction, hot_calls, sets::views, Hot};
     let tmp = tempfile::tempdir().unwrap();
