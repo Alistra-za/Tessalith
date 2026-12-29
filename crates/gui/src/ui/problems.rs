@@ -1378,16 +1378,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     // Every click-through lands in the Textures view.
     match act {
         Some(Act::Texture(k, field)) => super::navigate(ui.ctx(), model, move |ctx, model| {
-            // Note FB12: a helper in a collapsed Helpers group opens it, as the palette does. Local to this click:
-            // `select_item` also runs for restores, which must not reopen a group the user collapsed.
-            if model
-                .item(&k)
-                .is_some_and(|i| i.kind == crate::model::items::ItemKind::Helper)
-            {
-                model.filter.hide_helpers = false;
-                model.nav.reveal_item = Some(k.clone());
-            }
-            model.select_item(&k);
+            model.select_linked_item(&k);
             super::header::set_meshes_view(ctx, false);
             // Once, on the click: the request and the group's forced open come after `select_item`, which clears any
             // older request.

@@ -610,7 +610,7 @@ pub const STATICS_ROWS: usize = 20_000;
 pub struct SetFacts {
     /// EDIDs of the winning TXSTs whose slot matches the set (`txsts_matching`): suggestions.
     pub txst_edids: Vec<String>,
-    /// An empty list proves nothing if the winners were unloaded in this snapshot.
+    /// An empty list proves nothing if the plugins were unread after the lookup.
     pub plugins_unread: bool,
     /// Non-LOD winning NIFs whose shapes the set's PGPatcher entry matches (ruling R6).
     pub statics: Vec<String>,
@@ -650,8 +650,12 @@ pub(crate) type Stamp = Option<(Option<SystemTime>, u64, u64)>;
 /// A scan checkpoints when it completes, so one made in another window shows in the file. `scans` is there for what that
 /// can't write: a reader in the middle of a read keeps later commits in the `-wal`.
 pub(crate) fn stamp(db: Option<&Path>, scans: u64) -> Stamp {
-    let md = std::fs::metadata(db?).ok().filter(|m| m.is_file())?;
-    Some((md.modified().ok(), md.len(), scans))
+    match std::fs::metadata(db?) {
+        Ok(md) if md.is_file() => Some((md.modified().ok(), md.len(), scans)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // A failed stat is not proof of deletion. Keep the warning until the file is readable.
+        _ => Some((None, 0, scans)),
+    }
 }
 
 /// The scan reads of the CS PBR section, the statics rule and the badges, for the session. shortcut: read on the UI
@@ -668,6 +672,9 @@ pub struct CsPbrScan {
     whole_game: RefCell<Option<bool>>,
     /// Cache even a failed probe until the stamp moves, Refresh or a landed evidence read.
     plugins_unread: Cell<Option<Result<bool, ()>>>,
+    /// The two workers land independently. Neither can vouch for the other's read.
+    pub(super) votes_failed: bool,
+    pub(super) paths_failed: bool,
     /// Last successful probe or the stamp this window already started reading (Note TW1).
     observed: Option<(Stamp, bool)>,
     /// The database stamp the cached reads came from.
@@ -757,11 +764,7 @@ pub fn non_lod_nifs(rows: &[MatchRow]) -> Vec<String> {
 }
 
 fn read_facts(s: &Store, key: &TexKey) -> Result<SetFacts, String> {
-    // A plugin unload can commit in the WAL without moving the frame stamp (Note TW1).
-    let snapshot = s
-        .conn()
-        .unchecked_transaction()
-        .map_err(|e| e.to_string())?;
+    // Check plugin state last so an unload between the two reads counts as unread (TW2).
     let mut txst_edids: Vec<String> = s
         .txsts_matching(key, LIMIT)
         .map_err(|e| e.to_string())?
@@ -769,7 +772,6 @@ fn read_facts(s: &Store, key: &TexKey) -> Result<SetFacts, String> {
         .filter_map(|t| t.edid)
         .collect();
     let plugins_unread = s.plugins_unread().map_err(|e| e.to_string())?;
-    drop(snapshot);
     txst_edids.sort();
     txst_edids.dedup();
     let statics = statics_of(STATICS_ROWS, |n| {
@@ -828,7 +830,7 @@ impl CsPbrScan {
     /// Forget the cached reads when `now` (the frame's database stamp) is not the one they came from.
     fn sync(&self, now: Stamp) {
         if *self.stamp.borrow() != now {
-            self.refresh();
+            self.clear_cache();
             *self.stamp.borrow_mut() = now;
         }
     }
@@ -876,7 +878,14 @@ impl CsPbrScan {
         r
     }
 
-    pub fn refresh(&self) {
+    pub fn refresh(&mut self) {
+        self.clear_cache();
+        if self.votes_failed || self.paths_failed {
+            self.observed = Some((*self.stamp.borrow(), true));
+        }
+    }
+
+    fn clear_cache(&self) {
         self.facts.borrow_mut().clear();
         *self.records.borrow_mut() = None;
         self.supply.borrow_mut().clear();
@@ -889,8 +898,9 @@ impl CsPbrScan {
         self.plugins_unread.set(None);
     }
 
-    pub(super) fn read_again(&mut self, now: Stamp) {
-        self.observed = Some((now, false));
+    pub(super) fn scan_ended(&mut self, now: Stamp, completed: bool) {
+        // Busy can arrive after the other window's final checkpoint. Let that same stamp settle us.
+        self.observed = Some((now, !completed));
         self.forget_unread();
     }
 
@@ -952,6 +962,12 @@ impl AppModel {
             return;
         }
         let now = self.scan_stamp;
+        if now.is_none() {
+            self.cs_pbr.sync(None);
+            self.cs_pbr.observed = Some((None, false));
+            self.scan_store_unsettled = false;
+            return;
+        }
         let Ok(unread) = self.cs_pbr.plugins_unread(self.scan_db.as_deref(), now) else {
             self.cs_pbr.observed.get_or_insert((None, false));
             return;
@@ -967,13 +983,13 @@ impl AppModel {
     /// No database yet has no incomplete scan to warn about. A failed look proves no record absent.
     pub(crate) fn records_unknown(&self) -> bool {
         self.scan_store_unsettled
-            || self
-                .cs_pbr
-                .plugins_unread(self.scan_db.as_deref(), self.scan_stamp)
-                .unwrap_or(
-                    self.scan_stamp.is_some()
-                        || self.cs_pbr.observed.is_some_and(|(s, _)| s.is_some()),
-                )
+            || (self.scan_stamp.is_some()
+                && (self.cs_pbr.votes_failed
+                    || self.cs_pbr.paths_failed
+                    || self
+                        .cs_pbr
+                        .plugins_unread(self.scan_db.as_deref(), self.scan_stamp)
+                        .unwrap_or(true)))
     }
 
     pub fn scan_records(&self) -> Result<Arc<ScanRecords>, String> {

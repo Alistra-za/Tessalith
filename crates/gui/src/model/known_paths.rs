@@ -192,7 +192,11 @@ impl AppModel {
     pub fn refresh_known_paths(&mut self) {
         self.known_gen += 1;
         self.known_pending = false;
-        let Some(db) = self.scan_db.clone().filter(|d| d.is_file()) else {
+        let Some(db) = self
+            .scan_db
+            .clone()
+            .filter(|d| !matches!(d.try_exists(), Ok(false)))
+        else {
             return;
         };
         self.known_pending = true;
@@ -218,6 +222,7 @@ impl AppModel {
             return;
         }
         self.known_pending = false;
+        self.cs_pbr.paths_failed = result.is_err();
         match result {
             Ok(k) => {
                 self.scan_db_error = None;

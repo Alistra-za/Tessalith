@@ -456,7 +456,7 @@ fn the_slot_format_and_the_fill_sources_wait_for_the_plan() {
 }
 
 #[test]
-fn a_failed_plan_leaves_slot_picks_unknown_and_direct_resets_live() {
+fn a_failed_plan_keeps_slot_picks_and_direct_resets_live() {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock(d.path());
     m.set_alpha(ROCK, engine::config::AlphaPolicy::Blend);
@@ -493,9 +493,7 @@ fn a_failed_plan_leaves_slot_picks_unknown_and_direct_resets_live() {
     crate::sets_model::fail_the_plan(m);
     assert!(!m.plan_wait() && m.toml_read_only_reason().is_none());
     h.run_steps(4);
-    assert_eq!(controls(&h), [true; 6]);
-    let at = |h: &Harness<'_, AppModel>| widget(h, Role::SpinButton, "metallic fill").rect();
-    assert!(hover_says(&mut h, at, sdc_gui::model::sets::PLAN_AGAIN));
+    assert_eq!(controls(&h), [false; 6]);
     assert!(!h
         .get_by_label("Reset slot alpha")
         .accesskit_node()
@@ -507,4 +505,170 @@ fn a_failed_plan_leaves_slot_picks_unknown_and_direct_resets_live() {
     h.run_steps(4);
     assert_eq!(own(h.state(), ROCK), None);
     assert_eq!(controls(&h), [false; 6]);
+}
+
+const PACKED: &str = "landscape/rock01_rmaos";
+const ROUGH: &str = "landscape/rock01_roughness.png";
+
+fn failed_edit(mut m: AppModel, edit: impl FnOnce(&mut AppModel)) -> Harness<'static, AppModel> {
+    m.hold_plan_results = true;
+    edit(&mut m);
+    assert!(m.plan_wait());
+    crate::sets_model::fail_the_plan(&mut m);
+    m.hold_plan_results = false;
+    let mut h = harness(m);
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn a_failed_plan_allows_retrying_an_unchanged_document() {
+    use engine::config::AlphaPolicy;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = failed_edit(rock(d.path()), |m| m.set_alpha(ROCK, AlphaPolicy::Blend));
+    let steps = h.state().history.pushes;
+    slot_combo(&h).click();
+    h.run_steps(3);
+    h.get_by_label("Blend").click();
+    h.run_steps(3);
+    assert!(h.state().plan_wait());
+    assert_eq!(h.state().history.pushes, steps);
+    idle(h.state_mut());
+    assert_eq!(
+        h.state()
+            .item(ROCK)
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .profile
+            .alpha
+            .policy,
+        AlphaPolicy::Blend
+    );
+}
+
+#[test]
+fn a_failed_plan_allows_picking_the_alpha_still_shown() {
+    use engine::config::AlphaPolicy;
+    let d = tempfile::tempdir().unwrap();
+    let m = rock(d.path());
+    let shown = m
+        .item(ROCK)
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .profile
+        .alpha
+        .policy;
+    assert_ne!(shown, AlphaPolicy::Blend);
+    let mut h = failed_edit(m, |m| m.set_alpha(ROCK, AlphaPolicy::Blend));
+    slot_combo(&h).click();
+    h.run_steps(3);
+    h.get_by_label(alpha_label(shown)).click();
+    h.run_steps(3);
+    assert_eq!(own(h.state(), ROCK), Some(json!(shown)));
+}
+
+#[test]
+fn a_failed_plan_allows_confirming_the_proposed_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    let m = leaf(d.path());
+    let proposal = sdc_gui::model::items::alpha_asked(m.item(LEAF).unwrap()).unwrap();
+    let mut h = failed_edit(m, |m| m.set_field(LEAF, "resize", json!("half")));
+    h.get_by_label("Slot confirm alpha").click();
+    h.run_steps(3);
+    assert_eq!(own(h.state(), LEAF), Some(json!(proposal)));
+}
+
+#[test]
+fn a_failed_plan_allows_picking_the_format_still_shown() {
+    use engine::config::Format;
+    let d = tempfile::tempdir().unwrap();
+    let m = rock(d.path());
+    let p = &m.item(ROCK).unwrap().job.as_ref().unwrap().profile;
+    let (was, tag) = (p.format, p.color.tag);
+    assert_ne!(was, Format::Bc1);
+    let mut h = failed_edit(m, |m| m.set_format(ROCK, Format::Bc1, tag));
+    widget(&h, Role::ComboBox, "Diffuse format").click();
+    h.run_steps(3);
+    let label = sdc_gui::model::fields::format_label(was, tag);
+    h.get_by_label(&format_option(&label, was)).click();
+    h.run_steps(3);
+    assert_eq!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(ROCK, "format"),
+        Some(json!(was))
+    );
+}
+
+#[test]
+fn a_failed_plan_allows_picking_the_helper_still_shown() {
+    use sdc_gui::model::pack_fills::{fill_rows, FillRow};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = failed_edit(rock(d.path()), |m| m.set_channel_helper(PACKED, 0, None));
+    widget(&h, Role::ComboBox, "roughness channel source").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "rock01_roughness.png")
+        .click();
+    h.run_steps(3);
+    idle(h.state_mut());
+    assert!(
+        matches!(&fill_rows(h.state(), PACKED)[0], FillRow::FromFile {key, hand_set:true, ..} if key == ROUGH)
+    );
+}
+
+#[test]
+fn a_failed_plan_allows_picking_value_over_a_pending_helper() {
+    use sdc_gui::model::pack_fills::{fill_rows, FillRow};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = failed_edit(rock(d.path()), |m| {
+        m.set_channel_helper(PACKED, 1, Some(ROUGH))
+    });
+    widget(&h, Role::ComboBox, "metallic channel source").click();
+    h.run_steps(3);
+    h.get_by_label("Value").click();
+    h.run_steps(3);
+    assert!(h.state().plan_wait());
+    idle(h.state_mut());
+    assert!(matches!(
+        fill_rows(h.state(), PACKED)[1],
+        FillRow::Value { .. }
+    ));
+}
+
+#[test]
+fn a_failed_plan_allows_typing_the_fill_from_the_last_plan() {
+    use egui::{Event, Key, Modifiers};
+    use engine::config::RawMap;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    m.set_pack_fill(PACKED, RawMap::Metallic, Some(93));
+    idle(&mut m);
+    let mut h = failed_edit(m, |m| m.set_pack_fill(PACKED, RawMap::Metallic, Some(74)));
+    widget(&h, Role::SpinButton, "metallic fill").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().plan_wait(), "Esc must leave the edit alone");
+    widget(&h, Role::SpinButton, "metallic fill").focus();
+    h.run_steps(3);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(3);
+    h.event(Event::Text("93".into()));
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(PACKED, "packing.fill.metallic"),
+        Some(json!(93))
+    );
 }

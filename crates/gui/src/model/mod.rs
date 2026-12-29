@@ -1141,6 +1141,8 @@ pub struct RowOwn {
     /// Why a size pick is off (`out_size::size_write`).
     pub size_off: Option<&'static str>,
     pub alpha: bool,
+    /// After a failed plan the switch must toggle the document's pick even if the job still shows its opposite.
+    pub parallax_pick: Option<bool>,
     /// The rows below are answered for a packed output alone.
     pub format_off: Option<&'static str>,
     /// Why an acknowledgement has no table to go to.
@@ -1405,8 +1407,8 @@ pub struct AppModel {
     /// The 3D previews' shader cache (`viewport3d::default_cache_dir()`), set by `main`; `None` in tests so no test
     /// compiles into or prunes the real cache.
     pub shader_cache: Option<PathBuf>,
-    /// Trace-debug wave 2 #6: a Meshes scan is running, or the last one was cancelled or failed, so the store has every
-    /// origin disabled and reads empty; the mesh evidence and "Used by meshes" keep what they have. Set by the app.
+    /// A running or stopped scan can leave origins disabled. Keep mesh evidence and "Used by meshes"
+    /// until the next readable scan (TW1).
     pub scan_store_unsettled: bool,
     /// What `scan_store_unsettled` was when the running scan started (Note CW2: an error raised before `begin_scan` restores it).
     unsettled_before_scan: bool,
@@ -2801,9 +2803,7 @@ impl AppModel {
     pub fn refresh_mesh_votes(&mut self, after_plan: bool) {
         let keys = self.mesh_vote_keys();
         let edge_keys = self.recordable_edge_keys();
-        // A scan-finished refresh must not drop the continuation of a pending post-plan read.
         if !after_plan {
-            // A finished scan (or another database): the "Used by meshes" list reads again.
             self.used_by_scan_changed();
         }
         // Note FL6: a post-plan read of the inputs (mesh keys, database, stamp) the last landed read had would return
@@ -2818,12 +2818,13 @@ impl AppModel {
         let same =
             after_plan && self.votes_pending.is_none() && self.votes_read.as_ref() == Some(&inputs);
         self.votes_inputs = Some(inputs);
+        // A scan-finished refresh must not drop the continuation of a pending post-plan read.
         let after_plan = after_plan || self.votes_pending.is_some_and(|(_, a)| a);
         self.hold_on_pending();
         self.votes_gen += 1;
         let generation = self.votes_gen;
         self.votes_pending = Some((generation, after_plan));
-        // Wave 2 #6: the store reads empty while a scan runs or after one was cancelled; keep what we have.
+        // The store can read empty while origins are disabled.
         if self.scan_store_unsettled || same {
             if !same {
                 self.votes_inputs = None;
@@ -2839,7 +2840,11 @@ impl AppModel {
             };
             return self.votes_landed(generation, Ok(kept));
         }
-        let Some(db) = self.scan_db.clone().filter(|d| d.is_file()) else {
+        let Some(db) = self
+            .scan_db
+            .clone()
+            .filter(|d| !matches!(d.try_exists(), Ok(false)))
+        else {
             return self.votes_landed(generation, Ok(Default::default()));
         };
         let refused = move |e| WorkerMsg::MeshVotes {
@@ -2891,14 +2896,12 @@ impl AppModel {
         if completed {
             self.scans_finished += 1;
             self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
-            self.cs_pbr.read_again(self.scan_stamp);
+            self.cs_pbr.scan_ended(self.scan_stamp, true);
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
         } else if self.scan_store_unsettled {
-            // The stopped scan's own checkpoint is not proof of a later completed scan.
-            self.cs_pbr
-                .read_again(cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished));
+            self.cs_pbr.scan_ended(self.scan_stamp, false);
         } else {
             // A cancelled or paused scan left the database intact: the reads its start dropped are made again. An
             // unsettled store keeps what is known as it is until the next settled scan reads it (NW10).
@@ -2997,6 +3000,10 @@ impl AppModel {
         // Note OR1: the answer must be about the store this evidence came from, which may not move the stamp.
         self.cs_pbr.forget_unread();
         let inputs = self.votes_inputs.take();
+        // Keeping the previous values while a scan runs does not repair a failed read.
+        if inputs.is_some() {
+            self.cs_pbr.votes_failed = result.is_err();
+        }
         self.votes_read = result.is_ok().then_some(inputs).flatten();
         let changed = match result {
             Ok(e) => {
@@ -3525,8 +3532,8 @@ impl AppModel {
     }
 
     /// The editor still shows the previous plan after a failure.
-    pub(crate) fn failed_plan_reason(&self) -> Option<&'static str> {
-        self.plan_failed.then_some(sets::PLAN_AGAIN)
+    pub(crate) fn last_plan_failed(&self) -> bool {
+        self.plan_failed
     }
 
     /// Note NF4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the
@@ -6216,18 +6223,44 @@ impl AppModel {
         }
     }
 
-    /// An Also output has no primary job. A pack may share its first source's input path.
+    /// An Also output has no primary job. Prefer a texture over the helper that fed it (TW4).
     pub(crate) fn select_source(&mut self, path: &Path) -> bool {
-        let Some(i) = self
+        let Some(item) = self
             .items
             .iter()
-            .find(|i| i.kind != ItemKind::Packed && i.input == path)
+            .filter(|i| i.input == path || planned_sources(i).any(|(p, _)| p == path))
+            .min_by_key(|i| {
+                (
+                    i.kind == ItemKind::Helper,
+                    i.input != path,
+                    i.kind == ItemKind::Packed,
+                )
+            })
         else {
             return false;
         };
-        let key = i.key.clone();
-        self.select_item(&key);
+        // NW5: when the helper owns the recipe's very key, only the recipe's set can show its failure.
+        if let Some(set) = item.set_key.as_ref().filter(|set| {
+            self.item(&item.key)
+                .is_some_and(|i| i.set_key.as_ref() != Some(*set))
+                && sets::views(self).iter().any(|v| v.key == **set)
+        }) {
+            let set = set.clone();
+            self.select_set(&set);
+        } else {
+            let key = item.key.clone();
+            self.select_linked_item(&key);
+        }
         true
+    }
+
+    /// A restore must leave Helpers collapsed. Only a click through to a helper opens it (FB12).
+    pub(crate) fn select_linked_item(&mut self, key: &str) {
+        if self.item(key).is_some_and(|i| i.kind == ItemKind::Helper) {
+            self.filter.hide_helpers = false;
+            self.nav.reveal_item = Some(key.to_owned());
+        }
+        self.select_item(key);
     }
 
     /// Select the texture whose output is `job_key`. False when no item has that output.
@@ -8350,6 +8383,16 @@ impl AppModel {
                 .owns(doc, "alpha.policy"),
             ..Default::default()
         };
+        if self
+            .item(item)
+            .and_then(|i| i.job.as_ref())
+            .is_some_and(|j| j.profile.subtype == Subtype::ComplexMaterial)
+        {
+            own.parallax_pick = self
+                .row_tables(item, "alpha.parallax")
+                .value(doc, "alpha.parallax")
+                .and_then(|v| v.as_bool());
+        }
         let job = self.packed_job(item);
         if let Some((job, pack)) = job.and_then(|j| Some((j, j.pack.as_ref()?))) {
             let tables = RowTables::Own(tables);
@@ -8384,10 +8427,11 @@ impl AppModel {
         let Ok(k) = out_size::size_write(doc, &self.file_tables(item)) else {
             return;
         };
-        let relative = self
-            .item(item)
-            .and_then(|i| i.job.as_ref())
-            .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
+        let relative = self.plan_failed
+            || self
+                .item(item)
+                .and_then(|i| i.job.as_ref())
+                .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
         self.edit(&field_step_label("Change", "resize"), move |d| {
             d.pick_exact_file_value(&k, "resize", &json!(mode));
             if relative {
@@ -10752,6 +10796,92 @@ mod tests {
             "{:?}",
             m.dialog
         );
+    }
+
+    #[test]
+    fn busy_after_another_window_finished_reads_the_same_checkpoint_once() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        m.scan_started();
+        drop(modscan::store::Store::open(&db).unwrap());
+        m.scan_finished(false, false);
+        assert!(m.records_unknown());
+        let before = (m.votes_gen, m.known_gen);
+        for _ in 0..4 {
+            m.poll();
+        }
+        assert!(!m.records_unknown());
+        assert_eq!((m.votes_gen, m.known_gen), (before.0 + 1, before.1 + 1));
+    }
+
+    #[test]
+    fn removing_an_observed_database_leaves_no_incomplete_scan() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        drop(modscan::store::Store::open(&db).unwrap());
+        m.poll();
+        assert!(!m.records_unknown());
+        std::fs::remove_file(db).unwrap();
+        m.poll();
+        assert!(!m.records_unknown());
+    }
+
+    fn failed_scan_read(table: &str) {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        m.poll();
+        let store = modscan::store::Store::open(&db).unwrap();
+        // The plugin probe and the other worker can still read the checkpoint.
+        store
+            .conn()
+            .execute_batch(&format!("ALTER TABLE {table} RENAME TO missing"))
+            .unwrap();
+        drop(store);
+        m.poll();
+        let reads = (m.votes_gen, m.known_gen);
+        let drain = |m: &mut AppModel| {
+            while m.votes_pending.is_some() || m.known_pending {
+                m.handle(m.rx.recv_timeout(Duration::from_secs(10)).unwrap());
+            }
+        };
+        drain(&mut m);
+        assert!(m.messages.entries().any(|e| e.text.contains(table)));
+        for _ in 0..4 {
+            m.poll();
+            assert!(m.records_unknown(), "{table} failed");
+        }
+        assert_eq!((m.votes_gen, m.known_gen), reads);
+        m.cs_pbr.refresh();
+        m.poll();
+        assert!(m.records_unknown(), "a retry is not a success");
+        drain(&mut m);
+        assert!(m.records_unknown());
+        assert_eq!((m.votes_gen, m.known_gen), (reads.0 + 1, reads.1 + 1));
+        let store = modscan::store::Store::open(&db).unwrap();
+        store
+            .conn()
+            .execute_batch(&format!("ALTER TABLE missing RENAME TO {table}"))
+            .unwrap();
+        drop(store);
+        m.poll();
+        drain(&mut m);
+        assert!(!m.records_unknown());
+    }
+
+    #[test]
+    fn a_failed_mesh_read_outlasts_a_good_paths_read() {
+        failed_scan_read("model_ref");
+    }
+
+    #[test]
+    fn a_failed_paths_read_outlasts_a_good_mesh_read() {
+        failed_scan_read("txst_slot");
     }
 
     #[test]

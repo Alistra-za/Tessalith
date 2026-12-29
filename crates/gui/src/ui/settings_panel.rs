@@ -300,17 +300,17 @@ fn alpha_confirm(
 }
 
 /// Note JI5: the slot row's alpha type, left to right: the dropdown on `shown`, then Confirm while the type is still
-/// the engine's proposal (`asked`). Picking the shown entry is no change and answers nothing; only Confirm answers
-/// with it. The caller sets the dropdown's width (`spacing.combo_width`).
+/// the engine's proposal (`asked`). Only a current plan can rule out a pick of the shown entry (TW6). The caller sets the dropdown's width (`spacing.combo_width`).
 pub fn alpha_choice(
     ui: &mut egui::Ui,
     id: egui::Id,
     shown: AlphaPolicy,
     asked: bool,
+    failed: bool,
     why: &str,
     place: &str,
 ) -> Option<AlphaPolicy> {
-    let picked = alpha_dropdown(ui, id, shown, why, place).filter(|p| *p != shown);
+    let picked = alpha_dropdown(ui, id, shown, why, place).filter(|p| failed || *p != shown);
     if asked {
         picked.or(alpha_confirm(ui, shown, why, place))
     } else {

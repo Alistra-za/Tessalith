@@ -1993,18 +1993,7 @@ fn clicking_an_also_file_follows_its_source_when_the_job_key_is_reused() {
         }
     }
     m.selection = Selection::None;
-    let mut h = egui_kittest::Harness::builder()
-        .with_context_setup(|ctx| {
-            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
-        })
-        .with_size(eframe::egui::vec2(1600.0, 1100.0))
-        .build_ui_state(
-            |ui, m: &mut AppModel| {
-                sdc_gui::ui::drawer::files_tab(ui, m, &mut Default::default());
-            },
-            m,
-        );
-    h.run();
+    let mut h = files_harness(m);
     let label = format!("Also: {key}");
     let count = h.query_all_by_label(key).count();
     if let Some(row) = h.query_by_label(&label) {
@@ -2021,4 +2010,107 @@ fn clicking_an_also_file_follows_its_source_when_the_job_key_is_reused() {
     h.get_by_label(key).click();
     h.run();
     assert_eq!(h.state().selection, Selection::Item(other.into()));
+}
+
+fn files_harness(m: AppModel) -> egui_kittest::Harness<'static, AppModel> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1600.0, 1100.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| {
+                sdc_gui::ui::drawer::files_tab(ui, m, &mut Default::default());
+            },
+            m,
+        );
+    h.run();
+    h
+}
+
+fn click_also(mut m: AppModel, path: &Path) -> AppModel {
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::model::export::{Row, RowState};
+    m.export.rows = vec![Row {
+        job_key: "Vanilla/copy.dds".into(),
+        path: path.to_string_lossy().into_owned(),
+        state: RowState::UpToDate,
+        warnings: vec![],
+        also: true,
+    }];
+    m.export.revision += 1;
+    m.selection = sdc_gui::model::Selection::None;
+    let mut h = files_harness(m);
+    h.get_by_label("Also: Vanilla/copy.dds").click();
+    h.run();
+    h.into_state()
+}
+
+#[test]
+fn an_also_click_reveals_a_collapsed_helper() {
+    let d = tempfile::tempdir().unwrap();
+    let key = "y_opacity.png";
+    let mut m = flat_fixture(d.path(), &["x.png", key], "");
+    let path = m.item(key).unwrap().input.clone();
+    assert!(m.item(key).unwrap().helper.is_some());
+    m.filter.hide_helpers = true;
+    let m = click_also(m, &path);
+    assert_eq!(m.selection, sdc_gui::model::Selection::Item(key.into()));
+    assert!(!m.filter.hide_helpers);
+    assert_eq!(m.nav.reveal_item.as_deref(), Some(key));
+}
+
+#[test]
+fn an_also_click_prefers_a_texture_sharing_a_helpers_source() {
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened_plain(d.path());
+    let key = "landscape/rock01_rmaos";
+    let path = m.item(key).unwrap().input.clone();
+    assert!(m
+        .items
+        .iter()
+        .any(|i| i.input == path && i.helper.is_some()));
+    let m = click_also(m, &path);
+    assert_eq!(m.selection, sdc_gui::model::Selection::Item(key.into()));
+}
+
+#[test]
+fn an_also_click_on_a_failed_recipe_with_a_helpers_key_shows_the_recipes_set() {
+    use sdc_gui::model::items::{ItemKind, ItemStatus};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["x.png", "y_opacity.png"], "");
+    let mut failed = m.item("y_opacity.png").unwrap().clone();
+    let path = failed.input.clone();
+    let set = m.item("x.png").unwrap().set_key.clone().unwrap();
+    assert_ne!(failed.set_key.as_ref(), Some(&set));
+    failed.helper = None;
+    failed.kind = ItemKind::Image;
+    failed.status = ItemStatus::Failed("recipe failed".into());
+    failed.set_key = Some(set.clone());
+    m.items.push(failed);
+    m.invalidate_views();
+    let m = click_also(m, &path);
+    assert_eq!(m.selection, sdc_gui::model::Selection::Set(set));
+}
+
+#[test]
+fn an_also_click_on_each_face_selects_the_same_cube() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let faces = ["px", "nx", "py", "ny", "pz", "nz"].map(|face| {
+        let path = root.join(format!("a/chrome_e_{face}.png"));
+        colour(&path, 120);
+        path
+    });
+    let mut m = opened_as_the_app(root, d.path().join("export"));
+    assert_eq!(m.items.len(), 1);
+    let cube = m.items[0].key.clone();
+    for face in faces {
+        m = click_also(m, &face);
+        assert_eq!(
+            m.selection,
+            sdc_gui::model::Selection::Item(cube.clone()),
+            "{face:?}"
+        );
+    }
 }

@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- Fixed: After planning fails, the set editor waits for a new plan before taking picks that depend on the old one. You can still reset your own settings.
-- Fixed: If a set disappears while Fix path waits for an edit, it says which set is gone and leaves the selection alone.
-- Fixed: Files labels each Also output and selects its source when you click it, even if a main export file has the same name.
-- Fixed: When an Also folder and the main export use the same file name, their warnings, marks and file counts stay separate.
-- Fixed: If another window unloads plugins during a scan, Problems and the CS PBR card no longer mistake an empty match for proof that no texture set uses a texture.
-- Fixed: After a scan in another window, automatic picks and the grass hint follow the new records, even if this window’s scan stopped.
+- Fixed: After a plan fails, you can try again in the set editor by picking a setting, even the value still on screen.
+- Fixed: If **Fix path** can no longer find the set after an edit, it names the missing set and leaves the selection alone.
+- Fixed: **Files** labels **Also** outputs. Clicking one follows its source, including any face of a cubemap. A helper opens **Helpers**. A failed recipe that shares the helper’s key opens its own set.
+- Fixed: **Also** files and main export files with the same name have separate warnings, marks and counts. Set your marks on **Also** files again.
+- Fixed: When the scan says the plugins haven’t been read, **Problems**, **CS PBR records** and **PBR Landscape** no longer say that no texture set uses the texture.
+- Fixed: When this window reads new scan results from another window, automatic picks and the **Tag as grass** hint update even after a stopped scan. If the read fails, **Problems** keeps the warning.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

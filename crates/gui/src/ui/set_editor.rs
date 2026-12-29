@@ -599,6 +599,16 @@ pub fn draw(
     ui.data_mut(|d| d.remove::<egui::Id>(assign_focus));
     let (mut select, mut expand) = (None, None);
     for a in acts {
+        let retry = model.last_plan_failed()
+            && matches!(
+                a,
+                Act::Format(..)
+                    | Act::Alpha(..)
+                    | Act::Resize(..)
+                    | Act::Parallax(..)
+                    | Act::Fill(_, _, Some(_))
+                    | Act::ChannelHelper(..)
+            );
         match a {
             Act::Select(k) => select = Some(k),
             Act::Expand(k) => expand = Some(k),
@@ -633,6 +643,10 @@ pub fn draw(
                 answer(drops, set, done, doc_rev(model));
             }
             a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => status_act(ui, model, v, a),
+        }
+        // An identical document makes no undo step and starts no plan, but the user can still retry.
+        if retry && model.last_plan_failed() {
+            model.replan();
         }
     }
     select_or_expand(ui, model, &v.id, select, expand);
@@ -1935,13 +1949,6 @@ fn format_cell(
     (format_w, base_w)
 }
 
-/// A pick depends on the job shown. A reset only removes the document's own setting (TW6).
-fn pick_off(model: &AppModel) -> Option<String> {
-    model
-        .fix_off()
-        .or_else(|| model.failed_plan_reason().map(str::to_owned))
-}
-
 /// A texture's format, as a combo `COMBO_W` wide and up to `free` wider for a value that needs it.
 fn format_combo(
     ui: &mut egui::Ui,
@@ -1953,10 +1960,11 @@ fn format_combo(
 ) {
     let current = requested_pair(&job.profile);
     let marked = job.profile.stores_bc3_colour_as_bc1();
-    // Note FS1: behind a plan `current` is the format before the edit, so a pick back to it would read as no change.
-    let lock = pick_off(model).or(field_lock(model.target, &job.profile, "format")
-        .or_else(|| model.row_owns(&i.key).format_off)
-        .map(str::to_string));
+    let lock = model
+        .fix_off()
+        .or(field_lock(model.target, &job.profile, "format")
+            .or_else(|| model.row_owns(&i.key).format_off)
+            .map(str::to_string));
     // Note SG: picking the shown format stores it, as it may be automatic.
     let mut picked = None;
     // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
@@ -2110,10 +2118,7 @@ fn size_cell(
     let reset_off = no_effect_reason(p, "resize")
         .map(String::from)
         .or_else(|| model.fix_off());
-    let off = reset_off
-        .clone()
-        .or_else(|| model.failed_plan_reason().map(str::to_owned))
-        .or_else(|| own.size_off.map(String::from));
+    let off = reset_off.clone().or_else(|| own.size_off.map(String::from));
     let dims = size.map(|e| (e.width, e.height));
     let key = button_fit_key(ui).with(("slot-size", dims));
     let (text, want) = match dims {
@@ -2177,7 +2182,7 @@ fn size_text((w, h): (u32, u32)) -> String {
 /// and then it gets an entry of its own. With `now` unknown every step is listed by name, and one is selected only where
 /// `resize` is measured from the texture itself. A value the engine refuses is off with its reason; while it is the
 /// current one, it is the selected entry, so that None can be picked to end the refusal. The pick, when it is not the
-/// current size.
+/// current size or the plan failed.
 fn size_options(
     ui: &mut egui::Ui,
     model: &AppModel,
@@ -2210,7 +2215,7 @@ fn size_options(
             || name.to_string(),
             |d| format!("{name} · {}", size_text(d)),
         );
-        if ui.selectable_label(on, text).clicked() && !on {
+        if ui.selectable_label(on, text).clicked() && (model.last_plan_failed() || !on) {
             picked = Some(mode);
         }
     }
@@ -2232,7 +2237,7 @@ fn alpha_cell(
 ) {
     let proposal = items::alpha_asked(i);
     let shown = proposal.unwrap_or(job.profile.alpha.policy);
-    let off = pick_off(model);
+    let off = model.fix_off();
     let why = off.as_deref().unwrap_or_default();
     let mut picked = None;
     ui.add_enabled_ui(off.is_none(), |ui| {
@@ -2243,6 +2248,7 @@ fn alpha_cell(
             egui::Id::unique(("slot-alpha", set, file.map(|_| &i.key))),
             shown,
             proposal.is_some(),
+            model.last_plan_failed(),
             why,
             file.unwrap_or("Slot"),
         );
@@ -2253,7 +2259,7 @@ fn alpha_cell(
     if model.row_owns(&i.key).alpha
         && cell_reset(
             ui,
-            model.fix_off().as_deref(),
+            off.as_deref(),
             || file.map_or("Reset slot alpha".into(), |f| format!("Reset {f} alpha")),
             "Go back to the inherited alpha",
         )
@@ -2785,7 +2791,7 @@ fn source_picker(
     current: Option<(&str, &str)>,
     acts: &mut Vec<Act>,
 ) -> egui::Response {
-    let off = pick_off(model);
+    let off = model.fix_off();
     let channel = model
         .item(packed)
         .and_then(|i| i.job.as_ref()?.pack.as_ref())
@@ -2823,7 +2829,7 @@ fn source_picker(
             if ui
                 .selectable_label(now == Some(k.as_str()), &file)
                 .clicked()
-                && now != Some(k.as_str())
+                && (model.last_plan_failed() || now != Some(k.as_str()))
             {
                 if let Some(c) = channel {
                     acts.push(Act::ChannelHelper(packed.into(), c as u8, Some(k)));
@@ -2838,7 +2844,7 @@ fn source_picker(
                 egui::Button::selectable(now.is_none(), "Value"),
             )
             .on_disabled_hover_text(why.unwrap_or_default());
-        if value.clicked() && now.is_some() {
+        if value.clicked() && (model.last_plan_failed() || now.is_some()) {
             if let Some(c) = channel {
                 acts.push(Act::ChannelHelper(packed.into(), c as u8, None));
             }
@@ -2897,9 +2903,6 @@ enum Names {
 /// landed one: what a number typed meanwhile is compared with. `None` where only that plan can tell: a value of the
 /// output's own that counted is gone from the document, or a change for every texture is out.
 fn fill_in_effect(model: &AppModel, key: &str, role: RawMap, shown: u8) -> Option<u8> {
-    if model.failed_plan_reason().is_some() {
-        return None;
-    }
     let Some(job) = model.item(key).and_then(|i| i.job.as_ref()) else {
         return Some(shown);
     };
@@ -2982,10 +2985,7 @@ fn fill_controls(
                 off,
             } => {
                 let now = fill_in_effect(model, key, role, shown);
-                let why_value = why
-                    .or_else(|| model.failed_plan_reason())
-                    .or(off)
-                    .or(now.is_none().then_some(PLAN_WAIT));
+                let why_value = why.or(off).or(now.is_none().then_some(PLAN_WAIT));
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
@@ -3004,7 +3004,7 @@ fn fill_controls(
                         super::number_input::settled_drag(
                             ui,
                             &mut v,
-                            1.0,
+                            model.last_plan_failed(),
                             0..=255,
                             &label.fill,
                             model.edit_busy(),
@@ -3045,7 +3045,7 @@ fn unslotted(
     if v.members.iter().all(|m| shown.contains(&m.as_str())) {
         return;
     }
-    let (why, wait) = (model.toml_read_only_reason(), pick_off(model));
+    let (why, wait) = (model.toml_read_only_reason(), model.fix_off());
     let members: Vec<&TextureItem> = v.members.iter().filter_map(|m| model.item(m)).collect();
     let mut named: HashMap<&str, usize> = HashMap::new();
     for i in &members {
@@ -3107,6 +3107,9 @@ fn unslotted(
             if let Some(f) = &parallax {
                 ui.horizontal(|ui| {
                     let mut on = f.value.as_bool().unwrap_or(false);
+                    if model.last_plan_failed() {
+                        on = model.row_owns(&item.key).parallax_pick.unwrap_or(on);
+                    }
                     // Note FS1: behind a plan the box still shows the value before the edit.
                     let off = wait.as_deref().or(f.lock);
                     let r = ui
