@@ -346,11 +346,11 @@ fn records_are_ordered_by_edid() {
 fn a_failing_record_query_keeps_the_pickers() {
     let d = tempfile::tempdir().unwrap();
     let p = db(d.path());
-    // The record query joins `plugin`; without it only that query fails.
+    // Only the record query reads a plugin's masters.
     Store::open(&p)
         .unwrap()
         .conn()
-        .execute_batch("DROP TABLE plugin")
+        .execute_batch("ALTER TABLE plugin DROP COLUMN masters_json")
         .unwrap();
     let k = known_paths::read(&p).unwrap();
     assert!(k.records.is_empty());

@@ -9,7 +9,7 @@ use crate::store::{
     KIND_DATA, KIND_MOD, KIND_OVERWRITE, PARSE_FAILED, PARSE_NOT_SKYRIM,
 };
 use crate::ScanError;
-use nif::path::{is_facegen, is_lod_path};
+use nif::path::{is_facegen, is_lod_path, CS_SKIN_DETAIL};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -651,6 +651,16 @@ fn walk(
                 mtime: f.mtime,
             });
         }
+        // Note OT: the one file outside `textures`, so it is asked for by name and not walked.
+        let detail = std::fs::metadata(o.root.join(CS_SKIN_DETAIL));
+        if let Some(m) = detail.ok().filter(std::fs::Metadata::is_file) {
+            tex.push(Copy {
+                path: CS_SKIN_DETAIL.into(),
+                origin: OriginRef::Loose(i),
+                size: m.len(),
+                mtime: md_mtime(&m),
+            });
+        }
     }
     let mut opened = vec![];
     for (i, b) in bsas.iter().enumerate() {
@@ -673,7 +683,9 @@ fn walk(
         let mtime = file_mtime(&b.path);
         let bi = opened.len();
         for e in &bsa.entries {
-            if e.norm.starts_with("textures/") && in_tex_winner(&e.norm) && !is_facegen(&e.norm) {
+            if e.norm.starts_with("textures/") && in_tex_winner(&e.norm) && !is_facegen(&e.norm)
+                || e.norm == CS_SKIN_DETAIL
+            {
                 tex.push(Copy {
                     path: e.norm.clone(),
                     origin: OriginRef::Bsa(i),

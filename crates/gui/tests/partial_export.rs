@@ -869,27 +869,31 @@ fn an_also_folder_named_pbr_leaves_the_primary_rows_alone() {
 fn an_up_to_date_also_row_shows_its_output() {
     let d = tempfile::tempdir().unwrap();
     let mut m = also_project(d.path());
+    m.set_also_tick(AlsoTarget::Cm, true);
+    idle_long(&mut m);
     whole(&mut m);
     whole(&mut m);
-    let folder = m.also_folders()[1]
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let shown: Vec<_> = (m.export.rows.iter())
-        .filter(|r| r.job_key.starts_with(&format!("{folder}/")))
-        .map(|r| {
-            let p = m.row_reveal_path(r, &mut |p| p.is_file());
-            (r.job_key.clone(), p.map(PathBuf::from))
-        })
-        .collect();
-    assert!(!shown.is_empty(), "{}", notes(&m));
-    assert!(
-        shown.iter().all(|(_, p)| p
-            .as_ref()
-            .is_some_and(|p| p.extension() == Some("dds".as_ref()))),
-        "{shown:?}"
-    );
+    let [_, vanilla, cm] = m.also_folders();
+    let mut shown = std::collections::BTreeMap::new();
+    for r in m.export.rows.iter().filter(|r| r.also) {
+        let path = m.row_reveal_path(r, &mut |p| p.is_file());
+        shown.insert(r.job_key.clone(), path);
+    }
+    for (folder, rel) in [
+        (&vanilla, "textures/arm/steel.dds"),
+        (&vanilla, "textures/arm/steel_n.dds"),
+        (&vanilla, "textures/clutter/cup.dds"),
+        (&vanilla, "textures/clutter/cup_n.dds"),
+        (&cm, "textures/arm/steel_m.dds"),
+    ] {
+        let key = format!("{}/{rel}", folder.file_name().unwrap().to_string_lossy());
+        let expected = folder.join(rel);
+        assert_eq!(
+            shown.get(&key),
+            Some(&Some(expected.as_path())),
+            "{shown:?}"
+        );
+    }
 }
 
 /// Note HF11: an excluded PBR grass set is in `[export] skip` too, so Review's CM text does not promise its
@@ -1957,5 +1961,156 @@ fn a_borrowed_copy_never_lands_on_the_file_of_a_set_outside_the_run() {
         let now = stamp(&theirs);
         assert!(now.0 == before.0, "{run}: {}", notes(&m));
         assert!(run == "whole" || now.1 == before.1, "{run}");
+    }
+}
+
+#[test]
+fn clicking_an_also_file_follows_its_source_when_the_job_key_is_reused() {
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::model::Selection;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_settings(|c| c.names.vanilla = Some("pbr".into()));
+    idle_long(&mut m);
+    whole(&mut m);
+    let key = "pbr/arm/steel.dds";
+    let other = "pbr/arm/iron.png";
+    let src = "pbr/arm/steel.png";
+    let also = m
+        .export
+        .rows
+        .iter()
+        .find(|r| r.also && r.job_key == key)
+        .unwrap();
+    assert_eq!(Path::new(&also.path), m.item(src).unwrap().input);
+    // A later plan gave this primary job key to iron. Files still shows the last export.
+    for item in &mut m.items {
+        if item.key == other {
+            item.job_key = key.into();
+        } else if item.key == src {
+            item.job_key = "renamed.dds".into();
+        }
+    }
+    m.selection = Selection::None;
+    let mut h = files_harness(m);
+    let label = format!("Also: {key}");
+    let count = h.query_all_by_label(key).count();
+    if let Some(row) = h.query_by_label(&label) {
+        row.click();
+    } else {
+        h.query_all_by_label(key).nth(1).unwrap().click();
+    }
+    h.run();
+    assert_eq!(
+        (count, h.state().selection.clone()),
+        (1, Selection::Item(src.into()))
+    );
+    h.get_by_label(&label);
+    h.get_by_label(key).click();
+    h.run();
+    assert_eq!(h.state().selection, Selection::Item(other.into()));
+}
+
+fn files_harness(m: AppModel) -> egui_kittest::Harness<'static, AppModel> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1600.0, 1100.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| {
+                sdc_gui::ui::drawer::files_tab(ui, m, &mut Default::default());
+            },
+            m,
+        );
+    h.run();
+    h
+}
+
+fn click_also(mut m: AppModel, path: &Path) -> AppModel {
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::model::export::{Row, RowState};
+    m.export.rows = vec![Row {
+        job_key: "Vanilla/copy.dds".into(),
+        path: path.to_string_lossy().into_owned(),
+        state: RowState::UpToDate,
+        warnings: vec![],
+        also: true,
+    }];
+    m.export.revision += 1;
+    m.selection = sdc_gui::model::Selection::None;
+    let mut h = files_harness(m);
+    h.get_by_label("Also: Vanilla/copy.dds").click();
+    h.run();
+    h.into_state()
+}
+
+#[test]
+fn an_also_click_reveals_a_collapsed_helper() {
+    let d = tempfile::tempdir().unwrap();
+    let key = "y_opacity.png";
+    let mut m = flat_fixture(d.path(), &["x.png", key], "");
+    let path = m.item(key).unwrap().input.clone();
+    assert!(m.item(key).unwrap().helper.is_some());
+    m.filter.hide_helpers = true;
+    let m = click_also(m, &path);
+    assert_eq!(m.selection, sdc_gui::model::Selection::Item(key.into()));
+    assert!(!m.filter.hide_helpers);
+    assert_eq!(m.nav.reveal_item.as_deref(), Some(key));
+}
+
+#[test]
+fn an_also_click_prefers_a_texture_sharing_a_helpers_source() {
+    let d = tempfile::tempdir().unwrap();
+    let m = pbr_opened_plain(d.path());
+    let key = "landscape/rock01_rmaos";
+    let path = m.item(key).unwrap().input.clone();
+    assert!(m
+        .items
+        .iter()
+        .any(|i| i.input == path && i.helper.is_some()));
+    let m = click_also(m, &path);
+    assert_eq!(m.selection, sdc_gui::model::Selection::Item(key.into()));
+}
+
+#[test]
+fn an_also_click_on_a_failed_recipe_with_a_helpers_key_shows_the_recipes_set() {
+    use sdc_gui::model::items::{ItemKind, ItemStatus};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = flat_fixture(d.path(), &["x.png", "y_opacity.png"], "");
+    let mut failed = m.item("y_opacity.png").unwrap().clone();
+    let path = failed.input.clone();
+    let set = m.item("x.png").unwrap().set_key.clone().unwrap();
+    assert_ne!(failed.set_key.as_ref(), Some(&set));
+    failed.helper = None;
+    failed.kind = ItemKind::Image;
+    failed.status = ItemStatus::Failed("recipe failed".into());
+    failed.set_key = Some(set.clone());
+    m.items.push(failed);
+    m.invalidate_views();
+    let m = click_also(m, &path);
+    assert_eq!(m.selection, sdc_gui::model::Selection::Set(set));
+}
+
+#[test]
+fn an_also_click_on_each_face_selects_the_same_cube() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let faces = ["px", "nx", "py", "ny", "pz", "nz"].map(|face| {
+        let path = root.join(format!("a/chrome_e_{face}.png"));
+        colour(&path, 120);
+        path
+    });
+    let mut m = opened_as_the_app(root, d.path().join("export"));
+    assert_eq!(m.items.len(), 1);
+    let cube = m.items[0].key.clone();
+    for face in faces {
+        m = click_also(m, &face);
+        assert_eq!(
+            m.selection,
+            sdc_gui::model::Selection::Item(cube.clone()),
+            "{face:?}"
+        );
     }
 }

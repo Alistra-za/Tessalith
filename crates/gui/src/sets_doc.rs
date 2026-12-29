@@ -61,7 +61,7 @@ fn no_record(key: &str, item: &Item) -> bool {
     match key {
         "auto_pbr" | "auto_data" => !item.is_array(),
         LAST_SHA => !item.is_str(),
-        "auto_normal" => !item.is_table_like(),
+        "auto_normal" | "auto_recipe" => !item.is_table_like(),
         _ => (SKIN_KEYS.contains(&key) || HASH_KEYS.contains(&key)) && !item.is_table_like(),
     }
 }
@@ -76,7 +76,8 @@ fn with_unread(old: &Item, key: &str, v: Option<Value>) -> Option<Value> {
         let arr = list_beside(Some(old), &strings(new.as_ref()), no_text);
         return Some(Value::Array(arr));
     }
-    let words = key == "auto_normal" || (HASH_KEYS.contains(&key) && key != LAST_SHA);
+    let words = matches!(key, "auto_normal" | "auto_recipe")
+        || (HASH_KEYS.contains(&key) && key != LAST_SHA);
     let Some(t) = old.as_table_like().filter(|_| words) else {
         return v;
     };
@@ -345,6 +346,27 @@ fn doc_table(doc: &toml_edit::DocumentMut, key: &str) -> BTreeMap<String, String
         .unwrap_or_default()
 }
 
+/// The automatic writer uses the bare recipe stem. An extension-specific entry, a default
+/// or the other packed name can give the same value without belonging to the switch.
+pub(crate) fn recipe_still_set(files: &crate::project::ProjectDoc, stem: &str) -> bool {
+    let mut names = files.spellings(stem);
+    names.sort();
+    files
+        .last_value(names.iter(), "packing.recipe")
+        .as_ref()
+        .and_then(Json::as_str)
+        == Some("rfaos")
+}
+
+fn prune_recipes(marks: &mut BTreeMap<String, String>, files: &crate::project::ProjectDoc) -> bool {
+    if files.read_only() {
+        return false;
+    }
+    let count = marks.len();
+    marks.retain(|k, v| v != "rfaos" || recipe_still_set(files, k));
+    marks.len() != count
+}
+
 /// A hash table of the sidecar.
 fn side_table(o: &serde_json::Map<String, Json>) -> BTreeMap<String, String> {
     o.iter()
@@ -497,6 +519,17 @@ impl SideChanges {
         if done.last_json_sha256.is_some() {
             self.last_json_sha256 = None;
         }
+    }
+
+    /// A verified table settles an old spelling's removal only by exact absence.
+    /// A missing table would still fall back to the project's copy (TX4).
+    pub(crate) fn settle_removals(&mut self, doc: &SetsDoc) {
+        self.tables.retain(|kind, pending| {
+            if let Some(Json::Object(table)) = doc.side.get(kind) {
+                pending.retain(|path, hash| hash.is_some() || table.contains_key(path));
+            }
+            !pending.is_empty()
+        });
     }
 
     /// The changes applied to the sidecar's map. Note PX: a missing table starts from the document's (`doc_shas`), since
@@ -970,10 +1003,10 @@ fn marked_set(v: &Value) -> Option<String> {
     Some(intended_of(v)?.subject.strip_prefix("set:")?.to_string())
 }
 
-/// `subject` with a `set:` id, a `texture:` item key or a `file:` job key folded as set ids and `[files]` keys fold
+/// `subject` with a `set:` id, a `texture:` item key or a primary or Also job key folded as set ids and `[files]` keys fold
 /// (Note BF): two subjects naming one set or file compare equal. A `nif:` game path is left as it is.
 fn fold_subject(subject: &str) -> String {
-    for kind in ["set:", "texture:", "file:"] {
+    for kind in ["set:", "texture:", "file:", "also-file:"] {
         if let Some(key) = subject.strip_prefix(kind) {
             return format!("{kind}{}", fold_id(key));
         }
@@ -1063,8 +1096,8 @@ pub struct SetsDoc {
     lists: Option<HeldLists>,
 }
 
-/// `auto_normal`, `auto_skin`, `auto_pbr` and `auto_data` while a batch edits them (Note PB5): each edit is a lookup, and
-/// the document gets the result once. The readers of the four lists answer from here meanwhile.
+/// `auto_normal`, `auto_recipe`, `auto_skin`, `auto_pbr` and `auto_data` while a batch edits them (Note PB5): each edit is a lookup, and
+/// the document gets the result once. Readers use the held lists until the batch ends.
 pub(crate) struct HeldLists {
     normal: BTreeMap<String, String>,
     /// `auto_skin` and `auto_type` as stored, entries nothing reads included.
@@ -1073,17 +1106,22 @@ pub(crate) struct HeldLists {
     pbr: BTreeMap<usize, String>,
     pbr_at: HashMap<String, usize>,
     data: HashSet<String>,
+    recipes: BTreeMap<String, String>,
+    recipes_changed: bool,
     normal_changed: bool,
     /// By table: one that no edit changed is not written, whatever is there (Note PV).
     skin_changed: [bool; 2],
     pbr_changed: bool,
-    /// `flush_lists` drops the normals whose `[files]` value is no longer the listed word.
+    /// `flush_lists` drops the normal and recipe marks whose `[files]` value is no longer the listed word.
     prune: bool,
 }
 
 impl HeldLists {
     fn changed(&self) -> bool {
-        self.normal_changed || self.skin_changed.contains(&true) || self.pbr_changed
+        self.recipes_changed
+            || self.normal_changed
+            || self.skin_changed.contains(&true)
+            || self.pbr_changed
     }
 
     fn fill_pbr(&mut self, keys: &[String]) {
@@ -1373,11 +1411,11 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LIST_WRITES: std::cell::Cell<[usize; 5]> = const { std::cell::Cell::new([0; 5]) };
+    static LIST_WRITES: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
 }
 
 /// Tests (Note PB5): how many times this thread has read one of the whole lists of what Tessalith wrote (`auto_pbr`,
-/// `auto_skin`, `auto_normal`, `auto_data`).
+/// `auto_skin`, `auto_normal`, `auto_data`, `auto_recipe`).
 #[cfg(feature = "test-hooks")]
 pub fn list_reads() -> usize {
     LIST_READS.with(std::cell::Cell::get)
@@ -1389,9 +1427,9 @@ fn list_read() {
 }
 
 /// Tests (Note PB5): how many times this thread has written `auto_pbr`, `auto_skin`, `auto_type`, `auto_normal` and
-/// `auto_data` into a document, in this order.
+/// `auto_data`, then `auto_recipe` into a document, in this order.
 #[cfg(feature = "test-hooks")]
-pub fn list_writes() -> [usize; 5] {
+pub fn list_writes() -> [usize; 6] {
     LIST_WRITES.with(std::cell::Cell::get)
 }
 
@@ -1405,6 +1443,7 @@ fn list_write(_key: &str) {
             "auto_type",
             "auto_normal",
             "auto_data",
+            "auto_recipe",
         ];
         if let Some(i) = lists.iter().position(|l| *l == _key) {
             LIST_WRITES.with(|c| {
@@ -1416,14 +1455,13 @@ fn list_write(_key: &str) {
     }
 }
 
-/// See [`SetsDoc::kept`].
-#[derive(Debug, Clone)]
-pub(crate) struct Kept {
-    last: Option<String>,
-    shas: [(&'static str, BTreeMap<String, String>); 7],
-    folder: Option<std::path::PathBuf>,
-    review: bool,
-    target: Option<std::path::PathBuf>,
+/// TX5: each outer None means the preference is independent of the restore step.
+/// A missing path is itself a value the step can restore.
+#[derive(Debug, Default)]
+pub(crate) struct CrashPreferences {
+    pub folder: Option<Option<PathBuf>>,
+    pub review: Option<bool>,
+    pub target: Option<Option<PathBuf>>,
 }
 
 impl SetsDoc {
@@ -1949,6 +1987,8 @@ impl SetsDoc {
                 pbr: BTreeMap::new(),
                 pbr_at: HashMap::new(),
                 data: self.auto_data().into_iter().collect(),
+                recipes: doc_table(&self.f.doc, "auto_recipe"),
+                recipes_changed: false,
                 normal_changed: false,
                 skin_changed: [false; 2],
                 pbr_changed: false,
@@ -1981,6 +2021,7 @@ impl SetsDoc {
                     == Some(w.as_str())
             });
             l.normal_changed |= l.normal.len() != n;
+            l.recipes_changed |= prune_recipes(&mut l.recipes, files);
         }
         self.write_lists(l);
     }
@@ -1993,6 +2034,9 @@ impl SetsDoc {
         if l.pbr_changed {
             let arr: Array = l.pbr.values().map(String::as_str).collect();
             self.set_project("auto_pbr", (!arr.is_empty()).then_some(Value::Array(arr)));
+        }
+        if l.recipes_changed {
+            self.set_project("auto_recipe", shas_value(&l.recipes));
         }
         if l.normal_changed {
             self.set_project("auto_normal", shas_value(&l.normal));
@@ -2009,81 +2053,76 @@ impl SetsDoc {
         self.f.restore(text);
     }
 
-    /// Undo/redo: `restore` that keeps the live `last_json_sha256`, `cs_pbr_sha256` and `cm_json_sha256`. The hash records the JSON on disk, which undo
-    /// does not change, so it is outside the undoable state. When only the hash differs, nothing changes (and the
-    /// document is not marked dirty).
+    /// Ordinary steps keep all three preferences as well as the export records.
     pub fn restore_keeping_json_sha(&mut self, text: &str) {
-        if self.read_only() {
-            return;
-        }
-        if self.text() == text {
+        if !self.read_only() && self.text() == text {
             self.f.reconcile(text);
             return;
         }
-        let kept = self.kept();
-        self.restore(text);
-        self.put_back(&kept, None);
+        self.restore_step(text, &mut CrashPreferences::default());
     }
 
-    /// What of this document is no undoable edit.
-    pub(crate) fn kept(&self) -> Kept {
-        // Note FC11: the document's own copies (not the sidecar's), put back into the document only.
-        Kept {
-            last: self.project_str(LAST_SHA),
-            shas: [
-                PGP_SHA,
-                CS_SHA,
-                CM_SHA,
-                COPY_SHA,
-                XPMF_SHA,
-                CS_SKIN_SHA,
-                HAIR_SHA,
-            ]
-            .map(|k| (k, self.doc_shas(k))),
-            folder: self.export_folder(),
-            review: self.export_without_review(),
-            target: self.target_mod(),
+    pub(crate) fn crash_preferences(&self) -> CrashPreferences {
+        CrashPreferences {
+            folder: Some(self.export_folder()),
+            review: Some(self.export_without_review()),
+            target: Some(self.target_mod()),
         }
     }
 
-    /// Puts `kept` into the text just restored; with `since`, only what differs from it.
-    fn put_back(&mut self, kept: &Kept, since: Option<&Kept>) {
-        if since.is_none_or(|s| s.last != kept.last) && self.project_str(LAST_SHA) != kept.last {
-            self.set_project(LAST_SHA, kept.last.clone().map(Value::from));
-        }
-        // put_project orders new keys alongside the hashes already in the snapshot.
-        for (i, (k, m)) in kept.shas.iter().enumerate() {
-            if since.is_none_or(|s| s.shas[i].1 != *m) && self.doc_shas(k) != *m {
-                self.set_shas(k, m);
-            }
-        }
-        // Note BV6: the export folder is not an undoable edit either.
-        if since.is_none_or(|s| s.folder != kept.folder) && self.export_folder() != kept.folder {
-            let folder = kept.folder.as_deref();
-            let v = folder.map(|p| Value::from(p.to_string_lossy().as_ref()));
-            self.set_project("export_folder", v);
-        }
-        // Nor is the export-without-review preference.
-        if since.is_none_or(|s| s.review != kept.review)
-            && self.export_without_review() != kept.review
-        {
-            self.set_export_without_review(kept.review);
-        }
-        // Note HL: nor is the target mod.
-        if since.is_none_or(|s| s.target != kept.target) && self.target_mod() != kept.target {
-            self.set_target_mod(kept.target.as_deref());
-        }
-        self.f.reconcile(&self.text());
-    }
-
-    /// Note SY5: the Undo of a crash restore. `read` is the text before it, word for word but for what changed
-    /// between `restored`, taken right after it, and `now`.
-    pub(crate) fn take_back_restore(&mut self, read: &str, restored: &Kept, now: &Kept) {
+    /// TX5: only a preference still following the step can change sides.
+    pub(crate) fn restore_step(&mut self, text: &str, expected: &mut CrashPreferences) {
         if self.read_only() {
             return;
         }
-        self.restore(read);
-        self.put_back(now, Some(restored));
+
+        // Undo never changes the exported files. Keep the document's own records
+        // even when the sidecar has newer ones (FC11).
+        let last = self.project_str(LAST_SHA);
+        let shas = [
+            PGP_SHA,
+            CS_SHA,
+            CM_SHA,
+            COPY_SHA,
+            XPMF_SHA,
+            CS_SKIN_SHA,
+            HAIR_SHA,
+        ]
+        .map(|k| (k, self.doc_shas(k)));
+        let folder = self.export_folder();
+        let review = self.export_without_review();
+        let target = self.target_mod();
+        self.restore(text);
+        // A change outside a picker also detaches the preference for good.
+        fn keep<T: Eq>(expected: &mut Option<T>, live: T, restored: T) -> Option<T> {
+            if expected.as_ref() == Some(&live) {
+                *expected = Some(restored);
+                None
+            } else {
+                *expected = None;
+                (live != restored).then_some(live)
+            }
+        }
+        if let Some(path) = keep(&mut expected.folder, folder, self.export_folder()) {
+            let v = path.map(|p| Value::from(p.to_string_lossy().as_ref()));
+            self.set_project("export_folder", v);
+        }
+        if let Some(on) = keep(&mut expected.review, review, self.export_without_review()) {
+            self.set_export_without_review(on);
+        }
+        if let Some(path) = keep(&mut expected.target, target, self.target_mod()) {
+            self.set_target_mod(path.as_deref());
+        }
+        // After the preferences, where an export adds them: another order would count as an edit.
+        if self.project_str(LAST_SHA) != last {
+            self.set_project(LAST_SHA, last.map(Value::from));
+        }
+        for (key, table) in shas {
+            if self.doc_shas(key) != table {
+                self.set_shas(key, &table);
+            }
+        }
+        self.f.reconcile(&self.text());
     }
 
     pub fn save(&mut self, force: bool) -> Result<(), SaveError> {
@@ -2765,6 +2804,66 @@ impl SetsDoc {
         }
         strings(self.f.doc.get("project").and_then(|p| p.get("auto_pbr")))
     }
+    /// Note TV3. Only an automatic change to RFAOS gives the next type change a recipe to revert.
+    pub(crate) fn auto_recipe_has(&self, key: &str) -> bool {
+        let value = match &self.lists {
+            Some(l) => l.recipes.get(key).map(String::as_str),
+            None => self
+                .f
+                .doc
+                .get("project")
+                .and_then(|p| p.get("auto_recipe"))
+                .and_then(|t| t.get(key))
+                .and_then(Item::as_str),
+        };
+        value == Some("rfaos")
+    }
+
+    pub(crate) fn recipe_editable(&self, key: &str) -> bool {
+        let marks = self.f.doc.get("project").and_then(|p| p.get("auto_recipe"));
+        !self.read_only()
+            && self.project_is_table()
+            && marks.is_none_or(|t| t.is_table_like() && t.get(key).is_none_or(Item::is_str))
+    }
+
+    /// On a fresh read, forgetting a dead mark is automatic. An explicit removal belongs to the user's step.
+    pub(crate) fn prune_auto_recipes(&mut self, files: &crate::project::ProjectDoc, loaded: bool) {
+        if self.read_only() {
+            return;
+        }
+        let mut marks = doc_table(&self.f.doc, "auto_recipe");
+        if prune_recipes(&mut marks, files) {
+            let clean = loaded && !self.user_dirty();
+            let was_dirty = self.f.dirty;
+            self.set_project("auto_recipe", shas_value(&marks));
+            if clean {
+                self.f.baseline_text = self.text();
+                self.f.user_dirty = false;
+                if !was_dirty {
+                    // As after `load_seen`: the next save writes it, and nothing waits for one.
+                    self.f.dirty = false;
+                    self.sidecar_pending_save = true;
+                    self.f.saved_text.clone_from(&self.f.baseline_text);
+                }
+            }
+        }
+    }
+
+    /// Record or release ownership of a recipe under its folded lookup stem.
+    pub fn set_auto_recipe(&mut self, key: &str, on: bool) {
+        if self.auto_recipe_has(key) == on {
+            return;
+        }
+        self.edit_lists(|l| {
+            if on {
+                l.recipes.insert(key.into(), "rfaos".into());
+            } else {
+                l.recipes.remove(key);
+            }
+            l.recipes_changed = true;
+        });
+    }
+
     /// Whether `auto_pbr` holds `key`.
     pub(crate) fn auto_pbr_has(&self, key: &str) -> bool {
         match &self.lists {

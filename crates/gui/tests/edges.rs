@@ -562,6 +562,15 @@ fn known_model(dir: &std::path::Path) -> (AppModel, sdc_gui::model::known_paths:
     (m, marker)
 }
 
+/// The database as a cancelled scan leaves it: its origins are still off (Note TW1).
+fn origins_off(m: &AppModel) {
+    let db = m.scan_db.as_ref().unwrap();
+    let store = modscan::store::Store::open(db).unwrap();
+    let off =
+        "INSERT INTO origin(id, kind, name, root, priority, enabled) VALUES (1, 1, 'A', 'a', 1, 0)";
+    store.conn().execute_batch(off).unwrap();
+}
+
 /// Polls for up to `ms`; true when `known` stops being `marker` in that time.
 fn known_changes(
     m: &mut AppModel,
@@ -620,6 +629,7 @@ fn a_cancelled_scan_keeps_the_known_paths_until_a_settled_one() {
     let (mut m, marker) = known_model(d.path());
     m.refresh_known_paths();
     m.scan_started();
+    origins_off(&m);
     m.scan_finished(false, false);
     assert!(
         !known_changes(&mut m, &marker, 400),
@@ -757,6 +767,9 @@ fn a_paused_scan_reads_the_mesh_evidence_its_start_dropped() {
             !m.votes_pending() && m.mesh_votes.len() == 1,
             "{what}: kept meanwhile"
         );
+        if !untouched {
+            origins_off(&m);
+        }
         m.scan_finished(false, untouched);
         assert_eq!(m.votes_pending(), untouched, "{what}");
         assert!(m.wait_idle(Duration::from_secs(60)));

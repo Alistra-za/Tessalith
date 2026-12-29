@@ -271,3 +271,34 @@ fn the_parallax_box_waits_for_the_plan() {
     settle(&mut h);
     assert_eq!(parallax(h.state(), IRON_M), Some(true));
 }
+
+#[test]
+fn a_failed_plan_allows_switching_parallax_back() {
+    use egui_kittest::kittest::NodeT;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = editor(fixture(d.path()), "m/iron");
+    support::instant_tips(&h.ctx);
+    h.run();
+    h.state_mut().hold_plan_results = true;
+    h.get_by_label("Enable parallax").click();
+    h.run_steps(4);
+    assert!(h.state().plan_wait());
+    crate::sets_model::fail_the_plan(h.state_mut());
+    h.run_steps(4);
+    assert!(!h
+        .get_by_label("Enable parallax")
+        .accesskit_node()
+        .is_disabled());
+    h.state_mut().hold_plan_results = false;
+    h.get_by_label("Enable parallax").click();
+    settle(&mut h);
+    assert_eq!(parallax(h.state(), IRON_M), Some(true));
+    assert_eq!(
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(IRON_M, "alpha.parallax"),
+        Some(json!(true))
+    );
+}

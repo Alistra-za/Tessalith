@@ -6879,3 +6879,103 @@ fn fix_path_follows_its_set() {
     let now = h.state().resolved_selection();
     assert_eq!(now.view().map(|v| v.id.as_str()), Some("landscape/rock01"));
 }
+
+#[test]
+fn an_also_warning_keeps_its_mark_separate_from_a_live_texture() {
+    use engine::codes::Code;
+    use sdc_gui::model::bottom::{open_export_warnings, problems};
+    use sdc_gui::model::export::{warning_line, FilesIndex};
+    let code = Code::ValMipError;
+    let (_d, mut m) = with_warnings(&[Warning::new(code, "primary mip")]);
+    let job = &m.item(&rock01(&m).members[0]).unwrap().job_key;
+    let w = Warning::new(code, "derived mip");
+    let primary = export_row(job, vec![w.clone()]);
+    let mut also = primary.clone();
+    also.also = true;
+    m.export.rows = vec![primary, also];
+    m.invalidate_views();
+    mark_first(&mut m, code);
+    let r = &m.export.rows[1];
+    assert_eq!(open_export_warnings(&m, r), 1);
+    assert_eq!(sdc_gui::ui::drawer::warnings_hover(&m, r), warning_line(&w));
+    assert_eq!(
+        FilesIndex::default().counts(&m, Default::default()),
+        Some((0, 1))
+    );
+    let rows = problems(&m);
+    let other = rows
+        .iter()
+        .find(|p| p.text == w.message)
+        .expect("Also warning");
+    let mark = other.mark.clone().unwrap();
+    assert!(!other.intended);
+    assert_eq!(mark.subject, format!("also-file:{}", r.job_key));
+    m.mark_intended(mark, true, "also");
+    assert_eq!(open_export_warnings(&m, &m.export.rows[1]), 0);
+}
+
+#[test]
+fn an_also_warning_and_a_primary_file_keep_two_marks_and_two_report_entries() {
+    use engine::codes::Code;
+    use sdc_gui::model::bottom::{open_export_warnings, problems};
+    let (_d, mut m) = with_warnings(&[]);
+    let code = Code::ValMipError;
+    let w = Warning::new(code, "mip 2");
+    let primary = export_row("pbr/a.dds", vec![w.clone(), w]);
+    let mut also = primary.clone();
+    also.also = true;
+    m.export.rows = vec![primary, also];
+    m.invalidate_views();
+    assert_eq!(m.export.by_code()[&code].len(), 2);
+    let text = m.export.to_markdown();
+    assert!(text.contains("pbr/a.dds, Also: pbr/a.dds"), "{text}");
+    let rows = problems(&m);
+    let mark = rows
+        .iter()
+        .find(|p| p.code == Some(code))
+        .unwrap()
+        .mark
+        .clone()
+        .unwrap();
+    assert_eq!(mark.subject, "file:pbr/a.dds");
+    m.mark_intended(mark, true, "primary");
+    assert_eq!(open_export_warnings(&m, &m.export.rows[0]), 0);
+    assert_eq!(open_export_warnings(&m, &m.export.rows[1]), 2);
+}
+
+#[test]
+fn fix_path_reports_the_missing_set_when_another_set_takes_its_key() {
+    const OLD: &str = "landscape/rock01";
+    const OTHER: &str = "sub/textures/landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    choose_export(&mut m, d.path().join("out/textures/sub"));
+    m.set_json_value(OLD, "rename", Some(serde_json::json!("bad?")));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let key = rock01(&m).key;
+    m.open_problems(None);
+    let mut h = harness(m);
+    h.run();
+    crate::support::focus_button(&mut h, "Fix path");
+    crate::support::press_in_one_frame(&mut h, egui::Key::Enter);
+    let m = h.state_mut();
+    assert!(!m.after_commit.is_empty());
+    assert!(m.delete_set(OLD));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.rename_set("landscape/leaf", OTHER).unwrap();
+    choose_export(m, d.path().join("out"));
+    let views = sdc_gui::model::sets::views(m);
+    assert!(
+        views.iter().any(|v| v.key == key && v.id == OTHER),
+        "{views:?}"
+    );
+    assert!(views.iter().all(|v| v.id != OLD));
+    m.selection = sdc_gui::model::Selection::None;
+    h.run_steps(4);
+    assert!(h
+        .state()
+        .messages
+        .entries()
+        .any(|e| e.text == "landscape/rock01 is gone"));
+    assert!(h.state().resolved_selection().view().is_none());
+}

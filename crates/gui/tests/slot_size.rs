@@ -152,6 +152,23 @@ fn the_size_widths_fit_their_values() {
 }
 
 #[test]
+fn a_failed_plan_allows_picking_the_size_still_shown() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness_at(rock(d.path()), 1600.0);
+    h.state_mut().hold_plan_results = true;
+    h.state_mut().set_field(ROCK, "resize", json!("half"));
+    h.state_mut()
+        .set_field(ROCK, "resize_relative_to", json!("slot2"));
+    crate::sets_model::fail_the_plan(h.state_mut());
+    h.state_mut().hold_plan_results = false;
+    h.run_steps(3);
+    assert_eq!(own(h.state(), ROCK), Some(json!("half")));
+    assert_eq!(pick(&mut h, "Diffuse size", "None · 2048×1024"), 1);
+    assert_eq!(own(h.state(), ROCK), Some(json!("none")));
+    assert_eq!(own_relative(h.state(), ROCK), Some(json!("self")));
+}
+
+#[test]
 fn the_size_combo_lists_each_size_and_writes_resize() {
     let d = tempfile::tempdir().unwrap();
     let mut h = harness_at(rock(d.path()), 1600.0);

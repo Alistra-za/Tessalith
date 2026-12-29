@@ -183,7 +183,8 @@ impl AppModel {
             .as_ref()
             .and_then(|p| p.effective_value(key, FILLS_FIELD))
             .and_then(|v| engine::helper::fills_value(&v));
-        let Some(stored) = hand.filter(|_| h.fills_hand_set) else {
+        // A pick made before a failed plan may be the helper's first hand-set list (TW6).
+        let Some(stored) = hand.filter(|_| self.plan_failed || h.fills_hand_set) else {
             return h.fills.clone();
         };
         let packs = h.options.iter().find_map(|t| match t {

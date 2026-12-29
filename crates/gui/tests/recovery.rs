@@ -358,13 +358,35 @@ fn a_repair_of_sdc_toml_keeps_the_sets_restore_undoable() {
     }
 }
 
+#[test]
+fn a_restore_toast_waits_out_a_long_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, _) = crashed_both(d.path(), ORIGINAL, CRASHED, SETS_CRASHED);
+    m.export.running = Some(Default::default());
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .build_ui_state(
+            |ui, (m, now): &mut (AppModel, std::time::Instant)| {
+                sdc_gui::ui::messages::draw_at(ui.ctx(), m, *now)
+            },
+            (m, std::time::Instant::now()),
+        );
+    h.step();
+    h.state_mut().1 += Duration::from_secs(60);
+    h.step();
+    assert!(restore_toast(&h.state().0));
+}
+
 /// The toast's own `Undo` button does the same through the drawn toast, and the toast goes.
 #[test]
 fn the_drawn_toast_has_an_undo_button_that_rejects_the_recovery() {
     use eframe::egui;
     use egui_kittest::kittest::Queryable;
     let d = tempfile::tempdir().unwrap();
-    let (m, _, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+    let (mut m, rec, sets_rec) = crashed_both(d.path(), ORIGINAL, CRASHED, SETS_CRASHED);
+    m.export.running = Some(Default::default());
     let t0 = std::time::Instant::now();
     let mut h = egui_kittest::Harness::builder()
         .with_context_setup(|ctx| {
@@ -384,8 +406,20 @@ fn the_drawn_toast_has_an_undo_button_that_rejects_the_recovery() {
     for _ in 0..3 {
         h.step();
     }
+    assert!(rec.exists() && sets_rec.exists());
+    assert_eq!(text(h.state()), CRASHED);
+    assert!(
+        restore_toast(h.state()),
+        "a refused Undo must stay available"
+    );
+    h.state_mut().export.running = None;
+    h.get_by_label("Undo the restored crash edits").click();
+    for _ in 0..3 {
+        h.step();
+    }
     assert_eq!(text(h.state()), ORIGINAL);
-    assert!(!rec.exists());
+    assert_eq!(sets_text(h.state()), SETS_SAVED);
+    assert!(!rec.exists() && !sets_rec.exists());
     assert!(h.query_by_label(TOAST).is_none(), "the toast went");
 }
 
@@ -1171,6 +1205,33 @@ fn an_index_that_cannot_be_written_keeps_the_recovery_and_warns_again() {
         );
     }
 }
+/// The first document's Save must not forget what the load showed for the second.
+#[test]
+fn a_save_keeps_a_rotated_restore_but_never_offers_it_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, _) = crashed_both(d.path(), ORIGINAL, CRASHED, SETS_CRASHED);
+    assert_eq!(sets_text(&m), SETS_CRASHED);
+    let root = m.root.clone().unwrap();
+    let sets = root.join("sdc-project.toml");
+    m.set_json_name("later");
+    let saved = sets_text(&m);
+    assert_ne!(saved, SETS_CRASHED);
+    // Another window has saved those very bytes. Save can adopt them without advancing the file's date.
+    std::fs::write(&sets, &saved).unwrap();
+    age(&sets, 86_400);
+    let newer = crash(&sets, "[project]\njson_name = \"other\"\n");
+    let dated = file_holding(&sets, SETS_CRASHED);
+    std::fs::remove_file(newer).unwrap();
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&sets).unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(&dated).unwrap(), SETS_CRASHED);
+    let reopened = open(root);
+    assert_eq!(sets_text(&reopened), saved);
+    let name = dated.file_name().unwrap().to_str().unwrap();
+    assert_eq!(warnings(&m).iter().filter(|w| w.contains(name)).count(), 1);
+    assert!(!warnings(&reopened).iter().any(|w| w.contains(name)));
+}
+
 /// Note SH3: of two newer recoveries one is put before the user. Neither the Save nor the toast's Undo removes the
 /// other, and the load names it.
 #[test]
@@ -2124,6 +2185,45 @@ fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
         }
     }
     assert!(left.is_empty(), "{left:#?}");
+}
+
+#[test]
+fn the_final_comment_is_compared_as_save_writes_it() {
+    use sdc_gui::crash_log::{kind_of, Recovery};
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("sdc.toml");
+    std::fs::write(&file, "\u{feff}target = \"cs\"\r\n# note").unwrap();
+    let changed = "target = \"cs\"\n# notes\n";
+    assert_eq!(
+        kind_of(&file, changed, None),
+        Recovery::Pending(changed.into())
+    );
+    assert_eq!(
+        kind_of(&file, "target = \"cs\"\n# note\n", None),
+        Recovery::Empty
+    );
+}
+
+#[test]
+fn only_a_changed_final_comment_is_an_unsaved_edit() {
+    for (comment, changed) in [("note", false), ("notes", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let file = root.join("sdc.toml");
+        let rec = crash(&file, &format!("target = \"cs\"\n# {comment}\n"));
+        age(&rec, 1000);
+        std::fs::write(&file, "target = \"cs\"\n# note").unwrap();
+        let m = open(root);
+        assert!(!m.is_dirty() && !restore_toast(&m));
+        assert_eq!(rec.exists(), changed, "{:?}", warnings(&m));
+        assert_eq!(
+            warnings(&m)
+                .iter()
+                .filter(|w| w.contains("sdc.toml.recovery"))
+                .count(),
+            usize::from(changed)
+        );
+    }
 }
 
 /// One message with their number for a file with many recoveries that can't be read, not one for each.

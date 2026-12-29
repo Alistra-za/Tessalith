@@ -87,6 +87,17 @@ pub struct Row {
     pub also: bool,
 }
 
+impl Row {
+    pub(crate) fn label(&self) -> std::borrow::Cow<'_, str> {
+        let name = job_label(&self.job_key);
+        if self.also {
+            format!("Also: {name}").into()
+        } else {
+            name
+        }
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ExportSummary {
     pub files: usize,
@@ -1194,14 +1205,14 @@ impl ExportModel {
         }
     }
 
-    /// Warnings grouped by code: code → job keys (M3a spec §2.5).
+    /// File labels grouped by code, once per output in each phase.
     pub fn by_code(&self) -> BTreeMap<Code, Vec<String>> {
         let mut m: BTreeMap<Code, Vec<String>> = BTreeMap::new();
+        let mut seen = HashSet::new();
         for r in &self.rows {
             for w in &r.warnings {
-                let keys = m.entry(w.code).or_default();
-                if !keys.contains(&r.job_key) {
-                    keys.push(r.job_key.clone());
+                if seen.insert((w.code, r.also, &r.job_key)) {
+                    m.entry(w.code).or_default().push(r.label().into_owned());
                 }
             }
         }
@@ -1257,13 +1268,13 @@ impl ExportModel {
                 if i > 0 {
                     s += ", ";
                 }
-                s += &job_label(key);
+                s += key;
             }
             s.push('\n');
         }
         s += "\n## Files\n\n| Output | State |\n|---|---|\n";
         for r in &self.rows {
-            let _ = writeln!(s, "| {} | {} |", job_label(&r.job_key), r.state.label());
+            let _ = writeln!(s, "| {} | {} |", r.label(), r.state.label());
         }
         s
     }

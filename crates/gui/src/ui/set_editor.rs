@@ -404,6 +404,22 @@ impl SetRef {
     pub(super) fn now(&self, model: &AppModel) -> Option<SetTarget> {
         model.set_again(&self.id, &self.files)
     }
+
+    pub(super) fn resolve_or_notify(&self, model: &mut AppModel) -> Option<SetTarget> {
+        let target = self.now(model);
+        if target.is_none() {
+            // A toast: the status line is the next plan's.
+            let name = if self.id.is_empty() {
+                "Unnamed set"
+            } else {
+                &self.id
+            };
+            model
+                .messages
+                .notify(Severity::Info, format!("{name} is gone"));
+        }
+        target
+    }
 }
 
 /// **Go to set** waits a frame for a field to commit, and the set is looked up again then (`set_again`).
@@ -414,14 +430,8 @@ pub(super) fn go_to_set(
     slot: Option<SlotTarget>,
 ) {
     super::navigate(ctx, model, move |_, m| {
-        match set.now(m) {
-            Some(target) => m.go_to_target(target, slot),
-            // A toast: the status line is the next plan's.
-            None => {
-                let name = Some(set.id.as_str()).filter(|id| !id.is_empty());
-                let text = format!("{} is gone", name.unwrap_or("Unnamed set"));
-                m.messages.notify(Severity::Info, text);
-            }
+        if let Some(target) = set.resolve_or_notify(m) {
+            m.go_to_target(target, slot);
         }
     });
 }
@@ -589,6 +599,16 @@ pub fn draw(
     ui.data_mut(|d| d.remove::<egui::Id>(assign_focus));
     let (mut select, mut expand) = (None, None);
     for a in acts {
+        let retry = model.last_plan_failed()
+            && matches!(
+                a,
+                Act::Format(..)
+                    | Act::Alpha(..)
+                    | Act::Resize(..)
+                    | Act::Parallax(..)
+                    | Act::Fill(_, _, Some(_))
+                    | Act::ChannelHelper(..)
+            );
         match a {
             Act::Select(k) => select = Some(k),
             Act::Expand(k) => expand = Some(k),
@@ -623,6 +643,10 @@ pub fn draw(
                 answer(drops, set, done, doc_rev(model));
             }
             a @ (Act::Reason(_) | Act::Problems | Act::Mark(..)) => status_act(ui, model, v, a),
+        }
+        // An identical document makes no undo step and starts no plan, but the user can still retry.
+        if retry && model.last_plan_failed() {
+            model.replan();
         }
     }
     select_or_expand(ui, model, &v.id, select, expand);
@@ -1936,7 +1960,6 @@ fn format_combo(
 ) {
     let current = requested_pair(&job.profile);
     let marked = job.profile.stores_bc3_colour_as_bc1();
-    // Note FS1: behind a plan `current` is the format before the edit, so a pick back to it would read as no change.
     let lock = model
         .fix_off()
         .or(field_lock(model.target, &job.profile, "format")
@@ -2159,7 +2182,7 @@ fn size_text((w, h): (u32, u32)) -> String {
 /// and then it gets an entry of its own. With `now` unknown every step is listed by name, and one is selected only where
 /// `resize` is measured from the texture itself. A value the engine refuses is off with its reason; while it is the
 /// current one, it is the selected entry, so that None can be picked to end the refusal. The pick, when it is not the
-/// current size.
+/// current size or the plan failed.
 fn size_options(
     ui: &mut egui::Ui,
     model: &AppModel,
@@ -2192,7 +2215,7 @@ fn size_options(
             || name.to_string(),
             |d| format!("{name} · {}", size_text(d)),
         );
-        if ui.selectable_label(on, text).clicked() && !on {
+        if ui.selectable_label(on, text).clicked() && (model.last_plan_failed() || !on) {
             picked = Some(mode);
         }
     }
@@ -2225,6 +2248,7 @@ fn alpha_cell(
             egui::Id::unique(("slot-alpha", set, file.map(|_| &i.key))),
             shown,
             proposal.is_some(),
+            model.last_plan_failed(),
             why,
             file.unwrap_or("Slot"),
         );
@@ -2805,7 +2829,7 @@ fn source_picker(
             if ui
                 .selectable_label(now == Some(k.as_str()), &file)
                 .clicked()
-                && now != Some(k.as_str())
+                && (model.last_plan_failed() || now != Some(k.as_str()))
             {
                 if let Some(c) = channel {
                     acts.push(Act::ChannelHelper(packed.into(), c as u8, Some(k)));
@@ -2820,7 +2844,7 @@ fn source_picker(
                 egui::Button::selectable(now.is_none(), "Value"),
             )
             .on_disabled_hover_text(why.unwrap_or_default());
-        if value.clicked() && now.is_some() {
+        if value.clicked() && (model.last_plan_failed() || now.is_some()) {
             if let Some(c) = channel {
                 acts.push(Act::ChannelHelper(packed.into(), c as u8, None));
             }
@@ -2980,7 +3004,7 @@ fn fill_controls(
                         super::number_input::settled_drag(
                             ui,
                             &mut v,
-                            1.0,
+                            model.last_plan_failed(),
                             0..=255,
                             &label.fill,
                             model.edit_busy(),
@@ -2990,7 +3014,7 @@ fn fill_controls(
                     if let Some(why) = why_value {
                         drag.response.on_disabled_hover_text(why);
                     }
-                    if drag.inner {
+                    if drag.inner && why_value.is_none() {
                         acts.push(Act::Fill(key.to_string(), role, Some(v)));
                     }
                     if own_key && cell_reset(ui, why, || label.reset.clone(), "Remove this fill") {
@@ -3083,6 +3107,9 @@ fn unslotted(
             if let Some(f) = &parallax {
                 ui.horizontal(|ui| {
                     let mut on = f.value.as_bool().unwrap_or(false);
+                    if model.last_plan_failed() {
+                        on = model.row_owns(&item.key).parallax_pick.unwrap_or(on);
+                    }
                     // Note FS1: behind a plan the box still shows the value before the edit.
                     let off = wait.as_deref().or(f.lock);
                     let r = ui

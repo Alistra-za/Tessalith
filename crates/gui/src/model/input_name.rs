@@ -210,6 +210,19 @@ fn move_marks(d: &mut SetsDoc, moves: &[EntryMove]) {
         ext_at.unwrap_or(k).to_string()
     };
     let names: Vec<(String, String)> = moves.iter().map(|m| (stem(&m.from), stem(&m.to))).collect();
+    let followed: Vec<_> = names
+        .iter()
+        .enumerate()
+        .filter(|(_, (from, _))| d.auto_recipe_has(&from.to_lowercase()))
+        .collect();
+    for &(at, (from, _)) in &followed {
+        if !moves[at].copy {
+            d.set_auto_recipe(&from.to_lowercase(), false);
+        }
+    }
+    for (_, (_, to)) in followed {
+        d.set_auto_recipe(&to.to_lowercase(), true);
+    }
     d.move_intended(|old| {
         let key = stem(old.subject.strip_prefix("texture:")?);
         let at = names.iter().position(|(from, _)| same_id(from, &key))?;

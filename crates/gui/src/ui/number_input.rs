@@ -33,7 +33,7 @@ pub(super) fn exact_text<T: egui::emath::Numeric>(
     }
 }
 
-/// A number box named `name`; true once its value is settled and differs from what came in: a drag ended, or typed
+/// A number box named `name`; true once its value settles and differs from a known value (always after a failed plan): a drag ended, or typed
 /// text was accepted by leaving the box (Enter, Tab or a click away; Esc keeps the old value). Typing "200" is one
 /// edit, not three (Note FN2): the text is applied only when the box loses focus (`update_while_editing(false)`).
 /// The in-progress value of a drag, or of arrow keys on the focused box, is held in egui memory, so a caller that
@@ -44,7 +44,7 @@ pub(super) fn exact_text<T: egui::emath::Numeric>(
 pub(super) fn settled_drag<T: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     value: &mut T,
-    speed: f64,
+    failed: bool,
     range: std::ops::RangeInclusive<T>,
     name: &str,
     busy: bool,
@@ -53,12 +53,18 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     let id = ui.next_auto_id().with(("settled_drag", scope));
     let came_in = *value;
     let mut shown = came_in;
-    let (out, _) = held(ui, id, came_in, busy, true, |ui, v| {
+    let parsed = std::cell::Cell::new(false);
+    let (out, r) = held(ui, id, came_in, busy, true, |ui, v| {
         let r = ui.add(
+            // egui's own speed for whole numbers is 0.25, which also swallows an arrow key.
             egui::DragValue::new(v)
-                .speed(speed)
+                .speed(1.0)
                 .range(range)
-                .custom_parser(parse_number)
+                .custom_parser(|s| {
+                    let n = parse_number(s);
+                    parsed.set(n.is_some());
+                    n
+                })
                 .update_while_editing(false),
         );
         let x = v.to_f64();
@@ -71,7 +77,33 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
         r
     });
     *value = shown;
-    out.is_some()
+    if !failed {
+        return out.is_some();
+    }
+    // DragValue suppresses changed() on a pick back to the old job's value, and parses even an
+    // untouched field on blur. Only an actual edit can replace a setting after failure (TW6).
+    let edited = id.with("edited");
+    if r.has_focus()
+        && ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Cut
+                        | egui::Event::Key {
+                            key: egui::Key::Delete | egui::Key::Backspace,
+                            pressed: true,
+                            ..
+                        }
+                )
+            })
+        })
+    {
+        ui.data_mut(|d| d.insert_temp(edited, ()));
+    }
+    let typed = r.lost_focus() && ui.data_mut(|d| d.remove_temp::<()>(edited)).is_some();
+    out.is_some() || r.drag_stopped() || (typed && parsed.get())
 }
 
 /// Whether Esc took the focus from the widget `r` in this pass or the one before: what was typed and not written yet goes.
@@ -264,7 +296,7 @@ mod tests {
 
     fn settled(ui: &mut egui::Ui, s: &mut St) {
         let mut v = s.cur;
-        let done = settled_drag(ui, &mut v, 1.0, 0.0..=255.0, "fill", false, "t");
+        let done = settled_drag(ui, &mut v, false, 0.0..=255.0, "fill", false, "t");
         s.take(done.then_some(v));
     }
 
