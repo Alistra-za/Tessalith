@@ -8131,3 +8131,35 @@ fn rename_rechecks_automatic_sets_after_a_shader_only_edit() {
     assert_eq!(m.project.as_ref().unwrap().rev(), rev);
     assert_eq!(m.rename_set("rock", "skin_wet"), reserved("skin_wet"));
 }
+
+#[test]
+fn a_stale_delete_toast_cannot_undo_a_later_step_at_the_same_depth() {
+    use sdc_gui::model::messages::ToastAction;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let id = "landscape/rock01";
+    m.delete_set_with_toast(id);
+    let (depth, pushes) = m
+        .messages
+        .toasts()
+        .iter()
+        .find_map(|t| match t.action {
+            Some(ToastAction::UndoDeleteSet(d, p)) => Some((d, p)),
+            _ => None,
+        })
+        .unwrap();
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    m.set_json_value(id, "roughness_scale", Some(serde_json::json!(0.45)));
+    idle(&mut m);
+    assert_eq!(m.history.undo.len(), depth);
+    assert_ne!(m.history.pushes, pushes);
+    let edited = m.sets_doc.as_ref().unwrap().text();
+    m.undo_delete_set(depth, pushes);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), edited);
+    assert_eq!(
+        m.messages.entries().next_back().unwrap().text,
+        "Not undone: other changes came after the delete; use Undo in the header"
+    );
+}
