@@ -3725,6 +3725,20 @@ ARCHIVED (wording before the edit; superseded in part by Note RS4, 2026-12-26)
 
 ## Note JN — A borrow follows its texture (owner addition B2; main team, 2026-11-17)
 
+ARCHIVED (wording before the edit; superseded in part by Note TE, 2026-12-28)
+- **JN6 Not done and known limits.**
+  - B2-4 (store borrows by file) is not chosen: it is a format change, and a recipe change renames a packed key (`_rmaos` ↔ `_rfaos`) while set and slot stay.
+  - `shortcut:` these leave the share stale with no count, and the card's **?** says so. Upgrade if a user loses a share that way:
+    - a type change that moves the file to another slot or makes it a helper;
+    - a packed output whose raw maps move;
+    - files renamed on disk outside the GUI;
+    - a lent file deleted on disk: after the next plan the lender no longer has it, each sharing set's slot shows the red **?** ("(it has none)") with **Remove from set** and a Problems row, and no toast names the sets.
+  - A packed output whose raw maps are not members of its set keeps lending until the set's card goes; its sharing sets then go empty with no toast. No fixture reaches this today: a pack whose raw maps are moved to another set follows them (final fix wave probe).
+  - **Remove from set** on a share line that fills nothing (`remove_missing`) passes nothing on, unlike B2-12 (JN4): the sets sharing through that line showed nothing before and show nothing after.
+  - A written cycle (m6): a Share into a slot can point a set X at the new source S while S's own hand-edited line for that slot still names X. Only a hand edit makes a set own a file and share the same slot. The view-time walk stops on the cycle: S lends its own file, X fills from S, and S's card shows "(it has none)" for its line. Not cleared automatically.
+  - A set that shares a slot from itself is reported, not cleared: JN1.
+  - A lender with two files of one kind in a slot cannot be tested (their outputs collide).
+
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
   - `entry_view` follows a lender's own `borrow.slotN` to the set that owns the file. A `seen` guard starts at the borrower's own id, so a cycle and a self-borrow fill nothing. A cycle reads "(it has none)". A self-borrow (a hand edit only) keeps the set's own file, and its card line reads "(this set itself)" (`Missing::Borrow.itself`; t1).
 

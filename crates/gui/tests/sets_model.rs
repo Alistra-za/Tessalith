@@ -7059,3 +7059,131 @@ fn clear_alias_then_borrow(mut m: sdc_gui::model::AppModel, file: &str, lender: 
         "{lent:?}"
     );
 }
+
+/// `pbr_opened` with `leaf` sharing rock01's normal (slot 2) and `odd` its packed `_rmaos` (slot 6).
+fn leaf_and_odd_share(d: &std::path::Path) -> sdc_gui::model::AppModel {
+    let mut m = pbr_opened(d);
+    idle(&mut m);
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
+        s.set_borrow("landscape/odd", 6, Some("landscape/rock01"));
+    });
+    idle(&mut m);
+    m
+}
+
+/// The Messages lines that say a share was lost.
+fn lost_lines(m: &sdc_gui::model::AppModel) -> Vec<String> {
+    (m.messages.entries())
+        .filter(|e| e.text.contains(" shared "))
+        .map(|e| e.text.clone())
+        .collect()
+}
+
+const LEAF_LOST: &str = "landscape/leaf shared rock01_normal.png; that slot is empty now.";
+
+/// Note TE3: a type change that gives a lent file another slot number takes its sharing sets along, in one step.
+#[test]
+fn a_type_change_takes_the_share_to_the_new_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    let before = one_step(&mut m, None, |m| {
+        m.set_field(&normal, "subtype", serde_json::json!("height"));
+    });
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2), None);
+    assert_eq!(
+        borrow_of(&m, "landscape/leaf", 4).as_deref(),
+        Some("landscape/rock01")
+    );
+    assert_eq!(
+        view(&set_views(&m), "landscape/leaf")
+            .slots
+            .get(&SlotKind::Height),
+        Some(&SlotFill::Borrowed {
+            from: "landscape/rock01".into(),
+            item: normal
+        })
+    );
+    assert_eq!(lost_lines(&m), Vec::<String>::new());
+    undo_restores(&mut m, &before);
+}
+
+/// Note TE4: where the share can't follow (the borrower's slot is locked), or the file fills no slot any more, the line
+/// stays and a message names the set.
+#[test]
+fn a_type_change_the_share_cannot_follow_names_the_set() {
+    for locked in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let normal = key_of(&m, "rock01_normal.png");
+        if locked {
+            m.edit_docs("t", None, true, |_, s| {
+                s.set_lock("landscape/leaf", 2, true)
+            });
+            idle(&mut m);
+            m.set_field(&normal, "subtype", serde_json::json!("height"));
+        } else {
+            m.set_helper_role(
+                &normal,
+                Some(engine::helper::HelperRole::Raw(engine::config::RawMap::Ao)),
+            );
+        }
+        idle(&mut m);
+        assert_eq!(lost_lines(&m), [LEAF_LOST], "locked {locked}");
+        assert_eq!(
+            borrow_of(&m, "landscape/leaf", 2).as_deref(),
+            Some("landscape/rock01")
+        );
+    }
+}
+
+/// Note TE2: the packed output follows its raw maps to another set, and with the last of them so do its sharing sets.
+#[test]
+fn moving_the_last_raw_map_of_a_lent_pack_takes_the_share_along() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    for (name, lender) in [
+        ("rock01_roughness.png", "landscape/rock01"),
+        ("rock01_ao.png", "landscape/leaf"),
+    ] {
+        let raw = key_of(&m, name);
+        one_step(&mut m, None, |m| {
+            assert_eq!(
+                m.drop_choice(&raw, "landscape/leaf", DropChoice::Move),
+                DropOutcome::Joined
+            );
+        });
+        assert_eq!(
+            borrow_of(&m, "landscape/odd", 6).as_deref(),
+            Some(lender),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        view(&set_views(&m), "landscape/odd").slots.get(&SlotKind::Rmaos),
+        Some(SlotFill::Borrowed { from, .. }) if from == "landscape/leaf"
+    ));
+}
+
+/// Note TE4: a lent file deleted or renamed outside the app. Nothing is guessed: the message names the set.
+#[test]
+fn a_lent_file_gone_from_disk_names_the_sets_that_shared_it() {
+    for renamed in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let normal = key_of(&m, "rock01_normal.png");
+        let at = m.item(&normal).unwrap().input.clone();
+        if renamed {
+            std::fs::rename(&at, at.with_file_name("old_bump.png")).unwrap();
+        } else {
+            std::fs::remove_file(&at).unwrap();
+        }
+        m.replan();
+        idle(&mut m);
+        assert_eq!(lost_lines(&m), [LEAF_LOST], "renamed {renamed}");
+        m.replan();
+        idle(&mut m);
+        assert_eq!(lost_lines(&m), [LEAF_LOST], "said once, renamed {renamed}");
+    }
+}

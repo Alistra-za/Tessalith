@@ -3620,6 +3620,24 @@ pub(crate) struct LostShares {
     pub slots: usize,
 }
 
+/// Note TE3: a share that follows its file to another slot number.
+pub(super) struct SlotFollow {
+    pub lender: String,
+    pub from: u8,
+    pub to: u8,
+    pub sets: Vec<String>,
+}
+
+/// Note TE4: a share line that read a file.
+pub(super) struct SharedNow {
+    set: String,
+    slot: u8,
+    line: String,
+    item: String,
+    input: PathBuf,
+    name: String,
+}
+
 /// Note JN5 (B2-6, B2-7): a shared file that leaves its set for the first set sharing it that can take it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Handoff {
@@ -4136,17 +4154,154 @@ impl AppModel {
     /// slot 3 or 7, a helper or packing source with no slot, or a slot with no number (Projected noise, Detail normal).
     /// `None` too when the set's own borrow line for slot `n` resolves: the set lends that file, not its own (NS15).
     /// Reads the last plan, so the edit asks `share_wait` first.
-    // shortcut: a share follows its file only through the GUI edits that call this (Move, New set, Fill from names,
-    // Share, Delete set, Remove from set: Notes JN2-JN5). These leave it stale with no toast (JN6):
-    // - a type change that moves the file to another slot number, or makes it a helper;
-    // - a packed output whose raw maps move to another set (the pack follows them; its sharing sets stay put);
-    // - files renamed on disk outside the GUI;
-    // - a lent file deleted on disk.
-    // Upgrade when a user loses a share that way: re-point the sharing sets when the plan sees the file move.
     pub(crate) fn lent_slot(&self, item: &str) -> Option<(String, u8)> {
         self.first_own(item)
             .filter(|(v, n)| !v.borrows_slot(*n))
             .map(|(v, n)| (v.id, n))
+    }
+
+    /// Note TE2: `lent_slot` of each packed output that leaves its set with the raw map `item`, the last it packs there.
+    fn lent_packs(&self, item: &str) -> Vec<(String, u8)> {
+        let Some(v) = self.set_of_item(item) else {
+            return vec![];
+        };
+        (v.members.iter())
+            .filter(|p| self.last_raw_map_of(item, p))
+            .filter_map(|p| self.lent_slot(p))
+            .collect()
+    }
+
+    /// Note TE3: where the sharing sets of `item` go when the type `new` gives it another slot number: the lender, the
+    /// old and the new number, and the sets that can take the new one. `None` when the place is not certain.
+    pub(super) fn slot_follow(&self, item: &str, new: Option<Subtype>) -> Option<SlotFollow> {
+        let to = slot_kind(new?)?.slot_number()?;
+        let entries = self.sets_doc.as_ref()?.entries();
+        // A bulk change asks for every file it types: nothing is built where no set shares, and the views are the
+        // batch's own, not one build per file.
+        if entries.iter().all(|e| e.borrow.is_empty()) {
+            return None;
+        }
+        self.landed_wait().ok()?;
+        let index = self.view_index();
+        let lv = &index.views[*index.by_member.get(item)?];
+        let own = self.own_fills(&lv.key);
+        let from = own
+            .iter()
+            .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
+            .and_then(|(k, _)| k.slot_number())?;
+        // As `lent_slot`: the set's first file of that number, unless its own line lends another (NS15).
+        if own_in_slot(&own, from)?.1 != item || lv.borrows_slot(from) {
+            return None;
+        }
+        let lender = lv.id.clone();
+        // Another file of the lender fills the old number (B2-8), or would be read for the new one.
+        let taken = (lv.members.iter().filter(|k| *k != item))
+            .filter_map(|k| self.item(k).and_then(slot_of)?.slot_number())
+            .any(|n| n == from || n == to);
+        if to == from || taken {
+            return None;
+        }
+        let takes = |id: &str| {
+            index
+                .views
+                .iter()
+                .find(|v| same_id(&v.id, id))
+                .is_some_and(|v| {
+                    !v.locks.contains(&from)
+                        && !v.locks.contains(&to)
+                        && !self.own_slot_numbers(v).contains(&to)
+                })
+        };
+        let sets: Vec<String> = (entries.iter())
+            .filter(|e| !same_id(&e.id, &lender) && !e.borrow.contains_key(&to))
+            .filter(|e| e.borrow.get(&from).is_some_and(|x| same_id(x, &lender)))
+            .filter(|e| takes(&e.id))
+            .map(|e| e.id.clone())
+            .collect();
+        (!sets.is_empty()).then_some(SlotFollow {
+            lender,
+            from,
+            to,
+            sets,
+        })
+    }
+
+    /// Note TE4: the explicit shares that read a file now, for `note_vanished_shares` once a plan has landed.
+    pub(super) fn shares_now(&self) -> Vec<SharedNow> {
+        let Some(doc) = &self.sets_doc else {
+            return vec![];
+        };
+        let entries = doc.entries();
+        if entries.iter().all(|e| e.borrow.is_empty()) {
+            return vec![];
+        }
+        let mut out = vec![];
+        for v in views(self).iter() {
+            let Some(e) = entry_of(&entries, &v.id) else {
+                continue;
+            };
+            for (k, f) in &v.slots {
+                let (SlotFill::Borrowed { item, .. }, Some(n)) = (f, k.slot_number()) else {
+                    continue;
+                };
+                let (Some(line), Some(i)) = (e.borrow.get(&n), self.item(item)) else {
+                    continue;
+                };
+                out.push(SharedNow {
+                    set: v.id.clone(),
+                    slot: n,
+                    line: line.clone(),
+                    item: item.clone(),
+                    input: i.input.clone(),
+                    name: i.name.clone(),
+                });
+            }
+        }
+        out
+    }
+
+    /// Note TE4: names the sets whose share of `before` the landed plan left empty while their line stayed: the file is
+    /// gone from disk, or has another slot or none. A file that can't be asked about is not called gone.
+    // shortcut: a file that went while the project was closed has no plan before it, so no message names it. Harmless:
+    // nothing is lost on disk or in the documents, and the sharing card shows the red ? with a Problems row. Keep the
+    // last plan's shares in the project if a user reports a share lost unnoticed between two sessions.
+    pub(super) fn note_vanished_shares(&mut self, before: Vec<SharedNow>) {
+        if before.is_empty() {
+            return;
+        }
+        let Some(doc) = &self.sets_doc else {
+            return;
+        };
+        let entries = doc.entries();
+        let views = views(self);
+        let empty = |s: &SharedNow| {
+            let line = entry_of(&entries, &s.set).and_then(|e| e.borrow.get(&s.slot));
+            let view = views.iter().find(|v| same_id(&v.id, &s.set));
+            line == Some(&s.line)
+                && view.is_some_and(|v| {
+                    !v.slots
+                        .iter()
+                        .any(|(k, f)| k.slot_number() == Some(s.slot) && f.is_filled())
+                })
+        };
+        let vanished = |s: &SharedNow| match self.item(&s.item) {
+            Some(i) => slot_of(i).and_then(SlotKind::slot_number) != Some(s.slot),
+            None => matches!(s.input.try_exists(), Ok(false)),
+        };
+        let mut lost = LostShares::default();
+        for s in before.iter().filter(|s| empty(s) && vanished(s)) {
+            if !lost.sets.contains(&s.set) {
+                lost.sets.push(s.set.clone());
+            }
+            lost.files.push(s.name.clone());
+            lost.slots += 1;
+        }
+        lost.files.sort();
+        lost.files.dedup();
+        drop(views);
+        if let Some(text) = lost_share_text(&lost, &list_ids(&lost.files)) {
+            self.messages.notify(super::messages::Severity::Info, text);
+        }
     }
 
     /// Note PB9: why an edit that decides from the last plan waits: a full plan or a scan-database read is out, or the
@@ -5008,13 +5163,15 @@ impl AppModel {
                 } else {
                     "Move into"
                 };
-                let lent = self.lent_slot(item);
+                let lent: Vec<_> = (self.lent_slot(item).into_iter())
+                    .chain(self.lent_packs(item))
+                    .collect();
                 self.edit_docs(&format!("{label} {id}"), None, true, move |_, s| {
                     clear_slot(s, &id, slot, &existing);
                     s.add_member(&id, &it);
                     // Note JN2 (B2-1): the sets sharing the moved file's slot follow it, in this step (as HF4/HS13 do
                     // for a rename).
-                    if let Some((l, n)) = &lent {
+                    for (l, n) in &lent {
                         s.retarget_slot_borrows(l, *n, &id);
                     }
                 });
@@ -5093,13 +5250,15 @@ impl AppModel {
             n += 1;
         }
         let (i, it) = (id.clone(), item.to_string());
-        let lent = self.lent_slot(item);
+        let lent: Vec<_> = (self.lent_slot(item).into_iter())
+            .chain(self.lent_packs(item))
+            .collect();
         self.edit_docs(&format!("New set {id}"), None, true, move |_, s| {
             s.create_set(&i);
             s.add_member(&i, &it);
             // Note JN2 (B2-1): the sets sharing the moved file's slot follow it, in this step (as HF4/HS13 do for a
             // rename).
-            if let Some((l, n)) = &lent {
+            for (l, n) in &lent {
                 s.retarget_slot_borrows(l, *n, &i);
             }
         });

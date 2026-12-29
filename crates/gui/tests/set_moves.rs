@@ -1240,3 +1240,66 @@ fn a_set_looked_up_again_after_a_swap_is_found_by_its_files() {
     let target = m.set_again(A, &[]).unwrap();
     assert!(target.matches(&view(&m, A)));
 }
+
+/// What another window writes to `sdc-project.toml` alone.
+fn another_window(m: &AppModel, id: &str, level: f64) {
+    let mut s = SetsDoc::open(m.root.as_ref().unwrap());
+    s.set_value(id, "specular_level", Some(json!(level)));
+    s.save(true).unwrap();
+}
+
+/// A rename that is no Undo step any more: the crash restore brought the new input name back, or the sets alone were
+/// reloaded after it. Another window then gives the set settings under its old id, so the save has to ask about both files.
+#[test]
+fn a_rename_without_an_undo_step_still_asks_about_both_files() {
+    for restored in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let files = ["a/rock.png", "a/rock_ao.png", "a/wall.png"];
+        let mut m = support::textures_fixture(d.path(), &files, "");
+        assert!(rename_inputs(
+            &mut m,
+            &[
+                ("a/rock.png", "a/stone.png"),
+                ("a/rock_ao.png", "a/stone_ao.png")
+            ]
+        ));
+        idle_long(&mut m);
+        assert!(
+            !m.sets_doc.as_ref().unwrap().is_dirty(),
+            "premise: sdc.toml alone"
+        );
+        if restored {
+            for (file, text) in m.recovery_snapshot() {
+                sdc_gui::crash_log::write_recovery_one(&file, &text).expect("written");
+            }
+            m = reopened(&m);
+        }
+        another_window(&m, "a/rock", 0.5);
+        if !restored {
+            m.resolve_external_change(DocKind::Project, false);
+            idle_long(&mut m);
+            another_window(&m, "a/rock", 0.25);
+        }
+        assert!(m.unsaved(), "{restored}, premise");
+        assert!(m.save().is_err(), "{restored}");
+        assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{restored}");
+    }
+}
+
+/// Two sets read as one: which of them a setting under an old id belongs to is unclear, so nothing is asked for it.
+#[test]
+fn a_restored_rename_that_merges_two_sets_matches_none() {
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/rock.png", "a/wall_ao.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    assert!(rename_inputs(&mut m, &[("a/wall_ao.png", "a/rock_ao.png")]));
+    idle_long(&mut m);
+    for (file, text) in m.recovery_snapshot() {
+        sdc_gui::crash_log::write_recovery_one(&file, &text).expect("written");
+    }
+    let mut m = reopened(&m);
+    another_window(&m, "a/wall", 0.5);
+    assert!(m.unsaved(), "premise");
+    m.save().unwrap();
+    assert_eq!(m.dialog, None);
+}

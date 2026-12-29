@@ -277,6 +277,8 @@ pub(super) struct OwnCache {
     pub sources: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
     /// `AppModel::named_files`.
     pub named: std::cell::OnceCell<HashMap<String, Vec<String>>>,
+    /// `AppModel::grouped`, at the `sdc.toml` revision too.
+    pub grouped: std::cell::OnceCell<Option<std::rc::Rc<engine::skeleton::Regrouped>>>,
     /// `AppModel::read_names`, at the `sdc.toml` revision too.
     pub read_names: std::cell::OnceCell<HashMap<String, String>>,
 }
@@ -288,6 +290,7 @@ impl OwnCache {
         } else if self.rev.1 != doc {
             self.rows.clear();
             self.read_names.take();
+            self.grouped.take();
         }
         self.rev = (items, doc);
     }
@@ -695,9 +698,6 @@ impl AppModel {
     /// The tables of the packed output `key`, planned or not, found by its name alone: its first source, whose extension
     /// the engine puts behind the name, is known only once it is planned (Note PU11). So a table counts without an
     /// extension or with that of any image, and an edit writes the one without, which the engine applies for each.
-    // shortcut: in a set without a diffuse (Note PY7), a first source moved in from another folder also moves the name
-    // there, so a recipe switch writes a name the engine doesn't read; upgrade by taking the name from the first source of
-    // the new recipe in `recipe_pair`.
     pub(super) fn packed_tables(&self, key: &str) -> RowTables<'static> {
         let Some(doc) = &self.project else {
             return RowTables::Own(FileTables::default());
