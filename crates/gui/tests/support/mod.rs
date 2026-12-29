@@ -179,10 +179,30 @@ pub fn toml_has_key(text: &str, key: &str) -> bool {
 }
 
 pub fn recording_picker(answer: Option<PathBuf>) -> (Arc<dyn PickerBackend>, RecordedSpecs) {
-    struct Recorder(RecordedSpecs, Option<PathBuf>);
+    let (backend, specs, release) = held_picker(answer);
+    release.send(()).unwrap();
+    (backend, specs)
+}
+
+/// `recording_picker` whose dialog stays open until the sender is used: a real one never answers within the frame that
+/// opened it, where the palette still counts as open and the answer would be refused.
+pub fn held_picker(
+    answer: Option<PathBuf>,
+) -> (
+    Arc<dyn PickerBackend>,
+    RecordedSpecs,
+    std::sync::mpsc::Sender<()>,
+) {
+    struct Recorder(
+        RecordedSpecs,
+        Option<PathBuf>,
+        std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    );
     impl PickerBackend for Recorder {
         fn pick(&self, spec: &PickerSpec) -> Option<PathBuf> {
             self.0.lock().unwrap().push(spec.clone());
+            // A dropped sender counts as released.
+            let _ = self.2.lock().unwrap().recv();
             self.1.clone()
         }
 
@@ -192,7 +212,9 @@ pub fn recording_picker(answer: Option<PathBuf>) -> (Arc<dyn PickerBackend>, Rec
         }
     }
     let specs = RecordedSpecs::default();
-    (Arc::new(Recorder(specs.clone(), answer)), specs)
+    let (release, held) = std::sync::mpsc::channel();
+    let backend = Recorder(specs.clone(), answer, std::sync::Mutex::new(held));
+    (Arc::new(backend), specs, release)
 }
 
 pub fn wait_picker(m: &mut AppModel) {

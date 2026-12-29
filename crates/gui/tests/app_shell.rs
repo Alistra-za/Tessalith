@@ -2094,24 +2094,27 @@ fn opening_a_project_leaves_archives() {
             .collect();
         assert_eq!(rows.len(), 1, "the palette's Open folder… row");
         rows.pop().unwrap().click();
-        h.run_steps(2);
+        h.run_steps(4);
+        assert!(h.state().model.nav.palette.is_none());
     };
     let mut h = app_harness::plain_harness(model());
     app_harness::settle(&mut h, 3);
     enter_archives(&mut h);
     // A dismissed picker starts no open.
-    let (backend, asked) = support::recording_picker(None);
+    let (backend, asked, release) = support::held_picker(None);
     h.state().model.picker.set_backend(backend);
     pick_from_palette(&mut h);
+    release.send(()).unwrap();
     wait(&mut h);
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(archives_on(&h), "a dismissed picker stays in Archives");
     assert_eq!(h.state().model.root, None);
     // A folder never opened before.
     let dir = tempfile::tempdir().unwrap();
-    let (backend, asked) = support::recording_picker(Some(dir.path().to_owned()));
+    let (backend, asked, release) = support::held_picker(Some(dir.path().to_owned()));
     h.state().model.picker.set_backend(backend);
     pick_from_palette(&mut h);
+    release.send(()).unwrap();
     wait(&mut h);
     assert_eq!(asked.lock().unwrap().len(), 1);
     assert!(!archives_on(&h));
