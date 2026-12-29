@@ -5,7 +5,7 @@
   py -3.13 -I tools\\decisions-archive.py --comments-only --base <git-ref> [--exclude <path>...] [--root <repo>]
   py -3.13 -I tools\\decisions-archive.py --self-test
 """
-import argparse, contextlib, csv, io, pathlib, re, subprocess, sys, tempfile
+import argparse, contextlib, csv, io, os, pathlib, re, subprocess, sys, tempfile
 
 DEC = ".claude/DECISIONS.md"
 ARC = ".claude/DECISIONS-ARCHIVE.md"
@@ -17,6 +17,8 @@ RESEARCH = "docs/research"  # a `research` row is moved by hand into its format'
 
 
 MOVED = ("archive-item", "archive-note")
+# Marks, inside an archive block, a note's live title that differs from the archive's heading for its letter.
+OLD_HEADING = "Heading: "
 BULLET = re.compile(r"\s*(?:[-*+]|\d+\.)\s")
 
 
@@ -129,7 +131,12 @@ def write_doc(p, lines, nl):
     p.parent.mkdir(parents=True, exist_ok=True)
     data = "\n".join(lines).replace("\n", nl).encode("utf-8")
     if not p.exists() or p.read_bytes() != data:
-        p.write_bytes(data)
+        staged = p.with_name(p.name + ".new")
+        try:
+            staged.write_bytes(data)
+            os.replace(staged, p)
+        finally:
+            staged.unlink(missing_ok=True)
 
 
 ARC_HEAD = ["# DECISIONS archive", "",
@@ -203,8 +210,9 @@ def apply(root, rows):
                 body.pop(0)
             while body and not body[-1].strip():
                 body.pop()
-            if not body or not contains(arc, body):
-                add_block(arc, live[a], [archived_line(r), *body])
+            rng = section_range(arc, heading_name(live[a]))
+            title = [] if rng is None or arc[rng[0]] == live[a] else [OLD_HEADING + live[a][3:]]
+            add_block(arc, live[a], [archived_line(r), *title, *body])
             continue
         heading = live[next(i for i in range(a, -1, -1) if live[i].startswith("## "))]
         block = [archived_line(r), *live[a:b]]
@@ -219,8 +227,9 @@ def apply(root, rows):
     for (a, b), r in sorted(found, key=lambda x: -x[0][0]):
         if r["class"] != "partial":
             del live[a:b]
-    write_doc(root / DEC, live, nl)
+    # The archive first: a failure between the two leaves the text in both files, never in neither.
     write_doc(root / ARC, arc, anl)
+    write_doc(root / DEC, live, nl)
 
 
 def archived_already(arc, r):
@@ -293,7 +302,7 @@ def check(base_text, live_text, archive_text, research_text, rows, frozen_text="
         seen = {}
         for l in doc:
             if l.startswith("## "):
-                seen.setdefault(heading_name(l), []).append(l)
+                seen.setdefault(heading_name(l) if l.startswith("## Note ") else l, []).append(l)
         fails += [f"{name}: heading twice: {h[-1]}" for h in seen.values() if len(h) > 1]
     for r in rows:
         try:
@@ -304,6 +313,7 @@ def check(base_text, live_text, archive_text, research_text, rows, frozen_text="
         except LookupError2 as e:
             fails.append(str(e))
     kept = set(arc) | set(frozen) | set(research_text.replace("\r\n", "\n").split("\n"))
+    kept |= {"## " + l[len(OLD_HEADING):] for l in arc if l.startswith(OLD_HEADING)}
     base = base_text.replace("\r\n", "\n").split("\n")
     # Two kinds of deleted line are not a lost ruling: an Index line whose live twin (same label) holds every letter
     # it held, and a Digest line (the digest summarises the frozen 1.x record; the 1.x wording is in DECISIONS-1.x.md).
@@ -596,6 +606,49 @@ def self_test():
     two_titles = "## Note H - one\n\n## Note H - two\n"
     ok("--check: one letter under two titles fails",
        any("heading twice" in f for f in check("", "", two_titles, "", [])))
+
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / DEC).parent.mkdir(parents=True)
+        (root / DEC).write_bytes(b"## Note H - First\n\nSame wording.\n\n## Note J - Second\n\nSame wording.\n")
+        apply(root, [{"id": n, "note": n, "class": "archive-note", "superseder": "R"} for n in ("H", "J")])
+        arc = (root / ARC).read_text(encoding="utf-8")
+        ok("two notes with the same body both reach the archive",
+           "## Note H - First" in arc and "## Note J - Second" in arc and arc.count("Same wording.") == 2)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / DEC).parent.mkdir(parents=True)
+        base_t = "## Note H - new title\n\n- **H3 Three.** w\n"
+        (root / DEC).write_text(base_t, encoding="utf-8")
+        (root / ARC).write_text("# DECISIONS archive\n\n## Note H - old title\n\nARCHIVED (superseded by Note Q, 2026-10-11)\n- **H9 Gone.** z\n", encoding="utf-8")
+        rows = [{"id": "H", "note": "H", "class": "archive-note", "superseder": "R"}]
+        apply(root, rows)
+        got = check(base_t, (root / DEC).read_text(encoding="utf-8"), (root / ARC).read_text(encoding="utf-8"), "", rows)
+        ok(f"--check passes after a retitled whole note is archived: {got}", got == [])
+
+    with tempfile.TemporaryDirectory() as td:
+        root = pathlib.Path(td)
+        (root / DEC).parent.mkdir(parents=True)
+        (root / DEC).write_bytes(b"## Note H - x\n\n- **H1 One.** x\n")
+        real = pathlib.Path.write_bytes
+
+        def refuse(p, data):
+            if p.name.startswith(pathlib.Path(ARC).name):
+                raise PermissionError(p)
+            return real(p, data)
+
+        pathlib.Path.write_bytes = refuse
+        try:
+            refused = raises(PermissionError, apply, root, [{"id": "H1", "note": "H", "class": "archive-item", "superseder": "R"}])
+        finally:
+            pathlib.Path.write_bytes = real
+        ok("a refused archive write leaves the live file whole",
+           refused and (root / DEC).read_bytes() == b"## Note H - x\n\n- **H1 One.** x\n"
+           and sorted(f.name for f in (root / DEC).parent.iterdir()) == ["DECISIONS.md"])
+
+    ok("--check: a section named like a note letter is not that note",
+       check("", "## H\n\n## Note H - GUI\n", "", "", []) == [])
 
     def diff(path, *body):
         return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,1 +1,1 @@\n" + "\n".join(body) + "\n"
