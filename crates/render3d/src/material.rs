@@ -13,7 +13,7 @@ use std::collections::HashSet;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Bound {
     pub regs: HashSet<u32>,
-    /// A skin material file's detail map is bound at t72 and is BC5 (normal only).
+    /// The skin detail map bound at t72 (the material file's, else CS's installed one) is BC5 (normal only).
     pub detail_bc5: bool,
 }
 

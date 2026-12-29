@@ -2440,6 +2440,13 @@ impl SetPreview {
                 }
             }
         }
+        // Note OT: CS's installed skin detail map, optional.
+        let detail = nif::path::CS_SKIN_DETAIL;
+        if !map.contains_key(detail) {
+            if let Some(src) = self.vfs_lookup(detail) {
+                map.insert(detail.into(), FileSource::Optional(Box::new(src)));
+            }
+        }
         // The skin RFAOS and wetness (GN1) candidates too (render3d resolves only through this map), optional: a
         // failed read is quiet.
         for m in materials {
@@ -3418,6 +3425,20 @@ mod tests {
         s.add_vfs(&mut map, &[&shape(5, 0, 0)]);
         assert!(map.contains_key(json), "{:?}", map.keys());
         assert!(map.contains_key("textures/w.dds"), "{:?}", map.keys());
+    }
+
+    /// Note OT: the set preview's map gets the installed Community Shaders' skin detail map.
+    #[test]
+    fn the_game_files_include_the_installed_skin_detail_map() {
+        let s = SetPreview::from_settings(None);
+        let detail = nif::path::CS_SKIN_DETAIL;
+        let src = FileSource::Loose("detail.dds".into());
+        s.vfs_cache
+            .borrow_mut()
+            .insert(detail.to_string(), Some(src.clone()));
+        let mut map = HashMap::new();
+        s.add_vfs(&mut map, &[&shape(5, 0, 0)]);
+        assert!(map.get(detail) == Some(&FileSource::Optional(Box::new(src))));
     }
 
     const STORED: [u64; 2] = [10, 20];
