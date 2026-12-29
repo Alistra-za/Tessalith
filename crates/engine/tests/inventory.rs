@@ -1828,6 +1828,15 @@ fn a_refused_copy_lock_leaves_current_and_skipped_copies_alone_in_either_order()
                 "{:?}",
                 sum.unmade
             );
+            let (_, copies) = sum
+                .phases
+                .iter()
+                .find(|(p, _)| *p == Phase::Vanilla)
+                .unwrap();
+            assert_eq!(
+                (copies.up_to_date, copies.skipped),
+                if skipped { (0, 1) } else { (1, 0) }
+            );
             if skipped {
                 assert!(sum
                     .unmade

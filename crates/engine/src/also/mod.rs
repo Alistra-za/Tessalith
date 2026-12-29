@@ -932,7 +932,12 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[WrittenFiles; 3], cancel: &
         if cancel.is_cancelled() {
             return;
         }
-        // A single match can differ in every folder's casing. Only a second entry makes its identity matter.
+        // A lone file under the output's name is the output, whatever the ASCII case of its folders. Any other
+        // spelling, or a second file, is compared by identity.
+        let named = |paths: &[PathBuf], f: &Path| {
+            let f = slash(f);
+            paths.iter().any(|p| slash(p).eq_ignore_ascii_case(&f))
+        };
         let mut first = HashMap::new();
         let mut left = Vec::new();
         for file in files {
@@ -941,8 +946,14 @@ fn note_unwritten_files(s: &mut AlsoSummary, keys: &[WrittenFiles; 3], cancel: &
                 continue;
             };
             match first.entry(key) {
-                std::collections::hash_map::Entry::Vacant(slot) => {
+                std::collections::hash_map::Entry::Vacant(slot) if named(paths, &file) => {
                     slot.insert(Some(file));
+                }
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(None);
+                    if !matches_written(paths, &file) {
+                        left.push(file);
+                    }
                 }
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
                     for f in slot.get_mut().take().into_iter().chain([file]) {
@@ -1960,7 +1971,10 @@ fn run_phases(
         Err(e) => {
             failed(&mut s, Phase::Vanilla, e, &[]);
             s.unmade = vplan.not_run();
-            s.unmade.extend(vsum.unmade);
+            s.unmade.append(&mut vsum.unmade);
+            if vsum.up_to_date + vsum.skipped > 0 {
+                s.phases.push((Phase::Vanilla, vsum));
+            }
             return Ok(s);
         }
     };

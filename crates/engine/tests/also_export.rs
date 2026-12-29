@@ -3061,7 +3061,7 @@ fn extra_files_in_the_vanilla_folder_are_not_noted() {
 }
 
 #[test]
-fn a_single_folded_match_needs_no_open_of_the_planned_spelling() {
+fn a_lone_file_counts_as_the_output_only_when_its_name_differs_in_ascii_case() {
     let (_d, m, loc) = project(cup);
     let sp = spec(&loc, &[AlsoTarget::Vanilla]);
     let van = loc.join("Mod Vanilla");
@@ -3075,15 +3075,15 @@ fn a_single_folded_match_needs_no_open_of_the_planned_spelling() {
         &CancelToken::default(),
     )
     .unwrap();
-    // A spelling that cannot be opened even on NTFS distinguishes a folded match from an identity check.
-    let extra = van.join("textures/İ.json");
-    let disk = van.join("Textures/i\u{307}.json");
-    std::fs::write(&extra, b"{}").unwrap();
-    std::fs::rename(&extra, &disk).unwrap();
-    assert!(!extra.exists());
-    let s = finish_also(run, &[extra], &CancelToken::default());
+    std::fs::write(van.join("Textures/Q.json"), b"{}").unwrap();
+    // One folded key, two files on NTFS too: the recorded one is gone, so this one is somebody else's.
+    std::fs::write(van.join("Textures/i\u{307}.json"), b"{}").unwrap();
+    let extra = ["textures/q.json", "textures/İ.json"].map(|f| van.join(f));
+    assert!(!extra[1].exists());
+    let s = finish_also(run, &extra, &CancelToken::default());
+    let left: Vec<_> = s.notes.iter().filter(|n| n.contains(NOT_WRITTEN)).collect();
     assert!(
-        !s.notes.iter().any(|n| n.contains(NOT_WRITTEN)),
+        left.len() == 1 && left[0].contains("i\u{307}.json"),
         "{:?}",
         s.notes
     );
