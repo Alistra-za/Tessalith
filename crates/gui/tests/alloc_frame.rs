@@ -1239,14 +1239,11 @@ fn a_settled_review_with_many_undecided_rows_stays_within_its_allocation_budget(
         "5 settled Review frames made {lookups} item lookups, budget {REVIEW_LOOKUPS}"
     );
 }
-// Measured 2026-12-26, 5 frames: 3661 calls in each; 24389 while every row was laid out. 3661 * 1.10 = 4028, rounded up
-// to two significant figures.
-const REVIEW_FRAME_CALLS: u64 = 4_100;
-// Measured 2026-12-27: 31,958 calls. 31958 * 1.10 = 35154, rounded up to two significant figures.
-const REVIEW_REFRESH_CALLS: u64 = 36_000;
-// Measured 2026-12-26: 10,250 lookups in 5 frames, two per undecided texture and one per row laid out; 15,190 while every
-// row was. 10250 * 1.10 = 11275, rounded up to two significant figures.
-const REVIEW_LOOKUPS: u64 = 12_000;
+// Measured 2026-12-29 with the shared summary (Note VA4), plus 10% rounded up to two significant figures.
+// Five frames at 2,652 calls each, 31,179 on refresh and 240 item lookups across the five settled frames.
+const REVIEW_FRAME_CALLS: u64 = 3_000;
+const REVIEW_REFRESH_CALLS: u64 = 35_000;
+const REVIEW_LOOKUPS: u64 = 270;
 
 /// Items one settled Textures frame may visit in whole-list counts: the undecided link and the changed-on-disk row read
 /// the filter counts and a stored count, so they scan nothing.
