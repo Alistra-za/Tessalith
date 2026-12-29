@@ -12,18 +12,17 @@ pub const TITLE: &str = "Advanced skin (Community Shaders)";
 const NOTE: &str = "Written beside the diffuse as a .csskin.json on export";
 
 /// The set's skin members (`_rfaos`, `_sk`, `_wet`, `_detail_n`): CS binds them through its JSON, so they are listed, not edited.
-fn members(model: &AppModel, v: &SetView) -> Vec<String> {
-    model
-        .items
+fn members<'a>(model: &'a AppModel, v: &SetView) -> Vec<&'a str> {
+    v.members
         .iter()
-        .filter(|i| v.members.contains(&i.key))
+        .filter_map(|key| model.item(key))
         .filter(|i| {
             matches!(
                 i.job.as_ref().map(|j| j.profile.subtype),
                 Some(Subtype::SkinRfaos | Subtype::SkinSk | Subtype::SkinWet | Subtype::SkinDetail)
             )
         })
-        .map(|i| i.name.clone())
+        .map(|i| i.name.as_str())
         .collect()
 }
 

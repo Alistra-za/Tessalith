@@ -41,6 +41,37 @@ fn harness(m: AppModel) -> Harness<'static, AppModel> {
 }
 
 #[test]
+fn the_skin_card_visits_only_its_members() {
+    use sdc_gui::model::{hot_calls, item_scans, Hot};
+    let d = tempfile::tempdir().unwrap();
+    let m = support::projects::cs_skin::skin_project(d.path(), "textures/x", &["hand"]);
+    let views = sdc_gui::model::sets::views(&m);
+    let v = views.iter().find(|v| v.skin).unwrap();
+    let members = v.members.len() as u64;
+    let extra = m.items[0].clone();
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .build_ui_state(|ui, m| sdc_gui::ui::skin_card::card(ui, m, v), m);
+    let work = || item_scans() + hot_calls(Hot::ItemLookups);
+    let visits = [100, 1_000].map(|n| {
+        let m = h.state_mut();
+        for i in m.items.len()..n {
+            let mut item = extra.clone();
+            item.key = format!("unrelated{i}.png");
+            m.items.push(item);
+        }
+        let before = work();
+        h.step();
+        let count = work() - before;
+        h.get_by_label_contains("Skin textures: hand_detail_n.png, hand_rfaos.png, hand_wet.png");
+        count
+    });
+    assert_eq!(visits, [members; 2]);
+}
+
+#[test]
 fn the_field_list_is_the_twenty_two_cs_keys() {
     let keys: Vec<&str> = FIELDS.iter().map(|f| f.key).collect();
     assert_eq!(
