@@ -748,16 +748,17 @@ pub fn problems(m: &AppModel) -> Arc<Vec<Problem>> {
     #[cfg(feature = "test-hooks")]
     m.problem_lookups.set(m.problem_lookups.get() + 1);
     let inner = problems_inner(m);
+    let pending = m.full_plan_pending();
     super::cached(
         m,
         |c| {
             c.problems
                 .as_ref()
-                .filter(|(k, _)| *k == inner)
-                .map(|(_, p)| p.clone())
+                .filter(|(k, wait, _)| *k == inner && *wait == pending)
+                .map(|(_, _, p)| p.clone())
         },
         |c, p| {
-            c.problems = Some((inner, p));
+            c.problems = Some((inner, pending, p));
             c.flagged = None;
         },
         || {
@@ -786,7 +787,6 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         // Note OR1: its row.
         m.scan_running,
         m.records_unknown(),
-        m.full_plan_pending(),
         m.slot_look.rev,
     )
 }

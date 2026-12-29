@@ -945,7 +945,7 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
 }
 
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
-/// scan_running, records_unknown, full_plan_pending, slot_look.rev)`.
+/// scan_running, records_unknown, slot_look.rev)`.
 type ProblemsKey = (
     u64,
     u64,
@@ -953,7 +953,6 @@ type ProblemsKey = (
     bool,
     u64,
     cs_pbr::Stamp,
-    bool,
     bool,
     bool,
     bool,
@@ -984,8 +983,8 @@ pub(crate) struct ViewCache {
     pub excluded_sets: Option<Arc<std::collections::HashSet<String>>>,
     pub blocks: Option<Arc<Vec<pbr_export::ExportIssue>>>,
     pub hits: Option<Arc<Vec<sections::DeleteHit>>>,
-    /// Keyed by `ProblemsKey` inside the view_key cell (K9).
-    pub problems: Option<(ProblemsKey, Arc<Vec<bottom::Problem>>)>,
+    /// Only the grass hint needs the pending flag. File counts still use `ProblemsKey` alone.
+    pub problems: Option<(ProblemsKey, bool, Arc<Vec<bottom::Problem>>)>,
     /// Note RG7: `AppModel::slot_link_rows` of one set (by id) and game slot, and what else than the view key they read.
     slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
     /// Note RG6: `slot_paths::path_hints` and what they look for, under the same key.
@@ -3523,6 +3522,11 @@ impl AppModel {
         self.partial_pending
             || (self.planning.is_some() && !self.partial_shown())
             || self.votes_pending.is_some()
+    }
+
+    /// The editor still shows the previous plan after a failure.
+    pub(crate) fn failed_plan_reason(&self) -> Option<&'static str> {
+        self.plan_failed.then_some(sets::PLAN_AGAIN)
     }
 
     /// Note NF4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the

@@ -454,3 +454,57 @@ fn the_slot_format_and_the_fill_sources_wait_for_the_plan() {
         assert_eq!(shown(&h).0, f);
     }
 }
+
+#[test]
+fn a_failed_plan_leaves_slot_picks_unknown_and_direct_resets_live() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    m.set_alpha(ROCK, engine::config::AlphaPolicy::Blend);
+    idle(&mut m);
+    let mut h = harness(m);
+    instant_tips(&h.ctx);
+    h.run();
+    let controls = |h: &Harness<'static, AppModel>| {
+        let mut disabled = Vec::new();
+        for name in [
+            "Diffuse size",
+            "Diffuse format",
+            "roughness channel source",
+            "metallic channel source",
+        ] {
+            disabled.push(
+                widget(h, Role::ComboBox, name)
+                    .accesskit_node()
+                    .is_disabled(),
+            );
+        }
+        disabled.push(slot_combo(h).accesskit_node().is_disabled());
+        disabled.push(
+            widget(h, Role::SpinButton, "metallic fill")
+                .accesskit_node()
+                .is_disabled(),
+        );
+        disabled
+    };
+    assert_eq!(controls(&h), [false; 6]);
+    let m = h.state_mut();
+    m.hold_plan_results = true;
+    m.set_field(ROCK, "resize", json!("half"));
+    crate::sets_model::fail_the_plan(m);
+    assert!(!m.plan_wait() && m.toml_read_only_reason().is_none());
+    h.run_steps(4);
+    assert_eq!(controls(&h), [true; 6]);
+    let at = |h: &Harness<'_, AppModel>| widget(h, Role::SpinButton, "metallic fill").rect();
+    assert!(hover_says(&mut h, at, sdc_gui::model::sets::PLAN_AGAIN));
+    assert!(!h
+        .get_by_label("Reset slot alpha")
+        .accesskit_node()
+        .is_disabled());
+    h.state_mut().hold_plan_results = false;
+    h.get_by_label("Reset slot alpha").click();
+    h.run_steps(4);
+    idle(h.state_mut());
+    h.run_steps(4);
+    assert_eq!(own(h.state(), ROCK), None);
+    assert_eq!(controls(&h), [false; 6]);
+}

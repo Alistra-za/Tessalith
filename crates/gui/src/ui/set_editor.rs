@@ -1935,6 +1935,13 @@ fn format_cell(
     (format_w, base_w)
 }
 
+/// A pick depends on the job shown. A reset only removes the document's own setting (TW6).
+fn pick_off(model: &AppModel) -> Option<String> {
+    model
+        .fix_off()
+        .or_else(|| model.failed_plan_reason().map(str::to_owned))
+}
+
 /// A texture's format, as a combo `COMBO_W` wide and up to `free` wider for a value that needs it.
 fn format_combo(
     ui: &mut egui::Ui,
@@ -1947,11 +1954,9 @@ fn format_combo(
     let current = requested_pair(&job.profile);
     let marked = job.profile.stores_bc3_colour_as_bc1();
     // Note FS1: behind a plan `current` is the format before the edit, so a pick back to it would read as no change.
-    let lock = model
-        .fix_off()
-        .or(field_lock(model.target, &job.profile, "format")
-            .or_else(|| model.row_owns(&i.key).format_off)
-            .map(str::to_string));
+    let lock = pick_off(model).or(field_lock(model.target, &job.profile, "format")
+        .or_else(|| model.row_owns(&i.key).format_off)
+        .map(str::to_string));
     // Note SG: picking the shown format stores it, as it may be automatic.
     let mut picked = None;
     // E17: a value reads in full where the row has room: the combo takes what its cell and the File cell
@@ -2105,7 +2110,10 @@ fn size_cell(
     let reset_off = no_effect_reason(p, "resize")
         .map(String::from)
         .or_else(|| model.fix_off());
-    let off = reset_off.clone().or_else(|| own.size_off.map(String::from));
+    let off = reset_off
+        .clone()
+        .or_else(|| model.failed_plan_reason().map(str::to_owned))
+        .or_else(|| own.size_off.map(String::from));
     let dims = size.map(|e| (e.width, e.height));
     let key = button_fit_key(ui).with(("slot-size", dims));
     let (text, want) = match dims {
@@ -2224,7 +2232,7 @@ fn alpha_cell(
 ) {
     let proposal = items::alpha_asked(i);
     let shown = proposal.unwrap_or(job.profile.alpha.policy);
-    let off = model.fix_off();
+    let off = pick_off(model);
     let why = off.as_deref().unwrap_or_default();
     let mut picked = None;
     ui.add_enabled_ui(off.is_none(), |ui| {
@@ -2245,7 +2253,7 @@ fn alpha_cell(
     if model.row_owns(&i.key).alpha
         && cell_reset(
             ui,
-            off.as_deref(),
+            model.fix_off().as_deref(),
             || file.map_or("Reset slot alpha".into(), |f| format!("Reset {f} alpha")),
             "Go back to the inherited alpha",
         )
@@ -2777,7 +2785,7 @@ fn source_picker(
     current: Option<(&str, &str)>,
     acts: &mut Vec<Act>,
 ) -> egui::Response {
-    let off = model.fix_off();
+    let off = pick_off(model);
     let channel = model
         .item(packed)
         .and_then(|i| i.job.as_ref()?.pack.as_ref())
@@ -2889,6 +2897,9 @@ enum Names {
 /// landed one: what a number typed meanwhile is compared with. `None` where only that plan can tell: a value of the
 /// output's own that counted is gone from the document, or a change for every texture is out.
 fn fill_in_effect(model: &AppModel, key: &str, role: RawMap, shown: u8) -> Option<u8> {
+    if model.failed_plan_reason().is_some() {
+        return None;
+    }
     let Some(job) = model.item(key).and_then(|i| i.job.as_ref()) else {
         return Some(shown);
     };
@@ -2971,7 +2982,10 @@ fn fill_controls(
                 off,
             } => {
                 let now = fill_in_effect(model, key, role, shown);
-                let why_value = why.or(off).or(now.is_none().then_some(PLAN_WAIT));
+                let why_value = why
+                    .or_else(|| model.failed_plan_reason())
+                    .or(off)
+                    .or(now.is_none().then_some(PLAN_WAIT));
                 ui.horizontal(|ui| {
                     let label = role_label(ui, role);
                     role_cell(ui, &label);
@@ -3000,7 +3014,7 @@ fn fill_controls(
                     if let Some(why) = why_value {
                         drag.response.on_disabled_hover_text(why);
                     }
-                    if drag.inner {
+                    if drag.inner && why_value.is_none() {
                         acts.push(Act::Fill(key.to_string(), role, Some(v)));
                     }
                     if own_key && cell_reset(ui, why, || label.reset.clone(), "Remove this fill") {
@@ -3031,7 +3045,7 @@ fn unslotted(
     if v.members.iter().all(|m| shown.contains(&m.as_str())) {
         return;
     }
-    let (why, wait) = (model.toml_read_only_reason(), model.fix_off());
+    let (why, wait) = (model.toml_read_only_reason(), pick_off(model));
     let members: Vec<&TextureItem> = v.members.iter().filter_map(|m| model.item(m)).collect();
     let mut named: HashMap<&str, usize> = HashMap::new();
     for i in &members {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: After planning fails, the set editor waits for a new plan before taking picks that depend on the old one. You can still reset your own settings.
 - Fixed: If a set disappears while Fix path waits for an edit, it says which set is gone and leaves the selection alone.
 - Fixed: Files labels each Also output and selects its source when you click it, even if a main export file has the same name.
 - Fixed: When an Also folder and the main export use the same file name, their warnings, marks and file counts stay separate.

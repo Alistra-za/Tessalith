@@ -4000,6 +4000,17 @@ fn a_scoped_review_header_is_not_stuck_on_an_answer_made_while_votes_were_pendin
     // Another database: the post-plan read cannot be the kept evidence, it goes to the worker.
     let db2 = dbdir.path().join("scan2.db");
     drop(modscan::store::Store::open(&db2).unwrap());
+    // Same stamp, different path. A new checkpoint would let poll start the read before the plan lands (TW1).
+    let stamp = std::fs::metadata(m.scan_db.as_ref().unwrap())
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&db2)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
     m.scan_db = Some(db2);
     // The plan's result is held and delivered by hand, so the state between the plan and its read lasts as long as
     // the test wants (no polling for a window).
