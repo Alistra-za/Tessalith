@@ -1277,14 +1277,14 @@ pub(crate) fn has_fuzz_map(set: &TextureSet) -> bool {
     set.suffixes.contains(RawMap::Fuzz.id())
 }
 
-/// A packed source has no job of its own. Only the final jobs tell whether the lender packed this map
-/// and whether the borrower already uses it (Note TF).
-pub(crate) fn packed_fuzz_share(
+/// Only the final jobs tell whether the lender used this map and the borrower did not (TF1, TK1).
+pub(crate) fn unused_fuzz_share(
     jobs: &crate::shader::JobIndex,
     set: &TextureSet,
     lender: &str,
     file: &InputFile,
     output_root: &Path,
+    alone: bool,
 ) -> Option<Warning> {
     let packs = |j: &ResolvedJob| {
         j.pack
@@ -1292,19 +1292,37 @@ pub(crate) fn packed_fuzz_share(
             .is_some_and(|pack| pack.sources.iter().any(|s| s.path == file.path))
     };
     // A typed raw map can fill the slot under another name even when map_members skips its suffix.
-    if !jobs.in_set(lender).any(packs)
-        || jobs.in_set(&set.key).any(|j| {
-            j.profile.subtype == Subtype::PbrFuzz
-                || packs(j)
-                || j.fill
-                    .as_ref()
-                    .is_some_and(|fill| fill.source.path == file.path)
-        })
+    if jobs.in_set(&set.key).any(|j| {
+        j.profile.subtype == Subtype::PbrFuzz
+            || packs(j)
+            || j.fill
+                .as_ref()
+                .is_some_and(|fill| fill.source.path == file.path)
+    }) {
+        return None;
+    }
+    let packed = jobs.in_set(lender).any(packs);
+    if !packed
+        && !(alone
+            && jobs.by_input(&file.path).any(|j| {
+                j.set_key == lender
+                    && j.profile.subtype == Subtype::PbrFuzz
+                    && matches!(j.status, JobStatus::Ready)
+            }))
     {
         return None;
     }
-    let base = name(Path::new(&set.key));
     let lender = crate::sets::set_id(output_root, lender);
+    if alone {
+        return Some(Warning::new(
+            Code::PackUnusedInput,
+            format!(
+                "Sharing {} from {lender} alone does not make this set PBR. The default shader ignores it. Add a separate fuzz map to this set.",
+                name(&file.path)
+            ),
+        ));
+    }
+    let base = name(Path::new(&set.key));
     Some(Warning::new(
         Code::PackUnusedInput,
         format!(
@@ -1595,14 +1613,23 @@ pub fn plan_packing(
         // to `_rmaos`: its green is asked of the set as it would be with that fill.
         let fuzz = raw.iter().filter(|r| r.role == RawMap::Fuzz);
         for r in fuzz.filter(|_| ctx.target == Target::Cs) {
-            let mut with = sel.clone();
-            with.entry(r.path.clone()).or_default().fills =
-                Some(vec![crate::helper::FillTarget::Packed {
-                    suffix: RecipeKind::Rfaos.suffix(),
-                    channel: 1,
-                }]);
-            let (pick, _) = chosen_recipe(ctx, set, &named, &raw, &with, None);
-            let built = super::set_recipes(ctx.target, &raw, pick, false, &with, false).recipes;
+            let fills = vec![crate::helper::FillTarget::Packed {
+                suffix: RecipeKind::Rfaos.suffix(),
+                channel: 1,
+            }];
+            let previous = if let Some(s) = sel.get_mut(&r.path) {
+                Some(s.fills.replace(fills))
+            } else {
+                sel.entry(r.path.clone()).or_default().fills = Some(fills);
+                None
+            };
+            let (pick, _) = chosen_recipe(ctx, set, &named, &raw, &sel, None);
+            let built = super::set_recipes(ctx.target, &raw, pick, false, &sel, false).recipes;
+            if let Some(fills) = previous {
+                sel.get_mut(&r.path).unwrap().fills = fills;
+            } else {
+                sel.remove(&r.path);
+            }
             if !built.iter().any(|x| x.kind == RecipeKind::Rfaos) {
                 out.refused_green.insert((set.key.clone(), r.path.clone()));
             }

@@ -308,7 +308,10 @@ pub const SCREENS: &[Screen] = &[
         name: "set card menu",
         fixture: "demo",
         open: |h| select_set(h, "architecture/stone/stonewall"),
-        steps: &[r#"{"op":"right_click","at":{"label":"architecture/stone/stonewall","index":0}}"#],
+        steps: &[
+            r#"{"op":"scroll","at":{"label":"Set architecture/stone/stonewall, position 4 of 9"},"dir":"into_view"}"#,
+            r#"{"op":"right_click","at":{"label":"architecture/stone/stonewall","index":0}}"#,
+        ],
         act: None,
         marker: &[has("Fill from names…")],
         transient: true,
@@ -410,12 +413,18 @@ pub const SCREENS: &[Screen] = &[
     Screen {
         name: "set editor slot menu",
         fixture: "demo",
-        open: |h| select_set(h, "architecture/stone/cobble"),
+        open: |h| {
+            // Keep the popup inside the editor, clear of the Sets column, even at minimum width.
+            if h.ctx.content_rect().width() == 960.0 {
+                model(h).settings.textures_hidden = true;
+            }
+            select_set(h, "architecture/stone/cobble");
+        },
         steps: &[],
-        // Right-clicks the RMAOS row right of the Sets column's panel (the editor's), and the marker wants the pin command
-        // there too; a menu from a Sets chip opens inside that panel (`the_sets_columns_slot_menu_is_not_the_editors`).
-        // Limit: the marker does not carry the slot's number (the editor's menu title is the bare `RMAOS`), so it
-        // identifies "the editor's slot menu on cobble", not which slot.
+        // The Sets chip also offers Pin, so the command must start to the right of the Sets panel
+        // (the_sets_columns_slot_menu_is_not_the_editors).
+        // Limit: the marker identifies the editor's slot menu on cobble. It cannot tell which slot
+        // opened it because the title here is just RMAOS and the Pin command has no slot number.
         act: Some(|h| right_click_in_editor(h, "RMAOS")),
         marker: &[
             has("textures/architecture/stone/cobble"),
@@ -693,6 +702,38 @@ impl ScreenEntry {
     }
 }
 
+/// At minimum height, scroll the body into view. Where the name box scrolls away, identify the set by its
+/// last slot in the editor, as on Also export. Keep the same body and exclusion needles.
+fn reveal_short_body(h: &mut H, screen: &Screen) -> Result<&'static [Needle], String> {
+    use egui_kittest::kittest::Queryable as _;
+    const LANDSCAPE: &[Needle] = &[
+        has_right_of_sets("metal_rmaos.png"),
+        has("Shared (texture set, material object and PGPatcher JSON)"),
+    ];
+    const PGP: &[Needle] = &[
+        has_right_of_sets("cobble_rmaos.png"),
+        has_role("SpinButton", "Specular level"),
+        lacks("Skip vanilla/CM for this set"),
+        lacks("Pin this slot (always use this file)"),
+    ];
+    let (steps, marker): (_, &'static [Needle]) = match screen.name {
+        "review tab with Options open" => {
+            h.get_by_label("Also folders go in").scroll_to_me();
+            (0, screen.marker)
+        }
+        "also export tab" => (1, screen.marker),
+        "pgp material tab" => (3, PGP),
+        "landscape card" => (2, LANDSCAPE),
+        _ => return Ok(screen.marker),
+    };
+    for _ in 0..steps {
+        h.get_by_label("Normal format").scroll_down();
+        h.run_steps(2);
+    }
+    pointer_away(h)?;
+    Ok(marker)
+}
+
 impl Entry for ScreenEntry {
     fn name(&self) -> &str {
         self.screen.name
@@ -704,7 +745,7 @@ impl Entry for ScreenEntry {
 
     /// 1100x800 doesn't show both the set's name box and the Material tab's body.
     fn window(&self, size: Vec2) -> Vec2 {
-        if self.screen.name == "pgp material tab" && size.x < 1280.0 {
+        if self.screen.name == "pgp material tab" && size.x == 1100.0 {
             Vec2::new(size.x, 1000.0)
         } else {
             size
@@ -716,14 +757,27 @@ impl Entry for ScreenEntry {
             if let Some((_, h)) = &mut self.open {
                 // the pointer left on the first visit and nothing since has brought it back; the event is queued before
                 // the one settle and the state is asserted after it
+                if h.ctx.content_rect().height() == 600.0
+                    && matches!(self.screen.name, "pgp material tab" | "landscape card")
+                {
+                    // Back to the name box for the key step at 1280.
+                    use egui_kittest::kittest::Queryable as _;
+                    h.get_by_label("Input name").scroll_to_me();
+                    h.run_steps(2);
+                }
                 h.set_size(size);
                 h.event(eframe::egui::Event::PointerGone);
                 if !settle(h, 2) {
                     return Err("the window did not go idle after the resize".into());
                 }
+                let marker = if size.y == 600.0 {
+                    reveal_short_body(h, self.screen)?
+                } else {
+                    self.screen.marker
+                };
                 pointer_is_away(h)?;
                 let snap = snapshot(h);
-                if !holds(&snap, self.screen.marker) {
+                if !holds(&snap, marker) {
                     return Err(format!(
                         "the screen no longer shows its marker after the resize to {}",
                         at_text(size)

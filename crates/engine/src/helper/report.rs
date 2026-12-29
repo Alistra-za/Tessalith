@@ -220,7 +220,8 @@ pub fn reports(
             // A fuzz map is never offered the green of `_rmaos`, its metallic.
             let fuzz = role == HelperRole::Raw(RawMap::Fuzz);
             let packing = cs_kinds.get(&set.key).copied();
-            let refused = fuzz && refused_green.contains(&(set.key.clone(), f.path.clone()));
+            let key = (set.key.clone(), f.path.clone());
+            let refused = fuzz && refused_green.contains(&key);
             let packed = packed_kinds(ctx, set, f, &planned, packing)
                 .into_iter()
                 .flat_map(|k| {
@@ -273,8 +274,6 @@ pub fn reports(
                     .or_else(|| fills.not_used.get(&f.path).cloned())
             };
             out.push(HelperReport {
-                path: f.path.clone(),
-                set_key: set.key.clone(),
                 role,
                 role_hand_set: sel.role.is_some(),
                 fills: went.into_iter().map(|(t, _)| t).collect(),
@@ -284,12 +283,10 @@ pub fn reports(
                 skipped_targets: if not_used.is_some() || fills.skipped_targets.is_empty() {
                     vec![]
                 } else {
-                    fills
-                        .skipped_targets
-                        .get(&(set.key.clone(), f.path.clone()))
-                        .cloned()
-                        .unwrap_or_default()
+                    fills.skipped_targets.get(&key).cloned().unwrap_or_default()
                 },
+                set_key: key.0,
+                path: key.1,
                 not_used,
                 read: sel.read,
                 invert: sel.invert,
