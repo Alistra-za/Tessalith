@@ -1473,10 +1473,10 @@ fn a_case_only_rename_clears_the_flag() {
 #[test]
 fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
     let d = tempfile::tempdir().unwrap();
-    let project = |folder: &str, name: &str, st: &str| {
+    let project = |folder: &str, name: &str, st: &str, red: u8| {
         let root = d.path().join(folder).join("textures");
         std::fs::create_dir_all(root.join("misc")).unwrap();
-        image::ImageBuffer::from_pixel(64, 64, image::Rgba([128u8, 128, 255, 128]))
+        image::ImageBuffer::from_pixel(64, 64, image::Rgba([red, 128, 255, 128]))
             .save(root.join(format!("misc/{name}.png")))
             .unwrap();
         let toml = format!(
@@ -1484,7 +1484,7 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
         );
         open(d.path(), &root, &toml)
     };
-    let mut m = project("one", "X_n", "hair_normal_flow");
+    let mut m = project("one", "X_n", "hair_normal_flow", 128);
     export(&mut m);
     let n = "textures/misc/x_n.dds";
     check(&m, n, true, Some(PACKED));
@@ -1492,7 +1492,7 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
     for gone in ["X_n.json", "X_n.dds"] {
         std::fs::remove_file(out(&m, "textures/misc").join(gone)).unwrap();
     }
-    let mut m = project("two", "x_n", "normal");
+    let mut m = project("two", "x_n", "normal", 128);
     export(&mut m);
     let read = engine::manifest::Manifest::at(&out(&m, "textures")).read();
     let e = read.unwrap();
@@ -1509,6 +1509,22 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
         "guard: the same bytes"
     );
     assert_eq!(json_at(&m, n), None, "{}", notes(&m));
+
+    // A different packed file now occupies the old name. Only the manifest tells the next project about it.
+    std::fs::remove_file(out(&m, n)).unwrap();
+    let mut m = project("three", "X_n", "hair_normal_flow", 172);
+    export(&mut m);
+    std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+    let mut m = project("four", "other", "normal", 128);
+    let e = engine::manifest::Manifest::at(&out(&m, "textures"))
+        .read()
+        .unwrap();
+    assert_ne!(
+        e["misc/X_n.dds"].output_sha256,
+        e["misc/x_n.dds"].output_sha256
+    );
+    export(&mut m);
+    check(&m, n, true, Some(PACKED));
 }
 
 /// Two projects export one packed normal to one folder as `X_n.dds` and `x_n.dds`; a third, without it, finds both
