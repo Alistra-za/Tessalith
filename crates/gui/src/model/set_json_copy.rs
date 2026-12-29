@@ -14,7 +14,8 @@ use super::xpmf_json::FieldKind as XpmfKind;
 use super::{cm_json, labels, skin, xpmf_json, AppModel, Dialog, Selection};
 use crate::pgp::schema::{grass_ignores, Group, KeyKind, KEYS};
 use crate::pgp::settings::{
-    blocked_by, feature_key, sub_mode, Feature, Settings, SubMode, FEATURE_KEYS, FOLIAGE_KEY,
+    blocked_by, enabled_key, feature_key, sub_mode, Feature, Settings, SubMode, FEATURE_KEYS,
+    FOLIAGE_KEY,
 };
 use crate::pgp::writer::{clamped, colour};
 use crate::sets_doc::SetEntry;
@@ -139,12 +140,7 @@ fn feature_clash(settings: &Settings, row: &JsonRow) -> Option<String> {
         Some(FOLIAGE_KEY)
     } else {
         let f = FEATURE_KEYS.iter().find(|(_, k)| *k == row.key)?.0;
-        // Foliage is Subsurface too (AG101), which `blocked_by` does not read.
-        let foliage = sub_mode(settings) == SubMode::Foliage
-            && matches!(f, Feature::Hair | Feature::Multilayer);
-        blocked_by(settings, f)
-            .map(feature_key)
-            .or(foliage.then_some(FOLIAGE_KEY))
+        blocked_by(settings, f).map(|by| enabled_key(settings, by))
     };
     Some(format!(
         "already uses {}, which can't be combined with {}",

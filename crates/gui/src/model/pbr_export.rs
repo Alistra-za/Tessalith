@@ -13,7 +13,9 @@ use crate::pgp::prefix::{
     check_file_name, check_json_path, default_prefix, matches_nothing, output_rel,
     pitfalls_and_keys, subsurface_pitfalls,
 };
-use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
+use crate::pgp::settings::{
+    blocked_by, enabled_key, feature_key, feature_on, Feature, Settings, FEATURE_KEYS,
+};
 use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, live, to_text, EntryInput};
 use crate::project::toml_text;
@@ -448,7 +450,11 @@ pub fn missing_texture_texts(
 ) -> Vec<(String, &'static str)> {
     let mut out = vec![];
     for (f, slot, name, what) in NEEDS {
-        if feature_on(s, f) && blocked_by(s, f).is_none() && !has(slot) {
+        // Each missing-map message names the specific switch, including Foliage below.
+        if s.get(feature_key(f)) == Some(&Value::Bool(true))
+            && blocked_by(s, f).is_none()
+            && !has(slot)
+        {
             let text = format!("{id}: {name} is on but the set has no {what}");
             out.push((text, feature_key(f)));
         }
@@ -682,7 +688,7 @@ fn off_key(m: &AppModel, v: &SetView, f: Feature) -> String {
     if f == Feature::Glint && m.cs_block(&v.id, super::cs_pbr::Kind::Txst).is_some() {
         return "glintParameters.enabled = false in [sets.cs_txst]".into();
     }
-    format!("{} = false", feature_key(f))
+    format!("{} = false", enabled_key(&v.settings, f))
 }
 
 fn path_lower(p: &std::path::Path) -> String {
