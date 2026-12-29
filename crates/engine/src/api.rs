@@ -372,7 +372,6 @@ impl BatchRequest {
     /// and the manifest stay relative to it, while `output_paths` stay relative to `export` (`export_root`).
     /// Discovery then skips the whole export folder, unless that folder holds the input root (HQ5: it writes beside
     /// the source). A first input that is a file, or no input, adds nothing.
-    // shortcut: later input folders share the first one's prefix; upgrade if multi-root CLI runs need their own.
     pub fn set_export(&mut self, export: PathBuf) {
         let root = self.inputs.first().filter(|p| p.is_dir());
         self.output_root = match root {
@@ -383,6 +382,33 @@ impl BatchRequest {
         let holds_root = root.is_some_and(|r| crate::discover::holds(&export, r));
         self.skip_root = (moved && !holds_root).then(|| export.clone());
         self.export_root = moved.then_some(export);
+    }
+
+    // A conversion has one output root. Inspection can still list unrelated folders (Note TI1).
+    fn check_prefixes(&self) -> Result<(), EngineError> {
+        if self.inputs.len() < 2 {
+            return Ok(());
+        }
+        let mut folders = self.inputs.iter().filter(|p| p.is_dir());
+        let Some(first) = folders.next() else {
+            return Ok(());
+        };
+        let export = self.export_root.as_ref().unwrap_or(&self.output_root);
+        let prefix = |p: &Path| crate::discover::root_prefix(p, export, &self.own_exports);
+        let expected = prefix(first);
+        for other in folders {
+            if !prefix(other)
+                .as_os_str()
+                .eq_ignore_ascii_case(expected.as_os_str())
+            {
+                return Err(EngineError::Usage(format!(
+                    "{} and {} have different game path prefixes. Run these folders one by one.",
+                    first.display(),
+                    other.display()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Asks `folder_guard` about the output root and the folder of each of `outputs`.
@@ -3317,6 +3343,7 @@ impl Engine {
     /// [`Engine::preflight`]'s checks of `req`, kept for [`Engine::plan_checked`]: a caller that needs the config before
     /// the plan ([`Checked::export`]) has it checked once.
     pub fn check(&self, req: BatchRequest) -> Result<Checked, EngineError> {
+        req.check_prefixes()?;
         let setup = self.setup(&req)?;
         Ok(Checked { req, setup })
     }
@@ -3511,6 +3538,7 @@ impl Engine {
         cancel: &CancelToken,
         cache: &AnalysisCache,
     ) -> Result<(Plan, Prepared, BTreeSet<String>, BTreeSet<String>), EngineError> {
+        req.check_prefixes()?;
         self.plan_of(req, None, None, rep, cancel, cache)
     }
 

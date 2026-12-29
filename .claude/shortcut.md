@@ -28,7 +28,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | dd2507e1 | crates/engine/build.rs | The commit string can go stale with core.logAllRefUpdates disabled or when the branch moves outside this worktree. | Watching shared branch refs rebuilt every worktree on any commit. Missing watched paths also force rebuilds. | not stated |
 | 821692cf | crates/engine/src/also/mod.rs | A junction or 8.3 name is not resolved, so one folder can compare as two. | No canonicalize, because the folders may not exist yet. | A user reports it. |
 | 22c89f53 | crates/engine/src/also/mod.rs | A packed job is never copied from a twin, so it is encoded again. | Its raw sources' packed_source events belong to its own encode. | A pre-packed copy matters for speed. |
-| cb531256 | crates/engine/src/api.rs | Later input folders share the first folder's output prefix. | not stated | Multi-root CLI runs need their own prefix. |
 | e29cbf75 | crates/engine/src/api.rs | Gap builds labelled 3.4.0 can still emit legacy fast routes. | not stated | Such a build is known to have reached users. |
 | df272be1 | crates/engine/src/api.rs | 3.0.1 builds from before Note LI also wrote max for radius 10. | not stated | Such a build is known to have reached users. |
 | ff3157d7 | crates/engine/src/api.rs | The skin classification pre-pass misses sub-types named by rules. | Rules need the analysis, which runs later. | A rule names a skin sub-type. |

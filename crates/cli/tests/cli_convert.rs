@@ -3215,3 +3215,40 @@ fn a_hair_flow_set_on_the_command_line_packs_one_normal() {
         .collect();
     assert_eq!(written, [fx.dds("textures/a/x_n.dds")]);
 }
+
+#[test]
+fn folder_prefixes_must_agree_before_convert_writes() {
+    let fx = Fx::new();
+    fx.rgb("first.png");
+    let a = fx.p("in/textures/a");
+    let convert = |other: &str| {
+        let b = fx.p(other);
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::copy(a.join("first.png"), b.join("second.png")).unwrap();
+        fx.sdc()
+            .arg("convert")
+            .args(DIFFUSE)
+            .arg(&a)
+            .arg(b)
+            .arg("-o")
+            .arg(fx.p("out"))
+            .output()
+            .unwrap()
+    };
+    let bad = convert("different/textures/weapons");
+    let msg = String::from_utf8_lossy(&bad.stderr);
+    assert_eq!(bad.status.code(), Some(2), "{msg}");
+    assert!(
+        msg.contains(&*a.display().to_string())
+            && msg.contains("weapons")
+            && msg.contains("one by one"),
+        "{msg}"
+    );
+    assert!(!fx.p("out").exists());
+
+    let good = convert("same/textures/a");
+    assert!(good.status.success(), "{good:?}");
+    for name in ["first.dds", "second.dds"] {
+        assert!(fx.p("out/textures/a").join(name).is_file());
+    }
+}

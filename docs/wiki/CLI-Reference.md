@@ -341,7 +341,7 @@ Each flag is the first thing checked; `sdc.toml`, the user config and the defaul
 sdc convert [OPTIONS] <INPUTS>...
 ```
 
-Plans the batch, then encodes every file whose status is ready.
+Plans the batch, then encodes every file whose status is ready. Run folders with different [output prefixes](Validation-and-Output.md#where-the-files-go) one by one. <!-- D:TI1 -->
 
 | Flag | Default | Meaning |
 |---|---|---|
