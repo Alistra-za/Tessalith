@@ -324,7 +324,9 @@ fn unreadable_entries_are_listed() {
     std::fs::remove_dir(&gone).unwrap();
     // The second request walks the links twice, the second time under a root spelled with the other separator.
     let mut overlap = request(d.path());
-    overlap.inputs.push(d.path().join("in/textures"));
+    overlap
+        .inputs
+        .push(format!("{}/in", d.path().display()).into());
     for req in [request(d.path()), overlap] {
         let s = run(req);
         assert_eq!(names(&s.unmade), vec![row(Unreadable, "-", "-"); 4]);

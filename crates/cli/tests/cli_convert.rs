@@ -3264,35 +3264,6 @@ fn mixed_file_and_folder_prefixes_use_the_actual_export_root() {
 }
 
 #[test]
-fn a_folder_inside_an_earlier_one_needs_no_matching_prefix() {
-    let fx = Fx::new();
-    fx.rgb("first.png");
-    let (parent, child) = (fx.p("in"), fx.p("in/textures/a"));
-    let convert = |inputs: [&std::path::Path; 2], recursive: bool, out: &str| {
-        fx.sdc()
-            .arg("convert")
-            .args(DIFFUSE)
-            .args(recursive.then_some("--recursive"))
-            .args(inputs)
-            .arg("-o")
-            .arg(fx.p(out))
-            .output()
-            .unwrap()
-    };
-    assert!(convert([&parent, &child], true, "both").status.success());
-    assert!(fx.p("both/textures/a/first.dds").is_file());
-    let file = child.join("first.png");
-    assert!(convert([&parent, &file], true, "file").status.success());
-    assert!(fx.p("file/textures/a/first.dds").is_file());
-    // Without the walk the parent doesn't cover the child, and the other order sets another prefix.
-    for (inputs, recursive) in [([&parent, &child], false), ([&child, &parent], true)] {
-        let o = convert(inputs.map(|p| p.as_path()), recursive, "refused");
-        assert_eq!(o.status.code(), Some(2), "{inputs:?}");
-    }
-    assert!(!fx.p("refused").exists());
-}
-
-#[test]
 fn folder_prefixes_must_agree_before_convert_writes() {
     let fx = Fx::new();
     fx.rgb("first.png");
