@@ -4,6 +4,8 @@
 
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
+- Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.
+- Changed: The PGPatcher JSON editor stays quick in a project with hundreds of sets.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
 - Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.
@@ -37,6 +39,7 @@
 - Fixed: when both Subsurface switches clash with Hair or Multilayer, the suggested TOML edit names both switches.
 - After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, that the target mod isn't in the scan, or, in the hint of **Tag as grass**, that no grass record names a texture. Scan again to get the records.
 - An open path list no longer filters every scanned path each frame.
+- Fixed: The PGPatcher JSON editor keeps the colour you’re typing when the field moves to another row.
 - The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.

@@ -417,9 +417,7 @@ pub fn picker(
     ui.add_enabled_ui(why.is_none(), |ui| {
         let focused = ui.memory(|m| m.has_focus(edit_id));
         let live_id = id.with("live");
-        let mut live = ui
-            .data(|d| d.get_temp::<Live>(live_id))
-            .unwrap_or_default();
+        let mut live = ui.data(|d| d.get_temp::<Live>(live_id)).unwrap_or_default();
         if !focused {
             live.seg = None;
         }
@@ -443,8 +441,14 @@ pub fn picker(
         let open_segment = |live: &mut Live, t: &str, k: usize| {
             let old = t.split(['/', '\\']).nth(k).unwrap_or_default().to_string();
             let choices = segment_choices(&paths, t, k);
-            let at = choices.iter().position(|c| fold_path(&c.value) == fold_path(&old));
-            let choices = if at.is_none() { closest_first(choices, &old) } else { choices };
+            let at = choices
+                .iter()
+                .position(|c| fold_path(&c.value) == fold_path(&old));
+            let choices = if at.is_none() {
+                closest_first(choices, &old)
+            } else {
+                choices
+            };
             live.sel = at;
             live.open = false;
             live.seg = Some((k, choices));
@@ -459,7 +463,11 @@ pub fn picker(
                     let c = r.primary.index.0;
                     let s = segment_at(&text, c);
                     let to = if left {
-                        if c > s.start { s.start } else { c.checked_sub(1).map_or(0, |b| segment_at(&text, b).start) }
+                        if c > s.start {
+                            s.start
+                        } else {
+                            c.checked_sub(1).map_or(0, |b| segment_at(&text, b).start)
+                        }
                     } else if c < s.end {
                         s.end
                     } else if c < n_chars {
@@ -467,12 +475,17 @@ pub fn picker(
                     } else {
                         c
                     };
-                    set_range(if shift { range(r.secondary.index.0, to) } else { range(to, to) });
+                    set_range(if shift {
+                        range(r.secondary.index.0, to)
+                    } else {
+                        range(to, to)
+                    });
                 }
             }
             // Note FI17 (rules 9, 10): Ctrl+Up / Ctrl+Down list the segment under the cursor; with all selected, the ▾ list.
             let ctrl_ud = ui.input_mut(|i| {
-                i.consume_key(Modifiers::CTRL, Key::ArrowDown) | i.consume_key(Modifiers::CTRL, Key::ArrowUp)
+                i.consume_key(Modifiers::CTRL, Key::ArrowDown)
+                    | i.consume_key(Modifiers::CTRL, Key::ArrowUp)
             });
             if ctrl_ud {
                 let r = state_range();
@@ -492,7 +505,9 @@ pub fn picker(
         let seg_shown = focused && live.seg.is_some();
         // Note FI17: a pick in the segment list replaces only that segment; a middle folder opens the next list.
         let pick = |live: &mut Live, text: &mut String, c: &Choice| {
-            let Some((k, _)) = live.seg.take() else { return };
+            let Some((k, _)) = live.seg.take() else {
+                return;
+            };
             let (t, r) = replace_segment(text, k, &c.value);
             *text = t;
             let last = segment_index(text, text.chars().count()) == k;
@@ -501,7 +516,11 @@ pub fn picker(
             } else {
                 open_segment(live, text, k + 1);
             }
-            let end = if last { r.end } else { segment_at(text, r.end + 1).end };
+            let end = if last {
+                r.end
+            } else {
+                segment_at(text, r.end + 1).end
+            };
             set_range(range(end, end));
         };
         if seg_shown {
@@ -532,7 +551,12 @@ pub fn picker(
         let seg_shown = focused && live.seg.is_some();
         if focused && (shown || seg_shown) {
             // Before the box sees the click (and loses focus to it): the row pressed, then released on the same row.
-            let press = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+            let press = ui.input(|i| {
+                i.pointer
+                    .any_pressed()
+                    .then(|| i.pointer.interact_pos())
+                    .flatten()
+            });
             if let Some(p) = press {
                 live.pressed = live.rows.iter().find(|(_, r)| r.contains(p)).cloned();
             }
@@ -603,11 +627,19 @@ pub fn picker(
         let mut layouter = |ui: &egui::Ui, b: &dyn egui::TextBuffer, _wrap: f32| {
             let t = b.as_str();
             let base = ui.visuals().widgets.inactive.text_color();
-            let cut = if unknown(t) { segment_start(t) } else { t.len() };
+            let cut = if unknown(t) {
+                segment_start(t)
+            } else {
+                t.len()
+            };
             let mut job = egui::text::LayoutJob::default();
             job.append(&t[..cut], 0.0, egui::TextFormat::simple(font.clone(), base));
             if cut < t.len() {
-                job.append(&t[cut..], 0.0, egui::TextFormat::simple(font.clone(), ui.visuals().warn_fg_color));
+                job.append(
+                    &t[cut..],
+                    0.0,
+                    egui::TextFormat::simple(font.clone(), ui.visuals().warn_fg_color),
+                );
             }
             job.keep_trailing_whitespace = true;
             ui.fonts_mut(|f| f.layout_job(job))
@@ -623,7 +655,12 @@ pub fn picker(
                     .hint_text(HINT)
                     .frame(egui::Frame::NONE)
                     // As tall as the box was with the old lock track (2 + 2 pt; FI17).
-                    .margin(egui::Margin { left: 4, right: 4, top: 2, bottom: 2 })
+                    .margin(egui::Margin {
+                        left: 4,
+                        right: 4,
+                        top: 2,
+                        bottom: 2,
+                    })
                     .layouter(&mut layouter)
                     // Tab stays in the box while a ghost shows; Esc while a list shows (AO2, AO4, FI17).
                     .event_filter(egui::EventFilter {
@@ -660,11 +697,17 @@ pub fn picker(
             ui.data_mut(|d| d.insert_temp(anchor_id, a));
         }
         if r.dragged() {
-            let anchor = ui.data(|d| d.get_temp::<Option<usize>>(anchor_id)).flatten();
+            let anchor = ui
+                .data(|d| d.get_temp::<Option<usize>>(anchor_id))
+                .flatten();
             if let (Some(a), Some(c)) = (anchor, out.state.cursor.char_range()) {
                 let head = c.primary.index.0;
                 let alt = ui.input(|i| i.modifiers.alt);
-                let (a, h) = if alt { (a, head) } else { snap_to_segments(&text, a, head) };
+                let (a, h) = if alt {
+                    (a, head)
+                } else {
+                    snap_to_segments(&text, a, head)
+                };
                 set_range(range(a, h));
             }
         }
@@ -709,7 +752,10 @@ pub fn picker(
         .collect();
         if !hover.is_empty() {
             // One tooltip for the frame and the text edit inside it.
-            inner.response.union(r.clone()).on_hover_text(hover.join("\n"));
+            inner
+                .response
+                .union(r.clone())
+                .on_hover_text(hover.join("\n"));
         }
         if r.has_focus() || r.changed() {
             ui.data_mut(|d| d.insert_temp(buf, (text.clone(), frame)));
@@ -795,7 +841,9 @@ pub fn picker(
                             ui.weak(h);
                         }
                         if let Some((_, choices)) = &seg_rows {
-                            let tail = text.split(['/', '\\']).skip(live.seg.as_ref().map_or(0, |s| s.0) + 1);
+                            let tail = text
+                                .split(['/', '\\'])
+                                .skip(live.seg.as_ref().map_or(0, |s| s.0) + 1);
                             let tail = tail.collect::<Vec<_>>().join("/");
                             if choices.is_empty() {
                                 ui.weak("No known names here");
@@ -807,7 +855,8 @@ pub fn picker(
                                 } else {
                                     c.label.clone()
                                 };
-                                let mut rr = ui.add(egui::Button::selectable(live.sel == Some(i), label));
+                                let mut rr =
+                                    ui.add(egui::Button::selectable(live.sel == Some(i), label));
                                 if c.keeps_tail {
                                     let name = format!("{}, has {tail}", c.label);
                                     let selected = live.sel == Some(i);
@@ -828,7 +877,8 @@ pub fn picker(
                                 // The top row is the best match, the ghost's (AO4).
                                 let text = egui::RichText::new(p);
                                 let text = if i == 0 { text.strong() } else { text };
-                                let rr = ui.add(egui::Button::selectable(live.sel == Some(i), text));
+                                let rr =
+                                    ui.add(egui::Button::selectable(live.sel == Some(i), text));
                                 live.rows.push((p.clone(), rr.rect));
                             }
                         }
@@ -862,16 +912,18 @@ pub fn picker(
                     }
                 })
                 .response;
-            super::name_input(r, "Match slot")
-                .on_hover_text(
-                    "The slot the ▾ list picks for. Match 1 renames this set's textures. Match 2 to 8 set that match \
-                     and name the set after a texture that ends in the slot's suffix.",
-                );
+            super::name_input(r, "Match slot").on_hover_text(
+                "The slot the ▾ list picks for. Match 1 renames this set's textures. \
+                 Match 2 to 8 set that match and name the set after a texture \
+                 that ends in the slot's suffix.",
+            );
         }
         let menu = path_picker::menu(ui, DROPDOWN, |ui| {
             if json {
-                ui.checkbox(&mut all, ALL_SLOTS)
-                    .on_hover_text("List textures used in any slot. A pick goes to the match selected beside the box.");
+                ui.checkbox(&mut all, ALL_SLOTS).on_hover_text(
+                    "List textures used in any slot. \
+                     A pick goes to the match selected beside the box.",
+                );
             }
             if slot == 1 && !all {
                 ui.label(egui::RichText::new(HEADING).strong());
@@ -893,8 +945,8 @@ pub fn picker(
                     // Note DO: the scan knows paths, just none under the folder (FI17: no path lock to move).
                     // Review fix: advice that works (the box reverts when ▾ takes its focus, so editing it first does not).
                     ui.weak(format!(
-                        "No known paths under {pre}. In the box, Ctrl+Down on a folder lists the others; Ctrl+A then \
-                         Ctrl+Down lists every path."
+                        "No known paths under {pre}. In the box, Ctrl+Down on a folder \
+                         lists the others; Ctrl+A then Ctrl+Down lists every path."
                     ));
                 } else if let Some(p) = path_picker::list(ui, ("input-name", &v.id), &under) {
                     match model.set_input_name(&v.id, &p) {
@@ -916,7 +968,8 @@ pub fn picker(
                 });
                 // Room for two lines whatever it says, so the rows never move.
                 let two = 2.0 * ui.text_style_height(&egui::TextStyle::Body);
-                let line = (slot != 1).then(|| ui.allocate_space(egui::vec2(path_picker::WIDTH, two)).1);
+                let line =
+                    (slot != 1).then(|| ui.allocate_space(egui::vec2(path_picker::WIDTH, two)).1);
                 let (picked, at) =
                     path_picker::list_at(ui, ("input-name-slot", &v.id, slot, all), &list);
                 if let Some(rect) = line {
@@ -924,7 +977,8 @@ pub fn picker(
                         Some((p, _)) => pick_says(ui, model, v, slot, p),
                         None if slot == 5 => "A pick sets Match 5. This set keeps its name.".into(),
                         None => format!(
-                            "A pick sets Match {slot} and names this set after the texture, without its {}.",
+                            "A pick sets Match {slot} and names this set after the texture, \
+                             without its {}.",
                             suffix_words(slot)
                         )
                         .into(),
@@ -937,7 +991,8 @@ pub fn picker(
                     );
                     job.wrap.max_rows = 2;
                     // Not `scope_builder`: that would move the cursor back up to the line.
-                    ui.new_child(egui::UiBuilder::new().max_rect(rect)).add(egui::Label::new(job).wrap());
+                    ui.new_child(egui::UiBuilder::new().max_rect(rect))
+                        .add(egui::Label::new(job).wrap());
                     if let Some((_, row)) = at {
                         row.on_hover_text(&*says);
                     }
@@ -996,8 +1051,9 @@ pub fn picker(
             });
         }
         menu.response.on_hover_text(
-            "Pick the game path this set's textures are read as. Each texture keeps its own suffix; files on \
-             disk are not renamed (an [inputs] alias in sdc.toml).",
+            "Pick the game path this set's textures are read as. Each texture \
+             keeps its own suffix; files on disk are not renamed \
+             (an [inputs] alias in sdc.toml).",
         );
         // The box was checked as typed, but not for what only a trial or the plan tells, and the list is closed.
         if let Some(p) = commit {

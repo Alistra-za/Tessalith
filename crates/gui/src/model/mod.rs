@@ -6511,7 +6511,8 @@ impl AppModel {
             return false;
         };
         let Some(item) = self
-            .item_position(&items::key_of(root, &path))
+            .indexed_item(&items::key_of(root, &path))
+            .map(|(n, _)| n)
             .and_then(|n| self.items.get_mut(n))
             .filter(|i| i.kind == ItemKind::Dds && i.input == path && i.stamp == Some(stamp))
         else {
@@ -6900,16 +6901,17 @@ impl AppModel {
         }
     }
 
-    fn item_position(&self, key: &str) -> Option<usize> {
-        #[cfg(feature = "test-hooks")]
-        hot(Hot::ItemLookups);
-        self.item_index.get(key).copied()
+    pub fn item(&self, key: &str) -> Option<&TextureItem> {
+        self.indexed_item(key).map(|(_, item)| item)
     }
 
-    pub fn item(&self, key: &str) -> Option<&TextureItem> {
-        self.item_position(key)
-            .and_then(|i| self.items.get(i))
-            .filter(|i| i.key == key)
+    /// The position in the Files list also gives cards its display order.
+    pub(crate) fn indexed_item(&self, key: &str) -> Option<(usize, &TextureItem)> {
+        #[cfg(feature = "test-hooks")]
+        hot(Hot::ItemLookups);
+        let &i = self.item_index.get(key)?;
+        let item = self.items.get(i)?;
+        (item.key == key).then_some((i, item))
     }
 
     /// How many textures changed on disk since the plan read them (the Textures column's Reload row).

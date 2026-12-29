@@ -1,6 +1,7 @@
 //! The set editor's XPMF profile card (Note GI, design X1, X3, X7, X9) on Landscape and PBR Landscape sets: the
 //! `Write XPMF profile` toggle, then one row per `xpmf_json::FIELDS` key, laid out as the CS PBR card's rows. Drawing
 //! only: every change is a model call made after drawing.
+use crate::model::cs_pbr::ScanRecords;
 use crate::model::labels::readable;
 use crate::model::sets::SetView;
 use crate::model::xpmf_json::{card_values, Field, FieldKind, FIELDS};
@@ -8,6 +9,7 @@ use crate::model::AppModel;
 use eframe::egui;
 use engine::sets::same_id;
 use serde_json::{json, Map, Value};
+use std::sync::{Arc, Weak};
 
 pub const CARD: &str = "XPMF profile";
 pub const TOGGLE: &str = "Write XPMF profile";
@@ -473,32 +475,32 @@ fn patterns_value(
     }
 }
 
-/// ui-rules 9: the picks are rebuilt only when the typed text or the scan (its cached `Arc`) changes, not by
-/// lower-casing every scanned EDID each frame.
+/// A weak reference reserves the scan's address without keeping its records alive (TL2).
 fn cached_picks(
     ui: &egui::Ui,
     id: egui::Id,
     m: &AppModel,
     text: &str,
-) -> std::sync::Arc<Vec<(String, String)>> {
-    type Cached = (String, usize, std::sync::Arc<Vec<(String, String)>>);
+) -> Arc<Vec<(String, String)>> {
+    type Cached = (String, Weak<ScanRecords>, Arc<Vec<(String, String)>>);
     let Ok(r) = m.scan_records() else {
         return Default::default();
     };
-    let scan = std::sync::Arc::as_ptr(&r) as usize;
     let key = id.with("picks");
     if let Some((t, s, p)) = ui.data(|d| d.get_temp::<Cached>(key)) {
-        if t == text && s == scan {
+        if t == text && std::ptr::eq(s.as_ptr(), Arc::as_ptr(&r)) {
             return p;
         }
     }
-    let p = std::sync::Arc::new(picks(&r, text));
-    ui.data_mut(|d| d.insert_temp::<Cached>(key, (text.to_string(), scan, p.clone())));
+    let p = Arc::new(picks(&r, text));
+    ui.data_mut(|d| {
+        d.insert_temp::<Cached>(key, (text.to_string(), Arc::downgrade(&r), p.clone()))
+    });
     p
 }
 
 /// The XPMF picker's rows for the typed text: none until something is typed, single-pass material objects only.
-fn picks(r: &crate::model::cs_pbr::ScanRecords, typed: &str) -> Vec<(String, String)> {
+fn picks(r: &ScanRecords, typed: &str) -> Vec<(String, String)> {
     if typed.trim().is_empty() {
         return vec![];
     }

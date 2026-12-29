@@ -887,11 +887,13 @@ pub(crate) fn control(
                 let number = (number + 2.0 * s.button_padding.x).max(s.interact_size.x);
                 letter + s.item_spacing.x + number
             });
-            let mut fields = |ui: &mut egui::Ui| {
+            // A pill can move to a fresh row mid-edit. Both layouts need the same widget ids.
+            let id = ui.make_persistent_id(("pgp-rgb", k.key, c.set));
+            let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wrap);
+            ui.scope_builder(egui::UiBuilder::new().scope_id(id).layout(layout), |ui| {
                 // Swatch + hex (AG2) show the colour clamped to 1.0; only a change made through them writes, as
                 // 0-1 values, so a stored 1.25 survives opening the picker.
                 let shown = rgb.map(|x| super::color::unit_to_u8(x as f32));
-                let id = egui::Id::unique(("pgp-rgb", k.key, c.set));
                 if let Some(n) = super::color::color_field(ui, id, k.label, shown) {
                     rgb = n.map(|b| f64::from(b) / 255.0);
                     changed = true;
@@ -915,12 +917,7 @@ pub(crate) fn control(
                     changed |= super::name_input(r, &format!("{} {channel}", k.label)).changed();
                 }
                 mesh_button(ui, k, edits);
-            };
-            if wrap {
-                fields(ui);
-            } else {
-                ui.horizontal(fields);
-            }
+            });
             if changed {
                 edits.push((key, Some(json!(rgb))));
             }

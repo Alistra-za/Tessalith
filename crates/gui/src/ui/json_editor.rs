@@ -166,6 +166,25 @@ fn show_set(ctx: &egui::Context, model: &mut AppModel, set: SetRef) {
     super::set_editor::go_to_set(ctx, model, set, None);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct LayoutKey {
+    content: u64,
+    pending: u64,
+    width: f32,
+    pixels_per_point: f32,
+    folded: bool,
+    read_only: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Measurement {
+    key: LayoutKey,
+    height: f32,
+    passes: u8,
+    settled: bool,
+    active: bool,
+}
+
 /// The editor, in the centre column or in its popped-out window (Note FB7).
 pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     let epoch = model.folder_epoch;
@@ -212,7 +231,6 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     let built = built(ui, model);
     let (entries, issues) = (&built.entries, &built.issues);
     let sections = model.sections();
-    let hits = delete_hits(model);
     ui.weak(format!(
         "{} set entr{} · {} delete section{}. Edits here and in a set's TruePBR settings are the same edits.",
         entries.len(),
@@ -241,6 +259,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
     ui.spacing_mut().scroll = crate::look::thin_scroll();
     json_text(ui, &built.text);
     ui.separator();
+    let mut measuring = false;
     egui::ScrollArea::vertical()
         .id_salt("json-editor-scroll")
         .auto_shrink([false, false])
@@ -252,20 +271,107 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
                     ui.weak("No PBR set has an entry yet.");
                 }
                 general_box(ui, issues, &mut nav);
-                for (v, _) in shown.iter().map(|&i| &entries[i]) {
-                    set_entry(ui, model, v, &hits, &built.lines, &mut nav, &mut acts);
+                // Tab needs the actual widget order. Shift+Tab applies its focus on the following pass.
+                let tab = ui.input(|i| i.key_pressed(egui::Key::Tab));
+                let tabbing = std::mem::replace(&mut nav.tab, tab) || tab;
+                let requested = super::pgp_fields::focus_request(ui.ctx());
+                let pixels_per_point = ui.ctx().pixels_per_point();
+                for &i in &shown {
+                    let v = &entries[i].0;
+                    let id = ui.scope_id().with(("json-entry", epoch, &v.id, &v.key));
+                    let top = ui.cursor().top();
+                    let key = LayoutKey {
+                        content: built.layout_keys[i],
+                        pending: ui
+                            .data(|d| d.get_temp(pending_layout_id(epoch, &v.id)))
+                            .unwrap_or_default(),
+                        width: ui.available_width(),
+                        pixels_per_point,
+                        folded: nav.closed.contains(&v.id),
+                        read_only: read_only.is_some(),
+                    };
+                    let previous = ui
+                        .data(|d| d.get_temp::<Measurement>(id))
+                        .filter(|m| m.key == key);
+                    let jump = matches!(&nav.scroll, Some(Spot::Entry(s)) if *s == v.id)
+                        || requested.as_ref().is_some_and(|(s, _)| *s == v.id);
+                    // The previous pass's owner must still see focus loss, popup close or drag release.
+                    if let Some(m) = previous.filter(|m| {
+                        m.settled
+                            && !m.active
+                            && !tabbing
+                            && !jump
+                            && (top > ui.clip_rect().bottom()
+                                || top + m.height < ui.clip_rect().top())
+                    }) {
+                        ui.skip_ahead_auto_ids(1);
+                        ui.add_space(m.height);
+                        continue;
+                    }
+                    let layer = ui.layer_id();
+                    let popups = |ui: &egui::Ui| {
+                        ui.ctx().viewport(|v| {
+                            v.this_pass
+                                .layers
+                                .get(&layer)
+                                .map_or(0, |l| l.open_popups.len())
+                        })
+                    };
+                    let before = popups(ui);
+                    let row = ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| {
+                        set_entry(ui, model, v, &built.lines, &mut nav, &mut acts);
+                    });
                     ui.add_space(6.0);
+                    let owned = |id| {
+                        ui.ctx()
+                            .viewport(|v| v.this_pass.widgets.get(id).copied())
+                            .filter(|w| {
+                                w.layer_id == layer && row.response.rect.contains(w.rect.center())
+                            })
+                    };
+                    let focus = ui.memory(|m| m.focused()).and_then(owned);
+                    if let Some(w) = focus.filter(|_| tabbing) {
+                        ui.scroll_to_rect(w.rect, None);
+                    }
+                    let active = focus.is_some()
+                        || ui.ctx().dragged_id().and_then(owned).is_some()
+                        || popups(ui) > before;
+                    let height = ui.cursor().top() - top;
+                    // Pills wrap using the previous pass's widths. Confirm the resulting height (TL1).
+                    // A release can still show a clamp warning. Give the idle controls another pass.
+                    // Bound retries so jitter cannot keep repainting and pulling the wheel back to a jump.
+                    let passes = previous.map_or(1, |m| m.passes.saturating_add(1));
+                    let settled = previous.is_some_and(|m| {
+                        (active || !m.active) && (passes >= 6 || (m.height - height).abs() < 0.5)
+                    });
+                    measuring |= !settled;
+                    ui.data_mut(|d| {
+                        d.insert_temp(
+                            id,
+                            Measurement {
+                                key,
+                                height,
+                                passes,
+                                settled,
+                                active,
+                            },
+                        )
+                    });
                 }
                 if !sections.is_empty() {
                     ui.label(egui::RichText::new("Delete sections").strong());
                 }
                 for (i, s) in sections.iter().enumerate() {
-                    section_entry(ui, model, i, s, &hits, &mut acts);
+                    section_entry(ui, model, i, s, &built.hits, &mut acts);
                     ui.add_space(6.0);
                 }
             });
         });
-    nav.scroll = None;
+    if measuring {
+        ui.ctx().request_repaint();
+    } else {
+        nav.scroll = None;
+    }
     // Trace-debug #12: sections are addressed by index, so removals run last (a stable sort keeps the rest in order);
     // otherwise a focus-loss edit pushed after a Remove lands on the shifted neighbour.
     acts.sort_by_key(|a| matches!(a, Act::RemoveSection(_)));
@@ -381,7 +487,10 @@ fn pill<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
                 ui.horizontal_wrapped(|ui| {
                     let top = ui.cursor().top();
                     let inner = add(ui);
-                    (inner, ui.cursor().top() > top)
+                    // The colour control can wrap its mesh button inside a child scope without moving this cursor down.
+                    let wrapped = ui.cursor().top() > top
+                        || ui.min_rect().height() > 1.5 * ui.spacing().interact_size.y;
+                    (inner, wrapped)
                 })
                 .inner
             } else {
@@ -424,8 +533,24 @@ fn pending(ui: &egui::Ui, owner: &Owner) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn pending_layout_id(epoch: u64, set: &str) -> egui::Id {
+    egui::Id::unique(("json-pending-layout", epoch, set))
+}
+
 fn set_pending(ui: &egui::Ui, owner: &Owner, keys: Vec<String>) {
     let id = draft_id(ui, ("json-pending", owner.salt()));
+    // Skipped entries need the pending keys without cloning their strings or formatting an owner salt.
+    if let Owner::Set(set) = owner {
+        let epoch = ui.data(|d| d.get_temp(epoch_id())).unwrap_or_default();
+        let layout = pending_layout_id(epoch, set);
+        ui.data_mut(|d| {
+            if keys.is_empty() {
+                d.remove::<u64>(layout);
+            } else {
+                d.insert_temp(layout, egui::util::hash(&keys));
+            }
+        });
+    }
     ui.data_mut(|d| d.insert_temp(id, keys));
 }
 
@@ -759,14 +884,12 @@ fn set_entry(
     ui: &mut egui::Ui,
     model: &AppModel,
     v: &SetView,
-    hits: &[DeleteHit],
     lines: &IssueLines,
     nav: &mut Nav,
     acts: &mut Vec<Act>,
 ) {
     let owner = Owner::Set(v.id.clone());
-    let mine: Vec<&DeleteHit> = hits.iter().filter(|h| same_id(&h.set_id, &v.id)).collect();
-    let (errors, warnings) = lines.of_set(&v.id);
+    let (errors, warnings, mine) = lines.of_set(&v.id);
     let open = !nav.closed.contains(&v.id);
     let stroke = if !errors.is_empty() {
         RED
@@ -800,15 +923,8 @@ fn set_entry(
                 acts.push(Act::Select(SetRef::of(v)));
             }
         });
-        for h in &mine {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!(
-                    "⚠ Delete section {} deletes the shapes this set is for: {}",
-                    h.section + 1,
-                    h.why
-                ),
-            );
+        for line in mine {
+            ui.colored_label(ui.visuals().warn_fg_color, line);
         }
         issue_lines(ui, errors.iter(), warnings.iter());
         if !open {
@@ -1111,6 +1227,8 @@ struct Built {
     text: Arc<String>,
     issues: Arc<JsonIssues>,
     lines: Arc<IssueLines>,
+    hits: Arc<Vec<DeleteHit>>,
+    layout_keys: Arc<Vec<u64>>,
     spots: Arc<Vec<Spot>>,
 }
 
@@ -1141,14 +1259,33 @@ fn built(ui: &egui::Ui, model: &AppModel) -> Built {
     );
     let ids: Vec<&str> = entries.iter().map(|(v, _)| v.id.as_str()).collect();
     let issues = json_issues(model, &ids);
-    let lines = IssueLines::of(&issues);
+    let hits = delete_hits(model);
+    let lines = IssueLines::of(&issues, &hits);
+    // Both stored and resolved settings matter: an automatic feature can change a pill's unused label.
+    let layout_keys = entries
+        .iter()
+        .map(|(v, e)| {
+            egui::util::hash((
+                &v.prefix,
+                &v.settings,
+                &e.settings,
+                &v.derived_match,
+                &v.locks,
+                v.slot_names() as u8,
+                v.rfaos,
+                lines.of_set(&v.id),
+            ))
+        })
+        .collect();
     let b = Built {
         key,
         text: Arc::new(to_text(&document(&inputs))),
         spots: Arc::new(error_spots(&entries, &issues, &lines)),
         lines: Arc::new(lines),
+        hits,
+        layout_keys: Arc::new(layout_keys),
         issues: Arc::new(issues),
-        entries: Arc::new(entries.clone()),
+        entries: Arc::new(entries),
     };
     ui.data_mut(|d| d.insert_temp(id, b.clone()));
     b
@@ -1164,6 +1301,7 @@ enum Spot {
 /// The editor's view state: the search text, the folded entries and where Next error is.
 #[derive(Clone, Default)]
 struct Nav {
+    tab: bool,
     query: String,
     closed: BTreeSet<String>,
     current: Option<Spot>,
@@ -1181,10 +1319,11 @@ type Entries = [(SetView, EntryInput)];
 struct IssueLines {
     errors: HashMap<String, Vec<String>>,
     warnings: HashMap<String, Vec<String>>,
+    deletes: HashMap<String, Vec<String>>,
 }
 
 impl IssueLines {
-    fn of(issues: &JsonIssues) -> Self {
+    fn of(issues: &JsonIssues, hits: &[DeleteHit]) -> Self {
         let by_id = |l: &[(String, String)]| {
             let mut m: HashMap<String, Vec<String>> = HashMap::new();
             for (id, text) in l {
@@ -1192,19 +1331,32 @@ impl IssueLines {
             }
             m
         };
+        let mut deletes = HashMap::<String, Vec<String>>::new();
+        for h in hits {
+            deletes.entry(fold_id(&h.set_id)).or_default().push(format!(
+                "⚠ Delete section {} deletes the shapes this set is for: {}",
+                h.section + 1,
+                h.why
+            ));
+        }
         IssueLines {
             errors: by_id(&issues.errors),
             warnings: by_id(&issues.warnings),
+            deletes,
         }
     }
 
-    /// The errors and the warnings of set `id`.
-    fn of_set(&self, id: &str) -> (&[String], &[String]) {
+    /// Errors, warnings and delete-section lines for set `id`.
+    fn of_set(&self, id: &str) -> (&[String], &[String], &[String]) {
         fn get<'a>(m: &'a HashMap<String, Vec<String>>, key: &str) -> &'a [String] {
             m.get(key).map_or(&[], Vec::as_slice)
         }
         let key = fold_id(id);
-        (get(&self.errors, &key), get(&self.warnings, &key))
+        (
+            get(&self.errors, &key),
+            get(&self.warnings, &key),
+            get(&self.deletes, &key),
+        )
     }
 }
 
@@ -1390,6 +1542,137 @@ fn issue_lines<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use egui_kittest::{kittest::Queryable, Harness};
+
+    fn editor(width: f32, read_only: bool) -> Harness<'static, AppModel> {
+        use std::fmt::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("textures");
+        std::fs::create_dir(&root).unwrap();
+        let mut toml = String::new();
+        for i in 0..10 {
+            let file = format!("p{i}.png");
+            image::RgbImage::new(16, 16).save(root.join(&file)).unwrap();
+            writeln!(toml, "[files.'{file}']\nsubtype = 'pbr_albedo'").unwrap();
+        }
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let session = Arc::new(engine::session::Session::new().unwrap());
+        let mut m = AppModel::new(Default::default(), None, session);
+        m.open_folder(root);
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        m.edit_docs("Pills", None, true, |_, doc| {
+            doc.set_value("p0", "emissive", Some(json!(true)));
+            doc.set_value("p0", "emissive_color", Some(json!([1, 1, 1])));
+            doc.set_value("p0", "subsurface_foliage", Some(json!(true)));
+        });
+        assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+        if read_only {
+            std::fs::write(dir.path().join("sdc.toml"), "[").unwrap();
+            m.project = Some(crate::project::ProjectDoc::open(dir.path()));
+            assert!(m.sets_read_only_reason().is_some());
+        }
+        Harness::builder()
+            .with_size(egui::vec2(width, 620.0))
+            .with_context_setup(|ctx| {
+                crate::fonts::install_system_fonts(ctx).unwrap();
+            })
+            .build_ui_state(
+                move |ui, m| {
+                    let _keep = &dir;
+                    if let Some(key) =
+                        ui.data_mut(|d| d.remove_temp::<String>(egui::Id::unique("pending-test")))
+                    {
+                        set_pending(ui, &Owner::Set("p9".into()), vec![key]);
+                    }
+                    view(ui, m);
+                },
+                m,
+            )
+    }
+
+    #[test]
+    fn layout_colour_stays_wrapped_and_releases_the_wheel() {
+        let mut h = editor(540.0, true);
+        h.get_by_label("Next error").click();
+        h.run_steps(16);
+        let top = h.get_by_label("p1").rect().top();
+        h.step();
+        assert_eq!(top, h.get_by_label("p1").rect().top());
+        h.run();
+        h.hover_at(egui::pos2(450.0, 550.0));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -240.0),
+            source: egui::MouseWheelSource::Wheel,
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        });
+        h.run_steps(20);
+        assert!(h.get_by_label("p1").rect().top() < top - 100.0);
+    }
+
+    #[test]
+    fn layout_release_needs_an_idle_measurement() {
+        let mut h = editor(800.0, false);
+        h.run();
+        // A clamp warning can survive the release pass at exactly the active height.
+        h.ctx.data_mut(|d| {
+            for m in d.iter_mut_temp_by_type::<Measurement>() {
+                m.active = true;
+            }
+        });
+        h.step();
+        assert!(h.ctx.data(|d| d
+            .iter_temp_by_type::<Measurement>()
+            .any(|m| !m.settled && !m.active)));
+        h.run();
+        assert!(h
+            .ctx
+            .data(|d| d.iter_temp_by_type::<Measurement>().all(|m| m.settled)));
+    }
+
+    #[test]
+    fn layout_pending_key_remeasures_only_its_offscreen_entry() {
+        use super::super::pgp_fields::context_builds;
+        let mut h = editor(800.0, false);
+        h.run();
+        let before = context_builds();
+        h.step();
+        let visible = context_builds() - before;
+        for key in ["rename", "nif_filter", "match2"] {
+            h.ctx
+                .data_mut(|d| d.insert_temp(egui::Id::unique("pending-test"), key.to_owned()));
+            let before = context_builds();
+            h.step();
+            assert_eq!(context_builds() - before, visible + 1, "{key}");
+            h.run();
+        }
+    }
+
+    #[test]
+    fn layout_jitter_stops_holding_the_scroll_target() {
+        let mut h = editor(800.0, false);
+        h.run();
+        let id = egui::Id::unique("json-editor-nav");
+        h.ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Nav>(id).scroll = Some(Spot::Entry("p0".into()))
+        });
+        for _ in 0..12 {
+            h.ctx.data_mut(|d| {
+                for m in d.iter_mut_temp_by_type::<Measurement>() {
+                    m.height += 1.0;
+                }
+            });
+            h.step();
+        }
+        assert!(h
+            .ctx
+            .data(|d| d.get_temp::<Nav>(id).unwrap().scroll.is_none()));
+        assert!(h
+            .ctx
+            .data(|d| d.iter_temp_by_type::<Measurement>().all(|m| m.settled)));
+    }
 
     /// Trace-debug wave 2 #8: the picker lists `textures/...` with `/`; a pick stores PGPatcher's `\`, and slot 1's
     /// own diffuse picked from the list stays derived.
