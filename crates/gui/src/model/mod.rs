@@ -453,6 +453,8 @@ pub enum Hot {
     WalkListReads,
     /// Full builds of the complex material JSON targets.
     CmTargets,
+    /// Vanilla texture path requests for XPMF profiles.
+    VanillaPaths,
     /// Recorded-reader checks sent to a worker.
     ProfileChecks,
     /// Builds of the project's default output names.

@@ -97,10 +97,14 @@ fn defaults_from_the_set() {
     want.extend(tex);
     want.sort();
     assert_eq!(keys, want);
+    use sdc_gui::model::{hot_calls, Hot};
+    let before = hot_calls(Hot::VanillaPaths);
     // prepare: one file, every default texture is this project's own output.
     let p = prepare(&m).unwrap();
     assert_eq!(p.files.len(), 1, "{:?}", p.notes);
     assert_eq!(p.files[0].0, FILE);
+    assert!(p.vanilla.is_none());
+    assert_eq!(hot_calls(Hot::VanillaPaths) - before, 0);
     let own = &p.own_textures[FILE];
     assert_eq!(own.len(), 4, "{own:?}");
     assert!(tex
