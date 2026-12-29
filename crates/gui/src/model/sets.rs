@@ -4170,15 +4170,35 @@ impl AppModel {
             .map(|(v, n)| (v.id, n))
     }
 
-    /// Note TE2: `lent_slot` of each packed output that leaves its set with the raw map `item`, the last it packs there.
-    fn lent_packs(&self, item: &str) -> Vec<(String, u8)> {
+    /// TE2. A packed item can disappear while its source is still on disk. A target that lends
+    /// another set's pack cannot take over the shares, so name the sets that will lose theirs.
+    fn move_shares(
+        &self,
+        item: &str,
+        target: Option<&SetView>,
+    ) -> (Vec<(String, u8)>, Option<String>) {
+        let mut lent: Vec<_> = self.lent_slot(item).into_iter().collect();
         let Some(v) = self.set_of_item(item) else {
-            return vec![];
+            return (lent, None);
         };
-        (v.members.iter())
-            .filter(|p| self.last_raw_map_of(item, p))
-            .filter_map(|p| self.lent_slot(p))
-            .collect()
+        let mut blocked = vec![];
+        for p in v.members.iter().filter(|p| self.last_raw_map_of(item, p)) {
+            let Some((lender, n)) = self.lent_slot(p) else {
+                continue;
+            };
+            if target.is_some_and(|v| v.borrows_slot(n)) {
+                blocked.push(p.clone());
+            } else {
+                lent.push((lender, n));
+            }
+        }
+        let message = if blocked.is_empty() {
+            None
+        } else {
+            let lost = self.sets_sharing(&blocked, &blocked, &v.id);
+            lost_share_text(&lost, &list_ids(&lost.files))
+        };
+        (lent, message)
     }
 
     /// Note TE3: where the sharing sets of `item` go when the type `new` gives it another slot number: the lender, the
@@ -4208,7 +4228,7 @@ impl AppModel {
         let taken = (lv.members.iter().filter(|k| *k != item))
             .filter_map(|k| self.item(k).and_then(slot_of)?.slot_number())
             .any(|n| n == from || n == to);
-        if to == from || taken {
+        if to == from || taken || lv.borrows_slot(to) {
             return None;
         }
         let takes = |id: &str| {
@@ -5237,9 +5257,7 @@ impl AppModel {
                 } else {
                     "Move into"
                 };
-                let lent: Vec<_> = (self.lent_slot(item).into_iter())
-                    .chain(self.lent_packs(item))
-                    .collect();
+                let (lent, lost) = self.move_shares(item, Some(target));
                 self.edit_docs(&format!("{label} {id}"), None, true, move |_, s| {
                     clear_slot(s, &id, slot, &existing);
                     s.add_member(&id, &it);
@@ -5250,6 +5268,7 @@ impl AppModel {
                     }
                 });
                 self.note_kept(kept);
+                self.note_kept(lost);
                 Ok(())
             }
             DropChoice::Share => {
@@ -5324,9 +5343,7 @@ impl AppModel {
             n += 1;
         }
         let (i, it) = (id.clone(), item.to_string());
-        let lent: Vec<_> = (self.lent_slot(item).into_iter())
-            .chain(self.lent_packs(item))
-            .collect();
+        let (lent, _) = self.move_shares(item, None);
         self.edit_docs(&format!("New set {id}"), None, true, move |_, s| {
             s.create_set(&i);
             s.add_member(&i, &it);

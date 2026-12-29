@@ -7437,3 +7437,53 @@ fn an_excluded_missing_share_marks_its_card_alone() {
         "an excluded set should have no Problems row"
     );
 }
+
+#[test]
+fn a_type_pick_never_lends_the_receiving_slots_borrow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.set_field("landscape/odd.png", "subtype", json!("height"));
+    idle(&mut m);
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow(ROCK, 4, Some("landscape/odd"))
+    });
+    idle(&mut m);
+    assert!(matches!(
+        view(&set_views(&m), ROCK).slots.get(&SlotKind::Height),
+        Some(SlotFill::Borrowed { .. })
+    ));
+    m.set_field("landscape/rock01_normal.png", "subtype", json!("height"));
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
+    assert_eq!(borrow_of(&m, "landscape/leaf", 4), None);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+#[test]
+fn a_raw_move_never_lends_the_receiving_slots_borrow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), true, false);
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("landscape/odd", 6, Some(ROCK));
+        s.set_borrow("landscape/leaf", 6, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    for name in ["rock01_roughness.png", "rock01_ao.png"] {
+        let raw = key_of(&m, name);
+        assert_eq!(
+            m.drop_choice(&raw, "landscape/leaf", DropChoice::Move),
+            DropOutcome::Joined
+        );
+        idle(&mut m);
+    }
+    assert_eq!(borrow_of(&m, "landscape/odd", 6).as_deref(), Some(ROCK));
+    assert_eq!(
+        borrow_of(&m, "landscape/leaf", 6).as_deref(),
+        Some("landscape/rock02")
+    );
+    assert!(
+        lost_lines(&m).iter().any(|l| l.contains("landscape/odd")),
+        "{:?}",
+        lost_lines(&m)
+    );
+}
