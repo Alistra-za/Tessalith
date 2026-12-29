@@ -552,32 +552,20 @@ fn header_bytes_is_the_head_of_dds_bytes() {
     );
 }
 
-/// Note BV3: the one "may this file be replaced" rule every writer shares.
+/// Note BV3: the JSON preview must keep unreadable files even if the ownership check would pass.
 #[test]
 fn may_replace_keeps_unreadable_and_foreign_files() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("x.json");
-    assert!(may_replace(&p, b"new", |_| false).is_ok(), "absent");
+    assert!(may_replace(&p, b"new", |_| false), "absent");
     std::fs::write(&p, b"new").unwrap();
-    assert!(
-        may_replace(&p, b"new", |_| false).is_ok(),
-        "identical bytes"
-    );
+    assert!(may_replace(&p, b"new", |_| false), "identical bytes");
     std::fs::write(&p, b"old").unwrap();
-    assert!(matches!(
-        may_replace(&p, b"new", |_| false),
-        Err(Kept::Foreign)
-    ));
-    assert!(may_replace(&p, b"new", |b| b == b"old").is_ok(), "ours");
+    assert!(!may_replace(&p, b"new", |_| false), "foreign");
+    assert!(may_replace(&p, b"new", |b| b == b"old"), "ours");
     let dir = d.path().join("dir.json");
     std::fs::create_dir(&dir).unwrap();
-    let k = may_replace(&dir, b"new", |_| true).unwrap_err();
-    assert!(matches!(k, Kept::Unreadable(_)));
-    assert!(
-        k.note(&dir).contains("could not be read"),
-        "{}",
-        k.note(&dir)
-    );
+    assert!(!may_replace(&dir, b"new", |_| true), "unreadable");
 }
 
 fn cube_levels(format: Format, side: u32, n: usize) -> Vec<Vec<u8>> {
