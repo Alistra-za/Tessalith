@@ -83,7 +83,18 @@ pub fn id_folds() -> u64 {
 
 /// Whether two set ids (or `[files]` keys) name the same thing, as the engine compares them.
 pub fn same_id(a: &str, b: &str) -> bool {
-    fold_id(a) == fold_id(b)
+    if !a.is_ascii() || !b.is_ascii() {
+        return fold_id(a) == fold_id(b);
+    }
+    #[cfg(feature = "test-hooks")]
+    ID_FOLDS.with(|n| n.set(n.get() + 2));
+    fn folded(s: &str) -> impl Iterator<Item = u8> + '_ {
+        s.trim_matches(['/', '\\']).bytes().map(|b| match b {
+            b'\\' => b'/',
+            _ => b.to_ascii_lowercase(),
+        })
+    }
+    folded(a).eq(folded(b))
 }
 
 /// The key of the set with id `id`: lower-case, '/'-separated, under the output root (as `group_sets_with` builds

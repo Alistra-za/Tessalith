@@ -922,11 +922,13 @@ fn slot_commands_describe_the_slots_of_the_view_they_found() {
     let m = support::many_sets(tmp.path(), BULK_SETS);
     let all = views(&m);
     let last = all.last().expect("the last set");
+    let start = engine::sets::id_folds();
     let (by_name, before, _) = counted(|| {
         (1..=8u8)
             .map(|n| slot_gives(&m, &last.id, n))
             .collect::<Vec<_>>()
     });
+    let after_search = engine::sets::id_folds();
     let (by_view, calls, _) = counted(|| {
         (1..=8u8)
             .map(|n| slot_gives_of(&m, last, n))
@@ -941,15 +943,17 @@ fn slot_commands_describe_the_slots_of_the_view_they_found() {
         "every slot is empty, so the text would not show a file name"
     );
     assert!(
-        before > 10_000,
-        "the lookup no longer costs, so this measures nothing"
+        after_search - start > 10_000,
+        "by name did not scan the sets"
     );
+    assert_eq!(engine::sets::id_folds(), after_search, "by view folded ids");
+    assert!(before <= SLOT_GIVES_CALLS, "ASCII lookups allocated");
     assert!(
         calls <= SLOT_GIVES_CALLS,
         "{calls} calls, budget {SLOT_GIVES_CALLS}"
     );
 }
-// Measured 2026-12-20: 11 calls (the eight texts, their lists and the result vector), 48011 by name. One more for margin.
+// Measured 2026-12-20: 11 calls (the eight texts, their lists and the result vector), also 11 by name since Q119. One more for margin.
 const SLOT_GIVES_CALLS: u64 = 12;
 
 /// H08 through the dialog itself: opening Slot commands for a set looks no set up by name (`slot_gives`), whatever the
@@ -1518,16 +1522,24 @@ fn review_asks_for_a_recipe_set_without_searching_the_skip_list() {
         m.also_skipped("landscape/p0000"),
         "the skip list is not read"
     );
+    let start = engine::sets::id_folds();
     let (found, before, _) = counted(|| m.recipe_set().is_some());
+    let after_search = engine::sets::id_folds();
     let (has, calls, _) = counted(|| m.has_recipe_set());
     eprintln!(
         "recipe_set over {SKIPPED_PBR_SETS} skipped sets: {before} calls, has_recipe_set: {calls}"
     );
     assert!(found && has, "no PBR set was found");
     assert!(
-        before > 1000,
-        "the search no longer costs, so this test measures nothing"
+        after_search - start > 1000,
+        "recipe_set did not scan the skip list"
     );
+    assert_eq!(
+        engine::sets::id_folds(),
+        after_search,
+        "has_recipe_set folded ids"
+    );
+    assert!(before <= 1, "ASCII skip comparisons allocated");
     assert_eq!(calls, 0, "has_recipe_set allocated");
 }
 
