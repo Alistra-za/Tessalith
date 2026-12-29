@@ -2059,15 +2059,6 @@ impl SetsDoc {
         let review = self.export_without_review();
         let target = self.target_mod();
         self.restore(text);
-        if self.project_str(LAST_SHA) != last {
-            self.set_project(LAST_SHA, last.map(Value::from));
-        }
-        for (key, table) in shas {
-            if self.doc_shas(key) != table {
-                self.set_shas(key, &table);
-            }
-        }
-
         // A change outside a picker also detaches the preference for good.
         fn keep<T: Eq>(expected: &mut Option<T>, live: T, restored: T) -> Option<T> {
             if expected.as_ref() == Some(&live) {
@@ -2087,6 +2078,15 @@ impl SetsDoc {
         }
         if let Some(path) = keep(&mut expected.target, target, self.target_mod()) {
             self.set_target_mod(path.as_deref());
+        }
+        // After the preferences, where an export adds them: another order would count as an edit.
+        if self.project_str(LAST_SHA) != last {
+            self.set_project(LAST_SHA, last.map(Value::from));
+        }
+        for (key, table) in shas {
+            if self.doc_shas(key) != table {
+                self.set_shas(key, &table);
+            }
         }
         self.f.reconcile(&self.text());
     }
