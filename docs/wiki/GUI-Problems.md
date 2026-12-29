@@ -64,7 +64,7 @@ A row you must act on has its fix as a button.
 | *No mesh of the latest scan uses this diffuse yet…* (the PGPatcher entry is still written; LOD meshes don't count) | No button: the set still exports. |
 | *No texture set of the latest scan uses this texture* (grey) | No button: the set still exports. |
 | *Replaces {file} of the target mod in the load order* (an output the target mod already ships) | No button: the set still exports. Rename its outputs to keep the target's file ([Renaming](GUI-Bulk-and-Rename.md#renaming)). <!-- D:HL6 --> |
-| *The latest scan did not read the plugins or was stopped before it finished…* (on Project) | No button: [scan your mods](Mod-Scanning.md) again before you export, or automatic PBR grass picks and maps from texture sets can be wrong. <!-- D:OR1 --> |
+| *The latest mod scan has no complete results: automatic grass, shader and alpha picks and maps from texture sets can be wrong. Let the scan finish, or scan your mods again, before you export* (on Project) | No button: let the [scan](Mod-Scanning.md) finish, or scan your mods again, before you export. <!-- D:OR1 --> |
 | *Preset {id} was skipped: it clashes with {other} on aliases* | **Remove aliases from {id}**: [Presets and targets](Presets-and-Targets.md#checking-and-installing). |
 | *Preset {id} is not installed…* (or *was skipped*), when `sdc.toml` or the user config names it | **Choose preset…**, or **Use the default** when `sdc.toml` names it. |
 | *sdc.toml: "{setting}" can't be used. Until you…* (or *User config*) | [Nothing is exported while it waits](GUI-Main-Window.md#when-a-setting-needs-your-choice). **Use the default**, or set it: **Choose mode…**, **Choose preset…**, **Also options…**, or **Open in editor**, then **Reload**. |
@@ -95,7 +95,7 @@ A warning you checked and want to keep as it is (a `_flow` map you made small on
 Each click is one undo step. <!-- D:JO4 -->
 
 - **Where it's kept:** `[project] intended` in `sdc-project.toml` records the code, location and sentence (for a skipped setting, "user config" or the preset's id and the setting's place, never a path of your computer). Marks survive a set rename. Deleting the set drops them. A changed sentence shows again. <!-- D:JO4 -->
-- **Warnings and checks only:** blockers, questions and a file that failed validation in the last export have no mark. Fix those, or export again. <!-- D:JO4 -->
+- **Warnings and checks only:** blockers, questions and a file that failed validation in the last export have no mark, and neither has the row about the latest mod scan. Fix those, export again, or scan your mods again. <!-- D:JO4,OR1 -->
 - **Greyed** with no project open and while `sdc-project.toml` is read-only; the hover says why. <!-- D:JO4 -->
 
 #### Reading marked warnings

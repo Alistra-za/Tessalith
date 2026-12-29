@@ -965,8 +965,19 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
 }
 
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
-/// slot_look.rev)`.
-type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp, bool, u64);
+/// scan_running, records_unknown, slot_look.rev)`.
+type ProblemsKey = (
+    u64,
+    u64,
+    u64,
+    bool,
+    u64,
+    cs_pbr::Stamp,
+    bool,
+    bool,
+    bool,
+    u64,
+);
 
 /// `ViewCache::set_reasons`: (the `problems` build, the set id, the hidden kinds, the reasons, the row that says the set
 /// matches nothing).
@@ -2883,6 +2894,7 @@ impl AppModel {
             !completed
         };
         if completed {
+            self.cs_pbr.read_again();
             self.scans_finished += 1;
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
@@ -2982,6 +2994,8 @@ impl AppModel {
         let Some((_, after_plan)) = self.votes_pending.take() else {
             return;
         };
+        // Note OR1: the answer must be about the store this evidence came from, which may not move the stamp.
+        self.cs_pbr.forget_unread();
         let inputs = self.votes_inputs.take();
         self.votes_read = result.is_ok().then_some(inputs).flatten();
         let changed = match result {
@@ -3573,6 +3587,7 @@ impl AppModel {
         }
         self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
         self.cs_pbr.new_frame();
+        self.reread_once_the_scan_is_whole();
         for d in self.picker.take() {
             changed = true;
             self.picked(d);

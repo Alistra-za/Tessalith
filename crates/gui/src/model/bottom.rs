@@ -286,10 +286,8 @@ pub mod kind {
     pub const CFG_PRESET_SKIPPED: &str = "CFG-PRESET-SKIPPED";
     /// A skipped setting's row (Note PV); the same string as the engine's `Code::CfgSkipped`.
     pub const CFG_SKIPPED: &str = "CFG-SKIPPED";
-    /// Note OR1: the latest scan did not read the plugins.
-    pub const PLUGINS_UNREAD: &str = "PLUGINS-UNREAD";
     /// Every kind above.
-    pub const ALL: [&str; 12] = [
+    pub const ALL: [&str; 11] = [
         NIF_WARNING,
         PGP_PITFALL,
         SET_MISSING_ENTRY,
@@ -301,7 +299,6 @@ pub mod kind {
         CFG_SKIPPED,
         SLOT_LINK_GONE,
         SLOT_PATH_MISSING,
-        PLUGINS_UNREAD,
     ];
 }
 
@@ -753,6 +750,9 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         m.scan_stamp,
         // Note RG6: a scan that runs proves nothing.
         m.scan_store_unsettled,
+        // Note OR1: its row.
+        m.scan_running,
+        m.records_unknown(),
         m.slot_look.rev,
     )
 }
@@ -1638,10 +1638,10 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             kind::SKIN_SKIP,
         ));
     }
-    // Note OR1: `records_unknown` without the unsettled half, whose own lines speak (Note CW2).
-    if !views.is_empty() && !m.scan_store_unsettled && m.records_unknown() {
-        let p = row(Level::Warning, At::Project, PLUGINS_UNREAD_ROW.into(), None);
-        out.push(kinded(p, kind::PLUGINS_UNREAD));
+    // Note OR1: also after a scan that did not finish, since picks come from the evidence it left.
+    if !views.is_empty() && !m.scan_running && m.records_unknown() {
+        let text = SCAN_INCOMPLETE_ROW.into();
+        out.push(row(Level::Warning, At::Project, text, None));
     }
     if let Some(w) = &m.layout_warning {
         out.push(row(
@@ -2055,7 +2055,8 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     // project holds it. A row that is not markable keeps none, so a stale mark never takes it out of Ready.
     let doc = m.sets_doc.as_ref();
     for p in &mut out {
-        if !markable(p.level, p.code) {
+        // Note OR1: one mark would cover every later scan.
+        if !markable(p.level, p.code) || p.text == SCAN_INCOMPLETE_ROW {
             p.mark = None;
             continue;
         }
@@ -2209,9 +2210,9 @@ pub const TAG_AS_GRASS_HOVER: &str = "A 1:2 image whose bottom half is a normal 
 /// [`TAG_AS_GRASS_HOVER`] when the scan did not read the plugins: no grass record was looked at.
 pub const TAG_AS_GRASS_HOVER_UNREAD: &str = "A 1:2 image whose bottom half is a normal map, as complex grass is. It \
      is converted as a diffuse until it is tagged. Tag as grass writes subtype = \"complex_grass\" for it in sdc.toml.";
-/// The row while the latest scan did not read the plugins (Note OR1).
-pub const PLUGINS_UNREAD_ROW: &str = "The latest scan did not read the plugins or was stopped before it finished: \
-     automatic PBR grass picks and maps from texture sets can be wrong. Scan your mods again before you export";
+/// The row while the latest scan has no complete results (Note OR1).
+pub const SCAN_INCOMPLETE_ROW: &str = "The latest mod scan has no complete results: automatic grass, shader and alpha \
+     picks and maps from texture sets can be wrong. Let the scan finish, or scan your mods again, before you export";
 /// The hover of a `Straight alpha` row (Note FC10, BQ15).
 pub const STRAIGHT_ALPHA_HOVER: &str = "OpenEXR stores colour multiplied by alpha, so Tessalith divides it back on \
      load. If this file's colour is not premultiplied (straight alpha), Straight alpha reads it as stored \

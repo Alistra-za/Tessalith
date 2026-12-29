@@ -433,3 +433,81 @@ fn tag_as_grass_follows_another_windows_cancelled_plugin_pass() {
     m.poll();
     assert_eq!(grass_hover(&m), TAG_AS_GRASS_HOVER_UNREAD);
 }
+
+/// NB-11: a second window opened while the scan is incomplete reads its evidence again, once, when another window's
+/// scan is whole, so the warning does not go away before the picks are right.
+#[test]
+fn a_second_window_reads_the_evidence_again_after_another_windows_full_scan() {
+    use engine::shader::Shader;
+    use sdc_gui::model::bottom::problems;
+    let d = tempfile::tempdir().unwrap();
+    let plants = d.path().join("textures/plants");
+    std::fs::create_dir_all(&plants).unwrap();
+    for (name, px) in [
+        ("g.png", [64u8, 128, 38]),
+        ("g_n.png", [128, 128, 255]),
+        ("g_rmaos.png", [128, 0, 255]),
+        ("h.png", [90, 90, 90]),
+    ] {
+        image::ImageBuffer::from_fn(16, 16, |_, _| image::Rgb(px))
+            .save(plants.join(name))
+            .unwrap();
+    }
+    let dbdir = tempfile::tempdir().unwrap();
+    let db = gras_db(dbdir.path(), r"textures\plants\g.dds");
+    // What another window's scan commits, checkpointed so that the file's stamp moves.
+    let commit = |sql: &str| {
+        let s = modscan::store::Store::open(&db).unwrap();
+        s.conn().execute(sql, []).unwrap();
+        s.conn()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+    };
+    commit("UPDATE shape SET slsf2 = 8388608");
+    // A scan stopped before it enabled its origins again.
+    commit("UPDATE origin SET enabled = 0");
+
+    let mut m = support::opened(d.path());
+    m.accept = engine::policy::AcceptSuggestions::High;
+    m.scan_db = Some(db.clone());
+    m.poll();
+    m.replan();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let set = |m: &sdc_gui::model::AppModel, id: &str| {
+        sdc_gui::model::sets::set_views(m)
+            .into_iter()
+            .find(|v| v.id == id)
+            .expect("the set")
+    };
+    let pick = |m: &sdc_gui::model::AppModel, id: &str| set(m, id).shader.map(|p| p.shader);
+    m.set_shader(&set(&m, "plants/h").id, Some(Shader::Pbr));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let warned = |m: &sdc_gui::model::AppModel| {
+        problems(m).iter().any(|p| {
+            p.text
+                .starts_with("The latest mod scan has no complete results")
+        })
+    };
+    assert!(warned(&m), "premise");
+    assert_eq!(pick(&m, "plants/g"), Some(Shader::Pbr), "premise");
+    let undo = m.history.undo.len();
+
+    commit("UPDATE origin SET enabled = 1");
+    m.poll();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.poll();
+    assert!(!warned(&m));
+    assert_eq!(pick(&m, "plants/g"), Some(Shader::PbrGrass));
+    assert_eq!(
+        pick(&m, "plants/h"),
+        Some(Shader::Pbr),
+        "the hand pick stays"
+    );
+    assert_eq!(m.history.undo.len(), undo, "no undo step lost or added");
+
+    // Not at every stamp move: what a running scan commits next is not read.
+    commit("DELETE FROM rec_winner");
+    m.poll();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(!m.gras_all_diffuses.is_empty(), "read once");
+}

@@ -2449,13 +2449,13 @@ fn a_scan_cancelled_while_it_reads_the_plugins_claims_no_missing_record() {
     assert!(says_no_texture_set(rock_on(d.path(), &db), "folder"));
 }
 
-/// The Problems rows that say the latest scan did not read the plugins.
+/// The Problems rows that say the latest mod scan has no complete results.
 fn unread_rows(m: &AppModel) -> Vec<sdc_gui::model::bottom::Problem> {
     problems(m)
         .iter()
         .filter(|p| {
             p.text
-                .starts_with("The latest scan did not read the plugins")
+                .starts_with("The latest mod scan has no complete results")
         })
         .cloned()
         .collect()
@@ -2480,7 +2480,7 @@ fn window_on(dir: &Path, db: &Path) -> AppModel {
     m
 }
 
-/// NB-11: one project Warning while the latest scan did not read the plugins.
+/// NB-11: one project Warning while the latest mod scan has no complete results.
 #[test]
 fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
     use sdc_gui::model::bottom::{flagged, At, Level};
@@ -2515,7 +2515,12 @@ fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
             (Level::Warning, &At::Project),
             "{case}"
         );
-        assert!(rows[0].mark.is_some(), "{case}: marked as other warnings");
+        // One mark would silence every later such scan.
+        assert!(rows[0].mark.is_none(), "{case}: not markable");
+        assert!(
+            sdc_gui::model::bottom::bulk_markable(&rows).is_empty(),
+            "{case}"
+        );
     }
     assert_eq!(flagged(&second).ready_rows, ready_before + 1);
     assert!(
@@ -2546,10 +2551,13 @@ fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
         "stopped early after a good scan"
     );
 
-    // A later scan this window left unsettled has its own lines (Note CW2).
-    second.scan_started();
-    second.scan_finished(false, false);
-    assert!(unread_rows(&second).is_empty(), "unsettled");
+    // This window's next scan is stopped: its picks come from the same evidence, so the row stays.
+    for case in ["stopped", "stopped again, already unsettled"] {
+        second.scan_started();
+        assert!(unread_rows(&second).is_empty(), "{case}: while it runs");
+        second.scan_finished(false, false);
+        assert_eq!(unread_rows(&second).len(), 1, "{case}");
+    }
 
     run_scan(inst.path(), &off, &|_| {});
     first.poll();
@@ -2564,6 +2572,37 @@ fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
     .unwrap();
     first.poll();
     assert!(unread_rows(&first).is_empty(), "a Folder scan");
+}
+
+/// A scan stopped early makes no checkpoint, so the stamp of another window stays: a read of the evidence asks again.
+#[test]
+fn a_read_of_the_evidence_asks_again_whether_the_scan_is_complete() {
+    let inst = esm_instance();
+    let off = std::sync::atomic::AtomicBool::new(false);
+    run_scan(inst.path(), &off, &|_| {});
+    let db = inst.path().join("scan.db");
+    // Another reader, so that closing the scan's connection checkpoints nothing.
+    let _reader = modscan::store::Store::open_read_only(&db).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window_on(d.path(), &db);
+    assert!(unread_rows(&m).is_empty(), "premise: full scan");
+    let early = modscan::scan::run(
+        &modscan::scan::Source::Mo2(modscan::mo2::Instance::load(inst.path(), None).unwrap()),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &std::sync::atomic::AtomicBool::new(true),
+        &|_| {},
+        &|| vec![],
+    );
+    assert!(early.is_err(), "premise: cancelled before the plugins");
+    m.poll();
+    assert!(
+        unread_rows(&m).is_empty(),
+        "premise: the stamp did not move"
+    );
+    m.refresh_mesh_votes(false);
+    idle(&mut m);
+    m.poll();
+    assert_eq!(unread_rows(&m).len(), 1);
 }
 
 #[test]
