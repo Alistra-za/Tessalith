@@ -3261,11 +3261,7 @@ pub fn borrowed_normals(m: &AppModel) -> (BTreeMap<String, String>, BTreeMap<Str
     (owners, inputs)
 }
 
-/// The entries whose settings count: the first of each id, which the cards show and the edits write (`entry_of`).
-pub(super) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
-    let mut seen = HashSet::new();
-    entries.iter().filter(move |e| seen.insert(fold_id(&e.id)))
-}
+pub(super) use crate::sets_doc::first_entries;
 
 /// Entry id → the saved shader choice (M6, `BatchRequest::set_shaders`).
 pub fn set_shaders(m: &AppModel) -> BTreeMap<String, Shader> {
@@ -4212,7 +4208,7 @@ impl AppModel {
                         && !self.own_slot_numbers(v).contains(&to)
                 })
         };
-        let sets: Vec<String> = (entries.iter())
+        let sets: Vec<String> = first_entries(&entries)
             .filter(|e| !same_id(&e.id, &lender) && !e.borrow.contains_key(&to))
             .filter(|e| e.borrow.get(&from).is_some_and(|x| same_id(x, &lender)))
             .filter(|e| takes(&e.id))

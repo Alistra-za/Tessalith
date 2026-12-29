@@ -7195,12 +7195,24 @@ fn lost_lines(m: &sdc_gui::model::AppModel) -> Vec<String> {
 
 const LEAF_LOST: &str = "landscape/leaf shared rock01_normal.png; that slot is empty now.";
 
+fn replay_follow(m: &mut sdc_gui::model::AppModel, before: &str, project: &str) {
+    let after = m.sets_doc.as_ref().unwrap().text();
+    let picked = m.project.as_ref().unwrap().text();
+    undo_restores(m, before);
+    assert_eq!(m.project.as_ref().unwrap().text(), project);
+    m.redo();
+    idle(m);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), after);
+    assert_eq!(m.project.as_ref().unwrap().text(), picked);
+}
+
 /// Note TE3: a type change that gives a lent file another slot number takes its sharing sets along, in one step.
 #[test]
 fn a_type_change_takes_the_share_to_the_new_slot() {
     let d = tempfile::tempdir().unwrap();
     let mut m = leaf_and_odd_share(d.path());
     let normal = key_of(&m, "rock01_normal.png");
+    let project = m.project.as_ref().unwrap().text();
     let before = one_step(&mut m, None, |m| {
         m.set_field(&normal, "subtype", serde_json::json!("height"));
     });
@@ -7219,7 +7231,7 @@ fn a_type_change_takes_the_share_to_the_new_slot() {
         })
     );
     assert_eq!(lost_lines(&m), Vec::<String>::new());
-    undo_restores(&mut m, &before);
+    replay_follow(&mut m, &before, &project);
 }
 
 /// Note TE4: where the share can't follow (the borrower's slot is locked), or the file fills no slot any more, the line
@@ -7261,7 +7273,8 @@ fn moving_the_last_raw_map_of_a_lent_pack_takes_the_share_along() {
         ("rock01_ao.png", "landscape/leaf"),
     ] {
         let raw = key_of(&m, name);
-        one_step(&mut m, None, |m| {
+        let project = m.project.as_ref().unwrap().text();
+        let before = one_step(&mut m, None, |m| {
             assert_eq!(
                 m.drop_choice(&raw, "landscape/leaf", DropChoice::Move),
                 DropOutcome::Joined
@@ -7272,6 +7285,7 @@ fn moving_the_last_raw_map_of_a_lent_pack_takes_the_share_along() {
             Some(lender),
             "{name}"
         );
+        replay_follow(&mut m, &before, &project);
     }
     assert!(matches!(
         view(&set_views(&m), "landscape/odd").slots.get(&SlotKind::Rmaos),
@@ -7299,4 +7313,77 @@ fn a_lent_file_gone_from_disk_names_the_sets_that_shared_it() {
         idle(&mut m);
         assert_eq!(lost_lines(&m), [LEAF_LOST], "said once, renamed {renamed}");
     }
+}
+
+#[test]
+fn duplicate_lenders_type() {
+    check_duplicate("type");
+}
+
+#[test]
+fn duplicate_lenders_move() {
+    check_duplicate("move");
+}
+
+#[test]
+fn duplicate_lenders_new() {
+    check_duplicate("new");
+}
+
+fn check_duplicate(action: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    idle(&mut m);
+    m.save().unwrap();
+    let path = d.path().join("textures/sdc-project.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(
+        r#"
+[[sets]]
+id = "landscape/leaf"
+borrow.slot2 = "landscape/wall"
+borrow.slot4 = "landscape/cliff"
+borrow.slot6 = "landscape/bush"
+[[sets]]
+id = "landscape/LEAF"
+borrow.slot02 = "landscape/rock01"
+borrow.slot06 = "landscape/rock01"
+"#,
+    );
+    std::fs::write(path, text).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let lines = |m: &sdc_gui::model::AppModel| {
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .entries()
+            .iter()
+            .filter(|e| e.id.eq_ignore_ascii_case("landscape/leaf"))
+            .map(|e| e.borrow.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = lines(&m);
+    assert_eq!(before.len(), 2);
+    if action == "type" {
+        m.set_field(&key_of(&m, "rock01_normal.png"), "subtype", json!("height"));
+    } else {
+        for name in ["rock01_roughness.png", "rock01_ao.png"] {
+            let raw = key_of(&m, name);
+            if action == "new" {
+                m.drop_new_set(&raw).unwrap();
+            } else {
+                assert_eq!(
+                    m.drop_choice(&raw, "landscape/odd", DropChoice::Move),
+                    DropOutcome::Joined
+                );
+            }
+            idle(&mut m);
+        }
+    }
+    idle(&mut m);
+    m.save().unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(lines(&m), before, "{action}");
 }
