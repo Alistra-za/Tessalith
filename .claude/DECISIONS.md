@@ -5097,7 +5097,7 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TS2** A thread that cannot start reports the failure of its own job. A locked slot lookup keeps the other lookups in flight.
 - **TS3** A scan refused before its worker starts leaves the database untouched. A previously unsettled database still waits for a successful scan.
 - **TS4** The record check counts a due JSON file or copy even if only the run can tell its bytes, when the destination is new, ours or approved. An undecided source or a file that might be kept gives no promise of a record.
-- **TS5** Copy settings skips BC7 and BC1/BC3 weighting after a failed plan or while the source or destination awaits its plan. Both the value and the destination’s locks depend on the plan.
+- **TS5** Copy settings skips BC7 and BC1/BC3 weighting after a failed plan or while the source awaits its plan: the copied value is the landed one. BC1/BC3 weighting also waits for the destination's plan, whose format decides its lock. BC7 weighting waits there only for a type change this copy does not decide.
 - **TS6** A project folder requested by drop, Recent, picker or after stopping an export waits for typing to finish in every window before checking for unsaved edits. A dialog, modal or close request takes priority. Cancel the interrupted open and name its folder in Messages so answering a question cannot unexpectedly switch projects.
 - **TS7** Hover and release judge a move by view index and cached group size. A group’s first member still moves the block.
 - **TS8** The preset editor applies NC9 to branch previews, including the inherited profile. When a later non-HDR format wins without a tag, both the tag and its deciding rule revert to those below the HDR pair.

@@ -2283,14 +2283,14 @@ impl AppModel {
         }
         // Note PP: so can a copied format take a packed normal's legacy header away.
         self.rejudge(&mut writes, to, |f| f == "header");
-        // Both weighting rows read the landed profile. Until the plan catches up, neither its value nor
-        // the destination's locks can be trusted (Notes NF4, TS5).
+        // Both weighting rows read the source's landed profile. BC1 and BC3 also need the destination's landed format;
+        // for BC7 the loop above has asked for a type that waits (Notes NF4, TS5).
         let source_behind = self.plan_behind(&dirty, from);
-        for (_, _, plan) in writes.iter_mut().filter(|w| is_weighting(&w.0)) {
+        for (f, _, plan) in writes.iter_mut().filter(|w| is_weighting(&w.0)) {
             for (k, change) in plan {
                 if self.plan_failed {
                     *change = Change::Skip(PLAN_AGAIN.into());
-                } else if source_behind || self.plan_behind(&dirty, k) {
+                } else if source_behind || (f == BC1_WEIGHTING && self.plan_behind(&dirty, k)) {
                     *change = Change::Skip(PLAN_RUNNING.into());
                 }
             }

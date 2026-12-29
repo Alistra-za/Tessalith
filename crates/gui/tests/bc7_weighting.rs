@@ -849,7 +849,7 @@ fn a_failed_source_retype_cannot_copy_the_old_bc7_row() {
 }
 
 #[test]
-fn a_pending_weighting_edit_blocks_copy_on_either_end() {
+fn only_a_pending_source_blocks_the_copy_of_bc7_weighting() {
     const LEAF: &str = "landscape/leaf.png";
     for key in [ROCK, LEAF] {
         let d = tempfile::tempdir().unwrap();
@@ -860,13 +860,17 @@ fn a_pending_weighting_edit_blocks_copy_on_either_end() {
         m.set_field(key, WEIGHTING, json!("alpha4"));
         let before = own(&m, LEAF);
         m.apply_copy_settings(ROCK, &[LEAF.into()], &[WEIGHTING.into()]);
-        assert_eq!(own(&m, LEAF), before, "{key}");
-        assert!(m
-            .bulk
-            .report
-            .as_deref()
-            .unwrap()
-            .contains("plan is still running"));
+        let waits = (m.bulk.report.as_deref()).is_some_and(|r| r.contains("plan is still running"));
+        assert_eq!(waits, key == ROCK, "{key}");
+        if key == ROCK {
+            assert_eq!(own(&m, LEAF), before);
+        } else {
+            assert_eq!(
+                own(&m, LEAF).1,
+                Some(json!("alpha16")),
+                "the pending pick is replaced"
+            );
+        }
     }
 }
 
