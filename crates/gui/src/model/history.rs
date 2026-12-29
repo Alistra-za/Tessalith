@@ -282,7 +282,7 @@ impl History {
                 if judged.1 != st
                     && doc
                         .as_ref()
-                        .and_then(|p| p.file_value(&w.key, "subtype"))
+                        .and_then(|p| p.effective_value(&w.key, "subtype"))
                         .as_ref()
                         == Some(&w.value)
                 {
@@ -677,20 +677,42 @@ mod tests {
         use engine::config::{ColorTag, Format, Subtype};
         let mut history = History::default();
         let pair = (Format::Bc4, ColorTag::Unorm);
-        for (key, st) in [("a.png", Subtype::Normal), ("b.png", Subtype::Diffuse)] {
-            let before = format!("[files.'{key}']\nsubtype = '{}'\n", st.id());
-            let mut step = stem_step(before, String::new());
+        // `c.png` has two tables and no type yet: the write goes to the one under its stem.
+        for (key, before, st) in [
+            (
+                "a.png",
+                "[files.'a.png']\nsubtype = 'normal'\n",
+                Subtype::Normal,
+            ),
+            (
+                "b.png",
+                "[files.'b.png']\nsubtype = 'diffuse'\n",
+                Subtype::Diffuse,
+            ),
+            (
+                "c.png",
+                "[files.c]\nresize = 'half'\n[files.'c.png']\nformat = 'bc4'\n",
+                Subtype::Normal,
+            ),
+        ] {
+            let mut step = stem_step(before.into(), String::new());
             let judged = (key.to_owned(), st, pair);
             step.auto_fixed.push(judged.clone());
             history.follow_held.insert(judged);
             history.redo.push(step);
         }
-        let writes = ["a.png", "b.png"].map(|key| AutoWrite {
+        let normal = Some(json!("normal"));
+        let writes = [
+            ("a.png", "a.png", normal.clone()),
+            ("b.png", "b.png", normal),
+            ("c.png", "c", None),
+        ]
+        .map(|(key, table, only_if)| AutoWrite {
             key: key.into(),
-            table: key.into(),
+            table: table.into(),
             field: "subtype",
             value: json!("msn"),
-            only_if: Some(json!("normal")),
+            only_if,
         });
         history.apply_auto(&writes, &[]);
         assert_eq!(
@@ -698,6 +720,7 @@ mod tests {
             [
                 ("a.png".into(), Subtype::Msn, pair),
                 ("b.png".into(), Subtype::Diffuse, pair),
+                ("c.png".into(), Subtype::Msn, pair),
             ]
             .into()
         );
