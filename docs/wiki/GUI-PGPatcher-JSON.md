@@ -22,7 +22,7 @@ This page is for mod authors making a PBR mod that PGPatcher patches: how to set
 | CS PBR records | Community Shaders' records ([PBR Landscape](PBR-Landscape.md#cs-pbr-records)). |
 | Advanced TruePBR settings | Mesh path contains, [Rename](#rename), UV, vertex colours and depth, texture locks. Path contains shows only on a set that already has one: PGPatcher deprecates it, and `match1` to `match8` name a set's textures exactly. <!-- D:IZ2 --> |
 
-A feature's state shows once. Coat, Subsurface, Emissive, Glint and Fuzz have no on or off word of their own in their header: the **Features** tick says it. Subsurface also shows its type, like "Standard", in its header while the group is closed. A feature that is on but blocked gives the reason in amber, like "on, blocked by hair". <!-- D:JR6 --> Hover a plain-named key ("SSS width") to see its JSON key.
+A feature's state shows once: the **Features** tick says it, and the header of its group has no on or off word. Subsurface also shows its type, like "Standard", in its header while the group is closed. A feature that is on but blocked gives the reason in amber, like "on, blocked by hair". <!-- D:JR6 --> Hover a plain-named key ("SSS width") to see its JSON key.
 
 ## Your textures turn features on
 
@@ -44,7 +44,7 @@ On a set that writes a JSON entry, a link to a local map counts as the kind of i
 
 These are greyed out, with the reason on hover. A switch that's already on stays clickable so you can turn it off.
 
-- Hair excludes multilayer, glint, fuzz, emissive, parallax and subsurface.
+- Hair excludes every other feature.
 - Multilayer excludes subsurface.
 - Multilayer, glint and fuzz exclude each other. (Coat normal needs Multilayer, so it can't go with fuzz either.)
 
