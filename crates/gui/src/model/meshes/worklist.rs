@@ -178,6 +178,7 @@ pub(super) fn problems(e: &NifEdit) -> Vec<NifProblem> {
     // shortcut: two warnings of one text within one shape (two controllers' frequencies, two slots) read the same and share a row id, and a click focuses the first field that matches; name the controller or slot if users can't tell them apart.
     let mut seen: Vec<(String, NifTab, Option<Field>, Option<Target>)> = vec![];
     // Each edit is a row of its own: two that read the same are numbered, not merged.
+    let mut told = HashMap::new();
     for (i, (d, o)) in e.doc.ops.iter().zip(&e.outcomes).enumerate() {
         if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
             let at = d.op.anchor();
@@ -185,11 +186,12 @@ pub(super) fn problems(e: &NifEdit) -> Vec<NifProblem> {
             let shape = target.as_ref().and_then(|t| op_shape(e, at, t));
             let (tab, field) = op_tab(&d.op);
             let bare = format!("{}: {why}", e.op_label_at(i));
-            let (mut text, mut n) = (bare.clone(), 1);
-            while out.iter().any(|r| r.text == text && r.shape == shape) {
-                n += 1;
-                text = format!("{bare} ({n})");
-            }
+            let n = told.entry((bare.clone(), shape.clone())).or_insert(0);
+            *n += 1;
+            let text = match *n {
+                1 => bare,
+                n => format!("{bare} ({n})"),
+            };
             out.push(NifProblem {
                 level: NifLevel::Blocks,
                 path: e.data_path.clone(),
