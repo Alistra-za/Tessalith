@@ -93,7 +93,9 @@ pub(crate) fn assemble_for_plan(job: &DeriveJob) -> Result<(Assembled, f64, bool
         if albedo && info.is_float {
             for px in &mut img.px {
                 for c in &mut px[..3] {
-                    *c = crate::ops::linear_to_srgb(*c);
+                    if c.is_finite() {
+                        *c = crate::ops::linear_to_srgb(c.clamp(0.0, 1.0));
+                    }
                 }
             }
         }

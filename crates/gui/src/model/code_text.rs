@@ -352,6 +352,7 @@ fn names_its_map(code: Code) -> bool {
         code,
         Code::EncBc1WeightsIgnored
             | Code::FmtBc6hSource
+            | Code::InNestedTextures
             | Code::PackDefaulted
             | Code::PackConflict
             | Code::PackUnusedInput

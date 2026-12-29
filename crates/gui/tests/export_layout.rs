@@ -105,5 +105,10 @@ fn mixed_nested_textures_is_one_project_warning() {
     let row = layout.next().unwrap();
     assert_eq!((row.level, &row.at), (Level::Warning, &At::Project));
     assert!(row.text.replace('\\', "/").contains("Mod/textures"));
+    assert!(
+        row.shown().replace('\\', "/").contains("Mod/textures"),
+        "{}",
+        row.shown()
+    );
     assert!(layout.next().is_none());
 }

@@ -129,6 +129,10 @@ pub fn diffuse(
     };
     let base = p.brightness as f32 * lerp(1.0, ao, s);
     rgb.map(|v| {
+        // Analysis reports these as IN-NONFINITE before Preprocess replaces them (S9).
+        if !v.is_finite() {
+            return v;
+        }
         // Clamped before the soft light, whose domain is [0, 1] (k may exceed 1; CN10).
         let mut c = (v * base).clamp(0.0, 1.0);
         if let Some(b) = curves {

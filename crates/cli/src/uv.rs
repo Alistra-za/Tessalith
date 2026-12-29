@@ -362,6 +362,14 @@ fn draw_spans(mask: &mut [bool], w: usize, h: usize, p: [[f64; 2]; 3], transpose
     let [a, b, c] = t;
     let start = a[1].floor() as i64;
     let end = c[1].ceil() as i64;
+    // shortcut: past 1,048,576 strips even the shorter axis spans at least 64 tiles at 16K,
+    // so the wrapped box fills the mask. Only extreme repeats risk hiding padding gaps.
+    // Revisit if a real mesh gets a solid mask from a thin diagonal at this scale.
+    const MAX_STRIPS: i64 = 1_048_576;
+    if end - start > MAX_STRIPS {
+        mask.fill(true);
+        return;
+    }
     let period = rows as i64;
     let mid = (b[1].floor() as i64).min(end - period).max(start);
     let mut changes = Vec::new();
@@ -1067,6 +1075,25 @@ mod tests {
         let m = mask_of(512, 512, &uvs, &[[0, 1, 2], [0, 2, 3]]);
         assert_eq!(m.iter().filter(|&&t| t).count(), 52 * 512);
         assert!(m[60 * 512 + 100] && !m[200 * 512 + 100]);
+    }
+
+    #[test]
+    fn extreme_diagonal_finishes_with_a_conservative_wrapped_box() {
+        let uv = [
+            [-65504.0, -65504.0],
+            [65504.0, 65504.0],
+            [0.0, 1.0 / 1024.0],
+        ];
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mask = mask_of(4096, 4096, &uv, &[[0, 1, 2]]);
+            tx.send(mask).unwrap();
+        });
+        let mask = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("unbounded strip scan");
+        // Both wrapped extents span the full sheet, including every exact diagonal texel.
+        assert!(mask.iter().all(|&covered| covered));
     }
 
     #[test]

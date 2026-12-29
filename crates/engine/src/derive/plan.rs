@@ -522,8 +522,12 @@ pub fn plan_derived(
                 // so its key can use a reserved, non-DDS name without claiming a real output.
                 let mut refused = input;
                 refused.output = if taken.contains_key(&fold(&own)) {
-                    req.output_root
-                        .join(format!("_sdc/refused/{}/{}", set.id, kind.id()))
+                    req.output_root.join(format!(
+                        "{}{}/{}",
+                        crate::events::REFUSED_RECIPE,
+                        set.id,
+                        kind.id()
+                    ))
                 } else {
                     own
                 };

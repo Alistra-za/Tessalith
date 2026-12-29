@@ -159,6 +159,53 @@ fn ev(seq: u64, job: &str, path: &str, kind: EventKind) -> EngineEvent {
     }
 }
 
+#[test]
+fn refused_recipe_keeps_its_key_out_of_the_markdown_report() {
+    use egui_kittest::{kittest::Queryable, Harness};
+    let mut x = ExportModel::default();
+    let key = "_sdc/refused/textures/armor/steel/legacy_n";
+    x.on_event(ev(
+        0,
+        key,
+        "steel_n.png",
+        EventKind::Warning(Warning::new(Code::DerivePathConflict, "conflict")),
+    ));
+    x.on_event(ev(
+        1,
+        key,
+        "steel_n.png",
+        EventKind::FileFailed {
+            stage: engine::events::Stage::Write,
+            error: "conflict".into(),
+        },
+    ));
+    assert_eq!(x.rows[0].job_key, key);
+    assert!(x.to_jsonl().contains(key));
+    let report = x.to_markdown();
+    assert!(!report.contains(key), "{report}");
+    assert!(
+        report.contains("| textures/armor/steel (legacy_n) |"),
+        "{report}"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let mut model = opened(d.path());
+    model.export = x;
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1600.0, 600.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| {
+                sdc_gui::ui::drawer::files_tab(ui, m, &mut Default::default());
+            },
+            model,
+        );
+    h.run();
+    h.get_by_label("textures/armor/steel (legacy_n)");
+    h.get_by_label("Show in Explorer: textures/armor/steel (legacy_n)");
+}
+
 /// Audit lead 10: the per-mip Progress events are not kept, so the JSON Lines report has none.
 #[test]
 fn progress_events_are_not_kept_for_the_report() {

@@ -2535,6 +2535,93 @@ fn refused_unfolded_set_has_its_own_failure_key() {
     assert!(failed.is_disjoint(&done), "{failed:?} vs {done:?}");
 }
 
+fn diffuse_mip0(path: &Path) -> Vec<[u8; 4]> {
+    let f = read_dds(&std::fs::read(path).unwrap()).unwrap();
+    let (w, h, r) = f.levels[0].clone();
+    assert_eq!((w, h), (16, 16));
+    let Decoded::Ldr(px) = decode_level(f.format, w, h, &f.data[r]).unwrap() else {
+        panic!("LDR expected")
+    };
+    px
+}
+
+#[test]
+fn float_albedo_clamps_before_enlargement() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let dir = inputs.join("textures/pbr/arm");
+    for stem in ["iron", "steel"] {
+        png(
+            &dir.join(format!("{stem}_rmaos.png")),
+            16,
+            16,
+            [90, 31, 128, 255],
+        );
+    }
+    let color = |x, y| {
+        [
+            if x < 4 { 255u8 } else { 117 },
+            if y < 4 { 0 } else { 187 },
+            83,
+        ]
+    };
+    ImageBuffer::from_fn(8, 8, |x, y| image::Rgb(color(x, y)))
+        .save(dir.join("steel.png"))
+        .unwrap();
+    image::DynamicImage::ImageRgb32F(ImageBuffer::from_fn(8, 8, |x, y| {
+        let [r, g, b] = color(x, y).map(|c| engine::ops::srgb_to_linear(f32::from(c) / 255.0));
+        image::Rgb([if x < 4 { 4.0 } else { r }, if y < 4 { -0.2 } else { g }, b])
+    }))
+    .save(dir.join("iron.exr"))
+    .unwrap();
+    for mode in [DeriveMode::Vanilla, DeriveMode::Cm] {
+        let (s, _) = plan_and_run(mode, &inputs, d.path(), |r, derive| {
+            if let Some(d) = derive {
+                d.params.keep_metal_brightness = true;
+                r.overrides.push(parse_set("format=rgba8").unwrap());
+            }
+        });
+        assert_eq!(s.failed, 0);
+        let out = d.path().join("vanilla/textures/arm");
+        let png = diffuse_mip0(&out.join("steel.dds"));
+        let exr = diffuse_mip0(&out.join("iron.dds"));
+        let delta = [0, 1, 2].map(|i| {
+            png.iter()
+                .zip(&exr)
+                .map(|(a, b)| a[i].abs_diff(b[i]))
+                .max()
+                .unwrap()
+        });
+        assert!(delta.iter().all(|&n| n <= 1), "{mode:?}: {delta:?}");
+    }
+}
+
+#[test]
+fn float_albedo_reports_nan_and_infinities() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let dir = inputs.join("textures/pbr/arm");
+    png(&dir.join("iron_rmaos.png"), 16, 16, [90, 31, 128, 255]);
+    image::DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        image::Rgb(if (x, y) == (2, 5) {
+            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+        } else {
+            [0.2, 0.3, 0.4]
+        })
+    }))
+    .save(dir.join("iron.exr"))
+    .unwrap();
+    let (_, events) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |_, _| {});
+    let samples: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Warning(w) if w.code == Code::InNonfinite => w.data["samples"].as_u64(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(samples, [3]);
+}
+
 #[test]
 fn float_albedo_matches_png_and_only_its_legacy_recipe_is_stale() {
     use engine::manifest::{sha256_file, Manifest, ManifestRecord};
@@ -2578,16 +2665,8 @@ fn float_albedo_matches_png_and_only_its_legacy_recipe_is_stale() {
         let exr_key = "textures/arm/iron.dds";
         let summary = run();
         assert_eq!(summary.failed, 0);
-        let read = |name: &str| {
-            let bytes = std::fs::read(out.join(name)).unwrap();
-            let f = read_dds(&bytes).unwrap();
-            let (w, h, r) = f.levels[0].clone();
-            let Decoded::Ldr(px) = decode_level(f.format, w, h, &f.data[r]).unwrap() else {
-                panic!("LDR expected")
-            };
-            px
-        };
-        let (png_px, exr_px) = (read(png_key), read(exr_key));
+        let png_px = diffuse_mip0(&out.join(png_key));
+        let exr_px = diffuse_mip0(&out.join(exr_key));
         let manifest = Manifest::at(&out);
         let records = manifest.read().unwrap();
         let identity = records[png_key].sources[0].derive.as_ref().unwrap();

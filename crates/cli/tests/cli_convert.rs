@@ -3217,6 +3217,46 @@ fn a_hair_flow_set_on_the_command_line_packs_one_normal() {
 }
 
 #[test]
+fn mixed_file_and_folder_prefixes_use_the_actual_export_root() {
+    let fx = Fx::new();
+    fx.rgb("first.png");
+    let folder = fx.p("in/textures/a");
+    let file = fx.p("other/textures/weapons/blade.png");
+    let same = fx.p("same/textures/a/shield.png");
+    for p in [&file, &same] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::copy(folder.join("first.png"), p).unwrap();
+    }
+    let convert = |a: &std::path::Path, b: &std::path::Path, out: &str| {
+        fx.sdc()
+            .arg("convert")
+            .args(DIFFUSE)
+            .args([a, b])
+            .arg("-o")
+            .arg(fx.p(out))
+            .output()
+            .unwrap()
+    };
+    let bad = [
+        convert(&file, &folder, "file-first"),
+        convert(&folder, &file, "folder-first"),
+    ];
+    assert_eq!(bad.each_ref().map(|o| o.status.code()), [Some(2); 2]);
+    for o in bad {
+        let msg = String::from_utf8_lossy(&o.stderr);
+        for input in [&file, &folder] {
+            assert!(msg.contains(&*input.display().to_string()), "{msg}");
+        }
+        assert!(msg.contains("one by one"), "{msg}");
+    }
+    assert!(!fx.p("file-first").exists() && !fx.p("folder-first").exists());
+    assert!(convert(&folder, &same, "matched").status.success());
+    assert!(fx.p("matched/textures/a/shield.dds").is_file());
+    assert!(convert(&file, &same, "flat").status.success());
+    assert!(fx.p("flat/blade.dds").is_file() && fx.p("flat/shield.dds").is_file());
+}
+
+#[test]
 fn folder_prefixes_must_agree_before_convert_writes() {
     let fx = Fx::new();
     fx.rgb("first.png");

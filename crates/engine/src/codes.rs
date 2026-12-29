@@ -121,7 +121,7 @@ impl Code {
             InPackingInput => "A packing input is missing or unusable — check the files of this set",
             InDecode => "This image could not be read — replace the file",
             InNonfinite => "This image had broken pixel values that were replaced — re-export the source",
-            InNestedTextures => "A nested textures folder leaves some files without the textures prefix",
+            InNestedTextures => "A nested textures folder leaves some files without their export prefix",
             InUnreadable => "A file in the folder could not be read and was skipped — check it",
             InAliasInvalid => "A name alias was refused — fix it in the preset",
             OutUnknownExisting => "An existing output file isn't ours — move or remove it",

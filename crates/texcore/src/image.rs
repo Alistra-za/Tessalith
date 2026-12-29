@@ -24,12 +24,17 @@ pub const CHANNEL_PAIRS: [(usize, usize); 6] = [(0, 1), (0, 2), (1, 2), (0, 3), 
 /// samples are available only before un-premultiplication, so both reads use this rule.
 #[inline]
 pub fn differing_pairs(mut differing_pairs: u8, code: &[[u8; 4]]) -> u8 {
-    for (i, (a, b)) in CHANNEL_PAIRS.into_iter().enumerate() {
-        if differing_pairs & (1 << i) == 0
-            && code.iter().any(|c| c[a].abs_diff(c[b]) > FLAT_CODES as u8)
-        {
-            differing_pairs |= 1 << i;
+    if differing_pairs == 0b11_1111 {
+        return differing_pairs;
+    }
+    let mut largest = [0u8; 6];
+    for c in code {
+        for (i, (a, b)) in CHANNEL_PAIRS.into_iter().enumerate() {
+            largest[i] = largest[i].max(c[a].abs_diff(c[b]));
         }
+    }
+    for (i, d) in largest.into_iter().enumerate() {
+        differing_pairs |= u8::from(d > FLAT_CODES as u8) << i;
     }
     differing_pairs
 }
@@ -134,6 +139,24 @@ pub fn pot_dims((w, h): (u32, u32)) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_maxima_keep_earlier_bits_and_include_the_block_tail() {
+        let mut bits = 0;
+        for (i, (a, b)) in [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut block = [[100; 4]; 253];
+            block[0] = [96, 100, 97, 99];
+            let at = [1, 252, 15, 16, 240, 72][i];
+            block[at][a] = 103;
+            block[at][b] = 98;
+            bits = differing_pairs(bits, &block);
+            assert_eq!(bits, (1 << (i + 1)) - 1);
+        }
+        assert_eq!(differing_pairs(bits, &[]), 0b11_1111);
+    }
 
     /// Pin: operand order decides the float bits (the 16288.79 triple differs when the sum is reordered).
     #[test]

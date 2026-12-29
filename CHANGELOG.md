@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- Fixed: Vanilla and CM diffuse recipes read linear EXR albedos in sRGB. `if-changed` rebuilds Tessalith’s outputs derived from float albedos once.
-- Fixed: `sdc uv` leaves uncovered texels clear around long, slanted triangles that wrap across many tiles.
+- Fixed: Vanilla and CM diffuse recipes clamp linear EXR colours before converting to sRGB and enlarging the albedo. `if-changed` rebuilds Tessalith’s outputs derived from float albedos once.
+- Fixed: `sdc uv` leaves uncovered texels clear around slanted triangles that wrap across many tiles. Extreme repeats still use the wrapped bounding box to keep the command responsive.
 - Fixed: `CHAN-NOT-GRAY` checks the channels selected by the swizzle, including alpha. Each file is analysed again on its first plan after the update.
-- Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`.
-- Fixed: A project with a nested `textures` folder warns once when files outside it export without `textures\`.
-- Fixed: `sdc convert` refuses folders with different game path prefixes before writing any files.
+- Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`. If both paths are taken, the Files tab, Markdown report and `--verbose` show the set and recipe.
+- Fixed: When a nested `textures` folder changes where other files export, the project warns once and names the missing prefix.
+- Fixed: `sdc convert` refuses incompatible game path prefixes before writing any files, including when you mix files and folders.
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
 - Fixed: the result of **Pack…** gives archive sizes as **Create** and `sdc pack` do (1.5 GiB, not 1536.0 MiB).
 - Fixed: the Ctrl+K palette no longer lists a **Messages** row that does nothing while the Messages tab is unavailable.

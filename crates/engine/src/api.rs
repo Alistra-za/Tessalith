@@ -389,22 +389,38 @@ impl BatchRequest {
         if self.inputs.len() < 2 {
             return Ok(());
         }
-        let mut folders = self.inputs.iter().filter(|p| p.is_dir());
-        let Some(first) = folders.next() else {
-            return Ok(());
-        };
         let export = self.export_root.as_ref().unwrap_or(&self.output_root);
-        let prefix = |p: &Path| crate::discover::root_prefix(p, export, &self.own_exports);
-        let expected = prefix(first);
-        for other in folders {
-            if !prefix(other)
+        let expected = self.output_root.strip_prefix(export).map_err(|_| {
+            EngineError::Usage(format!(
+                "{} lies outside {}",
+                self.output_root.display(),
+                export.display()
+            ))
+        })?;
+        let first = &self.inputs[0];
+        for (i, input) in self.inputs.iter().enumerate() {
+            let root = if input.is_dir() {
+                input.as_path()
+            } else if expected.as_os_str().is_empty() {
+                continue;
+            } else {
+                input.parent().unwrap_or(input)
+            };
+            let prefix = crate::discover::root_prefix(root, export, &self.own_exports);
+            if !prefix
                 .as_os_str()
                 .eq_ignore_ascii_case(expected.as_os_str())
             {
+                if i == 0 {
+                    return Err(EngineError::Usage(format!(
+                        "The game path prefix of {} has changed. Start the conversion again.",
+                        first.display()
+                    )));
+                }
                 return Err(EngineError::Usage(format!(
-                    "{} and {} have different game path prefixes. Run these folders one by one.",
+                    "{} and {} have different game path prefixes. Run these inputs one by one.",
                     first.display(),
-                    other.display()
+                    input.display()
                 )));
             }
         }

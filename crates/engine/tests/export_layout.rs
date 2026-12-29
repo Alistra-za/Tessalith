@@ -217,6 +217,37 @@ fn a_textures_folder_that_holds_only_the_export_is_not_source_layout() {
 mod plan_events;
 
 #[test]
+fn nested_textures_warns_only_for_the_missing_part_of_the_prefix() {
+    use engine::{codes::Code, events::EventKind};
+    let d = tempfile::tempdir().unwrap();
+    let tex = d.path().join("Mod/textures");
+    let root = tex.join("armor");
+    png(&root.join("x.png"));
+    std::fs::create_dir_all(root.join("textures")).unwrap();
+    let warnings = |out: &Path| {
+        let (_, events) = plan_events::plan_events(request(&root, out));
+        events
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Warning(w) if w.code == Code::InNestedTextures => {
+                    Some(w.message.replace('\\', "/"))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(warnings(&root).is_empty());
+    for (out, missing) in [
+        (&tex, "armor/"),
+        (&d.path().join("elsewhere"), "textures/armor/"),
+    ] {
+        let got = warnings(out);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].ends_with(&format!("without {missing}.")), "{got:?}");
+    }
+}
+
+#[test]
 fn mixed_nested_textures_warns_once_on_the_project() {
     use engine::events::EventKind;
     for nested in ["Textures", "Mod/Textures"] {
@@ -231,9 +262,11 @@ fn mixed_nested_textures_warns_once_on_the_project() {
             events
                 .into_iter()
                 .filter_map(|e| match e.kind {
-                    EventKind::Warning(w)
-                        if w.message.contains("without") && w.message.contains("textures\\") =>
-                    {
+                    EventKind::Warning(w) if w.code == engine::codes::Code::InNestedTextures => {
+                        assert!(w
+                            .message
+                            .replace('\\', "/")
+                            .ends_with("without textures/armor/."));
                         assert!(e.set.is_none() && e.job.is_none() && e.path.is_none());
                         assert!(
                             w.message

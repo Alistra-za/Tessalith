@@ -581,7 +581,8 @@ fn files(
                     continue;
                 };
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(false, &r.job_key).clicked() {
+                    let label = engine::events::job_label(&r.job_key);
+                    if ui.selectable_label(false, label.as_ref()).clicked() {
                         *picked = Some(r.job_key.clone());
                     }
                     ui.label(r.state.label());
@@ -616,7 +617,7 @@ fn files(
                         }
                     };
                     b.widget_info(|| {
-                        let name = format!("Show in Explorer: {}", r.job_key);
+                        let name = format!("Show in Explorer: {label}");
                         egui::WidgetInfo::labeled(egui::Role::Button, b.enabled(), name)
                     });
                     if b.clicked() {

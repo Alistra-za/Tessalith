@@ -86,10 +86,13 @@ fn is_textures(c: Component) -> bool {
 // shortcut: HS4 compares these folders as written, so one reached through a junction or `..` is not recognised;
 // upgrade to canonical paths if that shows up.
 pub fn root_prefix(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
-    layout(root, export, own).0
+    match layout(root, export, own) {
+        (prefix, None) => prefix,
+        (_, Some(_)) => PathBuf::new(),
+    }
 }
 
-/// Note TI2: a nested folder can suppress the prefix even when it is empty or the walk isn't recursive.
+/// Note TI2: even an empty nested folder can suppress a prefix on a non-recursive walk.
 pub(crate) fn mixed_layout(
     inputs: &[PathBuf],
     export: &Path,
@@ -97,24 +100,32 @@ pub(crate) fn mixed_layout(
     files: &[InputFile],
 ) -> Option<Warning> {
     inputs.iter().filter(|p| p.is_dir()).find_map(|root| {
-        let nested = layout(root, export, own).1?;
+        let (prefix, nested) = layout(root, export, own);
+        let nested = nested?;
         let outside = files.iter().any(|f| {
             f.path.strip_prefix(root).is_ok_and(|rel| rel == f.rel && !rel.components().any(is_textures))
         });
         outside.then(|| Warning::new(
             Code::InNestedTextures,
-            format!("Found a nested textures folder at {}. Files outside nested textures folders are written without textures\\.", nested.display()),
+            format!(
+                "Found a nested textures folder at {}. Files outside nested textures folders are written without {}\\.",
+                nested.display(), prefix.display()
+            ),
         ))
     })
 }
 
-/// The effective prefix and the nested folder that suppressed it, if any.
+/// The prefix relative to the export and the nested folder that suppresses it, if any.
 fn layout(root: &Path, export: &Path, own: &[PathBuf]) -> (PathBuf, Option<PathBuf>) {
     let root = crate::overrides::absolute_or_same(root);
     let comps: Vec<Component> = root.components().collect();
     let Some(i) = comps.iter().rposition(|&c| is_textures(c)) else {
         return (PathBuf::new(), None);
     };
+    let start = depth_below(export, &root).map_or(i, |n| i.max(comps.len().saturating_sub(n)));
+    if start == comps.len() {
+        return (PathBuf::new(), None);
+    }
     let dirs = |p: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(p)
             .into_iter()
@@ -135,15 +146,15 @@ fn layout(root: &Path, export: &Path, own: &[PathBuf]) -> (PathBuf, Option<PathB
         .filter(|out| !is_under(&root, out))
         .collect();
     let ours = |p: &Path| only_ours(p, &outs);
-    for dir in dirs(&root).into_iter().filter(|d| !ours(d)) {
-        if named(&dir) {
-            return (PathBuf::new(), Some(dir));
-        }
-        if let Some(child) = dirs(&dir).into_iter().find(|g| named(g) && !ours(g)) {
-            return (PathBuf::new(), Some(child));
-        }
-    }
-    let start = depth_below(export, &root).map_or(i, |n| i.max(comps.len().saturating_sub(n)));
+    let nested = dirs(&root)
+        .into_iter()
+        .filter(|d| !ours(d))
+        .find_map(|dir| {
+            if named(&dir) {
+                return Some(dir);
+            }
+            dirs(&dir).into_iter().find(|g| named(g) && !ours(g))
+        });
     let mut at: PathBuf = comps[..start].iter().collect();
     let mut prefix = PathBuf::new();
     for c in &comps[start..] {
@@ -157,7 +168,7 @@ fn layout(root: &Path, export: &Path, own: &[PathBuf]) -> (PathBuf, Option<PathB
         at.push(c);
         prefix.push(name);
     }
-    (prefix, None)
+    (prefix, nested)
 }
 
 /// Whether `dir` is one of `outs` or lies in one, or is a folder on the way to them that holds nothing else.
