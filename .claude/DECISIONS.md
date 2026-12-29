@@ -5148,3 +5148,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note VD — Packing, set edits, scan results and reloads (backlog, 2026-12-29)
 
 - **VD1 Packed names (PY7).** A recipe edit can use a table matched by one packed output only if that output belongs to the edited set. The plan still refuses duplicate names.
+- **VD2 Pending recipes (TV2).** Match the live settings against the original packed file name, including its extension, when the plan lands. A dormant entry cannot take precedence over a new active fill.

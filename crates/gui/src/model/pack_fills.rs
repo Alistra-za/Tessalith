@@ -195,7 +195,7 @@ pub struct PendingRecipe {
     pub(super) key: String,
     diffuse: String,
     set: String,
-    own: Vec<String>,
+    match_name: String,
     direct: bool,
 }
 
@@ -261,7 +261,13 @@ impl AppModel {
         let applied = job.map(|_| {
             let mut tables = self.file_tables(item);
             if let Some(before) = before {
-                tables.own.clone_from(&before.own);
+                // New tables can appear during the wait. Only the old output's extension was active.
+                tables.own = other
+                    .own(p)
+                    .iter()
+                    .filter(|k| engine::overrides::path_key_matches(k, &before.match_name))
+                    .cloned()
+                    .collect();
             }
             RowTables::Own(tables)
         });
@@ -761,7 +767,7 @@ impl AppModel {
             key: i.key.clone(),
             diffuse: diffuse.to_owned(),
             set: set.clone(),
-            own: self.file_tables(packed).own,
+            match_name: super::file_tables::match_name(&i.key, i.job.as_ref()).into_owned(),
             direct: i
                 .job
                 .as_ref()

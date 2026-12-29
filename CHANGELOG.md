@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: A packing recipe switch waiting for a fuzz map keeps a fill added during the wait, even if another file extension has an older fill.
 - Fixed: If a packing recipe switch would use another set’s packed texture name, Tessalith refuses the switch and keeps both sets’ fills.
 - Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
 - Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.

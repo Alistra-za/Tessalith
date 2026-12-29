@@ -146,7 +146,7 @@ pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
 
 /// The name the tables of texture `item`, whose job is `job`, match. A packed output's key has no extension and matches by
 /// its virtual file name, so a dot in the key is part of the name.
-fn match_name<'a>(item: &'a str, job: Option<&ResolvedJob>) -> Cow<'a, str> {
+pub(super) fn match_name<'a>(item: &'a str, job: Option<&ResolvedJob>) -> Cow<'a, str> {
     match job.filter(|j| j.pack.is_some()) {
         Some(j) => virtual_key(item, j).into(),
         None => item.into(),

@@ -3167,3 +3167,26 @@ packing.fill.ao = 40
     assert_eq!(text(&m), before);
     assert_eq!(why.as_deref(), Some(NAME_TAKEN));
 }
+
+#[test]
+fn a_late_recipe_prefers_a_new_fill_to_a_dormant_extension() {
+    let d = tempfile::tempdir().unwrap();
+    let more = typed(
+        "diffuse",
+        "[files.\"pbr/zinc_rmaos.tga\"]\npacking.fill.ao = 10\n",
+    );
+    let mut m = zinc_of(d.path(), &["metallic.png", "fuzz.png"], &more);
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.clear_field("pbr/zinc_fuzz.png", "subtype");
+    m.replan();
+    idle(&mut m);
+    assert_ne!(code(&m, RMAOS, 2), Some(10));
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    m.set_pack_fill(RMAOS, RawMap::Ao, Some(99));
+    let filled = text(&m);
+    idle(&mut m);
+    assert_eq!(code(&m, RFAOS, 2), Some(99));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), filled);
+}
