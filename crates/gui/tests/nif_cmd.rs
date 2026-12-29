@@ -191,6 +191,51 @@ fn what_cannot_start_is_a_usage_error() {
     assert_eq!(rows, []);
 }
 
+/// A skinned SE shape counts 0 in its own block; its vertices and triangles are in the skin partition.
+#[test]
+fn info_counts_a_skinned_shape_from_its_partition() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+    let good = std::fs::read(format!("{dir}TestNifFile_Skinned_SE.nif")).unwrap();
+    let counts = |b: &[u8]| {
+        let p = put(d.path(), "a.nif", b);
+        let (_, rows) = run(info, &[&p], false);
+        let [Row::Info(i)] = rows.as_slice() else {
+            panic!("{rows:?}");
+        };
+        let s = i.shapes.iter().find(|s| s.block == 3).unwrap();
+        (s.skinned, s.vertices, s.triangles, i.problems.clone())
+    };
+    let (skinned, vertices, triangles, problems) = counts(&good);
+    assert_eq!(
+        (skinned, vertices, triangles),
+        (true, Some(136), Some(68)),
+        "{problems:?}"
+    );
+    let h = nif::header::Header::parse(&good).unwrap();
+    let part = (0..h.sizes.len())
+        .find(|i| h.kind(*i) == b"NiSkinPartition")
+        .unwrap();
+    // The partition's data size: not a whole number of vertices, then none at all.
+    let at = h.offsets()[part] + 4;
+    let size = u32::from_le_bytes(good[at..at + 4].try_into().unwrap());
+    let mut bad = good.clone();
+    bad[at..at + 4].copy_from_slice(&(size + 1).to_le_bytes());
+    let (_, vertices, triangles, problems) = counts(&bad);
+    assert_eq!((vertices, triangles), (None, None));
+    assert!(
+        problems.iter().any(|p| p.contains("multiple")),
+        "{problems:?}"
+    );
+    let mut doc = nif::write::NifDoc::open(&good).unwrap();
+    let mut body = doc.block(part as u32).to_vec();
+    body.drain(20..20 + size as usize);
+    body[4..8].copy_from_slice(&0u32.to_le_bytes());
+    doc.set_block(part as u32, body);
+    let (_, vertices, triangles, _) = counts(&doc.bytes());
+    assert_eq!((vertices, triangles), (None, None));
+}
+
 #[test]
 fn info_shows_what_set_takes() {
     let d = tempfile::tempdir().unwrap();

@@ -6,6 +6,7 @@ use nif::edit::assign::{object_fields, parse};
 use nif::edit::validate::{ctrl_title, Level, Target, Warning};
 use nif::edit::{apply, Op, Outcome};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES};
+use nif::geom::read_shape;
 use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
 use nif::net::read_net;
@@ -54,6 +55,20 @@ fn shape(
     let head = decode_head(h, b, s.block as usize, s.kind)
         .map_err(|e| problems.push(e.to_string()))
         .ok();
+    // A skinned SE shape counts 0 in its own block: the game draws the skin partition's, as `export` reads them.
+    let (vertices, triangles) = match &head {
+        Some(x) if x.skinned && (x.num_vertices == Some(0) || x.num_triangles == Some(0)) => {
+            read_shape(h, b, s.block as usize)
+                .map_err(|e| problems.push(e.to_string()))
+                .ok()
+                // An empty partition under a skinned shape is damaged: no count rather than a wrong one.
+                .filter(|mesh| !mesh.positions.is_empty())
+                .map(|mesh| (mesh.positions.len() as u32, mesh.triangles.len() as u32))
+                .unzip()
+        }
+        Some(x) => (x.num_vertices, x.num_triangles),
+        None => (None, None),
+    };
     let lit = s.shader.and_then(|x| m.lighting.get(&x));
     let alpha = s.alpha.and_then(|a| m.alphas.get(&a));
     let slsf2 = lit.map_or(0, |l| l.lighting.slsf2);
@@ -67,8 +82,8 @@ fn shape(
         name: s.name.as_deref().map(str::to_string),
         kind: format!("{:?}", s.kind),
         skinned: head.as_ref().is_some_and(|x| x.skinned),
-        vertices: head.as_ref().and_then(|x| x.num_vertices),
-        triangles: head.as_ref().and_then(|x| x.num_triangles),
+        vertices,
+        triangles,
         shader: s.shader.map(|x| lossy(h.kind(x as usize))),
         fields: named(h, b, m, s.block),
         extra: m

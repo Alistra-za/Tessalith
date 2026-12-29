@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc nif info` shows the vertices and triangles of a skinned SE shape instead of 0.
 - Fixed: while a new scan still reads the plugins, another window no longer pairs the new meshes with the records of the scan before; the plugins count as not read until the scan has read them.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
