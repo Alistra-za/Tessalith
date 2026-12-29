@@ -18,7 +18,7 @@ pub enum Level {
 }
 
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     Field { block: u32, field: Field },
     Slot { set: u32, slot: u32 },

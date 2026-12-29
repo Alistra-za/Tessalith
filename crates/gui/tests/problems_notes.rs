@@ -1794,6 +1794,8 @@ fn nif(level: sdc_gui::model::meshes::NifLevel, path: &str) -> sdc_gui::model::m
         text: format!("{path} needs a look"),
         tab: sdc_gui::model::meshes::NifTab::Shader,
         field: None,
+        shape: None,
+        target: None,
     }
 }
 

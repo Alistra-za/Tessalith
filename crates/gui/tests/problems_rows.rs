@@ -272,7 +272,36 @@ fn nif(level: NifLevel, path: &str, text: &str, tab: NifTab) -> NifProblem {
         text: text.into(),
         tab,
         field: None,
+        shape: None,
+        target: None,
     }
+}
+
+/// bug-163: a row tells its shape in front of the text; its mark does not, so a mark set before that still holds.
+#[test]
+fn a_nif_rows_mark_does_not_depend_on_its_shape() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let bare = nif(
+        NifLevel::Warning,
+        "meshes/a.nif",
+        "slot 5 is empty",
+        NifTab::Shader,
+    );
+    let mut shaped = bare.clone();
+    shaped.shape = Some("Blade".into());
+    let row = |m: &mut AppModel, p: NifProblem| {
+        m.set_nif_problems(Arc::new(vec![p]));
+        let rows = problems(m);
+        let row = rows.iter().find(|p| matches!(p.at, At::Nif(_))).unwrap();
+        (row.text.clone(), row.mark.clone())
+    };
+    let (old_text, old_mark) = row(&mut m, bare);
+    let (text, mark) = row(&mut m, shaped);
+    assert_eq!(old_text, "slot 5 is empty");
+    assert_eq!(text, "Blade: slot 5 is empty");
+    assert!(mark.is_some());
+    assert_eq!(mark, old_mark);
 }
 
 /// An Info row (here a NIF one) never takes "ready" away: the flagged counts do not move.
@@ -346,6 +375,7 @@ fn nif_problems_map_to_rows() {
         Some(Fix::ShowNifTab(
             "meshes/a.nif".into(),
             NifTab::Controllers,
+            None,
             None
         ))
     );
@@ -361,7 +391,7 @@ fn nif_problems_map_to_rows() {
     h.run();
     assert_eq!(
         h.state().nif_tab_request,
-        Some(("meshes/b.nif".into(), NifTab::Shader, None))
+        Some(("meshes/b.nif".into(), NifTab::Shader, None, None))
     );
 }
 

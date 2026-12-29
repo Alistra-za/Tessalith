@@ -124,12 +124,10 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | c8aa575b | crates/gui/src/model/meshes/edit_doc.rs | A write made after the re-check and before the move is replaced, as Windows cannot replace only if unchanged. | Windows has no replace-if-unchanged operation. | not stated |
 | 78612180 | crates/gui/src/model/meshes/nif_edit.rs | Saved, closed edits with something to export retain their NIF sessions in memory. | Each NIF occupies a few MB. | Users edit hundreds of meshes. |
 | 0bf16854 | crates/gui/src/model/meshes/nif_edit.rs | A folder whose nif-edits was deleted is not recognised as ours. | not stated | Users report it. |
-| 8891032b | crates/gui/src/model/meshes/nif_edit.rs | Warnings on the same tab and field for two shapes can select the wrong shape. The selected or first one wins. | A worklist row carries no block. | not stated |
 | 4cf429c3 | crates/gui/src/model/meshes/nif_edit.rs | A write made after the re-check and before the move is replaced, as Windows cannot replace only if unchanged. | Windows has no replace-if-unchanged operation. | not stated |
 | 975a07b7 | crates/gui/src/model/meshes/pg_entries.rs | Load priority uses MO2 priority in place of PGPatcher's own mod priority. | not stated | The owner's orders differ from MO2's. |
 | cb3d0657 | crates/gui/src/model/meshes/pg_entries.rs | JSON packed in a BSA is not read. | The UI says so, so the user is told. | not stated |
 | 1542cdf2 | crates/gui/src/model/meshes/skin_preview.rs | A cut folder shows an arbitrary set of its files, chosen by directory walk order. | not stated | A project outgrows the walk cap. |
-| f4f27e67 | crates/gui/src/model/meshes/worklist.rs | Rows with the same text on two targets read the same, as the problem has no target. | not stated | Users cannot tell the rows apart. |
 | d8d87f88 | crates/gui/src/model/messages.rs | The log time is UTC on platforms other than Windows. | The GUI ships for Windows only. | The GUI ships on another platform. |
 | 5c8885ec | crates/gui/src/model/mod.rs | The recovery hash is kept in memory only, so after a restart a recovery can be skipped. | Owner ruling Note NP2 keeps it in memory. | Users ask for the hash back after a restart. |
 | 05afe819 | crates/gui/src/model/mod.rs | Review rechecks the copy on each pass until the export records it. | not stated | A large project's Review gets slow. |

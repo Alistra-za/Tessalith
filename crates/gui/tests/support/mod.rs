@@ -544,6 +544,8 @@ pub fn nif_problem_warning(text: &str) -> sdc_gui::model::meshes::NifProblem {
         text: text.into(),
         tab: NifTab::Shader,
         field: None,
+        shape: None,
+        target: None,
     }
 }
 

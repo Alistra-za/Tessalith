@@ -394,20 +394,23 @@ pub fn anchor_mut(op: &mut Op) -> &mut Anchor {
     }
 }
 
-fn anchor_of(op: &Op) -> &Anchor {
-    match op {
-        Op::SetField { at, .. }
-        | Op::SetBits { at, .. }
-        | Op::SplitAlpha { at }
-        | Op::AddAlpha { at, .. }
-        | Op::RemoveAlpha { at }
-        | Op::AddExtra { at, .. }
-        | Op::EditExtra { at, .. }
-        | Op::RemoveExtra { at }
-        | Op::SetKeys { at, .. }
-        | Op::AddController { at, .. }
-        | Op::RemoveController { at }
-        | Op::SetTexturePath { at, .. } => at,
+impl Op {
+    /// Where the op applies.
+    pub fn anchor(&self) -> &Anchor {
+        match self {
+            Op::SetField { at, .. }
+            | Op::SetBits { at, .. }
+            | Op::SplitAlpha { at }
+            | Op::AddAlpha { at, .. }
+            | Op::RemoveAlpha { at }
+            | Op::AddExtra { at, .. }
+            | Op::EditExtra { at, .. }
+            | Op::RemoveExtra { at }
+            | Op::SetKeys { at, .. }
+            | Op::AddController { at, .. }
+            | Op::RemoveController { at }
+            | Op::SetTexturePath { at, .. } => at,
+        }
     }
 }
 
@@ -420,7 +423,7 @@ pub fn keep_mine(new_src: &[u8], ops: &[Op], i: usize) -> Result<Vec<Op>, NifErr
     let (Ok(m), Ok(doc)) = (read_model(&cur), NifDoc::open(&cur)) else {
         return Ok(out);
     };
-    let Ok((block, _)) = resolve(&m, anchor_of(op)) else {
+    let Ok((block, _)) = resolve(&m, op.anchor()) else {
         return Ok(out);
     };
     let field_now = |f: Field| {
@@ -477,7 +480,7 @@ fn field_block(m: &NifModel, block: u32, field: Field) -> u32 {
 
 fn step(cur: &[u8], op: &Op) -> (Option<Vec<u8>>, Outcome) {
     let refused = |s: String| (None, Outcome::Refused(s));
-    let at = anchor_of(op);
+    let at = op.anchor();
     let m = match read_model(cur) {
         Ok(m) => m,
         Err(e) => return refused(e.to_string()),
@@ -505,7 +508,7 @@ fn edit(
     block: u32,
     op: &Op,
 ) -> Result<Outcome, String> {
-    let at = anchor_of(op);
+    let at = op.anchor();
     // Ruling P8: an alpha field edit on a shared alpha would change every user; it needs a split first.
     // The same holds for a controller on a shared alpha's chain.
     let alpha_users = match at.role {

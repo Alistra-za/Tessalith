@@ -876,7 +876,7 @@ fn an_edit_by_path_waits_for_a_settled_store() {
     drop(lock);
     assert!(!m.scan_completed && !m.scanning());
     m.error = None;
-    m.show_nif_tab(&oak, NifTab::Shader, None);
+    m.show_nif_tab(&oak, NifTab::Shader, None, None);
     assert!(m.edit.is_none() && m.nif_tab.is_none());
     assert_eq!(
         m.error.as_deref(),

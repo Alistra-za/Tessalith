@@ -461,8 +461,13 @@ pub enum Fix {
     FixPath(super::SetTarget, String),
     /// R-fills-2, Z11: undo the step that caused the row; only built while that step is the top of the history.
     UndoLast,
-    /// Note GD1: open the NIF on this tab and field.
-    ShowNifTab(String, NifTab, Option<Field>),
+    /// Note GD1: open the NIF on this tab and field, on the shape of the target.
+    ShowNifTab(
+        String,
+        NifTab,
+        Option<Field>,
+        Option<nif::edit::validate::Target>,
+    ),
     /// Note FC1 (AM14): open the header's Preset menu.
     ChoosePreset,
     /// Note PV: open the Settings tab, where the Mode is.
@@ -1272,11 +1277,17 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             .iter()
             .filter(move |n| n.level == want)
             .map(move |n| {
+                let fix = Fix::ShowNifTab(n.path.clone(), n.tab, n.field, n.target.clone());
                 let p = Problem {
-                    fix: Some(Fix::ShowNifTab(n.path.clone(), n.tab, n.field)),
+                    fix: Some(fix),
                     ..row(level, At::Nif(n.path.clone()), n.text.clone(), None)
                 };
-                kinded(p, kind::NIF_WARNING)
+                // the mark is of the bare text; the shape is told after it
+                let mut p = kinded(p, kind::NIF_WARNING);
+                if let Some(shape) = &n.shape {
+                    p.text = format!("{shape}: {}", p.text);
+                }
+                p
             })
     };
     out.extend(nif_rows(NifLevel::Blocks, Level::Blocks));
