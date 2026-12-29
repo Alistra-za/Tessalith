@@ -6,7 +6,7 @@ use nif::edit::assign::{object_fields, parse};
 use nif::edit::validate::{ctrl_title, Level, Target, Warning};
 use nif::edit::{apply, Op, Outcome};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES};
-use nif::geom::read_shape;
+use nif::geom::skin_counts;
 use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
 use nif::net::read_net;
@@ -58,12 +58,10 @@ fn shape(
     // A skinned SE shape counts 0 in its own block: the game draws the skin partition's, as `export` reads them.
     let (vertices, triangles) = match &head {
         Some(x) if x.skinned && (x.num_vertices == Some(0) || x.num_triangles == Some(0)) => {
-            read_shape(h, b, s.block as usize)
+            skin_counts(h, b, s.block as usize)
                 .map_err(|e| problems.push(e.to_string()))
                 .ok()
-                // An empty partition under a skinned shape is damaged: no count rather than a wrong one.
-                .filter(|mesh| !mesh.positions.is_empty())
-                .map(|mesh| (mesh.positions.len() as u32, mesh.triangles.len() as u32))
+                .map(|(v, t)| (v as u32, t as u32))
                 .unzip()
         }
         Some(x) => (x.num_vertices, x.num_triangles),

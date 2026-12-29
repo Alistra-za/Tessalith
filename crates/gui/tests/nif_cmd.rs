@@ -236,6 +236,64 @@ fn info_counts_a_skinned_shape_from_its_partition() {
     assert_eq!((vertices, triangles), (None, None));
 }
 
+/// Whatever byte of a partition's head is wrong, or wherever its block is cut: the right counts or none.
+#[test]
+fn info_never_counts_a_damaged_partition_wrong() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+    let mut wrong = std::collections::BTreeMap::new();
+    for name in [
+        "TestNifFile_Skinned_SE.nif",
+        "TestNifFile_Skinned_Dynamic_SE.nif",
+    ] {
+        let good = std::fs::read(format!("{dir}{name}")).unwrap();
+        let counts = |b: &[u8]| {
+            let p = put(d.path(), "a.nif", b);
+            let (_, rows) = run(info, &[&p], false);
+            match rows.as_slice() {
+                [Row::Info(i)] => i
+                    .shapes
+                    .iter()
+                    .find(|s| s.block == 3)
+                    .map(|s| (s.vertices, s.triangles)),
+                _ => None,
+            }
+        };
+        let right = counts(&good).unwrap();
+        assert_eq!(right, (Some(136), Some(68)), "{name}");
+        let h = nif::header::Header::parse(&good).unwrap();
+        let part = (0..h.sizes.len())
+            .find(|i| h.kind(*i) == b"NiSkinPartition")
+            .unwrap();
+        let (at, n) = (h.offsets()[part], h.sizes[part] as usize);
+        let data = u32::from_le_bytes(good[at + 4..at + 8].try_into().unwrap()) as usize;
+        let mut check = |what: String, b: &[u8]| {
+            if let Some(got) = counts(b) {
+                if got != right && got != (None, None) {
+                    wrong.entry((name, got)).or_insert(what);
+                }
+            }
+        };
+        for o in (0..20).chain(20 + data..(20 + data + 60).min(n)) {
+            for v in [0u8, 1, 0x7f, 0xff] {
+                let mut b = good.clone();
+                b[at + o] = v;
+                check(format!("byte {o} = {v}"), &b);
+            }
+        }
+        for len in (0..n).step_by((n / 60).max(1)) {
+            let mut doc = nif::write::NifDoc::open(&good).unwrap();
+            doc.set_block(part as u32, good[at..at + len].to_vec());
+            check(format!("cut to {len}"), &doc.bytes());
+        }
+        // The last triangle points past the vertices: one triangle fewer would be a wrong count.
+        let mut b = good.clone();
+        b[at + n - 2..at + n].copy_from_slice(&[0xFF, 0xFF]);
+        check("a triangle past the vertices".into(), &b);
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 #[test]
 fn info_shows_what_set_takes() {
     let d = tempfile::tempdir().unwrap();

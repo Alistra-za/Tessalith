@@ -106,6 +106,25 @@ pub fn read_shape(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> 
     Ok(m)
 }
 
+/// The vertex and triangle counts of [`read_shape`] for a shape whose own block counts none; an error when the skin
+/// partition's data doesn't bear them out.
+pub fn skin_counts(h: &Header, b: &[u8], block: usize) -> Result<(usize, usize), NifError> {
+    let mesh = read_shape(h, b, block)?;
+    let bad = |msg: &str| NifError::Geometry {
+        block: block as u32,
+        msg: msg.into(),
+    };
+    let (skin, _) = skin_blocks(h, b, block)?.ok_or_else(|| bad("no skin"))?;
+    let part = skin_partition_of(h, b, skin as i32)?;
+    let told: usize = part.partitions.iter().map(|p| p.triangles_copy.len()).sum();
+    // `read_shape` drops the triangles that point past the vertices.
+    let fits = part.unread == 0 && mesh.triangles.len() == told;
+    if !fits || mesh.positions.is_empty() || mesh.triangles.is_empty() {
+        return Err(bad("the skin partition's counts don't fit its data"));
+    }
+    Ok((mesh.positions.len(), mesh.triangles.len()))
+}
+
 /// The skin-to-root transform of a skinned tri-shape (Meshes UI T5b): the inverse of its NiSkinData "Skin
 /// Transform" (global to skin space, nif.xml NiTransform: rotation, translation, scale), as a 3×4 row-major matrix
 /// in the `Mesh.transform` convention. `Ok(None)` for a shape without a skin.
