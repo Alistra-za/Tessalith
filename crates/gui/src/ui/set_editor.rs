@@ -1992,20 +1992,23 @@ fn format_combo(
             // Note NC5: a format the source cannot take is shown off, with its reason.
             let alpha = i.analysis.as_ref().map(|a| a.alpha);
             let retype = model.retype_for(&i.key);
-            let mut list: Vec<_> = texture_encodings(
-                model.target,
-                job,
-                i.analysis.as_deref(),
-                retype != Retype::No,
-            )
-            .into_iter()
-            .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
-            .collect();
+            let target = model.type_target();
+            let mut list: Vec<_> =
+                texture_encodings(target, job, i.analysis.as_deref(), retype != Retype::No)
+                    .into_iter()
+                    .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+                    .collect();
             list.sort_by_key(|x| x.0);
             for (bits, e, label) in list {
                 let st = job.profile.subtype;
+                // The current pair stays in the list even when the document's Mode rules it out.
+                let invalid = label.ends_with(crate::model::fields::NOT_VALID);
                 let b = super::settings_panel::format_button(current == e, label, bits);
-                match format_option_lock(model.target, st, i.source.as_ref(), alpha, e.0)
+                if invalid {
+                    ui.add_enabled(false, b);
+                    continue;
+                }
+                match format_option_lock(target, st, i.source.as_ref(), alpha, e.0)
                     .or_else(|| {
                         landscape_bc1_lock(job, i.analysis.as_deref(), e.0).map(String::from)
                     })

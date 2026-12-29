@@ -702,3 +702,23 @@ fn a_failed_plan_allows_stepping_back_to_the_last_fill() {
         assert_eq!(h.state().plan_wait(), commit);
     }
 }
+
+#[test]
+fn a_failed_mode_change_uses_the_new_mode_for_format_picks() {
+    use engine::config::{ColorTag, Format, Target};
+    let d = tempfile::tempdir().unwrap();
+    let mut h = failed_edit(rock(d.path()), |m| m.set_target(Target::Vanilla));
+    assert_eq!(h.state().target, Target::Cs);
+    widget(&h, Role::ComboBox, "Diffuse format").click();
+    h.run_steps(3);
+    let label = sdc_gui::model::fields::format_label(Format::Bc7, ColorTag::Srgb);
+    let stray = format!("{label}{}", sdc_gui::model::fields::NOT_VALID);
+    let offered = [&label, &stray].into_iter().any(|name| {
+        h.query_by_label(&format_option(name, Format::Bc7))
+            .is_some_and(|n| !n.accesskit_node().is_disabled())
+    });
+    let before = h.state().project.as_ref().unwrap().text();
+    h.state_mut().set_format(ROCK, Format::Bc7, ColorTag::Srgb);
+    let written = h.state().project.as_ref().unwrap().text() != before;
+    assert_eq!((offered, written), (false, false));
+}
