@@ -3,6 +3,55 @@
 use engine::api::*;
 
 #[test]
+fn only_deliberate_plan_skips_have_a_non_duplicate_kind() {
+    use engine::{
+        codes::Code,
+        config::Target,
+        events::{NullSink, Reporter, SkipKind},
+    };
+    let d = tempfile::tempdir().unwrap();
+    let engine = Engine::new().unwrap();
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "skips");
+    let cancel = CancelToken::default();
+    for deliberate in [true, false] {
+        let mut req = BatchRequest::new(vec![d.path().into()], d.path().join("out"), Target::Cs);
+        req.dry_run = true;
+        let mut plan = engine.plan(req, &rep, &cancel).unwrap();
+        for (i, code) in Code::ALL
+            .iter()
+            .copied()
+            .map(Some)
+            .chain([None])
+            .enumerate()
+        {
+            let skipped = SkippedFile {
+                path: d.path().join(format!("{i}.png")),
+                output: plan.request.output_root.join(format!("{i}.dds")),
+                set: None,
+                code,
+                reason: String::new(),
+            };
+            if (skipped.kind() != SkipKind::Duplicate) == deliberate {
+                plan.skipped.push(skipped);
+            }
+        }
+        let n = plan.skipped.len() as u32;
+        assert_eq!(
+            n,
+            if deliberate {
+                6
+            } else {
+                Code::ALL.len() as u32 + 1 - 6
+            }
+        );
+        let summary = engine.run(plan, &rep, &cancel).unwrap();
+        assert_eq!(summary.skipped, n);
+        assert_eq!(summary.skipped_intentional, if deliberate { n } else { 0 });
+        assert_eq!(summary.exit_code(), if deliberate { 0 } else { 1 });
+    }
+}
+
+#[test]
 fn an_also_check_failure_alone_exits_4() {
     use engine::also::{AlsoSummary, Phase};
     let mut s = AlsoSummary {
