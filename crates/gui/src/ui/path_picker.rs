@@ -16,8 +16,8 @@ pub fn cut_hint() -> String {
 
 /// The rows found in one list for one text. Never copied: it is read through its `Arc`.
 struct Hits {
-    /// Held, so no new list can take its address.
-    list: Arc<Vec<String>>,
+    /// Weak: the address stays taken, so no new list can have it, and the paths of a closed picker go.
+    list: std::sync::Weak<Vec<String>>,
     q: String,
     /// Up to one past [`LIMIT`], which says the list was cut.
     rows: Vec<usize>,
@@ -56,12 +56,12 @@ pub fn list_at<'a>(
     }
     let hid = id.with("hits");
     let found = match ui.data(|d| d.get_temp::<Arc<Hits>>(hid)) {
-        Some(h) if Arc::ptr_eq(&h.list, paths) && h.q == q => h,
+        Some(h) if std::ptr::eq(h.list.as_ptr(), Arc::as_ptr(paths)) && h.q == q => h,
         _ => {
             #[cfg(feature = "test-hooks")]
             PASSES.with(|n| n.set(n.get() + 1));
             let h = Arc::new(Hits {
-                list: paths.clone(),
+                list: Arc::downgrade(paths),
                 q: q.clone(),
                 rows: filter_indices(paths, &q, LIMIT + 1),
             });

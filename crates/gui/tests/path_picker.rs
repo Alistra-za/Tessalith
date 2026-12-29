@@ -123,3 +123,28 @@ fn the_json_editor_picker_lists_the_new_scan_at_a_reused_address() {
     open(&mut h);
     h.get_by_label("textures/second");
 }
+
+/// Pickers opened one after another, each with its own id and list: only the live one's paths stay in memory.
+#[test]
+fn a_closed_pickers_list_is_not_kept() {
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .build_ui_state(
+            |ui, (salt, paths): &mut (usize, Arc<Vec<String>>)| {
+                path_picker::list(ui, ("t", *salt), paths);
+            },
+            (0, Arc::new(vec![])),
+        );
+    let lists: Vec<_> = (1..=5)
+        .map(|i| {
+            *h.state_mut() = (i, Arc::new(vec![format!("t/{i}.dds")]));
+            h.run();
+            h.get_by_label(&format!("t/{i}.dds"));
+            Arc::downgrade(&h.state().1)
+        })
+        .collect();
+    let held = lists.iter().filter(|l| l.upgrade().is_some()).count();
+    assert_eq!(held, 1);
+}
