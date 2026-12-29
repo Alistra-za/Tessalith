@@ -1283,6 +1283,18 @@ fn a_rename_without_an_undo_step_still_asks_about_both_files() {
         assert!(m.unsaved(), "{restored}, premise");
         assert!(m.save().is_err(), "{restored}");
         assert_eq!(m.dialog, Some(Dialog::RenameConflict), "{restored}");
+        let expected = m.sets_doc.as_ref().unwrap().text();
+        m.resolve_rename_conflict(true);
+        assert!(m.dialog.is_none(), "{:?}", m.dialog);
+        let [project, sets] = on_disk(&m);
+        assert!(project.contains("a/stone.png"), "{project}");
+        assert_eq!(sets.replace("\r\n", "\n"), expected);
+        assert!(!m.sets_doc.as_ref().unwrap().changed_on_disk());
+        m.set_json_value("a/stone", "specular_level", Some(json!(0.75)));
+        idle_long(&mut m);
+        m.save().unwrap();
+        assert!(m.dialog.is_none());
+        assert!(on_disk(&m)[1].contains("0.75"));
     }
 }
 
