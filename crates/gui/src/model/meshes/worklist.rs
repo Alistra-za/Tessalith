@@ -174,6 +174,31 @@ pub(super) fn problems(e: &NifEdit) -> Vec<NifProblem> {
     let mut out: Vec<NifProblem> = vec![];
     // shortcut: two warnings of one text within one shape (two controllers' frequencies, two slots) read the same and share a row id, and a click focuses the first field that matches; name the controller or slot if users can't tell them apart.
     let mut seen: Vec<(String, NifTab, Option<Field>, Option<Target>)> = vec![];
+    // Each edit is a row of its own: two that read the same are numbered, not merged.
+    for (i, (d, o)) in e.doc.ops.iter().zip(&e.outcomes).enumerate() {
+        if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
+            let at = d.op.anchor();
+            let target = op_target(e, at);
+            let shape = target.as_ref().and_then(|t| op_shape(e, at, t));
+            let (tab, field) = op_tab(&d.op);
+            let bare = format!("{}: {why}", e.op_label_at(i));
+            let (mut text, mut n) = (bare.clone(), 1);
+            while out.iter().any(|r| r.text == text && r.shape == shape) {
+                n += 1;
+                text = format!("{bare} ({n})");
+            }
+            out.push(NifProblem {
+                level: NifLevel::Blocks,
+                path: e.data_path.clone(),
+                text,
+                tab,
+                field,
+                shape,
+                target,
+                several: false,
+            });
+        }
+    }
     let mut push = |level,
                     text: String,
                     (tab, field): (NifTab, Option<Field>),
@@ -195,15 +220,6 @@ pub(super) fn problems(e: &NifEdit) -> Vec<NifProblem> {
             });
         }
     };
-    for (i, (d, o)) in e.doc.ops.iter().zip(&e.outcomes).enumerate() {
-        if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
-            let text = format!("{}: {why}", e.op_label_at(i));
-            let at = d.op.anchor();
-            let target = op_target(e, at);
-            let shape = target.as_ref().and_then(|t| op_shape(e, at, t));
-            push(NifLevel::Blocks, text, op_tab(&d.op), target, shape);
-        }
-    }
     let blocking = new_errors(&e.source_warnings, &e.warnings);
     let mut warn = |w: &Warning, blocks: bool| {
         let level = if blocks {

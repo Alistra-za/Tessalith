@@ -24599,6 +24599,19 @@ fn a_row_of_a_missing_edit_selects_the_one_shape_of_its_name() {
     }
 }
 
+/// NB-10 review 2 S3: two edits that read the same are two rows, told apart.
+#[test]
+fn two_missing_edits_that_read_the_same_are_two_rows() {
+    let (mut m, shapes) = two_warned_shapes("A", "B");
+    for shape in shapes {
+        let block = shader_of(&m, shape);
+        stale_edit(&mut m, Some("Z"), block);
+    }
+    let rows = rows_starting(&m, "Z: ");
+    assert_eq!(rows.len(), 2, "{:?}", m.nif_problems());
+    assert_ne!(rows[0].text, rows[1].text);
+}
+
 // ---- bug-56: a NIF another program made during the run is listed under Not written ----
 
 /// Review's Export pressed with no file at the NIF's export path, `b"theirs"` made there while the textures run, and
