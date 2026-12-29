@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// The most tiles one triangle is drawn over along an axis; past it the triangle marks its whole UV box.
+/// Beyond this many tiles on either axis, scan spans instead of testing each tile's squares.
 const TILE_CAP: i64 = 16;
 /// Island, padding and too-close values of the output image.
 const ISLAND: u8 = 255;
@@ -332,24 +332,89 @@ fn tri_uv(uvs: &[[f32; 2]], t: &[u16; 3]) -> Option<[[f64; 2]; 3]> {
     Some(p)
 }
 
-/// The texels of one axis (`n` of them) whose square overlaps [lo, hi] with nonzero length, wrapped into [0, 1)
-/// (every texel with `all`).
-fn axis(n: u32, lo: f64, hi: f64, all: bool) -> Vec<u32> {
-    if all || hi - lo >= 1.0 {
-        return (0..n).collect();
+/// Texel units. Touching an integer edge alone does not cover the next texel. NIF UVs are half
+/// floats, so even at 16384 texels a finite coordinate and the difference of two fit in i64.
+fn axis(n: usize, lo: f64, hi: f64) -> [std::ops::Range<usize>; 2] {
+    let first = lo.floor() as i64;
+    let count = (hi.ceil() as i64 - first) as usize;
+    if count >= n {
+        return [0..n, 0..0];
     }
-    let nf = n as f64;
-    let mut on = vec![false; n as usize];
-    for k in [lo.floor(), hi.floor()] {
-        let first = ((lo - k) * nf).floor().max(0.0);
-        let last = ((hi - k) * nf).ceil().min(nf) - 1.0;
-        let mut x = first;
-        while x <= last {
-            on[x as usize] = true;
-            x += 1.0;
+    let start = first.rem_euclid(n as i64) as usize;
+    let end = start + count;
+    [0..end.saturating_sub(n), start..end.min(n)]
+}
+
+/// A triangle clipped to a row is convex. The projection of its edge pieces therefore covers one
+/// interval, even for a sliver missing the row centre. Scan the shorter axis, starting near the
+/// widest cross-section so a full wrapped span usually ends that row immediately (Note TI5).
+fn draw_spans(mask: &mut [bool], w: usize, h: usize, p: [[f64; 2]; 3], transpose: bool) {
+    let (cols, rows) = if transpose { (h, w) } else { (w, h) };
+    let mut t = p.map(|[u, v]| {
+        let (x, y) = (u * w as f64, v * h as f64);
+        if transpose {
+            [y, x]
+        } else {
+            [x, y]
+        }
+    });
+    t.sort_unstable_by(|a, b| a[1].total_cmp(&b[1]));
+    let [a, b, c] = t;
+    let start = a[1].floor() as i64;
+    let end = c[1].ceil() as i64;
+    let period = rows as i64;
+    let mid = (b[1].floor() as i64).min(end - period).max(start);
+    let mut changes = Vec::new();
+    for base in mid..(mid + period).min(end) {
+        let mut painted = 0;
+        let y = base.rem_euclid(period) as usize;
+        let above = (base..end).step_by(rows);
+        let below = (start..base).rev().skip(rows - 1).step_by(rows);
+        for r in above.chain(below) {
+            let y0 = r as f64;
+            let y1 = y0 + 1.0;
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for ([x0, l], [x1, h]) in [(a, b), (b, c), (a, c)] {
+                if h <= y0 || l >= y1 || l == h {
+                    continue;
+                }
+                let x = |v| x0 + (v - l) * (x1 - x0) / (h - l);
+                let left = if l >= y0 { x0 } else { x(y0) };
+                let right = if h <= y1 { x1 } else { x(y1) };
+                lo = lo.min(left).min(right);
+                hi = hi.max(left).max(right);
+            }
+            let spans = axis(cols, lo, hi);
+            let full = spans[0].len() == cols;
+            painted += spans[0].len() + spans[1].len();
+            // After one row's worth of writes, accumulate interval endpoints. Even a diagonal
+            // crossing both seams thousands of times costs O(unwrapped rows + w*h).
+            for span in spans {
+                if painted > cols && !full {
+                    changes.resize(cols + 1, 0i32);
+                    changes[span.start] += 1;
+                    changes[span.end] -= 1;
+                } else if transpose {
+                    for x in span {
+                        mask[x * w + y] = true;
+                    }
+                } else {
+                    mask[y * w..][span].fill(true);
+                }
+            }
+            if full {
+                changes.clear();
+                break;
+            }
+        }
+        let mut active = 0;
+        for (x, change) in changes.drain(..).enumerate() {
+            active += change;
+            if active > 0 {
+                mask[if transpose { x * w + y } else { y * w + x }] = true;
+            }
         }
     }
-    (0..n).filter(|&x| on[x as usize]).collect()
 }
 
 /// Whether triangle `t` (texel units) and the square [x, x+1] x [y, y+1] overlap with nonzero area: a separating
@@ -376,8 +441,8 @@ fn overlaps(t: &[[f64; 2]; 3], x: f64, y: f64) -> bool {
     })
 }
 
-/// Marks every texel of the `w` x `l` mask that a triangle overlaps. A triangle is drawn once per integer tile its
-/// UV box touches, shifted into [0, 1), so UVs outside 0..1 wrap. A triangle with a bad index, a non-finite UV or
+/// Marks every texel of the `w` x `l` mask that a triangle overlaps, wrapping UVs outside 0..1.
+/// A triangle with a bad index, a non-finite UV or
 /// no area is skipped; the count of those comes back.
 // shortcut: a per-texel separating-axis test over each triangle's bounding box, so a huge triangle at 16384 is slow;
 // upgrade to a scanline span fill if big atlases make `sdc uv` slow.
@@ -402,13 +467,13 @@ fn draw_mesh(mask: &mut [bool], w: u32, l: u32, uvs: &[[f32; 2]], tris: &[[u16; 
         let wide = u1 - u0 + 1.0 > TILE_CAP as f64;
         let tall = v1 - v0 + 1.0 > TILE_CAP as f64;
         if wide || tall {
-            // shortcut: a triangle repeating more than 16 times along an axis marks its whole UV box (the full axis
-            // where it repeats past the cap), wrapped; upgrade if trim sheets need the exact shape.
-            for y in axis(l, vmin, vmax, tall) {
-                for x in axis(w, umin, umax, wide) {
-                    mask[y as usize * w as usize + x as usize] = true;
-                }
-            }
+            draw_spans(
+                mask,
+                w as usize,
+                l as usize,
+                p,
+                (umax - umin) * wf < (vmax - vmin) * lf,
+            );
             continue;
         }
         for ty in v0 as i64..=v1 as i64 {
@@ -980,13 +1045,19 @@ mod tests {
 
     #[test]
     fn the_axis_wraps_into_the_mask() {
-        assert_eq!(axis(8, 0.9, 1.2, false), vec![0, 1, 7]);
-        assert_eq!(axis(8, 0.0, 0.25, false), vec![0, 1]);
+        let wrapped = |n: usize, lo: f64, hi: f64| {
+            axis(n, lo * n as f64, hi * n as f64)
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(wrapped(8, 0.9, 1.2), vec![0, 1, 7]);
+        assert_eq!(wrapped(8, 0.0, 0.25), vec![0, 1]);
         // a sliver inside one texel marks it; a span ending on a texel edge does not mark the next
-        assert_eq!(axis(8, 0.1, 0.12, false), vec![0]);
-        assert_eq!(axis(8, 0.25, 0.5, false), vec![2, 3]);
-        assert_eq!(axis(4, 3.0, 3.1, true), vec![0, 1, 2, 3]);
-        assert_eq!(axis(4, 0.0, 1.0, false), vec![0, 1, 2, 3]);
+        assert_eq!(wrapped(8, 0.1, 0.12), vec![0]);
+        assert_eq!(wrapped(8, 0.25, 0.5), vec![2, 3]);
+        assert_eq!(wrapped(4, 3.0, 4.1), vec![0, 1, 2, 3]);
+        assert_eq!(wrapped(4, 0.0, 1.0), vec![0, 1, 2, 3]);
     }
 
     #[test]
@@ -996,6 +1067,40 @@ mod tests {
         let m = mask_of(512, 512, &uvs, &[[0, 1, 2], [0, 2, 3]]);
         assert_eq!(m.iter().filter(|&&t| t).count(), 52 * 512);
         assert!(m[60 * 512 + 100] && !m[200 * 512 + 100]);
+    }
+
+    #[test]
+    fn wide_slanted_triangles_wrap_only_their_covered_texels() {
+        for uv in [
+            [[0.0, 0.0], [17.0, 1.0], [17.0, 1.02]],
+            [[1.0, 0.0], [-0.015625, -17.0], [0.0, -17.0]],
+            [[0.0, 0.0], [17.0, 17.0], [17.0, 17.125]],
+        ] {
+            let (w, h) = (48, 32);
+            let got = mask_of(w, h, &uv, &[[0, 1, 2]]);
+            let mut want = vec![false; got.len()];
+            for ty in -17..=17 {
+                for tx in -1..=17 {
+                    let t = uv.map(|[u, v]| {
+                        [
+                            (f64::from(u) - f64::from(tx)) * f64::from(w),
+                            (f64::from(v) - f64::from(ty)) * f64::from(h),
+                        ]
+                    });
+                    for y in 0..h {
+                        for x in 0..w {
+                            want[(y * w + x) as usize] |= overlaps(&t, f64::from(x), f64::from(y));
+                        }
+                    }
+                }
+            }
+            assert!(want.contains(&true) && want.contains(&false), "{uv:?}");
+            assert_eq!(
+                got.iter().zip(&want).position(|(a, b)| a != b),
+                None,
+                "{uv:?}"
+            );
+        }
     }
 
     #[test]

@@ -19,7 +19,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 05bed040 | crates/cli/src/not_written.rs | The identity is read after the write returns, so a file put there in between is taken as the one written. | not stated | A writer here returns its own handle. |
 | 96d0389a | crates/cli/src/not_written.rs | A deleted file's id can be reused at an alias, so the new file passes as the one written. | Described as best effort under FS-T1, with no reason given. | not stated |
 | 20ed8f89 | crates/cli/src/uv.rs | Every texel in a triangle's bounding box gets a separating-axis test on the ordinary path. Huge triangles at 16384 are slow. | not stated | Big atlases make sdc uv slow. |
-| 1b0aa1fc | crates/cli/src/uv.rs | A triangle repeating more than 16 times along an axis marks its whole UV box, not its exact shape. | not stated | Trim sheets need the exact shape. |
 | 67bacfa7 | crates/cli/src/uv.rs | An island across the 0/1 edge of a tiling texture counts as two islands. | The padding window is not wrapped either, so the two stay consistent. | Wrapped layouts need it. |
 | 10bb9317 | crates/cli/src/uv.rs | The mask, labels, window minimum and maximum buffers and pixels together require several GB at 16384 by 16384. | not stated | The largest sizes are wanted on small machines. |
 | 0963c5d6 | crates/cli/src/uv.rs | Each texture reads and parses its NIFs again without a parse cache. | not stated | A recursive run over many textures proves slow. |

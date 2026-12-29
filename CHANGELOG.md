@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc uv` leaves uncovered texels clear around long, slanted triangles that wrap across many tiles.
 - Fixed: `CHAN-NOT-GRAY` checks the channels selected by the swizzle, including alpha. Each file is analysed again on its first plan after the update.
 - Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`.
 - Fixed: A project with a nested `textures` folder warns once when files outside it export without `textures\`.
