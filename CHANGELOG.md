@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: A failed Advanced Skin pack in No set no longer hides its fuzz map or stops you clearing a share in another set.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.
