@@ -21,57 +21,44 @@ pub(crate) const TABLE_SHA256: &str =
 
 #[rustfmt::skip]
 pub(crate) const TABLE: [Row; 8] = [
-    Row { class: RdoClass::Bc7Colour, n: 46, knee_db: 0.71f32, knee_ci: (0.48f32, 0.84f32), prominence: 0.2036f32, levels: [
+    Row { class: RdoClass::Bc7Colour, levels: [
         Some(Level { lambda: f32::from_bits(0x3d9660c6), loss_db: 0.1708f32, saving_pct: 3.26f32 }), // 0.0734267682
         Some(Level { lambda: f32::from_bits(0x3e356070), loss_db: 0.7099f32, saving_pct: 6.45f32 }), // 0.177125692
         Some(Level { lambda: f32::from_bits(0x3f062570), loss_db: 2.993f32, saving_pct: 14.63f32 }), // 0.524008751
     ] },
-    Row { class: RdoClass::Bc7ColourAlpha, n: 42, knee_db: 0.95f32, knee_ci: (0.61f32, 1.2f32), prominence: 0.2838f32, levels: [
+    Row { class: RdoClass::Bc7ColourAlpha, levels: [
         Some(Level { lambda: f32::from_bits(0x3da1ef92), loss_db: 0.2745f32, saving_pct: 5.94f32 }), // 0.0790702254
         Some(Level { lambda: f32::from_bits(0x3e973737), loss_db: 0.9494f32, saving_pct: 11.98f32 }), // 0.295343131
         Some(Level { lambda: f32::from_bits(0x3f47bcd9), loss_db: 2.2169f32, saving_pct: 17.7f32 }), // 0.780225337
     ] },
-    Row { class: RdoClass::Bc7Data, n: 30, knee_db: 0.63f32, knee_ci: (f32::NAN, f32::NAN), prominence: 0.178f32, levels: [
+    Row { class: RdoClass::Bc7Data, levels: [
         Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.174f32, saving_pct: 1.52f32 }), // 0.0715049952
         Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.458f32, saving_pct: 2.57f32 }), // 0.130534217
         Some(Level { lambda: f32::from_bits(0x3ecccccd), loss_db: 2.507f32, saving_pct: 6.87f32 }), // 0.400000006
     ] },
-    Row { class: RdoClass::Bc1Colour, n: 42, knee_db: 0.55f32, knee_ci: (0.48f32, 0.7f32), prominence: 0.2708f32, levels: [
+    Row { class: RdoClass::Bc1Colour, levels: [
         Some(Level { lambda: f32::from_bits(0x3f2829bd), loss_db: 0.1085f32, saving_pct: 4.93f32 }), // 0.656886876
         Some(Level { lambda: f32::from_bits(0x3fd8c575), loss_db: 0.5496f32, saving_pct: 9.76f32 }), // 1.69352591
         Some(Level { lambda: f32::from_bits(0x404787ed), loss_db: 1.91507f32, saving_pct: 23.26f32 }), // 3.11767125
     ] },
-    Row { class: RdoClass::Bc3ColourAlpha, n: 34, knee_db: 0.31f32, knee_ci: (0.21f32, 0.38f32), prominence: 0.4138f32, levels: [
+    Row { class: RdoClass::Bc3ColourAlpha, levels: [
         Some(Level { lambda: f32::from_bits(0x3e7ae4d5), loss_db: 0.0298f32, saving_pct: 9.59f32 }), // 0.24501355
         Some(Level { lambda: f32::from_bits(0x3fb6cf75), loss_db: 0.3093f32, saving_pct: 15.88f32 }), // 1.42820609
         Some(Level { lambda: f32::from_bits(0x400d9cb2), loss_db: 0.55f32, saving_pct: 17.75f32 }), // 2.21268892
     ] },
-    Row { class: RdoClass::Bc1Perceptual, n: 42, knee_db: 0.67f32, knee_ci: (f32::NAN, f32::NAN), prominence: 0.3006f32, levels: [
+    Row { class: RdoClass::Bc1Perceptual, levels: [
         Some(Level { lambda: f32::from_bits(0x3f2767cf), loss_db: 0.11f32, saving_pct: 6.11f32 }), // 0.653927743
         Some(Level { lambda: f32::from_bits(0x3ffe3308), loss_db: 0.67f32, saving_pct: 12.05f32 }), // 1.98593235
         Some(Level { lambda: f32::from_bits(0x40858656), loss_db: 1.89f32, saving_pct: 18.44f32 }), // 4.17264843
     ] },
-    Row { class: RdoClass::Bc1Data, n: 60, knee_db: 0.26f32, knee_ci: (f32::NAN, f32::NAN), prominence: 0.1807f32, levels: [
+    Row { class: RdoClass::Bc1Data, levels: [
         Some(Level { lambda: f32::from_bits(0x3f00e7cc), loss_db: 0f32, saving_pct: 2.29f32 }), // 0.50353694
         Some(Level { lambda: f32::from_bits(0x3f8046d0), loss_db: 0.26f32, saving_pct: 4.56f32 }), // 1.00216103
         Some(Level { lambda: f32::from_bits(0x400c9562), loss_db: 1.52f32, saving_pct: 10.6f32 }), // 2.1966176
     ] },
-    Row { class: RdoClass::Bc7Normal, n: 48, knee_db: 0.7f32, knee_ci: (0.53f32, 0.88f32), prominence: 0.3065f32, levels: [
+    Row { class: RdoClass::Bc7Normal, levels: [
         Some(Level { lambda: f32::from_bits(0x3d927136), loss_db: 0.367f32, saving_pct: 5.94f32 }), // 0.0715049952
         Some(Level { lambda: f32::from_bits(0x3e05aac3), loss_db: 0.569f32, saving_pct: 8.83f32 }), // 0.130534217
         Some(Level { lambda: f32::from_bits(0x3f316b0c), loss_db: 2.466f32, saving_pct: 18.88f32 }), // 0.693039656
     ] },
-];
-
-#[cfg(test)]
-#[rustfmt::skip]
-pub(crate) const KNEES_LAMBDA_BITS: [[Option<u32>; 3]; 8] = [
-    [Some(0x3d9660c6), Some(0x3e356070), Some(0x3f062570)],
-    [Some(0x3da1ef92), Some(0x3e973737), Some(0x3f47bcd9)],
-    [Some(0x3d927136), Some(0x3e05aac3), Some(0x3ecccccd)],
-    [Some(0x3f2829bd), Some(0x3fd8c575), Some(0x404787ed)],
-    [Some(0x3e7ae4d5), Some(0x3fb6cf75), Some(0x400d9cb2)],
-    [Some(0x3f2767cf), Some(0x3ffe3308), Some(0x40858656)],
-    [Some(0x3f00e7cc), Some(0x3f8046d0), Some(0x400c9562)],
-    [Some(0x3d927136), Some(0x3e05aac3), Some(0x3f316b0c)],
 ];

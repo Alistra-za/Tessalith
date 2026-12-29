@@ -595,7 +595,6 @@ impl Mru {
 pub struct Stats {
     pub symbols: u64,
     pub modified: u64,
-    pub evaluated: u64,
 }
 
 /// Longest match at each byte of the original symbol, using only sources before the symbol.
@@ -807,15 +806,13 @@ pub fn run_unit(
                                     ntail: Option<usize>,
                                     index_only: bool,
                                     best_t: &mut f32,
-                                    best: &mut Option<([u8; MAXL], Option<usize>)>,
-                                    st: &mut Stats| {
+                                    best: &mut Option<_>| {
                     let slot_i = (h as usize) & (DEDUPE_ENTRIES - 1);
                     if dedupe[slot_i] == (h, stamp) {
                         hit!(Hit::Duplicate);
                         return;
                     }
                     dedupe[slot_i] = (h, stamp);
-                    st.evaluated += 1;
                     let rl = bits(rate) * lambda;
                     let mut lim = Lim {
                         thresh,
@@ -885,7 +882,6 @@ pub fn run_unit(
                             index_only,
                             &mut best_t,
                             &mut best,
-                            &mut st,
                         );
                     }
                 }
@@ -1000,7 +996,6 @@ pub fn run_unit(
                             index_only,
                             &mut best_t,
                             &mut best,
-                            &mut st,
                         );
                     }
                 }

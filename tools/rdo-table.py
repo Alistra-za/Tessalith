@@ -35,7 +35,7 @@ def display(value):
 
 def level_literal(bits, decimal, loss, saving):
     if bits in ("", "n/a", "none"):
-        return "None", "None"
+        return "None,"
     confirmed_bits = int(bits, 16)
     value = struct.unpack("<f", struct.pack("<I", confirmed_bits))[0]
     assert struct.unpack("<I", struct.pack("<f", float(decimal)))[0] == confirmed_bits
@@ -44,8 +44,7 @@ def level_literal(bits, decimal, loss, saving):
     assert struct.unpack("<I", struct.pack("<f", float(roundtrip)))[0] == int(emitted_bits, 16)
     return (
         f"Some(Level {{ lambda: f32::from_bits({emitted_bits}), loss_db: {display(loss)}, "
-        f"saving_pct: {display(float(saving) * 100)} }}), // {roundtrip}",
-        f"Some({emitted_bits})",
+        f"saving_pct: {display(float(saving) * 100)} }}), // {roundtrip}"
     )
 
 
@@ -97,29 +96,16 @@ def generate(knees, alpha, data, strong, production, nr2):
         "#[rustfmt::skip]",
         f"pub(crate) const TABLE: [Row; {len(CLASSES)}] = [",
     ]
-    bit_rows = []
     for name in CLASSES:
         row = rows[name]
-        low, high = display(row["d_k_lo"]), display(row["d_k_hi"])
-        output.append(
-            f"    Row {{ class: RdoClass::{name}, n: {row['n']}, knee_db: {display(row['d_k'])}, "
-            f"knee_ci: ({low}, {high}), prominence: {display(row['P'])}, levels: ["
-        )
-        bits = []
+        output.append(f"    Row {{ class: RdoClass::{name}, levels: [")
         for level in LEVELS:
             values = tuple(row[f"{level}_{field}"] for field in ("lambda_bits", "lambda", "loss", "S"))
             if name == "Bc1Colour" and level == "strong":
                 values = (filtered["lambda_bits"], filtered["lambda"], filtered["d"], saving)
-            literal, bit = level_literal(*values)
-            output.append(f"        {literal}" if bit != "None" else "        None,")
-            bits.append(bit)
+            output.append(f"        {level_literal(*values)}")
         output.append("    ] },")
-        bit_rows.append(f"    [{', '.join(bits)}],")
-    output.extend([
-        "];", "", "#[cfg(test)]", "#[rustfmt::skip]",
-        f"pub(crate) const KNEES_LAMBDA_BITS: [[Option<u32>; 3]; {len(CLASSES)}] = [",
-        *bit_rows, "];", "",
-    ])
+    output.extend(["];", ""])
     return "\n".join(output)
 
 
